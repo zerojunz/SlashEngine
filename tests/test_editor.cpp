@@ -3148,3 +3148,315 @@ TEST_CASE("the Snapshots list and its details draw the pictures") {
     CHECK(distinct_colors("history_detail_picture") > 1);
     CHECK(distinct_colors("history_snap_fill_1") == 1);
 }
+
+namespace {
+
+struct SharedRecording {
+    std::string root;
+    std::int64_t step = 4000;
+    std::shared_ptr<std::int64_t> now;
+    std::string machine_id;
+    std::string session_id;
+    std::string machine_name;
+    std::unique_ptr<slash::history::Recorder> recorder;
+
+    SharedRecording(std::string folder, std::string machine, std::string session, std::string name,
+                    std::shared_ptr<std::int64_t> clock, std::int64_t clock_step = 4000)
+        : root(std::move(folder)), step(clock_step), now(std::move(clock)),
+          machine_id(std::move(machine)), session_id(std::move(session)),
+          machine_name(std::move(name)) {
+        std::filesystem::remove_all(root);
+        REQUIRE(slash::platform::create_directories(root).ok());
+        REQUIRE(slash::platform::write_file(root + "/project.json",
+                                            R"({"name": "Shared", "history": {"mode": "shared"}})")
+                    .ok());
+        slash::history::RecorderOptions options;
+        options.project_root = root;
+        options.settings.mode = slash::history::Settings::Mode::Shared;
+        options.settings.dir = "history";
+        options.writer = {machine_id, session_id};
+        options.machine_name = machine_name;
+        const std::shared_ptr<std::int64_t> shared_clock = now;
+        options.clock = [shared_clock, by = step] { return *shared_clock += by; };
+        auto opened = slash::history::Recorder::open(std::move(options));
+        REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+        recorder = std::move(opened).value();
+    }
+    ~SharedRecording() {
+        recorder.reset();
+        std::filesystem::remove_all(root);
+    }
+    SharedRecording(const SharedRecording&) = delete;
+    SharedRecording& operator=(const SharedRecording&) = delete;
+    SharedRecording(SharedRecording&&) = delete;
+    SharedRecording& operator=(SharedRecording&&) = delete;
+};
+
+void sync_history_stores(const std::string& from_root, const std::string& to_root) {
+    const std::filesystem::path src = std::filesystem::path(from_root) / "history";
+    const std::filesystem::path dst = std::filesystem::path(to_root) / "history";
+    if (!std::filesystem::exists(src)) {
+        return;
+    }
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(src)) {
+        const std::filesystem::path rel = std::filesystem::relative(entry.path(), src);
+        const std::filesystem::path target = dst / rel;
+        if (entry.is_directory()) {
+            std::filesystem::create_directories(target);
+        } else if (entry.is_regular_file()) {
+            std::filesystem::create_directories(target.parent_path());
+            if (!std::filesystem::exists(target) ||
+                std::filesystem::file_size(entry.path()) != std::filesystem::file_size(target) ||
+                rel.string().ends_with(".jsonl")) {
+                std::filesystem::copy_file(entry.path(), target,
+                                           std::filesystem::copy_options::overwrite_existing);
+            }
+        }
+    }
+}
+
+void write_shared_file(const std::string& root, const std::string& rel,
+                       const std::string& content) {
+    const std::filesystem::path full = std::filesystem::path(root) / rel;
+    std::filesystem::create_directories(full.parent_path());
+    REQUIRE(slash::platform::write_file(full.string(), content).ok());
+}
+
+std::string read_shared_file(const std::string& root, const std::string& rel) {
+    const auto read = slash::platform::read_file(root + "/" + rel);
+    REQUIRE_MESSAGE(read.ok(), (read.ok() ? std::string() : read.error().message));
+    return read.value();
+}
+
+void record_shared_json_pair(SharedRecording& a, SharedRecording& b, const std::string& file,
+                             const std::string& base_json, const std::string& mine_json,
+                             const std::string& theirs_json, std::shared_ptr<std::int64_t>& now) {
+    write_shared_file(a.root, file, base_json);
+    write_shared_file(b.root, file, base_json);
+    *now += 1500;
+    slash::history::EntryInput mine;
+    mine.client = "editor";
+    mine.command = "config.set";
+    mine.files.push_back({file, base_json, mine_json});
+    write_shared_file(a.root, file, mine_json);
+    REQUIRE(a.recorder->record(mine).ok());
+
+    slash::history::EntryInput theirs;
+    theirs.client = "claude-code";
+    theirs.command = "config.set";
+    theirs.files.push_back({file, base_json, theirs_json});
+    write_shared_file(b.root, file, theirs_json);
+    REQUIRE(b.recorder->record(theirs).ok());
+}
+
+bool details_contain(const Editing& editing, std::string_view needle) {
+    for (const std::string& line : editing.panels->history_detail_lines()) {
+        if (line.find(needle) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}
+
+TEST_CASE("the History tab shows teammate machine names and hides local machine name") {
+    auto now = std::make_shared<std::int64_t>(1795352703120);
+    SharedRecording a("editor_history_team_a", "m1111111", "s1", "desk-a", now);
+    SharedRecording b("editor_history_team_b", "m2222222", "s2", "desk-b", now);
+    Editing editing(a.root, a.recorder.get());
+    editing.session->set_client("editor");
+    editing.ok("entity.create", R"({"id": "crate"})");
+
+    *now += 5000;
+    slash::history::EntryInput teammate;
+    teammate.client = "claude-code";
+    teammate.command = "note.edit";
+    teammate.files.push_back({"notes.txt", std::nullopt, std::string("from teammate\n")});
+    write_shared_file(b.root, "notes.txt", "from teammate\n");
+    REQUIRE(b.recorder->record(teammate).ok());
+    sync_history_stores(b.root, a.root);
+    REQUIRE(a.recorder->apply_shared().ok());
+
+    open_history(editing);
+    const auto& rows = editing.panels->history_rows();
+    REQUIRE(rows.size() == 2);
+    const std::size_t teammate_idx = row_labelled(editing, "note.edit");
+    const std::size_t local_idx = row_labelled(editing, "entity.create");
+    const std::string teammate_text =
+        text_of(editing, "history_row_" + std::to_string(teammate_idx));
+    const std::string local_text = text_of(editing, "history_row_" + std::to_string(local_idx));
+
+    CHECK(teammate_text.find("claude-code @ desk-b \xC2\xB7 ") != std::string::npos);
+    CHECK(local_text.find("@ desk-a") == std::string::npos);
+    CHECK(local_text.find("editor \xC2\xB7 ") != std::string::npos);
+
+    click_row(editing, teammate_idx);
+    CHECK(details_contain(editing, "claude-code @ desk-b"));
+}
+
+TEST_CASE("the History tab polls open conflicts and resolves with Mine, Theirs, and typed value") {
+    auto now = std::make_shared<std::int64_t>(1795352703120);
+    SharedRecording a("editor_history_conf_a", "m1111111", "s1", "desk-a", now);
+    SharedRecording b("editor_history_conf_b", "m2222222", "s2", "desk-b", now);
+    Editing editing(a.root, a.recorder.get());
+    editing.session->set_client("editor");
+
+    open_history(editing);
+    REQUIRE(exists(editing, "history_conflicts_mode"));
+    CHECK(text_of(editing, "history_conflicts_mode") == "Conflicts");
+
+    {
+        const world::World& shown_world = *editing.panels->world();
+        const ui::Layout placed = ui::layout(shown_world, *ui::fonts(shown_world), kWindow);
+        const auto right_of = [&](const char* id) {
+            const ui::Placed* control = placed.find(shown_world.find(id));
+            REQUIRE_MESSAGE(control != nullptr, id);
+            return control->transform.apply(control->size).x;
+        };
+        const float column = right_of("history_scroll");
+        CHECK(column <= 240.0F);
+        for (const char* id : {"history_bar", "history_changes_mode", "history_snapshots_mode",
+                               "history_conflicts_mode"}) {
+            CHECK_MESSAGE(right_of(id) <= column + 0.5F, id);
+        }
+    }
+
+    record_shared_json_pair(a, b, "a.json", R"({"val":"base"})", R"({"val":"local_a"})",
+                            R"({"val":"remote_a"})", now);
+    record_shared_json_pair(a, b, "b.json", R"({"val":"base"})", R"({"val":"local_b"})",
+                            R"({"val":"remote_b"})", now);
+    record_shared_json_pair(a, b, "c.json", R"({"val":"base"})", R"({"val":"local_c"})",
+                            R"({"val":"remote_c"})", now);
+    sync_history_stores(b.root, a.root);
+    REQUIRE(a.recorder->apply_shared().ok());
+
+    for (std::uint64_t i = 0; i < editor::kHistoryPollTicks; ++i) {
+        editing.tick();
+    }
+    CHECK(text_of(editing, "history_conflicts_mode") == "Conflicts (3)");
+
+    REQUIRE(editing.click(editing.center_of("history_conflicts_mode")));
+    editing.tick();
+    CHECK(shown(editing, "history_scroll"));
+    REQUIRE(exists(editing, "history_conflict_row_0"));
+    REQUIRE(exists(editing, "history_conflict_row_1"));
+    REQUIRE(exists(editing, "history_conflict_row_2"));
+    CHECK(text_of(editing, "history_conflict_row_0").find("a.json") != std::string::npos);
+    CHECK(text_of(editing, "history_conflict_row_0").find("/val") != std::string::npos);
+
+    REQUIRE(editing.click(editing.center_of("history_conflict_row_0")));
+    editing.tick();
+    CHECK(details_contain(editing, "a.json"));
+    CHECK(details_contain(editing, "mine"));
+    CHECK(details_contain(editing, "desk-a"));
+    CHECK(details_contain(editing, "local_a"));
+    CHECK(details_contain(editing, "theirs"));
+    CHECK(details_contain(editing, "desk-b"));
+    CHECK(details_contain(editing, "remote_a"));
+    CHECK(details_contain(editing, "base"));
+    REQUIRE(shown(editing, "history_resolve_mine"));
+    REQUIRE(shown(editing, "history_resolve_theirs"));
+    REQUIRE(shown(editing, "history_resolve_value"));
+    REQUIRE(shown(editing, "history_resolve_use_value"));
+
+    REQUIRE(editing.click(editing.center_of("history_resolve_mine")));
+    editing.tick();
+    CHECK(read_shared_file(a.root, "a.json").find("local_a") != std::string::npos);
+    CHECK(text_of(editing, "history_conflicts_mode") == "Conflicts (2)");
+    CHECK(std::any_of(editing.panels->console().begin(), editing.panels->console().end(),
+                      [](const editor::ConsoleLine& line) {
+                          return line.text.starts_with("> history.resolve ") &&
+                                 line.text.find(R"("take":"mine")") != std::string::npos;
+                      }));
+
+    REQUIRE(editing.click(editing.center_of("history_conflict_row_0")));
+    editing.tick();
+    CHECK(details_contain(editing, "b.json"));
+    REQUIRE(editing.click(editing.center_of("history_resolve_theirs")));
+    editing.tick();
+    CHECK(read_shared_file(a.root, "b.json").find("remote_b") != std::string::npos);
+    CHECK(text_of(editing, "history_conflicts_mode") == "Conflicts (1)");
+
+    REQUIRE(editing.click(editing.center_of("history_conflict_row_0")));
+    editing.tick();
+    CHECK(details_contain(editing, "c.json"));
+    REQUIRE(editing.click(editing.center_of("history_resolve_value")));
+    editing.type("mine");
+    REQUIRE(editing.click(editing.center_of("history_resolve_use_value")));
+    editing.tick();
+    const auto c_parsed = json::parse(read_shared_file(a.root, "c.json"));
+    REQUIRE(c_parsed.ok());
+    CHECK(json::string_at(c_parsed.value(), "val") == "mine");
+    CHECK(text_of(editing, "history_conflicts_mode") == "Conflicts");
+    CHECK(std::any_of(editing.panels->console().begin(), editing.panels->console().end(),
+                      [](const editor::ConsoleLine& line) {
+                          return line.text.starts_with("> history.resolve ") &&
+                                 line.text.find(R"("value":"mine")") != std::string::npos;
+                      }));
+
+    REQUIRE(editing.click(editing.center_of("history_changes_mode")));
+    editing.tick();
+    CHECK(
+        std::any_of(editing.panels->history_rows().begin(), editing.panels->history_rows().end(),
+                    [](const editor::HistoryRow& row) { return row.label == "history.resolve"; }));
+}
+
+TEST_CASE("the History tab shows superseded resolutions as dimmed notes") {
+    auto now = std::make_shared<std::int64_t>(1795352703120);
+    SharedRecording a("editor_history_sup_a", "m1111111", "s1", "desk-a", now);
+    SharedRecording b("editor_history_sup_b", "m2222222", "s2", "desk-b", now);
+    Editing editing(a.root, a.recorder.get());
+    editing.session->set_client("editor");
+
+    record_shared_json_pair(a, b, "sup.json", R"({"val":"base"})", R"({"val":"a"})",
+                            R"({"val":"b"})", now);
+    sync_history_stores(b.root, a.root);
+    sync_history_stores(a.root, b.root);
+    REQUIRE(a.recorder->apply_shared().ok());
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    const command::Reply a_list = editing.session->call("history.conflicts", json::Object{});
+    REQUIRE(a_list.ok);
+    const json::Array& conflicts = a_list.value.find("conflicts")->as_array();
+    REQUIRE(conflicts.size() == 1);
+    const std::string cid = json::string_at(conflicts[0], "id");
+    const std::string mine_entry = json::string_at(conflicts[0], "mine_entry");
+    const std::string theirs_entry = json::string_at(conflicts[0], "theirs_entry");
+    const std::int64_t a_n = a.recorder->last_number();
+
+    *now += 2000;
+    const command::Reply a_resolved =
+        editing.session->call("history.resolve", json::Object{{"conflict", cid}, {"take", "mine"}});
+    REQUIRE_MESSAGE(a_resolved.ok, a_resolved.message);
+
+    *now += 2000;
+    slash::history::EntryInput res_b;
+    res_b.client = "claude-code";
+    res_b.command = "history.resolve";
+    res_b.files.push_back({"sup.json", R"({"val":"b"})", R"({"val":"win-b"})"});
+    res_b.resolves = {cid, mine_entry, theirs_entry};
+    res_b.seen_override = {{"m1111111/s1", a_n}};
+    write_shared_file(b.root, "sup.json", R"({"val":"win-b"})");
+    REQUIRE(b.recorder->record(res_b).ok());
+
+    sync_history_stores(b.root, a.root);
+    const auto applied = a.recorder->apply_shared();
+    REQUIRE(applied.ok());
+    REQUIRE(applied.value().superseded.size() == 1);
+
+    open_history(editing);
+    REQUIRE(editing.click(editing.center_of("history_conflicts_mode")));
+    editing.tick();
+    const command::Reply after_sup = editing.session->call("history.conflicts", json::Object{});
+    REQUIRE(after_sup.ok);
+    REQUIRE(after_sup.value.find("superseded")->as_array().size() == 1);
+    REQUIRE(exists(editing, "history_superseded_0"));
+    const world::World& panels = *editing.panels->world();
+    const std::string note =
+        panels.ecs().get<world::Label>(panels.find("history_superseded_0")).text;
+    CHECK(note.find(cid.substr(0, 8)) != std::string::npos);
+    CHECK(panels.ecs()
+              .get<world::Widget>(panels.find("history_superseded_0"))
+              .theme_colors.at("font_color") == editor::kDimColor);
+}

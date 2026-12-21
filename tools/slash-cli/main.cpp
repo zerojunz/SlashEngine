@@ -305,6 +305,16 @@ Usage:
                                      "before restoring <label>"; refuses while a session runs
       --path <p>                     Only this path (repeat for more)
       --dry-run                      Say what would change and change nothing
+  slash-cli history resolve <file>   Rebuild one file cleanly from history (no conflict markers);
+                                     refuses if history still has an open conflict on it or a
+                                     live session holds that scene
+      --dry-run                      Check what would be written and write nothing
+  slash-cli history compact --before <date>
+                                     Delete old intermediate objects before <date> (YYYY-MM-DD,
+                                     UTC time, or duration), keeping snapshots, recent entries,
+                                     open conflicts, and each file's latest version; refuses while
+                                     a session runs
+      --dry-run                      Report what would be deleted and delete nothing
   slash-cli init [dir]               Set a project up for Claude Code, Codex, Cursor, opencode,
                                      Antigravity, Hermes Agent and OpenClaw
       --force                        Replace files that already exist
@@ -3367,16 +3377,19 @@ int print_history_error(const slash::Error& error) {
 }
 
 int cmd_history(const std::vector<std::string>& args) {
-    if (args.empty() ||
-        (args[0] != "log" && args[0] != "show" && args[0] != "snapshot" && args[0] != "restore")) {
-        return usage_error(R"(history needs "log", "show", "snapshot" or "restore")");
+    if (args.empty() || (args[0] != "log" && args[0] != "show" && args[0] != "snapshot" &&
+                         args[0] != "restore" && args[0] != "resolve" && args[0] != "compact")) {
+        return usage_error(
+            R"(history needs "log", "show", "snapshot", "restore", "resolve" or "compact")");
     }
     const std::string& what = args[0];
     std::string project = ".";
     json::Object params;
     std::vector<std::string> paths;
     std::string name;
+    std::string before_text;
     bool have_name = false;
+    bool have_before = false;
     bool dry_run = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& arg = args[i];
@@ -3399,10 +3412,15 @@ int cmd_history(const std::vector<std::string>& args) {
             params["values"] = false;
         } else if (what == "restore" && arg == "--path" && has_value) {
             paths.emplace_back(args[++i]);
-        } else if (what == "restore" && arg == "--dry-run") {
+        } else if ((what == "restore" || what == "resolve" || what == "compact") &&
+                   arg == "--dry-run") {
             dry_run = true;
-        } else if ((what == "show" || what == "snapshot" || what == "restore") && !have_name &&
-                   !arg.starts_with("--")) {
+        } else if (what == "compact" && arg == "--before" && has_value) {
+            before_text = args[++i];
+            have_before = true;
+        } else if ((what == "show" || what == "snapshot" || what == "restore" ||
+                    what == "resolve") &&
+                   !have_name && !arg.starts_with("--")) {
             name = arg;
             have_name = true;
         } else {
@@ -3420,14 +3438,47 @@ int cmd_history(const std::vector<std::string>& args) {
         what == "snapshot") {
         return usage_error("history snapshot's label is at most 200 characters");
     }
-    if (!have_name && what != "log") {
+    if (!have_name && what != "log" && what != "compact") {
         if (what == "show") {
             return usage_error("history show needs a change or entry ID");
         }
         if (what == "snapshot") {
             return usage_error(R"(history snapshot needs a label, as "<label>")");
         }
+        if (what == "resolve") {
+            return usage_error("history resolve needs a file path");
+        }
         return usage_error("history restore needs a snapshot");
+    }
+    if (what == "resolve") {
+        const command::Reply resolved = command::resolve_project_file(project, name, dry_run);
+        if (!resolved.ok) {
+            print(error_json(resolved));
+            return kExitFailure;
+        }
+        print(resolved.value);
+        return kExitOk;
+    }
+    if (what == "compact") {
+        if (!have_before || before_text.empty()) {
+            return usage_error("history compact needs --before <date>");
+        }
+        std::string normalized = before_text;
+        if (normalized.size() == 10 && normalized[4] == '-' && normalized[7] == '-') {
+            normalized += "T00:00:00.000Z";
+        }
+        const auto parsed_before = command::work::parse_since(normalized);
+        if (!parsed_before) {
+            return usage_error("--before: " + parsed_before.error().message);
+        }
+        const command::Reply compacted =
+            command::compact_project_history(project, parsed_before.value(), dry_run);
+        if (!compacted.ok) {
+            print(error_json(compacted));
+            return kExitFailure;
+        }
+        print(compacted.value);
+        return kExitOk;
     }
     auto opened =
         slash::server::open_history_recorder(project, {}, slash::server::HistoryWriter::Call);

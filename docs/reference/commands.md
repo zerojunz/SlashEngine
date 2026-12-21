@@ -109,7 +109,7 @@ as `entity.get`, reject it as an unknown param.
 | Run | [`step`](#step), [`run.until`](#rununtil), [`play`](#play), [`pause`](#pause) |
 | Replays | [`replay.record`](#replayrecord), [`replay.stop`](#replaystop), [`replay.run`](#replayrun), [`replay.seek`](#replayseek) |
 | Tests | [`test.run`](#testrun), [`playtest.run`](#playtestrun) |
-| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.diff`](#historydiff), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.snapshot`](#historysnapshot), [`history.restore`](#historyrestore), [`history.revert`](#historyrevert) |
+| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.diff`](#historydiff), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.snapshot`](#historysnapshot), [`history.restore`](#historyrestore), [`history.revert`](#historyrevert), [`history.conflicts`](#historyconflicts), [`history.resolve`](#historyresolve) |
 | Work | [`work.feed`](#workfeed), [`work.digest`](#workdigest), [`work.checkpoint`](#workcheckpoint), [`work.checkpoints`](#workcheckpoints), [`work.compare`](#workcompare), [`work.view`](#workview), [`work.timeline`](#worktimeline), [`work.report`](#workreport), [`work.plan`](#workplan), [`work.pause`](#workpause), [`work.resume`](#workresume), [`work.note`](#worknote) |
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
@@ -7802,11 +7802,12 @@ entry and the first `redo` entry are next. No params. Needs: `read`.
 
 ### history.log
 
-The project's [history](history.md) changes newest first: each change's short `id`, first entry's
-`time`, last entry's `until`, `client`, `label`, number of `entries`, entities `added`, `removed`
-and `changed` (distinct entity IDs over the change), and up to 20 `entities` and `files` touched,
-sorted, with `file_count` giving how many files when there are more than 20. The scanning
-session's waiting outside edits are recorded first. Needs: `read`.
+The project's [history](history.md) changes newest first: each change's short `id`, `writer`
+(`<machine>/<session>`), `machine` (human-readable machine name when recorded, else the 8-hex
+machine ID prefix), first entry's `time`, last entry's `until`, `client`, `label`, number of
+`entries`, entities `added`, `removed` and `changed` (distinct entity IDs over the change), and up
+to 20 `entities` and `files` touched, sorted, with `file_count` giving how many files when there
+are more than 20. The scanning session's waiting outside edits are recorded first. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -7925,13 +7926,17 @@ counts or `scene_count` giving the totals.
 ### history.status
 
 What the project's history store holds: `mode` (`local` or `shared`), the project-relative store
-folder `dir`, counts of `writers`, `changes`, `entries` and `snapshots`, `bytes` the store holds,
-and `open_change` (`id`, `label`, `entries`) or null when the session has no open change. No
-params. Needs: `read`. In `slash-cli call`, whose calls share one writer, `open_change` is that
-writer's change while its last entry is under 3 seconds old.
+folder `dir`, this machine's name `machine` (from `machine.json` or the short 8-hex ID) and
+machine ID `machine_id`, counts of
+`writers`, `changes`, `entries` and `snapshots`, `bytes` the store holds,
+`teammates_waiting` (teammates' unapplied entries in shared mode, always `0` in local mode),
+`open_conflicts` (unresolved shared conflicts, always `0` in local mode), and `open_change` (`id`,
+`label`, `entries`) or null when the session has no open change. No params. Needs: `read`. In
+`slash-cli call`, whose calls share one writer, `open_change` is that writer's change while its
+last entry is under 3 seconds old.
 
 ```json
-{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"snapshots":1,"writers":1}
+{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"machine":"m1","machine_id":"m1","mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"open_conflicts":0,"snapshots":1,"teammates_waiting":0,"writers":1}
 ```
 
 ### history.label
@@ -8042,6 +8047,49 @@ suggests `include_later` only when a conflict has later entries. Needs: `edit`, 
 `reverted` lists the reverted entries' short IDs newest first, `scenes` the scene paths changed
 (`""` for the session's unsaved world) and `files` the other project paths written or removed.
 Reverting a revert puts the change back.
+
+### history.conflicts
+
+Open shared-history conflicts and superseded resolutions for the project. Empty in local mode or
+when no conflicts exist; fails with `"history is off for this session"` when history is off. Large
+`base`, `mine` and `theirs` values are cut to 4,096 bytes. Needs: `read`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | | Only conflicts for this project file path |
+
+```json
+{"conflicts":[],"superseded":[]}
+```
+
+Each item in `conflicts` has `id`, `kind` (`field`, `json`, `text`, `binary` or `delete`), `path`,
+`scene`, `entity`, `component`, `pointer`, `at`, `base`, `mine`, `theirs`, `mine_entry`,
+`theirs_entry`, `mine_client`, `theirs_client`, `mine_machine` and `theirs_machine`. Each item in
+`superseded` has `conflict`, `winner_entry`, `winner_writer`, `winner_time`, `loser_entry`,
+`loser_writer` and `loser_time`.
+
+### history.resolve
+
+Resolves an open shared-history conflict using `mine`, `theirs`, or an explicit value, recording a
+resolution entry that covers both conflicting sides so teammates converge. Give `take` or `value`,
+not both: `take` treats `"mine"` and `"theirs"` as choices and any other JSON value as an explicit
+replacement, while `value` always treats its argument as a literal value (so a string field can be
+resolved to `"mine"` or `"theirs"`). Text conflicts accept `"mine"`, `"theirs"`, or a string;
+binary and delete conflicts accept only `"mine"` or `"theirs"`. Unknown or ambiguous conflict IDs
+fail with `-32002` (with `matches` on ambiguity). Supports `dry_run`. Needs: `edit`, `filesystem`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `conflict` | string, required | | The open conflict's ID, or any unique prefix of 4 or more hex digits |
+| `take` | any | | `"mine"`, `"theirs"`, or an explicit JSON/string replacement value |
+| `value` | any | | An explicit literal value (mutually exclusive with `take`), so string values like `"mine"` or `"theirs"` are unambiguous |
+
+```json
+{"choice":"theirs","conflict":"0123…","entry":"abcd…","kind":"json","path":"config.json","remaining_conflicts":0}
+```
+
+`choice` is `"mine"`, `"theirs"` or `"value"`; `entry` is the recorded resolution entry's ID (or
+`null` when nothing was recorded, such as on a dry run).
 
 ## Work
 

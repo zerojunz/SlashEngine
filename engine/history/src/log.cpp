@@ -37,6 +37,7 @@ struct ChangeLog::Progress {
     struct Seen {
         std::uint64_t epoch = 0;
         std::size_t lines = 0;
+        std::string machine_name;
         std::map<std::int64_t, std::string> first_times;
         std::map<std::int64_t, std::string> labels;
     };
@@ -44,6 +45,19 @@ struct ChangeLog::Progress {
 };
 
 namespace {
+
+std::string resolved_machine_name(const Writer& writer, const std::string& recorded) {
+    return recorded.empty() ? short_machine_name(writer.machine) : recorded;
+}
+
+void note_last_n(std::map<std::string, std::int64_t>& last_n, const std::string& key,
+                 const json::Value& line) {
+    const json::Value* n = line.find("n");
+    if (n != nullptr && n->is_int()) {
+        auto& slot = last_n[key];
+        slot = std::max(slot, n->as_int());
+    }
+}
 
 std::int64_t change_number(const json::Value& line) {
     const json::Value* change = line.find("change");
@@ -78,6 +92,7 @@ std::shared_ptr<ChangeLog> build_change_log(std::vector<Store::LoggedWriter>& lo
     auto progress = std::make_shared<ChangeLog::Progress>();
     std::vector<Collected> changes;
     std::vector<std::string> ids;
+    std::map<std::string, std::int64_t> last_n;
     for (Store::LoggedWriter& logged : logs) {
         SLASH_ASSERT(logged.start == 0, "a change log is made whole from each log's first line");
         const Writer& writer = logged.writer;
@@ -91,7 +106,14 @@ std::shared_ptr<ChangeLog> build_change_log(std::vector<Store::LoggedWriter>& lo
             if (!line.is_object()) {
                 continue;
             }
+            if (seen.machine_name.empty()) {
+                const std::string recorded = json::string_at(line, "machine_name");
+                if (!recorded.empty()) {
+                    seen.machine_name = sanitize_machine_name(recorded);
+                }
+            }
             if (const std::string* id = entry_id(line)) {
+                note_last_n(last_n, key, line);
                 const std::int64_t number = change_number(line);
                 auto [it, inserted] = change_index.emplace(number, changes.size());
                 if (inserted) {
@@ -115,8 +137,10 @@ std::shared_ptr<ChangeLog> build_change_log(std::vector<Store::LoggedWriter>& lo
                 seen.labels[label->change] = *label->text;
             }
         }
+        const std::string machine = resolved_machine_name(writer, seen.machine_name);
         for (std::size_t i = first_change; i < changes.size(); ++i) {
             Change& change = changes[i].change;
+            change.machine = machine;
             const auto label = seen.labels.find(change.number);
             if (label != seen.labels.end()) {
                 change.label = label->second;
@@ -131,6 +155,7 @@ std::shared_ptr<ChangeLog> build_change_log(std::vector<Store::LoggedWriter>& lo
     for (Collected& collected : changes) {
         made->changes.push_back(std::move(collected.change));
     }
+    made->last_n = std::move(last_n);
     made->entry_count = static_cast<std::int64_t>(ids.size());
     made->ids = ShortIds(std::move(ids));
     for (const Store::LoggedWriter& logged : logs) {
@@ -179,7 +204,27 @@ void apply_line(ChangeLog& log, Batch& batch, ChangeLog::Progress::Seen& seen, c
     if (!line.is_object()) {
         return;
     }
+    if (seen.machine_name.empty()) {
+        const std::string recorded = json::string_at(line, "machine_name");
+        if (!recorded.empty()) {
+            const std::string clean = sanitize_machine_name(recorded);
+            if (!clean.empty()) {
+                seen.machine_name = clean;
+                for (Collected& item : batch.changes) {
+                    if (item.key == key) {
+                        item.change.machine = clean;
+                    }
+                }
+                for (Change& item : log.changes) {
+                    if (item.writer == writer) {
+                        item.machine = clean;
+                    }
+                }
+            }
+        }
+    }
     if (const std::string* id = entry_id(line)) {
+        note_last_n(log.last_n, key, line);
         const std::int64_t number = change_number(line);
         batch.ids.push_back(*id);
         ++log.entry_count;
@@ -201,6 +246,7 @@ void apply_line(ChangeLog& log, Batch& batch, ChangeLog::Progress::Seen& seen, c
         }
         Collected collected;
         collected.change.writer = writer;
+        collected.change.machine = resolved_machine_name(writer, seen.machine_name);
         collected.change.number = number;
         collected.first_time = json::string_at(line, "time");
         collected.key = key;

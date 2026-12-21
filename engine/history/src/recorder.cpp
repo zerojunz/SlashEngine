@@ -5,6 +5,7 @@
 #include "slash/core/log.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/core/time.hpp"
+#include "slash/history/log.hpp"
 #include "slash/platform/process.hpp"
 
 #include <algorithm>
@@ -67,6 +68,29 @@ std::optional<std::int64_t> parse_utc_time(std::string_view text) {
     return (seconds * 1000) + *millis;
 }
 
+std::string resolve_machine_name(const RecorderOptions& options, const std::string& state_dir) {
+    if (!options.machine_name.empty()) {
+        const std::string clean = sanitize_machine_name(options.machine_name);
+        if (!clean.empty()) {
+            return clean;
+        }
+    }
+    if (platform::exists(join_path(state_dir, "machine.json"))) {
+        auto info = machine_info(state_dir);
+        if (info && info.value().id == options.writer.machine) {
+            return info.value().name;
+        }
+    }
+    const std::string home = platform::slash_home();
+    if (!home.empty() && platform::exists(join_path(home, "machine.json"))) {
+        auto info = machine_info(home);
+        if (info && info.value().id == options.writer.machine) {
+            return info.value().name;
+        }
+    }
+    return short_machine_name(options.writer.machine);
+}
+
 }
 
 Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
@@ -83,6 +107,7 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
         return opened.error();
     }
     std::unique_ptr<Recorder> recorder(new Recorder(std::move(options), std::move(opened).value()));
+    recorder->machine_name_ = resolve_machine_name(recorder->options_, recorder->state_dir());
     auto lines = recorder->store_.read_log(recorder->options_.writer);
     if (!lines) {
         return lines.error();
@@ -289,7 +314,38 @@ std::int64_t Recorder::now() const {
     return options_.clock ? options_.clock() : system_now();
 }
 
-Result<json::Value> Recorder::take_seen() {
+Result<json::Value> Recorder::take_seen(bool applied_only) {
+    (void)applied_only;
+    if (options_.settings.mode == Settings::Mode::Shared) {
+        refresh_shared_state_cache();
+        auto writers = store_.writers();
+        if (!writers) {
+            return writers.error();
+        }
+        json::Object seen;
+        const std::string self_key = options_.writer.key();
+        for (const Writer& writer : writers.value()) {
+            const std::string key = writer.key();
+            if (key == self_key) {
+                continue;
+            }
+            if (writer.machine != options_.writer.machine) {
+                const auto applied = shared_applied_cache_.find(key);
+                if (applied != shared_applied_cache_.end() && applied->second > 0) {
+                    seen[key] = applied->second;
+                }
+                continue;
+            }
+            auto last = store_.last_n(writer);
+            if (!last) {
+                return last.error();
+            }
+            if (const auto& last_n = last.value(); last_n.has_value()) {
+                seen[key] = *last_n;
+            }
+        }
+        return json::Value(std::move(seen));
+    }
     const std::int64_t time = now();
     if (seen_checked_ && time >= seen_checked_ms_ && time - seen_checked_ms_ < kSeenRefreshMs) {
         return seen_;
@@ -392,7 +448,8 @@ Result<void> Recorder::inline_world(json::Value& root) {
 }
 
 Result<std::string> Recorder::record_entry(const EntryInput& input,
-                                           std::map<std::string, std::string>* after_hashes) {
+                                           std::map<std::string, std::string>* after_hashes,
+                                           bool applied_seen_only) {
     const std::int64_t now_ms = now();
     const bool held = held_client_.has_value() && input.client == *held_client_;
     std::int64_t change_no = 0;
@@ -406,25 +463,53 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     const std::int64_t n = next_n_ + 1;
 
     json::Object body;
+    const std::string time_text = slash::format_utc_time(now_ms);
     body["n"] = n;
-    body["time"] = slash::format_utc_time(now_ms);
+    body["time"] = time_text;
     body["client"] = input.client;
     body["change"] = change_no;
     body["command"] = input.command;
     body["params"] = input.params;
-    auto seen = take_seen();
+    auto seen = take_seen(applied_seen_only);
     if (!seen) {
         return seen.error();
     }
     json::Object moved;
     for (const auto& [key, last] : seen.value().as_object()) {
         const auto written = seen_written_.find(key);
-        if (written == seen_written_.end() || written->second != last.as_int()) {
+        if (written == seen_written_.end() || last.as_int() > written->second) {
             moved[key] = last;
         }
     }
+    const std::string self_key = options_.writer.key();
+    for (const auto& [key, seq] : input.seen_override) {
+        if (key == self_key || seq <= 0) {
+            continue;
+        }
+        std::int64_t merged = seq;
+        if (const json::Value* existing = seen.value().find(key);
+            existing != nullptr && existing->is_int()) {
+            merged = std::max(merged, existing->as_int());
+        }
+        if (const auto written = seen_written_.find(key); written != seen_written_.end()) {
+            merged = std::max(merged, written->second);
+        }
+        moved[key] = merged;
+    }
     if (!moved.empty()) {
         body["seen"] = json::Value(moved);
+    }
+    if (n == 1 && !machine_name_.empty() &&
+        machine_name_ != short_machine_name(options_.writer.machine)) {
+        body["machine_name"] = machine_name_;
+    }
+    if (!input.resolves.empty()) {
+        json::Array resolves;
+        resolves.reserve(input.resolves.size());
+        for (const std::string& id : input.resolves) {
+            resolves.emplace_back(id);
+        }
+        body["resolves"] = json::Value(std::move(resolves));
     }
     if (!input.world.empty()) {
         json::Value world = input.world.to_json();
@@ -490,7 +575,10 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
         return appended.error();
     }
     for (const auto& [key, last] : moved) {
-        seen_written_[key] = last.as_int();
+        const auto written = seen_written_.find(key);
+        if (written == seen_written_.end() || last.as_int() > written->second) {
+            seen_written_[key] = last.as_int();
+        }
     }
     next_n_ = n;
     last_change_ = std::max(last_change_, change_no);
@@ -501,6 +589,15 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     open_client_ = input.client;
     client_latest_[input.client] = change_no;
     last_entry_ms_ = now_ms;
+    RecordedEntry recorded;
+    recorded.id = digest;
+    recorded.n = n;
+    recorded.time = time_text;
+    for (const auto& [key, seq] : seen_written_) {
+        recorded.view[key] = seq;
+    }
+    recorded.view[self_key] = n;
+    last_recorded_ = std::move(recorded);
     return digest;
 }
 
@@ -683,7 +780,7 @@ Result<std::vector<std::string>> Recorder::scan_locked(FileIndex& index, std::si
             }
             *new_objects += fresh.size();
         }
-        auto recorded = record_entry(input, nullptr);
+        auto recorded = record_entry(input, nullptr, true);
         if (!recorded) {
             return recorded.error();
         }
@@ -760,6 +857,147 @@ void Recorder::release() noexcept {
 
 void Recorder::keep_lock(platform::FileLock lock) {
     kept_locks_.push_back(std::move(lock));
+}
+
+void Recorder::invalidate_seen_cache() noexcept {
+    seen_checked_ = false;
+    seen_checked_ms_ = 0;
+    seen_cache_.clear();
+    shared_state_checked_ = false;
+}
+
+void Recorder::invalidate_shared_state_cache() noexcept {
+    shared_state_checked_ = false;
+}
+
+Result<ApplyReport> Recorder::apply_shared(bool blocking_lock) {
+    last_shared_sync_ms_ = now();
+    if (paused_ || options_.settings.mode != Settings::Mode::Shared) {
+        return ApplyReport{};
+    }
+    ApplyOptions apply_options;
+    apply_options.blocking_lock = blocking_lock;
+    apply_options.own_writer = options_.writer.key();
+    apply_options.local_machine = options_.writer.machine;
+    apply_options.ignore_prefixes = options_.settings.ignore;
+    apply_options.store_dir_rel = options_.settings.dir;
+    auto applied =
+        history::apply_shared(options_.project_root, store_, options_.settings, apply_options);
+    if (applied && !applied.value().lock_busy) {
+        shared_state_checked_ = false;
+        if (applied.value().applied_entries > 0) {
+            invalidate_seen_cache();
+        }
+    }
+    return applied;
+}
+
+Result<ApplyReport> Recorder::maybe_apply_shared(bool blocking_lock, bool force) {
+    if (paused_ || options_.settings.mode != Settings::Mode::Shared) {
+        return ApplyReport{};
+    }
+    const std::int64_t time = now();
+    if (!force && last_shared_sync_ms_.has_value() && time >= *last_shared_sync_ms_ &&
+        time - *last_shared_sync_ms_ < kScanIntervalMs) {
+        return ApplyReport{};
+    }
+    auto change_log = read_change_log(store_);
+    if (!change_log) {
+        return change_log.error();
+    }
+    refresh_shared_state_cache();
+    if (!has_remote_waiting(*change_log.value())) {
+        last_shared_sync_ms_ = time;
+        return ApplyReport{};
+    }
+    return apply_shared(blocking_lock);
+}
+
+void Recorder::refresh_shared_state_cache() const {
+    const std::string state_file = shared_state_path(options_.project_root);
+    const std::optional<platform::FileStamp> stamp = platform::file_stamp(state_file);
+    if (!shared_state_checked_ || !(stamp == shared_state_stamp_)) {
+        if (stamp.has_value()) {
+            auto loaded = load_shared_state(state_file);
+            if (loaded) {
+                shared_applied_cache_ = std::move(loaded.value().applied);
+                shared_open_conflicts_cache_ =
+                    static_cast<std::int64_t>(loaded.value().conflicts.size());
+            } else {
+                shared_applied_cache_.clear();
+                shared_open_conflicts_cache_ = 0;
+            }
+        } else {
+            shared_applied_cache_.clear();
+            shared_open_conflicts_cache_ = 0;
+        }
+        shared_state_stamp_ = stamp;
+        shared_state_checked_ = true;
+    }
+}
+
+bool Recorder::has_remote_waiting(const ChangeLog& change_log) const {
+    const std::string self_key = options_.writer.key();
+    return std::ranges::any_of(change_log.last_n, [&](const auto& item) {
+        const auto& [writer_key, max_n] = item;
+        if (writer_key == self_key) {
+            return false;
+        }
+        const std::size_t slash = writer_key.find('/');
+        const std::string_view machine = slash == std::string::npos
+                                             ? std::string_view(writer_key)
+                                             : std::string_view(writer_key).substr(0, slash);
+        if (machine == options_.writer.machine) {
+            return false;
+        }
+        const auto found = shared_applied_cache_.find(writer_key);
+        const std::int64_t applied_n = found == shared_applied_cache_.end() ? 0 : found->second;
+        return max_n > applied_n;
+    });
+}
+
+SharedStatus Recorder::shared_status(const ChangeLog& change_log) const {
+    SharedStatus out;
+    if (options_.settings.mode != Settings::Mode::Shared) {
+        return out;
+    }
+    refresh_shared_state_cache();
+    out.open_conflicts = shared_open_conflicts_cache_;
+
+    const std::string self_key = options_.writer.key();
+    std::map<std::string, std::int64_t> waiting_writers;
+    for (const auto& [writer_key, max_n] : change_log.last_n) {
+        if (writer_key == self_key) {
+            continue;
+        }
+        const std::size_t slash = writer_key.find('/');
+        const std::string_view machine = slash == std::string::npos
+                                             ? std::string_view(writer_key)
+                                             : std::string_view(writer_key).substr(0, slash);
+        if (machine == options_.writer.machine) {
+            continue;
+        }
+        const auto found = shared_applied_cache_.find(writer_key);
+        const std::int64_t applied_n = found == shared_applied_cache_.end() ? 0 : found->second;
+        if (max_n > applied_n) {
+            waiting_writers.emplace(writer_key, applied_n);
+        }
+    }
+    if (!waiting_writers.empty()) {
+        for (const Change& change : change_log.changes) {
+            const auto found = waiting_writers.find(change.writer.key());
+            if (found == waiting_writers.end()) {
+                continue;
+            }
+            for (const Entry& entry : change.entries) {
+                const json::Value* n = entry.line.find("n");
+                if (n != nullptr && n->is_int() && n->as_int() > found->second) {
+                    ++out.teammates_waiting;
+                }
+            }
+        }
+    }
+    return out;
 }
 
 void Recorder::pause() noexcept {

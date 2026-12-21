@@ -7,7 +7,7 @@ revert history with. The editor shows the same history in its
 [History tab](editor.md#history). The full design (revert, snapshots, shared history and the
 editor's History tab) is in [project-history.md](../project-history.md).
 
-Status: current · Updated: 2026-12-17
+Status: current · Updated: 2026-12-21
 
 ## What is recorded
 
@@ -215,20 +215,22 @@ that don't parse or whose process is gone.
 
 ## Commands
 
-The eight commands are served like every other command; full params and examples are in
+The ten commands are served like every other command; full params and examples are in
 [commands.md](commands.md#history). Every one calls `maybe_scan()` first and fails with "history is
 off for this session" when the session has no recorder.
 
 | Command | Does | Needs |
 | --- | --- | --- |
-| [`history.log`](commands.md#historylog) | Changes newest first, with ID, time, until, client, label, entry and entity counts, and up to 20 entities and files. Filters: `client`, `entity`, `path`, `since`; pages with `limit` (20) and `before`. `snapshots: true` lists snapshots and dropped worlds instead | `read` |
-| [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary, and each entry's command, params, world change and each file's line diff with its before and after sizes (`full: true` adds the text of a side that is small UTF-8 text). `values: false` leaves `$object` references and lists file paths only. Or a snapshot (`snapshot`): its `history.log` item and first 100 paths, and with `frame: true` its picture as `png` | `read` |
+| [`history.log`](commands.md#historylog) | Changes newest first, with ID, time, until, client, `writer`, `machine`, label, entry and entity counts, and up to 20 entities and files. Filters: `client`, `entity`, `path`, `since`; pages with `limit` (20) and `before`. `snapshots: true` lists snapshots and dropped worlds instead | `read` |
+| [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary (including `writer` and `machine`), and each entry's command, params, world change and each file's line diff with its before and after sizes (`full: true` adds the text of a side that is small UTF-8 text). `values: false` leaves `$object` references and lists file paths only. Or a snapshot (`snapshot`): its `history.log` item and first 100 paths, and with `frame: true` its picture as `png` | `read` |
 | [`history.diff`](commands.md#historydiff) | What differs between two snapshots (or a snapshot and now), or sums the entries between two entries or changes; `values` gives each changed pointer's before and after | `read` |
-| [`history.status`](commands.md#historystatus) | Mode, folder, writers, changes, entries, snapshots, bytes and the open change (`id`, `label`, `entries`) or null | `read` |
+| [`history.status`](commands.md#historystatus) | Mode, folder, `machine`, `machine_id`, writers, changes, entries, snapshots, bytes, `teammates_waiting`, `open_conflicts` and the open change (`id`, `label`, `entries`) or null | `read` |
 | [`history.label`](commands.md#historylabel) | Names the calling client's latest change in this session (1 to 200 characters); fails when the client has recorded nothing in this session | `edit` |
 | [`history.snapshot`](commands.md#historysnapshot) | Keeps the project (tracked files, the open world even when unsaved, and a frame fitting 480x480 px unless `frame` is false) under a 1 to 200 character `label`; refused inside a batch | `edit` |
 | [`history.restore`](commands.md#historyrestore) | Puts a snapshot (or a dropped world) back, its files and its world, as one entry and one undo step; `paths` limits it to some files; refused while another session has open a scene it would write | `edit`, `filesystem` |
 | [`history.revert`](commands.md#historyrevert) | Reverses a change or entry on the project as it is now, as one undo step; refuses with conflicts and the later entries that block them (`include_later` reverts those first); `dry_run` reports what it would do | `edit`, `filesystem` |
+| [`history.conflicts`](commands.md#historyconflicts) | Lists open shared-history conflicts and superseded resolutions (empty in local mode; fails with `"history is off for this session"` when history is off) | `read` |
+| [`history.resolve`](commands.md#historyresolve) | Resolves an open shared-history conflict with `take` (`"mine"`, `"theirs"`, or replacement value) or explicit literal `value`, recording a resolution entry covering both sides | `edit`, `filesystem` |
 
 `history.show`'s `diff` is a unified diff with 3 lines of context over text, else `"binary"`
 (when a side has a NUL byte or isn't UTF-8) or `"too_large"` (a side over 256 KiB). A stored
@@ -514,6 +516,44 @@ session of the same writer made (`world.restore` edits the world and doesn't rep
 (unlike git), two insertions at the same place conflict, and a file deleted on one side and
 changed on the other is a whole-file conflict.
 
+## Shared history
+
+With `"mode": "shared"` in `project.json`'s `history` object, the store lives in `history/` inside
+the project so plain file sync (git, a sync service or a network share) merges two machines' stores
+by keeping every writer's append-only log and content-addressed objects. Machine-local state
+(`.slash/history-state/shared.json`) tracks each writer's applied entry count, the last causal
+setter per resource, open conflicts and superseded resolutions, guarded under the same `index.lock`
+as the file index.
+
+- **Causal ordering:** readers reconstruct each entry's full causal view by carrying forward every
+  writer's highest seen `n` along its log. Unapplied entries from other writers are ordered
+  topologically by their causal views (breaking ties by `(time, writer, n)`), skipping teammates'
+  `draft` world edits while applying their saved `files` entries (including `scene.save`).
+- **Step 3 — idempotency:** if a file on disk (or a parsed JSON pointer) already holds an entry's
+  `after` value (for example after both machines ran `git pull`), the entry is marked applied and
+  its `last_set` updated without writing.
+- **Step 4 — order decides, else 3-way merge:** an entry whose causal view covers the resource's
+  `last_set` applies its `after` over the current value regardless of values. Two concurrent
+  entries merge three ways with `history::merge_files`: non-overlapping edits apply cleanly, while
+  overlapping edits keep the local value and record a conflict for `history.conflicts`. JSON/scene
+  entries attribute `last_set` per JSON Pointer so concurrent edits to different fields never block
+  each other.
+- **Resolution replay and tie-breaking:** `history.resolve` records a resolution entry carrying
+  `resolves` and a `seen_override` covering both conflicting entries, so it overrides both sides on
+  every machine. Two concurrent resolutions for the same conflict tie-break deterministically by
+  `(time, writer)` (the later wins everywhere; the loser is recorded in `superseded`).
+- **Startup and polling:** when a session opens a `shared` recorder, it scans for outside edits
+  before applying waiting teammate entries. Later polls (`maybe_scan` / `require_recorder`, at most
+  once a second with a non-blocking lock) apply newly arrived entries on the fast path.
+- **Open-scene sync:** when an applied teammate `scene.save` updates the session's open scene, a
+  clean world reloads; a world with unsaved edits merges the clean field changes in place and records
+  a conflict for any field with conflicting unsaved local edits, preserving unsaved local work.
+- **Machine names:** `machine.json` stores an optional `"name"` field (defaulting to the OS
+  hostname when short and clean, otherwise the 8-hex machine ID prefix), written once as
+  `machine_name` on a writer's first log entry and surfaced as `machine` in `history.log`,
+  `history.show` and `history.status` (alongside `machine_id`). Note that OS hostnames are written
+  to shared logs by default when clean; set `"name"` in `machine.json` to override it.
+
 ## From a terminal
 
 `slash-cli history` is the history from a shell, with no agent running ([cli](cli.md#history)).
@@ -533,6 +573,13 @@ nothing and prints the session's dry-run wrapper around `history.restore`'s repl
 unsaved world isn't kept by a terminal restore: only its files are put back, and the command warns
 on stderr that the entry records a world nothing keeps. `log` takes `--before <id>` to page past its
 `next`. `snapshot_files` and `restore_project` (`slash/command/history.hpp`) are what it calls.
+For shared projects, `slash-cli history resolve <file>` rebuilds a file cleanly from the merged
+history store (ignoring git conflict markers in the working copy), and
+`slash-cli history compact --before <date>` trims old unreferenced intermediate objects while
+keeping snapshots, entries at or after `<date>`, open conflicts and each tracked file's latest
+version. On a shared store, have teammates sync before running `compact` so older intermediate
+objects are only removed once everyone has caught up (offline teammates still skip missing
+intermediate objects when a later live entry covers them).
 
 ## Example
 
@@ -544,7 +591,11 @@ crate twice in separate changes: reverting the first move fails with a conflict 
 edit of the crate and of a text file, prints `history.diff` from the snapshot to now, and restores
 the snapshot as one undo step, which `undo` takes back. Last it ends the session and does what
 `slash-cli history snapshot` and `restore` do from a terminal: `snapshot_files` keeps the files,
-a file is changed and `restore_project` puts the snapshot back, keeping what it replaced.
+a file is changed and `restore_project` puts the snapshot back, keeping what it replaced. It then
+runs two `mode: "shared"` project copies (`desk-a` and `desk-b`) through non-overlapping merges,
+an overlapping conflict and `history.resolve`, convergence on both machines,
+`resolve_file_from_history` rebuilding a file corrupted with git conflict markers, and
+`compact_store` trimming an older intermediate object.
 
 [examples/editor](../../examples/editor/) ends in the editor's History tab: it lists the changes
 the example made, opens the newest and reverts it, keeps a snapshot with Enter in the label field,

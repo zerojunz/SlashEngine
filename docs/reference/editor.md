@@ -228,8 +228,10 @@ The Entities tab shows the open scene's entities again.
 The scene panel's History tab shows the project's [history](history.md): every change any
 session, editor or terminal made, and the snapshots kept. It is made only from the `history.*`
 commands, so it shows what an agent sees. While it is shown, its details take the entity
-inspector's place; another tab gives the inspector back. Two toggles pick its list: Changes, the
-one it first opens on, and Snapshots. The tab keeps the list last shown.
+inspector's place; another tab gives the inspector back. Two toggles pick Changes (the one it first
+opens on) or Snapshots, and a dedicated Conflicts toggle sits on its own row below them (visible
+in shared mode or when conflicts exist, showing `Conflicts (N)` when shared conflicts are open).
+The tab keeps the list last shown.
 
 **Changes** holds the changes newest first, each beside a strip of its client's color. A session
 records its changes under its client's name, or `agent` when it has none.
@@ -241,10 +243,12 @@ records its changes under its client's name, or `agent` when it has none.
 | `slash-cli` | Pale yellow |
 | Any other | One of eight, by a hash of its name (`editor::client_color`), so an agent keeps its color from run to run |
 
-A row's first line is the change's label. Its second is `<client> · <HH:MM:SS> · <n> entries`,
-then `· +<added> −<removed> ~<changed>` entities when any is not 0 and `· <n> files` when it
-touched files. Its tooltip gives the label in full, then up to 20 of its entities and up to 20 of
-its files. More shows the next page.
+A row's first line is the change's label. Its second is `<client> · <HH:MM:SS> · <n> entries`
+(or `<client> @ <machine> · <HH:MM:SS> · <n> entries` for a teammate's change, detected by
+comparing the entry's writer machine ID prefix against `machine_id` from `history.status`, falling
+back to `machine` names when either ID is absent), then `· +<added> −<removed> ~<changed>`
+entities when any is not 0 and `· <n> files` when it touched files. Its tooltip gives the label in
+full, then up to 20 of its entities and up to 20 of its files. More shows the next page.
 
 Clicking a change asks [`history.show`](commands.md#historyshow) once and shows its details:
 - the row's two lines and Revert change;
@@ -297,12 +301,28 @@ Clicking the open snapshot again asks nothing.
 Restore calls [`history.restore`](commands.md#historyrestore), as one undo step. The note says
 `Restored <label>` (a dropped world's label is `dropped: <scene>`), or in red why not: for
 example, another session has the scene open (it names that session's client), or
-`restores wait until the game stops playing`. A change and a snapshot are never open together:
-opening one closes the other.
+`restores wait until the game stops playing`. A change, a snapshot and a conflict are never open
+together: opening one closes the others.
+
+**Conflicts** lists open shared-history conflicts from
+[`history.conflicts`](commands.md#historyconflicts), showing each conflict's path, pointer or line
+range, kind and short ID. Clicking one shows its details in the inspector: path, kind, ID, `base`
+(when present), `mine` (with client and machine), and `theirs` (with client and machine), plus:
+- **Mine** and **Theirs** buttons, calling [`history.resolve`](commands.md#historyresolve) with
+  `take: "mine"` or `take: "theirs"`;
+- for `field`, `json` and `text` conflicts, a text field and **Use value** button (or Enter),
+  calling `history.resolve` with `value` (parsed as JSON for `field`/`json` when valid, otherwise
+  sent as a literal string, and always a string for `text` — so typing `mine` or `theirs` resolves
+  to that literal string).
+
+Any refusal from `history.resolve` shows in red in the conflict detail panel and the note. After a
+successful resolve, the conflict list and Changes feed refresh. When `history.conflicts` reports
+`superseded` resolutions, they appear below the list as dimmed notes.
 
 While the tab is shown, the editor asks [`history.status`](commands.md#historystatus) every
-`kHistoryPollTicks` ticks. It reads the list again only when the counts that call gives move, so
-another session's change shows within half a second at 60 ticks a second.
+`kHistoryPollTicks` ticks. It reads the list again only when the counts that call gives move
+(`entries`, `snapshots`, `changes`, `bytes`, `teammates_waiting` or `open_conflicts`), so another
+session's change or an arriving conflict shows within half a second at 60 ticks a second.
 
 The editor's own edits read the list at once, or at the next ask during a burst, so a burst costs
 at most two reads per poll interval. Attached to an agent's running game, only the poll reads it,

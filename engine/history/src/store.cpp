@@ -5,8 +5,11 @@
 
 #include "slash/core/sha256.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/platform/process.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +19,10 @@
 #include <random>
 #include <set>
 #include <utility>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 namespace slash::history {
 namespace {
@@ -921,7 +928,30 @@ const std::string& Store::dir() const noexcept {
 
 namespace {
 
-Result<std::string> read_machine_id(const std::string& path) {
+constexpr std::size_t kMaxMachineName = 64;
+
+std::string host_machine_name() {
+#if defined(_WIN32)
+    return sanitize_machine_name(platform::environment_variable("COMPUTERNAME"));
+#else
+    std::array<char, 256> buffer{};
+    if (::gethostname(buffer.data(), buffer.size() - 1) != 0) {
+        return {};
+    }
+    buffer.back() = '\0';
+    return sanitize_machine_name(buffer.data());
+#endif
+}
+
+std::string default_machine_name(std::string_view id) {
+    std::string host = host_machine_name();
+    if (!host.empty()) {
+        return host;
+    }
+    return short_machine_name(id);
+}
+
+Result<MachineInfo> read_machine_info(const std::string& path) {
     auto text = platform::read_file(path);
     if (!text) {
         return text.error();
@@ -935,15 +965,64 @@ Result<std::string> read_machine_id(const std::string& path) {
     if (machine == nullptr || !machine->is_string() || machine->as_string().empty()) {
         return make_error(ErrorCode::InvalidArgument, "machine.json has no machine ID");
     }
-    return machine->as_string();
+    MachineInfo info;
+    info.id = machine->as_string();
+    const json::Value* name = document.value().find("name");
+    if (name != nullptr && name->is_string()) {
+        info.name = sanitize_machine_name(name->as_string());
+    }
+    if (info.name.empty()) {
+        info.name = short_machine_name(info.id);
+    }
+    return info;
 }
 
 }
 
-Result<std::string> machine_id(std::string_view folder) {
+std::string short_machine_name(std::string_view id) {
+    return std::string(id.substr(0, std::min<std::size_t>(8, id.size())));
+}
+
+std::string sanitize_machine_name(std::string_view raw) {
+    const auto is_space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (!raw.empty() && is_space(raw.front())) {
+        raw.remove_prefix(1);
+    }
+    while (!raw.empty() && is_space(raw.back())) {
+        raw.remove_suffix(1);
+    }
+    if (raw.empty()) {
+        return {};
+    }
+    std::string out;
+    out.reserve(raw.size());
+    bool previous_dash = false;
+    for (const char c : raw) {
+        const auto ch = static_cast<unsigned char>(c);
+        if (ch < 0x20U || ch > 0x7EU) {
+            continue;
+        }
+        if (std::isalnum(ch) != 0 || c == '-' || c == '_' || c == '.') {
+            out.push_back(c);
+            previous_dash = false;
+        } else if (is_space(c) && !out.empty() && !previous_dash) {
+            out.push_back('-');
+            previous_dash = true;
+        }
+    }
+    while (!out.empty() && (out.back() == '.' || out.back() == '-')) {
+        out.pop_back();
+    }
+    if (out.empty() || out.size() > kMaxMachineName) {
+        return {};
+    }
+    return out;
+}
+
+Result<MachineInfo> machine_info(std::string_view folder) {
     const std::string path = join_path(folder, "machine.json");
     if (platform::exists(path)) {
-        return read_machine_id(path);
+        return read_machine_info(path);
     }
     if (!folder.empty()) {
         auto made = platform::create_directories(folder);
@@ -956,15 +1035,28 @@ Result<std::string> machine_id(std::string_view folder) {
         return lock.error();
     }
     if (platform::exists(path)) {
-        return read_machine_id(path);
+        return read_machine_info(path);
     }
-    const std::string id = random_hex(16);
+    MachineInfo info;
+    info.id = random_hex(16);
+    info.name = default_machine_name(info.id);
+    json::Object document;
+    document["machine"] = info.id;
+    document["name"] = info.name;
     auto written = write_atomic(
-        path, json::write(json::Value(json::Object{{"machine", id}}), json::Style::Compact) + "\n");
+        path, json::write(json::Value(std::move(document)), json::Style::Compact) + "\n");
     if (!written) {
         return written.error();
     }
-    return id;
+    return info;
+}
+
+Result<std::string> machine_id(std::string_view folder) {
+    auto info = machine_info(folder);
+    if (!info) {
+        return info.error();
+    }
+    return std::move(info).value().id;
 }
 
 }

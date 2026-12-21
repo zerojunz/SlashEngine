@@ -5,6 +5,9 @@
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/history/recorder.hpp"
+#include "slash/history/settings.hpp"
+#include "slash/history/shared.hpp"
+#include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
@@ -39,7 +42,8 @@ void print(const json::Value& value) {
     std::printf("%s\n", json::write(value, json::Style::Compact).c_str());
 }
 
-command::Reply invoke(command::Session& session, std::string_view name, std::string_view params) {
+command::Reply invoke(command::Session& session, std::string_view name,
+                      std::string_view params = "{}") {
     auto parsed = json::parse(params);
     return session.call(name, parsed.value());
 }
@@ -58,6 +62,45 @@ command::Reply report(command::Session& session, std::string_view name,
         }
     }
     return reply;
+}
+
+void copy_tree(const std::string& from, const std::string& to) {
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(from, ec)) {
+        if (ec) {
+            break;
+        }
+        const auto rel = std::filesystem::relative(entry.path(), from, ec);
+        if (ec) {
+            break;
+        }
+        const std::filesystem::path target = std::filesystem::path(to) / rel;
+        if (entry.is_directory()) {
+            std::filesystem::create_directories(target, ec);
+        } else if (entry.is_regular_file()) {
+            std::filesystem::create_directories(target.parent_path(), ec);
+            const bool copy = !std::filesystem::exists(target, ec) ||
+                              entry.file_size(ec) > std::filesystem::file_size(target, ec);
+            if (copy && !ec) {
+                std::filesystem::copy_file(entry.path(), target,
+                                           std::filesystem::copy_options::overwrite_existing, ec);
+            }
+        }
+    }
+}
+
+void sync_stores(const std::string& from_root, const std::string& to_root) {
+    copy_tree(from_root + "/history", to_root + "/history");
+}
+
+json::Value entity_pos(command::Session& session, std::string_view id) {
+    const std::string params =
+        json::write(json::Value(json::Object{{"id", std::string(id)}}), json::Style::Compact);
+    const command::Reply got = invoke(session, "entity.get", params);
+    const json::Value* comps = got.ok ? got.value.find("components") : nullptr;
+    const json::Value* transform = comps != nullptr ? comps->find("Transform2D") : nullptr;
+    const json::Value* position = transform != nullptr ? transform->find("position") : nullptr;
+    return position != nullptr ? *position : json::Value();
 }
 
 }
@@ -247,9 +290,177 @@ int main() {
         print(json::Value(std::move(labels)));
     }
 
+    const bool local_ok = back.ok && snapshots_ok && diff.ok && restored.ok && undone.ok &&
+                          terminal_snapshot.ok() && terminal_restore.ok && terminal_log.ok;
+
+    const std::string shared_a = root + "/shared_a";
+    const std::string shared_b = root + "/shared_b";
+    constexpr std::string_view kSharedProject =
+        R"({"format": 1, "history": {"mode": "shared"}, "main_scene": "main.scene.json", "name": "Shared history example", "tick_hz": 50, "version": "0.1.0"})";
+    constexpr std::string_view kSharedScene =
+        R"({"entities": {"crate": {"components": {"Transform2D": {"position": [0, 20]}}}, "door": {"components": {"Transform2D": {"position": [100, 40]}}}}, "format": 1})";
+    write(shared_a, "project.json", kSharedProject);
+    write(shared_a, "main.scene.json", kSharedScene);
+    write(shared_b, "project.json", kSharedProject);
+    write(shared_b, "main.scene.json", kSharedScene);
+
+    history::Settings shared_settings;
+    shared_settings.mode = history::Settings::Mode::Shared;
+    shared_settings.dir = "history";
+
+    now = kStart + 50000;
+    auto open_shared = [&](const std::string& dir, history::Writer writer,
+                           std::string machine_name) {
+        history::RecorderOptions opts;
+        opts.project_root = dir;
+        opts.settings = shared_settings;
+        opts.writer = std::move(writer);
+        opts.clock = [&now] { return now; };
+        opts.machine_name = std::move(machine_name);
+        return history::Recorder::open(std::move(opts)).value();
+    };
+    auto make_shared_session = [&](const std::string& dir, history::Recorder& rec) {
+        command::SessionOptions opts;
+        opts.project_root = dir;
+        opts.capture_logs = false;
+        opts.history = &rec;
+        auto sess = std::make_unique<command::Session>(components, commands, opts);
+        sess->set_client("agent");
+        return sess;
+    };
+
+    auto rec_a = open_shared(shared_a, {"m1", "s1"}, "desk-a");
+    sync_stores(shared_a, shared_b);
+    auto rec_b = open_shared(shared_b, {"m2", "s2"}, "desk-b");
+    auto sess_a = make_shared_session(shared_a, *rec_a);
+    auto sess_b = make_shared_session(shared_b, *rec_b);
+
+    (void)invoke(*sess_a, "scene.open", R"({"path": "main.scene.json"})");
+    (void)invoke(*sess_b, "scene.open", R"({"path": "main.scene.json"})");
+
+    now = kStart + 51000;
+    (void)invoke(*sess_a, "component.set",
+                 R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})");
+    (void)invoke(*sess_a, "scene.save");
+    now = kStart + 52000;
+    (void)invoke(*sess_b, "component.set",
+                 R"({"id": "door", "components": {"Transform2D": {"position": [200, 40]}}})");
+    (void)invoke(*sess_b, "scene.save");
+
+    sync_stores(shared_b, shared_a);
+    sync_stores(shared_a, shared_b);
+    now = kStart + 53000;
+    sess_a->sync_shared_history(true, true);
+    sess_b->sync_shared_history(true, true);
+    const command::Reply merged_status_a = invoke(*sess_a, "history.status");
+    const command::Reply merged_status_b = invoke(*sess_b, "history.status");
+    std::printf("shared merge non-overlapping\n");
+    print(json::Value(json::Object{
+        {"desk_a", json::Object{{"conflicts", merged_status_a.ok
+                                                  ? *merged_status_a.value.find("open_conflicts")
+                                                  : json::Value(-1)},
+                                {"crate", entity_pos(*sess_a, "crate")},
+                                {"door", entity_pos(*sess_a, "door")}}},
+        {"desk_b", json::Object{{"conflicts", merged_status_b.ok
+                                                  ? *merged_status_b.value.find("open_conflicts")
+                                                  : json::Value(-1)},
+                                {"crate", entity_pos(*sess_b, "crate")},
+                                {"door", entity_pos(*sess_b, "door")}}}}));
+
+    now = kStart + 55000;
+    (void)invoke(*sess_a, "component.set",
+                 R"({"id": "crate", "components": {"Transform2D": {"position": [50, 20]}}})");
+    (void)invoke(*sess_a, "scene.save");
+    now = kStart + 56000;
+    (void)invoke(*sess_b, "component.set",
+                 R"({"id": "crate", "components": {"Transform2D": {"position": [80, 20]}}})");
+    (void)invoke(*sess_b, "scene.save");
+
+    sync_stores(shared_b, shared_a);
+    now = kStart + 57000;
+    sess_a->sync_shared_history(true, true);
+    std::printf("shared desk-a ");
+    (void)report(*sess_a, "history.status");
+    std::printf("shared desk-a ");
+    const command::Reply conflicts = report(*sess_a, "history.conflicts");
+    std::string cid;
+    if (conflicts.ok) {
+        const json::Value* list = conflicts.value.find("conflicts");
+        if (list != nullptr && list->is_array() && !list->as_array().empty()) {
+            cid = json::string_at(list->as_array().front(), "id");
+        }
+    }
+
+    now = kStart + 58000;
+    const std::string resolve_params = json::write(
+        json::Value(json::Object{{"conflict", cid}, {"take", "theirs"}}), json::Style::Compact);
+    std::printf("shared desk-a ");
+    const command::Reply resolved = report(*sess_a, "history.resolve", resolve_params);
+
+    sync_stores(shared_a, shared_b);
+    now = kStart + 59000;
+    sess_b->sync_shared_history(true, true);
+    std::printf("shared converged\n");
+    const command::Reply status_a = invoke(*sess_a, "history.status");
+    const command::Reply status_b = invoke(*sess_b, "history.status");
+    print(json::Value(json::Object{
+        {"desk_a",
+         json::Object{{"crate", entity_pos(*sess_a, "crate")},
+                      {"open_conflicts",
+                       status_a.ok ? *status_a.value.find("open_conflicts") : json::Value(-1)}}},
+        {"desk_b",
+         json::Object{{"crate", entity_pos(*sess_b, "crate")},
+                      {"open_conflicts",
+                       status_b.ok ? *status_b.value.find("open_conflicts") : json::Value(-1)}}}}));
+
+    (void)invoke(*sess_a, "scene.new");
+    const std::string corrupted =
+        "<<<<<<< HEAD\n{\"bad\":1}\n=======\n{\"bad\":2}\n>>>>>>> other\n";
+    write(shared_a, "main.scene.json", corrupted);
+    const auto rebuilt = history::resolve_file_from_history(shared_a, rec_a->store(),
+                                                            shared_settings, "main.scene.json");
+    std::printf("resolve_file_from_history \"main.scene.json\"\n");
+    if (rebuilt.ok()) {
+        auto parsed = json::parse(read_text(shared_a, "main.scene.json"));
+        const json::Value* crate_pos =
+            parsed.ok()
+                ? parsed.value()["entities"]["crate"]["components"]["Transform2D"].find("position")
+                : nullptr;
+        const json::Value* door_pos =
+            parsed.ok()
+                ? parsed.value()["entities"]["door"]["components"]["Transform2D"].find("position")
+                : nullptr;
+        print(json::Value(
+            json::Object{{"conflicts", static_cast<std::int64_t>(rebuilt.value().conflicts.size())},
+                         {"crate", crate_pos != nullptr ? *crate_pos : json::Value()},
+                         {"door", door_pos != nullptr ? *door_pos : json::Value()},
+                         {"deleted", rebuilt.value().deleted}}));
+    } else {
+        std::printf("%s\n", rebuilt.error().message.c_str());
+    }
+
+    sess_a.reset();
+    sess_b.reset();
+    rec_a.reset();
+    rec_b.reset();
+    auto compact_store_handle = history::Store::open(shared_a + "/history");
+    const auto compacted =
+        compact_store_handle.ok()
+            ? history::compact_store(shared_a, compact_store_handle.value(), shared_settings,
+                                     kStart + 59000, false)
+            : slash::Result<history::CompactResult>(compact_store_handle.error());
+    std::printf("compact_store\n");
+    if (compacted.ok()) {
+        print(json::Value(json::Object{{"dry_run", compacted.value().dry_run},
+                                       {"kept_objects", compacted.value().kept_objects},
+                                       {"removed_objects", compacted.value().removed_objects}}));
+    } else {
+        std::printf("%s\n", compacted.error().message.c_str());
+    }
+
     std::filesystem::remove_all(root);
-    return back.ok && snapshots_ok && diff.ok && restored.ok && undone.ok &&
-                   terminal_snapshot.ok() && terminal_restore.ok && terminal_log.ok
+    return local_ok && merged_status_a.ok && merged_status_b.ok && conflicts.ok && !cid.empty() &&
+                   resolved.ok && status_a.ok && status_b.ok && rebuilt.ok() && compacted.ok()
                ? 0
                : 1;
 }

@@ -17,8 +17,6 @@
 
 namespace slash::command {
 
-namespace {
-
 json::Value cut_inline(json::Value value) {
     const std::string compact = json::write(value, json::Style::Compact);
     if (compact.size() <= history::kInlineValueBytes) {
@@ -30,8 +28,6 @@ json::Value cut_inline(json::Value value) {
     }
     std::string text = compact.substr(0, cut) + "…(" + std::to_string(compact.size()) + " bytes)";
     return text;
-}
-
 }
 
 IdResolution resolve_id(const std::vector<history::Change>& changes, const history::ShortIds& ids,

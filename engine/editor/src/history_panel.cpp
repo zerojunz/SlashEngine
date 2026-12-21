@@ -40,8 +40,31 @@ std::string counted(std::int64_t count, std::string_view one, std::string_view m
     return out;
 }
 
-std::string detail_of(const HistoryRow& row) {
+bool is_teammate(const HistoryRow& row, std::string_view local_machine_id,
+                 std::string_view local_machine) {
+    const std::size_t slash = row.writer.find('/');
+    const std::string_view writer_machine = slash == std::string_view::npos
+                                                ? std::string_view{row.writer}
+                                                : std::string_view{row.writer}.substr(0, slash);
+    if (!local_machine_id.empty() && !writer_machine.empty()) {
+        return writer_machine != local_machine_id;
+    }
+    if (!local_machine.empty() && !row.machine.empty()) {
+        return row.machine != local_machine;
+    }
+    return false;
+}
+
+std::string detail_of(const HistoryRow& row, std::string_view local_machine_id = {},
+                      std::string_view local_machine = {}) {
     std::string out = row.client;
+    if (is_teammate(row, local_machine_id, local_machine)) {
+        const std::string_view where =
+            !row.machine.empty() ? std::string_view{row.machine}
+                                 : std::string_view{row.writer}.substr(0, row.writer.find('/'));
+        out += " @ ";
+        out += where;
+    }
     out += " \xC2\xB7 ";
     out += row.time;
     out += " \xC2\xB7 ";
@@ -97,6 +120,8 @@ HistoryRow row_of(const json::Value& change) {
     row.client = json::string_at(change, "client");
     row.label = json::string_at(change, "label");
     row.time = clock_of(json::string_at(change, "time"));
+    row.machine = json::string_at(change, "machine");
+    row.writer = json::string_at(change, "writer");
     row.entries = count_of(change, "entries");
     row.added = count_of(change, "added");
     row.removed = count_of(change, "removed");
@@ -105,6 +130,89 @@ HistoryRow row_of(const json::Value& change) {
                     ? count_of(change, "file_count")
                     : static_cast<std::int64_t>(size_of(change, "files"));
     return row;
+}
+
+HistoryConflictRow conflict_row_of(const json::Value& item) {
+    HistoryConflictRow row;
+    row.id = json::string_at(item, "id");
+    row.kind = json::string_at(item, "kind");
+    row.path = json::string_at(item, "path");
+    row.scene = json::string_at(item, "scene");
+    row.entity = json::string_at(item, "entity");
+    row.component = json::string_at(item, "component");
+    row.pointer = json::string_at(item, "pointer");
+    row.at = json::string_at(item, "at");
+    row.mine_client = json::string_at(item, "mine_client");
+    row.theirs_client = json::string_at(item, "theirs_client");
+    row.mine_machine = json::string_at(item, "mine_machine");
+    row.theirs_machine = json::string_at(item, "theirs_machine");
+    if (const json::Value* base = item.find("base"); base != nullptr) {
+        row.base = *base;
+    }
+    if (const json::Value* mine = item.find("mine"); mine != nullptr) {
+        row.mine = *mine;
+    }
+    if (const json::Value* theirs = item.find("theirs"); theirs != nullptr) {
+        row.theirs = *theirs;
+    }
+    return row;
+}
+
+std::string short_id_of(std::string_view id) {
+    return std::string{id.substr(0, std::min<std::size_t>(id.size(), 8))};
+}
+
+std::string party_label(std::string_view side, std::string_view client, std::string_view machine) {
+    std::string out{side};
+    if (!client.empty() || !machine.empty()) {
+        out += " (";
+        out += client.empty() ? "unknown" : client;
+        if (!machine.empty()) {
+            out += " @ ";
+            out += machine;
+        }
+        out += ')';
+    }
+    return out;
+}
+
+std::string conflict_where(const HistoryConflictRow& conflict) {
+    std::string out = conflict.path;
+    if (!conflict.entity.empty() && !conflict.component.empty()) {
+        out += ' ';
+        out += conflict.entity;
+        out += ' ';
+        out += conflict.component;
+        out += conflict.pointer;
+    } else if (!conflict.pointer.empty()) {
+        out += ' ';
+        out += conflict.pointer;
+    } else if (!conflict.at.empty()) {
+        out += ' ';
+        out += conflict.at;
+    }
+    return out;
+}
+
+bool conflict_takes_value(std::string_view kind) {
+    return kind == "field" || kind == "json" || kind == "text";
+}
+
+std::string superseded_text(const json::Value& sup) {
+    std::string out = short_id_of(json::string_at(sup, "conflict"));
+    out += ": ";
+    const std::string winner = json::string_at(sup, "winner_writer");
+    const std::string loser = json::string_at(sup, "loser_writer");
+    const std::string winner_time = clock_of(json::string_at(sup, "winner_time"));
+    out += winner.empty() ? "winner" : winner;
+    if (!winner_time.empty()) {
+        out += " (";
+        out += winner_time;
+        out += ')';
+    }
+    out += " superseded ";
+    out += loser.empty() ? "earlier" : loser;
+    return out;
 }
 
 bool flag_of(const json::Value& object, std::string_view key) {
@@ -234,6 +342,8 @@ HistoryDetail text_line(std::string text, HistoryDetail::Tone tone = HistoryDeta
                          .placeholder = false,
                          .button = {},
                          .button_text = {},
+                         .field = {},
+                         .field_placeholder = {},
                          .picture = {}};
 }
 
@@ -243,6 +353,20 @@ HistoryDetail button_line(std::string text, std::string button, std::string butt
                          .placeholder = false,
                          .button = std::move(button),
                          .button_text = std::move(button_text),
+                         .field = {},
+                         .field_placeholder = {},
+                         .picture = {}};
+}
+
+HistoryDetail field_line(std::string field, std::string placeholder, std::string button,
+                         std::string button_text) {
+    return HistoryDetail{.text = {},
+                         .tone = HistoryDetail::Tone::Plain,
+                         .placeholder = false,
+                         .button = std::move(button),
+                         .button_text = std::move(button_text),
+                         .field = std::move(field),
+                         .field_placeholder = std::move(placeholder),
                          .picture = {}};
 }
 
@@ -481,20 +605,39 @@ bool Editor::poll_history() {
         history_rows_.clear();
         history_tips_.clear();
         snapshot_rows_.clear();
+        shared_conflicts_.clear();
+        shared_superseded_.clear();
+        history_conflict_id_.clear();
+        history_resolve_error_.clear();
+        history_open_conflicts_ = 0;
+        history_machine_.clear();
+        history_machine_id_.clear();
+        history_mode_.clear();
         history_next_.clear();
         history_rows_dirty_ = true;
         return false;
     }
-    const std::array<std::int64_t, 4> counts{
-        count_of(status.value, "entries"), count_of(status.value, "snapshots"),
-        count_of(status.value, "changes"), count_of(status.value, "bytes")};
+    history_machine_ = json::string_at(status.value, "machine");
+    history_machine_id_ = json::string_at(status.value, "machine_id");
+    history_mode_ = json::string_at(status.value, "mode");
+    const std::int64_t open_conflicts = count_of(status.value, "open_conflicts");
+    const std::int64_t teammates_waiting = count_of(status.value, "teammates_waiting");
+    history_open_conflicts_ = open_conflicts;
+    const std::array<std::int64_t, 6> counts{count_of(status.value, "entries"),
+                                             count_of(status.value, "snapshots"),
+                                             count_of(status.value, "changes"),
+                                             count_of(status.value, "bytes"),
+                                             teammates_waiting,
+                                             open_conflicts};
     const bool moved = counts != history_counts_;
     history_counts_ = counts;
     return moved;
 }
 
 void Editor::read_history(bool more) {
-    if (history_snapshots_) {
+    if (history_conflicts_view_) {
+        read_conflicts();
+    } else if (history_snapshots_) {
         read_snapshots(more);
     } else {
         read_changes(more);
@@ -574,7 +717,7 @@ void Editor::show_history_rows() {
         json::Value button;
         std::string words = change.label;
         words += '\n';
-        words += detail_of(change);
+        words += detail_of(change, history_machine_id_, history_machine_);
         button["Button"]["text"] = std::move(words);
         button["Button"]["alignment"] = "left";
         button["Button"]["clip_text"] = true;
@@ -629,7 +772,7 @@ void Editor::sync_history() {
     const bool listed = history_shown_ && !history_off_;
     ecs.get<world::Widget>(world_.find("history_scroll")).visible = listed;
     auto& more = ecs.get<world::Widget>(world_.find("history_more_row"));
-    more.visible = listed && !history_next_.empty();
+    more.visible = listed && !history_conflicts_view_ && !history_next_.empty();
     more.tooltip_text = history_snapshots_ ? "Older snapshots" : "Older changes";
     const std::string& note = history_note();
     auto& note_widget = ecs.get<world::Widget>(world_.find("history_note"));
@@ -643,11 +786,24 @@ void Editor::sync_history() {
     for (const char* id : {"history_bar", "history_snapshot_row"}) {
         ecs.get<world::Widget>(world_.find(id)).visible = history_shown_;
     }
-    for (const auto& [mode, on] : {std::pair{"history_changes_mode", !history_snapshots_},
-                                   std::pair{"history_snapshots_mode", history_snapshots_}}) {
+    ecs.get<world::Widget>(world_.find("history_conflicts_mode")).visible =
+        history_shown_ &&
+        (history_mode_ == "shared" || history_open_conflicts_ > 0 || history_conflicts_view_);
+    std::string conflicts_label = "Conflicts";
+    if (history_open_conflicts_ > 0) {
+        conflicts_label += " (";
+        conflicts_label += std::to_string(history_open_conflicts_);
+        conflicts_label += ')';
+    }
+    ecs.get<world::Button>(world_.find("history_conflicts_mode")).text = std::move(conflicts_label);
+    for (const auto& [mode, on] :
+         {std::pair{"history_changes_mode", !history_snapshots_ && !history_conflicts_view_},
+          std::pair{"history_snapshots_mode", history_snapshots_},
+          std::pair{"history_conflicts_mode", history_conflicts_view_}}) {
         auto& toggle = ecs.get<world::Button>(world_.find(mode));
         toggle.pressed = on;
         toggle.flat = !on;
+        toggle.disabled = history_off_;
     }
     for (const char* id : {"inspector_title", "inspector_scroll"}) {
         ecs.get<world::Widget>(world_.find(id)).visible = !history_shown_;
@@ -667,7 +823,9 @@ void Editor::sync_history() {
     ecs.get<world::Label>(world_.find("history_note")).text = note;
     if (history_rows_dirty_) {
         history_rows_dirty_ = false;
-        if (history_snapshots_) {
+        if (history_conflicts_view_) {
+            show_conflict_rows();
+        } else if (history_snapshots_) {
             show_snapshot_rows();
         } else {
             show_history_rows();
@@ -685,6 +843,7 @@ void Editor::select_history(std::string id) {
     history_message_.clear();
     history_message_error_ = false;
     history_conflicts_.clear();
+    history_resolve_error_.clear();
     if (!id.empty() && id == history_selected_ && history_detail_.is_object()) {
         compose_history_details();
         return;
@@ -693,6 +852,7 @@ void Editor::select_history(std::string id) {
     history_detail_ = json::Value{};
     if (!id.empty()) {
         close_snapshot();
+        history_conflict_id_.clear();
         json::Value params;
         params["id"] = id;
         command::Reply shown = session_->call("history.show", params);
@@ -726,6 +886,14 @@ void Editor::press_history_rows() {
         if (row != entt::null) {
             auto& button = ecs.get<world::Button>(row);
             button.pressed = snapshot_rows_[i].id == history_snapshot_;
+            button.flat = !button.pressed;
+        }
+    }
+    for (std::size_t i = 0; i < shared_conflicts_.size(); ++i) {
+        const entt::entity row = world_.find("history_conflict_row_" + std::to_string(i));
+        if (row != entt::null) {
+            auto& button = ecs.get<world::Button>(row);
+            button.pressed = shared_conflicts_[i].id == history_conflict_id_;
             button.flat = !button.pressed;
         }
     }
@@ -808,11 +976,46 @@ void Editor::compose_history_details() {
             lines.add(snapshot_compare_, snapshot_compare_failed_ ? HistoryDetail::Tone::Error
                                                                   : HistoryDetail::Tone::Plain);
         }
+    } else if (!history_conflict_id_.empty()) {
+        const auto found = std::find_if(
+            shared_conflicts_.begin(), shared_conflicts_.end(),
+            [&](const HistoryConflictRow& item) { return item.id == history_conflict_id_; });
+        if (found != shared_conflicts_.end()) {
+            const HistoryConflictRow& conflict = *found;
+            lines.add(conflict.path);
+            std::string meta = conflict.kind;
+            meta += " \xC2\xB7 ";
+            meta += conflict.id;
+            const std::string extra = conflict_where(conflict);
+            if (extra != conflict.path) {
+                meta += " \xC2\xB7 ";
+                meta += extra.substr(conflict.path.size() + 1);
+            }
+            lines.add(cut_chars(std::move(meta), kValueChars), HistoryDetail::Tone::Dim);
+            if (!conflict.base.is_null()) {
+                lines.add("base: " + value_text(conflict.base), HistoryDetail::Tone::Dim);
+            }
+            lines.add(party_label("mine", conflict.mine_client, conflict.mine_machine) + ": " +
+                      value_text(conflict.mine));
+            lines.add(party_label("theirs", conflict.theirs_client, conflict.theirs_machine) +
+                      ": " + value_text(conflict.theirs));
+            lines.add(button_line({}, "history_resolve_mine", "Mine"));
+            lines.add(button_line({}, "history_resolve_theirs", "Theirs"));
+            if (conflict_takes_value(conflict.kind)) {
+                const std::string placeholder =
+                    conflict.kind == "text" ? "Replacement text" : "Replacement value";
+                lines.add(field_line("history_resolve_value", placeholder,
+                                     "history_resolve_use_value", "Use value"));
+            }
+            if (!history_resolve_error_.empty()) {
+                lines.add(history_resolve_error_, HistoryDetail::Tone::Error);
+            }
+        }
     } else if (history_detail_.is_object()) {
         const json::Value* change = history_detail_.find("change");
         const HistoryRow row = change != nullptr ? row_of(*change) : HistoryRow{};
         lines.add(row.label);
-        lines.add(detail_of(row), HistoryDetail::Tone::Dim);
+        lines.add(detail_of(row, history_machine_id_, history_machine_), HistoryDetail::Tone::Dim);
         lines.add(button_line({}, "history_revert_change", "Revert change"));
         const json::Value* entries = history_detail_.find("entries");
         if (entries != nullptr && entries->is_array()) {
@@ -888,6 +1091,20 @@ void Editor::show_history_details() {
                 world_.destroy(old);
             }
         }
+        if (!line.field.empty()) {
+            entt::entity input = world_.find(line.field);
+            if (input == entt::null) {
+                json::Value spec;
+                spec["TextField"]["placeholder_text"] = line.field_placeholder;
+                spec["Widget"]["sizing_horizontal"] = "expand_fill";
+                input = make(line.field, spec);
+            } else {
+                ecs.get<world::TextField>(input).placeholder_text = line.field_placeholder;
+                ecs.get<world::Widget>(input).visible = true;
+            }
+            parts.push_back(input);
+            used.emplace_back(line.field);
+        }
         if (!line.button.empty()) {
             json::Value button;
             button["Button"]["text"] = line.button_text;
@@ -922,7 +1139,8 @@ void Editor::show_history_details() {
     drop_from("history_detail_", history_details_.size());
     drop_from("history_revert_entry_", history_entry_ids_.size());
     for (const char* id : {"history_revert_change", "history_revert_later", "history_revert_cancel",
-                           "history_restore"}) {
+                           "history_restore", "history_resolve_mine", "history_resolve_theirs",
+                           "history_resolve_use_value"}) {
         const bool in_use = std::find(used.begin(), used.end(), id) != used.end();
         if (in_use) {
             continue;
@@ -935,6 +1153,12 @@ void Editor::show_history_details() {
             idle = make(id, button);
         }
         ecs.get<world::Widget>(idle).visible = false;
+    }
+    if (std::find(used.begin(), used.end(), "history_resolve_value") == used.end()) {
+        const entt::entity idle = world_.find("history_resolve_value");
+        if (idle != entt::null) {
+            ecs.get<world::Widget>(idle).visible = false;
+        }
     }
     set_children(world_.find("history_details"), rows);
 }
@@ -1000,6 +1224,25 @@ void Editor::apply_history_events() {
         show_history_snapshots(true);
         return;
     }
+    if (pressed("history_conflicts_mode")) {
+        show_history_conflicts(true);
+        return;
+    }
+    if (pressed("history_resolve_mine") && !history_conflict_id_.empty()) {
+        (void)resolve_conflict(history_conflict_id_, "mine");
+        return;
+    }
+    if (pressed("history_resolve_theirs") && !history_conflict_id_.empty()) {
+        (void)resolve_conflict(history_conflict_id_, "theirs");
+        return;
+    }
+    if (pressed("history_resolve_use_value") && !history_conflict_id_.empty()) {
+        const entt::entity field = world_.find("history_resolve_value");
+        const std::string text =
+            field != entt::null ? world_.ecs().get<world::TextField>(field).text : std::string{};
+        (void)resolve_conflict_value(history_conflict_id_, text);
+        return;
+    }
     if (pressed("history_snapshot")) {
         (void)take_snapshot(world_.ecs().get<world::TextField>(world_.find("history_label")).text);
         return;
@@ -1009,19 +1252,34 @@ void Editor::apply_history_events() {
         return;
     }
     for (const ui::UiEvent& event : ui::events(world_)) {
-        constexpr std::string_view kRow = "history_snap_row_";
-        if (event.kind != "pressed" || !std::string_view{event.id}.starts_with(kRow)) {
+        if (event.kind != "pressed") {
             continue;
         }
-        const std::string_view number = std::string_view{event.id}.substr(kRow.size());
-        std::size_t index = 0;
-        const auto parsed = std::from_chars(number.data(), number.data() + number.size(), index);
-        if (parsed.ec == std::errc{} && index < snapshot_rows_.size()) {
-            select_snapshot(snapshot_rows_[index].id);
-            return;
+        constexpr std::string_view kSnapRow = "history_snap_row_";
+        constexpr std::string_view kConflictRow = "history_conflict_row_";
+        const std::string_view id_view{event.id};
+        if (id_view.starts_with(kSnapRow)) {
+            const std::string_view number = id_view.substr(kSnapRow.size());
+            std::size_t index = 0;
+            const auto parsed =
+                std::from_chars(number.data(), number.data() + number.size(), index);
+            if (parsed.ec == std::errc{} && index < snapshot_rows_.size()) {
+                select_snapshot(snapshot_rows_[index].id);
+                return;
+            }
+        } else if (id_view.starts_with(kConflictRow)) {
+            const std::string_view number = id_view.substr(kConflictRow.size());
+            std::size_t index = 0;
+            const auto parsed =
+                std::from_chars(number.data(), number.data() + number.size(), index);
+            if (parsed.ec == std::errc{} && index < shared_conflicts_.size()) {
+                select_conflict(shared_conflicts_[index].id);
+                return;
+            }
         }
     }
-    for (std::size_t i = 0; !history_snapshots_ && i < history_rows_.size(); ++i) {
+    for (std::size_t i = 0;
+         !history_snapshots_ && !history_conflicts_view_ && i < history_rows_.size(); ++i) {
         if (pressed("history_row_" + std::to_string(i))) {
             select_history(history_rows_[i].id);
             return;
@@ -1049,20 +1307,258 @@ void Editor::apply_history_events() {
     }
 }
 
-void Editor::show_history_snapshots(bool shown) {
-    if (shown == history_snapshots_ || history_off_) {
-        return;
-    }
-    history_snapshots_ = shown;
-    history_dirty_ = true;
-    history_rows_dirty_ = true;
-    history_next_.clear();
-    history_note_.clear();
+void Editor::clear_history_list() {
     set_children(world_.find("history_list"), {});
     drop_snapshot_controls(0);
     drop_from("history_line_", 0);
     drop_from("history_strip_", 0);
     drop_from("history_row_", 0);
+    drop_from("history_conflict_row_", 0);
+    drop_from("history_superseded_", 0);
+}
+
+void Editor::show_history_snapshots(bool shown) {
+    if ((shown == history_snapshots_ && !history_conflicts_view_) || history_off_) {
+        return;
+    }
+    history_snapshots_ = shown;
+    history_conflicts_view_ = false;
+    history_conflict_id_.clear();
+    history_resolve_error_.clear();
+    history_dirty_ = true;
+    history_rows_dirty_ = true;
+    history_details_dirty_ = true;
+    history_next_.clear();
+    history_note_.clear();
+    clear_history_list();
+}
+
+void Editor::show_history_conflicts(bool shown) {
+    if (shown == history_conflicts_view_ || history_off_) {
+        return;
+    }
+    history_conflicts_view_ = shown;
+    if (shown) {
+        history_snapshots_ = false;
+    }
+    history_dirty_ = true;
+    history_rows_dirty_ = true;
+    history_next_.clear();
+    history_note_.clear();
+    clear_history_list();
+}
+
+void Editor::read_conflicts() {
+    ++history_calls_;
+    history_dirty_ = false;
+    history_edit_waiting_ = false;
+    history_revision_ = session_->revision();
+    history_next_.clear();
+    const command::Reply reply = session_->call("history.conflicts", json::Object{});
+    if (!reply.ok) {
+        history_note_ = reply.message;
+        history_message_.clear();
+        return;
+    }
+    history_note_.clear();
+    std::vector<HistoryConflictRow> rows;
+    if (const json::Value* items = reply.value.find("conflicts");
+        items != nullptr && items->is_array()) {
+        rows.reserve(items->as_array().size());
+        for (const json::Value& item : items->as_array()) {
+            rows.push_back(conflict_row_of(item));
+        }
+    }
+    json::Array superseded;
+    if (const json::Value* items = reply.value.find("superseded");
+        items != nullptr && items->is_array()) {
+        superseded = items->as_array();
+    }
+    history_open_conflicts_ = static_cast<std::int64_t>(rows.size());
+    if (rows != shared_conflicts_ || superseded != shared_superseded_) {
+        shared_conflicts_ = std::move(rows);
+        shared_superseded_ = std::move(superseded);
+        history_rows_dirty_ = true;
+        if (!history_conflict_id_.empty()) {
+            const bool still_open = std::any_of(
+                shared_conflicts_.begin(), shared_conflicts_.end(),
+                [&](const HistoryConflictRow& item) { return item.id == history_conflict_id_; });
+            if (!still_open) {
+                history_conflict_id_.clear();
+                history_resolve_error_.clear();
+            }
+            compose_history_details();
+        }
+    }
+    if (shared_conflicts_.empty() && shared_superseded_.empty()) {
+        history_note_ = "No conflicts";
+    }
+}
+
+void Editor::show_conflict_rows() {
+    auto& ecs = world_.ecs();
+    std::vector<entt::entity> lines;
+    lines.reserve(shared_conflicts_.size() + shared_superseded_.size() + 1);
+    for (std::size_t i = 0; i < shared_conflicts_.size(); ++i) {
+        const HistoryConflictRow& conflict = shared_conflicts_[i];
+        const std::string number = std::to_string(i);
+        std::string words = conflict_where(conflict);
+        words += '\n';
+        words += conflict.kind;
+        words += " \xC2\xB7 ";
+        words += short_id_of(conflict.id);
+        std::string tip = words;
+        tip += "\nmine: ";
+        tip += conflict.mine_client;
+        if (!conflict.mine_machine.empty()) {
+            tip += " @ ";
+            tip += conflict.mine_machine;
+        }
+        tip += "\ntheirs: ";
+        tip += conflict.theirs_client;
+        if (!conflict.theirs_machine.empty()) {
+            tip += " @ ";
+            tip += conflict.theirs_machine;
+        }
+        json::Value button;
+        button["Button"]["text"] = std::move(words);
+        button["Button"]["alignment"] = "left";
+        button["Button"]["clip_text"] = true;
+        button["Button"]["text_overrun_behavior"] = "trim_ellipsis";
+        button["Button"]["flat"] = true;
+        button["Widget"]["focus_mode"] = "none";
+        button["Widget"]["sizing_horizontal"] = "expand_fill";
+        button["Widget"]["tooltip_text"] = std::move(tip);
+        const entt::entity row = make("history_conflict_row_" + number, button);
+        auto& look = ecs.get<world::Button>(row);
+        look.pressed = conflict.id == history_conflict_id_;
+        look.flat = !look.pressed;
+        lines.push_back(row);
+    }
+    drop_from("history_conflict_row_", shared_conflicts_.size());
+
+    std::size_t note_count = 0;
+    if (!shared_superseded_.empty()) {
+        for (const json::Value& sup : shared_superseded_) {
+            json::Value label;
+            label["Label"]["text"] = cut_chars(superseded_text(sup), kValueChars);
+            label["Label"]["wrap"] = "word_smart";
+            label["Widget"]["sizing_horizontal"] = "expand_fill";
+            label["Widget"]["theme_colors"]["font_color"] = color_json(kDimColor);
+            lines.push_back(make("history_superseded_" + std::to_string(note_count++), label));
+        }
+    }
+    drop_from("history_superseded_", note_count);
+    set_children(world_.find("history_list"), lines);
+}
+
+void Editor::select_conflict(const std::string& id) {
+    history_message_.clear();
+    history_message_error_ = false;
+    history_conflicts_.clear();
+    history_resolve_error_.clear();
+    if (!id.empty() && id == history_conflict_id_) {
+        compose_history_details();
+        return;
+    }
+    history_conflict_id_.clear();
+    if (!id.empty()) {
+        const auto found =
+            std::find_if(shared_conflicts_.begin(), shared_conflicts_.end(),
+                         [&](const HistoryConflictRow& item) { return item.id == id; });
+        if (found != shared_conflicts_.end()) {
+            history_selected_.clear();
+            history_detail_ = json::Value{};
+            close_snapshot();
+            history_conflict_id_ = id;
+            const entt::entity field = world_.find("history_resolve_value");
+            if (field != entt::null) {
+                world_.ecs().get<world::TextField>(field).text.clear();
+            }
+            world_.ecs()
+                .get<world::ScrollBox>(world_.find("history_details_scroll"))
+                .scroll_vertical = 0;
+        }
+    }
+    press_history_rows();
+    compose_history_details();
+}
+
+command::Reply Editor::resolve_conflict(const std::string& id, const std::string& take) {
+    json::Value params;
+    params["conflict"] = id;
+    params["take"] = take;
+    command::Reply reply = run("history.resolve", params);
+    history_message_error_ = !reply.ok;
+    if (!reply.ok) {
+        history_message_ = reply.message;
+        history_resolve_error_ = reply.message;
+        compose_history_details();
+        return reply;
+    }
+    history_resolve_error_.clear();
+    history_conflict_id_.clear();
+    const entt::entity field = world_.find("history_resolve_value");
+    if (field != entt::null) {
+        world_.ecs().get<world::TextField>(field).text.clear();
+    }
+    history_message_ = "Resolved conflict " + short_id_of(id);
+    if (history_shown_ && !history_off_) {
+        read_history_now();
+        if (history_conflicts_view_) {
+            const std::string saved_note = history_note_;
+            read_changes(false);
+            history_note_ = saved_note;
+        }
+    }
+    compose_history_details();
+    return reply;
+}
+
+command::Reply Editor::resolve_conflict_value(const std::string& id, const std::string& text) {
+    const auto found = std::find_if(shared_conflicts_.begin(), shared_conflicts_.end(),
+                                    [&](const HistoryConflictRow& item) { return item.id == id; });
+    const std::string_view kind =
+        found != shared_conflicts_.end() ? std::string_view{found->kind} : std::string_view{};
+    json::Value val;
+    if (kind == "text") {
+        val = json::Value(text);
+    } else {
+        auto parsed = json::parse(text);
+        if (parsed) {
+            val = std::move(parsed).value();
+        } else {
+            val = json::Value(text);
+        }
+    }
+    json::Value params;
+    params["conflict"] = id;
+    params["value"] = std::move(val);
+    command::Reply reply = run("history.resolve", params);
+    history_message_error_ = !reply.ok;
+    if (!reply.ok) {
+        history_message_ = reply.message;
+        history_resolve_error_ = reply.message;
+        compose_history_details();
+        return reply;
+    }
+    history_resolve_error_.clear();
+    history_conflict_id_.clear();
+    const entt::entity field = world_.find("history_resolve_value");
+    if (field != entt::null) {
+        world_.ecs().get<world::TextField>(field).text.clear();
+    }
+    history_message_ = "Resolved conflict " + short_id_of(id);
+    if (history_shown_ && !history_off_) {
+        read_history_now();
+        if (history_conflicts_view_) {
+            const std::string saved_note = history_note_;
+            read_changes(false);
+            history_note_ = saved_note;
+        }
+    }
+    compose_history_details();
+    return reply;
 }
 
 void Editor::read_snapshots(bool more) {
@@ -1326,6 +1822,7 @@ void Editor::select_snapshot(const std::string& id) {
     history_message_.clear();
     history_message_error_ = false;
     history_conflicts_.clear();
+    history_resolve_error_.clear();
     if (!id.empty() && id == history_snapshot_) {
         compose_history_details();
         return;
@@ -1333,6 +1830,7 @@ void Editor::select_snapshot(const std::string& id) {
     close_snapshot();
     if (!id.empty()) {
         history_selected_.clear();
+        history_conflict_id_.clear();
         history_detail_ = json::Value{};
         history_revert_id_.clear();
         SnapshotRow row;

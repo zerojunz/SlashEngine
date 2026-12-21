@@ -5,6 +5,7 @@
 #include "slash/history/diff.hpp"
 #include "slash/history/index.hpp"
 #include "slash/history/settings.hpp"
+#include "slash/history/shared.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
 
@@ -25,6 +26,12 @@ inline constexpr std::int64_t kScanIntervalMs = 1000;
 
 struct SnapshotInput;
 struct SnapshotResult;
+struct ChangeLog;
+
+struct SharedStatus {
+    std::int64_t teammates_waiting = 0;
+    std::int64_t open_conflicts = 0;
+};
 
 struct FileEdit {
     std::string path;
@@ -42,6 +49,8 @@ struct EntryInput {
     // NOLINTNEXTLINE(readability-redundant-member-init): an object, not null
     json::Value extra = json::Object{};
     bool draft = false;
+    std::vector<std::string> resolves;
+    std::map<std::string, std::int64_t> seen_override;
 };
 
 struct RecorderOptions {
@@ -49,6 +58,7 @@ struct RecorderOptions {
     Settings settings;
     Writer writer;
     Clock clock;
+    std::string machine_name;
 };
 
 class Recorder {
@@ -64,6 +74,12 @@ public:
     void hold(std::string client);
     void release() noexcept;
     void keep_lock(platform::FileLock lock);
+    void invalidate_seen_cache() noexcept;
+    void invalidate_shared_state_cache() noexcept;
+    [[nodiscard]] Result<ApplyReport> apply_shared(bool blocking_lock = true);
+    [[nodiscard]] Result<ApplyReport> maybe_apply_shared(bool blocking_lock = false,
+                                                         bool force = false);
+    [[nodiscard]] SharedStatus shared_status(const ChangeLog& change_log) const;
     void pause() noexcept;
     void resume() noexcept;
     [[nodiscard]] bool paused() const noexcept { return paused_; }
@@ -77,17 +93,29 @@ public:
     [[nodiscard]] bool ignored(std::string_view path) const;
     [[nodiscard]] Store& store() noexcept;
     [[nodiscard]] const Writer& writer() const noexcept;
+    [[nodiscard]] const std::string& machine_name() const noexcept { return machine_name_; }
     [[nodiscard]] const RecorderOptions& options() const noexcept;
     [[nodiscard]] std::optional<std::int64_t> open_change() const noexcept;
     [[nodiscard]] std::int64_t last_number() const noexcept { return next_n_; }
+
+    struct RecordedEntry {
+        std::string id;
+        std::int64_t n = 0;
+        std::string time;
+        CausalView view;
+    };
+    [[nodiscard]] const std::optional<RecordedEntry>& last_recorded() const noexcept {
+        return last_recorded_;
+    }
 
 private:
     explicit Recorder(RecorderOptions options, Store store)
         : options_(std::move(options)), store_(std::move(store)) {}
 
     [[nodiscard]] std::int64_t now() const;
-    [[nodiscard]] Result<std::string>
-    record_entry(const EntryInput& input, std::map<std::string, std::string>* after_hashes);
+    [[nodiscard]] Result<std::string> record_entry(const EntryInput& input,
+                                                   std::map<std::string, std::string>* after_hashes,
+                                                   bool applied_seen_only = false);
     [[nodiscard]] std::string state_dir() const;
     [[nodiscard]] std::string open_scene_path() const;
     [[nodiscard]] std::string project_path(std::string_view path) const;
@@ -102,11 +130,14 @@ private:
                                                                std::size_t* new_objects);
     [[nodiscard]] Result<std::map<std::string, std::string, std::less<>>>
     hashes_from(const FileIndex& index, bool store, std::size_t* stored);
-    [[nodiscard]] Result<json::Value> take_seen();
+    [[nodiscard]] Result<json::Value> take_seen(bool applied_only = false);
     [[nodiscard]] Result<void> inline_world(json::Value& root);
+    void refresh_shared_state_cache() const;
+    [[nodiscard]] bool has_remote_waiting(const ChangeLog& change_log) const;
 
     RecorderOptions options_;
     Store store_;
+    std::string machine_name_;
     std::int64_t next_n_ = 0;
     std::int64_t last_change_ = 0;
     std::optional<std::int64_t> open_change_;
@@ -115,6 +146,11 @@ private:
     std::int64_t last_entry_ms_ = 0;
     bool paused_ = false;
     std::optional<std::int64_t> last_scan_ms_;
+    std::optional<std::int64_t> last_shared_sync_ms_;
+    mutable std::optional<platform::FileStamp> shared_state_stamp_;
+    mutable bool shared_state_checked_ = false;
+    mutable std::map<std::string, std::int64_t> shared_applied_cache_;
+    mutable std::int64_t shared_open_conflicts_cache_ = 0;
     struct SeenCache {
         std::optional<platform::FileStamp> stamp;
         std::optional<std::int64_t> n;
@@ -131,6 +167,7 @@ private:
     std::optional<std::string> last_open_scene_;
     std::optional<std::string> last_open_client_;
     bool last_open_unsaved_ = false;
+    std::optional<RecordedEntry> last_recorded_;
 };
 
 }
