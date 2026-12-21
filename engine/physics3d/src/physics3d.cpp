@@ -554,6 +554,11 @@ void apply_torque_impulse(world::World& world, entt::entity entity, Vec3 impulse
 
 namespace detail {
 
+int space_job_concurrency(const world::World& world) {
+    const Space* space = find_space(world);
+    return space != nullptr ? space->job_concurrency() : 0;
+}
+
 std::optional<RayHit> Space::cast_ray(Vec3 from, Vec3 to, const QueryFilter& filter,
                                       bool hit_back_faces) const {
     if (system_ == nullptr || from == to) {

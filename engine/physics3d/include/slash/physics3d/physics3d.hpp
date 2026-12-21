@@ -159,4 +159,10 @@ std::vector<std::string> settle_group(world::World& world, std::string_view grou
 
 [[nodiscard]] std::vector<Vec3> convex_hull_triangles(std::span<const Vec3> points);
 
+namespace detail {
+
+[[nodiscard]] int space_job_concurrency(const world::World& world);
+
+}
+
 }

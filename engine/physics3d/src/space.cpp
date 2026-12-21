@@ -30,6 +30,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 namespace slash::physics3d::detail {
@@ -543,6 +544,210 @@ void ContactListener::OnContactAdded(const JPH::Body& a, const JPH::Body& b,
     }
 }
 
+PoolJobSystem::PoolJobSystem(jobs::Pool& pool) : pool_(&pool) {
+    Init(JPH::cMaxPhysicsBarriers);
+    jobs_.Init(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsJobs);
+}
+
+PoolJobSystem::~PoolJobSystem() {
+    drain();
+}
+
+int PoolJobSystem::GetMaxConcurrency() const {
+    return pool_->thread_count() + 1;
+}
+
+JPH::JobHandle PoolJobSystem::CreateJob(const char* name, JPH::ColorArg color,
+                                        const JobFunction& job_function,
+                                        JPH::uint32 num_dependencies) {
+    JPH::uint32 index = AvailableJobs::cInvalidObjectIndex;
+    for (;;) {
+        index = jobs_.ConstructObject(name, color, this, job_function, num_dependencies);
+        if (index != AvailableJobs::cInvalidObjectIndex) {
+            break;
+        }
+        JPH_ASSERT(false, "No jobs available!");
+        std::this_thread::yield();
+    }
+    Job* job = &jobs_.Get(index);
+    JPH::JobHandle handle(job);
+    if (num_dependencies == 0) {
+        QueueJob(job);
+    }
+    return handle;
+}
+
+void PoolJobSystem::QueueJob(Job* job) {
+    if (pool_->thread_count() == 0) {
+        return;
+    }
+    job->AddRef();
+    in_flight_.fetch_add(1, std::memory_order_acq_rel);
+    const jobs::TaskId id = pool_->add_task([this, job] {
+        job->Execute();
+        job->Release();
+        if (in_flight_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            const std::lock_guard lock(done_mutex_);
+            done_cv_.notify_all();
+        }
+    });
+    const std::lock_guard lock(pending_mutex_);
+    pending_tasks_.push_back(id);
+}
+
+void PoolJobSystem::QueueJobs(Job** jobs, JPH::uint num_jobs) {
+    JPH_ASSERT(num_jobs > 0);
+    if (num_jobs == 0 || pool_->thread_count() == 0) {
+        return;
+    }
+    if (num_jobs == 1) {
+        const std::span<Job* const> list(jobs, num_jobs);
+        QueueJob(list.front());
+        return;
+    }
+    const std::span<Job* const> list(jobs, num_jobs);
+    auto batch = std::make_shared<std::vector<Job*>>(list.begin(), list.end());
+    for (Job* job : *batch) {
+        job->AddRef();
+    }
+    in_flight_.fetch_add(batch->size(), std::memory_order_acq_rel);
+    const jobs::GroupId id = pool_->add_group_task(
+        [this, batch](std::size_t index) {
+            Job* job = (*batch)[index];
+            job->Execute();
+            job->Release();
+            if (in_flight_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                const std::lock_guard lock(done_mutex_);
+                done_cv_.notify_all();
+            }
+        },
+        batch->size());
+    const std::lock_guard lock(pending_mutex_);
+    pending_groups_.push_back(id);
+}
+
+void PoolJobSystem::FreeJob(Job* job) {
+    jobs_.DestructObject(job);
+}
+
+void PoolJobSystem::drain() {
+    while (true) {
+        std::vector<jobs::TaskId> tasks;
+        std::vector<jobs::GroupId> groups;
+        {
+            const std::lock_guard lock(pending_mutex_);
+            if (pending_tasks_.empty() && pending_groups_.empty()) {
+                break;
+            }
+            tasks.swap(pending_tasks_);
+            groups.swap(pending_groups_);
+        }
+        for (const jobs::TaskId id : tasks) {
+            pool_->wait_for_task_completion(id);
+        }
+        for (const jobs::GroupId id : groups) {
+            pool_->wait_for_group_task_completion(id);
+        }
+    }
+    std::unique_lock lock(done_mutex_);
+    done_cv_.wait(lock, [&] { return in_flight_.load(std::memory_order_acquire) == 0; });
+}
+
+ContactScratch& Space::scratch_slot() {
+    const int index = jobs_pool_ != nullptr ? jobs_pool_->thread_index() : 0;
+    const std::size_t clamped =
+        std::min(static_cast<std::size_t>(std::max(index, 0)), scratch_.size() - 1);
+    return scratch_[clamped];
+}
+
+void Space::prepare_contact_scratch(const jobs::Pool& pool) {
+    const std::size_t count = static_cast<std::size_t>(std::max(pool.thread_count(), 0)) + 1;
+    if (scratch_.size() != count) {
+        scratch_.resize(count);
+    }
+    for (ContactScratch& slot : scratch_) {
+        slot.contacts.clear();
+        slot.impacts.clear();
+        slot.debug_contacts.clear();
+    }
+}
+
+void Space::merge_contacts(const world::World& world) {
+    for (const ContactScratch& slot : scratch_) {
+        for (const ContactRecord& record : slot.contacts) {
+            if (Body* a = body(record.a); a != nullptr && a->kind == Kind::Rigid) {
+                a->contacts.insert(record.b);
+            }
+            if (Body* b = body(record.b); b != nullptr && b->kind == Kind::Rigid) {
+                b->contacts.insert(record.a);
+            }
+        }
+    }
+    const auto better_impact = [](const ImpactRecord& candidate, const ImpactRecord& current) {
+        if (candidate.impulse != current.impulse) {
+            return candidate.impulse > current.impulse;
+        }
+        if (candidate.other != current.other) {
+            return entt::to_integral(candidate.other) < entt::to_integral(current.other);
+        }
+        return std::tie(candidate.point.x, candidate.point.y, candidate.point.z) <
+               std::tie(current.point.x, current.point.y, current.point.z);
+    };
+    std::unordered_map<entt::entity, ImpactRecord> best_impacts;
+    for (const ContactScratch& slot : scratch_) {
+        for (const ImpactRecord& record : slot.impacts) {
+            const auto found = best_impacts.find(record.entity);
+            if (found == best_impacts.end() || better_impact(record, found->second)) {
+                best_impacts.insert_or_assign(record.entity, record);
+            }
+        }
+    }
+    for (const auto& [entity, record] : best_impacts) {
+        impacts_.insert_or_assign(entity, Impact{.impulse = record.impulse, .point = record.point});
+    }
+    if (debug_contacts_enabled_) {
+        const auto better_debug = [](const world::DebugContact& candidate,
+                                     const world::DebugContact& current) {
+            if (candidate.depth != current.depth) {
+                return candidate.depth > current.depth;
+            }
+            if (candidate.speed != current.speed) {
+                return candidate.speed > current.speed;
+            }
+            return std::tie(candidate.point.x, candidate.point.y, candidate.point.z,
+                            candidate.normal.x, candidate.normal.y, candidate.normal.z) <
+                   std::tie(current.point.x, current.point.y, current.point.z, current.normal.x,
+                            current.normal.y, current.normal.z);
+        };
+        for (const ContactScratch& slot : scratch_) {
+            for (const DebugContactRecord& record : slot.debug_contacts) {
+                const std::string_view first_id = world.id_of(record.a);
+                const std::string_view second_id = world.id_of(record.b);
+                if (first_id.empty() || second_id.empty()) {
+                    continue;
+                }
+                const bool swap = second_id < first_id;
+                world::DebugContact contact{
+                    .a = std::string(swap ? second_id : first_id),
+                    .b = std::string(swap ? first_id : second_id),
+                    .point = record.point,
+                    .normal = swap ? record.normal * -1.0F : record.normal,
+                    .depth = record.depth,
+                    .speed = record.speed,
+                };
+                std::pair<std::string, std::string> key{contact.a, contact.b};
+                const auto found = debug_contacts_.find(key);
+                if (found == debug_contacts_.end()) {
+                    debug_contacts_.emplace(std::move(key), std::move(contact));
+                } else if (better_debug(contact, found->second)) {
+                    found->second = std::move(contact);
+                }
+            }
+        }
+        debug_contacts_enabled_ = false;
+    }
+}
+
 bool Space::note_impact(const JPH::Body& a, const JPH::Body& b,
                         const JPH::ContactManifold& manifold) {
     if (breakable_.empty() || a.IsSensor() || b.IsSensor() ||
@@ -579,15 +784,16 @@ bool Space::note_impact(const JPH::Body& a, const JPH::Body& b,
         return false;
     }
     const float impulse = speed / inverse_mass;
-    const Vec3 where{point.GetX(), point.GetY(), point.GetZ()};
+    const Vec3 where = from_jolt_place(point);
     bool breaks = false;
-    for (const auto& [body, limit] :
-         {std::pair{first, breakable_a}, std::pair{second, breakable_b}}) {
+    ContactScratch& slot = scratch_slot();
+    for (const auto& [body, other, limit] :
+         {std::tuple{first, second, breakable_a}, std::tuple{second, first, breakable_b}}) {
         if (limit != nullptr && impulse >= limit->threshold) {
-            Impact& impact = impacts_[body->entity];
-            if (impulse > impact.impulse) {
-                impact = {.impulse = impulse, .point = where};
-            }
+            slot.impacts.push_back({.entity = body->entity,
+                                    .other = other->entity,
+                                    .impulse = impulse,
+                                    .point = where});
             breaks = breaks || limit->broken_by(impulse);
         }
     }
@@ -643,12 +849,9 @@ void ContactListener::contact(const JPH::Body& a, const JPH::Body& b,
     space_->note_contact(*first, *second);
 }
 
-void Space::note_contact(Body& a, Body& b) {
-    if (a.kind == Kind::Rigid) {
-        a.contacts.insert(b.entity);
-    }
-    if (b.kind == Kind::Rigid) {
-        b.contacts.insert(a.entity);
+void Space::note_contact(const Body& a, const Body& b) {
+    if (a.kind == Kind::Rigid || b.kind == Kind::Rigid) {
+        scratch_slot().contacts.push_back({.a = a.entity, .b = b.entity});
     }
 }
 
@@ -721,8 +924,13 @@ void Space::reset() {
     }
     bodies_.clear();
     system_.reset();
+    pool_jobs_ = nullptr;
     jobs_.reset();
     temp_.reset();
+    jobs_pool_ = nullptr;
+    jobs_threads_ = 0;
+    scratch_.clear();
+    debug_contacts_enabled_ = false;
     impulses_.clear();
     touching_.clear();
     removed_.clear();
@@ -834,11 +1042,33 @@ Body* Space::body(entt::entity entity) {
     return found != nullptr ? found->get() : nullptr;
 }
 
-void Space::create_system() {
+int Space::job_concurrency() const noexcept {
+    return jobs_ != nullptr ? jobs_->GetMaxConcurrency() : 0;
+}
+
+void Space::ensure_job_system(jobs::Pool& pool) {
+    const int threads = pool.thread_count();
+    if (jobs_ != nullptr && jobs_pool_ == &pool && jobs_threads_ == threads) {
+        return;
+    }
+    pool_jobs_ = nullptr;
+    jobs_.reset();
+    jobs_pool_ = &pool;
+    jobs_threads_ = threads;
+    if (threads == 0) {
+        jobs_ = std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
+    } else {
+        auto pool_jobs = std::make_unique<PoolJobSystem>(pool);
+        pool_jobs_ = pool_jobs.get();
+        jobs_ = std::move(pool_jobs);
+    }
+}
+
+void Space::create_system(jobs::Pool& pool) {
     const auto megabytes =
         static_cast<JPH::uint>(std::max(settings_.temporary_memory_buffer_size, 1));
     temp_ = std::make_unique<JPH::TempAllocatorImplWithMallocFallback>(megabytes * 1024U * 1024U);
-    jobs_ = std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
+    ensure_job_system(pool);
     system_ = std::make_unique<JPH::PhysicsSystem>();
     system_->Init(static_cast<JPH::uint>(std::max(settings_.max_bodies, 1)), 0,
                   static_cast<JPH::uint>(std::max(settings_.max_body_pairs, 8)),
@@ -1355,7 +1585,7 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
                      SimulatedBone3D, world::SoftBody3D, world::Cloth3D>(registry)) {
             return;
         }
-        create_system();
+        create_system(world.pool());
     }
     bone_links_.clear();
     if (!registry.view<SimulatedBone3D>().empty()) {
@@ -1771,8 +2001,11 @@ void Space::step(world::World& world, float seconds) {
         step_hair(world, seconds);
         return;
     }
+    ensure_job_system(world.pool());
+    prepare_contact_scratch(world.pool());
     world::PhysicsDebug* debug = world::physics_debug(world);
     debug_ = debug != nullptr ? &debug->add(world.tick(), 3) : nullptr;
+    debug_contacts_enabled_ = debug_ != nullptr;
     debug_contacts_.clear();
     pre_step_vehicles(world, tree, seconds);
     pre_step(world, seconds);
@@ -1785,6 +2018,9 @@ void Space::step(world::World& world, float seconds) {
         SLASH_PROFILE_ZONE("Jolt step");
         const JPH::EPhysicsUpdateError errors =
             system_->Update(seconds, std::max(settings_.substeps, 1), temp_.get(), jobs_.get());
+        if (pool_jobs_ != nullptr) {
+            pool_jobs_->drain();
+        }
         if (errors != JPH::EPhysicsUpdateError::None && !warned_full_) {
             warned_full_ = true;
             log::warn("3D physics ran out of room for contacts; some were ignored",
@@ -1792,6 +2028,7 @@ void Space::step(world::World& world, float seconds) {
                        {"max_contact_constraints", settings_.max_contact_constraints}});
         }
     }
+    merge_contacts(world);
     read_soft_bodies(world);
     read_cloths(world, tree);
     step_vehicles(world, tree, seconds);

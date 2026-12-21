@@ -1,3 +1,4 @@
+#include "slash/core/jobs.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/math.hpp"
@@ -6,6 +7,7 @@
 #include "slash/scene3d/soft_body.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
+#include "slash/world/physics_debug.hpp"
 #include "slash/world/tree3d.hpp"
 #include "slash/world/world.hpp"
 
@@ -1359,4 +1361,167 @@ TEST_CASE("check_soft_bodies reports what keeps a soft body from being made") {
                        "pinned /components/SoftBody3D/pinned_points/2/attachment: the attachment "
                        "has no Transform3D to follow",
                    });
+}
+
+namespace {
+
+struct BodyBits {
+    std::string id;
+    std::vector<std::uint64_t> values;
+
+    friend bool operator==(const BodyBits&, const BodyBits&) = default;
+};
+
+struct DebugContactBits {
+    std::uint64_t tick = 0;
+    std::string a;
+    std::string b;
+    std::vector<std::uint64_t> values;
+
+    friend bool operator==(const DebugContactBits&, const DebugContactBits&) = default;
+};
+
+void push_vec3_bits(std::vector<std::uint64_t>& out, Vec3 v) {
+    out.push_back(std::bit_cast<std::uint64_t>(static_cast<double>(v.x)));
+    out.push_back(std::bit_cast<std::uint64_t>(static_cast<double>(v.y)));
+    out.push_back(std::bit_cast<std::uint64_t>(static_cast<double>(v.z)));
+}
+
+void push_float_bits(std::vector<std::uint64_t>& out, float v) {
+    out.push_back(std::bit_cast<std::uint32_t>(v));
+}
+
+struct Snapshot {
+    int concurrency = 0;
+    std::vector<BodyBits> bodies;
+    std::vector<std::pair<std::string, Ids>> contacts;
+    std::vector<DebugContactBits> debug_contacts;
+    std::vector<std::tuple<std::string, std::string, std::string>> events;
+};
+
+Snapshot run_multi_body_scene(slash::jobs::Pool& pool) {
+    Physics physics;
+    physics.world.set_pool(pool);
+    world::record_physics(physics.world, 60);
+    physics.floor();
+    for (int i = 0; i < 64; ++i) {
+        const int col = i % 4;
+        const int row = (i / 4) % 4;
+        const int layer = i / 16;
+        const std::string id = "body" + std::to_string(i);
+        const Vec3 pos{
+            (static_cast<float>(col) - 1.5F) * 0.95F + (static_cast<float>(layer) * 0.08F),
+            1.2F + (static_cast<float>(layer) * 1.15F),
+            (static_cast<float>(row) - 1.5F) * 0.95F - (static_cast<float>(layer) * 0.05F),
+        };
+        const entt::entity entity = physics.add(id, pos);
+        auto& rigid = physics.world.ecs().emplace<world::RigidBody3D>(entity);
+        rigid.report_contacts = true;
+        if (i % 2 == 0) {
+            physics.world.ecs().emplace<world::Collider3D>(entity, box_shape({0.8F, 0.8F, 0.8F}));
+        } else {
+            physics.world.ecs().emplace<world::Collider3D>(entity, sphere_shape(0.45F));
+        }
+        if (i % 4 == 0) {
+            auto& destructible = physics.world.ecs().emplace<world::Destructible3D>(entity);
+            destructible.damage_threshold = 5.0F;
+        }
+    }
+    physics.step(60);
+
+    Snapshot snap;
+    snap.concurrency = physics3d::detail::space_job_concurrency(physics.world);
+    for (int i = 0; i < 64; ++i) {
+        const std::string id = "body" + std::to_string(i);
+        const entt::entity entity = physics.world.find(id);
+        if (entity == entt::null) {
+            continue;
+        }
+        const auto& transform = physics.world.ecs().get<world::Transform3D>(entity);
+        const auto& rigid = physics.world.ecs().get<world::RigidBody3D>(entity);
+        BodyBits bits{.id = id, .values = {}};
+        push_vec3_bits(bits.values, transform.position);
+        push_vec3_bits(bits.values, transform.rotation);
+        push_vec3_bits(bits.values, rigid.linear_velocity);
+        push_vec3_bits(bits.values, rigid.angular_velocity);
+        snap.bodies.push_back(std::move(bits));
+        snap.contacts.emplace_back(id,
+                                   physics.ids(physics3d::contacts(physics.world, entity).bodies));
+    }
+    if (const world::PhysicsDebug* debug = world::physics_debug(physics.world); debug != nullptr) {
+        for (const world::PhysicsDebugStep& step : debug->steps()) {
+            for (const world::DebugContact& contact : step.contacts) {
+                DebugContactBits bits{
+                    .tick = step.tick, .a = contact.a, .b = contact.b, .values = {}};
+                push_vec3_bits(bits.values, contact.point);
+                push_vec3_bits(bits.values, contact.normal);
+                push_float_bits(bits.values, contact.depth);
+                push_float_bits(bits.values, contact.speed);
+                snap.debug_contacts.push_back(std::move(bits));
+            }
+        }
+    }
+    for (const world::Event& event : physics.events) {
+        snap.events.emplace_back(event.kind, event.id, json::write(event.data));
+    }
+    return snap;
+}
+
+}
+
+TEST_CASE("multi-threaded physics matches single-threaded simulation bit-for-bit") {
+    slash::jobs::Pool st_pool(0);
+    slash::jobs::Pool mt_pool(4);
+    const Snapshot st = run_multi_body_scene(st_pool);
+    const Snapshot mt = run_multi_body_scene(mt_pool);
+    CHECK(st.concurrency == 1);
+    CHECK(mt.concurrency == 5);
+    CHECK_FALSE(st.debug_contacts.empty());
+    CHECK_FALSE(st.events.empty());
+    CHECK(st.bodies == mt.bodies);
+    CHECK(st.contacts == mt.contacts);
+    CHECK(st.debug_contacts == mt.debug_contacts);
+    CHECK(st.events == mt.events);
+}
+
+TEST_CASE("physics switches pools across steps and tears down cleanly with workers") {
+    slash::jobs::Pool st_pool(0);
+    slash::jobs::Pool mt_pool(4);
+    {
+        Physics physics;
+        physics.floor();
+        physics.crate("crate", {0.0F, 3.0F, 0.0F});
+        physics.world.set_pool(st_pool);
+        physics.step(5);
+        CHECK(physics3d::detail::space_job_concurrency(physics.world) == 1);
+        physics.world.set_pool(mt_pool);
+        physics.step(5);
+        CHECK(physics3d::detail::space_job_concurrency(physics.world) == 5);
+        physics.world.set_pool(st_pool);
+        physics.step(5);
+        CHECK(physics3d::detail::space_job_concurrency(physics.world) == 1);
+        physics.world.set_pool(mt_pool);
+        physics.step(5);
+        CHECK(physics3d::detail::space_job_concurrency(physics.world) == 5);
+    }
+    for (int run = 0; run < 16; ++run) {
+        Physics physics;
+        physics.world.set_pool(mt_pool);
+        world::record_physics(physics.world, 10);
+        physics.floor();
+        for (int i = 0; i < 16; ++i) {
+            const int col = i % 4;
+            const int row = i / 4;
+            const entt::entity e = physics.crate(
+                "c" + std::to_string(i),
+                {static_cast<float>(col) * 0.9F, 1.0F + (static_cast<float>(row) * 1.1F), 0.0F},
+                0.8F);
+            physics.world.ecs().get<world::RigidBody3D>(e).report_contacts = true;
+            if (i % 4 == 0) {
+                physics.world.ecs().emplace<world::Destructible3D>(e).damage_threshold = 4.0F;
+            }
+        }
+        physics.step(10);
+        CHECK(physics3d::detail::space_job_concurrency(physics.world) == 5);
+    }
 }

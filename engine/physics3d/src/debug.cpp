@@ -75,7 +75,7 @@ std::string joint_kind(const JointKey& key) {
 
 void Space::note_debug_contact(const JPH::Body& a, const JPH::Body& b,
                                const JPH::ContactManifold& manifold) {
-    if (debug_ == nullptr || a.IsSensor() || b.IsSensor() ||
+    if (!debug_contacts_enabled_ || a.IsSensor() || b.IsSensor() ||
         manifold.mRelativeContactPointsOn1.empty()) {
         return;
     }
@@ -84,7 +84,6 @@ void Space::note_debug_contact(const JPH::Body& a, const JPH::Body& b,
     if (first == nullptr || second == nullptr) {
         return;
     }
-    const bool swap = second->name < first->name;
     JPH::RVec3 middle = JPH::RVec3::sZero();
     const std::size_t count = manifold.mRelativeContactPointsOn1.size();
     for (std::size_t i = 0; i < count; ++i) {
@@ -94,22 +93,14 @@ void Space::note_debug_contact(const JPH::Body& a, const JPH::Body& b,
     middle /= static_cast<JPH::Real>(2 * count);
     const float speed =
         (a.GetPointVelocity(middle) - b.GetPointVelocity(middle)).Dot(manifold.mWorldSpaceNormal);
-    const Vec3 normal = from_jolt(manifold.mWorldSpaceNormal);
-    world::DebugContact contact{
-        .a = swap ? second->name : first->name,
-        .b = swap ? first->name : second->name,
+    scratch_slot().debug_contacts.push_back({
+        .a = first->entity,
+        .b = second->entity,
         .point = from_jolt_place(middle),
-        .normal = swap ? normal * -1.0F : normal,
+        .normal = from_jolt(manifold.mWorldSpaceNormal),
         .depth = std::max(manifold.mPenetrationDepth, 0.0F),
         .speed = std::max(speed, 0.0F),
-    };
-    std::pair<std::string, std::string> key{contact.a, contact.b};
-    const auto found = debug_contacts_.find(key);
-    if (found == debug_contacts_.end()) {
-        debug_contacts_.emplace(std::move(key), std::move(contact));
-    } else if (found->second.depth < contact.depth) {
-        found->second = std::move(contact);
-    }
+    });
 }
 
 void Space::finish_debug(const world::World& world, float seconds) {
