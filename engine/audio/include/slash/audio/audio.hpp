@@ -9,6 +9,7 @@
 #include "slash/world/world.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -352,7 +353,9 @@ public:
     void set_bus_listener(BusListener listener) { bus_listener_ = std::move(listener); }
 
     void set_input_enabled(bool enabled);
-    [[nodiscard]] bool input_enabled() const noexcept { return input_.enabled; }
+    [[nodiscard]] bool input_enabled() const noexcept {
+        return input_.enabled.load(std::memory_order_acquire);
+    }
     bool set_input_active(bool active);
     [[nodiscard]] bool input_active() const noexcept;
     void push_input(std::span<const Frame> frames);
@@ -361,17 +364,19 @@ public:
     [[nodiscard]] std::vector<Frame> input_frames(int frames);
     bool acquire_input();
     void release_input();
-    [[nodiscard]] std::uint64_t input_recorded() const noexcept { return input_.recorded; }
+    [[nodiscard]] std::uint64_t input_recorded() const noexcept {
+        return input_.recorded.load(std::memory_order_acquire);
+    }
     [[nodiscard]] Frame input_frame(std::uint64_t index) const;
 
 private:
     struct Input {
         std::vector<Frame> buffer;
-        std::uint64_t recorded = 0;
-        std::uint64_t read = 0;
-        int users = 0;
-        bool enabled = false;
-        bool game = false;
+        std::atomic<std::uint64_t> recorded{0};
+        std::atomic<std::uint64_t> read{0};
+        std::atomic<int> users{0};
+        std::atomic<bool> enabled{false};
+        std::atomic<bool> game{false};
     };
     void begin_input();
 

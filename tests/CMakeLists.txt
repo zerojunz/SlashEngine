@@ -66,6 +66,7 @@ add_executable(slash_tests
     test_asset.cpp
     test_audio.cpp
     test_audio_analysis.cpp
+    test_audio_rt.cpp
     test_bench.cpp
     test_blend.cpp
     test_blender_nodes.cpp

@@ -132,9 +132,29 @@ struct Server::Impl final : MixContext {
         bool bypass = false;
         bool soloed = false;
         int index_cache = 0;
+        int send_index = -1;
         std::vector<Effect> effects;
         std::vector<Channel> channels;
     };
+
+    struct BusTarget {
+        int bus_index = 0;
+        Volumes volume{};
+    };
+
+    struct FixedBusList {
+        std::array<BusTarget, kMaxBusesPerPlayback> items{};
+        std::size_t count = 0;
+    };
+
+    static const BusTarget* find_bus_target(const FixedBusList& list, int bus_index) {
+        for (std::size_t i = 0; i < list.count; ++i) {
+            if (list.items[i].bus_index == bus_index) {
+                return &list.items[i];
+            }
+        }
+        return nullptr;
+    }
 
     enum class State : std::uint8_t {
         Playing,
@@ -148,8 +168,9 @@ struct Server::Impl final : MixContext {
         PlaybackId id = 0;
         std::unique_ptr<Playback> playback;
         State state = State::Playing;
-        std::vector<BusVolume> buses;
-        std::vector<BusVolume> prev;
+        FixedBusList buses{};
+        FixedBusList prev{};
+        std::array<std::string, kMaxBusesPerPlayback> bus_names{};
         float pitch_scale = 1.0F;
         float highshelf_gain = 0.0F;
         float attenuation_cutoff_hz = 0.0F;
@@ -262,12 +283,10 @@ struct Server::Impl final : MixContext {
             bus->soloed = true;
             while (bus != nullptr) {
                 if (bus != buses[0].get()) {
-                    const Bus* send = bus_named(bus->send);
-                    if (send == nullptr || send->index_cache >= bus->index_cache) {
-                        bus = buses[0].get();
-                    } else {
-                        bus = buses[static_cast<std::size_t>(send->index_cache)].get();
-                    }
+                    const int target = bus->send_index >= 0 && bus->send_index < bus->index_cache
+                                           ? bus->send_index
+                                           : 0;
+                    bus = buses[static_cast<std::size_t>(target)].get();
                     bus->soloed = true;
                 } else {
                     bus = nullptr;
@@ -299,34 +318,33 @@ struct Server::Impl final : MixContext {
                           node.lookahead.begin());
             }
 
-            std::vector<BusVolume> details = node.buses;
-            for (BusVolume& target : details) {
-                const int bus_idx = find_bus(target.bus);
-                const auto was = std::ranges::find(node.prev, target.bus, &BusVolume::bus);
+            FixedBusList details = node.buses;
+            for (std::size_t t = 0; t < details.count; ++t) {
+                BusTarget& target = details.items[t];
+                const BusTarget* was = find_bus_target(node.prev, target.bus_index);
                 for (int k = 0; k < channels; ++k) {
-                    Frame* channel = channel_mix_buffer(bus_idx, k);
+                    Frame* channel = channel_mix_buffer(target.bus_index, k);
                     Frame& volume = target.volume.at(static_cast<std::size_t>(k));
                     if (fading_out) {
                         volume = {};
                     }
-                    const Frame start = was != node.prev.end()
-                                            ? was->volume.at(static_cast<std::size_t>(k))
-                                            : volume;
+                    const Frame start =
+                        was != nullptr ? was->volume.at(static_cast<std::size_t>(k)) : volume;
                     mix_step_for_channel(channel, buf, start, volume, node, k);
                 }
             }
-            for (const BusVolume& left : node.prev) {
-                if (std::ranges::find(details, left.bus, &BusVolume::bus) != details.end()) {
+            for (std::size_t p = 0; p < node.prev.count; ++p) {
+                const BusTarget& left = node.prev.items[p];
+                if (find_bus_target(details, left.bus_index) != nullptr) {
                     continue;
                 }
-                const int bus_idx = find_bus(left.bus);
                 for (int k = 0; k < channels; ++k) {
-                    Frame* channel = channel_mix_buffer(bus_idx, k);
+                    Frame* channel = channel_mix_buffer(left.bus_index, k);
                     mix_step_for_channel(channel, buf, left.volume.at(static_cast<std::size_t>(k)),
                                          {}, node, k);
                 }
             }
-            node.prev = std::move(details);
+            node.prev = details;
 
             switch (node.state) {
             case State::AwaitingDeletion:
@@ -369,10 +387,9 @@ struct Server::Impl final : MixContext {
 
             Bus* send = nullptr;
             if (i > 0) {
-                const Bus* named = bus_named(bus.send);
-                send = named == nullptr || named->index_cache >= bus.index_cache
-                           ? buses[0].get()
-                           : buses[static_cast<std::size_t>(named->index_cache)].get();
+                const int target =
+                    bus.send_index >= 0 && bus.send_index < bus.index_cache ? bus.send_index : 0;
+                send = buses[static_cast<std::size_t>(target)].get();
             }
 
             float volume = db_to_linear(bus.volume_db);
@@ -495,12 +512,41 @@ Server::~Server() {
 }
 
 void Server::set_layout(const BusLayout& layout) {
+    std::vector<std::string> old_names;
+    old_names.reserve(impl_->buses.size());
+    for (const auto& bus : impl_->buses) {
+        old_names.push_back(bus->name);
+    }
+
     layout_ = layout.buses.empty() ? default_bus_layout() : layout;
     layout_.buses.front().name = "Master";
     impl_->buses.clear();
     for (std::size_t i = 0; i < layout_.buses.size(); ++i) {
         impl_->buses.push_back(impl_->make_bus(layout_.buses[i], i == 0));
         impl_->buses.back()->index_cache = static_cast<int>(i);
+    }
+    for (std::size_t i = 1; i < impl_->buses.size(); ++i) {
+        Impl::Bus& bus = *impl_->buses[i];
+        const Impl::Bus* named = impl_->bus_named(bus.send);
+        bus.send_index =
+            named == nullptr || named->index_cache >= bus.index_cache ? 0 : named->index_cache;
+    }
+
+    std::vector<int> remap(old_names.size(), 0);
+    for (std::size_t i = 0; i < old_names.size(); ++i) {
+        remap[i] = impl_->find_bus(old_names[i]);
+    }
+    for (Impl::Node& node : impl_->playbacks) {
+        for (std::size_t j = 0; j < node.buses.count; ++j) {
+            node.buses.items[j].bus_index = impl_->find_bus(node.bus_names[j]);
+        }
+        for (std::size_t j = 0; j < node.prev.count; ++j) {
+            const int old_idx = node.prev.items[j].bus_index;
+            node.prev.items[j].bus_index =
+                old_idx >= 0 && static_cast<std::size_t>(old_idx) < remap.size()
+                    ? remap[static_cast<std::size_t>(old_idx)]
+                    : 0;
+        }
     }
 }
 
@@ -591,7 +637,9 @@ Server::PlaybackId Server::start(std::unique_ptr<Playback> playback, std::string
     node.playback = std::move(playback);
     node.playback->attach(*this);
     node.playback->start(from_seconds);
-    node.buses.push_back({std::move(bus), volume});
+    node.buses.count = 1;
+    node.buses.items[0] = {impl_->find_bus(bus), volume};
+    node.bus_names[0] = std::move(bus);
     node.pitch_scale = pitch_scale;
     impl_->playbacks.push_back(std::move(node));
     return impl_->playbacks.back().id;
@@ -636,16 +684,20 @@ void Server::set_paused(PlaybackId id, bool paused) {
 
 void Server::set_bus_exclusive(PlaybackId id, std::string bus, const Volumes& volume) {
     if (Impl::Node* node = impl_->find(id); node != nullptr) {
-        node->buses.assign(1, {std::move(bus), volume});
+        node->buses.count = 1;
+        node->buses.items[0] = {impl_->find_bus(bus), volume};
+        node->bus_names[0] = std::move(bus);
     }
 }
 
 void Server::set_bus_volumes(PlaybackId id, std::vector<BusVolume> buses) {
     if (Impl::Node* node = impl_->find(id); node != nullptr) {
-        if (buses.size() > kMaxBusesPerPlayback) {
-            buses.resize(kMaxBusesPerPlayback);
+        const std::size_t count = std::min(buses.size(), kMaxBusesPerPlayback);
+        node->buses.count = count;
+        for (std::size_t i = 0; i < count; ++i) {
+            node->buses.items[i] = {impl_->find_bus(buses[i].bus), buses[i].volume};
+            node->bus_names[i] = std::move(buses[i].bus);
         }
-        node->buses = std::move(buses);
     }
 }
 
@@ -693,28 +745,30 @@ std::size_t Server::playback_count() const {
 }
 
 void Server::set_input_enabled(bool enabled) {
-    input_.enabled = enabled;
+    input_.enabled.store(enabled, std::memory_order_release);
     if (!enabled) {
-        input_.game = false;
+        input_.game.store(false, std::memory_order_release);
     }
 }
 
 bool Server::input_active() const noexcept {
-    return input_.enabled && (input_.game || input_.users > 0);
+    return input_.enabled.load(std::memory_order_acquire) &&
+           (input_.game.load(std::memory_order_acquire) ||
+            input_.users.load(std::memory_order_acquire) > 0);
 }
 
 void Server::begin_input() {
     input_.buffer.assign(static_cast<std::size_t>(input_buffer_length_frames()), Frame{});
-    input_.recorded = 0;
-    input_.read = 0;
+    input_.recorded.store(0, std::memory_order_release);
+    input_.read.store(0, std::memory_order_release);
 }
 
 bool Server::set_input_active(bool active) {
-    if (active == input_.game) {
+    if (active == input_.game.load(std::memory_order_acquire)) {
         return true;
     }
     if (active) {
-        if (!input_.enabled) {
+        if (!input_.enabled.load(std::memory_order_acquire)) {
             log::warn("microphone input is off; turn on audio.input_enabled in project.json");
             return false;
         }
@@ -722,39 +776,48 @@ bool Server::set_input_active(bool active) {
             begin_input();
         }
     }
-    input_.game = active;
+    input_.game.store(active, std::memory_order_release);
     return true;
 }
 
 bool Server::acquire_input() {
-    if (!input_.enabled) {
+    if (!input_.enabled.load(std::memory_order_acquire)) {
         log::warn("microphone input is off; turn on audio.input_enabled in project.json");
         return false;
     }
     if (!input_active()) {
         begin_input();
     }
-    ++input_.users;
+    input_.users.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
 
 void Server::release_input() {
-    input_.users = std::max(input_.users - 1, 0);
+    int current = input_.users.load(std::memory_order_relaxed);
+    while (current > 0 &&
+           !input_.users.compare_exchange_weak(current, current - 1, std::memory_order_acq_rel,
+                                               std::memory_order_relaxed)) {
+    }
 }
 
 void Server::push_input(std::span<const Frame> frames) {
     if (!input_active() || input_.buffer.empty()) {
         return;
     }
+    std::uint64_t recorded = input_.recorded.load(std::memory_order_relaxed);
+    const std::size_t size = input_.buffer.size();
     for (const Frame& frame : frames) {
-        input_.buffer[input_.recorded % input_.buffer.size()] = frame;
-        ++input_.recorded;
+        input_.buffer[recorded % size] = frame;
+        ++recorded;
     }
+    input_.recorded.store(recorded, std::memory_order_release);
 }
 
 int Server::input_frames_available() const {
+    const std::uint64_t read = input_.read.load(std::memory_order_acquire);
+    const std::uint64_t recorded = input_.recorded.load(std::memory_order_acquire);
     return static_cast<int>(
-        std::min<std::uint64_t>(input_.recorded - input_.read, input_.buffer.size()));
+        std::min<std::uint64_t>(recorded >= read ? recorded - read : 0, input_.buffer.size()));
 }
 
 int Server::input_buffer_length_frames() const {
@@ -765,19 +828,23 @@ std::vector<Frame> Server::input_frames(int frames) {
     if (frames < 0 || frames > input_frames_available()) {
         return {};
     }
-    if (input_.recorded > input_.buffer.size()) {
-        input_.read = std::max(input_.read, input_.recorded - input_.buffer.size());
+    const std::uint64_t recorded = input_.recorded.load(std::memory_order_acquire);
+    std::uint64_t read = input_.read.load(std::memory_order_relaxed);
+    if (recorded > input_.buffer.size()) {
+        read = std::max(read, recorded - input_.buffer.size());
     }
     std::vector<Frame> out(static_cast<std::size_t>(frames));
     for (Frame& frame : out) {
-        frame = input_.buffer[input_.read % input_.buffer.size()];
-        ++input_.read;
+        frame = input_.buffer[read % input_.buffer.size()];
+        ++read;
     }
+    input_.read.store(read, std::memory_order_release);
     return out;
 }
 
 Frame Server::input_frame(std::uint64_t index) const {
-    if (index >= input_.recorded || index + input_.buffer.size() < input_.recorded) {
+    const std::uint64_t recorded = input_.recorded.load(std::memory_order_acquire);
+    if (index >= recorded || input_.buffer.empty() || index + input_.buffer.size() < recorded) {
         return {};
     }
     return input_.buffer[index % input_.buffer.size()];

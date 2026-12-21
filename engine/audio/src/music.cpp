@@ -2,13 +2,13 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/audio.hpp"
+#include "slash/audio/spsc_ring.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -55,6 +55,20 @@ instantiate_all(const std::vector<std::shared_ptr<const Stream>>& streams, int m
     }
     return playbacks;
 }
+
+struct PlaylistChangeEvent {
+    int index = -1;
+    int from = -1;
+};
+
+struct InteractiveChangeEvent {
+    int clip = -1;
+    int from = -1;
+    int transition = -1;
+    bool filler = false;
+    bool automatic = false;
+    double waited = 0.0;
+};
 
 class PlaylistPlayback final : public Playback {
 public:
@@ -115,8 +129,17 @@ public:
     [[nodiscard]] int loop_count() const override { return loops_; }
 
     void take_clip_changes(std::vector<ClipChange>& changes) override {
-        std::ranges::move(changes_, std::back_inserter(changes));
-        changes_.clear();
+        PlaylistChangeEvent event{};
+        const auto name = [&](int i) {
+            return i >= 0 && static_cast<std::size_t>(i) < names_.size()
+                       ? names_[static_cast<std::size_t>(i)]
+                       : std::string();
+        };
+        while (changes_.try_pop(event)) {
+            changes.push_back({.clip = name(event.index),
+                               .from = name(event.from),
+                               .automatic = event.from >= 0});
+        }
     }
 
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
@@ -162,15 +185,7 @@ private:
     static constexpr std::size_t kMaxChanges = 64;
 
     void record(int index, int from) {
-        if (changes_.size() >= kMaxChanges) {
-            changes_.erase(changes_.begin());
-        }
-        const auto name = [&](int i) {
-            return i >= 0 && static_cast<std::size_t>(i) < names_.size()
-                       ? names_[static_cast<std::size_t>(i)]
-                       : std::string();
-        };
-        changes_.push_back({.clip = name(index), .from = name(from), .automatic = from >= 0});
+        static_cast<void>(changes_.try_push({.index = index, .from = from}));
     }
 
     Playback& current() {
@@ -245,7 +260,7 @@ private:
     double offset_ = 0.0;
     int loops_ = 0;
     bool active_ = false;
-    std::vector<ClipChange> changes_;
+    SpscRing<PlaylistChangeEvent> changes_{kMaxChanges};
 };
 
 class PlaylistStream final : public Stream {
@@ -587,8 +602,17 @@ public:
     }
 
     void take_clip_changes(std::vector<ClipChange>& changes) override {
-        std::ranges::move(changes_, std::back_inserter(changes));
-        changes_.clear();
+        InteractiveChangeEvent event{};
+        while (changes_.try_pop(event)) {
+            changes.push_back({
+                .clip = event.clip >= 0 ? clip_at(event.clip).name : std::string(),
+                .from = event.from >= 0 ? clip_at(event.from).name : std::string(),
+                .transition = event.transition,
+                .filler = event.filler,
+                .automatic = event.automatic,
+                .waited = event.waited,
+            });
+        }
     }
 
 private:
@@ -823,17 +847,14 @@ private:
     }
 
     void record(int clip, const Pending& pending, std::int64_t frame) {
-        if (changes_.size() >= kMaxChanges) {
-            changes_.erase(changes_.begin());
-        }
-        changes_.push_back({
-            .clip = clip_at(clip).name,
-            .from = pending.from >= 0 ? clip_at(pending.from).name : std::string(),
+        static_cast<void>(changes_.try_push({
+            .clip = clip,
+            .from = pending.from,
             .transition = pending.transition,
             .filler = pending.filler,
             .automatic = pending.automatic,
             .waited = static_cast<double>(frame - pending.asked) / mix_rate_,
-        });
+        }));
     }
 
     void mix_internal(int frames) {
@@ -936,7 +957,7 @@ private:
     int return_memory_ = -1;
     int switch_request_ = -1;
     std::int64_t mixed_frames_ = 0;
-    std::vector<ClipChange> changes_;
+    SpscRing<InteractiveChangeEvent> changes_{kMaxChanges};
 };
 
 class InteractiveStream final : public Stream {

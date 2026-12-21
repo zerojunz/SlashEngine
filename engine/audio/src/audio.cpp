@@ -1408,6 +1408,21 @@ void run(State& state, world::World& world, double tick_seconds) {
     feed_input(state, frames);
     state.out.resize(frames * static_cast<std::size_t>(state.server->channel_count()));
     state.server->mix(state.out);
+    const auto& buses = state.server->layout().buses;
+    const int channels = state.server->channel_count();
+    for (std::size_t b = 0; b < buses.size(); ++b) {
+        for (std::size_t e = 0; e < buses[b].effects.size(); ++e) {
+            if (buses[b].effects[e].type != "record") {
+                continue;
+            }
+            for (int ch = 0; ch < channels; ++ch) {
+                if (RecordInstance* record = record_effect(*state.server, static_cast<int>(b),
+                                                           static_cast<int>(e), ch)) {
+                    record->drain();
+                }
+            }
+        }
+    }
     if (state.sink && frames > 0) {
         state.sink(state.out, state.server->speaker_mode());
     }

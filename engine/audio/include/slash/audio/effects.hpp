@@ -3,9 +3,12 @@
 #pragma once
 
 #include "slash/audio/audio.hpp"
+#include "slash/audio/spsc_ring.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
 
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -57,9 +60,16 @@ private:
     float mix_rate_;
     std::vector<float> temporal_fft_;
     int temporal_fft_pos_ = 0;
-    std::vector<Frame> magnitudes_;
+    std::array<std::vector<Frame>, 3> magnitudes_;
+    std::size_t write_slot_ = 2;
+    mutable std::size_t read_slot_ = 0;
+    mutable std::atomic<std::size_t> shared_slot_{std::size_t{1} << 1U};
 };
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 class CaptureInstance final : public EffectInstance {
 public:
     CaptureInstance(float buffer_length_seconds, int mix_rate);
@@ -72,22 +82,30 @@ public:
     void clear_buffer();
     [[nodiscard]] int frames_available() const;
     [[nodiscard]] int buffer_length_frames() const;
-    [[nodiscard]] std::int64_t discarded_frames() const noexcept { return discarded_; }
-    [[nodiscard]] std::int64_t pushed_frames() const noexcept { return pushed_; }
+    [[nodiscard]] std::int64_t discarded_frames() const noexcept {
+        return discarded_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::int64_t pushed_frames() const noexcept {
+        return pushed_.load(std::memory_order_relaxed);
+    }
 
 private:
     [[nodiscard]] int space_left() const;
 
     std::vector<Frame> buffer_;
-    int read_ = 0;
-    int write_ = 0;
-    std::int64_t discarded_ = 0;
-    std::int64_t pushed_ = 0;
+    alignas(64) std::atomic<int> read_{0};
+    alignas(64) std::atomic<int> write_{0};
+    std::atomic<std::int64_t> discarded_{0};
+    std::atomic<std::int64_t> pushed_{0};
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 class RecordInstance final : public EffectInstance {
 public:
     enum class Format : std::uint8_t { Bits8, Bits16 };
+    static constexpr std::size_t kRingFrames = 262144;
 
     RecordInstance(Format format, int mix_rate) : format_(format), mix_rate_(mix_rate) {}
 
@@ -95,16 +113,24 @@ public:
     [[nodiscard]] bool process_silence() const override { return true; }
 
     void set_recording_active(bool record);
-    [[nodiscard]] bool is_recording_active() const noexcept { return recording_; }
+    [[nodiscard]] bool is_recording_active() const noexcept {
+        return recording_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] Format format() const noexcept { return format_; }
-    [[nodiscard]] std::span<const Frame> frames() const noexcept { return frames_; }
+    void drain() const;
+    [[nodiscard]] std::uint64_t dropped_frames() const noexcept {
+        return dropped_frames_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::span<const Frame> frames() const;
     [[nodiscard]] Sound recording() const;
 
 private:
     Format format_;
     int mix_rate_;
-    bool recording_ = false;
-    std::vector<Frame> frames_;
+    std::atomic<bool> recording_{false};
+    std::atomic<std::uint64_t> dropped_frames_{0};
+    mutable SpscRing<Frame> ring_{kRingFrames};
+    mutable std::vector<Frame> frames_;
 };
 
 [[nodiscard]] std::vector<std::string_view> effect_types();

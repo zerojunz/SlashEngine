@@ -507,6 +507,7 @@ public:
                                   0.0F);
             }
             if (node.type == GraphNodeType::Wave && wave < waves.size() && waves[wave] != nullptr) {
+                state.frames.assign(static_cast<std::size_t>(kGraphControlFrames), Frame{});
                 state.playback =
                     waves[wave]->instantiate(mix_rate_, random + static_cast<std::uint32_t>(i));
                 ++wave;
@@ -772,7 +773,6 @@ private:
                 if (state.playback == nullptr || !state.playback->is_playing()) {
                     break;
                 }
-                state.frames.resize(static_cast<std::size_t>(count));
                 const float pitch = std::max(pin(0, 0), 0.0F) * rate_scale;
                 const int played = state.playback->mix(state.frames.data(), pitch, count);
                 for (int f = 0; f < played; ++f) {

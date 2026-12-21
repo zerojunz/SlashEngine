@@ -1721,8 +1721,11 @@ json::Value effect_schema() {
 
 SpectrumAnalyzerInstance::SpectrumAnalyzerInstance(int fft_size, int mix_rate)
     : fft_size_(fft_size), mix_rate_(static_cast<float>(mix_rate)),
-      temporal_fft_(static_cast<std::size_t>(fft_size) * 8),
-      magnitudes_(static_cast<std::size_t>(fft_size)) {}
+      temporal_fft_(static_cast<std::size_t>(fft_size) * 8) {
+    for (auto& slot : magnitudes_) {
+        slot.resize(static_cast<std::size_t>(fft_size));
+    }
+}
 
 void SpectrumAnalyzerInstance::process(const Frame* src, Frame* dst, int frames) {
     std::copy_n(src, frames, dst);
@@ -1748,15 +1751,19 @@ void SpectrumAnalyzerInstance::process(const Frame* src, Frame* dst, int frames)
             smb_fft(fftw, window_size, -1);
             smb_fft(fftw_right, window_size, -1);
             const auto scale = static_cast<float>(fft_size_);
+            auto& out_bins = magnitudes_[write_slot_];
             for (int i = 0; i < fft_size_; ++i) {
                 const auto at = static_cast<std::ptrdiff_t>(i) * 2;
                 const float lr = fftw[at];
                 const float li = fftw[at + 1];
                 const float rr = fftw_right[at];
                 const float ri = fftw_right[at + 1];
-                magnitudes_[static_cast<std::size_t>(i)] = {std::sqrt(lr * lr + li * li) / scale,
-                                                            std::sqrt(rr * rr + ri * ri) / scale};
+                out_bins[static_cast<std::size_t>(i)] = {std::sqrt(lr * lr + li * li) / scale,
+                                                         std::sqrt(rr * rr + ri * ri) / scale};
             }
+            const std::size_t prev =
+                shared_slot_.exchange((write_slot_ << 1U) | 1U, std::memory_order_acq_rel);
+            write_slot_ = prev >> 1U;
             temporal_fft_pos_ = 0;
         }
     }
@@ -1764,6 +1771,12 @@ void SpectrumAnalyzerInstance::process(const Frame* src, Frame* dst, int frames)
 
 Frame SpectrumAnalyzerInstance::magnitude_for_frequency_range(float from_hz, float to_hz,
                                                               MagnitudeMode mode) const {
+    const std::size_t snap = shared_slot_.load(std::memory_order_acquire);
+    if ((snap & 1U) != 0U) {
+        const std::size_t prev = shared_slot_.exchange(read_slot_ << 1U, std::memory_order_acq_rel);
+        read_slot_ = prev >> 1U;
+    }
+    const auto& bins = magnitudes_[read_slot_];
     const double nyquist = mix_rate_ * 0.5;
     int begin = std::clamp(static_cast<int>(from_hz * static_cast<float>(fft_size_) / nyquist), 0,
                            fft_size_ - 1);
@@ -1774,7 +1787,7 @@ Frame SpectrumAnalyzerInstance::magnitude_for_frequency_range(float from_hz, flo
     }
     Frame out;
     for (int i = begin; i <= end; ++i) {
-        const Frame& bin = magnitudes_[static_cast<std::size_t>(i)];
+        const Frame& bin = bins[static_cast<std::size_t>(i)];
         if (mode == MagnitudeMode::Average) {
             out = out + bin;
         } else {
@@ -1800,7 +1813,9 @@ CaptureInstance::CaptureInstance(float buffer_length_seconds, int mix_rate) {
 }
 
 int CaptureInstance::space_left() const {
-    const int left = read_ - write_;
+    const int read = read_.load(std::memory_order_acquire);
+    const int write = write_.load(std::memory_order_acquire);
+    const int left = read - write;
     if (left < 0) {
         return buffer_length_frames() + left - 1;
     }
@@ -1824,50 +1839,108 @@ bool CaptureInstance::can_get_buffer(int frames) const {
 
 void CaptureInstance::process(const Frame* src, Frame* dst, int frames) {
     std::copy_n(src, frames, dst);
-    if (space_left() < frames) {
-        discarded_ += frames;
+    if (frames <= 0) {
         return;
     }
-    const int mask = buffer_length_frames() - 1;
-    for (int i = 0; i < frames; ++i) {
-        buffer_[static_cast<std::size_t>(write_)] = src[i];
-        write_ = (write_ + 1) & mask;
+    const int len = buffer_length_frames();
+    int write = write_.load(std::memory_order_relaxed);
+    const int read = read_.load(std::memory_order_acquire);
+    const int left = read - write;
+    int space = left - 1;
+    if (left < 0) {
+        space = len + left - 1;
+    } else if (left == 0) {
+        space = len - 1;
     }
-    pushed_ += frames;
+    if (space < frames) {
+        discarded_.fetch_add(frames, std::memory_order_relaxed);
+        return;
+    }
+    const int mask = len - 1;
+    for (int i = 0; i < frames; ++i) {
+        buffer_[static_cast<std::size_t>(write)] = src[i];
+        write = (write + 1) & mask;
+    }
+    write_.store(write, std::memory_order_release);
+    pushed_.fetch_add(frames, std::memory_order_relaxed);
 }
 
 std::vector<Frame> CaptureInstance::get_buffer(int frames) {
-    if (frames <= 0 || frames >= buffer_length_frames() || frames_available() < frames) {
+    const int len = buffer_length_frames();
+    if (frames <= 0 || frames >= len) {
+        return {};
+    }
+    int read = read_.load(std::memory_order_relaxed);
+    const int write = write_.load(std::memory_order_acquire);
+    const int left = read - write;
+    int space = left - 1;
+    if (left < 0) {
+        space = len + left - 1;
+    } else if (left == 0) {
+        space = len - 1;
+    }
+    const int avail = len - space - 1;
+    if (avail < frames) {
         return {};
     }
     std::vector<Frame> out(static_cast<std::size_t>(frames));
-    const int mask = buffer_length_frames() - 1;
+    const int mask = len - 1;
     for (Frame& frame : out) {
-        frame = buffer_[static_cast<std::size_t>(read_)];
-        read_ = (read_ + 1) & mask;
+        frame = buffer_[static_cast<std::size_t>(read)];
+        read = (read + 1) & mask;
     }
+    read_.store(read, std::memory_order_release);
     return out;
 }
 
 void CaptureInstance::clear_buffer() {
-    read_ = write_;
+    read_.store(write_.load(std::memory_order_acquire), std::memory_order_release);
 }
 
 void RecordInstance::process(const Frame* src, Frame* dst, int frames) {
     std::copy_n(src, frames, dst);
-    if (recording_) {
-        frames_.insert(frames_.end(), src, src + frames);
+    if (recording_.load(std::memory_order_acquire) && frames > 0) {
+        const auto count = static_cast<std::size_t>(frames);
+        const std::size_t pushed = ring_.push(std::span<const Frame>(src, count));
+        if (pushed < count) {
+            dropped_frames_.fetch_add(static_cast<std::uint64_t>(count - pushed),
+                                      std::memory_order_relaxed);
+        }
+    }
+}
+
+void RecordInstance::drain() const {
+    std::array<Frame, 512> chunk{};
+    for (;;) {
+        const std::size_t got = ring_.pop(chunk);
+        if (got == 0) {
+            break;
+        }
+        frames_.insert(frames_.end(), chunk.begin(),
+                       chunk.begin() + static_cast<std::ptrdiff_t>(got));
     }
 }
 
 void RecordInstance::set_recording_active(bool record) {
     if (record) {
+        recording_.store(false, std::memory_order_release);
+        drain();
         frames_.clear();
+        dropped_frames_.store(0, std::memory_order_relaxed);
+        recording_.store(true, std::memory_order_release);
+        return;
     }
-    recording_ = record;
+    recording_.store(false, std::memory_order_release);
+    drain();
+}
+
+std::span<const Frame> RecordInstance::frames() const {
+    drain();
+    return frames_;
 }
 
 Sound RecordInstance::recording() const {
+    drain();
     Sound sound;
     sound.format = Sound::Format::Wav;
     sound.mix_rate = mix_rate_;

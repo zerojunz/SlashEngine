@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <miniaudio.h>
@@ -369,16 +370,20 @@ public:
         : Resampled(mix_rate), ring_(size), rate_(rate) {}
 
     void start(double /*from_seconds*/) override {
-        if (mixed_ == 0.0) {
+        if (mixed_.load(std::memory_order_relaxed) == 0.0) {
             begin_resample();
         }
-        skips_ = 0;
-        active_ = true;
-        mixed_ = 0.0;
+        skips_.store(0, std::memory_order_relaxed);
+        active_.store(true, std::memory_order_release);
+        mixed_.store(0.0, std::memory_order_relaxed);
     }
-    void stop() override { active_ = false; }
-    [[nodiscard]] bool is_playing() const override { return active_; }
-    [[nodiscard]] double position() const override { return mixed_; }
+    void stop() override { active_.store(false, std::memory_order_release); }
+    [[nodiscard]] bool is_playing() const override {
+        return active_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] double position() const override {
+        return mixed_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] GeneratorPlayback* generator() override { return this; }
     [[nodiscard]] const GeneratorPlayback* generator() const override { return this; }
 
@@ -398,31 +403,38 @@ public:
         return true;
     }
     [[nodiscard]] int frames_available() const override { return space_left(); }
-    [[nodiscard]] int skips() const override { return skips_; }
+    [[nodiscard]] int skips() const override { return skips_.load(std::memory_order_relaxed); }
     void clear_buffer() override {
-        if (active_) {
+        if (active_.load(std::memory_order_acquire)) {
             return;
         }
-        read_ = 0;
-        write_ = 0;
-        mixed_ = 0.0;
+        read_.store(0, std::memory_order_release);
+        write_.store(0, std::memory_order_release);
+        mixed_.store(0.0, std::memory_order_relaxed);
     }
 
 protected:
     int mix_internal(Frame* buffer, int frames) override {
-        if (!active_) {
+        if (!active_.load(std::memory_order_acquire)) {
             return 0;
         }
-        const int read_amount = std::min(data_left(), frames);
+        std::size_t read_pos = read_.load(std::memory_order_relaxed);
+        const std::size_t write_pos = write_.load(std::memory_order_acquire);
+        const int avail = static_cast<int>((write_pos + ring_.size() - read_pos) % ring_.size());
+        const int read_amount = std::min(avail, frames);
         for (int i = 0; i < read_amount; ++i) {
-            buffer[i] = ring_[read_];
-            read_ = (read_ + 1) % ring_.size();
+            buffer[i] = ring_[read_pos];
+            read_pos = (read_pos + 1) % ring_.size();
+        }
+        if (read_amount > 0) {
+            read_.store(read_pos, std::memory_order_release);
         }
         if (read_amount < frames) {
             std::fill(buffer + read_amount, buffer + frames, Frame{});
-            ++skips_;
+            skips_.fetch_add(1, std::memory_order_relaxed);
         }
-        mixed_ += static_cast<float>(frames) / rate_;
+        mixed_.store(mixed_.load(std::memory_order_relaxed) + static_cast<float>(frames) / rate_,
+                     std::memory_order_relaxed);
         return frames;
     }
     [[nodiscard]] float stream_rate() const override { return rate_; }
@@ -432,22 +444,26 @@ private:
         return static_cast<int>(ring_.size()) - data_left() - 1;
     }
     [[nodiscard]] int data_left() const {
-        return static_cast<int>((write_ + ring_.size() - read_) % ring_.size());
+        const std::size_t read_pos = read_.load(std::memory_order_acquire);
+        const std::size_t write_pos = write_.load(std::memory_order_acquire);
+        return static_cast<int>((write_pos + ring_.size() - read_pos) % ring_.size());
     }
     void write(std::span<const Frame> frames) {
+        std::size_t write_pos = write_.load(std::memory_order_relaxed);
         for (const Frame& frame : frames) {
-            ring_[write_] = frame;
-            write_ = (write_ + 1) % ring_.size();
+            ring_[write_pos] = frame;
+            write_pos = (write_pos + 1) % ring_.size();
         }
+        write_.store(write_pos, std::memory_order_release);
     }
 
     std::vector<Frame> ring_;
-    std::size_t read_ = 0;
-    std::size_t write_ = 0;
-    double mixed_ = 0.0;
+    std::atomic<std::size_t> read_{0};
+    std::atomic<std::size_t> write_{0};
+    std::atomic<double> mixed_{0.0};
     float rate_;
-    int skips_ = 0;
-    bool active_ = false;
+    std::atomic<int> skips_{0};
+    std::atomic<bool> active_{false};
 };
 
 class MicrophonePlayback final : public Resampled {
