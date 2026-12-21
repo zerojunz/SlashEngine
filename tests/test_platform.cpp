@@ -474,3 +474,12 @@ TEST_CASE("system_ca_certificates reads SSL_CERT_FILE when it names a file") {
     CHECK_FALSE(slash::platform::system_trusts({}, "localhost"));
 #endif
 }
+
+TEST_CASE("headless platform relative mouse mode is a safe no-op returning false") {
+    auto platform = Platform::create(Config{.headless = true});
+    REQUIRE(platform.ok());
+    CHECK_FALSE(platform.value().relative_mouse_mode());
+    CHECK_FALSE(platform.value().set_relative_mouse_mode(true));
+    CHECK_FALSE(platform.value().relative_mouse_mode());
+    CHECK_FALSE(platform.value().set_relative_mouse_mode(false));
+}

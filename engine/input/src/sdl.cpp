@@ -340,6 +340,9 @@ Uint16 motor(float strength) {
 }
 
 SdlReader::~SdlReader() {
+    if (mouse_window_ != nullptr && applied_mouse_mode_ != MouseMode::Normal) {
+        apply_mouse_mode(mouse_window_, MouseMode::Normal);
+    }
     for (const auto& [device, gamepad] : gamepads_) {
         SDL_CloseGamepad(gamepad);
     }
@@ -497,10 +500,13 @@ void SdlReader::read(const SDL_Event& event, world::World& world) {
         const SDL_PropertiesID properties = SDL_GetGamepadProperties(gamepad);
         connected.can_rumble =
             SDL_GetBooleanProperty(properties, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
-        connected.has_motion = SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO) &&
-                               SDL_GamepadHasSensor(gamepad, SDL_SENSOR_ACCEL) &&
-                               SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true) &&
+        connected.can_trigger_rumble =
+            SDL_GetBooleanProperty(properties, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false);
+        const bool has_gyro = SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO) &&
+                              SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true);
+        const bool has_accel = SDL_GamepadHasSensor(gamepad, SDL_SENSOR_ACCEL) &&
                                SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_ACCEL, true);
+        connected.has_motion = has_gyro || has_accel;
         queue(connected);
         log::info("gamepad connected", {{"device", device},
                                         {"name", name != nullptr ? name : "unknown"},
@@ -595,7 +601,17 @@ void SdlReader::read(const SDL_Event& event, world::World& world) {
         return;
     }
     case SDL_EVENT_WINDOW_FOCUS_LOST:
+        window_focused_ = false;
+        if (mouse_window_ != nullptr && applied_mouse_mode_ != MouseMode::Normal) {
+            apply_mouse_mode(mouse_window_, MouseMode::Normal);
+        }
         release_pressed(world);
+        return;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        window_focused_ = true;
+        if (mouse_window_ != nullptr && requested_mouse_mode_ != MouseMode::Normal) {
+            apply_mouse_mode(mouse_window_, requested_mouse_mode_);
+        }
         return;
     default:
         return;
@@ -660,6 +676,68 @@ void SdlReader::set_text_input(SDL_Window* window, const TextInput& request) {
                         static_cast<int>(std::lround(request.size.y))};
     SDL_SetTextInputArea(window, &area, request.caret);
     text_input_ = request;
+}
+
+void SdlReader::apply_mouse_mode(SDL_Window* window, MouseMode target) {
+    if (window == nullptr) {
+        mouse_window_ = nullptr;
+        applied_mouse_mode_ = MouseMode::Normal;
+        return;
+    }
+    if (mouse_window_ != nullptr && mouse_window_ != window &&
+        applied_mouse_mode_ != MouseMode::Normal) {
+        if (applied_mouse_mode_ == MouseMode::Relative) {
+            (void)SDL_SetWindowRelativeMouseMode(mouse_window_, false);
+        } else if (applied_mouse_mode_ == MouseMode::Confined) {
+            (void)SDL_SetWindowMouseGrab(mouse_window_, false);
+        } else if (applied_mouse_mode_ == MouseMode::Hidden) {
+            (void)SDL_ShowCursor();
+        }
+        applied_mouse_mode_ = MouseMode::Normal;
+    }
+    mouse_window_ = window;
+    if (target == applied_mouse_mode_) {
+        return;
+    }
+    if (applied_mouse_mode_ == MouseMode::Relative) {
+        (void)SDL_SetWindowRelativeMouseMode(window, false);
+    } else if (applied_mouse_mode_ == MouseMode::Confined) {
+        (void)SDL_SetWindowMouseGrab(window, false);
+    } else if (applied_mouse_mode_ == MouseMode::Hidden) {
+        (void)SDL_ShowCursor();
+    }
+    MouseMode next = MouseMode::Normal;
+    if (target == MouseMode::Relative) {
+        if (SDL_SetWindowRelativeMouseMode(window, true)) {
+            next = MouseMode::Relative;
+        } else {
+            log::warn("relative mouse mode was not set", {{"error", SDL_GetError()}});
+        }
+    } else if (target == MouseMode::Confined) {
+        if (SDL_SetWindowMouseGrab(window, true)) {
+            next = MouseMode::Confined;
+        } else {
+            log::warn("mouse grab was not set", {{"error", SDL_GetError()}});
+        }
+    } else if (target == MouseMode::Hidden) {
+        if (SDL_HideCursor()) {
+            next = MouseMode::Hidden;
+        } else {
+            log::warn("cursor was not hidden", {{"error", SDL_GetError()}});
+        }
+    }
+    applied_mouse_mode_ = next;
+}
+
+void SdlReader::set_mouse_mode(SDL_Window* window, MouseMode mode) {
+    if (window == nullptr) {
+        return;
+    }
+    const bool changed = mode != requested_mouse_mode_ || window != mouse_window_;
+    requested_mouse_mode_ = mode;
+    if (changed || (!window_focused_ && applied_mouse_mode_ != MouseMode::Normal)) {
+        apply_mouse_mode(window, window_focused_ ? mode : MouseMode::Normal);
+    }
 }
 
 }

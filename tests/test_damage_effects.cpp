@@ -15,6 +15,7 @@
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/damage.hpp"
+#include "slash/world/scene.hpp"
 #include "slash/world/world.hpp"
 
 #include <doctest/doctest.h>
@@ -428,4 +429,104 @@ TEST_CASE("damage effects: an NPC's brain feels its health, and a vehicle is wre
     CHECK(van.controls.throttle == 0.0F);
     const json::Value state = project.ok("damage.state", R"({"ids": ["van"]})");
     CHECK(first(state, "bodies", "wrecked") == true);
+}
+
+TEST_CASE("damage effects: repeated 3D and 2D damage spawns recycle pooled entities cleanly") {
+    Scene scene;
+    scene.files["crate.damage.json"] = std::string(kCrateProfile);
+    const entt::entity crate3 = scene.create("crate3", kCrate3D);
+    const entt::entity crate2 = scene.create("crate2", kCrate2D);
+    scene.step(1);
+
+    std::optional<int> expected_seed3;
+    std::optional<int> expected_seed2;
+    for (int i = 0; i < 8; ++i) {
+        auto hit3 =
+            physics3d::damage_body(scene.world, crate3, 10.0F, "blunt", Vec3{0, 0.5F, 0.5F});
+        REQUIRE(hit3.ok());
+        REQUIRE(hit3.value().effects ==
+                std::vector<std::string>{"crate3_debris", "crate3_decal", "crate3_sound"});
+        const int seed3 =
+            scene.world.ecs().get<const world::Emitter3D>(scene.world.find("crate3_debris")).seed;
+        if (!expected_seed3) {
+            expected_seed3 = seed3;
+        }
+        CHECK(seed3 == *expected_seed3);
+
+        auto hit2 = physics2d::damage_body_2d(scene.world, crate2, 20.0F, "blunt", Vec2{0, -32});
+        REQUIRE(hit2.ok());
+        REQUIRE(hit2.value().effects ==
+                std::vector<std::string>{"crate2_debris", "crate2_decal", "crate2_sound"});
+        const int seed2 =
+            scene.world.ecs().get<const world::Emitter2D>(scene.world.find("crate2_debris")).seed;
+        if (!expected_seed2) {
+            expected_seed2 = seed2;
+        }
+        CHECK(seed2 == *expected_seed2);
+
+        scene.step(140);
+        CHECK_FALSE(scene.has("crate3_debris"));
+        CHECK_FALSE(scene.has("crate3_decal"));
+        CHECK_FALSE(scene.has("crate3_sound"));
+        CHECK_FALSE(scene.has("crate2_debris"));
+        CHECK_FALSE(scene.has("crate2_decal"));
+        CHECK_FALSE(scene.has("crate2_sound"));
+    }
+
+    CHECK(scene.world.pooled_reused_count() >= 42);
+    CHECK(scene.world.pooled_idle_count() <= 256);
+    CHECK(scene.world.ecs().view<const world::DamageEffect>().empty());
+    const json::Value saved = world::save_scene(scene.world);
+    CHECK(saved.find("entities")->size() == 2);
+}
+
+TEST_CASE("damage effects: overlapping vfx damage spawns recycle slot numbers without drift") {
+    Scene scene;
+    scene.files["fx/hit3.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "spark", "components": {"PointLight3D": {"light_energy": 1.0}}}]})";
+    scene.files["fx/hit2.vfx.json"] = R"({"format": 1, "dimension": "2d", "duration": 0.1,
+        "layers": [{"name": "spark", "components": {"PointLight2D": {"energy": 1.0}}}]})";
+    scene.files["vfx3.damage.json"] = R"({"format": 1, "material": "wood", "health": 10000,
+        "deform": {"dent": 0, "hole": 0, "carve": 0},
+        "effects": {"hit_scale": 20, "hit": {"debris": {"amount": 0}, "vfx": "fx/hit3.vfx.json"}}})";
+    scene.files["vfx2.damage.json"] = R"({"format": 1, "material": "wood", "health": 10000,
+        "deform": {"dent": 0, "hole": 0, "carve": 0},
+        "effects": {"hit_scale": 20, "hit": {"debris": {"amount": 0}, "vfx": "fx/hit2.vfx.json"}}})";
+
+    const entt::entity body3 = scene.create("b3", R"({
+        "Transform3D": {"position": [0, 0.5, 0]},
+        "StaticBody3D": {},
+        "Collider3D": {"shape": "box", "size": [1, 1, 1]},
+        "BoxGeometry": {"size": [1, 1, 1]},
+        "Model3D": {},
+        "Destructible3D": {"profile": "vfx3.damage.json"}})");
+    const entt::entity body2 = scene.create("b2", R"({
+        "Transform2D": {"position": [0, 0]},
+        "StaticBody2D": {},
+        "Collider2D": {"shape": "rectangle", "size": [64, 64]},
+        "Polygon2D": {"polygon": [[-32, -32], [32, -32], [32, 32], [-32, 32]]},
+        "Destructible2D": {"profile": "vfx2.damage.json"}})");
+    scene.step(1);
+
+    for (int round = 0; round < 10; ++round) {
+        auto h3a = physics3d::damage_body(scene.world, body3, 10.0F, "blunt", Vec3{0, 0.5F, 0.5F});
+        auto h3b = physics3d::damage_body(scene.world, body3, 10.0F, "blunt", Vec3{0, 0.5F, 0.5F});
+        REQUIRE(h3a.ok());
+        REQUIRE(h3b.ok());
+        CHECK(h3a.value().effects == std::vector<std::string>{"b3_vfx"});
+        CHECK(h3b.value().effects == std::vector<std::string>{"b3_vfx_2"});
+
+        auto h2a = physics2d::damage_body_2d(scene.world, body2, 10.0F, "blunt", Vec2{0, -32});
+        auto h2b = physics2d::damage_body_2d(scene.world, body2, 10.0F, "blunt", Vec2{0, -32});
+        REQUIRE(h2a.ok());
+        REQUIRE(h2b.ok());
+        CHECK(h2a.value().effects == std::vector<std::string>{"b2_vfx"});
+        CHECK(h2b.value().effects == std::vector<std::string>{"b2_vfx_2"});
+
+        scene.step(20);
+        CHECK_FALSE(scene.has("b3_vfx"));
+        CHECK_FALSE(scene.has("b3_vfx_2"));
+        CHECK_FALSE(scene.has("b2_vfx"));
+        CHECK_FALSE(scene.has("b2_vfx_2"));
+    }
 }

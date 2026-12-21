@@ -85,6 +85,9 @@ public:
     [[nodiscard]] std::string clipboard_text() const;
     void set_clipboard_text(const std::string& text) const;
 
+    [[nodiscard]] bool set_relative_mouse_mode(bool enabled) const;
+    [[nodiscard]] bool relative_mouse_mode() const;
+
     void show_window() const;
 
     void set_icon(std::uint32_t width, std::uint32_t height,

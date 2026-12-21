@@ -51,6 +51,7 @@ struct InputState {
     std::set<Key> physical_keys;
     std::uint16_t mouse_buttons = 0;
     Vec2 mouse;
+    MouseMode mouse_mode = MouseMode::Normal;
     std::map<int, Vec2> touches;
     std::set<std::pair<int, JoyButton>> joy_buttons;
     std::map<std::pair<int, JoyAxis>, float> joy_axes;
@@ -264,7 +265,7 @@ void apply(InputState& state, Event event, bool emulated) {
         }
         state.mouse = event.position;
         if (state.settings.emulate_touch_from_mouse && !emulated &&
-            event.button == MouseButton::Left) {
+            state.mouse_mode != MouseMode::Relative && event.button == MouseButton::Left) {
             Event touch;
             touch.type = EventType::ScreenTouch;
             touch.device = kEmulatedDevice;
@@ -281,6 +282,7 @@ void apply(InputState& state, Event event, bool emulated) {
         event.button_mask = static_cast<std::uint8_t>(state.mouse_buttons & 0xFFU);
         state.mouse = event.position;
         if (state.settings.emulate_touch_from_mouse && !emulated &&
+            state.mouse_mode != MouseMode::Relative &&
             (state.mouse_buttons & mouse_bit(MouseButton::Left)) != 0) {
             Event drag;
             drag.type = EventType::ScreenDrag;
@@ -350,6 +352,7 @@ void apply(InputState& state, Event event, bool emulated) {
                                             .name = event.text,
                                             .type = event.gamepad,
                                             .can_rumble = event.can_rumble,
+                                            .can_trigger_rumble = event.can_trigger_rumble,
                                             .has_motion = event.has_motion,
                                             .gyro = {},
                                             .accel = {}};
@@ -902,6 +905,47 @@ Vec2 mouse_position(const world::World& world) {
     return state != nullptr ? state->mouse : Vec2{};
 }
 
+std::string_view mouse_mode_name(MouseMode mode) {
+    switch (mode) {
+    case MouseMode::Normal:
+        return "normal";
+    case MouseMode::Hidden:
+        return "hidden";
+    case MouseMode::Confined:
+        return "confined";
+    case MouseMode::Relative:
+        return "relative";
+    }
+    return "normal";
+}
+
+std::optional<MouseMode> parse_mouse_mode(std::string_view name) {
+    if (name == "normal") {
+        return MouseMode::Normal;
+    }
+    if (name == "hidden") {
+        return MouseMode::Hidden;
+    }
+    if (name == "confined") {
+        return MouseMode::Confined;
+    }
+    if (name == "relative") {
+        return MouseMode::Relative;
+    }
+    return std::nullopt;
+}
+
+void set_mouse_mode(world::World& world, MouseMode mode) {
+    if (InputState* state = state_of(world); state != nullptr) {
+        state->mouse_mode = mode;
+    }
+}
+
+MouseMode mouse_mode(const world::World& world) {
+    const InputState* state = state_of(world);
+    return state != nullptr ? state->mouse_mode : MouseMode::Normal;
+}
+
 bool is_joy_button_pressed(const world::World& world, int device, JoyButton button) {
     const InputState* state = state_of(world);
     return state != nullptr && state->joy_buttons.contains({device, button});
@@ -1088,6 +1132,9 @@ json::Value state_json(const world::World& world, std::span<const std::string> a
     }
     json::Value mouse;
     mouse["position"] = point_json(state->mouse);
+    if (state->mouse_mode != MouseMode::Normal) {
+        mouse["mode"] = mouse_mode_name(state->mouse_mode);
+    }
     if (state->mouse_buttons != 0) {
         json::Array buttons;
         for (unsigned i = 1; i <= static_cast<unsigned>(MouseButton::Xbutton2); ++i) {
@@ -1135,6 +1182,9 @@ json::Value state_json(const world::World& world, std::span<const std::string> a
         entry["gamepad"] = gamepad_type_name(pad.type);
         if (pad.can_rumble) {
             entry["can_rumble"] = true;
+        }
+        if (pad.can_trigger_rumble) {
+            entry["can_trigger_rumble"] = true;
         }
         if (pad.has_motion) {
             entry["has_motion"] = true;

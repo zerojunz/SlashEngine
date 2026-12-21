@@ -1113,13 +1113,8 @@ BodyKind kind_of(const entt::registry& ecs, entt::entity entity) {
 
 entt::entity create_effect(world::World& world, std::string_view body, std::string_view what) {
     const std::string base = std::string(body.empty() ? "damage" : body) + "_" + std::string(what);
-    for (std::size_t n = 1;; ++n) {
-        const std::string id = n == 1 ? base : base + "_" + std::to_string(n);
-        if (world.find(id) == entt::null) {
-            auto made = world.create(id);
-            return made ? made.value() : entt::null;
-        }
-    }
+    auto made = world.acquire_pooled_slot(base);
+    return made ? made.value() : entt::entity{entt::null};
 }
 
 Vec2 normalized_or(Vec2 v, Vec2 fallback) {
@@ -1710,14 +1705,15 @@ void break_and_age_2d(world::World& world, Space& space, float seconds) {
         (void)settle_group_2d(world, group);
     }
     state.budget = -1;
-    std::vector<entt::entity> gone;
+    std::vector<entt::entity> gone_pieces;
+    std::vector<entt::entity> gone_effects;
     for (const auto [entity, piece] : ecs.view<FracturePiece2D>().each()) {
         if (piece.lifetime <= 0.0F) {
             continue;
         }
         piece.lifetime -= seconds;
         if (piece.lifetime <= 0.0F) {
-            gone.push_back(entity);
+            gone_pieces.push_back(entity);
         }
     }
     for (const auto [entity, effect, placed] :
@@ -1727,11 +1723,14 @@ void break_and_age_2d(world::World& world, Space& space, float seconds) {
         }
         effect.lifetime -= seconds;
         if (effect.lifetime <= 0.0F) {
-            gone.push_back(entity);
+            gone_effects.push_back(entity);
         }
     }
-    for (const entt::entity entity : gone) {
+    for (const entt::entity entity : gone_pieces) {
         world.destroy(entity);
+    }
+    for (const entt::entity entity : gone_effects) {
+        world.release_pooled(entity);
     }
 }
 

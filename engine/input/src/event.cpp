@@ -230,7 +230,7 @@ struct Field {
     std::uint16_t binding_types = 0;
 };
 
-constexpr std::array<Field, 31> kFields{{
+constexpr std::array<Field, 32> kFields{{
     {"type", kAnyType, kBindingTypes},
     {"device", kAnyType, kBindingTypes},
     {"pressed", kPressTypes, 0},
@@ -260,6 +260,7 @@ constexpr std::array<Field, 31> kFields{{
     {"name", bit(EventType::JoypadConnection), 0},
     {"gamepad", bit(EventType::JoypadConnection), 0},
     {"can_rumble", bit(EventType::JoypadConnection), 0},
+    {"can_trigger_rumble", bit(EventType::JoypadConnection), 0},
     {"has_motion", bit(EventType::JoypadConnection), 0},
     {"gyro", bit(EventType::JoypadSensor), 0},
     {"accel", bit(EventType::JoypadSensor), 0},
@@ -539,6 +540,8 @@ json::Value event_schema(Use use) {
         gamepad["enum"] = std::move(gamepad_types);
         properties["gamepad"] = std::move(gamepad);
         properties["can_rumble"] = boolean_property("joypad_connection: it can rumble.");
+        properties["can_trigger_rumble"] =
+            boolean_property("joypad_connection: its triggers can rumble.");
         properties["has_motion"] =
             boolean_property("joypad_connection: it has a gyroscope and accelerometer.");
         properties["gyro"] = vector_property(
@@ -785,6 +788,7 @@ Result<Event> parse_event(const json::Value& doc, Use use) {
                 parse_gamepad_type(gamepad->as_string()).value_or(GamepadType::Standard);
         }
         event.can_rumble = flag(doc, "can_rumble");
+        event.can_trigger_rumble = flag(doc, "can_trigger_rumble");
         event.has_motion = flag(doc, "has_motion");
     }
     if (const json::Value* gyro = doc.find("gyro"); gyro != nullptr) {
@@ -938,6 +942,9 @@ json::Value event_json(const Event& event, Use use) {
         }
         if (event.can_rumble) {
             out["can_rumble"] = true;
+        }
+        if (event.can_trigger_rumble) {
+            out["can_trigger_rumble"] = true;
         }
         if (event.has_motion) {
             out["has_motion"] = true;
