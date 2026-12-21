@@ -155,7 +155,8 @@ TEST_CASE("texture forms are made once and then read from the library's cache") 
         }
     }
     std::size_t cached = 0;
-    for (const auto& entry : std::filesystem::recursive_directory_iterator(library / "forms")) {
+    for (const auto& entry :
+         std::filesystem::recursive_directory_iterator(library / "forms" / "3")) {
         cached += entry.is_regular_file() ? 1U : 0U;
     }
     CHECK(cached == 3);
@@ -398,6 +399,168 @@ TEST_CASE("texture.forms reports the maps that exports ship as they are with no 
     }
     CHECK(reply.value.find("platforms")->find("linux")->find("gpu_bytes")->as_int() ==
           368 + (3 * 16 * 16 * 4));
+    std::filesystem::remove_all(folder);
+    std::filesystem::remove_all(library);
+}
+
+TEST_CASE("texture.forms classifies 3D color, normal, data and 2D roles with separate caches") {
+    const auto checker = [](std::uint32_t size) {
+        render::Image image{.width = size, .height = size, .pixels = {}};
+        image.pixels.reserve(std::size_t{size} * size * 4U);
+        for (std::uint32_t y = 0; y < size; ++y) {
+            for (std::uint32_t x = 0; x < size; ++x) {
+                const std::uint8_t v = ((x + y) % 2U) == 0U ? 255 : 0;
+                image.pixels.insert(image.pixels.end(), {v, v, v, 255});
+            }
+        }
+        return image;
+    };
+    const auto tilted_normals = [](std::uint32_t size) {
+        render::Image image{.width = size, .height = size, .pixels = {}};
+        image.pixels.reserve(std::size_t{size} * size * 4U);
+        for (std::uint32_t y = 0; y < size; ++y) {
+            for (std::uint32_t x = 0; x < size; ++x) {
+                const std::uint8_t nx = (x % 2U) == 0U ? 255 : 192;
+                const std::uint8_t nz = (x % 2U) == 0U ? 128 : 240;
+                image.pixels.insert(image.pixels.end(), {nx, 128, nz, 255});
+            }
+        }
+        return image;
+    };
+
+    const render::Image check_img = checker(16);
+    const std::string check_png = png_of(check_img);
+    const render::Image norm_img = tilted_normals(16);
+    const std::string norm_png = png_of(norm_img);
+
+    const std::filesystem::path library = "texture_forms_roles_library";
+    const std::filesystem::path folder = "texture_forms_roles_project";
+    std::filesystem::remove_all(library);
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+
+    const auto write = [&](const std::string& path, std::string_view text) {
+        REQUIRE(slash::platform::write_file((folder / path).string(), text).ok());
+    };
+    write("project.json", R"({"format": 1, "name": "Roles", "main_scene": "main.scene.json",
+        "rendering": {"textures": {"compress_mode": "vram_uncompressed"}}})");
+    write("main.scene.json", R"({"format": 1, "entities": {
+        "mesh": {"components": {"Surface3D": {
+            "albedo_texture": "albedo.png",
+            "emission_texture": "emission.png",
+            "normal_texture": "normal.png",
+            "metallic_texture": "metallic.png",
+            "roughness_texture": "roughness.png"}}},
+        "ground": {"components": {"Terrain3D": {"textures": [
+            {"albedo_bump": "terrain_albedo.png", "normal_roughness": "terrain_normal.png"}]}}},
+        "ui": {"components": {"Sprite2D": {"texture": "sprite.png"}}},
+        "shared3d": {"components": {"Surface3D": {"albedo_texture": "shared.png"}}},
+        "shared2d": {"components": {"Sprite2D": {"texture": "shared.png"}}},
+        "stop_after_stage": {"components": {"Sprite2D": {"texture": 7}}}}})");
+    write("albedo.png", check_png);
+    write("emission.png", check_png);
+    write("normal.png", norm_png);
+    write("metallic.png", check_png);
+    write("roughness.png", check_png);
+    write("terrain_albedo.png", check_png);
+    write("terrain_normal.png", norm_png);
+    write("sprite.png", check_png);
+    write("shared.png", check_png);
+
+    const auto srgb_form = exporter::texture_form(
+        check_png, check_img, TextureFormat::Rgba8, library.string(),
+        exporter::TextureFormOptions{.srgb = true, .mip_mode = render::MipMode::Srgb});
+    const auto normal_form = exporter::texture_form(
+        check_png, check_img, TextureFormat::Rgba8, library.string(),
+        exporter::TextureFormOptions{.srgb = false, .mip_mode = render::MipMode::Normal});
+    const auto linear_form = exporter::texture_form(
+        check_png, check_img, TextureFormat::Rgba8, library.string(),
+        exporter::TextureFormOptions{.srgb = false, .mip_mode = render::MipMode::Linear});
+    REQUIRE(srgb_form.ok());
+    REQUIRE(normal_form.ok());
+    REQUIRE(linear_form.ok());
+    CHECK_FALSE(srgb_form.value().cached);
+    CHECK_FALSE(normal_form.value().cached);
+    CHECK_FALSE(linear_form.value().cached);
+    auto dec_srgb = render::decode_ktx2(srgb_form.value().ktx2);
+    auto dec_lin = render::decode_ktx2(linear_form.value().ktx2);
+    REQUIRE(dec_srgb.ok());
+    REQUIRE(dec_lin.ok());
+    CHECK(dec_srgb.value().srgb);
+    CHECK_FALSE(dec_lin.value().srgb);
+    CHECK(std::abs(int{dec_srgb.value().mip_pixels[0]} - 188) <= 2);
+    CHECK(std::abs(int{dec_lin.value().mip_pixels[0]} - 128) <= 2);
+    std::size_t mode_files = 0;
+    for (const auto& entry :
+         std::filesystem::recursive_directory_iterator(library / "forms" / "3")) {
+        mode_files += entry.is_regular_file() ? 1U : 0U;
+    }
+    CHECK(mode_files == 3);
+
+#if defined(__APPLE__)
+    const std::string host = "macos";
+#elif defined(_WIN32)
+    const std::string host = "windows";
+#else
+    const std::string host = "linux";
+#endif
+    exporter::ExportOptions options;
+    options.target = host;
+    options.project = folder.string();
+    options.library = library.string();
+    const exporter::ExportResult result = exporter::export_game(options);
+    REQUIRE_FALSE(result.ok);
+    REQUIRE(result.json.find("error") != nullptr);
+    INFO(json::write(result.json));
+    CHECK(result.json.find("error")->find("step")->as_string() == "validate");
+
+    const std::filesystem::path data = folder / ".slash" / "export" / host / "data";
+    const auto read_ktx2 = [&](const std::string& name) {
+        auto bytes = slash::platform::read_file((data / (name + ".rgba8.ktx2")).string());
+        REQUIRE(bytes.ok());
+        auto decoded = render::decode_ktx2(bytes.value());
+        REQUIRE(decoded.ok());
+        return std::move(decoded).value();
+    };
+    const render::Image albedo = read_ktx2("albedo.png");
+    CHECK(albedo.srgb);
+    CHECK(std::abs(int{albedo.mip_pixels[0]} - 188) <= 2);
+
+    const render::Image emission = read_ktx2("emission.png");
+    CHECK(emission.srgb);
+    CHECK(std::abs(int{emission.mip_pixels[0]} - 188) <= 2);
+
+    const render::Image terrain_albedo = read_ktx2("terrain_albedo.png");
+    CHECK(terrain_albedo.srgb);
+    CHECK(std::abs(int{terrain_albedo.mip_pixels[0]} - 188) <= 2);
+
+    const render::Image metallic = read_ktx2("metallic.png");
+    CHECK_FALSE(metallic.srgb);
+    CHECK(std::abs(int{metallic.mip_pixels[0]} - 128) <= 2);
+
+    const render::Image roughness = read_ktx2("roughness.png");
+    CHECK_FALSE(roughness.srgb);
+    CHECK(std::abs(int{roughness.mip_pixels[0]} - 128) <= 2);
+
+    const render::Image sprite = read_ktx2("sprite.png");
+    CHECK_FALSE(sprite.srgb);
+    CHECK(std::abs(int{sprite.mip_pixels[0]} - 128) <= 2);
+
+    const render::Image shared = read_ktx2("shared.png");
+    CHECK_FALSE(shared.srgb);
+    CHECK(std::abs(int{shared.mip_pixels[0]} - 128) <= 2);
+
+    const auto check_renormalized = [](const render::Image& normal) {
+        CHECK_FALSE(normal.srgb);
+        const float nx = (static_cast<float>(normal.mip_pixels[0]) / 255.0F) * 2.0F - 1.0F;
+        const float ny = (static_cast<float>(normal.mip_pixels[1]) / 255.0F) * 2.0F - 1.0F;
+        const float nz = (static_cast<float>(normal.mip_pixels[2]) / 255.0F) * 2.0F - 1.0F;
+        const float len = std::sqrt((nx * nx) + (ny * ny) + (nz * nz));
+        CHECK(len == doctest::Approx(1.0F).epsilon(0.03F));
+    };
+    check_renormalized(read_ktx2("normal.png"));
+    check_renormalized(read_ktx2("terrain_normal.png"));
+
     std::filesystem::remove_all(folder);
     std::filesystem::remove_all(library);
 }

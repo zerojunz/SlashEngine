@@ -77,6 +77,8 @@ Result<render::Image> decode_icon(std::string_view bytes) {
     }
     image.value().blocks.clear();
     image.value().block_format = render::TextureFormat::Rgba8;
+    image.value().mip_levels = 1;
+    image.value().mip_pixels.clear();
     return image;
 }
 

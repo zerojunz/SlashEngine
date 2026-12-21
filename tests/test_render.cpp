@@ -1118,8 +1118,15 @@ TEST_CASE("GPU devices sample lower mip levels on multi-level textures") {
     std::vector<std::uint8_t> level0_bytes;
     fill_level(level0_bytes, 8, 8, {255, 0, 0, 255});
 
-    for (const bool try_gl : {false, true}) {
-        auto device = try_gl ? gl_device() : gpu_device();
+    for (const int kind : {0, 1, 2}) {
+        std::unique_ptr<RenderDevice> device;
+        if (kind == 0) {
+            device = gpu_device();
+        } else if (kind == 1) {
+            device = gl_device();
+        } else {
+            device = slash::render::create_software_device();
+        }
         if (device == nullptr) {
             continue;
         }

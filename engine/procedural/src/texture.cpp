@@ -681,6 +681,8 @@ Result<std::string> make_texture(world::World& world, std::string_view name, ren
                 ", not " + std::to_string(image.pixels.size()));
     }
     image.blocks.clear();
+    image.mip_levels = 1;
+    image.mip_pixels.clear();
     std::string path = std::string(asset::kMadePrefix) + std::string(name);
     const std::size_t bytes = sizeof(render::Image) + image.pixels.capacity();
     if (auto put = assets->put<render::Image>(path, std::move(image), bytes); !put) {

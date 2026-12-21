@@ -235,7 +235,8 @@ void add_asset_types(asset::Assets& assets) {
             return render::decode_image(bytes);
         },
         [](const render::Image& image) {
-            return sizeof(render::Image) + image.pixels.capacity() + image.blocks.capacity();
+            return sizeof(render::Image) + image.pixels.capacity() + image.mip_pixels.capacity() +
+                   image.blocks.capacity();
         });
     assets.add_type<render::Image>(
         "procedural_texture", {std::string(procedural::kTextureSuffix)},

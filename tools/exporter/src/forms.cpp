@@ -25,6 +25,8 @@ namespace slash::exporter {
 
 namespace detail {
 std::set<std::string, std::less<>> exact_textures(const std::filesystem::path& project_dir);
+std::map<std::string, TextureFormOptions, std::less<>>
+texture_roles(const std::filesystem::path& project_dir);
 }
 
 namespace {
@@ -32,7 +34,7 @@ namespace {
 namespace fs = std::filesystem;
 using render::TextureFormat;
 
-constexpr std::string_view kFormsFolder = "forms/2";
+constexpr std::string_view kFormsFolder = "forms/3";
 constexpr std::uint32_t kBlock = 4;
 
 constexpr std::array<TextureFormat, 1> kDesktop{TextureFormat::Bc7};
@@ -41,11 +43,31 @@ constexpr std::array<TextureFormat, 2> kWeb{TextureFormat::Bc7, TextureFormat::A
 constexpr std::array<std::string_view, 6> kPlatforms{"macos", "windows", "linux",
                                                      "web",   "android", "ios"};
 
+std::string_view mode_tag(bool srgb, render::MipMode mode) {
+    if (srgb && mode == render::MipMode::Srgb) {
+        return "srgb";
+    }
+    if (!srgb && mode == render::MipMode::Normal) {
+        return "normal";
+    }
+    if (!srgb && mode == render::MipMode::Linear) {
+        return "linear";
+    }
+    if (srgb && mode == render::MipMode::Normal) {
+        return "srgb_normal";
+    }
+    if (srgb) {
+        return "srgb_linear";
+    }
+    return "unorm_srgb";
+}
+
 std::string cache_path(const std::string& library_dir, std::string_view texture,
-                       TextureFormat format) {
+                       TextureFormat format, bool srgb, render::MipMode mode) {
     const std::string hash = sha256_hex(texture);
     return library_dir + "/" + std::string(kFormsFolder) + "/" + hash.substr(0, 2) + "/" + hash +
-           "." + std::string(render::texture_format_name(format)) + ".ktx2";
+           "." + std::string(render::texture_format_name(format)) + "." +
+           std::string(mode_tag(srgb, mode)) + ".ktx2";
 }
 
 std::uint64_t gpu_bytes(const render::Image& image, TextureFormat format, bool mipmaps) {
@@ -100,18 +122,27 @@ std::string form_problem(const render::Image& image, TextureFormat format) {
 }
 
 Result<TextureForm> texture_form(std::string_view texture, const render::Image& image,
-                                 TextureFormat format, const std::string& library_dir) {
+                                 TextureFormat format, const std::string& library_dir,
+                                 std::optional<TextureFormOptions> options) {
     if (std::string problem = form_problem(image, format); !problem.empty()) {
         return make_error(ErrorCode::InvalidArgument, std::move(problem));
     }
-    const std::string cached = library_dir.empty() ? "" : cache_path(library_dir, texture, format);
+    const bool srgb = options ? options->srgb : image.srgb;
+    render::MipMode mode = render::MipMode::Linear;
+    if (options) {
+        mode = options->mip_mode;
+    } else if (image.srgb) {
+        mode = render::MipMode::Srgb;
+    }
+    const bool premultiply = mode == render::MipMode::Srgb;
+    const std::string cached =
+        library_dir.empty() ? "" : cache_path(library_dir, texture, format, srgb, mode);
     if (!cached.empty() && platform::exists(cached)) {
         if (auto read = platform::read_file(cached); read) {
             return TextureForm{.format = format, .ktx2 = std::move(read).value(), .cached = true};
         }
     }
     const std::uint32_t levels = render::full_mip_count(image.width, image.height);
-    const render::MipMode mode = image.srgb ? render::MipMode::Srgb : render::MipMode::Linear;
     const render::TextureDesc full_desc{.width = image.width,
                                         .height = image.height,
                                         .filter = render::Filter::Linear,
@@ -121,14 +152,15 @@ Result<TextureForm> texture_form(std::string_view texture, const render::Image& 
     render::Image form{.width = image.width, .height = image.height, .pixels = {}};
     form.block_format = format;
     form.mip_levels = levels;
-    form.srgb = image.srgb;
+    form.srgb = srgb;
     if (render::is_compressed(format)) {
         const std::uint64_t expected_blocks = render::texture_bytes(full_desc);
-        if (image.block_format == format && image.mip_levels == levels &&
+        if (image.block_format == format && image.mip_levels == levels && image.srgb == srgb &&
             image.blocks.size() == expected_blocks) {
             form.blocks = image.blocks;
         } else {
-            auto chain = render::generate_mip_chain(image, {.mode = mode});
+            auto chain =
+                render::generate_mip_chain(image, {.mode = mode, .premultiply_alpha = premultiply});
             if (!chain) {
                 return chain.error();
             }
@@ -139,8 +171,7 @@ Result<TextureForm> texture_form(std::string_view texture, const render::Image& 
                 const std::size_t level_bytes =
                     render::texture_mip_bytes(TextureFormat::Rgba8, mw, mh);
                 auto blocks = render::encode_mip_texels(
-                    format, mw, mh, std::span(chain.value()).subspan(offset, level_bytes),
-                    image.srgb);
+                    format, mw, mh, std::span(chain.value()).subspan(offset, level_bytes), srgb);
                 if (!blocks) {
                     return blocks.error();
                 }
@@ -153,16 +184,18 @@ Result<TextureForm> texture_form(std::string_view texture, const render::Image& 
             render::texture_mip_bytes(TextureFormat::Rgba8, image.width, image.height);
         const std::size_t expected_extra =
             static_cast<std::size_t>(render::texture_bytes(full_desc)) - level0_bytes;
-        if (!image.pixels.empty() && image.mip_levels == levels &&
+        if (!image.pixels.empty() && image.mip_levels == levels && image.srgb == srgb &&
             image.pixels.size() == level0_bytes && image.mip_pixels.size() == expected_extra) {
             form.pixels = image.pixels;
             form.mip_pixels = image.mip_pixels;
         } else {
-            auto mipped = render::with_mipmaps(image, {.mode = mode});
+            auto mipped =
+                render::with_mipmaps(image, {.mode = mode, .premultiply_alpha = premultiply});
             if (!mipped) {
                 return mipped.error();
             }
             form = std::move(mipped).value();
+            form.srgb = srgb;
         }
     }
     auto ktx2 = render::encode_ktx2(form);
@@ -244,6 +277,8 @@ Result<json::Value> describe_texture_forms(const std::string& project_dir,
     }
     std::ranges::sort(files);
     const std::set<std::string, std::less<>> as_is = detail::exact_textures(root);
+    const std::map<std::string, TextureFormOptions, std::less<>> roles =
+        detail::texture_roles(root);
 
     struct Total {
         std::uint64_t bytes = 0;
@@ -294,8 +329,13 @@ Result<json::Value> describe_texture_forms(const std::string& project_dir,
         }
         json::Array forms;
         std::vector<std::uint64_t> form_bytes;
+        const auto role_it = roles.find(file);
+        const std::optional<TextureFormOptions> form_options =
+            role_it != roles.end() ? std::optional<TextureFormOptions>(role_it->second)
+                                   : std::nullopt;
         for (const TextureFormat format : formats) {
-            auto form = texture_form(bytes.value(), image.value(), format, library_dir);
+            auto form =
+                texture_form(bytes.value(), image.value(), format, library_dir, form_options);
             if (!form) {
                 return make_error(form.error().code, file + ": " + form.error().message);
             }

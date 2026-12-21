@@ -1,3 +1,4 @@
+#include "../engine/render/src/mesh_shading.hpp"
 #include "devices.hpp"
 
 #include "slash/core/math.hpp"
@@ -951,7 +952,9 @@ TEST_CASE("anisotropic filtering preserves stripe contrast on a grazing plane") 
         return hi - lo;
     };
 
-    for (auto& device : slash::test::hardware_devices()) {
+    std::vector<std::unique_ptr<RenderDevice>> devices = slash::test::hardware_devices();
+    devices.push_back(render::create_software_device());
+    for (auto& device : devices) {
         CAPTURE(render::backend_name(device->backend()));
         const Image iso = draw_grazing(*device, 1);
         const Image aniso = draw_grazing(*device, 16);
@@ -972,7 +975,8 @@ TEST_CASE("anisotropic filtering preserves stripe contrast on a grazing plane") 
         CAPTURE(best_gain);
         if (device->backend() == render::Backend::Metal ||
             device->backend() == render::Backend::Vulkan ||
-            device->backend() == render::Backend::D3D12) {
+            device->backend() == render::Backend::D3D12 ||
+            device->backend() == render::Backend::Software) {
             CHECK(aniso_at_best > iso_at_best + 20);
         } else {
             CHECK(aniso_at_best >= iso_at_best);
@@ -1115,5 +1119,163 @@ TEST_CASE("sRGB textures filter in linear light without double-gamma on 3D meshe
             const Image compressed_out = render_quad(*device, format, solid_mid, true, false);
             CHECK(std::abs(pixel(compressed_out, 4, 4)[0] - 188) <= 3);
         }
+    }
+}
+
+TEST_CASE("apply_mesh_srgb_flags sets non-terrain, virtual and layered terrain bits") {
+    using render::detail::apply_mesh_srgb_flags;
+    using render::detail::kMeshAlbedoTextureSrgb;
+    using render::detail::kMeshEmissionTextureSrgb;
+    using render::detail::kMeshTerrainAlbedoSrgb;
+    using render::detail::MeshSurfaceUniforms;
+
+    const auto is_srgb = [](TextureId id) {
+        return id == TextureId{1} || id == TextureId{3} || id == TextureId{5};
+    };
+
+    MeshSurfaceUniforms none_out{};
+    const Material3D none_mat;
+    apply_mesh_srgb_flags(none_out, none_mat, is_srgb);
+    CHECK(none_out.options[0] == 0U);
+    CHECK(none_out.options[3] == 0U);
+
+    MeshSurfaceUniforms unorm_out{};
+    Material3D unorm_mat;
+    unorm_mat.albedo_texture.texture = TextureId{2};
+    unorm_mat.emission_texture.texture = TextureId{4};
+    apply_mesh_srgb_flags(unorm_out, unorm_mat, is_srgb);
+    CHECK(unorm_out.options[0] == 0U);
+    CHECK(unorm_out.options[3] == 0U);
+
+    MeshSurfaceUniforms color_out{};
+    Material3D color_mat;
+    color_mat.albedo_texture.texture = TextureId{1};
+    color_mat.emission_texture.texture = TextureId{3};
+    apply_mesh_srgb_flags(color_out, color_mat, is_srgb);
+    CHECK((color_out.options[0] & kMeshAlbedoTextureSrgb) != 0U);
+    CHECK((color_out.options[0] & kMeshEmissionTextureSrgb) != 0U);
+    CHECK(color_out.options[3] == 0U);
+
+    MeshSurfaceUniforms virtual_out{};
+    Material3D virtual_mat;
+    virtual_mat.terrain.enabled = true;
+    virtual_mat.terrain.virtual_ground.texture = TextureId{1};
+    virtual_mat.terrain.layers[1].albedo_bump.texture = TextureId{3};
+    virtual_mat.albedo_texture.texture = TextureId{1};
+    apply_mesh_srgb_flags(virtual_out, virtual_mat, is_srgb);
+    CHECK(virtual_out.options[0] == 0U);
+    CHECK(virtual_out.options[3] == kMeshTerrainAlbedoSrgb);
+
+    MeshSurfaceUniforms virtual_unorm_out{};
+    Material3D virtual_unorm_mat;
+    virtual_unorm_mat.terrain.enabled = true;
+    virtual_unorm_mat.terrain.virtual_ground.texture = TextureId{2};
+    virtual_unorm_mat.terrain.layers[0].albedo_bump.texture = TextureId{1};
+    apply_mesh_srgb_flags(virtual_unorm_out, virtual_unorm_mat, is_srgb);
+    CHECK(virtual_unorm_out.options[0] == 0U);
+    CHECK(virtual_unorm_out.options[3] == 0U);
+
+    MeshSurfaceUniforms layered_out{};
+    Material3D layered_mat;
+    layered_mat.terrain.enabled = true;
+    layered_mat.terrain.layers[0].albedo_bump.texture = TextureId{1};
+    layered_mat.terrain.layers[1].albedo_bump.texture = TextureId{2};
+    layered_mat.terrain.layers[2].albedo_bump.texture = TextureId{3};
+    layered_mat.terrain.layers[3].albedo_bump.texture = TextureId{5};
+    layered_mat.albedo_texture.texture = TextureId{1};
+    apply_mesh_srgb_flags(layered_out, layered_mat, is_srgb);
+    CHECK(layered_out.options[0] == 0U);
+    CHECK(layered_out.options[3] ==
+          ((kMeshTerrainAlbedoSrgb << 0U) | (kMeshTerrainAlbedoSrgb << 2U) |
+           (kMeshTerrainAlbedoSrgb << 3U)));
+}
+
+TEST_CASE("terrain sRGB albedo layer filters in linear light without double-gamma") {
+    constexpr std::uint32_t kSize = 8;
+    std::vector<std::uint8_t> checker;
+    checker.reserve(std::size_t{kSize} * kSize * 4U);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            const std::uint8_t v = ((x + y) % 2U) == 0U ? 255 : 0;
+            checker.insert(checker.end(), {v, v, v, 255});
+        }
+    }
+    std::vector<std::uint8_t> solid_mid;
+    solid_mid.reserve(std::size_t{kSize} * kSize * 4U);
+    for (std::size_t i = 0; i < std::size_t{kSize} * kSize; ++i) {
+        solid_mid.insert(solid_mid.end(), {188, 188, 188, 255});
+    }
+    const std::vector<std::uint8_t> splat_layer0{255, 0, 0, 0};
+
+    const auto render_terrain = [&](RenderDevice& device, const std::vector<std::uint8_t>& texels,
+                                    bool srgb, bool boundary_uv) -> Image {
+        auto target = device.create_texture(
+            {.width = 8, .height = 8, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        std::vector<Vertex3D> verts = quad({0.0F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F},
+                                           {0.0F, 1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}, 2.0F);
+        if (boundary_uv) {
+            for (Vertex3D& v : verts) {
+                v.uv = {1.0F / static_cast<float>(kSize), 1.0F / static_cast<float>(kSize)};
+            }
+        }
+        auto mesh = device.create_mesh(verts, {});
+        REQUIRE(mesh.ok());
+        auto splat = device.create_texture({.width = 1,
+                                            .height = 1,
+                                            .filter = render::Filter::Nearest,
+                                            .render_target = false,
+                                            .format = render::TextureFormat::Rgba8,
+                                            .mip_levels = 1,
+                                            .srgb = false},
+                                           splat_layer0);
+        REQUIRE(splat.ok());
+        auto layer = device.create_texture({.width = kSize,
+                                            .height = kSize,
+                                            .filter = render::Filter::Linear,
+                                            .render_target = false,
+                                            .format = render::TextureFormat::Rgba8,
+                                            .mip_levels = 1,
+                                            .srgb = srgb},
+                                           texels);
+        REQUIRE(layer.ok());
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 0.0F, 2.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(50.0F, 1.0F, 0.1F, 10.0F);
+        Material3D mat;
+        mat.albedo = {1.0F, 1.0F, 1.0F, 1.0F};
+        mat.unshaded = true;
+        mat.terrain.enabled = true;
+        mat.terrain.splatmap = {.texture = splat.value(), .repeat = false};
+        mat.terrain.layers[0].albedo_bump = {.texture = layer.value(), .repeat = true};
+        mat.terrain.layers[0].uv_scale = 1.0F;
+        REQUIRE(device.begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        REQUIRE(device.draw_mesh(mesh.value(), placed(0.0F, 0.0F, 0.0F, 0.0F), mat).ok());
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_mesh(mesh.value());
+        device.destroy_texture(layer.value());
+        device.destroy_texture(splat.value());
+        device.destroy_texture(target.value());
+        return std::move(image).value();
+    };
+
+    std::vector<std::unique_ptr<RenderDevice>> devices = slash::test::hardware_devices();
+    devices.push_back(render::create_software_device());
+    for (const auto& device : devices) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image srgb_checker = render_terrain(*device, checker, true, true);
+        CAPTURE(static_cast<int>(pixel(srgb_checker, 4, 4)[0]));
+        CHECK(std::abs(static_cast<int>(pixel(srgb_checker, 4, 4)[0]) - 188) <= 3);
+
+        const Image unorm_checker = render_terrain(*device, checker, false, true);
+        CAPTURE(static_cast<int>(pixel(unorm_checker, 4, 4)[0]));
+        CHECK(std::abs(static_cast<int>(pixel(unorm_checker, 4, 4)[0]) - 128) <= 3);
+
+        const Image srgb_solid = render_terrain(*device, solid_mid, true, false);
+        CAPTURE(static_cast<int>(pixel(srgb_solid, 4, 4)[0]));
+        CHECK(std::abs(static_cast<int>(pixel(srgb_solid, 4, 4)[0]) - 188) <= 3);
     }
 }

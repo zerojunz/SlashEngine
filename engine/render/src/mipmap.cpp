@@ -1,3 +1,5 @@
+#include "checks.hpp"
+
 #include "slash/render/image.hpp"
 
 #include <algorithm>
@@ -298,9 +300,8 @@ Result<PreparedTexture> prepare_image_texture(const Image& image, const RenderDe
                 for (std::uint32_t level = 0; level < image.mip_levels; ++level) {
                     const auto [w, h] = mip_size(image.width, image.height, level);
                     const std::size_t level_bytes = texture_mip_bytes(image.block_format, w, h);
-                    auto decoded_mip =
-                        decode_mip_texels(image.block_format, w, h,
-                                          all_blocks.subspan(offset, level_bytes), image.srgb);
+                    auto decoded_mip = decode_mip_texels(
+                        image.block_format, w, h, all_blocks.subspan(offset, level_bytes), srgb);
                     if (!decoded_mip) {
                         ok = false;
                         break;
@@ -327,11 +328,35 @@ Result<PreparedTexture> prepare_image_texture(const Image& image, const RenderDe
             desc_aniso = aniso;
         }
     } else if (image.pixels.empty() && !image.blocks.empty()) {
-        auto pixels = decode_image_pixels(image);
-        if (!pixels) {
-            return pixels.error();
+        if (is_compressed(image.block_format)) {
+            const std::size_t level0 =
+                texture_mip_bytes(image.block_format, image.width, image.height);
+            const std::span<const std::uint8_t> all_blocks(image.blocks);
+            if (image.mip_levels > 1) {
+                const TextureDesc block_desc{.width = image.width,
+                                             .height = image.height,
+                                             .format = image.block_format,
+                                             .mip_levels = image.mip_levels};
+                if (auto checked = detail::check_pixels(block_desc, all_blocks, false); !checked) {
+                    return checked.error();
+                }
+            }
+            const std::span<const std::uint8_t> first =
+                image.mip_levels > 1 && all_blocks.size() >= level0 ? all_blocks.first(level0)
+                                                                    : all_blocks;
+            auto pixels =
+                decode_mip_texels(image.block_format, image.width, image.height, first, srgb);
+            if (!pixels) {
+                return pixels.error();
+            }
+            out.owned = std::move(pixels).value();
+        } else {
+            auto pixels = decode_image_pixels(image);
+            if (!pixels) {
+                return pixels.error();
+            }
+            out.owned = std::move(pixels).value();
         }
-        out.owned = std::move(pixels).value();
     }
     out.desc = {.width = image.width,
                 .height = image.height,
@@ -341,7 +366,7 @@ Result<PreparedTexture> prepare_image_texture(const Image& image, const RenderDe
                 .mip_levels = mip_levels,
                 .max_anisotropy = desc_aniso,
                 .srgb = srgb};
-    out.texels = out.owned.empty() ? texels : std::span<const std::uint8_t>(out.owned);
+    out.borrowed = out.owned.empty() ? texels : std::span<const std::uint8_t>{};
     return out;
 }
 

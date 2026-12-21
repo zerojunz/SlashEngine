@@ -317,7 +317,7 @@ Result<render::TextureId> upload_image(render::RenderDevice& device, const rende
     if (!prepared) {
         return prepared.error();
     }
-    return device.create_texture(prepared.value().desc, prepared.value().texels);
+    return device.create_texture(prepared.value().desc, prepared.value().texels());
 }
 
 struct Shone {

@@ -1137,7 +1137,7 @@ CanvasRenderer::texture(const std::string& path, render::Filter filter, bool mip
         return prepared.error();
     }
     const render::TextureDesc& desc = prepared.value().desc;
-    const std::span<const std::uint8_t> texels = prepared.value().texels;
+    const std::span<const std::uint8_t> texels = prepared.value().texels();
     if (entry.id != render::TextureId::None &&
         (entry.width != image.width || entry.height != image.height ||
          entry.format != desc.format || entry.mip_levels != desc.mip_levels ||

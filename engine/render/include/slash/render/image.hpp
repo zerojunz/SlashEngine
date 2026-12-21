@@ -54,7 +54,11 @@ struct MipOptions {
 struct PreparedTexture {
     TextureDesc desc;
     std::vector<std::uint8_t> owned;
-    std::span<const std::uint8_t> texels;
+    std::span<const std::uint8_t> borrowed;
+
+    [[nodiscard]] std::span<const std::uint8_t> texels() const noexcept {
+        return owned.empty() ? borrowed : std::span<const std::uint8_t>(owned);
+    }
 };
 
 [[nodiscard]] Result<PreparedTexture>

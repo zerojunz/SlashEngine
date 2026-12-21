@@ -247,6 +247,8 @@ Result<render::Image> pixels_of(const ModelImage& image, const ModelReader& read
         out.pixels = std::move(pixels).value();
         out.blocks.clear();
         out.block_format = render::TextureFormat::Rgba8;
+        out.mip_levels = 1;
+        out.mip_pixels.clear();
     }
     return out;
 }
@@ -465,6 +467,8 @@ std::optional<Delit> delight_image(const Model& model, int image_index, render::
     }
     image.blocks.clear();
     image.block_format = render::TextureFormat::Rgba8;
+    image.mip_levels = 1;
+    image.mip_pixels.clear();
 
     Delit out{.image = std::move(image), .cells = covered, .light = std::nullopt};
     const Vec3 direction{static_cast<float>(light[1]), static_cast<float>(light[2]),

@@ -233,6 +233,8 @@ Reply texture_generate(Session& session, const json::Value& params) {
         if (!session.dry_running()) {
             render::Image plain = *image;
             plain.blocks.clear();
+            plain.mip_levels = 1;
+            plain.mip_pixels.clear();
             auto png = render::encode_png(plain);
             if (!png) {
                 return Reply::failure(png.error());

@@ -814,14 +814,14 @@ TEST_CASE("prepare_image_texture packs every upload branch") {
     CHECK(gen_srgb.value().desc.mip_levels == 2);
     CHECK(gen_srgb.value().desc.max_anisotropy == 8);
     CHECK(gen_srgb.value().desc.srgb);
-    CHECK(gen_srgb.value().texels.size() == 20U);
-    CHECK(std::abs(int{gen_srgb.value().texels[16]} - 188) <= 2);
+    CHECK(gen_srgb.value().texels().size() == 20U);
+    CHECK(std::abs(int{gen_srgb.value().texels()[16]} - 188) <= 2);
 
     auto gen_linear = render::prepare_image_texture(checker, *soft, Filter::Linear, true, 8, false,
                                                     render::MipMode::Linear);
     REQUIRE_MESSAGE(gen_linear.ok(), error_of(gen_linear));
     CHECK_FALSE(gen_linear.value().desc.srgb);
-    CHECK(std::abs(int{gen_linear.value().texels[16]} - 128) <= 2);
+    CHECK(std::abs(int{gen_linear.value().texels()[16]} - 128) <= 2);
 
     Image with_mips{.width = 4, .height = 4, .pixels = std::vector<std::uint8_t>(64, 10)};
     with_mips.mip_levels = 3;
@@ -831,9 +831,16 @@ TEST_CASE("prepare_image_texture packs every upload branch") {
     REQUIRE_MESSAGE(packed_rgba.ok(), error_of(packed_rgba));
     CHECK(packed_rgba.value().desc.mip_levels == 3);
     CHECK(packed_rgba.value().desc.max_anisotropy == 4);
-    CHECK(packed_rgba.value().texels.size() == 84U);
-    CHECK(packed_rgba.value().texels[0] == 10);
-    CHECK(packed_rgba.value().texels[64] == 200);
+    CHECK(packed_rgba.value().texels().size() == 84U);
+    CHECK(packed_rgba.value().texels()[0] == 10);
+    CHECK(packed_rgba.value().texels()[64] == 200);
+
+    render::PreparedTexture copied = packed_rgba.value();
+    REQUIRE(copied.texels().data() == copied.owned.data());
+    REQUIRE(copied.texels().data() != packed_rgba.value().owned.data());
+    packed_rgba.value().owned.assign(84U, 77);
+    CHECK(copied.texels()[0] == 10);
+    CHECK(copied.texels()[64] == 200);
 
     const std::array<Rgba, 4> mips_color{
         {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 0, 255}}};
@@ -850,7 +857,7 @@ TEST_CASE("prepare_image_texture packs every upload branch") {
     CHECK(native_multi.value().desc.mip_levels == 4);
     CHECK(native_multi.value().desc.max_anisotropy == 8);
     CHECK(native_multi.value().desc.srgb);
-    CHECK(native_multi.value().texels.size() == compressed.blocks.size());
+    CHECK(native_multi.value().texels().size() == compressed.blocks.size());
 
     auto native_single = render::prepare_image_texture(compressed, *null, Filter::Linear, false, 8,
                                                        true, render::MipMode::Srgb);
@@ -858,7 +865,7 @@ TEST_CASE("prepare_image_texture packs every upload branch") {
     CHECK(native_single.value().desc.format == TextureFormat::Bc7);
     CHECK(native_single.value().desc.mip_levels == 1);
     CHECK(native_single.value().desc.max_anisotropy == 1);
-    CHECK(native_single.value().texels.size() == 64U);
+    CHECK(native_single.value().texels().size() == 64U);
 
     auto soft_multi = render::prepare_image_texture(compressed, *soft, Filter::Linear, true, 8,
                                                     true, render::MipMode::Srgb);
@@ -867,14 +874,14 @@ TEST_CASE("prepare_image_texture packs every upload branch") {
     CHECK(soft_multi.value().desc.mip_levels == 4);
     CHECK(soft_multi.value().desc.max_anisotropy == 8);
     CHECK(soft_multi.value().desc.srgb);
-    CHECK(soft_multi.value().texels.size() == 340U);
-    CHECK(std::abs(int{soft_multi.value().texels[0]} - 255) <= 2);
-    CHECK(std::abs(int{soft_multi.value().texels[256 + 1]} - 255) <= 2);
+    CHECK(soft_multi.value().texels().size() == 340U);
+    CHECK(std::abs(int{soft_multi.value().texels()[0]} - 255) <= 2);
+    CHECK(std::abs(int{soft_multi.value().texels()[256 + 1]} - 255) <= 2);
 
     auto soft_single = render::prepare_image_texture(compressed, *soft, Filter::Linear, false, 8,
                                                      true, render::MipMode::Srgb);
     REQUIRE_MESSAGE(soft_single.ok(), error_of(soft_single));
     CHECK(soft_single.value().desc.format == TextureFormat::Rgba8);
     CHECK(soft_single.value().desc.mip_levels == 1);
-    CHECK(soft_single.value().texels.size() == 256U);
+    CHECK(soft_single.value().texels().size() == 256U);
 }
