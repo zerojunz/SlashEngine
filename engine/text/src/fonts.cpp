@@ -429,6 +429,8 @@ struct Fonts::Impl {
     std::vector<std::uint64_t> page_live_area;
     std::vector<std::uint64_t> page_allocated_area;
     std::vector<std::uint8_t> page_pinned;
+    std::vector<std::uint8_t> page_needs_reset;
+    std::vector<std::uint8_t> page_needs_compact;
     std::size_t frame_pin_depth = 0;
     std::size_t max_pages = Fonts::kDefaultMaxAtlasPages;
     std::uint64_t generation = 1;
@@ -510,6 +512,8 @@ struct Fonts::Impl {
         page_live_area.clear();
         page_allocated_area.clear();
         page_pinned.clear();
+        page_needs_reset.clear();
+        page_needs_compact.clear();
         ++generation;
     }
 
@@ -593,6 +597,42 @@ struct Fonts::Impl {
         shelves[p] = std::move(new_shelves);
         page_bottoms[p] = new_bottom;
         page_allocated_area[p] = page_live_area[p];
+        page_needs_reset[p] = 0;
+        page_needs_compact[p] = 0;
+    }
+
+    void flush_deferred_page_ops() {
+        bool changed = false;
+        for (std::uint32_t p = 0; p < pages.size(); ++p) {
+            const bool want_reset = p < page_needs_reset.size() && page_needs_reset[p] != 0;
+            const bool want_compact = p < page_needs_compact.size() && page_needs_compact[p] != 0;
+            if (p < page_needs_reset.size()) {
+                page_needs_reset[p] = 0;
+            }
+            if (p < page_needs_compact.size()) {
+                page_needs_compact[p] = 0;
+            }
+            if (want_reset && page_glyph_counts[p] == 0) {
+                reset_page(pages[p], pages[p].width, pages[p].height, pages[p].msdf, 0);
+                shelves[p].clear();
+                page_bottoms[p] = 0;
+                page_live_area[p] = 0;
+                page_allocated_area[p] = 0;
+                changed = true;
+            } else if ((want_compact || want_reset) && page_glyph_counts[p] > 0 &&
+                       page_allocated_area[p] > page_live_area[p] &&
+                       (page_bottoms[p] >= pages[p].height / 2 ||
+                        page_allocated_area[p] - page_live_area[p] >= page_live_area[p])) {
+                const std::uint64_t before = pages[p].incarnation;
+                compact_page(p);
+                if (pages[p].incarnation != before) {
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            ++generation;
+        }
     }
 
     void purge_face(std::uint32_t face_id) {
@@ -630,18 +670,31 @@ struct Fonts::Impl {
             }
         }
         for (std::uint32_t p = 0; p < pages.size(); ++p) {
+            const bool empty =
+                page_glyph_counts[p] == 0 && (pages[p].version != 0 || !shelves[p].empty());
+            const bool fragmented =
+                touched[p] && page_glyph_counts[p] > 0 &&
+                page_allocated_area[p] > page_live_area[p] &&
+                (page_bottoms[p] >= pages[p].height / 2 ||
+                 page_allocated_area[p] - page_live_area[p] >= page_live_area[p]);
             if (is_pinned(p)) {
+                if (empty) {
+                    page_needs_reset[p] = 1;
+                    page_needs_compact[p] = 0;
+                } else if (fragmented) {
+                    page_needs_compact[p] = 1;
+                }
                 continue;
             }
-            if (page_glyph_counts[p] == 0 && (pages[p].version != 0 || !shelves[p].empty())) {
+            if (empty) {
                 reset_page(pages[p], pages[p].width, pages[p].height, pages[p].msdf, use_tick);
                 shelves[p].clear();
                 page_bottoms[p] = 0;
                 page_live_area[p] = 0;
                 page_allocated_area[p] = 0;
-            } else if (touched[p] && page_allocated_area[p] > page_live_area[p] &&
-                       (page_bottoms[p] >= pages[p].height / 2 ||
-                        page_allocated_area[p] - page_live_area[p] >= page_live_area[p])) {
+                page_needs_reset[p] = 0;
+                page_needs_compact[p] = 0;
+            } else if (fragmented) {
                 compact_page(p);
             }
         }
@@ -665,6 +718,8 @@ struct Fonts::Impl {
         page_allocated_area[victim] = 0;
         shelves[victim].clear();
         page_bottoms[victim] = 0;
+        page_needs_reset[victim] = 0;
+        page_needs_compact[victim] = 0;
     }
 
     void evict_page(std::uint32_t victim) {
@@ -695,6 +750,8 @@ struct Fonts::Impl {
             page_live_area.erase(page_live_area.begin() + off);
             page_allocated_area.erase(page_allocated_area.begin() + off);
             page_pinned.erase(page_pinned.begin() + off);
+            page_needs_reset.erase(page_needs_reset.begin() + off);
+            page_needs_compact.erase(page_needs_compact.begin() + off);
             trimmed = true;
         }
         if (trimmed) {
@@ -1332,6 +1389,8 @@ struct Fonts::Impl {
                 page_bottoms[p] = h;
                 page_live_area[p] = 0;
                 page_allocated_area[p] = area;
+                page_needs_reset[p] = 0;
+                page_needs_compact[p] = 0;
                 pin_page(p);
                 return {p, Shelf{.y = 0, .height = h, .x = 0}};
             }
@@ -1355,6 +1414,8 @@ struct Fonts::Impl {
                 page_bottoms[victim] = h;
                 page_live_area[victim] = 0;
                 page_allocated_area[victim] = area;
+                page_needs_reset[victim] = 0;
+                page_needs_compact[victim] = 0;
                 pin_page(victim);
                 return {victim, Shelf{.y = 0, .height = h, .x = 0}};
             }
@@ -1375,6 +1436,8 @@ struct Fonts::Impl {
         page_live_area.push_back(0);
         page_allocated_area.push_back(area);
         page_pinned.push_back(frame_pin_depth > 0 ? 1 : 0);
+        page_needs_reset.push_back(0);
+        page_needs_compact.push_back(0);
         return {to_u32(pages.size() - 1), Shelf{.y = 0, .height = h, .x = 0}};
     }
 
@@ -1542,6 +1605,7 @@ void Fonts::end_frame() noexcept {
     }
     --impl_->frame_pin_depth;
     if (impl_->frame_pin_depth == 0) {
+        impl_->flush_deferred_page_ops();
         std::ranges::fill(impl_->page_pinned, std::uint8_t{0});
         impl_->trim_overflow_pages();
     }

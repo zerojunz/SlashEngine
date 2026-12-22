@@ -764,6 +764,76 @@ TEST_CASE("mixed-face reload compacts shared page and always bumps generation") 
     CHECK(fonts.pages().size() == 1);
 }
 
+TEST_CASE("pinned shared-page overlay reload compacts on frame end and preserves stable bitmap") {
+    MemoryFiles files;
+    const std::string primary = default_font_bytes();
+    const std::vector<std::uint8_t> boxes = text::box_font(U"A", "Boxes");
+    const std::string alternate(reinterpret_cast<const char*>(boxes.data()), boxes.size());
+    files.write("fonts/keep.ttf", primary);
+    files.write("fonts/churn.ttf", primary);
+    asset::Assets assets(files.source());
+    text::add_asset_types(assets);
+    text::Fonts fonts(assets);
+
+    const auto extract_bitmap = [&](const text::GlyphImage& image) {
+        const text::AtlasPage& page = fonts.pages()[image.page];
+        const std::size_t bpp = page.bytes_per_texel();
+        std::vector<std::uint8_t> out(std::size_t{image.width} * image.height * bpp);
+        for (std::uint32_t row = 0; row < image.height; ++row) {
+            const std::size_t src =
+                ((static_cast<std::size_t>(image.y + row) * page.width) + image.x) * bpp;
+            const std::size_t dst = static_cast<std::size_t>(row) * image.width * bpp;
+            std::copy_n(page.pixels.data() + src, static_cast<std::size_t>(image.width) * bpp,
+                        out.data() + dst);
+        }
+        return out;
+    };
+
+    const text::TextLayout kept = lay_out(fonts, "a", {.font = "fonts/keep.ttf"});
+    const std::uint32_t kept_face = kept.glyphs[0].face;
+    const std::uint32_t kept_index = kept.glyphs[0].index;
+    const auto kept_img = fonts.glyph(kept_face, kept_index, 16);
+    REQUIRE(kept_img.has_value());
+    REQUIRE(kept_img->page == 0);
+    const std::vector<std::uint8_t> expected_bitmap = extract_bitmap(*kept_img);
+
+    const text::TextLayout initial_churn = lay_out(fonts, "A", {.font = "fonts/churn.ttf"});
+    const auto initial_churn_img =
+        fonts.glyph(initial_churn.glyphs[0].face, initial_churn.glyphs[0].index, 384);
+    REQUIRE(initial_churn_img.has_value());
+    REQUIRE(initial_churn_img->page == 0);
+    CHECK(fonts.pages().size() == 1);
+
+    for (int i = 0; i < 12; ++i) {
+        std::uint64_t pinned_inc = 0;
+        {
+            const text::Fonts::FramePin pin = fonts.pin_frame();
+            const auto main_hit = fonts.glyph(kept_face, kept_index, 16);
+            REQUIRE(main_hit.has_value());
+            REQUIRE(main_hit->page == 0);
+            pinned_inc = fonts.pages()[0].incarnation;
+
+            files.write("fonts/churn.ttf", (i % 2) == 0 ? alternate : primary);
+            CHECK_FALSE(assets.poll().empty());
+            const text::TextLayout churn = lay_out(fonts, "A", {.font = "fonts/churn.ttf"});
+            CHECK(fonts.pages()[0].incarnation == pinned_inc);
+            const auto churn_img = fonts.glyph(churn.glyphs[0].face, churn.glyphs[0].index, 384);
+            REQUIRE(churn_img.has_value());
+            CHECK(churn_img->page == 0);
+            CHECK(fonts.pages().size() == 1);
+            CHECK(extract_bitmap(*main_hit) == expected_bitmap);
+        }
+        CHECK(fonts.pages().size() == 1);
+        CHECK(fonts.pages()[0].incarnation != pinned_inc);
+        const auto after_compact = fonts.glyph(kept_face, kept_index, 16);
+        REQUIRE(after_compact.has_value());
+        REQUIRE(after_compact->page == 0);
+        CHECK(after_compact->width == kept_img->width);
+        CHECK(after_compact->height == kept_img->height);
+        CHECK(extract_bitmap(*after_compact) == expected_bitmap);
+    }
+}
+
 TEST_CASE("failed glyph lookups are capped separately from valid glyphs") {
     MemoryFiles files;
     asset::Assets assets(files.source());
@@ -872,12 +942,16 @@ TEST_CASE("atlas page incarnations never repeat across resets or new Fonts") {
         CHECK(seen.insert(inc).second);
     };
 
+    std::optional<text::Fonts> slot;
+    const text::Fonts* original_addr = nullptr;
     {
-        text::Fonts fonts(assets);
-        fonts.set_max_pages(2);
+        text::Fonts& fonts = slot.emplace(assets);
+        original_addr = &fonts;
         const text::TextLayout layout = lay_out(fonts, "W");
         const std::uint32_t face = layout.glyphs[0].face;
         const std::uint32_t idx = layout.glyphs[0].index;
+
+        fonts.set_max_pages(2);
         REQUIRE(fonts.glyph(face, idx, 900).has_value());
         REQUIRE(fonts.glyph(face, idx, 901).has_value());
         REQUIRE(fonts.pages().size() == 2);
@@ -887,15 +961,24 @@ TEST_CASE("atlas page incarnations never repeat across resets or new Fonts") {
         fonts.set_max_pages(1);
         CHECK(fonts.pages().empty());
         REQUIRE(fonts.glyph(face, idx, 900).has_value());
-        check_unique(fonts.pages()[0].incarnation);
+        const std::uint64_t after_cap1 = fonts.pages()[0].incarnation;
+        check_unique(after_cap1);
+
+        fonts.set_max_pages(2);
+        REQUIRE(fonts.glyph(face, idx, 901).has_value());
+        REQUIRE(fonts.pages().size() == 2);
+        CHECK(fonts.pages()[0].incarnation == after_cap1);
+        check_unique(fonts.pages()[1].incarnation);
 
         fonts.set_max_pages(0);
         CHECK(fonts.max_pages() == 1);
+        CHECK(fonts.pages().empty());
         REQUIRE(fonts.glyph(face, idx, 901).has_value());
         check_unique(fonts.pages()[0].incarnation);
     }
 
-    text::Fonts fresh(assets);
+    text::Fonts& fresh = slot.emplace(assets);
+    CHECK(&fresh == original_addr);
     const text::TextLayout layout = lay_out(fresh, "W");
     REQUIRE(fresh.glyph(layout.glyphs[0].face, layout.glyphs[0].index, 900).has_value());
     check_unique(fresh.pages()[0].incarnation);
@@ -941,71 +1024,92 @@ TEST_CASE("FramePin prevents same-frame LRU eviction and trims overflow on outer
 
 TEST_CASE("dirty_regions_since handles multiple glyphs, folding, lagging readers, MSDF, and "
           "full fallback") {
-    text::AtlasPage page;
-    page.width = 128;
-    page.height = 128;
-    page.msdf = true;
-    page.pixels.assign(std::size_t{page.width} * page.height * 4U, 0);
-    page.incarnation = 1;
+    MemoryFiles files;
+    asset::Assets assets(files.source());
+    text::Fonts fonts(assets);
+    fonts.set_max_pages(1);
 
-    const auto push_dirty = [&](std::uint32_t x, std::uint32_t y, std::uint32_t w,
-                                std::uint32_t h) {
-        ++page.version;
-        page.dirty.push_back({.x = x, .y = y, .width = w, .height = h, .version = page.version});
-        if (page.dirty.size() > 256) {
-            constexpr std::size_t kFold = 128;
-            text::DirtyRect merged = page.dirty[0];
-            for (std::size_t i = 1; i < kFold; ++i) {
-                const std::uint32_t x0 = std::min(merged.x, page.dirty[i].x);
-                const std::uint32_t y0 = std::min(merged.y, page.dirty[i].y);
-                const std::uint32_t x1 =
-                    std::max(merged.x + merged.width, page.dirty[i].x + page.dirty[i].width);
-                const std::uint32_t y1 =
-                    std::max(merged.y + merged.height, page.dirty[i].y + page.dirty[i].height);
-                merged = {.x = x0,
-                          .y = y0,
-                          .width = x1 - x0,
-                          .height = y1 - y0,
-                          .version = std::max(merged.version, page.dirty[i].version)};
+    std::string ascii;
+    for (char ch = '!'; ch <= '~'; ++ch) {
+        ascii.push_back(ch);
+    }
+    const text::TextLayout layout = lay_out(fonts, ascii);
+    REQUIRE_FALSE(layout.glyphs.empty());
+
+    struct WriteRect {
+        std::uint32_t x = 0;
+        std::uint32_t y = 0;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint64_t version = 0;
+    };
+    std::vector<WriteRect> writes;
+    std::vector<std::uint64_t> reader_versions{0};
+    for (const int size : {8, 10, 12, 14}) {
+        for (const text::Glyph& glyph : layout.glyphs) {
+            const auto image = fonts.glyph(glyph.face, glyph.index, size);
+            if (!image.has_value() || image->width == 0 || image->height == 0) {
+                continue;
             }
-            page.dirty.erase(page.dirty.begin() + 1, page.dirty.begin() + kFold);
-            page.dirty[0] = merged;
+            REQUIRE(image->page == 0);
+            REQUIRE(fonts.pages().size() == 1);
+            const std::uint64_t ver = fonts.pages()[0].version;
+            writes.push_back({.x = image->x,
+                              .y = image->y,
+                              .width = image->width,
+                              .height = image->height,
+                              .version = ver});
+            if (writes.size() == 6 || writes.size() == 100 || writes.size() == 250 ||
+                writes.size() == 260) {
+                reader_versions.push_back(ver);
+            }
+            if (writes.size() >= 300) {
+                break;
+            }
         }
+        if (writes.size() >= 300) {
+            break;
+        }
+    }
+
+    REQUIRE(fonts.pages().size() == 1);
+    const text::AtlasPage& page = fonts.pages()[0];
+    REQUIRE(writes.size() >= 280);
+    CHECK(page.version > 256);
+
+    const auto covers = [](const text::DirtyRect& outer, const WriteRect& inner) {
+        return outer.x <= inner.x && outer.y <= inner.y &&
+               outer.x + outer.width >= inner.x + inner.width &&
+               outer.y + outer.height >= inner.y + inner.height;
     };
 
-    CHECK(page.bytes_per_texel() == 4U);
-    push_dirty(0, 0, 8, 8);
-    push_dirty(40, 0, 8, 8);
-    push_dirty(80, 0, 8, 8);
-    push_dirty(0, 40, 8, 8);
-    push_dirty(40, 40, 8, 8);
-    push_dirty(80, 40, 8, 8);
-    const std::vector<text::DirtyRect> coalesced = page.dirty_regions_since(0);
-    CHECK(coalesced.size() <= 4);
-    CHECK_FALSE(coalesced.empty());
-
-    const std::uint64_t lagging_version = page.version;
-    for (int i = 0; i < 270; ++i) {
-        const auto x = static_cast<std::uint32_t>((i % 16) * 4);
-        const auto y = static_cast<std::uint32_t>(((i / 16) % 16) * 4);
-        push_dirty(x, y, 2, 2);
-    }
-    const std::vector<text::DirtyRect> folded = page.dirty_regions_since(lagging_version);
-    REQUIRE_FALSE(folded.empty());
-    bool covers_origin = false;
-    for (const text::DirtyRect& r : folded) {
-        if (r.x == 0 && r.y == 0 && r.width >= 60) {
-            covers_origin = true;
+    for (const std::uint64_t reader_v : reader_versions) {
+        const std::vector<text::DirtyRect> regions = page.dirty_regions_since(reader_v);
+        REQUIRE_FALSE(regions.empty());
+        CHECK(regions.size() <= 4);
+        for (const WriteRect& write : writes) {
+            if (write.version <= reader_v) {
+                continue;
+            }
+            const bool found = std::ranges::any_of(
+                regions, [&](const text::DirtyRect& r) { return covers(r, write); });
+            CHECK(found);
         }
     }
-    CHECK(covers_origin);
 
-    const std::uint64_t before_full = page.version;
-    push_dirty(0, 0, 100, 100);
-    const std::vector<text::DirtyRect> fallback = page.dirty_regions_since(before_full);
+    text::AtlasPage msdf_page;
+    msdf_page.width = 128;
+    msdf_page.height = 128;
+    msdf_page.msdf = true;
+    msdf_page.pixels.assign(std::size_t{msdf_page.width} * msdf_page.height * 4U, 0);
+    msdf_page.incarnation = 1;
+    msdf_page.version = 1;
+    msdf_page.dirty.push_back({.x = 0, .y = 0, .width = 100, .height = 100, .version = 1});
+    CHECK(msdf_page.bytes_per_texel() == 4U);
+    const std::vector<text::DirtyRect> fallback = msdf_page.dirty_regions_since(0);
     REQUIRE(fallback.size() == 1);
     CHECK(fallback[0].x == 0);
     CHECK(fallback[0].y == 0);
-    CHECK(fallback[0].width == page.width);
-    CHECK(fallback[0].height == page.height);
+    CHECK(fallback[0].width == msdf_page.width);
+    CHECK(fallback[0].height == msdf_page.height);
 }

@@ -47,11 +47,8 @@ namespace slash::canvas {
 namespace {
 
 const std::uint8_t*
-atlas_piece_pixels(const text::AtlasPage& page, bool snapshot_atlas, FrameContents& contents,
+atlas_piece_pixels(const text::AtlasPage& page, FrameContents& contents,
                    std::unordered_map<std::uint64_t, std::size_t>& snapshot_index) {
-    if (!snapshot_atlas) {
-        return page.pixels.data();
-    }
     auto [it, inserted] =
         snapshot_index.try_emplace(page.incarnation, contents.atlas_snapshots.size());
     if (inserted) {
@@ -1358,7 +1355,8 @@ void CanvasRenderer::reconcile_atlas_textures(const text::Fonts* fonts) {
         return;
     }
     const auto& all_pages = fonts->pages();
-    while (pages_.size() > all_pages.size()) {
+    const std::size_t keep_limit = std::min(all_pages.size(), fonts->max_pages());
+    while (pages_.size() > keep_limit) {
         if (pages_.back().id != render::TextureId::None) {
             device_->destroy_texture(pages_.back().id);
         }
@@ -3383,7 +3381,6 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
             list_textures(overlay, options.texture_filter);
 
         if (contents != nullptr) {
-            const bool snapshot_atlas = fonts->pages().size() > fonts->max_pages();
             std::unordered_map<std::uint64_t, std::size_t> snapshot_index;
             const auto add = [&](FrameItem::Kind kind, entt::entity entity,
                                  std::size_t canvas) -> FrameItem& {
@@ -3409,8 +3406,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                                  .texture = {}};
                 if (call.source == ui::DrawCall::Source::Atlas) {
                     const text::AtlasPage& page = fonts->pages().at(call.page);
-                    piece.pixels =
-                        atlas_piece_pixels(page, snapshot_atlas, *contents, snapshot_index);
+                    piece.pixels = atlas_piece_pixels(page, *contents, snapshot_index);
                     piece.width = page.width;
                     piece.height = page.height;
                     piece.coverage = !page.msdf;
