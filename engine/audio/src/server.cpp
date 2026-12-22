@@ -2992,7 +2992,7 @@ struct ServerTestHooksAccess {
     }
     static void set_stream_pool_running(Server& server, bool value) noexcept {
         if (server.impl_ != nullptr && server.impl_->stream_pool != nullptr) {
-            server.impl_->stream_pool->set_running_flag(value);
+            server.impl_->stream_pool->set_paused_for_testing(!value);
         }
     }
 };

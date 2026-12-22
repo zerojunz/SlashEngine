@@ -856,8 +856,9 @@ Result<std::vector<Frame>> decode_frames(const Sound& sound) {
             }
         }
         if ((sound.format == Sound::Format::Wav || sound.format == Sound::Format::Vorbis) &&
-            sound.frames > 0 && static_cast<std::int64_t>(frames.size()) < sound.frames) {
-            return make_error(ErrorCode::PlatformFailure, "the sound stream ended early");
+            sound.frames > 0 && static_cast<std::int64_t>(frames.size()) != sound.frames) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "the sound stream changed length while reopening");
         }
         return frames;
     }

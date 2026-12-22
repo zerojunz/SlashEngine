@@ -52,6 +52,12 @@ struct PlayerState {
     std::vector<Server::PlaybackId> voices;
     std::vector<Server::PlaybackId> pre_ended;
     std::vector<std::pair<Server::PlaybackId, ClipChange>> pending_changes;
+    struct PendingReload {
+        Server::PlaybackId id = 0;
+        std::optional<LoadedStream> loaded;
+        std::vector<std::uint64_t> versions;
+    };
+    std::optional<PendingReload> pending_reload;
     bool known = false;
     bool playing = false;
     bool paused = false;
@@ -557,6 +563,11 @@ void discard_voice(Server& server, PlayerState& player, Server::PlaybackId id) {
 }
 
 void stop_all(Server& server, PlayerState& player) {
+    if (player.pending_reload) {
+        server.stop(player.pending_reload->id);
+        server.discard_clip_changes(player.pending_reload->id);
+        player.pending_reload.reset();
+    }
     for (const Server::PlaybackId id : player.voices) {
         server.stop(id);
         server.discard_clip_changes(id);
@@ -1358,11 +1369,56 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                 stop_all(*state.server, player);
             }
         } else if (component.playing && !component.stream.empty() && !player.voices.empty()) {
+            auto commit_reload = [&](Server::PlaybackId candidate_id,
+                                     std::optional<LoadedStream> candidate_loaded,
+                                     std::vector<std::uint64_t> candidate_versions) {
+                if (candidate_loaded) {
+                    state.streams[player.stream_path] = std::move(*candidate_loaded);
+                }
+                player.stream_versions = std::move(candidate_versions);
+                state.server->retain_clip_changes(candidate_id);
+                state.server->set_paused(candidate_id, component.stream_paused);
+                if (player.highshelf != 0.0F) {
+                    state.server->set_highshelf(candidate_id, player.highshelf, player.cutoff_hz);
+                }
+                auto old_voices = player.voices;
+                player.voices.clear();
+                player.voices.push_back(candidate_id);
+                for (const Server::PlaybackId old_id : old_voices) {
+                    discard_voice(*state.server, player, old_id);
+                }
+                player.error.clear();
+            };
+            auto reject_reload = [&](Server::PlaybackId candidate_id,
+                                     std::string_view reason =
+                                         "the reloaded stream could not be opened") {
+                if (candidate_id != 0) {
+                    state.server->stop(candidate_id);
+                    state.server->discard_clip_changes(candidate_id);
+                }
+                if (reason != player.error) {
+                    player.error = std::string(reason);
+                    log::warn("an audio player's stream failed to reload",
+                              {{"player", std::string(key)}, {"error", std::string(reason)}});
+                }
+            };
+            if (player.pending_reload) {
+                Playback* pending_pb = state.server->playback(player.pending_reload->id);
+                if (pending_pb == nullptr || pending_pb->is_failed()) {
+                    const Server::PlaybackId failed_id = player.pending_reload->id;
+                    player.pending_reload.reset();
+                    reject_reload(failed_id);
+                } else if (pending_pb->is_ready()) {
+                    PlayerState::PendingReload ready = std::move(*player.pending_reload);
+                    player.pending_reload.reset();
+                    commit_reload(ready.id, std::move(ready.loaded), std::move(ready.versions));
+                }
+            }
             const auto cached = state.streams.find(player.stream_path);
             const bool cache_stale = cached != state.streams.end() && cached->second.stale();
             const bool version_drift =
                 cached != state.streams.end() && cached->second.versions != player.stream_versions;
-            if (cache_stale || version_drift) {
+            if (!player.pending_reload && (cache_stale || version_drift)) {
                 std::string reload_error;
                 std::optional<LoadedStream> candidate_loaded;
                 std::shared_ptr<const Stream> candidate_stream;
@@ -1392,39 +1448,22 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                     for (const auto& [name, value] : component.parameters) {
                         playback->set_parameter(name, value);
                     }
-                    const Server::PlaybackId candidate_id = state.server->start(
-                        std::move(playback), player.bus, player.volume, std::max(start_at, 0.0),
-                        player.pitch, component.stream_paused);
+                    const Server::PlaybackId candidate_id =
+                        state.server->start(std::move(playback), player.bus, player.volume,
+                                            std::max(start_at, 0.0), player.pitch, true);
                     Playback* candidate_pb =
                         candidate_id != 0 ? state.server->playback(candidate_id) : nullptr;
-                    if (candidate_id != 0 && candidate_pb != nullptr &&
-                        candidate_pb->is_playing()) {
-                        if (candidate_loaded) {
-                            state.streams[player.stream_path] = std::move(*candidate_loaded);
-                        }
-                        player.stream_versions = std::move(candidate_versions);
-                        state.server->retain_clip_changes(candidate_id);
-                        if (player.highshelf != 0.0F) {
-                            state.server->set_highshelf(candidate_id, player.highshelf,
-                                                        player.cutoff_hz);
-                        }
-                        auto old_voices = player.voices;
-                        player.voices.clear();
-                        player.voices.push_back(candidate_id);
-                        for (const Server::PlaybackId old_id : old_voices) {
-                            discard_voice(*state.server, player, old_id);
-                        }
-                        player.error.clear();
+                    if (candidate_id == 0 || candidate_pb == nullptr || candidate_pb->is_failed()) {
+                        reject_reload(candidate_id);
+                    } else if (candidate_pb->is_ready()) {
+                        commit_reload(candidate_id, std::move(candidate_loaded),
+                                      std::move(candidate_versions));
                     } else {
-                        if (candidate_id != 0) {
-                            state.server->stop(candidate_id);
-                        }
-                        reload_error = "the reloaded stream could not be opened";
-                        if (reload_error != player.error) {
-                            player.error = reload_error;
-                            log::warn("an audio player's stream failed to reload",
-                                      {{"player", std::string(key)}, {"error", reload_error}});
-                        }
+                        player.pending_reload = PlayerState::PendingReload{
+                            .id = candidate_id,
+                            .loaded = std::move(candidate_loaded),
+                            .versions = std::move(candidate_versions),
+                        };
                     }
                 } else if (reload_error != player.error && !reload_error.empty()) {
                     player.error = reload_error;
@@ -1804,6 +1843,11 @@ void run(State& state, world::World& world, double tick_seconds) {
     reconcile<world::SoundPlayer>(state, world, hearing, kPlayer, requests);
     reconcile<world::SoundPlayer2D>(state, world, hearing, kPlayer2D, requests);
     reconcile<world::SoundPlayer3D>(state, world, hearing, kPlayer3D, requests);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    if (state.server->real_time()) {
+        state.server->pump_streams();
+    }
+#endif
     std::erase_if(state.players, [&](auto& entry) {
         if (!entry.second.seen) {
             stop_all(*state.server, entry.second);

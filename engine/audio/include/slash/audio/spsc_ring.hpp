@@ -426,6 +426,18 @@ void set_sdl_fail_resume_for_testing(bool fail) noexcept;
 void set_sdl_fail_put_for_testing(bool fail) noexcept;
 void set_server_next_id_for_testing(Server& server, std::uint32_t next_id) noexcept;
 void set_stream_pool_running_for_testing(Server& server, bool value) noexcept;
+enum class StreamRtOp : std::uint8_t {
+    DecoderOpen,
+    DecoderRead,
+    DecoderSeek,
+    MutexLock,
+    PoolNotify,
+};
+void set_stream_rt_op_hook_for_testing(void (*fn)(void*, StreamRtOp), void* ctx) noexcept;
+void notify_stream_rt_op_for_testing(StreamRtOp op) noexcept;
+void set_stream_after_req_gen_hook_for_testing(void (*fn)(void*, std::uint64_t),
+                                               void* ctx) noexcept;
+void notify_stream_after_req_gen_for_testing(std::uint64_t gen) noexcept;
 [[nodiscard]] std::size_t server_pending_clip_order_size_for_testing(const Server& server) noexcept;
 void invoke_sdl_audio_callback_for_testing(SdlOutput& output, SDL_AudioStream* stream,
                                            int additional_amount) noexcept;

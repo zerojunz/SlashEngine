@@ -165,25 +165,29 @@ ReadStream& ReadStream::operator=(ReadStream&& other) noexcept {
 Result<ReadStream> ReadStream::open(std::string_view path) {
     const std::string name(path);
 #if defined(_WIN32)
-    const int needed =
-        MultiByteToWideChar(CP_UTF8, 0, name.c_str(), static_cast<int>(name.size()), nullptr, 0);
+    if (name.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not convert \"" + name + "\" to a wide path: path too long");
+    }
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.c_str(),
+                                           static_cast<int>(name.size()), nullptr, 0);
     if (needed <= 0) {
         return make_error(ErrorCode::PlatformFailure,
                           "could not convert \"" + name + "\" to a wide path: " +
                               std::system_category().message(static_cast<int>(GetLastError())));
     }
     std::wstring wide(static_cast<std::size_t>(needed), L'\0');
-    const int written = MultiByteToWideChar(CP_UTF8, 0, name.c_str(), static_cast<int>(name.size()),
-                                            wide.data(), needed);
+    const int written = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.c_str(),
+                                            static_cast<int>(name.size()), wide.data(), needed);
     if (written != needed) {
         return make_error(ErrorCode::PlatformFailure,
                           "could not convert \"" + name + "\" to a wide path: " +
                               std::system_category().message(static_cast<int>(GetLastError())));
     }
-    const HANDLE handle = CreateFileW(wide.c_str(), GENERIC_READ,
-                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
+    const HANDLE raw_handle = CreateFileW(wide.c_str(), GENERIC_READ,
+                                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (raw_handle == INVALID_HANDLE_VALUE) {
         const DWORD err = GetLastError();
         const ErrorCode code = (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
                                    ? ErrorCode::NotFound
@@ -191,10 +195,27 @@ Result<ReadStream> ReadStream::open(std::string_view path) {
         return make_error(code, "could not open \"" + name +
                                     "\": " + std::system_category().message(static_cast<int>(err)));
     }
+    struct HandleGuard {
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        explicit HandleGuard(HANDLE h) noexcept : handle(h) {}
+        ~HandleGuard() noexcept {
+            if (handle != INVALID_HANDLE_VALUE) {
+                CloseHandle(handle);
+            }
+        }
+        HANDLE release() noexcept {
+            const HANDLE h = handle;
+            handle = INVALID_HANDLE_VALUE;
+            return h;
+        }
+        HandleGuard(const HandleGuard&) = delete;
+        HandleGuard& operator=(const HandleGuard&) = delete;
+        HandleGuard(HandleGuard&&) = delete;
+        HandleGuard& operator=(HandleGuard&&) = delete;
+    } guard(raw_handle);
     LARGE_INTEGER file_size{};
-    if (!GetFileSizeEx(handle, &file_size) || file_size.QuadPart < 0) {
+    if (!GetFileSizeEx(guard.handle, &file_size) || file_size.QuadPart < 0) {
         const DWORD err = GetLastError();
-        CloseHandle(handle);
         return make_error(ErrorCode::PlatformFailure,
                           "could not stat \"" + name +
                               "\": " + std::system_category().message(static_cast<int>(err)));
@@ -202,13 +223,16 @@ Result<ReadStream> ReadStream::open(std::string_view path) {
     struct Win32ReadContext {
         HANDLE handle = INVALID_HANDLE_VALUE;
     };
-    auto ctx = std::make_unique<Win32ReadContext>(Win32ReadContext{.handle = handle});
+    auto ctx = std::make_unique<Win32ReadContext>(Win32ReadContext{.handle = guard.handle});
     SDL_IOStreamInterface iface;
     SDL_INIT_INTERFACE(&iface);
     iface.size = [](void* userdata) -> Sint64 {
         auto* c = static_cast<Win32ReadContext*>(userdata);
         LARGE_INTEGER sz{};
         if (c == nullptr || !GetFileSizeEx(c->handle, &sz)) {
+            const DWORD err = GetLastError();
+            SDL_SetError("Win32 GetFileSizeEx failed: %s",
+                         std::system_category().message(static_cast<int>(err)).c_str());
             return -1;
         }
         return static_cast<Sint64>(sz.QuadPart);
@@ -216,6 +240,7 @@ Result<ReadStream> ReadStream::open(std::string_view path) {
     iface.seek = [](void* userdata, Sint64 offset, SDL_IOWhence whence) -> Sint64 {
         auto* c = static_cast<Win32ReadContext*>(userdata);
         if (c == nullptr) {
+            SDL_SetError("Win32 seek on null context");
             return -1;
         }
         DWORD method = FILE_BEGIN;
@@ -228,6 +253,9 @@ Result<ReadStream> ReadStream::open(std::string_view path) {
         dist.QuadPart = offset;
         LARGE_INTEGER next{};
         if (!SetFilePointerEx(c->handle, dist, &next, method)) {
+            const DWORD err = GetLastError();
+            SDL_SetError("Win32 SetFilePointerEx failed: %s",
+                         std::system_category().message(static_cast<int>(err)).c_str());
             return -1;
         }
         return static_cast<Sint64>(next.QuadPart);
@@ -238,6 +266,7 @@ Result<ReadStream> ReadStream::open(std::string_view path) {
             if (status != nullptr) {
                 *status = SDL_IO_STATUS_ERROR;
             }
+            SDL_SetError("Win32 read on null context");
             return 0;
         }
         std::byte* dst = static_cast<std::byte*>(ptr);
@@ -247,6 +276,9 @@ Result<ReadStream> ReadStream::open(std::string_view path) {
                 std::min<size_t>(size - total, std::numeric_limits<DWORD>::max()));
             DWORD got = 0;
             if (!ReadFile(c->handle, dst + total, want, &got, nullptr)) {
+                const DWORD err = GetLastError();
+                SDL_SetError("Win32 ReadFile failed: %s",
+                             std::system_category().message(static_cast<int>(err)).c_str());
                 if (status != nullptr) {
                     *status = SDL_IO_STATUS_ERROR;
                 }
@@ -271,15 +303,20 @@ Result<ReadStream> ReadStream::open(std::string_view path) {
             return true;
         }
         const bool ok = CloseHandle(c->handle) != 0;
+        if (!ok) {
+            const DWORD err = GetLastError();
+            SDL_SetError("Win32 CloseHandle failed: %s",
+                         std::system_category().message(static_cast<int>(err)).c_str());
+        }
         delete c;
         return ok;
     };
     SDL_IOStream* stream = SDL_OpenIO(&iface, ctx.get());
     if (stream == nullptr) {
-        CloseHandle(handle);
         return make_error(ErrorCode::PlatformFailure,
                           "could not open \"" + name + "\": " + SDL_GetError());
     }
+    guard.release();
     ctx.release();
     return ReadStream(stream, static_cast<std::int64_t>(file_size.QuadPart));
 #else

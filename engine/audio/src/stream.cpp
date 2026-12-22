@@ -31,6 +31,10 @@ thread_local void (*g_poly_before_dequeue_hook)(void*) = nullptr;
 thread_local void* g_poly_before_dequeue_ctx = nullptr;
 thread_local void (*g_microphone_refill_hook)(void*) = nullptr;
 thread_local void* g_microphone_refill_ctx = nullptr;
+thread_local void (*g_stream_rt_op_hook)(void*, detail::StreamRtOp) = nullptr;
+thread_local void* g_stream_rt_op_ctx = nullptr;
+thread_local void (*g_stream_after_req_gen_hook)(void*, std::uint64_t) = nullptr;
+thread_local void* g_stream_after_req_gen_ctx = nullptr;
 #endif
 
 float next_random(std::uint32_t& state) {
@@ -74,6 +78,7 @@ public:
                               ((y2.right - y0.right) * h10 + (y3.right - y1.right) * h11) * 0.5F;
             mix_offset_ += mix_increment;
             while ((mix_offset_ >> kFpBits) >= kInternalLen) {
+                on_resample_wrap();
                 for (int k = 0; k < kCubicHistory; ++k) {
                     internal_[static_cast<std::size_t>(k)] =
                         internal_[static_cast<std::size_t>(k) + kInternalLen];
@@ -95,6 +100,19 @@ public:
 
 protected:
     static constexpr int kCubicDelay = 2;
+    static constexpr std::size_t kResampleHistory = 4;
+    static constexpr std::size_t kResampleInternalLen = 128;
+    static constexpr std::size_t kResampleTotalSlots = kResampleInternalLen + kResampleHistory;
+
+    virtual void on_resample_wrap() {}
+
+    void clear_internal_slot(std::size_t idx) noexcept { internal_[idx] = {}; }
+    [[nodiscard]] Frame* internal_slot_ptr(std::size_t idx) noexcept { return &internal_[idx]; }
+
+    [[nodiscard]] bool has_buffered_samples() const noexcept {
+        return internal_end_ < 0 ||
+               static_cast<int>(kCubicHistory + (mix_offset_ >> kFpBits)) < internal_end_;
+    }
 
     void begin_resample() {
         for (int k = 0; k < kCubicHistory; ++k) {
@@ -118,45 +136,12 @@ protected:
         }
     }
 
-    void begin_resample_with_prefix(std::size_t prefix_len, std::uint64_t keep_frac = 0,
-                                    std::size_t keep_offset = 0) {
-        const std::size_t clamped = std::min<std::size_t>(prefix_len, kInternalLen);
-        const auto remaining = static_cast<int>(kInternalLen - clamped);
-        if (remaining > 0) {
-            static_cast<void>(mix_internal(internal_.data() + kCubicHistory + clamped, remaining));
-        }
-        mix_offset_ = (static_cast<std::uint64_t>(keep_offset) << kFpBits) | keep_frac;
-        internal_end_ = -1;
-    }
-
-    void shift_internal_for_prefix(std::size_t src_offset, std::size_t count,
-                                   std::uint8_t hist_keep_mask) noexcept {
-        for (int k = 0; k < kCubicHistory; ++k) {
-            if ((hist_keep_mask & (1U << static_cast<unsigned>(k))) != 0U) {
-                internal_[static_cast<std::size_t>(k)] =
-                    internal_[src_offset + static_cast<std::size_t>(k)];
-            } else {
-                internal_[static_cast<std::size_t>(k)] = {};
-            }
-        }
-        for (std::size_t i = 0; i < count; ++i) {
-            internal_[static_cast<std::size_t>(kCubicHistory) + i] =
-                internal_[static_cast<std::size_t>(kCubicHistory) + src_offset + i];
-        }
-        for (std::size_t i = count; i < kInternalLen; ++i) {
-            internal_[static_cast<std::size_t>(kCubicHistory) + i] = {};
-        }
-    }
-
     [[nodiscard]] std::size_t current_resample_index() const noexcept {
         return std::min<std::size_t>(static_cast<std::size_t>(mix_offset_ >> kFpBits),
                                      kInternalLen);
     }
 
-    [[nodiscard]] std::uint64_t current_resample_frac() const noexcept {
-        return mix_offset_ & kFpMask;
-    }
-
+    void reset_resample_offset() noexcept { mix_offset_ = 0; }
     void reset_resample_end() { internal_end_ = -1; }
 
     void clear_resample_state() noexcept {
@@ -196,12 +181,35 @@ public:
     void start(double from_seconds) override {
         seek(from_seconds);
         sign_ = 1;
-        active_.store(true, std::memory_order_release);
-        begin_resample();
+        active_.store(!sound_->samples.empty(), std::memory_order_release);
+        begin_resample_fresh();
+        primed_ready_.store(!sound_->samples.empty() &&
+                                (active_.load(std::memory_order_acquire) || has_buffered_samples()),
+                            std::memory_order_release);
     }
-    void stop() override { active_.store(false, std::memory_order_release); }
+    void stop() override {
+        active_.store(false, std::memory_order_release);
+        primed_ready_.store(false, std::memory_order_release);
+    }
     [[nodiscard]] bool is_playing() const override {
         return active_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool is_ready() const override {
+        return primed_ready_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool is_failed() const override {
+        return !primed_ready_.load(std::memory_order_acquire);
+    }
+    int mix(Frame* buffer, float rate_scale, int frames) override {
+        if (!primed_ready_.load(std::memory_order_acquire)) {
+            std::fill_n(buffer, frames, Frame{});
+            return 0;
+        }
+        const int mixed = Resampled::mix(buffer, rate_scale, frames);
+        if (mixed < frames) {
+            primed_ready_.store(false, std::memory_order_release);
+        }
+        return mixed;
     }
     [[nodiscard]] double position() const override {
         return published_position_.load(std::memory_order_relaxed);
@@ -287,164 +295,7 @@ private:
     std::atomic<double> published_position_{0.0};
     int sign_ = 1;
     std::atomic<bool> active_{false};
-};
-
-class DecoderPlayback final : public Resampled {
-public:
-    DecoderPlayback(std::shared_ptr<const Sound> sound, StreamFile settings, int mix_rate)
-        : Resampled(mix_rate), sound_(std::move(sound)), settings_(std::move(settings)) {
-        ma_decoder_config config =
-            ma_decoder_config_init(ma_format_f32, static_cast<ma_uint32>(sound_->channels), 0);
-        config.encodingFormat = sound_->format == Sound::Format::Vorbis ? ma_encoding_format_vorbis
-                                                                        : ma_encoding_format_mp3;
-        ready_ = ma_decoder_init_memory(sound_->data.data(), sound_->data.size(), &config,
-                                        &decoder_) == MA_SUCCESS;
-    }
-    ~DecoderPlayback() override {
-        if (ready_) {
-            ma_decoder_uninit(&decoder_);
-        }
-    }
-    DecoderPlayback(const DecoderPlayback&) = delete;
-    DecoderPlayback& operator=(const DecoderPlayback&) = delete;
-    DecoderPlayback(DecoderPlayback&&) = delete;
-    DecoderPlayback& operator=(DecoderPlayback&&) = delete;
-
-    void start(double from_seconds) override {
-        active_.store(ready_, std::memory_order_release);
-        static_cast<void>(seek(from_seconds));
-        loops_.store(0, std::memory_order_relaxed);
-        begin_resample();
-    }
-    void stop() override { active_.store(false, std::memory_order_release); }
-    [[nodiscard]] bool is_playing() const override {
-        return active_.load(std::memory_order_acquire);
-    }
-    [[nodiscard]] double position() const override {
-        return published_position_.load(std::memory_order_relaxed);
-    }
-    [[nodiscard]] int loop_count() const override { return loops_.load(std::memory_order_relaxed); }
-
-private:
-    void publish_position() noexcept {
-        published_position_.store(static_cast<double>(frames_mixed_) / sound_->mix_rate,
-                                  std::memory_order_relaxed);
-    }
-
-    bool seek(double seconds) {
-        if (!active_.load(std::memory_order_acquire)) {
-            return false;
-        }
-        if (seconds >= sound_->length()) {
-            seconds = 0;
-        }
-        frames_mixed_ = static_cast<std::uint32_t>(sound_->mix_rate * seconds);
-        publish_position();
-        return ma_decoder_seek_to_pcm_frame(&decoder_, frames_mixed_) == MA_SUCCESS;
-    }
-
-    int read(Frame* out, int count) {
-        std::array<float, static_cast<std::size_t>(kChunk) * 2> chunk{};
-        int done = 0;
-        while (done < count) {
-            const int want = std::min(count - done, kChunk);
-            ma_uint64 got = 0;
-            ma_decoder_read_pcm_frames(&decoder_, chunk.data(), static_cast<ma_uint64>(want), &got);
-            const bool stereo = sound_->channels == 2;
-            for (ma_uint64 k = 0; k < got; ++k) {
-                Frame& frame = out[done + static_cast<int>(k)];
-                frame.left = chunk[stereo ? k * 2 : k];
-                frame.right = chunk[stereo ? k * 2 + 1 : k];
-            }
-            done += static_cast<int>(got);
-            if (static_cast<int>(got) < want) {
-                break;
-            }
-        }
-        return done;
-    }
-
-    int mix_internal(Frame* buffer, int frames) override {
-        if (!active_.load(std::memory_order_acquire)) {
-            return 0;
-        }
-        int todo = frames;
-        int frames_mixed_this_step = frames;
-        int beat_length_frames = -1;
-        const bool use_loop = settings_.loop;
-        const bool beat_loop = use_loop && settings_.bpm > 0 && settings_.beat_count > 0;
-        if (beat_loop) {
-            beat_length_frames = static_cast<int>(static_cast<double>(settings_.beat_count) *
-                                                  sound_->mix_rate * 60.0 / settings_.bpm);
-        }
-        int zero_progress_retries = 0;
-        while (todo > 0 && active_.load(std::memory_order_acquire)) {
-            int want = todo;
-            if (beat_loop) {
-                want = std::clamp(beat_length_frames - static_cast<int>(frames_mixed_), 1, todo);
-            }
-            Frame* out = buffer + (frames - todo);
-            const int got = read(out, want);
-            for (int k = 0; k < got; ++k) {
-                if (loop_fade_remaining_ < kFadeSize) {
-                    const float weight = static_cast<float>(kFadeSize - loop_fade_remaining_) /
-                                         static_cast<float>(kFadeSize);
-                    const Frame& faded = loop_fade_[static_cast<std::size_t>(loop_fade_remaining_)];
-                    out[k].left += faded.left * weight;
-                    out[k].right += faded.right * weight;
-                    ++loop_fade_remaining_;
-                }
-            }
-            todo -= got;
-            frames_mixed_ += static_cast<std::uint32_t>(got);
-            publish_position();
-            if (got > 0) {
-                zero_progress_retries = 0;
-                if (beat_loop && static_cast<int>(frames_mixed_) >= beat_length_frames) {
-                    const int faded = read(loop_fade_.data(), kFadeSize);
-                    std::fill(loop_fade_.begin() + faded, loop_fade_.end(), Frame{});
-                    loop_fade_remaining_ = 0;
-                    if (!seek(settings_.loop_offset)) {
-                        frames_mixed_this_step = frames - todo;
-                        std::fill(buffer + (frames - todo), buffer + frames, Frame{});
-                        active_.store(false, std::memory_order_release);
-                        break;
-                    }
-                    loops_.fetch_add(1, std::memory_order_relaxed);
-                }
-                continue;
-            }
-            if (use_loop && ++zero_progress_retries <= kMaxZeroProgressRetries &&
-                seek(settings_.loop_offset)) {
-                loops_.fetch_add(1, std::memory_order_relaxed);
-            } else {
-                frames_mixed_this_step = frames - todo;
-                std::fill(buffer + (frames - todo), buffer + frames, Frame{});
-                active_.store(false, std::memory_order_release);
-                todo = 0;
-            }
-        }
-        return frames_mixed_this_step;
-    }
-
-    [[nodiscard]] float stream_rate() const override {
-        return static_cast<float>(sound_->mix_rate);
-    }
-
-    static constexpr int kChunk = 512;
-    static constexpr int kFadeSize = 256;
-    static constexpr int kMaxZeroProgressRetries = 2;
-
-    std::shared_ptr<const Sound> sound_;
-    StreamFile settings_;
-    ma_decoder decoder_{};
-    std::array<Frame, kFadeSize> loop_fade_{};
-    int loop_fade_remaining_ = kFadeSize;
-    std::uint32_t frames_mixed_ = 0;
-    std::atomic<double> published_position_{0.0};
-    std::atomic<int> loops_{0};
-    bool ready_ = false;
-    std::atomic<bool> active_{false};
+    std::atomic<bool> primed_ready_{false};
 };
 
 class StreamingPlayback final : public Resampled {
@@ -561,6 +412,26 @@ public:
 
     [[nodiscard]] bool is_playing() const override {
         return (active_word_.load(std::memory_order_acquire) & kActiveBit) != 0U;
+    }
+
+    [[nodiscard]] bool is_ready() const override {
+        const std::uint64_t word = active_word_.load(std::memory_order_acquire);
+        if ((word & kActiveBit) == 0U) {
+            return false;
+        }
+        const std::uint64_t gen = gen_of(word);
+        if (core_->has_error_for(gen)) {
+            return false;
+        }
+        return core_->published_gen() == gen;
+    }
+
+    [[nodiscard]] bool is_failed() const override {
+        const std::uint64_t word = active_word_.load(std::memory_order_acquire);
+        if ((word & kActiveBit) == 0U) {
+            return true;
+        }
+        return core_->has_error_for(gen_of(word));
     }
 
     [[nodiscard]] double position() const override {
@@ -888,8 +759,18 @@ private:
                     gen_loops_ = saturating_add_loops(gen_loops_, completed_wraps);
                 }
                 loop_rem_ = cur_span_.loop_period - new_phase;
-                pos_offset_ = cur_span_.pos_frame + static_cast<std::int64_t>(cur_span_.sign) *
-                                                        static_cast<std::int64_t>(new_phase);
+                if (cur_span_.ping_pong != 0U) {
+                    if ((completed_wraps & 1U) != 0U) {
+                        cur_span_.sign = static_cast<std::int8_t>(-cur_span_.sign);
+                    }
+                    pos_sign_ = cur_span_.sign;
+                    pos_offset_ = cur_span_.sign > 0
+                                      ? (loop_begin_ + static_cast<std::int64_t>(new_phase))
+                                      : (loop_end_ - 1 - static_cast<std::int64_t>(new_phase));
+                } else {
+                    pos_offset_ = cur_span_.pos_frame + static_cast<std::int64_t>(cur_span_.sign) *
+                                                            static_cast<std::int64_t>(new_phase);
+                }
             } else {
                 pos_offset_ += static_cast<std::int64_t>(cur_span_.sign) * take;
             }
@@ -1219,86 +1100,88 @@ public:
                     clear_generator_resample();
                 } else {
                     const std::size_t consumed = current_resample_index();
-                    const std::uint64_t frac = current_resample_frac();
-                    const bool staged_matches = has_staged_ && staged_slot_ == pinned_slot_;
-                    constexpr auto kDelay = static_cast<std::size_t>(kCubicDelay);
-                    const std::size_t unrendered_pcm = consumed > kDelay ? (consumed - kDelay) : 0;
-                    const std::size_t unrendered_begin =
-                        staged_matches ? (staged_begin_ + unrendered_pcm) : 0;
+                    const std::size_t cur_y1 =
+                        kResampleHistory + consumed - static_cast<std::size_t>(kCubicDelay);
                     const auto cursor_ge = [](std::size_t a, std::size_t b) noexcept {
                         return static_cast<std::ptrdiff_t>(a - b) >= 0;
                     };
-                    std::size_t inter_begin = 0;
-                    std::size_t inter_end = 0;
-                    if (staged_matches) {
-                        inter_begin = cursor_ge(unrendered_begin, range.begin) ? unrendered_begin
-                                                                               : range.begin;
-                        inter_end = cursor_ge(range.end, staged_end_) ? staged_end_ : range.end;
-                    }
-                    const std::size_t inter_len =
-                        (staged_matches && cursor_ge(inter_end, inter_begin) &&
-                         inter_end > inter_begin)
-                            ? (inter_end - inter_begin)
-                            : 0;
-                    if (inter_len > 0) {
-                        const std::size_t src_off = inter_begin - staged_begin_;
-                        std::uint8_t hist_keep_mask = 0U;
-                        constexpr std::size_t kHist = 4;
-                        for (std::size_t k = 0; k < kHist; ++k) {
-                            const bool has_src = (src_off + k >= kHist) || staged_hist_valid_;
-                            const std::size_t src_pos = inter_begin - (kHist - k);
-                            if (has_src && cursor_ge(src_pos, range.begin)) {
-                                hist_keep_mask |= static_cast<std::uint8_t>(1U << k);
+                    const auto cursor_lt = [](std::size_t a, std::size_t b) noexcept {
+                        return static_cast<std::ptrdiff_t>(a - b) < 0;
+                    };
+                    const auto in_range = [&](std::size_t pos) noexcept {
+                        return cursor_ge(pos, range.begin) && cursor_lt(pos, range.end);
+                    };
+                    bool any_unrendered = false;
+                    if (staged_slot_ == pinned_slot_) {
+                        for (std::size_t idx = cur_y1; idx < kResampleTotalSlots; ++idx) {
+                            if (slot_valid_[idx] && in_range(slot_pos_[idx])) {
+                                any_unrendered = true;
+                                break;
                             }
                         }
-                        std::size_t keep_offset = 0;
-                        std::uint64_t keep_frac = 0;
-                        if (inter_begin == staged_begin_ && consumed <= kDelay) {
-                            keep_offset = consumed;
-                            keep_frac = frac;
-                        } else if (inter_begin == unrendered_begin && consumed > kDelay) {
-                            keep_offset = kDelay;
-                            keep_frac = frac;
+                    }
+                    if (any_unrendered) {
+                        for (std::size_t idx = 0; idx < kResampleTotalSlots; ++idx) {
+                            if (slot_valid_[idx] && !in_range(slot_pos_[idx])) {
+                                slot_valid_[idx] = false;
+                                slot_pos_[idx] = 0;
+                                clear_internal_slot(idx);
+                            }
                         }
-                        shift_internal_for_prefix(src_off, inter_len, hist_keep_mask);
-                        const std::size_t clamped_len = std::min<std::size_t>(inter_len, kPrimeCap);
-                        const std::size_t total_limit =
-                            range.end > inter_begin
-                                ? std::min<std::size_t>(kPrimeCap, range.end - inter_begin)
-                                : clamped_len;
-                        priming_ = true;
-                        prime_prefix_ = clamped_len;
-                        prime_begin_ = inter_begin;
-                        prime_limit_ = total_limit > clamped_len ? (total_limit - clamped_len) : 0;
-                        begin_resample_with_prefix(clamped_len, keep_frac, keep_offset);
-                        if (prime_limit_ == 0) {
-                            staged_slot_ = pinned_slot_;
-                            staged_begin_ = inter_begin;
-                            staged_end_ = inter_begin + clamped_len;
-                            staged_hist_valid_ = (hist_keep_mask != 0U);
-                            has_staged_ = true;
-                        } else {
-                            staged_hist_valid_ = (hist_keep_mask != 0U);
+                        std::size_t first_valid = kResampleTotalSlots;
+                        for (std::size_t idx = 0; idx < kResampleTotalSlots; ++idx) {
+                            if (slot_valid_[idx]) {
+                                first_valid = idx;
+                                break;
+                            }
                         }
-                        prime_limit_ = 0;
-                        prime_prefix_ = 0;
-                        prime_begin_ = 0;
-                        priming_ = false;
-                    } else if (tail < range.end) {
-                        const std::size_t clamped_begin = std::max(tail, range.begin);
-                        if (range.end <= clamped_begin) {
-                            clear_generator_resample();
-                        } else {
+                        if (first_valid > kResampleHistory && first_valid < kResampleTotalSlots &&
+                            consumed <= 1) {
+                            const std::size_t shift = first_valid - kResampleHistory;
+                            const std::size_t keep_count = kResampleTotalSlots - first_valid;
+                            for (std::size_t i = 0; i < keep_count; ++i) {
+                                *internal_slot_ptr(kResampleHistory + i) =
+                                    *internal_slot_ptr(first_valid + i);
+                                slot_valid_[kResampleHistory + i] = slot_valid_[first_valid + i];
+                                slot_pos_[kResampleHistory + i] = slot_pos_[first_valid + i];
+                            }
+                            for (std::size_t i = kResampleHistory + keep_count;
+                                 i < kResampleTotalSlots; ++i) {
+                                clear_internal_slot(i);
+                                slot_valid_[i] = false;
+                                slot_pos_[i] = 0;
+                            }
+                            block_filled_ = block_filled_ > shift
+                                                ? std::max(kResampleHistory, block_filled_ - shift)
+                                                : kResampleHistory;
+                            reset_resample_offset();
+                        }
+                        if (block_filled_ < kResampleTotalSlots && cursor_lt(tail, range.end)) {
+                            const std::size_t room = kResampleTotalSlots - block_filled_;
+                            const std::size_t want = std::min<std::size_t>(room, range.end - tail);
+                            const std::size_t got = rings_[pinned_slot_].pop(
+                                std::span<Frame>(internal_slot_ptr(block_filled_), want));
+                            for (std::size_t i = 0; i < got; ++i) {
+                                slot_valid_[block_filled_ + i] = true;
+                                slot_pos_[block_filled_ + i] = tail + i;
+                            }
+                            block_filled_ += got;
+                        }
+                        reset_resample_end();
+                    } else if (cursor_lt(tail, range.end)) {
+                        const std::size_t clamped_begin =
+                            cursor_ge(tail, range.begin) ? tail : range.begin;
+                        if (cursor_lt(clamped_begin, range.end)) {
                             priming_ = true;
-                            prime_prefix_ = 0;
                             prime_begin_ = clamped_begin;
                             prime_limit_ =
                                 std::min<std::size_t>(kPrimeCap, range.end - clamped_begin);
-                            staged_hist_valid_ = false;
                             begin_resample_fresh();
                             prime_limit_ = 0;
                             prime_begin_ = 0;
                             priming_ = false;
+                        } else {
+                            clear_generator_resample();
                         }
                     } else {
                         clear_generator_resample();
@@ -1380,6 +1263,18 @@ public:
     }
 
 protected:
+    void on_resample_wrap() override {
+        for (std::size_t k = 0; k < kResampleHistory; ++k) {
+            slot_valid_[k] = slot_valid_[k + kResampleInternalLen];
+            slot_pos_[k] = slot_pos_[k + kResampleInternalLen];
+        }
+        for (std::size_t k = kResampleHistory; k < kResampleTotalSlots; ++k) {
+            slot_valid_[k] = false;
+            slot_pos_[k] = 0;
+        }
+        block_filled_ = kResampleHistory;
+    }
+
     int mix_internal(Frame* buffer, int frames) override {
         SpscRing<Frame>& ring = rings_[pinned_slot_];
         const std::size_t head_snap = ring.write_cursor();
@@ -1424,17 +1319,26 @@ protected:
             if (got < static_cast<std::size_t>(frames)) {
                 std::fill(buffer + static_cast<std::ptrdiff_t>(got), buffer + frames, Frame{});
             }
+            slot_valid_.fill(false);
+            slot_pos_.fill(0);
+            for (std::size_t i = 0; i < got; ++i) {
+                slot_valid_[kResampleHistory + i] = true;
+                slot_pos_[kResampleHistory + i] = prime_begin_ + i;
+            }
+            block_filled_ = kResampleHistory + got;
             staged_slot_ = pinned_slot_;
-            staged_begin_ = prime_begin_;
-            staged_end_ = prime_begin_ + prime_prefix_ + got;
-            has_staged_ = (prime_prefix_ + got) > 0;
             return frames;
         }
+        for (std::size_t i = 0; i < got; ++i) {
+            slot_valid_[kResampleHistory + i] = true;
+            slot_pos_[kResampleHistory + i] = tail + i;
+        }
+        for (std::size_t i = got; i < static_cast<std::size_t>(frames); ++i) {
+            slot_valid_[kResampleHistory + i] = false;
+            slot_pos_[kResampleHistory + i] = 0;
+        }
+        block_filled_ = kResampleHistory + got;
         staged_slot_ = pinned_slot_;
-        staged_begin_ = tail;
-        staged_end_ = tail + got;
-        staged_hist_valid_ = has_staged_;
-        has_staged_ = got > 0;
 #ifdef SLASH_AUDIO_TEST_HOOKS
         if (g_generator_stage_hook != nullptr) {
             g_generator_stage_hook(g_generator_stage_ctx, 6);
@@ -1654,21 +1558,18 @@ private:
     void clear_generator_resample() noexcept {
         clear_resample_state();
         staged_slot_ = 0;
-        staged_begin_ = 0;
-        staged_end_ = 0;
-        staged_hist_valid_ = false;
-        has_staged_ = false;
+        slot_valid_.fill(false);
+        slot_pos_.fill(0);
+        block_filled_ = kResampleHistory;
     }
 
     std::uint8_t pinned_slot_ = 0;
     std::uint8_t staged_slot_ = 0;
-    std::size_t staged_begin_ = 0;
-    std::size_t staged_end_ = 0;
-    bool staged_hist_valid_ = false;
-    bool has_staged_ = false;
+    std::array<bool, kResampleTotalSlots> slot_valid_{};
+    std::array<std::size_t, kResampleTotalSlots> slot_pos_{};
+    std::size_t block_filled_ = kResampleHistory;
     bool priming_ = false;
     std::size_t prime_limit_ = 0;
-    std::size_t prime_prefix_ = 0;
     std::size_t prime_begin_ = 0;
     float rate_;
 };
@@ -2323,6 +2224,8 @@ public:
         }
     }
     [[nodiscard]] bool is_playing() const override { return playing_ && playing_->is_playing(); }
+    [[nodiscard]] bool is_ready() const override { return playing_ && playing_->is_ready(); }
+    [[nodiscard]] bool is_failed() const override { return !playing_ || playing_->is_failed(); }
     [[nodiscard]] double position() const override { return playing_ ? playing_->position() : 0.0; }
     [[nodiscard]] int loop_count() const override { return playing_ ? playing_->loop_count() : 0; }
     int mix(Frame* buffer, float rate_scale, int frames) override {
@@ -2359,13 +2262,10 @@ public:
 
     [[nodiscard]] std::unique_ptr<Playback> instantiate(int mix_rate,
                                                         std::uint32_t /*random*/) const override {
-        if (sound_->streamed) {
+        if (sound_->streamed || (!sound_->data.empty() && sound_->samples.empty())) {
             return std::make_unique<StreamingPlayback>(sound_, settings_, mix_rate);
         }
-        if (sound_->format == Sound::Format::Wav) {
-            return std::make_unique<PcmPlayback>(sound_, settings_, mix_rate);
-        }
-        return std::make_unique<DecoderPlayback>(sound_, settings_, mix_rate);
+        return std::make_unique<PcmPlayback>(sound_, settings_, mix_rate);
     }
     [[nodiscard]] double length() const override { return sound_->length(); }
     [[nodiscard]] double bpm() const override { return settings_.bpm; }
@@ -2666,6 +2566,25 @@ void set_poly_before_dequeue_hook_for_testing(void (*fn)(void*), void* ctx) noex
 void set_microphone_refill_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_microphone_refill_hook = fn;
     g_microphone_refill_ctx = ctx;
+}
+void set_stream_rt_op_hook_for_testing(void (*fn)(void*, StreamRtOp), void* ctx) noexcept {
+    g_stream_rt_op_hook = fn;
+    g_stream_rt_op_ctx = ctx;
+}
+void notify_stream_rt_op_for_testing(StreamRtOp op) noexcept {
+    if (g_stream_rt_op_hook != nullptr) {
+        g_stream_rt_op_hook(g_stream_rt_op_ctx, op);
+    }
+}
+void set_stream_after_req_gen_hook_for_testing(void (*fn)(void*, std::uint64_t),
+                                               void* ctx) noexcept {
+    g_stream_after_req_gen_hook = fn;
+    g_stream_after_req_gen_ctx = ctx;
+}
+void notify_stream_after_req_gen_for_testing(std::uint64_t gen) noexcept {
+    if (g_stream_after_req_gen_hook != nullptr) {
+        g_stream_after_req_gen_hook(g_stream_after_req_gen_ctx, gen);
+    }
 }
 }
 #endif

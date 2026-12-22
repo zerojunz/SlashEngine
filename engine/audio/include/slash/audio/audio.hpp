@@ -223,6 +223,8 @@ public:
     virtual void start_rt(double from_seconds) { start(from_seconds); }
     virtual void stop() = 0;
     [[nodiscard]] virtual bool is_playing() const = 0;
+    [[nodiscard]] virtual bool is_ready() const { return is_playing(); }
+    [[nodiscard]] virtual bool is_failed() const { return false; }
     [[nodiscard]] virtual double position() const = 0;
     [[nodiscard]] virtual int loop_count() const { return 0; }
     virtual int mix(Frame* buffer, float rate_scale, int frames) = 0;

@@ -190,7 +190,8 @@ public:
                      int mix_rate, std::uint32_t random)
         : streams_(std::move(streams)), names_(std::move(names)), shuffle_(shuffle), loop_(loop),
           fade_time_(fade_time), mix_rate_(mix_rate), random_(random == 0 ? 0x9E3779B9U : random),
-          playbacks_(instantiate_all(streams_, mix_rate, random_)), play_order_(streams_.size()) {}
+          playbacks_(instantiate_all(streams_, mix_rate, random_)), play_order_(streams_.size()),
+          prefetched_(streams_.size(), 0U) {}
 
     void attach(Server& server) override {
         for (const auto& playback : playbacks_) {
@@ -252,20 +253,36 @@ public:
         if (play_index_ == -1) {
             return;
         }
+        const int current_idx = play_order_[static_cast<std::size_t>(play_index_)];
+        std::ranges::fill(prefetched_, std::uint8_t{0});
         if (from_rt) {
             current().start_rt(play_ofs);
         } else {
             current().start(play_ofs);
+            constexpr std::size_t kMaxPrefetch = 4;
+            const std::size_t count = streams_.size();
+            const std::size_t to_prefetch = std::min(kMaxPrefetch, count > 0 ? count - 1 : 0);
+            for (std::size_t step = 1; step <= to_prefetch; ++step) {
+                const auto order_pos = (static_cast<std::size_t>(play_index_) + step) % count;
+                const int next_idx = play_order_[order_pos];
+                if (next_idx >= 0 && next_idx != current_idx &&
+                    prefetched_[static_cast<std::size_t>(next_idx)] == 0U &&
+                    playbacks_[static_cast<std::size_t>(next_idx)] != nullptr) {
+                    playbacks_[static_cast<std::size_t>(next_idx)]->start(0.0);
+                    prefetched_[static_cast<std::size_t>(next_idx)] = 1U;
+                }
+            }
         }
         fade_index_ = -1;
         loops_.store(0, std::memory_order_relaxed);
         offset_.store(from_seconds, std::memory_order_relaxed);
         active_.store(true, std::memory_order_release);
-        record(play_order_[static_cast<std::size_t>(play_index_)], -1);
+        record(current_idx, -1);
     }
 
     void stop() override {
         active_.store(false, std::memory_order_release);
+        std::ranges::fill(prefetched_, std::uint8_t{0});
         for (const auto& playback : playbacks_) {
             playback->stop();
         }
@@ -273,6 +290,25 @@ public:
 
     [[nodiscard]] bool is_playing() const override {
         return active_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool is_ready() const override {
+        if (!active_.load(std::memory_order_acquire) || play_index_ < 0 ||
+            static_cast<std::size_t>(play_index_) >= play_order_.size()) {
+            return false;
+        }
+        const auto idx =
+            static_cast<std::size_t>(play_order_[static_cast<std::size_t>(play_index_)]);
+        return idx < playbacks_.size() && playbacks_[idx] != nullptr && playbacks_[idx]->is_ready();
+    }
+    [[nodiscard]] bool is_failed() const override {
+        if (!active_.load(std::memory_order_acquire) || play_index_ < 0 ||
+            static_cast<std::size_t>(play_index_) >= play_order_.size()) {
+            return true;
+        }
+        const auto idx =
+            static_cast<std::size_t>(play_order_[static_cast<std::size_t>(play_index_)]);
+        return idx >= playbacks_.size() || playbacks_[idx] == nullptr ||
+               playbacks_[idx]->is_failed();
     }
     [[nodiscard]] double position() const override {
         return offset_.load(std::memory_order_relaxed);
@@ -306,6 +342,23 @@ public:
             if (fade_index_ != -1) {
                 static_cast<void>(playbacks_[static_cast<std::size_t>(fade_index_)]->mix(
                     fade_buffer_.data(), 1.0F, to_mix));
+            }
+            if (current().is_playing() && !current().is_ready() && !current().is_failed()) {
+                for (int i = 0; i < to_mix; ++i) {
+                    Frame out{};
+                    if (fade_index_ != -1) {
+                        out += fade_buffer_[static_cast<std::size_t>(i)] *
+                               static_cast<float>(fade_volume_);
+                        fade_volume_ -= fade_dec;
+                        if (fade_volume_ <= 0.0) {
+                            playbacks_[static_cast<std::size_t>(fade_index_)]->stop();
+                            fade_index_ = -1;
+                        }
+                    }
+                    buffer[done + i] = out;
+                }
+                done += to_mix;
+                continue;
             }
             offset_.store(offset_.load(std::memory_order_relaxed) + time_dec * to_mix,
                           std::memory_order_relaxed);
@@ -382,7 +435,12 @@ private:
         }
         if (restart) {
             Playback& next = *playbacks_[static_cast<std::size_t>(idx)];
-            next.start_rt(0);
+            const bool use_prefetched =
+                prefetched_[static_cast<std::size_t>(idx)] != 0U && next.is_ready();
+            prefetched_[static_cast<std::size_t>(idx)] = 0U;
+            if (!use_prefetched) {
+                next.start_rt(0);
+            }
             static_cast<void>(next.mix(mix_buffer_.data() + i, 1.0F, to_mix - i));
         }
         if (prev != idx) {
@@ -401,6 +459,7 @@ private:
     std::uint32_t random_;
     std::vector<std::unique_ptr<Playback>> playbacks_;
     std::vector<int> play_order_;
+    std::vector<std::uint8_t> prefetched_;
     std::array<Frame, kMixBufferSize> mix_buffer_{};
     std::array<Frame, kMixBufferSize> fade_buffer_{};
     int play_index_ = -1;
@@ -496,20 +555,26 @@ public:
         if (active_.load(std::memory_order_acquire)) {
             stop();
         }
+        if (playbacks_.empty()) {
+            return;
+        }
         for (const auto& playback : playbacks_) {
             playback->start(from_seconds);
-            active_.store(true, std::memory_order_release);
         }
+        active_.store(true, std::memory_order_release);
     }
 
     void start_rt(double from_seconds) override {
         if (active_.load(std::memory_order_acquire)) {
             stop();
         }
+        if (playbacks_.empty()) {
+            return;
+        }
         for (const auto& playback : playbacks_) {
             playback->start_rt(from_seconds);
-            active_.store(true, std::memory_order_release);
         }
+        active_.store(true, std::memory_order_release);
     }
 
     void stop() override {
@@ -521,6 +586,30 @@ public:
 
     [[nodiscard]] bool is_playing() const override {
         return active_.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] bool is_ready() const override {
+        if (!active_.load(std::memory_order_acquire) || playbacks_.empty()) {
+            return false;
+        }
+        for (const auto& playback : playbacks_) {
+            if (playback == nullptr || !playback->is_ready()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool is_failed() const override {
+        if (!active_.load(std::memory_order_acquire) || playbacks_.empty()) {
+            return true;
+        }
+        for (const auto& playback : playbacks_) {
+            if (playback == nullptr || playback->is_failed()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     [[nodiscard]] double position() const override {
