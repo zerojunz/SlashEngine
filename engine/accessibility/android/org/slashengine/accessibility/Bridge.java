@@ -319,16 +319,28 @@ public final class Bridge {
             event.setSource(host);
             event.setClassName(host.getClass().getName());
         } else {
-            event.setSource(host, virtualId);
+            final String className;
+            final String text;
             synchronized (LOCK) {
                 final Element element = elements.get(nodes.get(virtualId));
-                if (element != null) {
-                    event.setClassName(element.fields.optString("class_name", "android.view.View"));
-                    final String text = element.fields.optString("text", "");
-                    if (!text.isEmpty()) {
-                        event.getText().add(text);
+                if (element == null) {
+                    if (type != AccessibilityEvent.TYPE_VIEW_HOVER_EXIT
+                            && type != AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED) {
+                        return null;
                     }
+                    className = null;
+                    text = "";
+                } else {
+                    className = element.fields.optString("class_name", "android.view.View");
+                    text = element.fields.optString("text", "");
                 }
+            }
+            event.setSource(host, virtualId);
+            if (className != null) {
+                event.setClassName(className);
+            }
+            if (!text.isEmpty()) {
+                event.getText().add(text);
             }
         }
         return event;
@@ -351,7 +363,7 @@ public final class Bridge {
         switch (motion.getActionMasked()) {
             case MotionEvent.ACTION_HOVER_ENTER:
             case MotionEvent.ACTION_HOVER_MOVE:
-                setHovered(viewAt(motion.getX(), motion.getY()));
+                hoverAt(motion.getX(), motion.getY());
                 return true;
             case MotionEvent.ACTION_HOVER_EXIT:
                 setHovered(View.NO_ID);
@@ -361,17 +373,41 @@ public final class Bridge {
         }
     }
 
-    private void setHovered(int virtualId) {
+    private void hoverAt(float x, float y) {
         final int previous;
+        final int next;
         synchronized (LOCK) {
-            if (virtualId == hovered) {
+            final int hit = accepting && host != null ? viewAtLocked(x, y) : View.NO_ID;
+            next = hit != View.NO_ID && nodes.containsKey(hit) ? hit : View.NO_ID;
+            if (next == hovered) {
                 return;
             }
             previous = hovered;
-            hovered = virtualId;
+            hovered = next;
         }
-        if (virtualId != View.NO_ID) {
-            send(event(virtualId, AccessibilityEvent.TYPE_VIEW_HOVER_ENTER));
+        sendHoverTransition(previous, next);
+    }
+
+    private void setHovered(int virtualId) {
+        final int previous;
+        final int next;
+        synchronized (LOCK) {
+            if (virtualId != View.NO_ID && (!accepting || !nodes.containsKey(virtualId))) {
+                return;
+            }
+            next = virtualId;
+            if (next == hovered) {
+                return;
+            }
+            previous = hovered;
+            hovered = next;
+        }
+        sendHoverTransition(previous, next);
+    }
+
+    private void sendHoverTransition(int previous, int next) {
+        if (next != View.NO_ID) {
+            send(event(next, AccessibilityEvent.TYPE_VIEW_HOVER_ENTER));
         }
         if (previous != View.NO_ID) {
             send(event(previous, AccessibilityEvent.TYPE_VIEW_HOVER_EXIT));
@@ -380,10 +416,14 @@ public final class Bridge {
 
     private int viewAt(float x, float y) {
         synchronized (LOCK) {
-            final double vx = x * viewportWidth / Math.max(1, host.getWidth());
-            final double vy = y * viewportHeight / Math.max(1, host.getHeight());
-            return deepestAt(WINDOW, vx, vy);
+            return accepting && host != null ? viewAtLocked(x, y) : View.NO_ID;
         }
+    }
+
+    private int viewAtLocked(float x, float y) {
+        final double vx = x * viewportWidth / Math.max(1, host.getWidth());
+        final double vy = y * viewportHeight / Math.max(1, host.getHeight());
+        return deepestAt(WINDOW, vx, vy);
     }
 
     private int deepestAt(String id, double x, double y) {

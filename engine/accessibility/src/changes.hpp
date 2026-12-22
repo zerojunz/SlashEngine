@@ -337,6 +337,34 @@ bool update_guarded(GuardState& state, DrainFn&& drain, ActiveFn&& active_fn,
     return true;
 }
 
+template <class DrainFn, class OsReadingFn, class SettingsFn, class SnapshotFn, class ApplyFn,
+          class ClearFn, class SyncFn>
+bool update_mobile(GuardState& state, DrainFn&& drain, OsReadingFn&& os_reading_fn,
+                   SettingsFn&& settings_fn, SnapshotFn&& snapshot_fn, ApplyFn&& apply_fn,
+                   ClearFn&& clear_fn, SyncFn&& sync_active) {
+    std::optional<SupportDecision> deferred_sync;
+    const auto active_fn = [&] {
+        const bool os_reading = static_cast<bool>(std::forward<OsReadingFn>(os_reading_fn)());
+        const ui::Settings settings = std::forward<SettingsFn>(settings_fn)();
+        const SupportDecision decision = mobile_support_decision(settings, os_reading);
+        const bool clearing = !decision.publish && (state.reading || !state.sent.nodes.empty());
+        const bool os_deactivation = clearing && settings.accessibility_support == "auto";
+        if (os_deactivation) {
+            deferred_sync = decision;
+        } else {
+            std::forward<SyncFn>(sync_active)(decision.screen_reader_active);
+        }
+        return decision.publish;
+    };
+    const bool updated = update_guarded(
+        state, std::forward<DrainFn>(drain), active_fn, std::forward<SnapshotFn>(snapshot_fn),
+        std::forward<ApplyFn>(apply_fn), std::forward<ClearFn>(clear_fn));
+    if (deferred_sync) {
+        std::forward<SyncFn>(sync_active)(deferred_sync->screen_reader_active);
+    }
+    return updated;
+}
+
 template <class DrainFn, class SettingsFn, class SnapshotFn, class ApplyFn, class ResetFn,
           class SyncFn>
 bool update_web(WebState& state, DrainFn&& drain, SettingsFn&& settings_fn,

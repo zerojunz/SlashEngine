@@ -45,32 +45,101 @@ EM_JS(int, slash_a11y_start, (), {
     root.appendChild(trigger);
     canvas.insertAdjacentElement("afterend", root);
     const state = {root, canvas, trigger, triggerHiddenStyle, elements: new Map(), queue: [],
-                   viewport: [1, 1], focusing: false, active: false};
+                   viewport: [1, 1], focusing: false, active: false, cleanup: null};
     const activate = () => {
         state.active = true;
     };
-    trigger.addEventListener("focus", () => {
+    const isTriggerArmed = () => !state.active && !trigger.hidden && trigger.tabIndex >= 0;
+    const isTabKey = (event) => event.key === "Tab" || event.code === "Tab";
+    const isActivationKey = (event) =>
+        event.key === "Enter" || event.code === "Enter" ||
+        event.key === " " || event.key === "Spacebar" || event.code === "Space";
+    const isPageTarget = (target) =>
+        !target || target === window || target === document ||
+        target === document.body || target === document.documentElement ||
+        target === canvas;
+    const keyToken = (event) => {
+        if (event.code) {
+            return event.code;
+        }
+        if (event.key === " " || event.key === "Spacebar") {
+            return "Space";
+        }
+        return event.key || "";
+    };
+    const swallowedKeys = new Set();
+    const keyEvents = ["keydown", "keypress", "keyup"];
+    const onKey = (event) => {
+        const token = keyToken(event);
+        const type = event.type;
+        if (type === "keyup" && swallowedKeys.delete(token)) {
+            event.stopPropagation();
+            return;
+        }
+        if (type === "keypress" && swallowedKeys.has(token)) {
+            event.stopPropagation();
+            return;
+        }
+        if (!isTriggerArmed() || event.ctrlKey || event.altKey || event.metaKey) {
+            return;
+        }
+        const tab = isTabKey(event);
+        const activateKey = isActivationKey(event);
+        const swallow = (event.target === trigger && (tab || activateKey)) ||
+                        (tab && isPageTarget(event.target));
+        if (swallow) {
+            if (type === "keydown" && token) {
+                swallowedKeys.add(token);
+            }
+            event.stopPropagation();
+        }
+    };
+    const onWindowBlur = () => {
+        swallowedKeys.clear();
+    };
+    const onTriggerFocus = () => {
         trigger.style.cssText = triggerFocusStyle;
         root.style.overflow = "visible";
-    });
-    trigger.addEventListener("blur", () => {
+    };
+    const onTriggerBlur = () => {
         trigger.style.cssText = triggerHiddenStyle;
         root.style.overflow = "hidden";
-    });
-    trigger.addEventListener("click", (event) => {
+    };
+    const onTriggerClick = (event) => {
         event.preventDefault();
         activate();
-    });
-    root.addEventListener("focusin", (event) => {
+    };
+    const onRootFocusIn = (event) => {
         if (!state.focusing && event.target !== trigger) {
             activate();
         }
-    });
-    root.addEventListener("click", (event) => {
+    };
+    const onRootClick = (event) => {
         if (event.target !== trigger) {
             activate();
         }
-    });
+    };
+    for (const type of keyEvents) {
+        window.addEventListener(type, onKey, true);
+    }
+    window.addEventListener("blur", onWindowBlur);
+    trigger.addEventListener("focus", onTriggerFocus);
+    trigger.addEventListener("blur", onTriggerBlur);
+    trigger.addEventListener("click", onTriggerClick);
+    root.addEventListener("focusin", onRootFocusIn);
+    root.addEventListener("click", onRootClick);
+    state.cleanup = () => {
+        swallowedKeys.clear();
+        for (const type of keyEvents) {
+            window.removeEventListener(type, onKey, true);
+        }
+        window.removeEventListener("blur", onWindowBlur);
+        trigger.removeEventListener("focus", onTriggerFocus);
+        trigger.removeEventListener("blur", onTriggerBlur);
+        trigger.removeEventListener("click", onTriggerClick);
+        root.removeEventListener("focusin", onRootFocusIn);
+        root.removeEventListener("click", onRootClick);
+    };
     const request = (event, action) => {
         state.active = true;
         const actions = (event.currentTarget.dataset.actions || "").split(" ");
@@ -240,6 +309,9 @@ EM_JS(char*, slash_a11y_take, (), {
 EM_JS(void, slash_a11y_stop, (), {
     const state = Module["slashAccessibility"];
     if (state) {
+        if (state.cleanup) {
+            state.cleanup();
+        }
         state.root.remove();
         delete Module["slashAccessibility"];
     }

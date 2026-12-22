@@ -125,14 +125,14 @@ public:
                 drain_text(queued, state_.sent);
             }
         };
-        const auto is_active = [&] {
+        const auto os_reading = [&] {
             const jboolean asked = jni->CallStaticBooleanMethod(bridge_, active_);
-            const bool os_reading = !failed(jni, "active") && asked == JNI_TRUE;
-            const detail::SupportDecision decision =
-                detail::mobile_support_decision(ui::settings(world), os_reading);
-            screen_reader_active_ = decision.screen_reader_active;
-            detail::sync_screen_reader_active(world, decision.screen_reader_active);
-            return decision.publish;
+            return !failed(jni, "active") && asked == JNI_TRUE;
+        };
+        const auto read_settings = [&] { return ui::settings(world); };
+        const auto sync_active = [&](bool active) {
+            screen_reader_active_ = active;
+            detail::sync_screen_reader_active(world, active);
         };
         const auto make_snapshot = [&] { return snapshot(world, name_); };
         const auto apply = [&](const Snapshot& before, const Snapshot& now) {
@@ -168,7 +168,8 @@ public:
                 send(changes, state_.viewport);
             }
         };
-        (void)detail::update_guarded(state_, drain, is_active, make_snapshot, apply, clear);
+        (void)detail::update_mobile(state_, drain, os_reading, read_settings, make_snapshot, apply,
+                                    clear, sync_active);
     }
 
     void handle_event(const SDL_Event& /*event*/) override {}

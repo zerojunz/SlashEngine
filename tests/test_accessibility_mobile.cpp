@@ -596,3 +596,132 @@ TEST_CASE("Mobile accessibility guard skips idle ticks, deduplicates steady stat
     s.ok("step", R"({"ticks": 1})");
     CHECK(s.get("volume", "Slider").find("value")->as_double() == doctest::Approx(55.0));
 }
+
+TEST_CASE(
+    "Mobile guard handles late MenuButton focus across OS deactivation and explicit disable") {
+    Session s;
+    s.ok("batch", R"({"commands": [
+        {"command": "entity.create", "params": {"id": "file", "components": {
+            "MenuButton": {"text": "File", "items": [{"text": "Open"}]}}}},
+        {"command": "entity.create", "params": {"id": "bar", "components": {
+            "StackBox": {"vertical": false},
+            "Widget": {"children": ["file"]}}}}
+    ]})");
+    accessibility::detail::GuardState state;
+    bool os_reading = false;
+    bool screen_reader_active = false;
+    bool inject_late_focus = false;
+    bool saw_active_in_clear = false;
+    bool late_ok = false;
+    std::string late_error;
+    std::vector<std::string> queued;
+
+    const auto set_support = [&](std::string_view mode) {
+        ui::Settings settings = ui::settings(s.world());
+        settings.accessibility_support = std::string(mode);
+        ui::set_settings(s.world(), settings);
+    };
+    const auto drain_against = [&](std::vector<std::string> pending,
+                                   const accessibility::Snapshot& against, bool record) {
+        for (const std::string& raw : pending) {
+            const json::Value parsed = parse("[" + raw + "]");
+            for (const accessibility::Request& request :
+                 accessibility::android_requests(parsed, against)) {
+                const slash::Result<void> done = accessibility::perform(s.world(), request);
+                if (record) {
+                    late_ok = done.ok();
+                    late_error = done ? "" : done.error().message;
+                }
+            }
+        }
+    };
+    const auto tick = [&] {
+        return accessibility::detail::update_mobile(
+            state,
+            [&] {
+                drain_against(std::exchange(queued, {}), state.sent, false);
+                if (inject_late_focus) {
+                    inject_late_focus = false;
+                    queued.push_back("{\"node\": \"" + s.text_id("file") +
+                                     "\", \"action\": \"focus\"}");
+                }
+            },
+            [&] { return os_reading; }, [&] { return ui::settings(s.world()); },
+            [&] { return accessibility::snapshot(s.world(), "Settings"); },
+            [&](const accessibility::Snapshot& /*before*/, const accessibility::Snapshot& /*now*/) {
+                state.viewport = ui::settings(s.world()).viewport;
+            },
+            [&](const accessibility::Snapshot& before) {
+                saw_active_in_clear = screen_reader_active;
+                drain_against(std::exchange(queued, {}), before, true);
+            },
+            [&](bool active) {
+                screen_reader_active = active;
+                accessibility::detail::sync_screen_reader_active(s.world(), active);
+            });
+    };
+
+    os_reading = true;
+    REQUIRE(tick());
+    CHECK(screen_reader_active);
+    CHECK(ui::settings(s.world()).screen_reader_active);
+
+    inject_late_focus = true;
+    os_reading = false;
+    CHECK_FALSE(tick());
+    CHECK(saw_active_in_clear);
+    CHECK_MESSAGE(late_ok, late_error);
+    CHECK(accessibility::snapshot(s.world(), "Settings").focus == s.id("file"));
+    CHECK_FALSE(screen_reader_active);
+    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+
+    s.ok("ui.accessibility_action", R"({"id": "file", "action": "blur"})");
+    CHECK(accessibility::snapshot(s.world(), "Settings").focus == accessibility::kWindowNode);
+
+    os_reading = true;
+    REQUIRE(tick());
+    CHECK(screen_reader_active);
+
+    late_ok = true;
+    late_error.clear();
+    saw_active_in_clear = true;
+    inject_late_focus = true;
+    set_support("disabled");
+    CHECK_FALSE(tick());
+    CHECK_FALSE(saw_active_in_clear);
+    CHECK_FALSE(late_ok);
+    CHECK(accessibility::snapshot(s.world(), "Settings").focus == accessibility::kWindowNode);
+    CHECK_FALSE(screen_reader_active);
+    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+}
+
+TEST_CASE("Android diffs remove deleted controls and emit replacement nodes on reactivation") {
+    Session s;
+    make_settings(s);
+    const accessibility::Snapshot before = accessibility::snapshot(s.world(), "Settings");
+    const std::string old_mute = s.text_id("mute");
+    s.ok("entity.destroy", R"({"id": "mute"})");
+    const accessibility::Snapshot removed = accessibility::snapshot(s.world(), "Settings");
+    const json::Value remove_diff = accessibility::android_changes(before, removed);
+    REQUIRE(remove_diff.find("remove") != nullptr);
+    const auto& gone = remove_diff.find("remove")->as_array();
+    CHECK(std::ranges::find(gone, json::Value(old_mute)) != gone.end());
+
+    const json::Value clear_diff = accessibility::android_changes(removed, {});
+    REQUIRE(clear_diff.find("remove") != nullptr);
+    CHECK(clear_diff.find("remove")->size() == removed.nodes.size());
+
+    s.ok("entity.create", R"({"id": "mute_fresh", "components": {
+        "Button": {"text": "Mute", "toggle_mode": true}}})");
+    s.ok("component.set", R"({"id": "form", "components": {
+        "Widget": {"children": ["title", "name", "news", "volume", "log", "mute_fresh"]}}})");
+    const accessibility::Snapshot reactivated = accessibility::snapshot(s.world(), "Settings");
+    const json::Value full_diff = accessibility::android_changes({}, reactivated);
+    REQUIRE(full_diff.find("set") != nullptr);
+    const std::string fresh_id = s.text_id("mute_fresh");
+    CHECK(fresh_id != old_mute);
+    const auto& items = full_diff.find("set")->as_array();
+    const auto found = std::ranges::find_if(
+        items, [&](const json::Value& item) { return item.find("id")->as_string() == fresh_id; });
+    CHECK(found != items.end());
+}
