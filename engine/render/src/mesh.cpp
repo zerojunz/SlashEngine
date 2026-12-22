@@ -414,7 +414,7 @@ float positional_shadow(const detail::MeshMaps& maps, std::size_t slot, const Fl
     const float a_n_dot_l = std::abs(dot3(normal, scale(to_light, 1.0F / light_length)));
     const Float3 point = add(world, scale(normal, (1.0F - a_n_dot_l) * s.params[0] * light_length));
     std::size_t face = 0;
-    float taps = u.filters[1];
+    const float taps = u.filters[1];
     if (s.params[3] > 1.5F) {
         face = omni_face(s, point);
     }
