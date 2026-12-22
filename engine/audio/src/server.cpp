@@ -40,6 +40,8 @@ thread_local void (*g_server_input_release_hook)(void*) = nullptr;
 thread_local void* g_server_input_release_ctx = nullptr;
 thread_local void (*g_server_history_read_hook)(void*) = nullptr;
 thread_local void* g_server_history_read_ctx = nullptr;
+thread_local void (*g_server_pause_hook)(void*, std::uint32_t, bool) = nullptr;
+thread_local void* g_server_pause_ctx = nullptr;
 #endif
 
 std::atomic<std::uint64_t> g_next_consumer_token{1};
@@ -628,8 +630,9 @@ struct Server::Impl final : MixContext {
     struct Node {
         PlaybackId id = 0;
         std::uint16_t slot = kInvalidSlot;
-        std::unique_ptr<Playback> playback;
+        bool draining_tail = false;
         State state = State::Playing;
+        std::unique_ptr<Playback> playback;
         FixedBusList buses{};
         FixedBusList prev{};
         float pitch_scale = 1.0F;
@@ -1273,60 +1276,82 @@ struct Server::Impl final : MixContext {
             if (entry_reset_epoch != node.last_reset_epoch) {
                 node.lookahead.fill({});
                 node.last_reset_epoch = entry_reset_epoch;
+                node.draining_tail = false;
             }
             std::ranges::copy(node.lookahead, buf);
-#ifdef SLASH_AUDIO_TEST_HOOKS
-            if (g_server_before_mix_hook != nullptr) {
-                g_server_before_mix_hook(g_server_before_mix_ctx);
-            }
-#endif
-            const int mixed = node.playback->mix(&buf[kLookahead], node.pitch_scale, kBufferSize);
-            const std::uint64_t prod_epoch = node.playback->produced_epoch();
-            const std::uint64_t exit_reset_epoch = node.playback->reset_epoch();
-            const bool superseded = exit_reset_epoch != prod_epoch;
-            if (mixed != kBufferSize) {
-#ifdef SLASH_AUDIO_TEST_HOOKS
-                if (g_server_before_retire_hook != nullptr) {
-                    g_server_before_retire_hook(g_server_before_retire_ctx);
-                }
-#endif
-                if (!node.playback->try_retire_on_short_mix()) {
-                    std::fill_n(buf, kLookahead, Frame{});
-                    node.lookahead.fill({});
-                    node.last_reset_epoch = node.playback->reset_epoch();
-                } else {
-                    const std::uint64_t retire_reset_epoch = node.playback->reset_epoch();
-                    if (retire_reset_epoch != node.last_reset_epoch) {
-                        std::fill_n(buf, kLookahead, Frame{});
-                        node.lookahead.fill({});
-                        node.last_reset_epoch = retire_reset_epoch;
-                    }
-#ifdef SLASH_AUDIO_TEST_HOOKS
-                    if (g_server_after_retire_hook != nullptr) {
-                        g_server_after_retire_hook(g_server_after_retire_ctx);
-                    }
-#endif
-                    constexpr float kFadeoutBase = 0.94F;
-                    float fadeout = 1;
-                    for (int idx = kLookahead + std::max(mixed, 0); idx < kLookahead + kBufferSize;
-                         ++idx) {
-                        fadeout *= kFadeoutBase;
-                        buf[idx] = buf[idx] * fadeout;
-                    }
+            std::fill_n(buf + kLookahead, kBufferSize, Frame{});
+            if (node.draining_tail) {
+                node.lookahead.fill({});
+                node.draining_tail = false;
+                if (node.state == State::Playing) {
                     node.state = State::AwaitingDeletion;
                 }
-            } else if (superseded) {
-                std::fill_n(buf, kLookahead, Frame{});
-                node.lookahead.fill({});
-                node.last_reset_epoch = exit_reset_epoch;
-            } else if (prod_epoch != node.last_reset_epoch) {
-                std::fill_n(buf, kLookahead, Frame{});
-                std::copy(buf + kBufferSize, buf + kBufferSize + kLookahead,
-                          node.lookahead.begin());
-                node.last_reset_epoch = prod_epoch;
             } else {
-                std::copy(buf + kBufferSize, buf + kBufferSize + kLookahead,
-                          node.lookahead.begin());
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                if (g_server_before_mix_hook != nullptr) {
+                    g_server_before_mix_hook(g_server_before_mix_ctx);
+                }
+#endif
+                const int mixed =
+                    node.playback->mix(&buf[kLookahead], node.pitch_scale, kBufferSize);
+                const std::uint64_t prod_epoch = node.playback->produced_epoch();
+                const std::uint64_t exit_reset_epoch = node.playback->reset_epoch();
+                const bool superseded = exit_reset_epoch != prod_epoch;
+                if (mixed != kBufferSize) {
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                    if (g_server_before_retire_hook != nullptr) {
+                        g_server_before_retire_hook(g_server_before_retire_ctx);
+                    }
+#endif
+                    if (!node.playback->try_retire_on_short_mix()) {
+                        std::fill_n(buf, kLookahead, Frame{});
+                        node.lookahead.fill({});
+                        node.last_reset_epoch = node.playback->reset_epoch();
+                    } else {
+                        const std::uint64_t retire_reset_epoch = node.playback->reset_epoch();
+                        const bool reset_during_retire =
+                            retire_reset_epoch != node.last_reset_epoch;
+                        if (reset_during_retire) {
+                            std::fill_n(buf, kLookahead, Frame{});
+                            node.lookahead.fill({});
+                            node.last_reset_epoch = retire_reset_epoch;
+                        }
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                        if (g_server_after_retire_hook != nullptr) {
+                            g_server_after_retire_hook(g_server_after_retire_ctx);
+                        }
+#endif
+                        const int valid_new = std::max(mixed, 0);
+                        constexpr float kFadeoutBase = 0.94F;
+                        float fadeout = 1;
+                        for (int idx = kLookahead + valid_new; idx < kLookahead + kBufferSize;
+                             ++idx) {
+                            fadeout *= kFadeoutBase;
+                            buf[idx] = buf[idx] * fadeout;
+                        }
+                        if (!reset_during_retire && !superseded && node.state == State::Playing &&
+                            kLookahead + valid_new > kBufferSize) {
+                            std::copy(buf + kBufferSize, buf + kBufferSize + kLookahead,
+                                      node.lookahead.begin());
+                            node.draining_tail = true;
+                        } else {
+                            node.lookahead.fill({});
+                            node.state = State::AwaitingDeletion;
+                        }
+                    }
+                } else if (superseded) {
+                    std::fill_n(buf, kLookahead, Frame{});
+                    node.lookahead.fill({});
+                    node.last_reset_epoch = exit_reset_epoch;
+                } else if (prod_epoch != node.last_reset_epoch) {
+                    std::fill_n(buf, kLookahead, Frame{});
+                    std::copy(buf + kBufferSize, buf + kBufferSize + kLookahead,
+                              node.lookahead.begin());
+                    node.last_reset_epoch = prod_epoch;
+                } else {
+                    std::copy(buf + kBufferSize, buf + kBufferSize + kLookahead,
+                              node.lookahead.begin());
+                }
             }
 
             FixedBusList details = node.buses;
@@ -2222,6 +2247,11 @@ bool Server::stop(PlaybackId id) {
 }
 
 bool Server::set_paused(PlaybackId id, bool paused) {
+#ifdef SLASH_AUDIO_TEST_HOOKS
+    if (g_server_pause_hook != nullptr) {
+        g_server_pause_hook(g_server_pause_ctx, id, paused);
+    }
+#endif
     if (real_time()) {
         const std::uint16_t slot = impl_->find_shadow_slot(id);
         if (slot == Impl::kInvalidSlot || impl_->voice_shadows[slot].node == nullptr) {
@@ -3025,6 +3055,10 @@ void set_server_input_release_hook_for_testing(void (*fn)(void*), void* ctx) noe
 void set_server_history_read_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_server_history_read_hook = fn;
     g_server_history_read_ctx = ctx;
+}
+void set_server_pause_hook_for_testing(void (*fn)(void*, std::uint32_t, bool), void* ctx) noexcept {
+    g_server_pause_hook = fn;
+    g_server_pause_ctx = ctx;
 }
 void set_server_next_id_for_testing(Server& server, std::uint32_t next_id) noexcept {
     ServerTestHooksAccess::set_next_id(server, next_id);

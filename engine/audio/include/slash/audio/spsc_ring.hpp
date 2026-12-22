@@ -417,6 +417,7 @@ void set_server_input_active_hook_for_testing(void (*fn)(void*), void* ctx) noex
 void set_server_layout_destroy_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_server_input_release_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_server_history_read_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void set_server_pause_hook_for_testing(void (*fn)(void*, std::uint32_t, bool), void* ctx) noexcept;
 void convert_speaker_frames_for_testing(std::span<const Frame> src, SpeakerMode src_mode,
                                         std::span<Frame> dst, SpeakerMode dst_mode,
                                         std::size_t frames) noexcept;

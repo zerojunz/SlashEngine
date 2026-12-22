@@ -97,7 +97,18 @@ public:
         if (mixed_frames_total == -1 && i == frames) {
             mixed_frames_total = frames;
         }
+        if (mixed_frames_total < frames) {
+            last_valid_frames_.store(mixed_frames_total, std::memory_order_relaxed);
+        } else if (internal_end_ >= 0) {
+            last_valid_frames_.store(frames, std::memory_order_relaxed);
+        } else {
+            last_valid_frames_.store(-1, std::memory_order_relaxed);
+        }
         return mixed_frames_total;
+    }
+
+    [[nodiscard]] int mix_valid_frames() const override {
+        return last_valid_frames_.load(std::memory_order_relaxed);
     }
 
 protected:
@@ -107,6 +118,10 @@ protected:
     static constexpr std::size_t kResampleTotalSlots = kResampleInternalLen + kResampleHistory;
 
     virtual void on_resample_wrap() {}
+
+    void set_last_valid_frames(int value) noexcept {
+        last_valid_frames_.store(value, std::memory_order_relaxed);
+    }
 
     void clear_internal_slot(std::size_t idx) noexcept { internal_[idx] = {}; }
     [[nodiscard]] Frame* internal_slot_ptr(std::size_t idx) noexcept { return &internal_[idx]; }
@@ -128,6 +143,7 @@ protected:
         internal_.fill({});
         mix_offset_ = 0;
         internal_end_ = -1;
+        last_valid_frames_.store(-1, std::memory_order_relaxed);
         const int mixed = mix_internal(internal_.data() + kCubicHistory, kInternalLen);
         if (mixed == 0) {
             internal_end_ = 0;
@@ -150,6 +166,7 @@ protected:
         internal_.fill({});
         mix_offset_ = 0;
         internal_end_ = -1;
+        last_valid_frames_.store(-1, std::memory_order_relaxed);
     }
 
     virtual int mix_internal(Frame* buffer, int frames) = 0;
@@ -164,6 +181,7 @@ private:
 
     std::array<Frame, kInternalLen + kCubicHistory> internal_{};
     int internal_end_ = -1;
+    std::atomic<int> last_valid_frames_{-1};
     std::uint64_t mix_offset_ = 0;
     int mix_rate_;
 };
@@ -205,6 +223,7 @@ public:
     int mix(Frame* buffer, float rate_scale, int frames) override {
         if (!primed_ready_.load(std::memory_order_acquire)) {
             std::fill_n(buffer, frames, Frame{});
+            set_last_valid_frames(0);
             return 0;
         }
         const int mixed = Resampled::mix(buffer, rate_scale, frames);
@@ -513,12 +532,14 @@ public:
 
     int mix(Frame* buffer, float rate_scale, int frames) override {
         if (frames <= 0) {
+            set_last_valid_frames(0);
             return 0;
         }
         const std::uint64_t word = active_word_.load(std::memory_order_acquire);
         if ((word & kActiveBit) == 0U) {
             last_short_word_ = word;
             std::fill_n(buffer, frames, Frame{});
+            set_last_valid_frames(0);
             return 0;
         }
         const std::uint64_t my_gen = gen_of(word);
@@ -529,6 +550,7 @@ public:
         if (core_->has_error_for(my_gen)) {
             produced_epoch_ = my_gen;
             std::fill_n(buffer, frames, Frame{});
+            set_last_valid_frames(0);
             last_short_word_ = deactivate_generation(my_gen);
             return 0;
         }
@@ -541,11 +563,13 @@ public:
             if (core_->has_error_for(my_gen)) {
                 produced_epoch_ = my_gen;
                 std::fill_n(buffer, frames, Frame{});
+                set_last_valid_frames(0);
                 last_short_word_ = deactivate_generation(my_gen);
                 return 0;
             }
             produced_epoch_ = 0U;
             std::fill_n(buffer, frames, Frame{});
+            set_last_valid_frames(-1);
             return frames;
         }
         struct SlotRelease {
@@ -1613,15 +1637,18 @@ public:
 
     int mix(Frame* buffer, float rate_scale, int frames) override {
         if (frames <= 0) {
+            set_last_valid_frames(0);
             return 0;
         }
         if (!active_) {
             std::fill_n(buffer, frames, Frame{});
+            set_last_valid_frames(0);
             return 0;
         }
         const Server::InputSnapshot snap = server_->input_snapshot();
         if (snap.status == Server::InputSnapshotStatus::Busy) {
             std::fill_n(buffer, frames, Frame{});
+            set_last_valid_frames(-1);
             return frames;
         }
         if (needs_reset_ || !snap.active ||
@@ -1634,6 +1661,7 @@ public:
             if (!snap.active) {
                 active_epoch_ = 0U;
                 std::fill_n(buffer, frames, Frame{});
+                set_last_valid_frames(-1);
                 return frames;
             }
         }
@@ -2229,6 +2257,13 @@ public:
     [[nodiscard]] bool is_playing() const override { return playing_ && playing_->is_playing(); }
     [[nodiscard]] bool is_ready() const override { return playing_ && playing_->is_ready(); }
     [[nodiscard]] bool is_failed() const override { return !playing_ || playing_->is_failed(); }
+    [[nodiscard]] bool is_waiting() const override { return playing_ && playing_->is_waiting(); }
+    [[nodiscard]] int mix_rendered_frames() const override {
+        return playing_ ? playing_->mix_rendered_frames() : -1;
+    }
+    [[nodiscard]] int mix_valid_frames() const override {
+        return playing_ ? playing_->mix_valid_frames() : -1;
+    }
     [[nodiscard]] double position() const override { return playing_ ? playing_->position() : 0.0; }
     [[nodiscard]] int loop_count() const override { return playing_ ? playing_->loop_count() : 0; }
     int mix(Frame* buffer, float rate_scale, int frames) override {

@@ -229,6 +229,7 @@ public:
         return is_playing() && !is_ready() && !is_failed();
     }
     [[nodiscard]] virtual int mix_rendered_frames() const { return -1; }
+    [[nodiscard]] virtual int mix_valid_frames() const { return -1; }
     [[nodiscard]] virtual double position() const = 0;
     [[nodiscard]] virtual int loop_count() const { return 0; }
     virtual int mix(Frame* buffer, float rate_scale, int frames) = 0;
