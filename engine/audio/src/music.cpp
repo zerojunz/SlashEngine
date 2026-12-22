@@ -662,6 +662,10 @@ public:
         }
         for (int i = 0; i < clip_count(); ++i) {
             if (stream_->clips[static_cast<std::size_t>(i)].name == clip) {
+                if (switch_mailbox_.load(std::memory_order_acquire) == 0U &&
+                    i == atomic_heading()) {
+                    return;
+                }
                 std::uint32_t ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;
                 if (ver == 0U) {
                     ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;

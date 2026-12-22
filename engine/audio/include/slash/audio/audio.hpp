@@ -216,6 +216,8 @@ public:
     [[nodiscard]] virtual const GeneratorPlayback* generator() const { return nullptr; }
     [[nodiscard]] virtual PolyphonicPlayback* polyphonic() { return nullptr; }
     [[nodiscard]] virtual const PolyphonicPlayback* polyphonic() const { return nullptr; }
+    [[nodiscard]] virtual std::uint64_t reset_epoch() const { return 0; }
+    [[nodiscard]] virtual bool keep_alive_on_short_mix() const { return false; }
 };
 
 class GeneratorPlayback {
@@ -401,9 +403,11 @@ private:
         std::atomic<std::uint64_t> head_epoch{0};
         std::atomic<std::uint64_t> head_base{0};
         std::atomic<std::uint64_t> head_cursor{0};
+        std::atomic<std::uint64_t> head_min_seq{0};
         std::atomic<std::uint64_t> read_seq{0};
         std::atomic<std::uint64_t> read_epoch{0};
         std::atomic<std::uint64_t> read_cursor{0};
+        std::atomic<std::uint64_t> read_min_seq{0};
     };
 
     void mix_internal(std::span<Frame> out, bool drain_records);
