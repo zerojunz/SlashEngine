@@ -1,6 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "filter.hpp"
+#include "sound_io.hpp"
 
 #include "slash/audio/audio.hpp"
 #include "slash/audio/effects.hpp"
@@ -1651,6 +1652,7 @@ struct Server::Impl final : MixContext {
     std::atomic<std::size_t> retired_voices{0};
     std::atomic<std::size_t> retired_layouts{0};
     mutable std::atomic<std::uint64_t> find_bus_calls{0};
+    std::shared_ptr<StreamDecoderPool> stream_pool = std::make_shared<StreamDecoderPool>();
 };
 
 Server::Server(int mix_rate, SpeakerMode speakers)
@@ -1699,8 +1701,10 @@ bool Server::set_real_time_impl(bool enabled) {
             }
         }
         real_time_.store(true, std::memory_order_release);
+        impl_->stream_pool->start();
         return true;
     }
+    impl_->stream_pool->shutdown();
     impl_->to_mix = 0;
     impl_->drain_commands(std::numeric_limits<std::size_t>::max(), true);
     for (const Impl::Event& ev : impl_->pending_retire_voices) {
@@ -1798,6 +1802,16 @@ void Server::pump_events() {
     }
 }
 
+void Server::pump_streams() {
+    if (impl_ != nullptr && impl_->stream_pool != nullptr && !impl_->stream_pool->running()) {
+        impl_->stream_pool->pump_all();
+    }
+}
+
+std::shared_ptr<StreamDecoderPool> Server::stream_decoder_pool() const noexcept {
+    return impl_ != nullptr ? impl_->stream_pool : nullptr;
+}
+
 Server::HistoryBlockResult Server::drain_bus_history_block(int bus, std::span<Frame> out) {
     if (impl_->main_layout == nullptr || bus < 0 ||
         static_cast<std::size_t>(bus) >= impl_->main_layout->buses.size()) {
@@ -1856,6 +1870,9 @@ bool Server::set_speaker_mode(SpeakerMode speakers) {
 
 Server::~Server() {
     rt_consumer_token_.store(0U, std::memory_order_release);
+    if (impl_ != nullptr && impl_->stream_pool != nullptr) {
+        impl_->stream_pool->shutdown();
+    }
     impl_.reset();
 }
 

@@ -1667,6 +1667,7 @@ void run(State& state, world::World& world, double tick_seconds) {
     };
     if (state.server->real_time()) {
         state.server->pump_events();
+        state.server->pump_streams();
         state.drain_history();
         for (auto& [key, player] : state.players) {
             prune_finished(player);
@@ -1993,13 +1994,83 @@ Settings parse_settings(const json::Value& settings) {
 }
 
 void add_asset_types(asset::Assets& assets) {
-    assets.add_type<Sound>(
-        "sound", {".wav", ".ogg", ".mp3"},
-        [](std::string_view text, std::string_view path) { return decode_sound(text, path); },
-        [](const Sound& sound) {
-            return sizeof(Sound) + (sound.samples.capacity() * sizeof(float)) +
-                   sound.data.capacity();
-        });
+    const auto load_memory_sound = [](std::string_view text,
+                                      std::string_view path) -> Result<Sound> {
+        const std::string_view mode = asset::subresource_of(path);
+        if (!mode.empty() && mode != "memory" && mode != "stream") {
+            return make_error(ErrorCode::InvalidArgument,
+                              "unknown sound load mode \"" + std::string(mode) + "\"");
+        }
+        return decode_sound(text, asset::file_of(path));
+    };
+    const auto load_stream_sound = [](std::string_view path,
+                                      const asset::StreamOpener& open) -> Result<Sound> {
+        const std::string_view file = asset::file_of(path);
+        const std::string_view mode = asset::subresource_of(path);
+        if (!mode.empty() && mode != "memory" && mode != "stream") {
+            return make_error(ErrorCode::InvalidArgument,
+                              "unknown sound load mode \"" + std::string(mode) + "\"");
+        }
+        auto opened = open(file);
+        if (!opened) {
+            return opened.error();
+        }
+        const std::int64_t size = opened.value()->size();
+        const auto read_all = [&](platform::ReadStream& stream) -> Result<std::string> {
+            if (size < 0 || !stream.seek(0, platform::ReadStream::SeekOrigin::Start)) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "could not read \"" + std::string(file) + "\"");
+            }
+            std::string bytes(static_cast<std::size_t>(size), '\0');
+            const std::size_t got = stream.read(
+                std::span<std::byte>(reinterpret_cast<std::byte*>(bytes.data()), bytes.size()));
+            bytes.resize(got);
+            if (!stream.ok()) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "could not read \"" + std::string(file) + "\"");
+            }
+            return bytes;
+        };
+        if (mode == "memory") {
+            auto bytes = read_all(*opened.value());
+            if (!bytes) {
+                return bytes.error();
+            }
+            return decode_sound(bytes.value(), file);
+        }
+        auto probed = probe_sound_stream(std::move(opened).value(), file);
+        if (!probed) {
+            return probed.error();
+        }
+        const bool over_bytes =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(size, 0)) > kAutoStreamBytes;
+        const bool over_duration =
+            probed.value().mix_rate > 0 &&
+            probed.value().frames >
+                static_cast<std::int64_t>(probed.value().mix_rate) * kAutoStreamSeconds;
+        if (mode == "stream" || over_bytes || over_duration) {
+            std::string file_copy(file);
+            probed.value().open_stream = [open, file_copy = std::move(file_copy)]() {
+                return open(file_copy);
+            };
+            return probed;
+        }
+        auto reopened = open(file);
+        if (!reopened) {
+            return reopened.error();
+        }
+        auto bytes = read_all(*reopened.value());
+        if (!bytes) {
+            return bytes.error();
+        }
+        return decode_sound(bytes.value(), file);
+    };
+    assets.add_stream_type<Sound>("sound", {".wav", ".ogg", ".mp3"}, load_memory_sound,
+                                  load_stream_sound, [](const Sound& sound) {
+                                      return sizeof(Sound) +
+                                             (sound.samples.capacity() * sizeof(float)) +
+                                             sound.data.capacity();
+                                  });
     assets.add_type<StreamFile>("audio_stream", {std::string(kStreamSuffix)},
                                 [](std::string_view text, std::string_view /*path*/) {
                                     return parse_json_file<StreamFile>(text, parse_stream_file);

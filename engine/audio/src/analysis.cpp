@@ -1,5 +1,7 @@
 #include "slash/audio/analysis.hpp"
 
+#include "sound_io.hpp"
+
 #include "slash/core/math.hpp"
 
 #include <algorithm>
@@ -805,6 +807,48 @@ std::optional<LoopPoints> loop_points(const Sound& sound, const StreamFile* sett
 Result<std::vector<Frame>> decode_frames(const Sound& sound) {
     std::vector<Frame> frames;
     const bool stereo = sound.channels == 2;
+    if (sound.streamed) {
+        if (!sound.open_stream) {
+            return make_error(ErrorCode::InvalidArgument, "the sound stream cannot be opened");
+        }
+        auto opened = sound.open_stream();
+        if (!opened) {
+            return opened.error();
+        }
+        detail::StreamDecoder decoder;
+        int channels = 0;
+        int rate = 0;
+        bool integer_pcm = false;
+        if (!decoder.open_pcm_exact(std::move(opened).value(), sound.format, channels, rate,
+                                    integer_pcm)) {
+            return make_error(ErrorCode::InvalidArgument, "the sound could not be decoded");
+        }
+        const bool stream_stereo = channels == 2;
+        constexpr ma_uint64 kChunk = 4096;
+        constexpr float kIntegerScale = 1.0F / 2147483648.0F;
+        frames.reserve(static_cast<std::size_t>(sound.frames));
+        std::vector<float> chunk(kChunk * 2);
+        std::vector<std::int32_t> ints(kChunk * 2);
+        for (;;) {
+            const ma_uint64 read = decoder.read_frames(
+                integer_pcm ? static_cast<void*>(ints.data()) : chunk.data(), kChunk);
+            for (ma_uint64 i = 0; i < read; ++i) {
+                const auto at = static_cast<std::size_t>(stream_stereo ? i * 2 : i);
+                if (integer_pcm) {
+                    const float l = static_cast<float>(ints[at]) * kIntegerScale;
+                    const float r =
+                        stream_stereo ? static_cast<float>(ints[at + 1]) * kIntegerScale : l;
+                    frames.push_back({l, r});
+                } else {
+                    frames.push_back({chunk[at], stream_stereo ? chunk[at + 1] : chunk[at]});
+                }
+            }
+            if (read < kChunk) {
+                break;
+            }
+        }
+        return frames;
+    }
     if (sound.format == Sound::Format::Wav) {
         frames.resize(static_cast<std::size_t>(sound.frames));
         for (std::size_t i = 0; i < frames.size(); ++i) {

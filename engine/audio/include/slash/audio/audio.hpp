@@ -54,18 +54,27 @@ struct Sound {
     int mix_rate = 0;
     int channels = 0;
     std::int64_t frames = 0;
+    std::uint64_t file_bytes = 0;
+    bool streamed = false;
     std::vector<float> samples;
     std::string data;
+    std::function<Result<std::unique_ptr<platform::ReadStream>>()> open_stream;
 
     [[nodiscard]] double length() const {
         return mix_rate > 0 ? static_cast<double>(frames) / mix_rate : 0.0;
     }
 };
 
+inline constexpr std::uint64_t kAutoStreamBytes = 256ULL * 1024ULL;
+inline constexpr std::int64_t kAutoStreamSeconds = 10;
+
 [[nodiscard]] bool is_sound_path(std::string_view path);
 
 [[nodiscard]] Result<Sound> decode_sound(std::string_view data, std::string_view path);
+[[nodiscard]] Result<Sound> probe_sound_stream(std::unique_ptr<platform::ReadStream> stream,
+                                               std::string_view path);
 
+enum class LoadMode : std::uint8_t { Auto, Memory, Stream };
 enum class LoopMode : std::uint8_t { Disabled, Forward, PingPong, Backward };
 
 enum class PlaybackMode : std::uint8_t { RandomNoRepeats, Random, Sequential };
@@ -137,6 +146,7 @@ struct StreamFile {
     int polyphony = 32;
 
     Kind kind = Kind::Sound;
+    LoadMode load_mode = LoadMode::Auto;
     LoopMode loop_mode = LoopMode::Disabled;
     bool loop = false;
     PlaybackMode playback_mode = PlaybackMode::RandomNoRepeats;
@@ -144,6 +154,7 @@ struct StreamFile {
     MixRateMode mix_rate_mode = MixRateMode::Custom;
 };
 
+[[nodiscard]] std::string_view load_mode_name(LoadMode mode);
 [[nodiscard]] std::string_view loop_mode_name(LoopMode mode);
 [[nodiscard]] std::string_view playback_mode_name(PlaybackMode mode);
 
@@ -183,6 +194,7 @@ class EffectInstance;
 class GeneratorPlayback;
 class PolyphonicPlayback;
 class Server;
+class StreamDecoderPool;
 
 struct ClipChange {
     std::string clip;
@@ -346,6 +358,8 @@ public:
     }
     bool set_history_seconds(double seconds);
     void pump_events();
+    void pump_streams();
+    [[nodiscard]] std::shared_ptr<StreamDecoderPool> stream_decoder_pool() const noexcept;
     [[nodiscard]] HistoryBlockResult drain_bus_history_block(int bus, std::span<Frame> out);
     [[nodiscard]] std::size_t retired_voice_count() const noexcept;
     [[nodiscard]] std::size_t retired_layout_count() const noexcept;

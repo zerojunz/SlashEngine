@@ -9705,6 +9705,7 @@ name one, as can another file's streams and clips (except a microphone).
 | --- | --- | --- |
 | `format` | | Must be 1 |
 | `source` | | The `.wav`, `.ogg` or `.mp3` file, for a sound |
+| `load_mode` | `"auto"` | How the sound loads: `auto` streams files larger than 256 KiB or longer than 10 s from disk, `memory` keeps the whole sound in RAM, and `stream` always reads it from disk as it plays |
 | `loop_mode` | `"disabled"` | `.wav`: `disabled`, `forward`, `pingpong` or `backward` between `loop_begin` and `loop_end` |
 | `loop_begin`, `loop_end` | `0`, `-1` | `.wav`: the frames the loop starts and ends at; -1 is the end of the sound |
 | `loop` | `false` | `.ogg` and `.mp3`: play again from `loop_offset` seconds at the end |

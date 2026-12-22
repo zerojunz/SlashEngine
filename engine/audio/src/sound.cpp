@@ -1,5 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
+#include "sound_io.hpp"
+
 #include "slash/audio/audio.hpp"
 #include "slash/audio/sound_graph.hpp"
 #include "slash/core/text.hpp"
@@ -15,6 +17,12 @@
 namespace slash::audio {
 
 namespace {
+
+constexpr std::array<std::pair<std::string_view, LoadMode>, 3> kLoadModes{{
+    {"auto", LoadMode::Auto},
+    {"memory", LoadMode::Memory},
+    {"stream", LoadMode::Stream},
+}};
 
 constexpr std::array<std::pair<std::string_view, LoopMode>, 4> kLoopModes{{
     {"disabled", LoopMode::Disabled},
@@ -243,6 +251,65 @@ Result<Sound> decode_sound(std::string_view data, std::string_view path) {
     return sound;
 }
 
+Result<Sound> probe_sound_stream(std::unique_ptr<platform::ReadStream> stream,
+                                 std::string_view path) {
+    const std::string extension = lower_extension(path);
+    Sound sound;
+    std::string_view name = "WAV";
+    if (extension == ".ogg") {
+        sound.format = Sound::Format::Vorbis;
+        name = "Ogg Vorbis";
+    } else if (extension == ".mp3") {
+        sound.format = Sound::Format::Mp3;
+        name = "MP3";
+    } else if (extension != ".wav") {
+        return make_error(ErrorCode::InvalidArgument,
+                          "\"" + std::string(path) + "\" is not a .wav, .ogg or .mp3 file");
+    }
+    if (stream == nullptr || !stream->is_open() || stream->size() <= 0) {
+        return make_error(ErrorCode::InvalidArgument, "\"" + std::string(path) + "\" is empty");
+    }
+    sound.file_bytes = static_cast<std::uint64_t>(stream->size());
+    sound.streamed = true;
+    const auto invalid = [&] {
+        return make_error(ErrorCode::InvalidArgument, "\"" + std::string(path) +
+                                                          "\" is not a valid " + std::string(name) +
+                                                          " file");
+    };
+    detail::StreamDecoder decoder;
+    int channels = 0;
+    int rate = 0;
+    bool integer_pcm = false;
+    if (!decoder.open_pcm_exact(std::move(stream), sound.format, channels, rate, integer_pcm)) {
+        return invalid();
+    }
+    sound.channels = channels;
+    sound.mix_rate = rate;
+    ma_uint64 length = 0;
+    if (ma_decoder_get_length_in_pcm_frames(decoder.raw(), &length) != MA_SUCCESS) {
+        length = 0;
+    }
+    if (length == 0) {
+        constexpr ma_uint64 kChunk = 4096;
+        std::array<float, kChunk * 2> chunk{};
+        std::array<std::int32_t, kChunk * 2> ints{};
+        for (;;) {
+            const ma_uint64 read = decoder.read_frames(
+                integer_pcm ? static_cast<void*>(ints.data()) : chunk.data(), kChunk);
+            length += read;
+            if (read < kChunk) {
+                break;
+            }
+        }
+    }
+    sound.frames = static_cast<std::int64_t>(length);
+    if (sound.frames == 0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "\"" + std::string(path) + "\" has no sound in it");
+    }
+    return sound;
+}
+
 std::string encode_wav(std::span<const Frame> frames, int mix_rate, int bits, int pairs) {
     const bool eight = bits == 8;
     const auto channels = static_cast<std::uint16_t>(2 * std::max(pairs, 1));
@@ -292,6 +359,15 @@ std::string encode_wav(std::span<const Frame> frames, int mix_rate, int bits, in
     return out;
 }
 
+std::string_view load_mode_name(LoadMode mode) {
+    for (const auto& [name, each] : kLoadModes) {
+        if (each == mode) {
+            return name;
+        }
+    }
+    return "auto";
+}
+
 std::string_view loop_mode_name(LoopMode mode) {
     for (const auto& [name, each] : kLoopModes) {
         if (each == mode) {
@@ -328,6 +404,10 @@ json::Value stream_file_schema() {
     properties["source"]["type"] = "string";
     properties["source"]["minLength"] = 1;
     properties["source"]["description"] = "The .wav, .ogg or .mp3 file.";
+    properties["load_mode"] =
+        choice("How the sound loads: auto streams files larger than 256 KiB or longer than 10 s, "
+               "memory keeps the whole sound in RAM, and stream reads it from disk as it plays.",
+               kLoadModes, "auto");
     properties["loop_mode"] =
         choice(".wav: how it loops between loop_begin and loop_end.", kLoopModes, "disabled");
     json::Value& begin = properties["loop_begin"];
@@ -516,7 +596,8 @@ constexpr std::string_view kRandomizerOnly = "only a randomizer (\"streams\") ta
 constexpr std::string_view kPlaylistOnly = "only a playlist takes this";
 constexpr std::string_view kInteractiveOnly = "only interactive music (\"clips\") takes this";
 
-constexpr std::array<KindKey, 15> kKindKeys{{
+constexpr std::array<KindKey, 16> kKindKeys{{
+    {"load_mode", bit(StreamFile::Kind::Sound), kSoundOnly},
     {"loop_mode", bit(StreamFile::Kind::Sound), kSoundOnly},
     {"loop_begin", bit(StreamFile::Kind::Sound), kSoundOnly},
     {"loop_end", bit(StreamFile::Kind::Sound), kSoundOnly},
@@ -719,6 +800,7 @@ Result<StreamFile> parse_stream_file(const json::Value& doc) {
     if (const json::Value* graph = doc.find("graph"); graph != nullptr) {
         out.graph = std::make_shared<const SoundGraph>(parse_sound_graph(*graph));
     }
+    out.load_mode = parse_choice(doc.find("load_mode"), kLoadModes, out.load_mode);
     out.loop_mode = parse_choice(doc.find("loop_mode"), kLoopModes, out.loop_mode);
     if (const json::Value* begin = doc.find("loop_begin"); begin != nullptr) {
         out.loop_begin = begin->as_int();

@@ -132,6 +132,121 @@ Result<std::string> read_file_from(std::string_view path, std::uint64_t offset) 
     return bytes;
 }
 
+ReadStream::~ReadStream() {
+    close();
+}
+
+ReadStream::ReadStream(ReadStream&& other) noexcept
+    : stream_(other.stream_), size_(other.size_), owned_(std::move(other.owned_)) {
+    other.stream_ = nullptr;
+    other.size_ = -1;
+}
+
+ReadStream& ReadStream::operator=(ReadStream&& other) noexcept {
+    if (this != &other) {
+        close();
+        stream_ = other.stream_;
+        size_ = other.size_;
+        owned_ = std::move(other.owned_);
+        other.stream_ = nullptr;
+        other.size_ = -1;
+    }
+    return *this;
+}
+
+Result<ReadStream> ReadStream::open(std::string_view path) {
+    const std::string name(path);
+    SDL_IOStream* stream = SDL_IOFromFile(name.c_str(), "rb");
+    if (stream == nullptr) {
+        return make_error(ErrorCode::NotFound,
+                          "could not open \"" + name + "\": " + SDL_GetError());
+    }
+    const Sint64 size = SDL_GetIOSize(stream);
+    if (size < 0) {
+        std::string message = "could not stat \"" + name + "\": " + SDL_GetError();
+        SDL_CloseIO(stream);
+        return make_error(ErrorCode::PlatformFailure, std::move(message));
+    }
+    return ReadStream(stream, static_cast<std::int64_t>(size));
+}
+
+Result<ReadStream> ReadStream::open_memory(std::string bytes) {
+    auto owned = std::make_unique<std::string>(std::move(bytes));
+    SDL_IOStream* stream = SDL_IOFromConstMem(owned->data(), owned->size());
+    if (stream == nullptr) {
+        return make_error(ErrorCode::PlatformFailure,
+                          std::string("could not open memory stream: ") + SDL_GetError());
+    }
+    const auto size = static_cast<std::int64_t>(owned->size());
+    return ReadStream(stream, size, std::move(owned));
+}
+
+std::size_t ReadStream::read(std::span<std::byte> out) {
+    if (stream_ == nullptr || out.empty()) {
+        return 0;
+    }
+    auto* io = static_cast<SDL_IOStream*>(stream_);
+    std::size_t done = 0;
+    while (done < out.size()) {
+        const std::size_t got = SDL_ReadIO(io, out.data() + done, out.size() - done);
+        if (got == 0) {
+            break;
+        }
+        done += got;
+    }
+    return done;
+}
+
+bool ReadStream::seek(std::int64_t offset, SeekOrigin origin) {
+    if (stream_ == nullptr) {
+        return false;
+    }
+    SDL_IOWhence whence = SDL_IO_SEEK_SET;
+    switch (origin) {
+    case SeekOrigin::Start:
+        whence = SDL_IO_SEEK_SET;
+        break;
+    case SeekOrigin::Current:
+        whence = SDL_IO_SEEK_CUR;
+        break;
+    case SeekOrigin::End:
+        whence = SDL_IO_SEEK_END;
+        break;
+    }
+    return SDL_SeekIO(static_cast<SDL_IOStream*>(stream_), static_cast<Sint64>(offset), whence) >=
+           0;
+}
+
+std::int64_t ReadStream::tell() const {
+    if (stream_ == nullptr) {
+        return -1;
+    }
+    return static_cast<std::int64_t>(SDL_TellIO(static_cast<SDL_IOStream*>(stream_)));
+}
+
+bool ReadStream::eof() const {
+    if (stream_ == nullptr) {
+        return true;
+    }
+    return SDL_GetIOStatus(static_cast<SDL_IOStream*>(stream_)) == SDL_IO_STATUS_EOF;
+}
+
+bool ReadStream::ok() const {
+    if (stream_ == nullptr) {
+        return false;
+    }
+    return SDL_GetIOStatus(static_cast<SDL_IOStream*>(stream_)) != SDL_IO_STATUS_ERROR;
+}
+
+void ReadStream::close() noexcept {
+    if (stream_ != nullptr) {
+        SDL_CloseIO(static_cast<SDL_IOStream*>(stream_));
+        stream_ = nullptr;
+    }
+    size_ = -1;
+    owned_.reset();
+}
+
 Result<std::string> read_file_in(std::string_view folder, std::string_view path) {
     if (!reserved_device_name(path).empty()) {
         return reserved_device_error(path);

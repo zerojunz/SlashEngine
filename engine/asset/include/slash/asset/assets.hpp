@@ -44,9 +44,13 @@ inline constexpr std::string_view kNotMadeYet = "nothing has made ";
 
 using platform::FileStamp;
 
+using StreamOpener =
+    std::function<Result<std::unique_ptr<platform::ReadStream>>(std::string_view path)>;
+
 struct FileSource {
     std::function<Result<std::string>(std::string_view path)> read;
     std::function<std::optional<FileStamp>(std::string_view path)> stamp;
+    StreamOpener open = nullptr;
 };
 
 [[nodiscard]] FileSource folder_source(std::string folder);
@@ -60,6 +64,7 @@ struct Loaded {
     std::size_t bytes = 0;
 };
 using Loader = std::function<Result<Loaded>(std::string_view text, std::string_view path)>;
+using StreamLoader = std::function<Result<Loaded>(std::string_view path, const StreamOpener& open)>;
 
 struct Record {
     std::string path;
@@ -120,6 +125,39 @@ public:
     }
 
     template <typename T>
+    void add_stream_type(
+        std::string name, std::vector<std::string> suffixes,
+        std::function<Result<T>(std::string_view text, std::string_view path)> load,
+        std::function<Result<T>(std::string_view path, const StreamOpener& open)> load_stream,
+        std::function<std::size_t(const T& asset)> bytes = {}) {
+        detail::Loader loader = [load = std::move(load),
+                                 bytes](std::string_view text,
+                                        std::string_view path) -> Result<detail::Loaded> {
+            auto loaded = load(text, path);
+            if (!loaded) {
+                return loaded.error();
+            }
+            auto value = std::make_shared<const T>(std::move(loaded).value());
+            const std::size_t size = bytes ? bytes(*value) : text.size();
+            return detail::Loaded{std::move(value), size};
+        };
+        detail::StreamLoader stream_loader =
+            [load_stream = std::move(load_stream),
+             bytes](std::string_view path, const StreamOpener& open) -> Result<detail::Loaded> {
+            auto loaded = load_stream(path, open);
+            if (!loaded) {
+                return loaded.error();
+            }
+            auto value = std::make_shared<const T>(std::move(loaded).value());
+            const std::size_t size = bytes ? bytes(*value) : sizeof(T);
+            return detail::Loaded{std::move(value), size};
+        };
+        const entt::id_type id = entt::type_hash<T>::value();
+        add_loader(std::move(name), id, std::move(suffixes), std::move(loader),
+                   std::move(stream_loader));
+    }
+
+    template <typename T>
     [[nodiscard]] Result<Handle<T>> load(std::string_view path) {
         auto record = load_record(path, entt::type_hash<T>::value());
         if (!record) {
@@ -136,6 +174,9 @@ public:
     bool drop(std::string_view path);
 
     [[nodiscard]] std::optional<FileStamp> stamp(std::string_view path) const;
+    [[nodiscard]] bool can_open_stream() const noexcept { return static_cast<bool>(source_.open); }
+    [[nodiscard]] Result<std::unique_ptr<platform::ReadStream>>
+    open_stream(std::string_view path) const;
     [[nodiscard]] Result<std::string> read(std::string_view path, std::string_view type);
 
     struct Change {
@@ -162,6 +203,7 @@ private:
         entt::id_type id;
         std::vector<std::string> suffixes;
         detail::Loader load;
+        detail::StreamLoader load_stream = nullptr;
     };
     struct Watched {
         std::string type;
@@ -173,9 +215,10 @@ private:
 
     [[nodiscard]] Result<detail::Loaded> run_loader(const Type& type, std::string_view text,
                                                     std::string_view path);
+    [[nodiscard]] Result<detail::Loaded> run_stream_loader(const Type& type, std::string_view path);
 
     void add_loader(std::string name, entt::id_type id, std::vector<std::string> suffixes,
-                    detail::Loader load);
+                    detail::Loader load, detail::StreamLoader load_stream = {});
     [[nodiscard]] const Type* type_for(std::string_view path, entt::id_type id) const;
     [[nodiscard]] const Type* type_named(std::string_view name) const;
     Result<std::shared_ptr<detail::Record>> load_record(std::string_view path, entt::id_type id);
