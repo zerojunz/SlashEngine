@@ -238,6 +238,7 @@ struct Material {
     Shading shading;
     DistanceField field;
     bool coverage = false;
+    std::optional<std::array<std::int32_t, 4>> scissor;
     std::optional<Mat4> transform;
     ShaderId shader = ShaderId::None;
 

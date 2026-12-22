@@ -103,8 +103,9 @@ Snapshot snapshot(const world::World& world, std::string_view name, double scale
     if (fonts == nullptr) {
         return snapshot(ui::AccessTree{}, name, scale);
     }
-    const ui::Layout layout = ui::layout(world, *fonts, ui::settings(world).viewport);
-    return snapshot(ui::accessibility_tree(world, layout), name, scale);
+    const std::shared_ptr<const ui::Layout> layout =
+        ui::cached_layout(world, *fonts, ui::settings(world).viewport);
+    return snapshot(ui::accessibility_tree(world, *layout), name, scale);
 }
 
 std::vector<std::size_t> changed(const Snapshot& before, const Snapshot& now) {

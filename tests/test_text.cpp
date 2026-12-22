@@ -834,6 +834,133 @@ TEST_CASE("pinned shared-page overlay reload compacts on frame end and preserves
     }
 }
 
+TEST_CASE("pinned empty page reloaded with larger glyph still resets on release") {
+    MemoryFiles files;
+    const std::vector<std::uint8_t> boxes = text::box_font(U"A", "Boxes");
+    const std::string box_bytes(reinterpret_cast<const char*>(boxes.data()), boxes.size());
+    const std::string alternate = default_font_bytes();
+    files.write("fonts/churn.ttf", box_bytes);
+    asset::Assets assets(files.source());
+    text::add_asset_types(assets);
+    text::Fonts fonts(assets);
+
+    const text::TextLayout first = lay_out(fonts, "A", {.font = "fonts/churn.ttf"});
+    const auto first_img = fonts.glyph(first.glyphs[0].face, first.glyphs[0].index, 200);
+    REQUIRE(first_img.has_value());
+    REQUIRE(first_img->page == 0);
+    CHECK(fonts.pages().size() == 1);
+
+    std::uint64_t pinned_inc = 0;
+    {
+        const text::Fonts::FramePin pin = fonts.pin_frame();
+        const auto hit = fonts.glyph(first.glyphs[0].face, first.glyphs[0].index, 200);
+        REQUIRE(hit.has_value());
+        REQUIRE(hit->page == 0);
+        pinned_inc = fonts.pages()[0].incarnation;
+
+        files.write("fonts/churn.ttf", alternate);
+        CHECK_FALSE(assets.poll().empty());
+        (void)lay_out(fonts, "A", {.font = "fonts/churn.ttf"});
+        files.write("fonts/churn.ttf", box_bytes);
+        CHECK_FALSE(assets.poll().empty());
+        const text::TextLayout reloaded = lay_out(fonts, "A", {.font = "fonts/churn.ttf"});
+        CHECK(fonts.pages()[0].incarnation == pinned_inc);
+
+        const auto replacement =
+            fonts.glyph(reloaded.glyphs[0].face, reloaded.glyphs[0].index, 320);
+        REQUIRE(replacement.has_value());
+        CHECK(replacement->page == 0);
+        CHECK(fonts.pages()[0].incarnation == pinned_inc);
+    }
+
+    CHECK(fonts.pages()[0].incarnation != pinned_inc);
+    const text::TextLayout after = lay_out(fonts, "A", {.font = "fonts/churn.ttf"});
+    const auto big = fonts.glyph(after.glyphs[0].face, after.glyphs[0].index, 1000);
+    REQUIRE(big.has_value());
+    CHECK(big->page == 0);
+    CHECK(fonts.pages().size() == 1);
+}
+
+TEST_CASE("pinned shared page reloaded with larger glyph still compacts on release") {
+    MemoryFiles files;
+    const std::string primary = default_font_bytes();
+    const std::vector<std::uint8_t> boxes = text::box_font(U"A", "Boxes");
+    const std::string box_bytes(reinterpret_cast<const char*>(boxes.data()), boxes.size());
+    files.write("fonts/keep.ttf", primary);
+    files.write("fonts/churn.ttf", box_bytes);
+    asset::Assets assets(files.source());
+    text::add_asset_types(assets);
+    text::Fonts fonts(assets);
+
+    const auto extract_bitmap = [&](const text::GlyphImage& image) {
+        const text::AtlasPage& page = fonts.pages()[image.page];
+        const std::size_t bpp = page.bytes_per_texel();
+        std::vector<std::uint8_t> out(std::size_t{image.width} * image.height * bpp);
+        for (std::uint32_t row = 0; row < image.height; ++row) {
+            const std::size_t src =
+                ((static_cast<std::size_t>(image.y + row) * page.width) + image.x) * bpp;
+            const std::size_t dst = static_cast<std::size_t>(row) * image.width * bpp;
+            std::copy_n(page.pixels.data() + src, static_cast<std::size_t>(image.width) * bpp,
+                        out.data() + dst);
+        }
+        return out;
+    };
+
+    const text::TextLayout first = lay_out(fonts, "A", {.font = "fonts/churn.ttf"});
+    const auto first_img = fonts.glyph(first.glyphs[0].face, first.glyphs[0].index, 200);
+    REQUIRE(first_img.has_value());
+    REQUIRE(first_img->page == 0);
+    CHECK(fonts.pages().size() == 1);
+
+    const text::TextLayout kept = lay_out(fonts, "a", {.font = "fonts/keep.ttf"});
+    const std::uint32_t kept_face = kept.glyphs[0].face;
+    const std::uint32_t kept_index = kept.glyphs[0].index;
+    const auto kept_img = fonts.glyph(kept_face, kept_index, 16);
+    REQUIRE(kept_img.has_value());
+    REQUIRE(kept_img->page == 0);
+    const std::vector<std::uint8_t> expected_bitmap = extract_bitmap(*kept_img);
+    CHECK(kept_img->y > first_img->y);
+
+    std::uint64_t pinned_inc = 0;
+    {
+        const text::Fonts::FramePin pin = fonts.pin_frame();
+        const auto main_hit = fonts.glyph(kept_face, kept_index, 16);
+        REQUIRE(main_hit.has_value());
+        REQUIRE(main_hit->page == 0);
+        pinned_inc = fonts.pages()[0].incarnation;
+
+        files.write("fonts/churn.ttf", primary);
+        CHECK_FALSE(assets.poll().empty());
+        (void)lay_out(fonts, "A", {.font = "fonts/churn.ttf"});
+        files.write("fonts/churn.ttf", box_bytes);
+        CHECK_FALSE(assets.poll().empty());
+        const text::TextLayout reloaded = lay_out(fonts, "A", {.font = "fonts/churn.ttf"});
+        CHECK(fonts.pages()[0].incarnation == pinned_inc);
+
+        const auto replacement =
+            fonts.glyph(reloaded.glyphs[0].face, reloaded.glyphs[0].index, 320);
+        REQUIRE(replacement.has_value());
+        CHECK(replacement->page == 0);
+        CHECK(fonts.pages()[0].incarnation == pinned_inc);
+        CHECK(extract_bitmap(*main_hit) == expected_bitmap);
+    }
+
+    CHECK(fonts.pages()[0].incarnation != pinned_inc);
+    const auto after_compact = fonts.glyph(kept_face, kept_index, 16);
+    REQUIRE(after_compact.has_value());
+    REQUIRE(after_compact->page == 0);
+    CHECK(after_compact->width == kept_img->width);
+    CHECK(after_compact->height == kept_img->height);
+    CHECK(after_compact->y != kept_img->y);
+    CHECK(extract_bitmap(*after_compact) == expected_bitmap);
+
+    const text::TextLayout after = lay_out(fonts, "A", {.font = "fonts/churn.ttf"});
+    const auto big = fonts.glyph(after.glyphs[0].face, after.glyphs[0].index, 1000);
+    REQUIRE(big.has_value());
+    CHECK(big->page == 0);
+    CHECK(fonts.pages().size() == 1);
+}
+
 TEST_CASE("failed glyph lookups are capped separately from valid glyphs") {
     MemoryFiles files;
     asset::Assets assets(files.source());

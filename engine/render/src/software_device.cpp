@@ -810,6 +810,15 @@ public:
         if (vertices.empty()) {
             return {};
         }
+        if (material.scissor) {
+            if (const Texture* target = find(frame_.target); target != nullptr) {
+                const auto clamped = detail::clamp_scissor(*material.scissor, target->desc.width,
+                                                           target->desc.height);
+                if (clamped[2] <= 0 || clamped[3] <= 0) {
+                    return {};
+                }
+            }
+        }
         if (batches_.empty() || break_batch_ || batches_.back().texture != texture ||
             batches_.back().material != material) {
             batches_.push_back(
@@ -1383,6 +1392,15 @@ private:
 
     void draw_batch(const Batch& batch, const Mat4& view, Image& target) {
         const Material& material = batch.material;
+        std::optional<std::array<std::int32_t, 4>> scissor;
+        if (material.scissor) {
+            const auto clamped =
+                detail::clamp_scissor(*material.scissor, target.width, target.height);
+            if (clamped[2] <= 0 || clamped[3] <= 0) {
+                return;
+            }
+            scissor = clamped;
+        }
         std::array<Bound, kMaterialTextureSlots> slots{};
         slots[0] = bound(batch.texture, false);
         for (std::size_t slot = 1; slot < kMaterialTextureSlots; ++slot) {
@@ -1429,7 +1447,7 @@ private:
             const auto b = to_screen(corners[i + 1], view, target);
             const auto c = to_screen(corners[i + 2], view, target);
             if (a && b && c) {
-                rasterize(*a, *b, *c, shader, target);
+                rasterize(*a, *b, *c, shader, target, scissor);
             }
         }
     }
@@ -1518,8 +1536,9 @@ private:
         }
     };
 
-    static std::optional<Triangle> set_up(ScreenVertex a, ScreenVertex b, ScreenVertex c,
-                                          const Image& target) {
+    static std::optional<Triangle>
+    set_up(ScreenVertex a, ScreenVertex b, ScreenVertex c, const Image& target,
+           const std::optional<std::array<std::int32_t, 4>>& scissor = std::nullopt) {
         std::int64_t area = edge(a, b, c.x, c.y);
         if (area == 0) {
             return std::nullopt;
@@ -1528,18 +1547,28 @@ private:
             std::swap(b, c);
             area = -area;
         }
-        const std::int64_t width = target.width;
-        const std::int64_t height = target.height;
+        std::int64_t min_x = 0;
+        std::int64_t min_y = 0;
+        std::int64_t max_x = static_cast<std::int64_t>(target.width) - 1;
+        std::int64_t max_y = static_cast<std::int64_t>(target.height) - 1;
+        if (scissor) {
+            min_x = std::max<std::int64_t>(min_x, (*scissor)[0]);
+            min_y = std::max<std::int64_t>(min_y, (*scissor)[1]);
+            max_x = std::min<std::int64_t>(max_x, static_cast<std::int64_t>((*scissor)[0]) +
+                                                      (*scissor)[2] - 1);
+            max_y = std::min<std::int64_t>(max_y, static_cast<std::int64_t>((*scissor)[1]) +
+                                                      (*scissor)[3] - 1);
+        }
         const auto first_pixel = [](std::int64_t lowest) {
             const std::int64_t shifted = lowest - (kSubpixel / 2);
             return shifted <= 0 ? -((-shifted) / kSubpixel)
                                 : ((shifted + kSubpixel - 1) / kSubpixel);
         };
         Triangle out;
-        out.x0 = std::max<std::int64_t>(0, first_pixel(std::min({a.x, b.x, c.x})));
-        out.y0 = std::max<std::int64_t>(0, first_pixel(std::min({a.y, b.y, c.y})));
-        out.x1 = std::min<std::int64_t>(width - 1, first_pixel(std::max({a.x, b.x, c.x}) + 1) - 1);
-        out.y1 = std::min<std::int64_t>(height - 1, first_pixel(std::max({a.y, b.y, c.y}) + 1) - 1);
+        out.x0 = std::max<std::int64_t>(min_x, first_pixel(std::min({a.x, b.x, c.x})));
+        out.y0 = std::max<std::int64_t>(min_y, first_pixel(std::min({a.y, b.y, c.y})));
+        out.x1 = std::min<std::int64_t>(max_x, first_pixel(std::max({a.x, b.x, c.x}) + 1) - 1);
+        out.y1 = std::min<std::int64_t>(max_y, first_pixel(std::max({a.y, b.y, c.y}) + 1) - 1);
         if (out.x0 > out.x1 || out.y0 > out.y1) {
             return std::nullopt;
         }
@@ -1566,8 +1595,9 @@ private:
     }
 
     void rasterize(const ScreenVertex& a, const ScreenVertex& b, const ScreenVertex& c,
-                   const Shader& shader, Image& target) {
-        const auto triangle = set_up(a, b, c, target);
+                   const Shader& shader, Image& target,
+                   const std::optional<std::array<std::int32_t, 4>>& scissor = std::nullopt) {
+        const auto triangle = set_up(a, b, c, target, scissor);
         if (!triangle) {
             return;
         }

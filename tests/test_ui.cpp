@@ -1,5 +1,6 @@
 #include "devices.hpp"
 
+#include "slash/accessibility/accessibility.hpp"
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/core/json.hpp"
@@ -1839,4 +1840,98 @@ TEST_CASE("dirty glyph sub-rect uploads render identically across drawing device
         CHECK(lit > 40);
         device->destroy_texture(target.value());
     }
+}
+
+TEST_CASE("shared UI layout cache skips idle rebuilds and invalidates on live mutations") {
+    constexpr std::uint32_t kWidth = 128;
+    constexpr std::uint32_t kHeight = 64;
+
+    Scene scene;
+    ui::set_viewport(scene.world, {static_cast<float>(kWidth), static_cast<float>(kHeight)});
+    const entt::entity label_entity =
+        scene.create("label", R"({"Widget": {"offset_left": 4, "offset_top": 4, "offset_right": 120,
+                                "offset_bottom": 40,
+                                "theme_override_font_sizes": {"font_size": 20},
+                                "theme_override_colors": {"font_color": [1, 1, 1, 1]}},
+                    "Label": {"text": "One"}})");
+    const entt::entity field_entity = scene.create(
+        "field", R"({"Widget": {"offset_left": 4, "offset_top": 42, "offset_right": 120,
+                                "offset_bottom": 60},
+                    "TextField": {"text": "hi"}})");
+    REQUIRE(ui::grab_focus(scene.world, field_entity));
+
+    auto device = render::create_software_device();
+    auto target = device->create_texture({.width = kWidth,
+                                          .height = kHeight,
+                                          .filter = render::Filter::Nearest,
+                                          .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    options.width = kWidth;
+    options.height = kHeight;
+    options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+
+    CHECK(ui::layout_rebuilds(scene.world) == 0);
+    scene.world.step(1.0 / 60.0);
+    (void)ui::text_input(scene.world);
+    (void)slash::accessibility::snapshot(scene.world, "app");
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    const std::uint64_t after_first = ui::layout_rebuilds(scene.world);
+    CHECK(after_first == 1);
+
+    const auto first_pixels = device->read_texture(target.value());
+    REQUIRE(first_pixels.ok());
+
+    for (int i = 0; i < 3; ++i) {
+        scene.world.step(1.0 / 60.0);
+        (void)ui::text_input(scene.world);
+        (void)slash::accessibility::snapshot(scene.world, "app");
+        REQUIRE(renderer.draw(scene.world, options).ok());
+    }
+    CHECK(ui::layout_rebuilds(scene.world) == after_first);
+
+    scene.world.ecs().get<world::Label>(label_entity).text = "WWWWWWWW";
+    (void)ui::text_input(scene.world);
+    (void)slash::accessibility::snapshot(scene.world, "app");
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    CHECK(ui::layout_rebuilds(scene.world) == after_first + 1);
+    const auto mutated_pixels = device->read_texture(target.value());
+    REQUIRE(mutated_pixels.ok());
+    CHECK(mutated_pixels.value().pixels != first_pixels.value().pixels);
+
+    const std::uint64_t after_label = ui::layout_rebuilds(scene.world);
+    ui::set_viewport(scene.world, {160.0F, 80.0F});
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    CHECK(ui::layout_rebuilds(scene.world) == after_label + 1);
+
+    const std::uint64_t after_vp = ui::layout_rebuilds(scene.world);
+    ui::Settings changed = ui::settings(scene.world);
+    changed.theme = "themes/other.theme.json";
+    ui::set_settings(scene.world, changed);
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    CHECK(ui::layout_rebuilds(scene.world) == after_vp + 1);
+
+    const entt::entity menu = scene.create("menu", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                            "offset_right": 40, "offset_bottom": 20},
+                                "MenuButton": {"text": "M", "items": [{"text": "Item"}]}})");
+    const std::uint64_t after_menu = ui::layout_rebuilds(scene.world);
+    REQUIRE(ui::open_popup(scene.world, menu));
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    CHECK(ui::layout_rebuilds(scene.world) == after_menu + 1);
+
+    const entt::entity scroll =
+        scene.create("scroll", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                  "offset_right": 50, "offset_bottom": 50},
+                      "ScrollBox": {}})");
+    const std::uint64_t after_scroll_create = ui::layout_rebuilds(scene.world);
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    CHECK(ui::layout_rebuilds(scene.world) == after_scroll_create + 1);
+    const std::uint64_t before_scroll_move = ui::layout_rebuilds(scene.world);
+    scene.world.ecs().get<world::ScrollBox>(scroll).scroll_vertical = 12;
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    CHECK(ui::layout_rebuilds(scene.world) == before_scroll_move + 1);
+
+    device->destroy_texture(target.value());
 }

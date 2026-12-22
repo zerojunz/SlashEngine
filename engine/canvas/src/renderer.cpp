@@ -135,6 +135,23 @@ render::Filter resolve_filter(std::string_view filter, render::Filter fallback) 
     return fallback;
 }
 
+bool matrix_axis_aligned(const std::optional<render::Mat4>& m) {
+    return !m || (std::abs((*m)[1]) <= 1e-5F && std::abs((*m)[4]) <= 1e-5F);
+}
+
+bool canvases_axis_aligned(const std::vector<world::Canvas>& list) {
+    return std::ranges::all_of(list, [](const world::Canvas& canvas) {
+        return std::abs(canvas.transform.x.y) <= 1e-5F && std::abs(canvas.transform.y.x) <= 1e-5F;
+    });
+}
+
+bool ui_hw_scissor_allowed(const FrameContents* contents,
+                           const std::vector<world::Canvas>& canvases,
+                           const std::vector<std::optional<render::Mat4>>& control_matrices) {
+    return contents == nullptr && canvases_axis_aligned(canvases) &&
+           std::ranges::all_of(control_matrices, matrix_axis_aligned);
+}
+
 render::Mat4 matrix(const world::Affine2D& t) {
     return render::Mat4{static_cast<float>(t.x.x),
                         static_cast<float>(t.x.y),
@@ -3359,13 +3376,9 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     Result<void> result;
     {
         const text::Fonts::FramePin pin = fonts->pin_frame();
-        ui::Layout layout = ui::layout(world, *fonts, viewport);
-        const ui::DrawList controls = ui::draw_calls(layout, world, *fonts);
-        ui::DrawList overlay;
-        if (options.overlay != nullptr) {
-            overlay = ui::draw_calls(ui::layout(*options.overlay, *fonts, viewport),
-                                     *options.overlay, *fonts);
-        }
+        const std::shared_ptr<const ui::Layout> layout_ptr =
+            ui::cached_layout(world, *fonts, viewport);
+        const ui::Layout& layout = *layout_ptr;
         std::vector<std::optional<render::Mat4>> control_matrices(canvas_list.size() + 1);
         if (options.interpolation < 1.0 && layout.canvases.size() == canvas_list.size()) {
             for (std::size_t c = 0; c < canvas_list.size(); ++c) {
@@ -3374,6 +3387,17 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                         matrix(canvas_list[c].transform * layout.canvases[c].transform.inverse());
                 }
             }
+        }
+        const bool hw_scissor = ui_hw_scissor_allowed(contents, layout.canvases, control_matrices);
+        const ui::DrawList controls = ui::draw_calls(layout, world, *fonts, !hw_scissor);
+        ui::DrawList overlay;
+        if (options.overlay != nullptr) {
+            const std::shared_ptr<const ui::Layout> overlay_layout =
+                ui::cached_layout(*options.overlay, *fonts, viewport);
+            const bool overlay_hw_scissor =
+                contents == nullptr && canvases_axis_aligned(overlay_layout->canvases);
+            overlay =
+                ui::draw_calls(*overlay_layout, *options.overlay, *fonts, !overlay_hw_scissor);
         }
         const std::vector<std::optional<render::TextureId>> control_textures =
             list_textures(controls, options.texture_filter);
@@ -3480,7 +3504,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                         .uncut.push_back(std::move(*piece));
                 }
             }
-            contents->layout = std::move(layout);
+            contents->layout = layout;
             contents->camera = view;
             contents->canvases = canvas_list;
         }
@@ -3625,7 +3649,8 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
     }
     const auto draw_control = [&](const ui::DrawCall& call,
                                   const std::optional<render::TextureId>& made,
-                                  const std::optional<render::Mat4>& transform) -> Result<void> {
+                                  const std::optional<render::Mat4>& transform,
+                                  std::uint32_t target_w, std::uint32_t target_h) -> Result<void> {
         if (!made) {
             return {};
         }
@@ -3633,6 +3658,39 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         render::Material material;
         material.field = call.field;
         material.transform = transform;
+        if (call.clip) {
+            float x0 = call.clip->x;
+            float y0 = call.clip->y;
+            float x1 = call.clip->z;
+            float y1 = call.clip->w;
+            if (transform) {
+                const render::Mat4& m = *transform;
+                const float ax = (m[0] * x0) + m[12];
+                const float ay = (m[5] * y0) + m[13];
+                const float bx = (m[0] * x1) + m[12];
+                const float by = (m[5] * y1) + m[13];
+                x0 = std::min(ax, bx);
+                x1 = std::max(ax, bx);
+                y0 = std::min(ay, by);
+                y1 = std::max(ay, by);
+            }
+            const float sx = view_width > 0.0F ? static_cast<float>(target_w) / view_width : 1.0F;
+            const float sy = view_height > 0.0F ? static_cast<float>(target_h) / view_height : 1.0F;
+            const auto px0 = static_cast<std::int64_t>(std::lround(x0 * sx));
+            const auto py0 = static_cast<std::int64_t>(std::lround(y0 * sy));
+            const auto px1 = static_cast<std::int64_t>(std::lround(x1 * sx));
+            const auto py1 = static_cast<std::int64_t>(std::lround(y1 * sy));
+            const std::int64_t cx0 = std::clamp<std::int64_t>(px0, 0, target_w);
+            const std::int64_t cy0 = std::clamp<std::int64_t>(py0, 0, target_h);
+            const std::int64_t cx1 = std::clamp<std::int64_t>(px1, 0, target_w);
+            const std::int64_t cy1 = std::clamp<std::int64_t>(py1, 0, target_h);
+            if (cx1 <= cx0 || cy1 <= cy0) {
+                return {};
+            }
+            material.scissor = std::array<std::int32_t, 4>{
+                static_cast<std::int32_t>(cx0), static_cast<std::int32_t>(cy0),
+                static_cast<std::int32_t>(cx1 - cx0), static_cast<std::int32_t>(cy1 - cy0)};
+        }
         if (call.source == ui::DrawCall::Source::Atlas) {
             const text::AtlasPage& source = submission.fonts.pages().at(call.page);
             if (call.incarnation != 0 && source.incarnation != call.incarnation) {
@@ -3672,12 +3730,13 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         }
         return {};
     };
-    const auto draw_controls = [&](std::size_t c) -> Result<void> {
+    const auto draw_controls = [&](std::size_t c, std::uint32_t target_w,
+                                   std::uint32_t target_h) -> Result<void> {
         for (; next_call < controls.calls.size() && controls.calls[next_call].canvas <= c;
              ++next_call) {
             if (auto drawn =
                     draw_control(controls.calls[next_call], submission.control_textures[next_call],
-                                 submission.control_matrices[c]);
+                                 submission.control_matrices[c], target_w, target_h);
                 !drawn) {
                 return drawn;
             }
@@ -3695,7 +3754,8 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         return error;
     };
 
-    const auto draw_world = [&](render::Frame world_frame) -> Result<void> {
+    const auto draw_world = [&](render::Frame world_frame, std::uint32_t target_w,
+                                std::uint32_t target_h) -> Result<void> {
         with_scene(world_frame);
         if (auto began = device_->begin_frame(world_frame); !began) {
             return not_begun(began.error());
@@ -3713,7 +3773,7 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             if (c == world_canvas) {
                 break;
             }
-            if (auto drawn = draw_controls(c); !drawn) {
+            if (auto drawn = draw_controls(c, target_w, target_h); !drawn) {
                 return end_after(drawn.error());
             }
         }
@@ -3768,7 +3828,7 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         render::Frame world_frame = frame;
         world_frame.target = input.value();
         world_frame.view = render::pixel_projection(view_width, view_height);
-        if (auto drawn = draw_world(world_frame); !drawn) {
+        if (auto drawn = draw_world(world_frame, size.render_width, size.render_height); !drawn) {
             return drawn;
         }
         auto made = upscaler_->upscale(*device_, size, scaling);
@@ -3801,7 +3861,7 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         render::Frame world_frame = frame;
         world_frame.target = distortion_target_;
         world_frame.view = render::pixel_projection(view_width, view_height);
-        if (auto drawn = draw_world(world_frame); !drawn) {
+        if (auto drawn = draw_world(world_frame, output_width, output_height); !drawn) {
             return drawn;
         }
         picture = Backdrop{.texture = distortion_target_, .material = {}};
@@ -3855,7 +3915,7 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             if (auto ended = device_->end_frame(); !ended) {
                 return ended;
             }
-        } else if (auto drawn = draw_world(world_frame); !drawn) {
+        } else if (auto drawn = draw_world(world_frame, output_width, output_height); !drawn) {
             return drawn;
         }
         picture = Backdrop{.texture = generation_targets_[0], .material = {}};
@@ -3893,7 +3953,7 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             if (auto drawn = device_->draw(shown->texture, shown_mesh, shown->material); !drawn) {
                 return end_after(drawn.error()).error();
             }
-            if (auto drawn = draw_controls(world_canvas); !drawn) {
+            if (auto drawn = draw_controls(world_canvas, output_width, output_height); !drawn) {
                 return end_after(drawn.error()).error();
             }
             first_canvas = world_canvas + 1;
@@ -3909,13 +3969,13 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             if (auto drawn = draw_items(c); !drawn) {
                 return end_after(drawn.error()).error();
             }
-            if (auto drawn = draw_controls(c); !drawn) {
+            if (auto drawn = draw_controls(c, output_width, output_height); !drawn) {
                 return end_after(drawn.error()).error();
             }
         }
         for (std::size_t i = 0; i < overlay.calls.size(); ++i) {
-            if (auto drawn =
-                    draw_control(overlay.calls[i], submission.overlay_textures[i], std::nullopt);
+            if (auto drawn = draw_control(overlay.calls[i], submission.overlay_textures[i],
+                                          std::nullopt, output_width, output_height);
                 !drawn) {
                 return end_after(drawn.error()).error();
             }

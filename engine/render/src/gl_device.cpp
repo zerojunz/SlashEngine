@@ -1203,6 +1203,12 @@ public:
         if (vertices.empty() || frame_width_ == 0) {
             return {};
         }
+        if (material.scissor) {
+            const auto clamped = clamp_scissor(*material.scissor, frame_width_, frame_height_);
+            if (clamped[2] <= 0 || clamped[3] <= 0) {
+                return {};
+            }
+        }
         const auto first = static_cast<GLint>(vertices_.size());
         const auto count = static_cast<GLsizei>(vertices.size());
         if (batches_.empty() || break_batch_ || batches_.back().texture != texture ||
@@ -2029,8 +2035,28 @@ private:
         GLuint bound_program = 0;
         std::optional<BlendMode> bound_blend;
         std::optional<std::size_t> bound_view;
+        bool scissor_enabled = false;
+        std::array<std::int32_t, 4> applied_scissor{};
         for (std::size_t i = 0; i < batches_.size(); ++i) {
             const Batch& batch = batches_[i];
+            if (batch.material.scissor) {
+                const auto want_scissor =
+                    clamp_scissor(*batch.material.scissor, frame_width_, frame_height_);
+                if (want_scissor[2] <= 0 || want_scissor[3] <= 0) {
+                    continue;
+                }
+                if (!scissor_enabled) {
+                    gl_.enable(gl::kScissorTest);
+                    scissor_enabled = true;
+                }
+                if (want_scissor != applied_scissor) {
+                    gl_.scissor(want_scissor[0], want_scissor[1], want_scissor[2], want_scissor[3]);
+                    applied_scissor = want_scissor;
+                }
+            } else if (scissor_enabled) {
+                gl_.disable(gl::kScissorTest);
+                scissor_enabled = false;
+            }
             if (batch.program != bound_program) {
                 gl_.use_program(batch.program);
                 bound_program = batch.program;
@@ -2059,6 +2085,9 @@ private:
             }
             bind_units(batch.units, units);
             gl_.draw_arrays(gl::kTriangles, batch.first, batch.count);
+        }
+        if (scissor_enabled) {
+            gl_.disable(gl::kScissorTest);
         }
         gl_.use_program(0);
         gl_.bind_vertex_array(0);

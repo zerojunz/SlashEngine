@@ -2203,6 +2203,12 @@ public:
         if (vertices.empty() || !frame_drawn_) {
             return {};
         }
+        if (material.scissor) {
+            const auto clamped = clamp_scissor(*material.scissor, frame_width_, frame_height_);
+            if (clamped[2] <= 0 || clamped[3] <= 0) {
+                return {};
+            }
+        }
         const auto count = static_cast<std::uint32_t>(vertices.size());
         if (batches_.empty() || batches_.back().particles || batches_.back().texture != texture ||
             batches_.back().material != material) {
@@ -2606,8 +2612,27 @@ public:
         if (!batches_.empty()) {
             wgpuRenderPassEncoderSetVertexBuffer(pass, 0, vertex_buffer_, 0, WGPU_WHOLE_SIZE);
             WGPURenderPipeline bound = nullptr;
+            const std::array<std::int32_t, 4> full_scissor{
+                0, 0, static_cast<std::int32_t>(frame_width_),
+                static_cast<std::int32_t>(frame_height_)};
+            std::array<std::int32_t, 4> applied_scissor = full_scissor;
             for (std::size_t i = 0; i < batches_.size(); ++i) {
                 const Batch& batch = batches_[i];
+                const std::array<std::int32_t, 4> want_scissor =
+                    batch.material.scissor
+                        ? clamp_scissor(*batch.material.scissor, frame_width_, frame_height_)
+                        : full_scissor;
+                if (want_scissor[2] <= 0 || want_scissor[3] <= 0) {
+                    continue;
+                }
+                if (want_scissor != applied_scissor) {
+                    wgpuRenderPassEncoderSetScissorRect(
+                        pass, static_cast<std::uint32_t>(want_scissor[0]),
+                        static_cast<std::uint32_t>(want_scissor[1]),
+                        static_cast<std::uint32_t>(want_scissor[2]),
+                        static_cast<std::uint32_t>(want_scissor[3]));
+                    applied_scissor = want_scissor;
+                }
                 if (batch.pipeline != bound) {
                     wgpuRenderPassEncoderSetPipeline(pass, batch.pipeline);
                     bound = batch.pipeline;

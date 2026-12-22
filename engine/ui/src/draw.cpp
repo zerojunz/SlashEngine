@@ -73,6 +73,7 @@ public:
     }
 
     void set_canvas(std::size_t canvas) { canvas_ = canvas; }
+    void set_clip(const std::optional<Vec4>& clip) { clip_ = clip; }
 
     void triangles(const DrawCall& source, const std::vector<render::Vertex2D>& vertices) {
         if (vertices.empty()) {
@@ -89,7 +90,7 @@ private:
             if (last.source == source.source && last.texture == source.texture &&
                 last.filter == source.filter && last.page == source.page &&
                 last.incarnation == source.incarnation && last.field == source.field &&
-                last.canvas == canvas_) {
+                last.canvas == canvas_ && last.clip == clip_) {
                 return last;
             }
         }
@@ -101,11 +102,13 @@ private:
         call.incarnation = source.incarnation;
         call.field = source.field;
         call.canvas = canvas_;
+        call.clip = clip_;
         return call;
     }
 
     DrawList& list_;
     std::size_t canvas_ = 0;
+    std::optional<Vec4> clip_;
 };
 
 struct Area {
@@ -852,7 +855,8 @@ std::map<std::size_t, std::vector<std::size_t>> over_children_order(const Layout
 
 }
 
-DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts& fonts) {
+DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts& fonts,
+                    bool cpu_clip) {
     DrawList list;
     Drawer drawer(list);
     const auto& ecs = world.ecs();
@@ -861,7 +865,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
     const auto finish = [&](const Placed& placed, std::size_t calls_before,
                             std::size_t vertices_before, bool popup, bool tooltip = false) {
         const std::size_t from = calls_before == 0 ? 0 : calls_before - 1;
-        if (placed.clip) {
+        if (cpu_clip && placed.clip) {
             for (std::size_t call = from; call < list.calls.size(); ++call) {
                 const std::size_t first = call + 1 == calls_before ? vertices_before : 0;
                 std::vector<render::Vertex2D>& all = list.calls[call].vertices;
@@ -914,6 +918,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
                               static_cast<float>(placed.size.y)};
             const std::size_t calls_before = list.calls.size();
             const std::size_t vertices_before = vertices_now();
+            drawer.set_clip(cpu_clip ? std::nullopt : placed.clip);
             bool drawn = false;
             if (const auto found = layout.boxes.find(placed.entity); found != layout.boxes.end()) {
                 for (const Box& box : found->second) {
@@ -950,6 +955,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
                 counted[index] = true;
             }
             finish(placed, calls_before, vertices_before, false);
+            drawer.set_clip(std::nullopt);
         }
         const auto after = over.find(index);
         if (after == over.end()) {
@@ -961,6 +967,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
                 continue;
             }
             drawer.set_canvas(container.canvas);
+            drawer.set_clip(cpu_clip ? std::nullopt : container.clip);
             const std::size_t calls_before = list.calls.size();
             const std::size_t vertices_before = vertices_now();
             for (const Box& box : layout.over_children.at(container.entity)) {
@@ -972,6 +979,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
                 counted[own] = true;
             }
             finish(container, calls_before, vertices_before, false);
+            drawer.set_clip(std::nullopt);
         }
     }
     const Vec4 white{1.0F, 1.0F, 1.0F, 1.0F};
@@ -1015,6 +1023,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
                           static_cast<float>(popup.position.y + popup.size.y - m[3])};
         const std::size_t calls_before = list.calls.size();
         const std::size_t vertices_before = vertices_now();
+        drawer.set_clip(cpu_clip ? std::nullopt : items.clip);
         for (const Box& box : popup.boxes) {
             draw_box(drawer, box, items, white);
             ++list.boxes;
@@ -1027,6 +1036,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
             draw_label_pass(drawer, list, fonts, label, items, white, Pass::Text, std::nullopt);
         }
         finish(items, calls_before, vertices_before, true);
+        drawer.set_clip(std::nullopt);
         boxes(placed, popup.bar);
         ++list.controls;
     }

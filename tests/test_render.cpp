@@ -1789,3 +1789,127 @@ TEST_CASE("minified mipmapped R8 coverage matches RGBA8 and region updates keep 
         device->destroy_texture(target2.value());
     }
 }
+
+TEST_CASE("hardware scissor validates, culls, batches, clamps, and matches across backends") {
+    constexpr std::uint32_t kW = 64;
+    constexpr std::uint32_t kH = 48;
+    const auto full_quad =
+        rect(0.0F, 0.0F, static_cast<float>(kW), static_cast<float>(kH), {255, 0, 0, 255});
+    const auto green_quad =
+        rect(0.0F, 0.0F, static_cast<float>(kW), static_cast<float>(kH), {0, 255, 0, 255});
+    const auto blue_quad =
+        rect(0.0F, 0.0F, static_cast<float>(kW), static_cast<float>(kH), {0, 0, 255, 255});
+    const auto white_quad =
+        rect(0.0F, 0.0F, static_cast<float>(kW), static_cast<float>(kH), {255, 255, 255, 255});
+
+    {
+        auto null_dev = create_device({.window = nullptr, .driver = "null", .debug = false});
+        REQUIRE(null_dev.ok());
+        auto target = null_dev.value()->create_texture(
+            {.width = kW, .height = kH, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        REQUIRE(null_dev.value()
+                    ->begin_frame(
+                        {.target = target.value(),
+                         .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                         .view = pixel_projection(static_cast<float>(kW), static_cast<float>(kH))})
+                    .value());
+        slash::render::Material bad_w;
+        bad_w.scissor = std::array<std::int32_t, 4>{0, 0, -1, 10};
+        CHECK_FALSE(null_dev.value()->draw(TextureId::None, full_quad, bad_w).ok());
+        slash::render::Material bad_h;
+        bad_h.scissor = std::array<std::int32_t, 4>{0, 0, 10, -2};
+        CHECK_FALSE(null_dev.value()->draw(TextureId::None, full_quad, bad_h).ok());
+
+        const std::uint64_t draws_before = null_dev.value()->stats().draws;
+        slash::render::Material empty_s;
+        empty_s.scissor = std::array<std::int32_t, 4>{80, 10, 16, 16};
+        REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, empty_s).ok());
+        slash::render::Material zero_s;
+        zero_s.scissor = std::array<std::int32_t, 4>{4, 4, 0, 10};
+        REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, zero_s).ok());
+        CHECK(null_dev.value()->stats().draws == draws_before);
+
+        slash::render::Material s1;
+        s1.scissor = std::array<std::int32_t, 4>{2, 3, 10, 8};
+        REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, s1).ok());
+        REQUIRE(null_dev.value()->draw(TextureId::None, green_quad, s1).ok());
+        CHECK(null_dev.value()->stats().draws == draws_before + 1);
+        slash::render::Material s2;
+        s2.scissor = std::array<std::int32_t, 4>{40, 30, 12, 10};
+        REQUIRE(null_dev.value()->draw(TextureId::None, blue_quad, s2).ok());
+        CHECK(null_dev.value()->stats().draws == draws_before + 2);
+        REQUIRE(null_dev.value()->end_frame().ok());
+        null_dev.value()->destroy_texture(target.value());
+    }
+
+    std::optional<Image> reference;
+    for (const int kind : {2, 0, 1}) {
+        std::unique_ptr<RenderDevice> device;
+        if (kind == 0) {
+            device = gpu_device();
+        } else if (kind == 1) {
+            device = gl_device();
+        } else {
+            device = slash::render::create_software_device();
+        }
+        if (device == nullptr) {
+            continue;
+        }
+        CAPTURE(slash::render::backend_name(device->backend()));
+        auto target = device->create_texture(
+            {.width = kW, .height = kH, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        const Mat4 view = pixel_projection(static_cast<float>(kW), static_cast<float>(kH));
+        REQUIRE(device
+                    ->begin_frame(
+                        {.target = target.value(), .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .view = view})
+                    .value());
+
+        slash::render::Material top_left;
+        top_left.scissor = std::array<std::int32_t, 4>{-4, -3, 14, 11};
+        REQUIRE(device->draw(TextureId::None, full_quad, top_left).ok());
+
+        slash::render::Material bottom_right;
+        bottom_right.scissor = std::array<std::int32_t, 4>{50, 34, 24, 20};
+        REQUIRE(device->draw(TextureId::None, green_quad, bottom_right).ok());
+
+        slash::render::Material offscreen;
+        offscreen.scissor = std::array<std::int32_t, 4>{-30, 10, 20, 20};
+        REQUIRE(device->draw(TextureId::None, blue_quad, offscreen).ok());
+
+        slash::render::Material full;
+        REQUIRE(device
+                    ->draw(TextureId::None, rect(24.0F, 18.0F, 32.0F, 26.0F, {255, 255, 255, 255}),
+                           full)
+                    .ok());
+
+        slash::render::Material bad;
+        bad.scissor = std::array<std::int32_t, 4>{0, 0, 5, -1};
+        CHECK_FALSE(device->draw(TextureId::None, white_quad, bad).ok());
+        REQUIRE(device->end_frame().ok());
+
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        CHECK(pixel_is(image.value(), 0, 0, {255, 0, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 9, 7, {255, 0, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 10, 7, {0, 0, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 9, 8, {0, 0, 0, 255}).empty());
+
+        CHECK(pixel_is(image.value(), 50, 34, {0, 255, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 63, 47, {0, 255, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 49, 34, {0, 0, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 50, 33, {0, 0, 0, 255}).empty());
+
+        CHECK(pixel_is(image.value(), 28, 22, {255, 255, 255, 255}).empty());
+        CHECK(pixel_is(image.value(), 0, 47, {0, 0, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 63, 0, {0, 0, 0, 255}).empty());
+
+        if (!reference) {
+            reference = image.value();
+        } else {
+            CHECK(image.value().pixels == reference->pixels);
+        }
+        device->destroy_texture(target.value());
+    }
+}

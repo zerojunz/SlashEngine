@@ -2680,6 +2680,12 @@ public:
         if (vertices.empty() || frame_commands_ == nullptr) {
             return {};
         }
+        if (material.scissor) {
+            const auto clamped = clamp_scissor(*material.scissor, frame_width_, frame_height_);
+            if (clamped[2] <= 0 || clamped[3] <= 0) {
+                return {};
+            }
+        }
         const auto count = static_cast<std::uint32_t>(vertices.size());
         if (batches_.empty() || batches_.back().particles || batches_.back().texture != texture ||
             batches_.back().material != material) {
@@ -2871,7 +2877,26 @@ public:
             SDL_BindGPUVertexBuffers(pass, 0, &vertices, 1);
             SDL_GPUGraphicsPipeline* bound = nullptr;
             std::optional<Mat4> pushed;
+            const std::array<std::int32_t, 4> full_scissor{
+                0, 0, static_cast<std::int32_t>(frame_width_),
+                static_cast<std::int32_t>(frame_height_)};
+            std::array<std::int32_t, 4> applied_scissor = full_scissor;
             for (const Batch& batch : batches_) {
+                const std::array<std::int32_t, 4> want_scissor =
+                    batch.material.scissor
+                        ? clamp_scissor(*batch.material.scissor, frame_width_, frame_height_)
+                        : full_scissor;
+                if (want_scissor[2] <= 0 || want_scissor[3] <= 0) {
+                    continue;
+                }
+                if (want_scissor != applied_scissor) {
+                    const SDL_Rect rect{.x = want_scissor[0],
+                                        .y = want_scissor[1],
+                                        .w = want_scissor[2],
+                                        .h = want_scissor[3]};
+                    SDL_SetGPUScissor(pass, &rect);
+                    applied_scissor = want_scissor;
+                }
                 const Mat4 matrix =
                     batch.material.transform ? multiply(view, *batch.material.transform) : view;
                 if (pushed != matrix) {

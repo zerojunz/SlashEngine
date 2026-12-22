@@ -612,7 +612,7 @@ struct Fonts::Impl {
             if (p < page_needs_compact.size()) {
                 page_needs_compact[p] = 0;
             }
-            if (want_reset && page_glyph_counts[p] == 0) {
+            if ((want_reset || want_compact) && page_glyph_counts[p] == 0) {
                 reset_page(pages[p], pages[p].width, pages[p].height, pages[p].msdf, 0);
                 shelves[p].clear();
                 page_bottoms[p] = 0;
@@ -620,9 +620,7 @@ struct Fonts::Impl {
                 page_allocated_area[p] = 0;
                 changed = true;
             } else if ((want_compact || want_reset) && page_glyph_counts[p] > 0 &&
-                       page_allocated_area[p] > page_live_area[p] &&
-                       (page_bottoms[p] >= pages[p].height / 2 ||
-                        page_allocated_area[p] - page_live_area[p] >= page_live_area[p])) {
+                       page_allocated_area[p] > page_live_area[p]) {
                 const std::uint64_t before = pages[p].incarnation;
                 compact_page(p);
                 if (pages[p].incarnation != before) {

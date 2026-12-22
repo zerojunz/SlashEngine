@@ -1,4 +1,7 @@
+#include "devices.hpp"
+
 #include "slash/asset/assets.hpp"
+#include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -573,4 +576,67 @@ TEST_CASE("ui.layout reports scrolls and clips, and frame.summary what clips cut
           R"({"id":"bar","ratio":0.25,"rect":[200,0,200,12],"value":25}],"viewport":[1280,720]})");
     const json::Value summary = session.ok("frame.summary", R"({"ids": ["top", "bottom"]})");
     CHECK(compact(*summary.find("clipped")) == R"(["bottom"])");
+}
+
+TEST_CASE("hardware scissor UI scrolling matches CPU clipping across backends and DPR") {
+    for (const auto& device : slash::test::drawing_devices()) {
+        CAPTURE(slash::render::backend_name(device->backend()));
+        for (const float dpr : {1.0F, 1.5F}) {
+            CAPTURE(dpr);
+            constexpr std::uint32_t kViewW = 120;
+            constexpr std::uint32_t kViewH = 100;
+            const auto pixel_w =
+                static_cast<std::uint32_t>(std::lround(static_cast<float>(kViewW) * dpr));
+            const auto pixel_h =
+                static_cast<std::uint32_t>(std::lround(static_cast<float>(kViewH) * dpr));
+
+            Gui gui;
+            ui::set_viewport(gui.world, {static_cast<float>(kViewW), static_cast<float>(kViewH)});
+            gui.create("inside",
+                       R"({"Widget": {"offset_left": 10, "offset_top": 10,
+                                      "offset_right": 150, "offset_bottom": 120},
+                           "ColorFill": {"color": [0.9, 0.2, 0.3, 1.0]}})");
+            gui.create("frame",
+                       R"({"Widget": {"offset_left": 16, "offset_top": 12,
+                                      "offset_right": 84, "offset_bottom": 76,
+                                      "clip_contents": true, "children": ["inside"]}})");
+            gui.step();
+
+            auto target_hw = device->create_texture({.width = pixel_w,
+                                                     .height = pixel_h,
+                                                     .filter = slash::render::Filter::Nearest,
+                                                     .render_target = true});
+            auto target_cpu = device->create_texture({.width = pixel_w,
+                                                      .height = pixel_h,
+                                                      .filter = slash::render::Filter::Nearest,
+                                                      .render_target = true});
+            REQUIRE(target_hw.ok());
+            REQUIRE(target_cpu.ok());
+
+            slash::canvas::CanvasRenderer renderer(*device, gui.assets);
+            slash::canvas::CanvasOptions opts_hw;
+            opts_hw.target = target_hw.value();
+            opts_hw.width = static_cast<float>(kViewW);
+            opts_hw.height = static_cast<float>(kViewH);
+            opts_hw.pixel_width = pixel_w;
+            opts_hw.pixel_height = pixel_h;
+            opts_hw.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            REQUIRE(renderer.draw(gui.world, opts_hw).ok());
+
+            slash::canvas::FrameContents contents;
+            slash::canvas::CanvasOptions opts_cpu = opts_hw;
+            opts_cpu.target = target_cpu.value();
+            opts_cpu.contents = &contents;
+            REQUIRE(renderer.draw(gui.world, opts_cpu).ok());
+
+            auto img_hw = device->read_texture(target_hw.value());
+            auto img_cpu = device->read_texture(target_cpu.value());
+            REQUIRE(img_hw.ok());
+            REQUIRE(img_cpu.ok());
+            CHECK(img_hw.value().pixels == img_cpu.value().pixels);
+
+            device->destroy_texture(target_hw.value());
+            device->destroy_texture(target_cpu.value());
+        }
+    }
 }

@@ -1144,9 +1144,9 @@ void text_edit_focus_exited(world::World& world, GuiState& state, const std::str
                                   .focused = false,
                                   .signals = &signals,
                                   .code = world.ecs().try_get<world::CodeEditor>(entity)};
-    std::optional<Layout> placed;
+    std::shared_ptr<const Layout> placed;
     if (text::Fonts* fonts_found = fonts(world); fonts_found != nullptr && !s.ime_text.empty()) {
-        placed.emplace(layout(world, *fonts_found, settings(world).viewport));
+        placed = cached_layout(world, *fonts_found, settings(world).viewport);
     }
     std::optional<EditArea> area =
         placed ? text_area(world, *placed, entity, s) : std::optional<EditArea>();
@@ -1844,7 +1844,7 @@ class Gui {
 public:
     Gui(world::World& world, GuiState& state, text::Fonts& fonts, double now)
         : world_(world), state_(state), fonts_(fonts),
-          layout_(layout(world, fonts, settings(world).viewport)),
+          layout_(cached_layout(world, fonts, settings(world).viewport)),
           map_(input::map(std::as_const(world))), now_(now),
           last_mouse_(input::mouse_position(world)) {
         index_tree();
@@ -1904,7 +1904,7 @@ public:
                 follow_focus(focus);
             }
         }
-        for (const auto& [entity, view] : layout_.scrolls) {
+        for (const auto& [entity, view] : layout_->scrolls) {
             const auto* scroll = world_.ecs().try_get<world::ScrollBox>(entity);
             if (scroll == nullptr || world_.id_of(entity).empty()) {
                 continue;
@@ -1979,8 +1979,8 @@ private:
     void index_tree() {
         roots_.clear();
         kids_.clear();
-        for (const entt::entity entity : layout_.tree) {
-            const Placed* placed = layout_.find(entity);
+        for (const entt::entity entity : layout_->tree) {
+            const Placed* placed = layout_->find(entity);
             if (placed == nullptr) {
                 continue;
             }
@@ -1993,7 +1993,8 @@ private:
     }
 
     void relayout() {
-        layout_ = layout(world_, fonts_, settings(world_).viewport);
+        invalidate_layout(world_);
+        layout_ = cached_layout(world_, fonts_, settings(world_).viewport);
         index_tree();
         areas_.clear();
         state_.popups_changed = false;
@@ -2039,8 +2040,8 @@ private:
         if (entity == entt::null) {
             return nullptr;
         }
-        const auto found = std::ranges::find(layout_.popups, entity, &PopupView::owner);
-        return found != layout_.popups.end() ? &*found : nullptr;
+        const auto found = std::ranges::find(layout_->popups, entity, &PopupView::owner);
+        return found != layout_->popups.end() ? &*found : nullptr;
     }
 
     PopupStatus* top_popup() {
@@ -2347,8 +2348,8 @@ private:
         const Bar bar = bar_named(id);
         const std::string_view owner = owner_of(id);
         const entt::entity entity = owner.empty() ? entt::null : world_.find(owner);
-        if (bar != Bar::Own && !layout_.scrolls.contains(entity) &&
-            !layout_.text_edits.contains(entity)) {
+        if (bar != Bar::Own && !layout_->scrolls.contains(entity) &&
+            !layout_->text_edits.contains(entity)) {
             return {};
         }
         return {.entity = entity, .bar = bar};
@@ -2357,7 +2358,7 @@ private:
         return target.entity == entt::null ? std::string() : bar_id(id(target.entity), target.bar);
     }
     [[nodiscard]] const Placed* placed(entt::entity entity) const {
-        return entity == entt::null ? nullptr : layout_.find(entity);
+        return entity == entt::null ? nullptr : layout_->find(entity);
     }
     [[nodiscard]] entt::entity parent(entt::entity entity) const {
         const Placed* found = placed(entity);
@@ -2392,7 +2393,7 @@ private:
         }
         float margin = 0.0F;
         const bool button = is_button(world_, entity);
-        if (const auto state = layout_.buttons.find(entity); state != layout_.buttons.end()) {
+        if (const auto state = layout_->buttons.find(entity); state != layout_->buttons.end()) {
             margin = state->second.click_margin;
         }
         const Rect2 rect{{-margin, -margin},
@@ -2405,7 +2406,8 @@ private:
     }
 
     [[nodiscard]] Target find_control(Vec2 point) const {
-        const entt::entity preview = layout_.drag ? layout_.drag->preview : entt::null;
+        const std::optional<DragView>& drag_view = layout_->drag;
+        const entt::entity preview = drag_view ? drag_view->preview : entt::null;
         for (const entt::entity root : std::views::reverse(roots_)) {
             if (!visible(root) || root == preview) {
                 continue;
@@ -2462,7 +2464,7 @@ private:
     }
 
     void update_mouse_over(Vec2 point) {
-        if (const std::optional<TooltipView>& tip = layout_.tooltip;
+        if (const std::optional<TooltipView>& tip = layout_->tooltip;
             tip && !state_.tooltip.owner.empty() && inside(tip->size, point - tip->position)) {
             if (!state_.mouse_over.empty() || !state_.mouse_over_hierarchy.empty()) {
                 drop_mouse_over(world_, state_, {});
@@ -2471,7 +2473,7 @@ private:
             return;
         }
         const PopupView* over_popup = nullptr;
-        for (const PopupView& view : std::views::reverse(layout_.popups)) {
+        for (const PopupView& view : std::views::reverse(layout_->popups)) {
             if (inside(view.size, point - view.position)) {
                 over_popup = &view;
                 break;
@@ -2635,7 +2637,7 @@ private:
             found != areas_.end() && found->second.text == text) {
             return found->second.area.get();
         }
-        std::optional<EditArea> made = text_area(world_, layout_, entity, s);
+        std::optional<EditArea> made = text_area(world_, *layout_, entity, s);
         if (!made) {
             return nullptr;
         }
@@ -2704,7 +2706,7 @@ private:
     }
 
     void line_edit_input(entt::entity entity, const input::Event& event) {
-        Editor editor(world_, state_, entity, &layout_);
+        Editor editor(world_, state_, entity, layout_.get());
         const world::TextField& edit = editor.edit();
         EditState& s = editor.state();
         if (event.type == input::EventType::MouseButton) {
@@ -3035,7 +3037,7 @@ private:
         if (!is_line_edit(focus)) {
             return;
         }
-        Editor editor(world_, state_, focus, &layout_);
+        Editor editor(world_, state_, focus, layout_.get());
         if (!editor.editing()) {
             return;
         }
@@ -3057,7 +3059,7 @@ private:
         if (!event.pressed || event.unicode < 0x20U || !is_line_edit(focus)) {
             return;
         }
-        Editor editor(world_, state_, focus, &layout_);
+        Editor editor(world_, state_, focus, layout_.get());
         if (!editor.editing() || !editor.edit().editable) {
             return;
         }
@@ -3124,9 +3126,9 @@ private:
 
     void slider_input(entt::entity entity, const input::Event& event) {
         const auto* slider = world_.ecs().try_get<world::Slider>(entity);
-        const auto view = layout_.sliders.find(entity);
+        const auto view = layout_->sliders.find(entity);
         const Placed* at = placed(entity);
-        if (slider == nullptr || !slider->editable || view == layout_.sliders.end() ||
+        if (slider == nullptr || !slider->editable || view == layout_->sliders.end() ||
             at == nullptr) {
             return;
         }
@@ -3334,7 +3336,7 @@ private:
         std::map<entt::entity, Vec2> moved;
         for (entt::entity at = parent(focus); at != entt::null; at = parent(at)) {
             const auto* scroll = world_.ecs().try_get<world::ScrollBox>(at);
-            if (scroll != nullptr && scroll->follow_focus && layout_.scrolls.contains(at) &&
+            if (scroll != nullptr && scroll->follow_focus && layout_->scrolls.contains(at) &&
                 !world_.id_of(at).empty()) {
                 moved[at] = ensure_visible(at, focus, moved);
             }
@@ -3376,8 +3378,8 @@ private:
         Transform target_in_sc;
         entt::entity target = control;
         for (entt::entity at = parent(control); at != entt::null; at = parent(at)) {
-            const auto inner = layout_.scrolls.find(at);
-            if (inner == layout_.scrolls.end()) {
+            const auto inner = layout_->scrolls.find(at);
+            if (inner == layout_->scrolls.end()) {
                 continue;
             }
             const auto to_sc = inverse(placed(at)->transform);
@@ -3408,7 +3410,7 @@ private:
             }
             local = {low, high - low};
         }
-        const ScrollView& view = layout_.scrolls.at(container);
+        const ScrollView& view = layout_->scrolls.at(container);
         const Rect2 visible_rect{view.visible_position, view.visible_size};
         const Rect2 target_rect = transformed(target_in_sc, local);
         const Vec2 begin = target_rect.position - visible_rect.position;
@@ -3438,7 +3440,7 @@ private:
         if (bar == Bar::Own) {
             return state_.scroll_bars[id(entity)].bar;
         }
-        if (layout_.text_edits.contains(entity)) {
+        if (layout_->text_edits.contains(entity)) {
             TextEditBars& bars = state_.text_edit_bars[id(entity)];
             return bar == Bar::Horizontal ? bars.h : bars.v;
         }
@@ -3448,14 +3450,14 @@ private:
 
     [[nodiscard]] const ScrollBarView* bar_view(entt::entity entity, Bar bar) const {
         if (bar == Bar::Own) {
-            const auto found = layout_.scroll_bars.find(entity);
-            return found != layout_.scroll_bars.end() ? &found->second : nullptr;
+            const auto found = layout_->scroll_bars.find(entity);
+            return found != layout_->scroll_bars.end() ? &found->second : nullptr;
         }
-        if (const auto found = layout_.scrolls.find(entity); found != layout_.scrolls.end()) {
+        if (const auto found = layout_->scrolls.find(entity); found != layout_->scrolls.end()) {
             return bar == Bar::Horizontal ? &found->second.h : &found->second.v;
         }
-        const auto found = layout_.text_edits.find(entity);
-        if (found == layout_.text_edits.end()) {
+        const auto found = layout_->text_edits.find(entity);
+        if (found == layout_->text_edits.end()) {
             return nullptr;
         }
         return bar == Bar::Horizontal ? &found->second.h_bar : &found->second.v_bar;
@@ -3467,7 +3469,7 @@ private:
             return own != nullptr ? range_of(*own) : view_range(view, view.value);
         }
         if (const auto* edit = world_.ecs().try_get<world::TextArea>(entity);
-            edit != nullptr && layout_.text_edits.contains(entity)) {
+            edit != nullptr && layout_->text_edits.contains(entity)) {
             const double now = bar == Bar::Horizontal ? static_cast<double>(edit->scroll_horizontal)
                                                       : edit->scroll_vertical;
             Range range = view_range(view, now);
@@ -3615,9 +3617,9 @@ private:
     }
 
     void scroll_input(entt::entity entity, const input::Event& event) {
-        const auto found = layout_.scrolls.find(entity);
+        const auto found = layout_->scrolls.find(entity);
         const auto* scroll = world_.ecs().try_get<world::ScrollBox>(entity);
-        if (found == layout_.scrolls.end() || scroll == nullptr ||
+        if (found == layout_->scrolls.end() || scroll == nullptr ||
             event.device == input::kEmulatedDevice) {
             return;
         }
@@ -3943,7 +3945,7 @@ public:
 
     bool scroll_into_view(entt::entity control) {
         const entt::entity container = parent(control);
-        if (container == entt::null || !layout_.scrolls.contains(container) ||
+        if (container == entt::null || !layout_->scrolls.contains(container) ||
             world_.id_of(container).empty()) {
             return false;
         }
@@ -3952,8 +3954,8 @@ public:
     }
 
     bool scroll_to(entt::entity container, std::array<std::optional<double>, 2> to) {
-        const auto found = layout_.scrolls.find(container);
-        if (found == layout_.scrolls.end() || world_.id_of(container).empty()) {
+        const auto found = layout_->scrolls.find(container);
+        if (found == layout_->scrolls.end() || world_.id_of(container).empty()) {
             return false;
         }
         if (const std::optional<double> x = to[0]; x.has_value()) {
@@ -4108,7 +4110,7 @@ private:
     }
 
     json::Value line_edit_drag_data(entt::entity entity) {
-        Editor editor(world_, state_, entity, &layout_);
+        Editor editor(world_, state_, entity, layout_.get());
         const EditState& s = editor.state();
         if (!s.drag_attempt || !s.selection.enabled) {
             return {};
@@ -4119,7 +4121,7 @@ private:
     }
 
     void line_edit_drop(entt::entity entity, Vec2 at, const json::Value& data) {
-        Editor editor(world_, state_, entity, &layout_);
+        Editor editor(world_, state_, entity, layout_.get());
         EditState& s = editor.state();
         if (!data.is_string() || !editor.edit().editable) {
             return;
@@ -4204,7 +4206,7 @@ private:
                 continue;
             }
             if (state_.drag.successful && s.drag_attempt) {
-                Editor editor(world_, state_, entity, &layout_);
+                Editor editor(world_, state_, entity, layout_.get());
                 s.drag_attempt = false;
                 if (editor.edit().editable && !command) {
                     editor.selection_delete();
@@ -4402,7 +4404,7 @@ private:
         if (!is_pressed(event) || event.echo) {
             return;
         }
-        for (const entt::entity entity : std::views::reverse(layout_.tree)) {
+        for (const entt::entity entity : std::views::reverse(layout_->tree)) {
             const std::optional<Base> base = base_of(world_, entity);
             if (!base || base->shortcut->empty() || world_.id_of(entity).empty() ||
                 !visible(entity) || !shortcut_matches(map_, *base->shortcut, event)) {
@@ -4660,7 +4662,7 @@ private:
     world::World& world_;
     GuiState& state_;
     text::Fonts& fonts_;
-    Layout layout_;
+    std::shared_ptr<const Layout> layout_;
     const input::Map* map_;
     std::vector<entt::entity> roots_;
     std::unordered_map<entt::entity, std::vector<entt::entity>> kids_;
@@ -4733,7 +4735,9 @@ void text_edit_upkeep(world::World& world, GuiState& state, double tick_seconds)
     if ((stale.empty() && held.empty()) || found == nullptr) {
         return;
     }
-    const Layout placed = layout(world, *found, settings(world).viewport);
+    const std::shared_ptr<const Layout> placed_ptr =
+        cached_layout(world, *found, settings(world).viewport);
+    const Layout& placed = *placed_ptr;
     const input::Map* map = input::map(std::as_const(world));
     const auto each = [&](const std::string& id, const auto& call) {
         const entt::entity entity = world.find(id);
@@ -5295,6 +5299,7 @@ void restore(world::World& world, const Snapshot& snapshot) {
         return;
     }
     *state = *static_cast<const GuiState*>(snapshot.data.get());
+    invalidate_layout(world);
 }
 
 void show_tooltip(world::World& world, entt::entity control) {
@@ -5484,7 +5489,9 @@ input::TextInput text_edit_text_input(const world::World& world, entt::entity fo
     out.show_keyboard = state != nullptr && state->show_keyboard && edit.virtual_keyboard_enabled;
     out.keyboard = "multiline";
     if (text::Fonts* found = fonts(world); found != nullptr) {
-        const Layout placed = layout(world, *found, settings(world).viewport);
+        const std::shared_ptr<const Layout> placed_ptr =
+            cached_layout(world, *found, settings(world).viewport);
+        const Layout& placed = *placed_ptr;
         const Placed* at = placed.find(focus);
         const auto view = placed.text_edits.find(focus);
         if (at != nullptr && view != placed.text_edits.end()) {
@@ -5518,7 +5525,9 @@ input::TextInput text_input(const world::World& world) {
     out.show_keyboard = state->show_keyboard && edit->virtual_keyboard_enabled;
     out.keyboard = edit->virtual_keyboard_type;
     if (text::Fonts* found = fonts(world); found != nullptr) {
-        const Layout placed = layout(world, *found, settings(world).viewport);
+        const std::shared_ptr<const Layout> placed_ptr =
+            cached_layout(world, *found, settings(world).viewport);
+        const Layout& placed = *placed_ptr;
         if (const Placed* at = placed.find(focus); at != nullptr) {
             const Rect2 rect = global_rect(*at);
             out.position = rect.position;
@@ -5552,6 +5561,121 @@ void set_clipboard(world::World& world, const std::string& text) {
     if (GuiState* state = state_of(world); state != nullptr) {
         state->clipboard = text;
     }
+}
+
+GuiLayoutKey gui_layout_key(const world::World& world) {
+    GuiLayoutKey out;
+    const GuiState* state = state_of(world);
+    if (state == nullptr) {
+        return out;
+    }
+    const auto bar_key = [](const BarStatus& bar) {
+        return GuiLayoutKey::BarKey{.highlight = bar.highlight,
+                                    .decrement_pressed = bar.decrement_pressed,
+                                    .increment_pressed = bar.increment_pressed,
+                                    .dragging = bar.dragging};
+    };
+    const auto caret_key = [](const TextEditState::Caret& caret) {
+        return GuiLayoutKey::CaretKey{.sel_active = caret.selection.active,
+                                      .sel_origin_line = caret.selection.origin_line,
+                                      .sel_origin_column = caret.selection.origin_column,
+                                      .sel_origin_last_fit_x = caret.selection.origin_last_fit_x,
+                                      .sel_word_begin = caret.selection.word_begin_column,
+                                      .sel_word_end = caret.selection.word_end_column,
+                                      .last_fit_x = caret.last_fit_x,
+                                      .line = caret.line,
+                                      .column = caret.column};
+    };
+    out.key_focus = state->key_focus;
+    out.mouse_over = state->mouse_over;
+    out.hide_focus = state->hide_focus;
+    out.focus_by_arrow = state->focus_by_arrow;
+    for (const auto& [id, button] : state->buttons) {
+        out.buttons.emplace(
+            id, GuiLayoutKey::ButtonKey{.hovering = button.hovering,
+                                        .press_attempt = button.press_attempt,
+                                        .pressing_inside = button.pressing_inside,
+                                        .pressed_down_with_focus = button.pressed_down_with_focus,
+                                        .disabled = button.disabled,
+                                        .touch_index = button.touch_index,
+                                        .feedback = button.feedback > 0.0});
+    }
+    for (const auto& [id, edit] : state->edits) {
+        out.edits.emplace(
+            id, GuiLayoutKey::EditKey{.editing = edit.editing,
+                                      .sel_begin = edit.selection.begin,
+                                      .sel_end = edit.selection.end,
+                                      .sel_start = edit.selection.start_column,
+                                      .sel_enabled = edit.selection.enabled,
+                                      .sel_creating = edit.selection.creating,
+                                      .sel_double_click = edit.selection.double_click,
+                                      .scroll_offset = edit.scroll_offset,
+                                      .ime_text = edit.ime_text,
+                                      .ime_selection_start = edit.ime_selection_start,
+                                      .ime_selection_length = edit.ime_selection_length,
+                                      .show_keyboard = edit.show_keyboard,
+                                      .input_direction = edit.input_direction,
+                                      .draw_caret = edit.draw_caret,
+                                      .drag_caret_force_displayed = edit.drag_caret_force_displayed,
+                                      .known_text = edit.known_text,
+                                      .known = edit.known});
+    }
+    for (const auto& [id, edit] : state->text_edits) {
+        GuiLayoutKey::TextEditKey key{.caret = caret_key(edit.caret),
+                                      .drag_caret = std::nullopt,
+                                      .ime_text = edit.ime_text,
+                                      .ime_selection_start = edit.ime_selection_start,
+                                      .ime_selection_length = edit.ime_selection_length,
+                                      .input_direction = edit.input_direction,
+                                      .dragging_selection = edit.dragging_selection,
+                                      .overtype_mode = edit.overtype_mode,
+                                      .draw_caret = edit.draw_caret,
+                                      .show_keyboard = edit.show_keyboard,
+                                      .drag_caret_force_displayed = edit.drag_caret_force_displayed,
+                                      .known = edit.known,
+                                      .known_text = edit.known_text,
+                                      .version = edit.version};
+        if (edit.drag_caret) {
+            key.drag_caret = caret_key(*edit.drag_caret);
+        }
+        out.text_edits.emplace(id, std::move(key));
+    }
+    for (const auto& [id, slider] : state->sliders) {
+        out.sliders.emplace(id, std::pair{slider.active, slider.uvalue});
+    }
+    for (const auto& [id, bar] : state->scroll_bars) {
+        out.scroll_bars.emplace(id, bar_key(bar.bar));
+    }
+    for (const auto& [id, scroll] : state->scrolls) {
+        out.scrolls.emplace(id, GuiLayoutKey::ScrollKey{.h = bar_key(scroll.h),
+                                                        .v = bar_key(scroll.v),
+                                                        .value = scroll.value});
+    }
+    for (const auto& [id, bars] : state->text_edit_bars) {
+        out.text_edit_bars.emplace(id, std::pair{bar_key(bars.h), bar_key(bars.v)});
+    }
+    out.popups.reserve(state->popups.size());
+    for (const PopupStatus& popup : state->popups) {
+        out.popups.push_back({.owner = popup.owner,
+                              .focused = popup.focused,
+                              .scroll = popup.scroll,
+                              .scroll_to = popup.scroll_to,
+                              .closing = popup.closing});
+    }
+    out.tooltip = {.control = state->tooltip.control,
+                   .owner = state->tooltip.owner,
+                   .text = state->tooltip.text,
+                   .pos = state->tooltip.pos,
+                   .timing = state->tooltip.timing,
+                   .popup = state->tooltip.popup};
+    out.drag = {.from = state->drag.from,
+                .preview = state->drag.preview,
+                .preview_text = state->drag.preview_text,
+                .over = state->drag.over,
+                .at = state->drag.at,
+                .dragging = state->drag.dragging,
+                .data = state->drag.data};
+    return out;
 }
 
 void check_buttons(const world::World& world, std::vector<Problem>& problems) {

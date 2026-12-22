@@ -6,7 +6,9 @@
 
 #include "slash/core/text.hpp"
 #include "slash/input/input.hpp"
+#include "slash/l10n/l10n.hpp"
 #include "slash/render/image.hpp"
+#include "slash/video/video.hpp"
 #include "slash/world/aliases.hpp"
 #include "slash/world/scene.hpp"
 
@@ -26,16 +28,267 @@
 namespace slash::ui {
 namespace {
 
-struct State {
-    std::unique_ptr<text::Fonts> fonts;
-    Settings settings;
-};
-
 struct TargetSizes {
     std::map<std::string, Vec2, std::less<>> sizes;
 };
 
+struct SettingsKey {
+    Vec2 viewport;
+    std::string theme;
+    bool allow_system_fallback = true;
+    double tooltip_delay_sec = 0.5;
+    Vec2 tooltip_position_offset;
+    int drag_threshold = 10;
+    double text_edit_idle_detect_sec = 3.0;
+    int text_edit_undo_stack_max_size = 1024;
+    int incremental_search_max_interval_msec = 2000;
+    double button_shortcut_feedback_highlight_time = 0.2;
+    std::string accessibility_support;
+    bool screen_reader_active = false;
+    bool operator==(const SettingsKey&) const = default;
+};
+
+struct PseudoKey {
+    bool use_pseudolocalization = false;
+    bool replace_with_accents = true;
+    bool double_vowels = false;
+    bool fake_bidi = false;
+    bool override = false;
+    double expansion_ratio = 0.0;
+    std::string prefix;
+    std::string suffix;
+    bool skip_placeholders = true;
+    bool operator==(const PseudoKey&) const = default;
+};
+
+struct L10nKey {
+    std::string locale;
+    std::string system_locale;
+    std::vector<std::string> loaded_locales;
+    std::vector<std::string> translations;
+    std::string fallback;
+    std::string test;
+    PseudoKey pseudo;
+    l10n::RootDirection root_direction = l10n::RootDirection::ApplicationLocale;
+    bool force_rtl = false;
+    bool operator==(const L10nKey&) const = default;
+};
+
+struct CanvasKey {
+    entt::entity layer = entt::null;
+    int order = 0;
+    bool visible = true;
+    Vec2 x;
+    Vec2 y;
+    Vec2 origin;
+    bool operator==(const CanvasKey&) const = default;
+};
+
+struct AssetVersionKey {
+    std::string path;
+    std::string type;
+    std::uint64_t version = 0;
+    bool operator==(const AssetVersionKey&) const = default;
+};
+
+struct ControlMetaKey {
+    entt::entity entity = entt::null;
+    std::string id;
+    std::size_t canvas = 0;
+    bool video_shown = false;
+    bool operator==(const ControlMetaKey&) const = default;
+};
+
+template <typename Component>
+using ComponentList = std::vector<std::pair<entt::entity, Component>>;
+
+struct LayoutKey {
+    std::uintptr_t fonts_ptr = 0;
+    std::uint64_t fonts_generation = 0;
+    Vec2 viewport;
+    SettingsKey settings;
+    std::map<std::string, Vec2, std::less<>> targets;
+    L10nKey l10n;
+    std::vector<AssetVersionKey> assets;
+    std::vector<CanvasKey> canvases;
+    GuiLayoutKey gui;
+    std::vector<ControlMetaKey> controls;
+    std::vector<entt::entity> panels;
+    std::vector<entt::entity> margin_boxes;
+    std::vector<entt::entity> panel_boxes;
+    ComponentList<world::Widget> widgets;
+    ComponentList<world::Label> labels;
+    ComponentList<world::ColorFill> color_fills;
+    ComponentList<world::Picture> pictures;
+    ComponentList<world::NineSlice> nine_slices;
+    ComponentList<world::Video> videos;
+    ComponentList<world::ProgressBar> progress_bars;
+    ComponentList<world::Slider> sliders;
+    ComponentList<world::ScrollBar> scroll_bars;
+    ComponentList<world::Button> buttons;
+    ComponentList<world::CheckBox> check_boxes;
+    ComponentList<world::ToggleSwitch> toggle_switches;
+    ComponentList<world::Dropdown> dropdowns;
+    ComponentList<world::MenuButton> menu_buttons;
+    ComponentList<world::ImageButton> image_buttons;
+    ComponentList<world::TextField> text_fields;
+    ComponentList<world::TextArea> text_areas;
+    ComponentList<world::CodeEditor> code_editors;
+    ComponentList<world::SyntaxColors> syntax_colors;
+    ComponentList<world::StackBox> stack_boxes;
+    ComponentList<world::GridBox> grid_boxes;
+    ComponentList<world::CenterBox> center_boxes;
+    ComponentList<world::FlowBox> flow_boxes;
+    ComponentList<world::ScrollBox> scroll_boxes;
+    ComponentList<world::PopupList> popup_lists;
+
+    bool operator==(const LayoutKey&) const = default;
+};
+
+struct State {
+    std::unique_ptr<text::Fonts> fonts;
+    Settings settings;
+    std::optional<LayoutKey> cached_key;
+    std::shared_ptr<const Layout> cached_layout;
+    std::uint64_t layout_rebuilds = 0;
+};
+
+template <typename Component>
+void capture_component(const world::World& world, entt::entity entity,
+                       ComponentList<Component>& out) {
+    if (const auto* component = world.ecs().try_get<Component>(entity); component != nullptr) {
+        out.emplace_back(entity, *component);
+    }
+}
+
+LayoutKey make_layout_key(const world::World& world, const text::Fonts& fonts,
+                          const Settings& settings, Vec2 viewport) {
+    LayoutKey key;
+    key.fonts_ptr = reinterpret_cast<std::uintptr_t>(&fonts);
+    key.fonts_generation = fonts.generation();
+    key.viewport = viewport;
+    key.settings = {
+        .viewport = settings.viewport,
+        .theme = settings.theme,
+        .allow_system_fallback = settings.allow_system_fallback,
+        .tooltip_delay_sec = settings.tooltip_delay_sec,
+        .tooltip_position_offset = settings.tooltip_position_offset,
+        .drag_threshold = settings.drag_threshold,
+        .text_edit_idle_detect_sec = settings.text_edit_idle_detect_sec,
+        .text_edit_undo_stack_max_size = settings.text_edit_undo_stack_max_size,
+        .incremental_search_max_interval_msec = settings.incremental_search_max_interval_msec,
+        .button_shortcut_feedback_highlight_time = settings.button_shortcut_feedback_highlight_time,
+        .accessibility_support = settings.accessibility_support,
+        .screen_reader_active = settings.screen_reader_active,
+    };
+    if (const auto* targets = world.ecs().ctx().find<TargetSizes>(); targets != nullptr) {
+        key.targets = targets->sizes;
+    }
+    const l10n::Settings ls = l10n::settings(world);
+    key.l10n = {
+        .locale = l10n::locale(world),
+        .system_locale = l10n::system_locale(world),
+        .loaded_locales = l10n::loaded_locales(world),
+        .translations = ls.translations,
+        .fallback = ls.fallback,
+        .test = ls.test,
+        .pseudo =
+            {
+                .use_pseudolocalization = ls.pseudolocalization.use_pseudolocalization,
+                .replace_with_accents = ls.pseudolocalization.replace_with_accents,
+                .double_vowels = ls.pseudolocalization.double_vowels,
+                .fake_bidi = ls.pseudolocalization.fake_bidi,
+                .override = ls.pseudolocalization.override,
+                .expansion_ratio = ls.pseudolocalization.expansion_ratio,
+                .prefix = ls.pseudolocalization.prefix,
+                .suffix = ls.pseudolocalization.suffix,
+                .skip_placeholders = ls.pseudolocalization.skip_placeholders,
+            },
+        .root_direction = ls.root_node_layout_direction,
+        .force_rtl = ls.force_right_to_left_layout_direction,
+    };
+    for (const asset::Assets::Info& info : fonts.assets().list()) {
+        key.assets.push_back({.path = info.path, .type = info.type, .version = info.version});
+    }
+    const world::Tree2D tree(world);
+    const world::Canvases canvases = world::canvases(world, tree, viewport);
+    key.canvases.reserve(canvases.all().size());
+    for (const world::Canvas& canvas : canvases.all()) {
+        key.canvases.push_back({.layer = canvas.layer,
+                                .order = canvas.order,
+                                .visible = canvas.visible,
+                                .x = canvas.transform.x,
+                                .y = canvas.transform.y,
+                                .origin = canvas.transform.origin});
+    }
+    key.gui = gui_layout_key(world);
+    std::vector<entt::entity> entities;
+    for (const auto [entity] : world.ecs().storage<entt::entity>()->each()) {
+        if (is_control(world, entity)) {
+            entities.push_back(entity);
+        }
+    }
+    std::ranges::sort(entities, [](entt::entity a, entt::entity b) {
+        return entt::to_entity(a) < entt::to_entity(b);
+    });
+    key.controls.reserve(entities.size());
+    for (const entt::entity entity : entities) {
+        const std::string id(world.id_of(entity));
+        const bool has_video = world.ecs().all_of<world::Video>(entity);
+        key.controls.push_back(
+            {.entity = entity,
+             .id = id,
+             .canvas = canvases.of(entity),
+             .video_shown = has_video && video::shown(world, id).image != nullptr});
+        if (world.ecs().all_of<world::Panel>(entity)) {
+            key.panels.push_back(entity);
+        }
+        if (world.ecs().all_of<world::MarginBox>(entity)) {
+            key.margin_boxes.push_back(entity);
+        }
+        if (world.ecs().all_of<world::PanelBox>(entity)) {
+            key.panel_boxes.push_back(entity);
+        }
+        capture_component(world, entity, key.widgets);
+        capture_component(world, entity, key.labels);
+        capture_component(world, entity, key.color_fills);
+        capture_component(world, entity, key.pictures);
+        capture_component(world, entity, key.nine_slices);
+        capture_component(world, entity, key.videos);
+        capture_component(world, entity, key.progress_bars);
+        capture_component(world, entity, key.sliders);
+        capture_component(world, entity, key.scroll_bars);
+        capture_component(world, entity, key.buttons);
+        capture_component(world, entity, key.check_boxes);
+        capture_component(world, entity, key.toggle_switches);
+        capture_component(world, entity, key.dropdowns);
+        capture_component(world, entity, key.menu_buttons);
+        capture_component(world, entity, key.image_buttons);
+        capture_component(world, entity, key.text_fields);
+        capture_component(world, entity, key.text_areas);
+        capture_component(world, entity, key.code_editors);
+        capture_component(world, entity, key.syntax_colors);
+        capture_component(world, entity, key.stack_boxes);
+        capture_component(world, entity, key.grid_boxes);
+        capture_component(world, entity, key.center_boxes);
+        capture_component(world, entity, key.flow_boxes);
+        capture_component(world, entity, key.scroll_boxes);
+    }
+    for (const auto [entity, popup] : world.ecs().view<world::PopupList>().each()) {
+        key.popup_lists.emplace_back(entity, popup);
+    }
+    std::ranges::sort(key.popup_lists, [](const auto& a, const auto& b) {
+        return entt::to_entity(a.first) < entt::to_entity(b.first);
+    });
+    return key;
+}
+
 const State* state_of(const world::World& world) {
+    const auto* found = world.ecs().ctx().find<std::shared_ptr<State>>();
+    return found != nullptr ? found->get() : nullptr;
+}
+
+State* mutable_state_of(const world::World& world) {
     const auto* found = world.ecs().ctx().find<std::shared_ptr<State>>();
     return found != nullptr ? found->get() : nullptr;
 }
@@ -179,6 +432,8 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     if (auto* found = world.ecs().ctx().find<std::shared_ptr<State>>(); found != nullptr) {
         (*found)->settings = settings;
         (*found)->fonts->set_system_fallback(settings.allow_system_fallback);
+        (*found)->cached_key.reset();
+        (*found)->cached_layout.reset();
         return;
     }
     add_asset_types(assets);
@@ -202,12 +457,16 @@ void set_settings(world::World& world, const Settings& settings) {
     if (auto* found = world.ecs().ctx().find<std::shared_ptr<State>>(); found != nullptr) {
         (*found)->settings = settings;
         (*found)->fonts->set_system_fallback(settings.allow_system_fallback);
+        (*found)->cached_key.reset();
+        (*found)->cached_layout.reset();
     }
 }
 
 void set_viewport(world::World& world, Vec2 viewport) {
     if (auto* found = world.ecs().ctx().find<std::shared_ptr<State>>(); found != nullptr) {
         (*found)->settings.viewport = viewport;
+        (*found)->cached_key.reset();
+        (*found)->cached_layout.reset();
     }
 }
 
@@ -219,6 +478,7 @@ void set_target_size(world::World& world, std::string_view name, Vec2 size) {
         if (const auto found = targets.sizes.find(name); found != targets.sizes.end()) {
             targets.sizes.erase(found);
         }
+        invalidate_layout(world);
         return;
     }
     if (const auto found = targets.sizes.find(name); found != targets.sizes.end()) {
@@ -226,6 +486,41 @@ void set_target_size(world::World& world, std::string_view name, Vec2 size) {
     } else {
         targets.sizes.emplace(std::string(name), size);
     }
+    invalidate_layout(world);
+}
+
+void invalidate_layout(const world::World& world) {
+    if (State* state = mutable_state_of(world); state != nullptr) {
+        state->cached_key.reset();
+        state->cached_layout.reset();
+    }
+}
+
+std::shared_ptr<const Layout> cached_layout(const world::World& world, text::Fonts& fonts,
+                                            Vec2 viewport) {
+    State* state = mutable_state_of(world);
+    if (state == nullptr || state->fonts.get() != &fonts) {
+        return std::make_shared<const Layout>(layout(world, fonts, viewport));
+    }
+    LayoutKey key = make_layout_key(world, fonts, state->settings, viewport);
+    if (state->cached_layout != nullptr && state->cached_key && *state->cached_key == key) {
+        return state->cached_layout;
+    }
+    Layout built = layout(world, fonts, viewport);
+    ++state->layout_rebuilds;
+    key.fonts_generation = fonts.generation();
+    key.assets.clear();
+    for (const asset::Assets::Info& info : fonts.assets().list()) {
+        key.assets.push_back({.path = info.path, .type = info.type, .version = info.version});
+    }
+    state->cached_key = std::move(key);
+    state->cached_layout = std::make_shared<const Layout>(std::move(built));
+    return state->cached_layout;
+}
+
+std::uint64_t layout_rebuilds(const world::World& world) {
+    const State* state = state_of(world);
+    return state != nullptr ? state->layout_rebuilds : 0;
 }
 
 std::optional<Vec2> target_size(const world::World& world, std::string_view name) {

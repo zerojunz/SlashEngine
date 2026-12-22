@@ -1064,6 +1064,15 @@ public:
         if (vertices.empty()) {
             return {};
         }
+        if (material.scissor) {
+            if (const auto target = textures_.find(target_); target != textures_.end()) {
+                const auto clamped = detail::clamp_scissor(
+                    *material.scissor, target->second.desc.width, target->second.desc.height);
+                if (clamped[2] <= 0 || clamped[3] <= 0) {
+                    return {};
+                }
+            }
+        }
         if (last_texture_ != texture || last_material_ != material) {
             ++stats_.draws;
             last_texture_ = texture;

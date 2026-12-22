@@ -408,6 +408,9 @@ struct Layout {
 };
 
 [[nodiscard]] Layout layout(const world::World& world, text::Fonts& fonts, Vec2 viewport);
+[[nodiscard]] std::shared_ptr<const Layout> cached_layout(const world::World& world,
+                                                          text::Fonts& fonts, Vec2 viewport);
+[[nodiscard]] std::uint64_t layout_rebuilds(const world::World& world);
 
 struct ThemeItems {
     std::map<std::string, Vec4, std::less<>> colors;
@@ -467,6 +470,7 @@ struct DrawCall {
     render::DistanceField field;
     std::vector<render::Vertex2D> vertices;
     std::size_t canvas = 0;
+    std::optional<Vec4> clip;
 };
 
 struct DrawSpan {
@@ -493,7 +497,7 @@ struct DrawList {
     std::size_t boxes = 0;
 };
 [[nodiscard]] DrawList draw_calls(const Layout& layout, const world::World& world,
-                                  text::Fonts& fonts);
+                                  text::Fonts& fonts, bool cpu_clip = true);
 
 struct UiEvent {
     std::string kind;

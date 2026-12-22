@@ -3,6 +3,7 @@
 #include "slash/core/result.hpp"
 #include "slash/render/device.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -62,9 +63,34 @@ template <typename Known>
     return {};
 }
 
+[[nodiscard]] constexpr std::array<std::int32_t, 4>
+clamp_scissor(const std::array<std::int32_t, 4>& rect, std::uint32_t target_w,
+              std::uint32_t target_h) noexcept {
+    const std::int64_t tw = target_w;
+    const std::int64_t th = target_h;
+    const std::int64_t x0 = std::clamp<std::int64_t>(rect[0], 0, tw);
+    const std::int64_t y0 = std::clamp<std::int64_t>(rect[1], 0, th);
+    const std::int64_t x1 =
+        std::clamp<std::int64_t>(static_cast<std::int64_t>(rect[0]) + rect[2], 0, tw);
+    const std::int64_t y1 =
+        std::clamp<std::int64_t>(static_cast<std::int64_t>(rect[1]) + rect[3], 0, th);
+    if (x1 <= x0 || y1 <= y0) {
+        return {0, 0, 0, 0};
+    }
+    return {static_cast<std::int32_t>(x0), static_cast<std::int32_t>(y0),
+            static_cast<std::int32_t>(x1 - x0), static_cast<std::int32_t>(y1 - y0)};
+}
+
 template <typename Known, typename KnownShader>
 [[nodiscard]] Result<void> check_material(const Material& material, TextureId target,
                                           const Known& known, const KnownShader& known_shader) {
+    if (material.scissor) {
+        const auto& rect = *material.scissor;
+        if (rect[2] < 0 || rect[3] < 0) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a scissor rectangle's width and height are 0 or more");
+        }
+    }
     const DistanceField& field = material.field;
     if (!(field.pixel_range >= 0.0F) || !(field.outline >= 0.0F) ||
         !std::isfinite(field.pixel_range) || !std::isfinite(field.outline)) {

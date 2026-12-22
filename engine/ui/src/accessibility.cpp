@@ -399,7 +399,9 @@ Result<void> scroll_action(world::World& world, entt::entity entity, std::string
     if (found == nullptr) {
         return Error{ErrorCode::InvalidArgument, "the world has no UI installed"};
     }
-    const Layout laid = layout(world, *found, settings(world).viewport);
+    const std::shared_ptr<const Layout> laid_ptr =
+        cached_layout(world, *found, settings(world).viewport);
+    const Layout& laid = *laid_ptr;
     const auto view = laid.scrolls.find(entity);
     if (view == laid.scrolls.end()) {
         return Error{ErrorCode::InvalidArgument, "the ScrollBox isn't laid out: it is hidden"};
