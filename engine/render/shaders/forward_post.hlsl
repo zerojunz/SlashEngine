@@ -282,13 +282,18 @@ float glow_kernel(int offset) {
     return i == 0 ? 0.2024 : (i == 1 ? 0.1790 : (i == 2 ? 0.1240 : (i == 3 ? 0.0672 : 0.0285)));
 }
 
+static const float kGlowWeightSum = 0.2024 + 2.0 * (0.1790 + 0.1240 + 0.0672 + 0.0285);
+static const float kGlowWeightSumSq = kGlowWeightSum * kGlowWeightSum;
+
 float4 glow_sample_h(int x, int y, bool first) {
     float2 place = float2(glow_place(x, target.x), (float)y + 0.5);
     float4 color = source.SampleLevel(source_sampler, place * target.zw, 0.0);
     if (first) {
-        color /= 1.0 + dot(color.rgb, float3(0.299, 0.587, 0.114) / max(glow_first.y, 6.0));
+        float inv =
+            1.0 / (1.0 + dot(color.rgb, float3(0.299, 0.587, 0.114) / max(glow_first.y, 6.0)));
+        return float4(color.rgb * inv, inv);
     }
-    return color;
+    return float4(color.rgb, 1.0);
 }
 
 float4 glow_sample_v(int x, int y) {
@@ -305,27 +310,31 @@ float4 glow_pass(int2 pixel, bool first, bool horizontal) {
             int dx = kGlowTaps[i];
             color += glow_sample_h(pixel.x + dx, pixel.y, first) * glow_kernel(dx);
         }
+        if (!first) {
+            color.a = 1.0;
+        }
         return color;
     }
     for (int j = 0; j < 9; ++j) {
         int dy = kGlowTaps[j];
         color += glow_sample_v(pixel.x, pixel.y + dy) * glow_kernel(dy);
     }
+    float3 rgb = color.rgb;
     if (first) {
-        color /= max(1.0 - dot(color.rgb, float3(0.299, 0.587, 0.114) / max(glow_first.y, 6.0)),
-                     kMinLuminance);
+        float denom = max(color.a + (1.0 - kGlowWeightSumSq), kMinLuminance);
+        rgb /= denom;
     }
-    color *= glow.x;
+    rgb *= glow.x;
     if (first && (options.z & kUseAutoExposure) != 0u) {
-        color /= exposure_divisor();
+        rgb /= exposure_divisor();
     }
     if (first) {
-        color *= glow_first.x;
-        float luminance = max(color.r, max(color.g, color.b));
+        rgb *= glow_first.x;
+        float luminance = max(rgb.r, max(rgb.g, rgb.b));
         float feedback = max(smoothstep(glow.z, glow.z + glow.w, luminance), glow.y);
-        color = min(color * feedback, (float4)glow_first.y);
+        rgb = min(rgb * feedback, (float3)glow_first.y);
     }
-    return color;
+    return float4(rgb, 1.0);
 }
 
 

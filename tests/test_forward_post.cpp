@@ -48,6 +48,9 @@ std::array<int, 4> pixel(const Image& image, std::uint32_t x, std::uint32_t y) {
 }
 
 int difference(const Image& a, const Image& b) {
+    REQUIRE(a.width == b.width);
+    REQUIRE(a.height == b.height);
+    REQUIRE(a.pixels.size() == b.pixels.size());
     int worst = 0;
     for (std::size_t i = 0; i < a.pixels.size(); ++i) {
         worst = std::max(worst, std::abs(int{a.pixels[i]} - int{b.pixels[i]}));
@@ -994,32 +997,33 @@ TEST_CASE("separable forward glow matches a direct 2D 81-tap blur on even and od
                 }
                 if (first) {
                     const float inv = 1.0F / (1.0F - karis(color));
-                    for (float& ch : color) {
-                        ch *= inv;
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        color.at(k) *= inv;
                     }
                 }
-                for (float& ch : color) {
-                    ch *= uniforms.glow[0];
+                for (std::size_t k = 0; k < 3; ++k) {
+                    color.at(k) *= uniforms.glow[0];
                 }
                 if (first && (uniforms.options[2] & detail::kForwardAutoExposure) != 0) {
                     const float divisor =
                         std::max(luminance, detail::kMinLuminance) / uniforms.exposure[0];
-                    for (float& ch : color) {
-                        ch /= divisor;
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        color.at(k) /= divisor;
                     }
                 }
                 if (first) {
-                    for (float& ch : color) {
-                        ch *= uniforms.glow_first[0];
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        color.at(k) *= uniforms.glow_first[0];
                     }
                     const float luma = std::max(color[0], std::max(color[1], color[2]));
                     const float feedback = std::max(
                         smooth(uniforms.glow[2], uniforms.glow[2] + uniforms.glow[3], luma),
                         uniforms.glow[1]);
-                    for (float& ch : color) {
-                        ch = std::min(ch * feedback, cap);
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        color.at(k) = std::min(color.at(k) * feedback, cap);
                     }
                 }
+                color[3] = 1.0F;
                 const std::size_t at = ((std::size_t{y} * width) + x) * 4;
                 for (std::size_t k = 0; k < 4; ++k) {
                     out.pixels[at + k] = detail::round_half(color.at(k));
@@ -1060,9 +1064,6 @@ TEST_CASE("separable forward glow matches a direct 2D 81-tap blur on even and od
         }
         for (const bool first : {true, false}) {
             for (const bool auto_exp : {false, true}) {
-                if (!first && auto_exp) {
-                    continue;
-                }
                 CAPTURE(first);
                 CAPTURE(auto_exp);
                 const PostProcess post{.glow = true,
@@ -1088,6 +1089,12 @@ TEST_CASE("separable forward glow matches a direct 2D 81-tap blur on even and od
                 detail::run_forward_glow_pass(v_uni, mid, out, lum);
                 REQUIRE(out.width == tw);
                 REQUIRE(out.height == th);
+                for (const float value : mid.pixels) {
+                    CHECK(std::isfinite(value));
+                }
+                for (const float value : out.pixels) {
+                    CHECK(std::isfinite(value));
+                }
                 const detail::HdrImage expected = ref_2d(v_uni, src, lum);
                 float worst = 0.0F;
                 for (std::size_t i = 0; i < expected.pixels.size(); ++i) {
@@ -1097,9 +1104,229 @@ TEST_CASE("separable forward glow matches a direct 2D 81-tap blur on even and od
                     CHECK(err <= tol);
                 }
                 CAPTURE(worst);
+                if (!first && auto_exp) {
+                    const PostProcess no_exp_post{.glow = true,
+                                                  .glow_strength = 1.2F,
+                                                  .glow_bloom = 0.1F,
+                                                  .glow_hdr_threshold = 0.8F,
+                                                  .glow_hdr_scale = 2.0F,
+                                                  .glow_hdr_luminance_cap = 10.0F,
+                                                  .auto_exposure = false,
+                                                  .auto_exposure_scale = 0.5F};
+                    const detail::ForwardPostUniforms no_exp_h = detail::forward_post_uniforms(
+                        no_exp_post, kind, tw, th, sw, sh, 0, 0, true);
+                    const detail::ForwardPostUniforms no_exp_v = detail::forward_post_uniforms(
+                        no_exp_post, kind, tw, th, sw, sh, 0, 0, false);
+                    detail::HdrImage no_exp_mid;
+                    detail::HdrImage no_exp_out;
+                    detail::run_forward_glow_pass(no_exp_h, src, no_exp_mid, 1.0F);
+                    detail::run_forward_glow_pass(no_exp_v, no_exp_mid, no_exp_out, 1.0F);
+                    CHECK(out.pixels == no_exp_out.pixels);
+                }
             }
         }
     }
+}
+
+TEST_CASE("separable glow preserves chromatic precision on extreme HDR patches and dark pixels") {
+    constexpr std::array<float, 5> kWeights{0.2024F, 0.1790F, 0.1240F, 0.0672F, 0.0285F};
+    constexpr std::array<int, 9> kTaps{0, 1, 2, 3, -1, -2, -3, 4, -4};
+    const auto kernel = [&](int offset) {
+        return kWeights.at(static_cast<std::size_t>(std::abs(offset)));
+    };
+    const auto smooth = [](float low, float high, float x) {
+        const float t = std::clamp((x - low) / (high - low), 0.0F, 1.0F);
+        return t * t * (3.0F - (2.0F * t));
+    };
+    const auto ref_2d_exact = [&](const detail::ForwardPostUniforms& uni,
+                                  const detail::HdrImage& src) {
+        const auto tw = static_cast<std::uint32_t>(uni.target[0]);
+        const auto th = static_cast<std::uint32_t>(uni.target[1]);
+        const float cap = uni.glow_first[1];
+        const float scale = 1.0F / std::max(cap, 6.0F);
+        const auto luma_w = [&](const std::array<double, 3>& c) {
+            return (c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114) * static_cast<double>(scale);
+        };
+        const auto load = [&](int x, int y) {
+            const auto col =
+                static_cast<std::size_t>(std::clamp(x, 0, static_cast<int>(src.width) - 1));
+            const auto row =
+                static_cast<std::size_t>(std::clamp(y, 0, static_cast<int>(src.height) - 1));
+            const std::size_t at = ((row * src.width) + col) * 4;
+            return std::array<double, 3>{src.pixels[at], src.pixels[at + 1], src.pixels[at + 2]};
+        };
+        detail::HdrImage out{
+            .width = tw, .height = th, .pixels = std::vector<float>(std::size_t{tw} * th * 4)};
+        for (std::uint32_t y = 0; y < th; ++y) {
+            for (std::uint32_t x = 0; x < tw; ++x) {
+                std::array<double, 3> sum{};
+                for (const int dy : kTaps) {
+                    const double wy = kernel(dy);
+                    const int sy = static_cast<int>(y) + dy;
+                    for (const int dx : kTaps) {
+                        const double wx = kernel(dx);
+                        const int sx = static_cast<int>(x) + dx;
+                        const auto s = load(sx, sy);
+                        const double inv = 1.0 / (1.0 + luma_w(s));
+                        for (std::size_t c = 0; c < 3; ++c) {
+                            sum.at(c) += s.at(c) * inv * wx * wy;
+                        }
+                    }
+                }
+                const double denom = 1.0 - luma_w(sum);
+                std::array<float, 3> rgb{};
+                for (std::size_t c = 0; c < 3; ++c) {
+                    rgb.at(c) =
+                        static_cast<float>(sum.at(c) / denom) * uni.glow[0] * uni.glow_first[0];
+                }
+                const float brightest = std::max(rgb[0], std::max(rgb[1], rgb[2]));
+                const float feedback = std::max(
+                    smooth(uni.glow[2], uni.glow[2] + uni.glow[3], brightest), uni.glow[1]);
+                const std::size_t at = ((std::size_t{y} * tw) + x) * 4;
+                for (std::size_t c = 0; c < 3; ++c) {
+                    out.pixels[at + c] = std::min(rgb.at(c) * feedback, cap);
+                }
+                out.pixels[at + 3] = 1.0F;
+            }
+        }
+        return out;
+    };
+    const auto make_image = [](std::uint32_t w, std::uint32_t h, const std::array<float, 3>& fill) {
+        detail::HdrImage img{
+            .width = w, .height = h, .pixels = std::vector<float>(std::size_t{w} * h * 4)};
+        for (std::size_t p = 0; p < std::size_t{w} * h; ++p) {
+            img.pixels[p * 4] = fill[0];
+            img.pixels[p * 4 + 1] = fill[1];
+            img.pixels[p * 4 + 2] = fill[2];
+            img.pixels[p * 4 + 3] = 1.0F;
+        }
+        return img;
+    };
+    constexpr std::uint32_t kSize = 12;
+    const PostProcess post{.glow = true,
+                           .glow_strength = 1.0F,
+                           .glow_bloom = 0.0F,
+                           .glow_hdr_threshold = 1.0F,
+                           .glow_hdr_scale = 2.0F,
+                           .glow_hdr_luminance_cap = 12.0F,
+                           .auto_exposure = false};
+    const detail::ForwardPostUniforms h_uni = detail::forward_post_uniforms(
+        post, detail::ForwardPass::GlowFirst, kSize, kSize, kSize, kSize, 0, 0, true);
+    const detail::ForwardPostUniforms v_uni = detail::forward_post_uniforms(
+        post, detail::ForwardPass::GlowFirst, kSize, kSize, kSize, kSize, 0, 0, false);
+
+    detail::HdrImage spike = make_image(kSize, kSize, {0.0F, 0.0F, 0.0F});
+    const std::size_t center = ((std::size_t{kSize / 2} * kSize) + (kSize / 2)) * 4;
+    spike.pixels[center] = 65504.0F;
+    spike.pixels[center + 1] = 1.0F;
+    spike.pixels[center + 2] = 1.0F;
+
+    const std::array<std::pair<const char*, detail::HdrImage>, 5> cases{{
+        {"red_patch", make_image(kSize, kSize, {65504.0F, 1.0F, 1.0F})},
+        {"green_patch", make_image(kSize, kSize, {1.0F, 65504.0F, 1.0F})},
+        {"isolated_spike", spike},
+        {"black", make_image(kSize, kSize, {0.0F, 0.0F, 0.0F})},
+        {"near_black", make_image(kSize, kSize, {1e-4F, 2e-4F, 3e-4F})},
+    }};
+    for (const auto& [name, src] : cases) {
+        CAPTURE(name);
+        detail::HdrImage mid;
+        detail::HdrImage out;
+        detail::run_forward_glow_pass(h_uni, src, mid, 1.0F);
+        detail::run_forward_glow_pass(v_uni, mid, out, 1.0F);
+        for (const float v : mid.pixels) {
+            CHECK(std::isfinite(v));
+        }
+        for (const float v : out.pixels) {
+            CHECK(std::isfinite(v));
+        }
+        const detail::HdrImage exact = ref_2d_exact(v_uni, src);
+        float max_err = 0.0F;
+        for (std::size_t i = 0; i < exact.pixels.size(); ++i) {
+            const float err = std::abs(out.pixels[i] - exact.pixels[i]);
+            const float tol = std::max(1e-3F, std::abs(exact.pixels[i]) * 0.01F);
+            max_err = std::max(max_err, err);
+            CHECK(err <= tol);
+        }
+        CAPTURE(max_err);
+        for (std::size_t p = 0; p < std::size_t{kSize} * kSize; ++p) {
+            CHECK(out.pixels[p * 4 + 3] == 1.0F);
+        }
+    }
+}
+
+TEST_CASE("separable glow centers collapsed singleton axes with analytic values") {
+    constexpr double kS = 0.2024 + 2.0 * (0.1790 + 0.1240 + 0.0672 + 0.0285);
+    constexpr double kS2 = kS * kS;
+    const auto make_stripe = [](std::uint32_t w, std::uint32_t h, bool along_x,
+                                std::span<const float> vals) {
+        detail::HdrImage img{
+            .width = w, .height = h, .pixels = std::vector<float>(std::size_t{w} * h * 4)};
+        for (std::uint32_t y = 0; y < h; ++y) {
+            for (std::uint32_t x = 0; x < w; ++x) {
+                const float v = vals[along_x ? x : y];
+                const std::size_t at = ((std::size_t{y} * w) + x) * 4;
+                img.pixels[at] = v;
+                img.pixels[at + 1] = v;
+                img.pixels[at + 2] = v;
+                img.pixels[at + 3] = 1.0F;
+            }
+        }
+        return img;
+    };
+    const PostProcess post{.glow = true,
+                           .glow_strength = 1.0F,
+                           .glow_bloom = 1.0F,
+                           .glow_hdr_threshold = 0.0F,
+                           .glow_hdr_scale = 1.0F,
+                           .glow_hdr_luminance_cap = 12.0F,
+                           .auto_exposure = false};
+    const auto run_pair = [&](detail::ForwardPass kind, const detail::HdrImage& src,
+                              std::uint32_t tw, std::uint32_t th) {
+        const detail::ForwardPostUniforms h_uni =
+            detail::forward_post_uniforms(post, kind, tw, th, src.width, src.height, 0, 0, true);
+        const detail::ForwardPostUniforms v_uni =
+            detail::forward_post_uniforms(post, kind, tw, th, src.width, src.height, 0, 0, false);
+        detail::HdrImage mid;
+        detail::HdrImage out;
+        detail::run_forward_glow_pass(h_uni, src, mid, 1.0F);
+        detail::run_forward_glow_pass(v_uni, mid, out, 1.0F);
+        return out;
+    };
+
+    const std::array<float, 2> two{0.0F, 1.0F};
+    const std::array<float, 3> three{0.0F, 1.0F, 2.0F};
+    const auto expected_first = [&](double val) {
+        const double inv = 1.0 / (1.0 + (val / 12.0));
+        return static_cast<float>((kS2 * val * inv) / ((kS2 * inv) + (1.0 - kS2)));
+    };
+    const auto check_all = [&](const detail::HdrImage& out, float expected) {
+        REQUIRE(out.width * out.height == 3U);
+        for (std::size_t p = 0; p < 3; ++p) {
+            CHECK(out.pixels[p * 4] == doctest::Approx(expected).epsilon(1e-3));
+            CHECK(out.pixels[p * 4 + 1] == doctest::Approx(expected).epsilon(1e-3));
+            CHECK(out.pixels[p * 4 + 2] == doctest::Approx(expected).epsilon(1e-3));
+            CHECK(out.pixels[p * 4 + 3] == 1.0F);
+        }
+    };
+
+    check_all(run_pair(detail::ForwardPass::GlowNext, make_stripe(2, 6, true, two), 1, 3),
+              static_cast<float>(0.5 * kS2));
+    check_all(run_pair(detail::ForwardPass::GlowNext, make_stripe(6, 2, false, two), 3, 1),
+              static_cast<float>(0.5 * kS2));
+    check_all(run_pair(detail::ForwardPass::GlowFirst, make_stripe(2, 6, true, two), 1, 3),
+              expected_first(0.5));
+    check_all(run_pair(detail::ForwardPass::GlowFirst, make_stripe(6, 2, false, two), 3, 1),
+              expected_first(0.5));
+
+    check_all(run_pair(detail::ForwardPass::GlowNext, make_stripe(3, 6, true, three), 1, 3),
+              static_cast<float>(1.0 * kS2));
+    check_all(run_pair(detail::ForwardPass::GlowNext, make_stripe(6, 3, false, three), 3, 1),
+              static_cast<float>(1.0 * kS2));
+    check_all(run_pair(detail::ForwardPass::GlowFirst, make_stripe(3, 6, true, three), 1, 3),
+              expected_first(1.0));
+    check_all(run_pair(detail::ForwardPass::GlowFirst, make_stripe(6, 3, false, three), 3, 1),
+              expected_first(1.0));
 }
 
 TEST_CASE("GPUs match software separable glow across even and odd frame sizes") {
@@ -1115,9 +1342,10 @@ TEST_CASE("GPUs match software separable glow across even and odd frame sizes") 
                            .glow_strength = 1.2F,
                            .glow_bloom = 0.1F,
                            .glow_hdr_threshold = 0.6F};
+    const PostProcess no_glow{.glow = false};
     const render::Color clear{0.05F, 0.1F, 0.15F, 1.0F};
-    const std::array<std::pair<std::uint32_t, std::uint32_t>, 6> sizes{
-        {{32, 32}, {20, 12}, {10, 10}, {14, 18}, {2, 6}, {6, 2}}};
+    const std::array<std::pair<std::uint32_t, std::uint32_t>, 7> sizes{
+        {{32, 32}, {20, 12}, {10, 10}, {14, 18}, {2, 6}, {6, 2}, {11, 13}}};
     for (const auto& [w, h] : sizes) {
         CAPTURE(w);
         CAPTURE(h);
@@ -1125,4 +1353,25 @@ TEST_CASE("GPUs match software separable glow across even and odd frame sizes") 
         const Image actual = draw_size(*gpu, post, kBright, clear, w, h);
         CHECK(difference(actual, expected) <= 3);
     }
+
+    const Material3D asymmetric{.albedo = {0.0F, 0.0F, 0.0F, 1.0F},
+                                .emission = {1.0F, 0.45F, 0.15F},
+                                .emission_energy = 1.6F};
+    const Image asym_sw =
+        draw_size(*software, post, asymmetric, {0.08F, 0.12F, 0.18F, 1.0F}, 32, 32);
+    const Image asym_gpu = draw_size(*gpu, post, asymmetric, {0.08F, 0.12F, 0.18F, 1.0F}, 32, 32);
+    CHECK(difference(asym_gpu, asym_sw) <= 3);
+
+    const Image off_sw = draw_size(*software, no_glow, kBright, {0.05F, 0.1F, 0.15F, 1.0F}, 32, 32);
+    const Image on_sw = draw_size(*software, post, kBright, {0.05F, 0.1F, 0.15F, 1.0F}, 32, 32);
+    const Image on_gpu = draw_size(*gpu, post, kBright, {0.05F, 0.1F, 0.15F, 1.0F}, 32, 32);
+    CHECK(pixel(on_sw, 4, 4)[0] > pixel(off_sw, 4, 4)[0]);
+    CHECK(pixel(on_gpu, 4, 4)[0] > pixel(off_sw, 4, 4)[0]);
+
+    PostProcess exposed = post;
+    exposed.auto_exposure = true;
+    exposed.auto_exposure_scale = 0.5F;
+    const Image exp_sw = draw_size(*software, exposed, kBright, clear, 32, 32);
+    const Image exp_gpu = draw_size(*gpu, exposed, kBright, clear, 32, 32);
+    CHECK(difference(exp_gpu, exp_sw) <= 3);
 }
