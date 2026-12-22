@@ -387,6 +387,8 @@ public:
     [[nodiscard]] bool is_paused(PlaybackId id) const;
     [[nodiscard]] double position(PlaybackId id) const;
     void take_clip_changes(PlaybackId id, std::vector<ClipChange>& changes);
+    void retain_clip_changes(PlaybackId id);
+    void discard_clip_changes(PlaybackId id);
     [[nodiscard]] Playback* playback(PlaybackId id);
     [[nodiscard]] const Playback* playback(PlaybackId id) const;
     [[nodiscard]] std::size_t playback_count() const;
@@ -469,7 +471,6 @@ private:
     std::atomic<SpeakerMode> speakers_;
     std::atomic<bool> real_time_{false};
     std::atomic<std::uint64_t> rt_consumer_token_{0};
-    std::atomic<std::uint64_t> next_consumer_token_{1};
     BusLayout layout_;
     std::atomic<std::uint64_t> mixed_frames_{0};
     BusListener bus_listener_;

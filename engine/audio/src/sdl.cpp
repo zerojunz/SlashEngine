@@ -325,6 +325,22 @@ struct SdlTestHooksAccess {
                                 int additional_amount) noexcept {
         SdlOutput::audio_callback(&output, stream, additional_amount, additional_amount);
     }
+    static Result<std::unique_ptr<SdlOutput>> open_isolated(Server& server, SpeakerMode speakers) {
+        const std::uint64_t token = server.bind_consumer();
+        if (token == 0U) {
+            return make_error(ErrorCode::InvalidArgument, "audio server already has a consumer");
+        }
+        static_cast<void>(server.set_speaker_mode(speakers));
+        std::unique_ptr<SdlOutput> output(new SdlOutput());
+        output->server_ = &server;
+        output->consumer_token_ = token;
+        output->device_speakers_ = speakers;
+        output->stream_speakers_ = speakers;
+        output->pull_mode_ = true;
+        output->pull_chunk_.resize(static_cast<std::size_t>(Server::kMixStep) * kMaxChannels);
+        output->pull_expanded_.resize(static_cast<std::size_t>(Server::kMixStep) * kMaxChannels);
+        return output;
+    }
 };
 namespace detail {
 void convert_speaker_frames_for_testing(std::span<const Frame> src, SpeakerMode src_mode,
@@ -345,6 +361,10 @@ void set_sdl_fail_put_for_testing(bool fail) noexcept {
 void invoke_sdl_audio_callback_for_testing(SdlOutput& output, SDL_AudioStream* stream,
                                            int additional_amount) noexcept {
     SdlTestHooksAccess::invoke_callback(output, stream, additional_amount);
+}
+Result<std::unique_ptr<SdlOutput>> open_sdl_output_isolated_for_testing(Server& server,
+                                                                        SpeakerMode speakers) {
+    return SdlTestHooksAccess::open_isolated(server, speakers);
 }
 }
 #endif

@@ -25,6 +25,8 @@ thread_local void (*g_generator_stage_hook)(void*, int) = nullptr;
 thread_local void* g_generator_stage_ctx = nullptr;
 thread_local void (*g_generator_start_hook)(void*) = nullptr;
 thread_local void* g_generator_start_ctx = nullptr;
+thread_local void (*g_poly_before_dequeue_hook)(void*) = nullptr;
+thread_local void* g_poly_before_dequeue_ctx = nullptr;
 thread_local void (*g_microphone_refill_hook)(void*) = nullptr;
 thread_local void* g_microphone_refill_ctx = nullptr;
 #endif
@@ -446,24 +448,27 @@ public:
             }
             const bool was_active = (cur & kActiveBit) != 0U;
             const std::uint8_t slot = slot_of(cur);
-            if (was_active && !staged_refill_active_[slot].load(std::memory_order_acquire)) {
+            const std::uint64_t clear_ep = cur >> kClearEpochShift;
+            const std::uint64_t start_ep = next_start_epoch(cur);
+            const std::uint64_t cur_pos_ep = pos_epoch_of(cur);
+            const bool staged = cur_pos_ep != 0U && staged_refill_token_[slot].load(
+                                                        std::memory_order_acquire) == cur_pos_ep;
+            PrimeAction action = PrimeAction::ClearResampler;
+            std::size_t begin = 0;
+            std::size_t end = 0;
+            if (staged) {
+                action = PrimeAction::KeepStaged;
+            } else if (was_active) {
+                action = PrimeAction::PrimeRange;
                 const SpscRing<Frame>& ring = rings_[slot];
                 const std::size_t head = ring.write_cursor();
                 const std::size_t tail = ring.read_cursor();
-                std::size_t p = prime_cursor_[slot].load(std::memory_order_acquire);
-                const std::size_t base = p > tail ? p : tail;
-                const std::size_t unprimed = head > base ? head - base : 0;
-                const std::size_t add = std::min<std::size_t>(kPrimeCap, unprimed);
-                if (add > 0) {
-                    const std::size_t desired = base + add;
-                    while (p < desired &&
-                           !prime_cursor_[slot].compare_exchange_weak(
-                               p, desired, std::memory_order_release, std::memory_order_acquire)) {
-                    }
-                }
+                const std::size_t prev_end = prime_end_[slot].load(std::memory_order_acquire);
+                begin = prev_end > tail ? prev_end : tail;
+                const std::size_t unprimed = head > begin ? head - begin : 0;
+                end = begin + std::min<std::size_t>(kPrimeCap, unprimed);
             }
-            const std::uint64_t clear_ep = cur >> kClearEpochShift;
-            const std::uint64_t start_ep = next_start_epoch(cur);
+            store_prime_range(slot, action, begin, end, start_ep);
             const std::uint64_t keep_flags = cur & (kSlotBit | kServerOwnedBit);
             const std::uint64_t next = (clear_ep << kClearEpochShift) |
                                        (start_ep << kStartEpochShift) | keep_flags | kActiveBit;
@@ -474,6 +479,9 @@ public:
 #endif
             if (control_.compare_exchange_weak(cur, next, std::memory_order_seq_cst,
                                                std::memory_order_acquire)) {
+                if (action == PrimeAction::PrimeRange) {
+                    prime_end_[slot].store(end, std::memory_order_release);
+                }
                 return;
             }
         }
@@ -572,34 +580,35 @@ public:
         produced_epoch_ = clear_ep;
         if (clear_ep != applied_clear_epoch_) {
             clear_resample_state();
-            has_staged_refill_ = false;
             applied_clear_epoch_ = clear_ep;
         }
         if (start_ep != applied_start_epoch_) {
-            if (!has_staged_refill_) {
-                const std::size_t target_prime =
-                    prime_cursor_[pinned_slot_].load(std::memory_order_acquire);
+            const PrimeRange range = load_prime_range(pinned_slot_);
+            if (!range.valid || range.gen != start_ep) {
+                std::fill_n(buffer, frames, Frame{});
+                return frames;
+            }
+            if (range.action == PrimeAction::ClearResampler) {
+                clear_resample_state();
+            } else if (range.action == PrimeAction::PrimeRange) {
                 std::size_t tail = rings_[pinned_slot_].read_cursor();
-                bool primed_any = false;
-                while (tail < target_prime) {
-                    const std::size_t chunk = std::min<std::size_t>(kPrimeCap, target_prime - tail);
+                while (tail < range.begin) {
+                    const std::size_t chunk = std::min<std::size_t>(kPrimeCap, range.begin - tail);
+                    const std::size_t got =
+                        rings_[pinned_slot_].pop(std::span<Frame>(discard_buf_.data(), chunk));
+                    if (got == 0) {
+                        break;
+                    }
+                    tail += got;
+                }
+                if (range.end <= range.begin) {
+                    clear_resample_state();
+                } else {
                     priming_ = true;
-                    prime_limit_ = chunk;
+                    prime_limit_ = std::min<std::size_t>(kPrimeCap, range.end - range.begin);
                     begin_resample();
                     prime_limit_ = 0;
                     priming_ = false;
-                    primed_any = true;
-                    const std::size_t next_tail = rings_[pinned_slot_].read_cursor();
-                    if (next_tail <= tail) {
-                        break;
-                    }
-                    tail = next_tail;
-                }
-                if (!primed_any) {
-                    clear_resample_state();
-                } else {
-                    has_staged_refill_ = true;
-                    staged_refill_active_[pinned_slot_].store(true, std::memory_order_release);
                 }
             }
             applied_start_epoch_ = start_ep;
@@ -655,8 +664,9 @@ public:
                                            ? static_cast<std::uint8_t>(slot_of(in_flight) ^ 1U)
                                            : static_cast<std::uint8_t>(slot_of(cur) ^ 1U);
         rings_[next_slot].reset_quiescent();
-        prime_cursor_[next_slot].store(0, std::memory_order_relaxed);
-        staged_refill_active_[next_slot].store(false, std::memory_order_relaxed);
+        prime_end_[next_slot].store(0, std::memory_order_relaxed);
+        staged_refill_token_[next_slot].store(0, std::memory_order_relaxed);
+        clear_prime_range(next_slot);
         producer_slot_.store(next_slot, std::memory_order_release);
         for (;;) {
             if ((cur & kActiveBit) != 0U || (cur & kServerRetiredMask) == kServerRetiredMask) {
@@ -693,8 +703,12 @@ protected:
             }
             return frames;
         }
-        has_staged_refill_ = true;
-        staged_refill_active_[pinned_slot_].store(true, std::memory_order_release);
+#ifdef SLASH_AUDIO_TEST_HOOKS
+        if (g_generator_stage_hook != nullptr) {
+            g_generator_stage_hook(g_generator_stage_ctx, 6);
+        }
+#endif
+        staged_refill_token_[pinned_slot_].store(pinned_pos_epoch_, std::memory_order_release);
         if (got < static_cast<std::size_t>(frames)) {
             std::fill(buffer + static_cast<std::ptrdiff_t>(got), buffer + frames, Frame{});
             if (control_.load(std::memory_order_relaxed) == pinned_control_) {
@@ -810,18 +824,84 @@ private:
         const SpscRing<Frame>& ring = rings_[slot];
         const std::size_t head = ring.write_cursor();
         const std::size_t tail = ring.read_cursor();
-        const std::size_t prime_cur = prime_cursor_[slot].load(std::memory_order_acquire);
-        const std::size_t effective_tail = prime_cur > tail ? prime_cur : tail;
+        const std::size_t prime_end = prime_end_[slot].load(std::memory_order_acquire);
+        const std::size_t effective_tail = prime_end > tail ? prime_end : tail;
         const std::size_t used = head > effective_tail ? head - effective_tail : 0;
         const std::size_t logical_free = used >= max_frames_ ? 0 : (max_frames_ - used);
         const std::size_t phys_free = ring.available_write();
         return static_cast<int>(std::min(logical_free, phys_free));
     }
 
+    enum class PrimeAction : std::uint8_t {
+        KeepStaged = 0,
+        ClearResampler = 1,
+        PrimeRange = 2,
+    };
+
+    struct PrimeState {
+        std::atomic<std::uint64_t> seq{0};
+        std::atomic<std::uint64_t> gen{0};
+        std::atomic<std::uint64_t> action{0};
+        std::atomic<std::size_t> begin{0};
+        std::atomic<std::size_t> end{0};
+    };
+
+    struct PrimeRange {
+        bool valid = false;
+        std::uint64_t gen = 0;
+        PrimeAction action = PrimeAction::KeepStaged;
+        std::size_t begin = 0;
+        std::size_t end = 0;
+    };
+
+    void store_prime_range(std::uint8_t slot, PrimeAction action, std::size_t begin,
+                           std::size_t end, std::uint64_t gen) noexcept {
+        PrimeState& ps = prime_state_[slot];
+        const std::uint64_t s = ps.seq.load(std::memory_order_relaxed);
+        ps.seq.store(s + 1U, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        ps.gen.store(gen, std::memory_order_relaxed);
+        ps.action.store(static_cast<std::uint64_t>(action), std::memory_order_relaxed);
+        ps.begin.store(begin, std::memory_order_relaxed);
+        ps.end.store(end, std::memory_order_relaxed);
+        const std::uint64_t next_s = (s + 2U) == 0U ? 2U : (s + 2U);
+        ps.seq.store(next_s, std::memory_order_release);
+    }
+
+    void clear_prime_range(std::uint8_t slot) noexcept {
+        PrimeState& ps = prime_state_[slot];
+        ps.seq.store(0, std::memory_order_relaxed);
+        ps.gen.store(0, std::memory_order_relaxed);
+        ps.action.store(0, std::memory_order_relaxed);
+        ps.begin.store(0, std::memory_order_relaxed);
+        ps.end.store(0, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] PrimeRange load_prime_range(std::uint8_t slot) const noexcept {
+        const PrimeState& ps = prime_state_[slot];
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const std::uint64_t s1 = ps.seq.load(std::memory_order_acquire);
+            if (s1 == 0U || (s1 & 1U) != 0U) {
+                continue;
+            }
+            const std::uint64_t gen = ps.gen.load(std::memory_order_relaxed);
+            const auto action = static_cast<PrimeAction>(ps.action.load(std::memory_order_relaxed));
+            const std::size_t begin = ps.begin.load(std::memory_order_relaxed);
+            const std::size_t end = ps.end.load(std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (ps.seq.load(std::memory_order_relaxed) == s1) {
+                return {.valid = true, .gen = gen, .action = action, .begin = begin, .end = end};
+            }
+        }
+        return {};
+    }
+
     std::size_t max_frames_ = 0;
     std::array<SpscRing<Frame>, 2> rings_;
-    std::array<std::atomic<std::size_t>, 2> prime_cursor_{};
-    std::array<std::atomic<bool>, 2> staged_refill_active_{};
+    std::array<std::atomic<std::size_t>, 2> prime_end_{};
+    std::array<std::atomic<std::uint64_t>, 2> staged_refill_token_{};
+    std::array<PrimeState, 2> prime_state_{};
+    std::array<Frame, kPrimeCap> discard_buf_{};
     std::atomic<std::uint64_t> control_{0};
     std::atomic<std::uint64_t> mixer_guard_{0};
     std::atomic<std::uint8_t> producer_slot_{0};
@@ -839,7 +919,6 @@ private:
     std::uint64_t pinned_skips_epoch_ = 0;
     std::uint64_t last_short_control_ = kActiveBit;
     std::uint8_t pinned_slot_ = 0;
-    bool has_staged_refill_ = false;
     bool priming_ = false;
     std::size_t prime_limit_ = 0;
     float rate_;
@@ -1045,14 +1124,24 @@ public:
         const std::uint64_t cur_epoch = reset_epoch_.load(std::memory_order_acquire);
         if (cur_epoch != applied_reset_epoch_) {
             for (std::size_t si = 0; si < polyphony_; ++si) {
-                if (rt_slots_[si].child != nullptr || rt_slots_[si].active) {
+                if ((rt_slots_[si].child != nullptr || rt_slots_[si].active) &&
+                    rt_slots_[si].epoch < cur_epoch) {
                     retire_rt_slot(si);
                 }
             }
             applied_reset_epoch_ = cur_epoch;
         }
+#ifdef SLASH_AUDIO_TEST_HOOKS
+        if (g_poly_before_dequeue_hook != nullptr) {
+            g_poly_before_dequeue_hook(g_poly_before_dequeue_ctx);
+        }
+#endif
         PolyCommand cmd;
-        while (cmd_queue_.try_pop(cmd)) {
+        while (cmd_queue_.try_peek(cmd)) {
+            if (cmd.child != nullptr && cmd.slot < polyphony_ && cmd.epoch > cur_epoch) {
+                break;
+            }
+            static_cast<void>(cmd_queue_.try_pop(cmd));
             if (cmd.child == nullptr || cmd.slot >= polyphony_ || cmd.epoch < cur_epoch) {
                 if (cmd.child != nullptr) {
                     emit_retire(cmd.child);
@@ -1066,6 +1155,7 @@ public:
             slot.child = cmd.child;
             slot.play_offset = cmd.play_offset;
             slot.id = cmd.id;
+            slot.epoch = cmd.epoch;
             slot.pending_play = true;
             slot.active = true;
         }
@@ -1254,6 +1344,7 @@ private:
     struct RtSlot {
         PolyChild* child = nullptr;
         double play_offset = 0.0;
+        std::uint64_t epoch = 0;
         std::uint32_t id = 0;
         bool pending_play = false;
         bool active = false;
@@ -1304,6 +1395,7 @@ private:
         slot.active = false;
         slot.pending_play = false;
         slot.id = 0;
+        slot.epoch = 0;
         std::uint64_t expected = pack_status(id, true);
         static_cast<void>(shared_slots_[index].published.compare_exchange_strong(
             expected, pack_status(id, false), std::memory_order_release,
@@ -1694,6 +1786,10 @@ void set_generator_stage_hook_for_testing(void (*fn)(void*, int), void* ctx) noe
 void set_generator_start_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_generator_start_hook = fn;
     g_generator_start_ctx = ctx;
+}
+void set_poly_before_dequeue_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
+    g_poly_before_dequeue_hook = fn;
+    g_poly_before_dequeue_ctx = ctx;
 }
 void set_microphone_refill_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_microphone_refill_hook = fn;
