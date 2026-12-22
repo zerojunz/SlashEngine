@@ -1930,7 +1930,7 @@ constexpr unsigned kRecordGenShift = 2U;
 }
 
 void RecordInstance::process(const Frame* src, Frame* dst, int frames) {
-    process_impl(src, dst, frames, [] {}, [](std::size_t) {});
+    process_impl(src, dst, frames, [] {}, [] {}, [] {}, [](std::size_t) {});
 }
 
 std::size_t RecordInstance::ring_available_read() const noexcept {

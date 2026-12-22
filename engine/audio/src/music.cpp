@@ -74,8 +74,10 @@ struct InteractiveChangeEvent {
 
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 
+#ifdef SLASH_AUDIO_TEST_HOOKS
 thread_local void (*g_interactive_exchange_hook)(void*) = nullptr;
 thread_local void* g_interactive_exchange_ctx = nullptr;
+#endif
 
 [[nodiscard]] constexpr std::uint64_t pack_switch_mail(std::uint32_t version,
                                                        std::uint32_t code) noexcept {
@@ -84,10 +86,6 @@ thread_local void* g_interactive_exchange_ctx = nullptr;
 
 [[nodiscard]] constexpr std::uint32_t mail_code(std::uint64_t mail) noexcept {
     return static_cast<std::uint32_t>(mail & 0xFFFFFFFFU);
-}
-
-[[nodiscard]] constexpr std::uint32_t mail_version(std::uint64_t mail) noexcept {
-    return static_cast<std::uint32_t>(mail >> 32U);
 }
 
 [[nodiscard]] constexpr std::uint64_t pack_playlist_event(int index, int from) noexcept {
@@ -126,11 +124,10 @@ pack_interactive_word0(const InteractiveChangeEvent& e) noexcept {
     };
 }
 
-[[nodiscard]] constexpr std::uint64_t pack_query_state(int current, int queued,
-                                                       std::uint32_t acked_version = 0) noexcept {
+[[nodiscard]] constexpr std::uint64_t pack_query_state(int current, int queued) noexcept {
     const auto c = static_cast<std::uint64_t>(static_cast<std::uint16_t>(current + 1));
     const auto q = static_cast<std::uint64_t>(static_cast<std::uint16_t>(queued + 1));
-    return (static_cast<std::uint64_t>(acked_version) << 32U) | (q << 16U) | c;
+    return (q << 16U) | c;
 }
 
 [[nodiscard]] constexpr int unpack_query_current(std::uint64_t packed) noexcept {
@@ -609,8 +606,6 @@ public:
         }
         playback_current_ = -1;
         queued_ = -1;
-        acked_version_ = 0;
-        switch_mailbox_.store(0, std::memory_order_release);
         publish_query_state();
     }
 
@@ -626,10 +621,11 @@ public:
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
         const std::uint64_t mail = switch_mailbox_.load(std::memory_order_acquire);
         if (mail != 0U) {
+#ifdef SLASH_AUDIO_TEST_HOOKS
             if (g_interactive_exchange_hook != nullptr) {
                 g_interactive_exchange_hook(g_interactive_exchange_ctx);
             }
-            const std::uint32_t ver = mail_version(mail);
+#endif
             const std::uint32_t code = mail_code(mail);
             if (code >= 2U) {
                 const auto req = static_cast<int>(code - 2U);
@@ -637,7 +633,6 @@ public:
                     queue(req, false);
                 }
             }
-            acked_version_ = ver;
             publish_query_state();
             std::uint64_t expected = mail;
             static_cast<void>(switch_mailbox_.compare_exchange_strong(
@@ -661,16 +656,16 @@ public:
             return;
         }
         const std::string& clip = value.as_string();
-        std::uint32_t ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;
-        if (ver == 0U) {
-            ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;
-        }
         if (clip.empty()) {
-            switch_mailbox_.store(pack_switch_mail(ver, 1U), std::memory_order_release);
+            switch_mailbox_.store(0, std::memory_order_release);
             return;
         }
         for (int i = 0; i < clip_count(); ++i) {
             if (stream_->clips[static_cast<std::size_t>(i)].name == clip) {
+                std::uint32_t ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;
+                if (ver == 0U) {
+                    ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;
+                }
                 switch_mailbox_.store(pack_switch_mail(ver, static_cast<std::uint32_t>(i + 2)),
                                       std::memory_order_release);
                 return;
@@ -768,8 +763,7 @@ private:
         return queued != -1 ? queued : unpack_query_current(q);
     }
     void publish_query_state() noexcept {
-        query_state_.store(pack_query_state(playback_current_, queued_, acked_version_),
-                           std::memory_order_release);
+        query_state_.store(pack_query_state(playback_current_, queued_), std::memory_order_release);
     }
 
     void queue(int to_clip, bool is_auto_advance) {
@@ -1077,7 +1071,6 @@ private:
     std::atomic<std::uint64_t> query_state_{pack_query_state(-1, -1)};
     std::atomic<bool> active_{false};
     int return_memory_ = -1;
-    std::uint32_t acked_version_ = 0;
     std::atomic<std::uint32_t> req_version_{0};
     std::atomic<std::uint64_t> switch_mailbox_{0};
     std::int64_t mixed_frames_ = 0;
@@ -1101,12 +1094,14 @@ private:
 
 }
 
+#ifdef SLASH_AUDIO_TEST_HOOKS
 namespace detail {
 void set_interactive_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_interactive_exchange_hook = fn;
     g_interactive_exchange_ctx = ctx;
 }
 }
+#endif
 
 int transition_index(std::span<const StreamFile::Transition> transitions, int from, int to) {
     for (const auto& [want_from, want_to] :

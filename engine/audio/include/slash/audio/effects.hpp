@@ -7,6 +7,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -148,30 +149,26 @@ private:
         std::atomic<std::uint64_t> dropped{0};
     };
 
-    template <typename OnAdmitted, typename BeforePush>
-    void process_impl(const Frame* src, Frame* dst, int frames, OnAdmitted&& on_admitted,
+    template <typename BeforeGuard, typename BeforeValidate, typename OnAdmitted,
+              typename BeforePush>
+    void process_impl(const Frame* src, Frame* dst, int frames, BeforeGuard&& before_guard,
+                      BeforeValidate&& before_validate, OnAdmitted&& on_admitted,
                       BeforePush&& before_push) noexcept {
         std::copy_n(src, frames, dst);
         if (frames <= 0) {
             return;
         }
-        std::uint64_t cur = control_.load(std::memory_order_acquire);
+        const std::uint64_t cur = control_.load(std::memory_order_acquire);
         if ((cur & 1U) == 0U) {
             return;
         }
+        before_guard();
         producer_guard_.store(cur, std::memory_order_seq_cst);
+        before_validate();
         const std::uint64_t check = control_.load(std::memory_order_seq_cst);
         if (check != cur) {
-            if ((check & 1U) == 0U) {
-                producer_guard_.store(0, std::memory_order_release);
-                return;
-            }
-            cur = check;
-            producer_guard_.store(cur, std::memory_order_seq_cst);
-            if (control_.load(std::memory_order_seq_cst) != cur) {
-                producer_guard_.store(0, std::memory_order_release);
-                return;
-            }
+            producer_guard_.store(0, std::memory_order_release);
+            return;
         }
         on_admitted();
         TakeSlot& slot = slots_[(cur & 2U) != 0U ? 1U : 0U];

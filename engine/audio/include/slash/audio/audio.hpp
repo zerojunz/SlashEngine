@@ -355,11 +355,14 @@ public:
     using BusListener = std::function<void(int bus, int channel, std::span<const Frame> frames)>;
     void set_bus_listener(BusListener listener) { bus_listener_ = std::move(listener); }
 
+    enum class InputSnapshotStatus : std::uint8_t { Empty, Ok, Busy };
+
     struct InputSnapshot {
         std::uint64_t generation = 0;
         std::uint64_t recorded = 0;
         std::uint64_t base = 0;
         bool active = false;
+        InputSnapshotStatus status = InputSnapshotStatus::Empty;
     };
 
     void set_input_enabled(bool enabled);

@@ -2,6 +2,7 @@
 
 #include "slash/audio/audio.hpp"
 #include "slash/audio/sound_graph.hpp"
+#include "slash/audio/spsc_ring.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,6 +16,13 @@
 namespace slash::audio {
 
 namespace {
+
+#ifdef SLASH_AUDIO_TEST_HOOKS
+thread_local void (*g_generator_mix_hook)(void*, std::size_t) = nullptr;
+thread_local void* g_generator_mix_ctx = nullptr;
+thread_local void (*g_microphone_refill_hook)(void*) = nullptr;
+thread_local void* g_microphone_refill_ctx = nullptr;
+#endif
 
 float next_random(std::uint32_t& state) {
     state ^= state << 13U;
@@ -372,25 +380,37 @@ private:
     bool active_ = false;
 };
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 class GeneratorPlaybackImpl final : public Resampled, public GeneratorPlayback {
 public:
     GeneratorPlaybackImpl(float rate, std::size_t size, int mix_rate)
-        : Resampled(mix_rate), ring_(size), rate_(rate) {
+        : Resampled(mix_rate), rings_{SpscRing<Frame>(size), SpscRing<Frame>(size)},
+          max_frames_(rings_[0].capacity() > 0 ? rings_[0].capacity() - 1 : 0), rate_(rate) {
         static_assert(std::atomic<std::size_t>::is_always_lock_free);
         static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+        static_assert(std::atomic<std::uint8_t>::is_always_lock_free);
         static_assert(std::atomic<double>::is_always_lock_free);
     }
 
     void start(double /*from_seconds*/) override {
         skips_.store(0, std::memory_order_relaxed);
         mixed_.store(0.0, std::memory_order_relaxed);
-        const std::uint64_t next = start_epoch_.load(std::memory_order_relaxed) + 1U;
-        start_epoch_.store(next == 0U ? 1U : next, std::memory_order_release);
-        active_.store(true, std::memory_order_release);
+        std::uint64_t cur = control_.load(std::memory_order_acquire);
+        for (;;) {
+            const std::uint64_t next_epoch = next_epoch_value(cur);
+            const std::uint64_t next = (next_epoch << kEpochShift) | (cur & kSlotBit) | kActiveBit;
+            if (control_.compare_exchange_weak(cur, next, std::memory_order_seq_cst,
+                                               std::memory_order_acquire)) {
+                return;
+            }
+        }
     }
-    void stop() override { active_.store(false, std::memory_order_release); }
+    void stop() override { control_.fetch_and(~kActiveBit, std::memory_order_seq_cst); }
     [[nodiscard]] bool is_playing() const override {
-        return active_.load(std::memory_order_acquire);
+        return (control_.load(std::memory_order_acquire) & kActiveBit) != 0U;
     }
     [[nodiscard]] double position() const override {
         return mixed_.load(std::memory_order_relaxed);
@@ -399,23 +419,50 @@ public:
     [[nodiscard]] const GeneratorPlayback* generator() const override { return this; }
 
     int mix(Frame* buffer, float rate_scale, int frames) override {
-        const std::uint64_t mark = clear_mark_.load(std::memory_order_acquire);
-        const std::uint64_t mark_ep = mark >> 32U;
-        bool cleared = false;
-        if (mark_ep != applied_clear_epoch_) {
-            clear_resample_state();
-            const auto mark_pos = static_cast<std::uint32_t>(mark & 0xFFFFFFFFU);
-            read_state_.store((mark_ep << 32U) | mark_pos, std::memory_order_release);
-            applied_clear_epoch_ = mark_ep;
-            cleared = true;
+        if (frames <= 0) {
+            return 0;
         }
-        const std::uint64_t start_ep = start_epoch_.load(std::memory_order_acquire);
-        if (start_ep != applied_start_epoch_) {
-            if (!cleared) {
-                reset_resample_end();
+        std::uint64_t cur = control_.load(std::memory_order_acquire);
+        if ((cur & kActiveBit) == 0U) {
+            std::fill_n(buffer, frames, Frame{});
+            return std::min(frames, kStoppedMixLimit);
+        }
+        mixer_guard_.store(cur, std::memory_order_seq_cst);
+        std::uint64_t check = control_.load(std::memory_order_seq_cst);
+        if (check != cur) {
+            if ((check & kActiveBit) == 0U) {
+                mixer_guard_.store(0, std::memory_order_release);
+                std::fill_n(buffer, frames, Frame{});
+                return std::min(frames, kStoppedMixLimit);
             }
-            applied_start_epoch_ = start_ep;
+            cur = check;
+            mixer_guard_.store(cur, std::memory_order_seq_cst);
+            check = control_.load(std::memory_order_seq_cst);
+            if (check != cur) {
+                mixer_guard_.store(0, std::memory_order_release);
+                std::fill_n(buffer, frames, Frame{});
+                return (check & kActiveBit) == 0U ? std::min(frames, kStoppedMixLimit) : frames;
+            }
         }
+        struct GuardRelease {
+            explicit GuardRelease(std::atomic<std::uint64_t>& g) noexcept : guard(g) {}
+            ~GuardRelease() noexcept { guard.store(0, std::memory_order_release); }
+            GuardRelease(const GuardRelease&) = delete;
+            GuardRelease& operator=(const GuardRelease&) = delete;
+            GuardRelease(GuardRelease&&) = delete;
+            GuardRelease& operator=(GuardRelease&&) = delete;
+            std::atomic<std::uint64_t>& guard;
+        } const release_guard{mixer_guard_};
+
+        const std::uint64_t epoch = cur >> kEpochShift;
+        if (epoch != applied_epoch_) {
+            clear_resample_state();
+            mixed_.store(0.0, std::memory_order_relaxed);
+            skips_.store(0, std::memory_order_relaxed);
+            applied_epoch_ = epoch;
+        }
+        pinned_control_ = cur;
+        pinned_slot_ = slot_of(cur);
         return Resampled::mix(buffer, rate_scale, frames);
     }
 
@@ -423,101 +470,104 @@ public:
         if (space_left() < 1) {
             return false;
         }
-        write(std::span<const Frame>(&frame, 1));
-        return true;
+        return producer_ring().try_push(frame);
     }
     [[nodiscard]] bool can_push_buffer(int frames) const override { return space_left() >= frames; }
     bool push_buffer(std::span<const Frame> frames) override {
         if (static_cast<std::size_t>(space_left()) < frames.size()) {
             return false;
         }
-        write(frames);
-        return true;
+        return producer_ring().push(frames) == frames.size();
     }
     [[nodiscard]] int frames_available() const override { return space_left(); }
     [[nodiscard]] int skips() const override { return skips_.load(std::memory_order_relaxed); }
     void clear_buffer() override {
-        if (active_.load(std::memory_order_acquire)) {
+        const std::uint64_t cur = control_.load(std::memory_order_acquire);
+        if ((cur & kActiveBit) != 0U) {
             return;
         }
-        auto next_ep = static_cast<std::uint32_t>((clear_epoch_ + 1U) & 0xFFFFFFFFU);
-        if (next_ep == 0U) {
-            next_ep = 1U;
-        }
-        clear_epoch_ = next_ep;
-        const auto pos =
-            static_cast<std::uint32_t>(write_.load(std::memory_order_relaxed) % ring_.size());
-        clear_mark_.store((static_cast<std::uint64_t>(next_ep) << 32U) | pos,
-                          std::memory_order_release);
+        const std::uint64_t in_flight = mixer_guard_.load(std::memory_order_seq_cst);
+        const std::uint8_t next_slot = in_flight != 0U
+                                           ? static_cast<std::uint8_t>(slot_of(in_flight) ^ 1U)
+                                           : static_cast<std::uint8_t>(slot_of(cur) ^ 1U);
+        rings_[next_slot].reset_quiescent();
+        producer_slot_.store(next_slot, std::memory_order_release);
         mixed_.store(0.0, std::memory_order_relaxed);
+        const std::uint64_t next_epoch = next_epoch_value(cur);
+        const std::uint64_t next =
+            (next_epoch << kEpochShift) | (static_cast<std::uint64_t>(next_slot) << 1U);
+        control_.store(next, std::memory_order_seq_cst);
     }
 
 protected:
     int mix_internal(Frame* buffer, int frames) override {
-        if (!active_.load(std::memory_order_acquire)) {
-            return 0;
+        SpscRing<Frame>& ring = rings_[pinned_slot_];
+#ifdef SLASH_AUDIO_TEST_HOOKS
+        if (g_generator_mix_hook != nullptr) {
+            g_generator_mix_hook(g_generator_mix_ctx, ring.available_read());
         }
-        const std::uint64_t rs = read_state_.load(std::memory_order_relaxed);
-        const std::uint64_t rs_ep = rs >> 32U;
-        std::size_t read_pos = static_cast<std::size_t>(rs & 0xFFFFFFFFU) % ring_.size();
-        const std::size_t write_pos = write_.load(std::memory_order_acquire);
-        const int avail = static_cast<int>((write_pos + ring_.size() - read_pos) % ring_.size());
-        const int read_amount = std::min(avail, frames);
-        for (int i = 0; i < read_amount; ++i) {
-            buffer[i] = ring_[read_pos];
-            read_pos = (read_pos + 1) % ring_.size();
+#endif
+        const std::size_t got =
+            ring.pop(std::span<Frame>(buffer, static_cast<std::size_t>(frames)));
+        if (got < static_cast<std::size_t>(frames)) {
+            std::fill(buffer + static_cast<std::ptrdiff_t>(got), buffer + frames, Frame{});
+            if (control_.load(std::memory_order_relaxed) == pinned_control_) {
+                skips_.fetch_add(1, std::memory_order_relaxed);
+            }
         }
-        if (read_amount > 0) {
-            read_state_.store((rs_ep << 32U) | static_cast<std::uint32_t>(read_pos),
-                              std::memory_order_release);
+        if (control_.load(std::memory_order_relaxed) == pinned_control_) {
+            mixed_.store(mixed_.load(std::memory_order_relaxed) +
+                             static_cast<float>(frames) / rate_,
+                         std::memory_order_relaxed);
         }
-        if (read_amount < frames) {
-            std::fill(buffer + read_amount, buffer + frames, Frame{});
-            skips_.fetch_add(1, std::memory_order_relaxed);
-        }
-        mixed_.store(mixed_.load(std::memory_order_relaxed) + static_cast<float>(frames) / rate_,
-                     std::memory_order_relaxed);
         return frames;
     }
     [[nodiscard]] float stream_rate() const override { return rate_; }
 
 private:
-    [[nodiscard]] int space_left() const {
-        return static_cast<int>(ring_.size()) - data_left() - 1;
-    }
-    [[nodiscard]] int data_left() const {
-        const std::uint64_t mark = clear_mark_.load(std::memory_order_acquire);
-        const std::uint64_t mark_ep = mark >> 32U;
-        const std::uint64_t rs = read_state_.load(std::memory_order_acquire);
-        const std::size_t read_pos = (rs >> 32U) == mark_ep
-                                         ? static_cast<std::size_t>(rs & 0xFFFFFFFFU)
-                                         : static_cast<std::size_t>(mark & 0xFFFFFFFFU);
-        const std::size_t write_pos = write_.load(std::memory_order_acquire);
-        return static_cast<int>((write_pos + ring_.size() - (read_pos % ring_.size())) %
-                                ring_.size());
-    }
-    void write(std::span<const Frame> frames) {
-        std::size_t write_pos = write_.load(std::memory_order_relaxed);
-        for (const Frame& frame : frames) {
-            ring_[write_pos] = frame;
-            write_pos = (write_pos + 1) % ring_.size();
-        }
-        write_.store(write_pos, std::memory_order_release);
+    static constexpr std::uint64_t kActiveBit = std::uint64_t{1};
+    static constexpr std::uint64_t kSlotBit = std::uint64_t{2};
+    static constexpr unsigned kEpochShift = 2U;
+    static constexpr std::uint64_t kEpochMask = (std::uint64_t{1} << (64U - kEpochShift)) - 1U;
+    static constexpr int kStoppedMixLimit = 128;
+
+    [[nodiscard]] static constexpr std::uint8_t slot_of(std::uint64_t control) noexcept {
+        return (control & kSlotBit) != 0U ? std::uint8_t{1} : std::uint8_t{0};
     }
 
-    std::vector<Frame> ring_;
-    std::atomic<std::uint64_t> clear_mark_{0};
-    std::atomic<std::uint64_t> read_state_{0};
-    std::atomic<std::uint64_t> start_epoch_{0};
-    std::atomic<std::size_t> write_{0};
-    std::uint64_t clear_epoch_ = 0;
-    std::uint64_t applied_clear_epoch_ = 0;
-    std::uint64_t applied_start_epoch_ = 0;
+    [[nodiscard]] static constexpr std::uint64_t next_epoch_value(std::uint64_t cur) noexcept {
+        const std::uint64_t next = ((cur >> kEpochShift) + 1U) & kEpochMask;
+        return next == 0U ? 1U : next;
+    }
+
+    [[nodiscard]] SpscRing<Frame>& producer_ring() noexcept {
+        return rings_[producer_slot_.load(std::memory_order_acquire)];
+    }
+
+    [[nodiscard]] const SpscRing<Frame>& producer_ring() const noexcept {
+        return rings_[producer_slot_.load(std::memory_order_acquire)];
+    }
+
+    [[nodiscard]] int space_left() const {
+        const std::size_t used = producer_ring().available_read();
+        return used >= max_frames_ ? 0 : static_cast<int>(max_frames_ - used);
+    }
+
+    std::array<SpscRing<Frame>, 2> rings_;
+    std::size_t max_frames_ = 0;
+    std::atomic<std::uint64_t> control_{0};
+    std::atomic<std::uint64_t> mixer_guard_{0};
+    std::atomic<std::uint8_t> producer_slot_{0};
+    std::uint64_t applied_epoch_ = 0;
+    std::uint64_t pinned_control_ = 0;
+    std::uint8_t pinned_slot_ = 0;
     std::atomic<double> mixed_{0.0};
     float rate_;
     std::atomic<int> skips_{0};
-    std::atomic<bool> active_{false};
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 class MicrophonePlayback final : public Resampled {
 public:
@@ -537,18 +587,35 @@ public:
         active_ = true;
         cursor_.reset();
         generation_.reset();
-        begin_resample();
+        needs_reset_ = false;
+        const Server::InputSnapshot snap = server_->input_snapshot();
+        active_epoch_ =
+            snap.active && snap.status == Server::InputSnapshotStatus::Ok ? snap.generation : 0U;
+        if (active_epoch_ == 0U) {
+            clear_resample_state();
+        } else {
+            begin_resample();
+        }
     }
     void stop() override { release(); }
     [[nodiscard]] bool is_playing() const override { return active_; }
     [[nodiscard]] double position() const override { return 0.0; }
 
     int mix(Frame* buffer, float rate_scale, int frames) override {
+        if (frames <= 0) {
+            return 0;
+        }
         if (!active_) {
+            std::fill_n(buffer, frames, Frame{});
             return 0;
         }
         const Server::InputSnapshot snap = server_->input_snapshot();
-        if (!snap.active || (generation_ && *generation_ != snap.generation)) {
+        if (snap.status == Server::InputSnapshotStatus::Busy) {
+            std::fill_n(buffer, frames, Frame{});
+            return frames;
+        }
+        if (needs_reset_ || !snap.active || (generation_ && *generation_ != snap.generation)) {
+            needs_reset_ = false;
             generation_.reset();
             cursor_.reset();
             clear_resample_state();
@@ -556,6 +623,13 @@ public:
                 std::fill_n(buffer, frames, Frame{});
                 return frames;
             }
+        }
+        if (snap.status == Server::InputSnapshotStatus::Ok) {
+            active_epoch_ = snap.generation;
+        } else {
+            active_epoch_ = 0U;
+            std::fill_n(buffer, frames, Frame{});
+            return frames;
         }
         return Resampled::mix(buffer, rate_scale, frames);
     }
@@ -566,13 +640,21 @@ protected:
         if (!active_) {
             return 0;
         }
+#ifdef SLASH_AUDIO_TEST_HOOKS
+        if (g_microphone_refill_hook != nullptr) {
+            g_microphone_refill_hook(g_microphone_refill_ctx);
+        }
+#endif
         const Server::InputSnapshot snap = server_->input_snapshot();
-        if (!snap.active) {
-            generation_.reset();
-            cursor_.reset();
+        if (snap.status == Server::InputSnapshotStatus::Busy) {
             return frames;
         }
-        if (!generation_ || *generation_ != snap.generation) {
+        if (!snap.active || snap.status != Server::InputSnapshotStatus::Ok ||
+            snap.generation != active_epoch_) {
+            needs_reset_ = true;
+            return frames;
+        }
+        if (!generation_) {
             generation_ = snap.generation;
             cursor_.reset();
         }
@@ -617,8 +699,10 @@ private:
     Server* server_ = nullptr;
     std::optional<std::uint64_t> cursor_;
     std::optional<std::uint64_t> generation_;
+    std::uint64_t active_epoch_ = 0U;
     float rate_;
     bool active_ = false;
+    bool needs_reset_ = false;
 };
 
 class PolyphonicPlaybackImpl final : public Playback, public PolyphonicPlayback {
@@ -1108,6 +1192,19 @@ Result<std::shared_ptr<const Stream>> load_stream_at(asset::Assets& assets, std:
 }
 
 }
+
+#ifdef SLASH_AUDIO_TEST_HOOKS
+namespace detail {
+void set_generator_mix_hook_for_testing(void (*fn)(void*, std::size_t), void* ctx) noexcept {
+    g_generator_mix_hook = fn;
+    g_generator_mix_ctx = ctx;
+}
+void set_microphone_refill_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
+    g_microphone_refill_hook = fn;
+    g_microphone_refill_ctx = ctx;
+}
+}
+#endif
 
 std::shared_ptr<const Stream> sound_stream(std::shared_ptr<const Sound> sound,
                                            const StreamFile& settings) {

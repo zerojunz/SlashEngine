@@ -77,13 +77,20 @@ static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     return diff < kInputHalfRange ? diff : 0U;
 }
 
+[[nodiscard]] constexpr std::uint64_t next_even_seq(std::uint64_t seq) noexcept {
+    const std::uint64_t next = seq + 2U;
+    return next == 0U ? 2U : next;
+}
+
 struct InputHeadSnap {
+    Server::InputSnapshotStatus status = Server::InputSnapshotStatus::Empty;
     std::uint64_t epoch = 0;
     std::uint64_t base = 0;
     std::uint64_t cursor = 0;
 };
 
 struct InputReadSnap {
+    Server::InputSnapshotStatus status = Server::InputSnapshotStatus::Empty;
     std::uint64_t epoch = 0;
     std::uint64_t cursor = 0;
 };
@@ -94,10 +101,10 @@ load_head_snap(const std::atomic<std::uint64_t>& seq, const std::atomic<std::uin
                const std::atomic<std::uint64_t>& cursor) noexcept {
     for (int attempt = 0; attempt < 8; ++attempt) {
         const std::uint64_t s1 = seq.load(std::memory_order_acquire);
-        if (s1 == 0U || (s1 & 1U) != 0U) {
-            if (s1 == 0U) {
-                return {};
-            }
+        if (s1 == 0U) {
+            return {.status = Server::InputSnapshotStatus::Empty};
+        }
+        if ((s1 & 1U) != 0U) {
             continue;
         }
         const std::uint64_t ep = epoch.load(std::memory_order_relaxed);
@@ -105,10 +112,15 @@ load_head_snap(const std::atomic<std::uint64_t>& seq, const std::atomic<std::uin
         const std::uint64_t cur = cursor.load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (seq.load(std::memory_order_relaxed) == s1) {
-            return {.epoch = ep, .base = bs, .cursor = cur};
+            return {
+                .status = Server::InputSnapshotStatus::Ok,
+                .epoch = ep,
+                .base = bs,
+                .cursor = cur,
+            };
         }
     }
-    return {};
+    return {.status = Server::InputSnapshotStatus::Busy};
 }
 
 inline void store_head_snap(std::atomic<std::uint64_t>& seq, std::atomic<std::uint64_t>& epoch,
@@ -120,7 +132,7 @@ inline void store_head_snap(std::atomic<std::uint64_t>& seq, std::atomic<std::ui
     epoch.store(next.epoch, std::memory_order_relaxed);
     base.store(next.base, std::memory_order_relaxed);
     cursor.store(next.cursor, std::memory_order_relaxed);
-    seq.store(s + 2U, std::memory_order_release);
+    seq.store(next_even_seq(s), std::memory_order_release);
 }
 
 [[nodiscard]] inline InputReadSnap
@@ -128,20 +140,24 @@ load_read_snap(const std::atomic<std::uint64_t>& seq, const std::atomic<std::uin
                const std::atomic<std::uint64_t>& cursor) noexcept {
     for (int attempt = 0; attempt < 8; ++attempt) {
         const std::uint64_t s1 = seq.load(std::memory_order_acquire);
-        if (s1 == 0U || (s1 & 1U) != 0U) {
-            if (s1 == 0U) {
-                return {};
-            }
+        if (s1 == 0U) {
+            return {.status = Server::InputSnapshotStatus::Empty};
+        }
+        if ((s1 & 1U) != 0U) {
             continue;
         }
         const std::uint64_t ep = epoch.load(std::memory_order_relaxed);
         const std::uint64_t cur = cursor.load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (seq.load(std::memory_order_relaxed) == s1) {
-            return {.epoch = ep, .cursor = cur};
+            return {
+                .status = Server::InputSnapshotStatus::Ok,
+                .epoch = ep,
+                .cursor = cur,
+            };
         }
     }
-    return {};
+    return {.status = Server::InputSnapshotStatus::Busy};
 }
 
 inline void store_read_snap(std::atomic<std::uint64_t>& seq, std::atomic<std::uint64_t>& epoch,
@@ -151,7 +167,7 @@ inline void store_read_snap(std::atomic<std::uint64_t>& seq, std::atomic<std::ui
     std::atomic_thread_fence(std::memory_order_release);
     epoch.store(next.epoch, std::memory_order_relaxed);
     cursor.store(next.cursor, std::memory_order_relaxed);
-    seq.store(s + 2U, std::memory_order_release);
+    seq.store(next_even_seq(s), std::memory_order_release);
 }
 
 [[nodiscard]] inline std::uint64_t pack_frame(Frame frame) noexcept {
@@ -1015,8 +1031,9 @@ bool Server::set_input_active(bool active) {
             return true;
         }
         const std::uint64_t users = input_users(st);
-        const std::uint64_t gen = users == 0U ? next_input_gen(input_gen(st)) : input_gen(st);
-        const std::uint64_t next = pack_input_state(gen, users, false, input_state_enabled(st));
+        const bool enabled = input_state_enabled(st);
+        const std::uint64_t gen = enabled ? input_gen(st) : next_input_gen(input_gen(st));
+        const std::uint64_t next = pack_input_state(gen, users, false, enabled);
         if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
                                                std::memory_order_acquire)) {
             return true;
@@ -1054,9 +1071,9 @@ void Server::release_input() {
             return;
         }
         const bool game = (st & kInputGameBit) != 0U;
-        const std::uint64_t gen =
-            (users == 1U && !game) ? next_input_gen(input_gen(st)) : input_gen(st);
-        const std::uint64_t next = pack_input_state(gen, users - 1U, game, input_state_enabled(st));
+        const bool enabled = input_state_enabled(st);
+        const std::uint64_t gen = enabled ? input_gen(st) : next_input_gen(input_gen(st));
+        const std::uint64_t next = pack_input_state(gen, users - 1U, game, enabled);
         if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
                                                std::memory_order_acquire)) {
             return;
@@ -1094,7 +1111,7 @@ void Server::push_input(std::span<const Frame> frames) {
         slot.epoch.store(gen, std::memory_order_relaxed);
         slot.index.store(recorded, std::memory_order_relaxed);
         slot.bits.store(pack_frame(frame), std::memory_order_relaxed);
-        slot.tag.store(t + 2U, std::memory_order_release);
+        slot.tag.store(next_even_seq(t), std::memory_order_release);
         ++recorded;
         ++pushed;
     }
@@ -1109,7 +1126,8 @@ std::uint64_t Server::input_recorded() const noexcept {
     const std::uint64_t gen = input_gen(st);
     const InputHeadSnap head =
         load_head_snap(input_.head_seq, input_.head_epoch, input_.head_base, input_.head_cursor);
-    return head.epoch == gen ? (head.cursor - head.base) : 0;
+    return head.status == InputSnapshotStatus::Ok && head.epoch == gen ? (head.cursor - head.base)
+                                                                       : 0;
 }
 
 Server::InputSnapshot Server::input_snapshot() const noexcept {
@@ -1118,26 +1136,52 @@ Server::InputSnapshot Server::input_snapshot() const noexcept {
     const bool active = input_state_enabled(st) && input_state_active(st);
     const InputHeadSnap head =
         load_head_snap(input_.head_seq, input_.head_epoch, input_.head_base, input_.head_cursor);
-    if (head.epoch != gen) {
-        return {.generation = gen, .recorded = 0, .base = 0, .active = active};
+    if (head.status == InputSnapshotStatus::Busy) {
+        return {
+            .generation = gen,
+            .recorded = 0,
+            .base = 0,
+            .active = active,
+            .status = InputSnapshotStatus::Busy,
+        };
     }
-    return {.generation = gen, .recorded = head.cursor, .base = head.base, .active = active};
+    if (head.status != InputSnapshotStatus::Ok || head.epoch != gen) {
+        return {
+            .generation = gen,
+            .recorded = 0,
+            .base = 0,
+            .active = active,
+            .status = InputSnapshotStatus::Empty,
+        };
+    }
+    return {
+        .generation = gen,
+        .recorded = head.cursor,
+        .base = head.base,
+        .active = active,
+        .status = InputSnapshotStatus::Ok,
+    };
 }
 
 int Server::input_frames_available() const {
     const std::uint64_t st = input_.state.load(std::memory_order_acquire);
-    if (!input_state_enabled(st) || !input_state_active(st)) {
+    if (!input_state_enabled(st)) {
         return 0;
     }
     const std::uint64_t gen = input_gen(st);
     const InputHeadSnap head =
         load_head_snap(input_.head_seq, input_.head_epoch, input_.head_base, input_.head_cursor);
-    if (head.epoch != gen) {
+    if (head.status != InputSnapshotStatus::Ok || head.epoch != gen) {
         return 0;
     }
     const InputReadSnap raw_read =
         load_read_snap(input_.read_seq, input_.read_epoch, input_.read_cursor);
-    const std::uint64_t read = raw_read.epoch == gen ? raw_read.cursor : head.base;
+    if (raw_read.status == InputSnapshotStatus::Busy) {
+        return 0;
+    }
+    const std::uint64_t read = raw_read.status == InputSnapshotStatus::Ok && raw_read.epoch == gen
+                                   ? raw_read.cursor
+                                   : head.base;
     const std::uint64_t avail = modular_avail(head.cursor, read);
     return static_cast<int>(std::min<std::uint64_t>(avail, input_.logical_capacity));
 }
@@ -1178,25 +1222,27 @@ std::vector<Frame> Server::input_frames(int frames) {
         return {};
     }
     const std::uint64_t st = input_.state.load(std::memory_order_acquire);
-    if (!input_state_enabled(st) || !input_state_active(st)) {
+    if (!input_state_enabled(st)) {
         return {};
     }
     const std::uint64_t gen = input_gen(st);
     for (int attempt = 0; attempt < 4; ++attempt) {
         const InputHeadSnap head = load_head_snap(input_.head_seq, input_.head_epoch,
                                                   input_.head_base, input_.head_cursor);
-        if (head.epoch != gen) {
+        if (head.status != InputSnapshotStatus::Ok || head.epoch != gen) {
             return {};
         }
         const InputReadSnap raw_read =
             load_read_snap(input_.read_seq, input_.read_epoch, input_.read_cursor);
-        std::uint64_t read = raw_read.epoch == gen ? raw_read.cursor : head.base;
-        const std::uint64_t total_written = head.cursor - head.base;
-        if (total_written < kInputHalfRange && total_written > input_.logical_capacity) {
-            const std::uint64_t floor_cursor = head.cursor - input_.logical_capacity;
-            if (modular_avail(floor_cursor, read) > 0U) {
-                read = floor_cursor;
-            }
+        if (raw_read.status == InputSnapshotStatus::Busy) {
+            continue;
+        }
+        std::uint64_t read = raw_read.status == InputSnapshotStatus::Ok && raw_read.epoch == gen
+                                 ? raw_read.cursor
+                                 : head.base;
+        const std::uint64_t lag = modular_avail(head.cursor, read);
+        if (lag > input_.logical_capacity) {
+            read = head.cursor - input_.logical_capacity;
         }
         const std::uint64_t avail = modular_avail(head.cursor, read);
         if (static_cast<std::uint64_t>(frames) > avail) {
@@ -1225,7 +1271,8 @@ std::vector<Frame> Server::input_frames(int frames) {
 
 Frame Server::input_frame(std::uint64_t index) const {
     const auto snap = input_snapshot();
-    if (!snap.active || snap.generation == 0U || input_.capacity == 0) {
+    if (snap.status != InputSnapshotStatus::Ok || !snap.active || snap.generation == 0U ||
+        input_.capacity == 0) {
         return {};
     }
     const std::uint64_t age = snap.recorded - index;

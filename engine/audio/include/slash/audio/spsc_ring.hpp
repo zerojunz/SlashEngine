@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace slash::audio {
@@ -286,12 +288,9 @@ public:
         return false;
     }
 
-    void seed_for_testing(std::uint64_t seq) noexcept {
-        write_seq_.store(seq, std::memory_order_relaxed);
-        read_seq_ = seq;
-    }
-
 private:
+    friend struct AudioRtTestAccess;
+
     static constexpr std::size_t kMask = Capacity - 1;
 
     template <typename BeforePublish>
@@ -305,7 +304,8 @@ private:
         slot.word0.store(word0, std::memory_order_relaxed);
         slot.word1.store(word1, std::memory_order_relaxed);
         before_publish();
-        slot.version.store(v + 2, std::memory_order_release);
+        const std::uint64_t done_v = (v + 2U) == 0U ? 2U : (v + 2U);
+        slot.version.store(done_v, std::memory_order_release);
         write_seq_.store(seq, std::memory_order_release);
     }
 
@@ -321,8 +321,12 @@ private:
     std::uint64_t read_seq_ = 0;
 };
 
+#ifdef SLASH_AUDIO_TEST_HOOKS
 namespace detail {
 void set_interactive_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void set_generator_mix_hook_for_testing(void (*fn)(void*, std::size_t), void* ctx) noexcept;
+void set_microphone_refill_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 }
+#endif
 
 }
