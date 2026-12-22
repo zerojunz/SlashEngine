@@ -10640,6 +10640,31 @@ TEST_CASE("Fix wave 2: C2 pre-queued polyphonic child and Playlist->Synchronized
     }
 
     {
+        std::vector<float> entry6_stereo(2048ULL * 2ULL);
+        for (std::size_t i = 0; i < 2048ULL; ++i) {
+            entry6_stereo[i * 2] = 0.8F;
+            entry6_stereo[i * 2 + 1] = -0.8F;
+        }
+        auto entry6_enc = slash::soundtrack::encode_ogg(entry6_stereo, 44100, 0.5, 41);
+        REQUIRE(entry6_enc.ok());
+        const std::string entry6_ogg = std::move(entry6_enc).value();
+        auto entry6_mem = slash::platform::ReadStream::open_memory(entry6_ogg);
+        REQUIRE(entry6_mem.ok());
+        auto entry6_probe = audio::probe_sound_stream(
+            std::make_unique<slash::platform::ReadStream>(std::move(entry6_mem).value()),
+            "entry6.ogg");
+        REQUIRE(entry6_probe.ok());
+        auto entry6_snd = std::make_shared<audio::Sound>(std::move(entry6_probe).value());
+        entry6_snd->open_stream =
+            [entry6_ogg]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+            auto m = slash::platform::ReadStream::open_memory(entry6_ogg);
+            if (!m) {
+                return m.error();
+            }
+            return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+        };
+        const auto entry6_stream = audio::sound_stream(entry6_snd);
+
         audio::StreamFile unpref_sf;
         unpref_sf.kind = audio::StreamFile::Kind::Playlist;
         unpref_sf.loop = false;
@@ -10648,7 +10673,7 @@ TEST_CASE("Fix wave 2: C2 pre-queued polyphonic child and Playlist->Synchronized
         auto unpref_pl =
             audio::playlist_stream({loaded_short.value().stream, loaded_short.value().stream,
                                     loaded_short.value().stream, loaded_short.value().stream,
-                                    loaded_short.value().stream, loaded_ogg.value().stream},
+                                    loaded_short.value().stream, entry6_stream},
                                    unpref_sf)
                 ->instantiate(kTestRate, 11);
         audio::Server unpref_srv(kTestRate, audio::SpeakerMode::Stereo);
@@ -10663,27 +10688,65 @@ TEST_CASE("Fix wave 2: C2 pre-queued polyphonic child and Playlist->Synchronized
         rt_decoder_seek.store(0, std::memory_order_relaxed);
         rt_mutex_lock.store(0, std::memory_order_relaxed);
         rt_pool_notify.store(0, std::memory_order_relaxed);
-        std::vector<Frame> ubuf(1024);
+        std::vector<Frame> ubuf(512);
+        std::size_t parked_frames = 0;
+        bool saw_entry6_while_parked = false;
         on_rt_thread = true;
 #ifdef SLASH_TEST_COUNT_ALLOCS
         std::size_t unpref_allocs = 0;
         {
             AllocScope const scope;
-            static_cast<void>(unpref_srv.mix_realtime_chunk(utok, ubuf));
+            for (int step = 0; step < 3; ++step) {
+                const auto ures = unpref_srv.mix_realtime_chunk(utok, ubuf);
+                parked_frames += ures.frames;
+                for (std::size_t k = 0; k < ures.frames; ++k) {
+                    if (ubuf[k].left > 0.6F) {
+                        saw_entry6_while_parked = true;
+                    }
+                }
+            }
             unpref_allocs = g_alloc_count;
         }
         on_rt_thread = false;
         CHECK(unpref_allocs == 0);
 #else
-        static_cast<void>(unpref_srv.mix_realtime_chunk(utok, ubuf));
+        for (int step = 0; step < 3; ++step) {
+            const auto ures = unpref_srv.mix_realtime_chunk(utok, ubuf);
+            parked_frames += ures.frames;
+            for (std::size_t k = 0; k < ures.frames; ++k) {
+                if (ubuf[k].left > 0.6F) {
+                    saw_entry6_while_parked = true;
+                }
+            }
+        }
         on_rt_thread = false;
 #endif
+        CHECK(parked_frames >= 1024);
+        CHECK_FALSE(saw_entry6_while_parked);
         CHECK(rt_open_calls.load(std::memory_order_acquire) == 0);
         CHECK(rt_decoder_open.load(std::memory_order_acquire) == 0);
         CHECK(rt_decoder_read.load(std::memory_order_acquire) == 0);
         CHECK(rt_decoder_seek.load(std::memory_order_acquire) == 0);
         CHECK(rt_mutex_lock.load(std::memory_order_acquire) == 0);
         CHECK(rt_pool_notify.load(std::memory_order_acquire) == 0);
+        if (auto* pb = unpref_srv.playback(uid); pb != nullptr) {
+            CHECK(pb->is_playing());
+            CHECK_FALSE(pb->is_ready());
+            CHECK_FALSE(pb->is_failed());
+            CHECK(pb->is_waiting());
+        }
+        bool saw_entry6_after_pump = false;
+        for (int iter = 0; iter < 12 && !saw_entry6_after_pump; ++iter) {
+            unpref_srv.pump_streams();
+            const auto ures = unpref_srv.mix_realtime_chunk(utok, ubuf);
+            for (std::size_t k = 0; k < ures.frames; ++k) {
+                if (ubuf[k].left > 0.6F) {
+                    saw_entry6_after_pump = true;
+                    break;
+                }
+            }
+        }
+        CHECK(saw_entry6_after_pump);
         REQUIRE(unpref_srv.unbind_consumer(utok));
     }
 }
@@ -10808,12 +10871,8 @@ TEST_CASE("Fix wave 3: N3 single preparation owner prevents duplicate slot publi
     };
     const std::size_t start_i = *restart_idx;
     REQUIRE(pulled.size() > start_i + 600);
-    const auto first_sample_idx = static_cast<std::size_t>(
-        std::llround(pulled[start_i].left * static_cast<float>(kFrames + 1)));
-    REQUIRE(first_sample_idx >= 1);
     for (std::size_t k = 0; k < 600; ++k) {
-        CHECK(pulled[start_i + k].left ==
-              doctest::Approx(quantize_16(first_sample_idx + k)).epsilon(1e-7));
+        CHECK(pulled[start_i + k].left == doctest::Approx(quantize_16(k + 1)).epsilon(1e-7));
     }
     REQUIRE(server.unbind_consumer(token));
 
@@ -10833,14 +10892,37 @@ TEST_CASE("Fix wave 3: N3 single preparation owner prevents duplicate slot publi
         bool ctrl_at_req = false;
         bool ctrl_release = false;
         bool ctrl_entering_lock = false;
+        bool ctrl_wait_ok = false;
+        bool ctrl_done = false;
+        bool worker_entered_before_fill = false;
+        bool worker_wait_ok = false;
         bool worker_done = false;
+        int seq = 0;
+        int worker_enter_seq = 0;
+        int ctrl_lock_seq = 0;
         struct Ctx2 {
             std::mutex* m = nullptr;
             std::condition_variable* cv = nullptr;
             bool* ctrl_at_req = nullptr;
             bool* ctrl_release = nullptr;
             bool* ctrl_entering_lock = nullptr;
-        } ctx2{&m2, &cv2, &ctrl_at_req, &ctrl_release, &ctrl_entering_lock};
+            bool* ctrl_wait_ok = nullptr;
+            bool* worker_entered_before_fill = nullptr;
+            bool* worker_wait_ok = nullptr;
+            int* seq = nullptr;
+            int* worker_enter_seq = nullptr;
+            int* ctrl_lock_seq = nullptr;
+        } ctx2{&m2,
+               &cv2,
+               &ctrl_at_req,
+               &ctrl_release,
+               &ctrl_entering_lock,
+               &ctrl_wait_ok,
+               &worker_entered_before_fill,
+               &worker_wait_ok,
+               &seq,
+               &worker_enter_seq,
+               &ctrl_lock_seq};
 
         std::thread ctrl2;
         std::thread worker2;
@@ -10873,8 +10955,8 @@ TEST_CASE("Fix wave 3: N3 single preparation owner prevents duplicate slot publi
                     std::unique_lock<std::mutex> lock(*c->m);
                     *c->ctrl_at_req = true;
                     c->cv->notify_all();
-                    c->cv->wait_for(lock, std::chrono::seconds(2),
-                                    [c] { return *c->ctrl_release; });
+                    *c->ctrl_wait_ok = c->cv->wait_for(lock, std::chrono::seconds(2),
+                                                       [c] { return *c->ctrl_release; });
                 },
                 &ctx2);
             audio::detail::set_stream_rt_op_hook_for_testing(
@@ -10882,6 +10964,9 @@ TEST_CASE("Fix wave 3: N3 single preparation owner prevents duplicate slot publi
                     if (op == audio::detail::StreamRtOp::MutexLock) {
                         auto* c = static_cast<Ctx2*>(raw);
                         const std::lock_guard<std::mutex> lock(*c->m);
+                        if (!*c->ctrl_entering_lock) {
+                            *c->ctrl_lock_seq = ++(*c->seq);
+                        }
                         *c->ctrl_entering_lock = true;
                         c->cv->notify_all();
                     }
@@ -10892,6 +10977,9 @@ TEST_CASE("Fix wave 3: N3 single preparation owner prevents duplicate slot publi
             }
             audio::detail::set_stream_after_req_gen_hook_for_testing(nullptr, nullptr);
             audio::detail::set_stream_rt_op_hook_for_testing(nullptr, nullptr);
+            const std::lock_guard<std::mutex> lock(m2);
+            ctrl_done = true;
+            cv2.notify_all();
         });
 
         bool reached_req = false;
@@ -10906,10 +10994,12 @@ TEST_CASE("Fix wave 3: N3 single preparation owner prevents duplicate slot publi
                 [](void* raw) {
                     auto* c = static_cast<Ctx2*>(raw);
                     std::unique_lock<std::mutex> lock(*c->m);
+                    *c->worker_entered_before_fill = true;
+                    *c->worker_enter_seq = ++(*c->seq);
                     *c->ctrl_release = true;
                     c->cv->notify_all();
-                    c->cv->wait_for(lock, std::chrono::seconds(2),
-                                    [c] { return *c->ctrl_entering_lock; });
+                    *c->worker_wait_ok = c->cv->wait_for(lock, std::chrono::seconds(2),
+                                                         [c] { return *c->ctrl_entering_lock; });
                 },
                 &ctx2);
             srv2.pump_streams();
@@ -10919,6 +11009,18 @@ TEST_CASE("Fix wave 3: N3 single preparation owner prevents duplicate slot publi
             cv2.notify_all();
         });
 
+        bool saw_handoff = false;
+        {
+            std::unique_lock<std::mutex> lock(m2);
+            saw_handoff = cv2.wait_for(lock, std::chrono::seconds(2), [&] {
+                return worker_entered_before_fill && ctrl_entering_lock && worker_done && ctrl_done;
+            });
+        }
+        CHECK(saw_handoff);
+        CHECK(ctrl_wait_ok);
+        CHECK(worker_wait_ok);
+        CHECK(worker_enter_seq > 0);
+        CHECK(ctrl_lock_seq > worker_enter_seq);
         cleanup2();
         REQUIRE(worker_done);
         if (auto* pb = srv2.playback(id2); pb != nullptr) {
@@ -11610,6 +11712,76 @@ TEST_CASE("Fix wave 2: I14 atomic hot-reload keeps old voice when candidate reop
     CHECK(one_out[2].left == doctest::Approx(0.5F).epsilon(1e-5));
     CHECK(one_out[2].right == doctest::Approx(-0.5F).epsilon(1e-5));
 
+    const std::string one_wav_bytes =
+        audio::encode_wav(std::vector<Frame>{{0.5F, -0.5F}}, kTestRate, 16, 1);
+    const std::string long_pl_wav =
+        audio::encode_wav(std::vector<Frame>(4096, Frame{0.2F, -0.2F}), kTestRate, 16, 1);
+    const std::string pl_entry_cfg =
+        R"({"format": 1, "source": "entry.wav", "load_mode": "memory"})";
+    const std::string pl_one_cfg =
+        R"({"format": 1, "loop": false, "playlist": [{"stream": "entry.audio.json"}]})";
+    std::atomic<int> pl_ver{1};
+    auto pl_bytes_of = [&](std::string_view p) -> const std::string* {
+        if (p == "entry.wav") {
+            return pl_ver.load(std::memory_order_acquire) == 1 ? &long_pl_wav : &one_wav_bytes;
+        }
+        if (p == "entry.audio.json") {
+            return &pl_entry_cfg;
+        }
+        if (p == "pl_one.audio.json") {
+            return &pl_one_cfg;
+        }
+        return nullptr;
+    };
+    slash::asset::FileSource pl_src{
+        .read = [&](std::string_view p) -> slash::Result<std::string> {
+            if (const std::string* b = pl_bytes_of(p)) {
+                return *b;
+            }
+            return make_error(slash::ErrorCode::NotFound, std::string(p));
+        },
+        .stamp = [&](std::string_view p) -> std::optional<slash::asset::FileStamp> {
+            const std::string* b = pl_bytes_of(p);
+            if (b == nullptr) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{
+                .modified = p == "entry.wav" ? pl_ver.load(std::memory_order_acquire) : 1,
+                .size = static_cast<std::uint64_t>(b->size())};
+        },
+    };
+    slash::asset::Assets pl_assets(pl_src);
+    slash::world::ComponentRegistry pl_comps;
+    slash::world::register_builtin_components(pl_comps);
+    slash::world::World pl_world(pl_comps);
+    audio::Settings pl_settings = audio::settings(pl_world);
+    pl_settings.mix_rate = kTestRate;
+    audio::install(pl_world, pl_assets, pl_settings);
+    auto pl_made = pl_world.create("pl_one");
+    REQUIRE(pl_made.ok());
+    slash::world::SoundPlayer pl_sp;
+    pl_sp.stream = "pl_one.audio.json";
+    pl_sp.autoplay = true;
+    pl_world.ecs().emplace<slash::world::SoundPlayer>(pl_made.value(), pl_sp);
+    std::vector<Frame> pl_last;
+    audio::set_sink(pl_world, [&](std::span<const Frame> frames, audio::SpeakerMode) {
+        pl_last.assign(frames.begin(), frames.end());
+    });
+    pl_world.step(0.02);
+    REQUIRE_FALSE(pl_last.empty());
+    CHECK(pl_last.back().left == doctest::Approx(0.2F).epsilon(1e-2));
+    pl_ver.store(2, std::memory_order_release);
+    REQUIRE_FALSE(pl_assets.poll().empty());
+    pl_world.step(0.02);
+    bool saw_one_marker = false;
+    for (const Frame& f : pl_last) {
+        if (f.left > 0.45F && f.right < -0.45F) {
+            saw_one_marker = true;
+            break;
+        }
+    }
+    CHECK(saw_one_marker);
+
     auto failing_leaf_snd = std::make_shared<audio::Sound>();
     failing_leaf_snd->format = audio::Sound::Format::Wav;
     failing_leaf_snd->mix_rate = kTestRate;
@@ -11771,6 +11943,16 @@ TEST_CASE("Fix wave 3: I14 RT deferred Vorbis reload keeps old voice when seek f
     CHECK(saw_error);
     CHECK(old_audible);
     CHECK(srv->is_active(1));
+    srv->pump_streams();
+    static_cast<void>(srv->mix_realtime_chunk(tok, chunk));
+    bool old_audible_post_error = false;
+    for (const Frame& f : chunk) {
+        if (f.left > 0.1F && f.left < 0.4F) {
+            old_audible_post_error = true;
+            break;
+        }
+    }
+    CHECK(old_audible_post_error);
 
     version.store(3, std::memory_order_release);
     REQUIRE_FALSE(assets.poll().empty());
@@ -11957,7 +12139,27 @@ TEST_CASE("Fix wave 2: I16 sync late Vorbis loop completes without silence paddi
 
     std::vector<float> marked_stereo(total_frames * 2);
     for (std::size_t i = 0; i < total_frames; ++i) {
-        const float seg = static_cast<float>((i / static_cast<std::size_t>(kTestRate)) + 1) * 0.2F;
+        const double t = static_cast<double>(i) / static_cast<double>(kTestRate);
+        float seg = -0.25F;
+        if (t < 0.5) {
+            seg = -0.25F;
+        } else if (t < 1.0) {
+            seg = 0.40F;
+        } else if (t < 1.5) {
+            seg = -0.65F;
+        } else if (t < 2.0) {
+            seg = 0.85F;
+        } else if (t < 2.5) {
+            seg = 0.25F;
+        } else if (t < 3.0) {
+            seg = 0.55F;
+        } else if (t < 3.2) {
+            seg = 0.30F;
+        } else if (t < 3.6) {
+            seg = 0.75F;
+        } else {
+            seg = -0.45F;
+        }
         marked_stereo[i * 2] = seg;
         marked_stereo[i * 2 + 1] = -seg;
     }
@@ -11994,14 +12196,23 @@ TEST_CASE("Fix wave 2: I16 sync late Vorbis loop completes without silence paddi
         beat_srv.start(audio::sound_stream(m_snd, beat_sf)->instantiate(kTestRate, 3), "Master",
                        unity, 2.95, 1.0F);
     REQUIRE(beat_id != 0);
+    bool saw_pre_wrap = false;
+    bool confirmed_wrap = false;
     int run = 0;
     int max_wrapped_run = 0;
     std::vector<Frame> chunk(512);
-    for (int i = 0; i < 120; ++i) {
+    for (int i = 0; i < 250; ++i) {
         beat_srv.pump_streams();
         static_cast<void>(beat_srv.mix_realtime_chunk(beat_tok, chunk));
+        if (const auto* pb_now = beat_srv.playback(beat_id);
+            pb_now != nullptr && pb_now->loop_count() >= 1) {
+            confirmed_wrap = true;
+        }
         for (const Frame& f : chunk) {
-            if (f.left > 0.45F && f.left < 0.72F) {
+            if (!confirmed_wrap && f.left > 0.45F && f.left < 0.65F) {
+                saw_pre_wrap = true;
+            }
+            if (confirmed_wrap && f.left > 0.15F && f.left < 0.35F) {
                 ++run;
                 max_wrapped_run = std::max(max_wrapped_run, run);
             } else {
@@ -12009,6 +12220,8 @@ TEST_CASE("Fix wave 2: I16 sync late Vorbis loop completes without silence paddi
             }
         }
     }
+    CHECK(saw_pre_wrap);
+    CHECK(confirmed_wrap);
     CHECK(max_wrapped_run >= 100);
     REQUIRE(beat_srv.unbind_consumer(beat_tok));
 
@@ -12025,13 +12238,22 @@ TEST_CASE("Fix wave 2: I16 sync late Vorbis loop completes without silence paddi
         past_srv.start(audio::sound_stream(m_snd, past_beat_sf)->instantiate(kTestRate, 5),
                        "Master", unity, 3.15, 1.0F);
     REQUIRE(past_id != 0);
+    bool past_saw_eof_seg = false;
+    bool past_confirmed_wrap = false;
     int past_run = 0;
     int max_past_run = 0;
-    for (int i = 0; i < 120; ++i) {
+    for (int i = 0; i < 360; ++i) {
         past_srv.pump_streams();
         static_cast<void>(past_srv.mix_realtime_chunk(past_tok, chunk));
+        if (const auto* pb_now = past_srv.playback(past_id);
+            pb_now != nullptr && pb_now->loop_count() >= 1) {
+            past_confirmed_wrap = true;
+        }
         for (const Frame& f : chunk) {
-            if (f.left > 0.65F) {
+            if (!past_confirmed_wrap && f.left < -0.35F) {
+                past_saw_eof_seg = true;
+            }
+            if (past_confirmed_wrap && f.left > 0.65F) {
                 ++past_run;
                 max_past_run = std::max(max_past_run, past_run);
             } else {
@@ -12039,8 +12261,79 @@ TEST_CASE("Fix wave 2: I16 sync late Vorbis loop completes without silence paddi
             }
         }
     }
+    CHECK(past_saw_eof_seg);
+    CHECK(past_confirmed_wrap);
     CHECK(max_past_run >= 500);
     REQUIRE(past_srv.unbind_consumer(past_tok));
+
+    const std::size_t short_total = static_cast<std::size_t>(kTestRate) / 2;
+    std::vector<float> ctrl_stereo(short_total * 2);
+    for (std::size_t i = 0; i < short_total; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(kTestRate);
+        const float seg = t < 0.1 ? -0.50F : (t < 0.2 ? 0.50F : -0.20F);
+        ctrl_stereo[i * 2] = seg;
+        ctrl_stereo[i * 2 + 1] = -seg;
+    }
+    auto ctrl_enc = slash::soundtrack::encode_ogg(ctrl_stereo, kTestRate, 0.5, 43);
+    REQUIRE(ctrl_enc.ok());
+    const std::string ctrl_ogg = std::move(ctrl_enc).value();
+    auto ctrl_mem = slash::platform::ReadStream::open_memory(ctrl_ogg);
+    REQUIRE(ctrl_mem.ok());
+    auto ctrl_probe = audio::probe_sound_stream(
+        std::make_unique<slash::platform::ReadStream>(std::move(ctrl_mem).value()), "ctrl.ogg");
+    REQUIRE(ctrl_probe.ok());
+    auto ctrl_snd = std::make_shared<audio::Sound>(std::move(ctrl_probe).value());
+    ctrl_snd->open_stream =
+        [ctrl_ogg]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+        auto m = slash::platform::ReadStream::open_memory(ctrl_ogg);
+        if (!m) {
+            return m.error();
+        }
+        return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+    };
+    audio::StreamFile ctrl_beat_sf;
+    ctrl_beat_sf.loop = true;
+    ctrl_beat_sf.bpm = 600.0;
+    ctrl_beat_sf.beat_count = 2;
+    ctrl_beat_sf.loop_offset = 0.02;
+    audio::Server ctrl_srv(kTestRate, audio::SpeakerMode::Stereo);
+    const std::uint64_t ctrl_tok = ctrl_srv.bind_consumer();
+    REQUIRE(ctrl_tok != 0);
+    audio::detail::set_stream_pool_running_for_testing(ctrl_srv, false);
+    const auto ctrl_id =
+        ctrl_srv.start(audio::sound_stream(ctrl_snd, ctrl_beat_sf)->instantiate(kTestRate, 9),
+                       "Master", unity, 0.12, 1.0F);
+    REQUIRE(ctrl_id != 0);
+    if (const auto* cpb = ctrl_srv.playback(ctrl_id); cpb != nullptr) {
+        CHECK(cpb->is_ready());
+    }
+    bool ctrl_saw_pre = false;
+    bool ctrl_confirmed_wrap = false;
+    int ctrl_run = 0;
+    int max_ctrl_run = 0;
+    for (int i = 0; i < 60; ++i) {
+        ctrl_srv.pump_streams();
+        static_cast<void>(ctrl_srv.mix_realtime_chunk(ctrl_tok, chunk));
+        if (const auto* cpb = ctrl_srv.playback(ctrl_id);
+            cpb != nullptr && cpb->loop_count() >= 1) {
+            ctrl_confirmed_wrap = true;
+        }
+        for (const Frame& f : chunk) {
+            if (!ctrl_confirmed_wrap && f.left > 0.35F) {
+                ctrl_saw_pre = true;
+            }
+            if (ctrl_confirmed_wrap && f.left < -0.35F) {
+                ++ctrl_run;
+                max_ctrl_run = std::max(max_ctrl_run, ctrl_run);
+            } else {
+                ctrl_run = 0;
+            }
+        }
+    }
+    CHECK(ctrl_saw_pre);
+    CHECK(ctrl_confirmed_wrap);
+    CHECK(max_ctrl_run >= 100);
+    REQUIRE(ctrl_srv.unbind_consumer(ctrl_tok));
 
     auto make_marked_mp3 = [](std::size_t frame_count) {
         std::string mp3;
@@ -12335,6 +12628,124 @@ TEST_CASE("Fix wave 2: N1 newly admitted RT voice outputs PCM on first callback 
     }
     CHECK(sixth_hits == 14);
     REQUIRE(six_srv.unbind_consumer(six_tok));
+
+    auto inner_six_stream = audio::playlist_stream({make_16(0.1F), make_16(0.15F), make_16(0.2F),
+                                                    make_16(0.25F), make_16(0.3F), make_16(-0.75F)},
+                                                   six_sf);
+    audio::StreamFile outer_sf;
+    outer_sf.kind = audio::StreamFile::Kind::Playlist;
+    outer_sf.loop = false;
+    outer_sf.fade_time = 0.0F;
+    outer_sf.streams = {{"inner"}};
+    audio::Server nested_srv(kTestRate, audio::SpeakerMode::Stereo);
+    const std::uint64_t nested_tok = nested_srv.bind_consumer();
+    REQUIRE(nested_tok != 0);
+    audio::detail::set_stream_pool_running_for_testing(nested_srv, false);
+    const auto nested_id = nested_srv.start(
+        audio::playlist_stream({inner_six_stream}, outer_sf)->instantiate(kTestRate, 12), "Master",
+        unity, 0.0, 1.0F);
+    REQUIRE(nested_id != 0);
+    std::vector<Frame> nested_buf(512);
+    static_cast<void>(nested_srv.mix_realtime_chunk(nested_tok, nested_buf));
+    CHECK(nested_srv.is_active(nested_id));
+    if (const auto* npb = nested_srv.playback(nested_id); npb != nullptr) {
+        CHECK(npb->is_waiting());
+    }
+    bool nested_sixth_early = false;
+    for (const Frame& f : nested_buf) {
+        if (f.left < -0.4F) {
+            nested_sixth_early = true;
+        }
+    }
+    CHECK_FALSE(nested_sixth_early);
+    nested_srv.pump_streams();
+    static_cast<void>(nested_srv.mix_realtime_chunk(nested_tok, nested_buf));
+    int nested_sixth_hits = 0;
+    for (const Frame& f : nested_buf) {
+        if (f.left < -0.4F) {
+            ++nested_sixth_hits;
+        }
+    }
+    CHECK(nested_sixth_hits > 0);
+    REQUIRE(nested_srv.unbind_consumer(nested_tok));
+
+    auto indexed_mem = std::make_shared<audio::Sound>();
+    indexed_mem->format = audio::Sound::Format::Wav;
+    indexed_mem->mix_rate = kTestRate;
+    indexed_mem->channels = 2;
+    indexed_mem->frames = 512;
+    indexed_mem->samples.resize(512ULL * 2ULL);
+    for (std::size_t i = 0; i < 512ULL; ++i) {
+        const float v = static_cast<float>(i + 1) * 0.001F;
+        indexed_mem->samples[i * 2] = v;
+        indexed_mem->samples[i * 2 + 1] = v;
+    }
+    audio::StreamFile sync_pl_sf;
+    sync_pl_sf.kind = audio::StreamFile::Kind::Synchronized;
+    sync_pl_sf.streams = {{"indexed", 1.0F, 0.0F}, {"playlist", 1.0F, 0.0F}};
+    auto sync_pl_pb = audio::synchronized_stream(
+                          {audio::sound_stream(indexed_mem),
+                           audio::playlist_stream({make_16(0.1F), make_16(0.15F), make_16(0.2F),
+                                                   make_16(0.25F), make_16(0.3F), make_16(-0.75F)},
+                                                  six_sf)},
+                          sync_pl_sf)
+                          ->instantiate(kTestRate, 13);
+    audio::Server sync_pl_srv(kTestRate, audio::SpeakerMode::Stereo);
+    const std::uint64_t sync_pl_tok = sync_pl_srv.bind_consumer();
+    REQUIRE(sync_pl_tok != 0);
+    audio::detail::set_stream_pool_running_for_testing(sync_pl_srv, false);
+    const auto sync_pl_id = sync_pl_srv.start(std::move(sync_pl_pb), "Master", unity, 0.0, 1.0F);
+    REQUIRE(sync_pl_id != 0);
+    std::vector<Frame> sync_pl_buf(512);
+    static_cast<void>(sync_pl_srv.mix_realtime_chunk(sync_pl_tok, sync_pl_buf));
+    if (const auto* spb = sync_pl_srv.playback(sync_pl_id); spb != nullptr) {
+        CHECK(spb->is_waiting());
+    }
+    sync_pl_srv.pump_streams();
+    static_cast<void>(sync_pl_srv.mix_realtime_chunk(sync_pl_tok, sync_pl_buf));
+    std::optional<std::size_t> sync_sixth_idx;
+    for (std::size_t k = 0; k < sync_pl_buf.size(); ++k) {
+        if (sync_pl_buf[k].left < -0.2F) {
+            sync_sixth_idx = k;
+            break;
+        }
+    }
+    REQUIRE(sync_sixth_idx.has_value());
+    REQUIRE(*sync_sixth_idx >= 2);
+    const float expected_sibling = 0.079F;
+    const float observed_sibling_before = sync_pl_buf[*sync_sixth_idx - 2].left;
+    CHECK(observed_sibling_before == doctest::Approx(expected_sibling).epsilon(0.015));
+    REQUIRE(sync_pl_srv.unbind_consumer(sync_pl_tok));
+
+    audio::StreamFile loop_six_sf = six_sf;
+    loop_six_sf.loop = true;
+    auto loop_six_pb = audio::playlist_stream({make_16(0.1F), make_16(0.15F), make_16(0.2F),
+                                               make_16(0.25F), make_16(-0.75F), make_16(0.3F)},
+                                              loop_six_sf)
+                           ->instantiate(kTestRate, 14);
+    audio::Server loop_six_srv(kTestRate, audio::SpeakerMode::Stereo);
+    const std::uint64_t loop_six_tok = loop_six_srv.bind_consumer();
+    REQUIRE(loop_six_tok != 0);
+    audio::detail::set_stream_pool_running_for_testing(loop_six_srv, false);
+    const auto loop_six_id = loop_six_srv.start(std::move(loop_six_pb), "Master", unity,
+                                                80.0 / static_cast<double>(kTestRate), 1.0F);
+    REQUIRE(loop_six_id != 0);
+    std::vector<Frame> loop_six_buf(512);
+    static_cast<void>(loop_six_srv.mix_realtime_chunk(loop_six_tok, loop_six_buf));
+    double pos_before_pump = 0.0;
+    if (const auto* lpb = loop_six_srv.playback(loop_six_id); lpb != nullptr) {
+        CHECK(lpb->is_waiting());
+        pos_before_pump = lpb->position();
+        CHECK(pos_before_pump ==
+              doctest::Approx(64.0 / static_cast<double>(kTestRate)).epsilon(4.0 / kTestRate));
+    }
+    loop_six_srv.pump_streams();
+    static_cast<void>(loop_six_srv.mix_realtime_chunk(loop_six_tok, loop_six_buf));
+    if (const auto* lpb = loop_six_srv.playback(loop_six_id); lpb != nullptr) {
+        CHECK(lpb->position() > pos_before_pump);
+        CHECK(lpb->position() >= 64.0 / static_cast<double>(kTestRate));
+    }
+    REQUIRE(loop_six_srv.unbind_consumer(loop_six_tok));
 
     audio::StreamFile gate_sf;
     gate_sf.kind = audio::StreamFile::Kind::Synchronized;
@@ -12663,7 +13074,7 @@ TEST_CASE(
         REQUIRE(s2->unbind_consumer(t2));
     }
 
-    SUBCASE("server replacement drops old pending ID before reusing ID 1") {
+    SUBCASE("server replacement drops old pending ID before reusing ID 2") {
         audio::Settings next_cfg = audio::settings(world);
         next_cfg.mix_rate = 48000;
         audio::set_settings(world, next_cfg);
@@ -12677,12 +13088,163 @@ TEST_CASE(
         comp.stream = "b.audio.json";
         comp.playing = true;
         world.step(0.02);
+        auto unrelated_mem = std::make_shared<audio::Sound>();
+        unrelated_mem->format = audio::Sound::Format::Wav;
+        unrelated_mem->mix_rate = 48000;
+        unrelated_mem->channels = 2;
+        unrelated_mem->frames = 4096;
+        unrelated_mem->samples.assign(4096ULL * 2ULL, 0.35F);
+        audio::Volumes unity_r{};
+        unity_r[0] = {1.0F, 1.0F};
+        const auto id2 = replaced->start(audio::sound_stream(unrelated_mem)->instantiate(48000, 99),
+                                         "Master", unity_r, 0.0, 1.0F);
+        REQUIRE(id2 == 2);
         replaced->pump_streams();
         static_cast<void>(replaced->mix_realtime_chunk(rt, chunk));
-        CHECK(replaced->playback_count() == 1);
+        CHECK(replaced->playback_count() == 2);
         CHECK(replaced->is_active(1));
+        CHECK(replaced->is_active(2));
         world.step(0.02);
         CHECK(replaced->is_active(1));
+        CHECK(replaced->is_active(2));
         REQUIRE(replaced->unbind_consumer(rt));
+    }
+
+    SUBCASE("ready paused candidate cleared before queued replay on non-monophonic player") {
+        for (int i = 0; i < 40; ++i) {
+            srv->pump_streams();
+            if (const auto* cpb = srv->playback(2); cpb != nullptr && cpb->is_ready()) {
+                break;
+            }
+        }
+        REQUIRE(srv->voice_state(2) == audio::Server::VoiceState::Paused);
+        REQUIRE(srv->playback(2) != nullptr);
+        REQUIRE(srv->playback(2)->is_ready());
+        audio::play(world, e, 0.0);
+        world.step(0.02);
+        for (int i = 0; i < 10; ++i) {
+            srv->pump_streams();
+            static_cast<void>(srv->mix_realtime_chunk(tok, chunk));
+            srv->pump_events();
+        }
+        CHECK_FALSE(srv->is_active(2));
+        CHECK(srv->voice_state(2) == audio::Server::VoiceState::Inactive);
+        CHECK(srv->is_active(1));
+        CHECK(srv->is_active(3));
+        CHECK(srv->playback_count() == 2);
+    }
+
+    SUBCASE("ready paused candidate is not unpaused before queued stop") {
+        for (int i = 0; i < 40; ++i) {
+            srv->pump_streams();
+            if (const auto* cpb = srv->playback(2); cpb != nullptr && cpb->is_ready()) {
+                break;
+            }
+        }
+        REQUIRE(srv->voice_state(2) == audio::Server::VoiceState::Paused);
+        REQUIRE(srv->playback(2) != nullptr);
+        REQUIRE(srv->playback(2)->is_ready());
+        audio::stop(world, e);
+        world.step(0.02);
+        CHECK(srv->voice_state(2) != audio::Server::VoiceState::Active);
+        for (int i = 0; i < 6; ++i) {
+            static_cast<void>(srv->mix_realtime_chunk(tok, chunk));
+            srv->pump_events();
+        }
+        CHECK(srv->playback_count() == 0);
+        CHECK_FALSE(srv->is_active(1));
+        CHECK_FALSE(srv->is_active(2));
+    }
+
+    SUBCASE("parameter update during deferred synchronized Vorbis reload applies on commit") {
+        const std::string sync_cfg =
+            R"({"format": 1, "synchronized": [{"stream": "a.audio.json", "volume_db": 0}]})";
+        slash::asset::FileSource ps_src{
+            .read = [&](std::string_view p) -> slash::Result<std::string> {
+                if (p == "sync_a.audio.json") {
+                    return sync_cfg;
+                }
+                if (const std::string* b = content_of(p)) {
+                    return *b;
+                }
+                return make_error(slash::ErrorCode::NotFound, std::string(p));
+            },
+            .stamp = [&](std::string_view p) -> std::optional<slash::asset::FileStamp> {
+                if (p == "sync_a.audio.json") {
+                    return slash::asset::FileStamp{
+                        .modified = 1, .size = static_cast<std::uint64_t>(sync_cfg.size())};
+                }
+                const std::string* b = content_of(p);
+                if (b == nullptr) {
+                    return std::nullopt;
+                }
+                return slash::asset::FileStamp{
+                    .modified = p == "a.ogg" ? ver_a.load(std::memory_order_acquire) : 1,
+                    .size = static_cast<std::uint64_t>(b->size())};
+            },
+            .open = [&](std::string_view p)
+                -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+                const std::string* b = content_of(p);
+                if (b == nullptr) {
+                    return make_error(slash::ErrorCode::NotFound, std::string(p));
+                }
+                auto mem = slash::platform::ReadStream::open_memory(*b);
+                if (!mem) {
+                    return mem.error();
+                }
+                return std::make_unique<slash::platform::ReadStream>(std::move(mem).value());
+            },
+        };
+        ver_a.store(1, std::memory_order_release);
+        slash::asset::Assets ps_assets(ps_src);
+        slash::world::ComponentRegistry ps_comps;
+        slash::world::register_builtin_components(ps_comps);
+        slash::world::World ps_world(ps_comps);
+        audio::Settings ps_cfg = audio::settings(ps_world);
+        ps_cfg.mix_rate = kTestRate;
+        audio::install(ps_world, ps_assets, ps_cfg);
+        audio::Server* ps_srv = audio::server(ps_world);
+        REQUIRE(ps_srv != nullptr);
+        const std::uint64_t ps_tok = ps_srv->bind_consumer();
+        REQUIRE(ps_tok != 0);
+        audio::detail::set_stream_pool_running_for_testing(*ps_srv, false);
+        auto ps_made = ps_world.create("ps");
+        REQUIRE(ps_made.ok());
+        auto& psp = ps_world.ecs().emplace<slash::world::SoundPlayer>(ps_made.value());
+        psp.stream = "sync_a.audio.json";
+        psp.autoplay = true;
+        psp.parameters["stream_0_volume_db"] = slash::json::Value(0.0);
+        ps_world.step(0.02);
+        for (int i = 0; i < 40; ++i) {
+            ps_srv->pump_streams();
+            static_cast<void>(ps_srv->mix_realtime_chunk(ps_tok, chunk));
+        }
+        ver_a.store(2, std::memory_order_release);
+        REQUIRE_FALSE(ps_assets.poll().empty());
+        ps_world.step(0.02);
+        static_cast<void>(ps_srv->mix_realtime_chunk(ps_tok, chunk));
+        REQUIRE(ps_srv->playback_count() == 2);
+        ps_world.ecs()
+            .get<slash::world::SoundPlayer>(ps_made.value())
+            .parameters["stream_0_volume_db"] = slash::json::Value(-12.0);
+        ps_world.step(0.02);
+        bool committed_seen = false;
+        float committed_peak = 0.0F;
+        for (int i = 0; i < 60; ++i) {
+            ps_srv->pump_streams();
+            ps_world.step(0.02);
+            static_cast<void>(ps_srv->mix_realtime_chunk(ps_tok, chunk));
+            if (committed_seen) {
+                for (const Frame& f : chunk) {
+                    committed_peak = std::max(committed_peak, std::fabs(f.left));
+                }
+            } else if (ps_srv->playback_count() == 1 && ps_srv->is_active(2)) {
+                committed_seen = true;
+            }
+        }
+        CHECK(committed_seen);
+        CHECK(committed_peak > 0.05F);
+        CHECK(committed_peak < 0.22F);
+        REQUIRE(ps_srv->unbind_consumer(ps_tok));
     }
 }

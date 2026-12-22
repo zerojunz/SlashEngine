@@ -225,6 +225,10 @@ public:
     [[nodiscard]] virtual bool is_playing() const = 0;
     [[nodiscard]] virtual bool is_ready() const { return is_playing(); }
     [[nodiscard]] virtual bool is_failed() const { return false; }
+    [[nodiscard]] virtual bool is_waiting() const {
+        return is_playing() && !is_ready() && !is_failed();
+    }
+    [[nodiscard]] virtual int mix_rendered_frames() const { return -1; }
     [[nodiscard]] virtual double position() const = 0;
     [[nodiscard]] virtual int loop_count() const { return 0; }
     virtual int mix(Frame* buffer, float rate_scale, int frames) = 0;

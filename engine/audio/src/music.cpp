@@ -276,6 +276,7 @@ public:
             }
         }
         fade_index_ = -1;
+        last_rendered_frames_ = -1;
         loops_.store(0, std::memory_order_relaxed);
         offset_.store(from_seconds, std::memory_order_relaxed);
         current_child_index_.store(static_cast<std::size_t>(current_idx),
@@ -287,6 +288,7 @@ public:
     void stop() override {
         current_child_index_.store(kInactiveChild, std::memory_order_release);
         active_.store(false, std::memory_order_release);
+        last_rendered_frames_ = -1;
         std::ranges::fill(prefetched_, std::uint8_t{0});
         for (const auto& playback : playbacks_) {
             playback->stop();
@@ -311,6 +313,15 @@ public:
         return idx >= playbacks_.size() || playbacks_[idx] == nullptr ||
                playbacks_[idx]->is_failed();
     }
+    [[nodiscard]] bool is_waiting() const override {
+        if (!active_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        const std::size_t idx = current_child_index_.load(std::memory_order_acquire);
+        return idx < playbacks_.size() && playbacks_[idx] != nullptr &&
+               playbacks_[idx]->is_waiting();
+    }
+    [[nodiscard]] int mix_rendered_frames() const override { return last_rendered_frames_; }
     [[nodiscard]] double position() const override {
         return offset_.load(std::memory_order_relaxed);
     }
@@ -332,15 +343,22 @@ public:
 
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
         if (!active_.load(std::memory_order_acquire)) {
+            last_rendered_frames_ = -1;
             return 0;
         }
         const double time_dec = 1.0 / mix_rate_;
         const double fade_dec = fade_time_ > 0.0F ? (1.0 / fade_time_) / mix_rate_ : 1.0;
+        bool waiting_this_call = false;
+        int call_rendered = frames;
         int done = 0;
         while (done < frames) {
             const int to_mix = std::min(frames - done, kMixBufferSize);
             Playback& cur = current();
-            if (cur.is_playing() && !cur.is_ready() && !cur.is_failed()) {
+            if (cur.is_waiting()) {
+                if (!waiting_this_call) {
+                    waiting_this_call = true;
+                    call_rendered = done;
+                }
                 if (fade_index_ != -1) {
                     static_cast<void>(playbacks_[static_cast<std::size_t>(fade_index_)]->mix(
                         fade_buffer_.data(), 1.0F, to_mix));
@@ -361,7 +379,14 @@ public:
                 done += to_mix;
                 continue;
             }
-            static_cast<void>(cur.mix(mix_buffer_.data(), 1.0F, to_mix));
+            const int cur_mixed = cur.mix(mix_buffer_.data(), 1.0F, to_mix);
+            const int cur_rendered = cur.mix_rendered_frames();
+            int child_limit = to_mix;
+            bool child_waited = false;
+            if (cur_rendered >= 0 && cur_rendered < to_mix) {
+                child_limit = cur_rendered;
+                child_waited = true;
+            }
             if (fade_index_ != -1) {
                 static_cast<void>(playbacks_[static_cast<std::size_t>(fade_index_)]->mix(
                     fade_buffer_.data(), 1.0F, to_mix));
@@ -370,33 +395,53 @@ public:
             bool ended = false;
             bool waiting = false;
             bool wrapped = false;
+            int last_wrap_at = -1;
+            auto fill_wait_tail = [&](int start) {
+                for (int j = start; j < to_mix; ++j) {
+                    Frame tail{};
+                    if (fade_index_ != -1) {
+                        tail += fade_buffer_[static_cast<std::size_t>(j)] *
+                                static_cast<float>(fade_volume_);
+                        fade_volume_ -= fade_dec;
+                        if (fade_volume_ <= 0.0) {
+                            playbacks_[static_cast<std::size_t>(fade_index_)]->stop();
+                            fade_index_ = -1;
+                        }
+                    }
+                    buffer[done + j] = tail;
+                }
+            };
             for (int i = 0; i < to_mix; ++i) {
+                if (child_waited && i >= child_limit) {
+                    fill_wait_tail(i);
+                    rendered = i;
+                    waiting = true;
+                    break;
+                }
                 Frame out = mix_buffer_[static_cast<std::size_t>(i)];
                 stream_todo_ -= time_dec;
                 if (stream_todo_ < 0) {
-                    const NextResult next_res = next_stream(i, to_mix, wrapped);
-                    if (next_res == NextResult::Ended) {
-                        rendered = i;
-                        ended = true;
-                        break;
-                    }
-                    if (next_res == NextResult::Waiting) {
-                        for (int j = i; j < to_mix; ++j) {
-                            Frame tail{};
-                            if (fade_index_ != -1) {
-                                tail += fade_buffer_[static_cast<std::size_t>(j)] *
-                                        static_cast<float>(fade_volume_);
-                                fade_volume_ -= fade_dec;
-                                if (fade_volume_ <= 0.0) {
-                                    playbacks_[static_cast<std::size_t>(fade_index_)]->stop();
-                                    fade_index_ = -1;
-                                }
-                            }
-                            buffer[done + j] = tail;
+                    const int cur_idx = play_order_[static_cast<std::size_t>(play_index_)];
+                    const Stream& cur_stream = *streams_[static_cast<std::size_t>(cur_idx)];
+                    const bool beat_capped = cur_stream.bpm() > 0.0 && cur_stream.beat_count() > 0;
+                    const bool preserve_terminal_tail =
+                        !loop_ && play_index_ + 1 >= static_cast<int>(streams_.size()) &&
+                        !cur_stream.has_loop() && !beat_capped && i < cur_mixed &&
+                        cur_mixed < to_mix;
+                    if (!preserve_terminal_tail) {
+                        const NextResult next_res = next_stream(i, to_mix, wrapped, last_wrap_at,
+                                                                child_limit, child_waited);
+                        if (next_res == NextResult::Ended) {
+                            rendered = i;
+                            ended = true;
+                            break;
                         }
-                        rendered = i;
-                        waiting = true;
-                        break;
+                        if (next_res == NextResult::Waiting) {
+                            fill_wait_tail(i);
+                            rendered = i;
+                            waiting = true;
+                            break;
+                        }
                     }
                 }
                 if (fade_index_ != -1) {
@@ -411,18 +456,26 @@ public:
                 buffer[done + i] = out;
                 rendered = i + 1;
             }
+            if (waiting && !waiting_this_call) {
+                waiting_this_call = true;
+                call_rendered = done + rendered;
+            }
             if (!wrapped) {
                 offset_.store(offset_.load(std::memory_order_relaxed) + time_dec * rendered,
                               std::memory_order_relaxed);
             } else if (waiting) {
-                offset_.store(0.0, std::memory_order_relaxed);
+                const int since_wrap = last_wrap_at >= 0 ? std::max(0, rendered - last_wrap_at) : 0;
+                offset_.store(time_dec * static_cast<double>(since_wrap),
+                              std::memory_order_relaxed);
             }
             if (ended) {
+                last_rendered_frames_ = waiting_this_call ? call_rendered : -1;
                 std::fill(buffer + done + rendered, buffer + frames, Frame{});
                 return done + rendered;
             }
             done += to_mix;
         }
+        last_rendered_frames_ = waiting_this_call ? call_rendered : -1;
         return frames;
     }
 
@@ -451,7 +504,8 @@ private:
         }
     }
 
-    NextResult next_stream(int i, int to_mix, bool& wrapped) {
+    NextResult next_stream(int i, int to_mix, bool& wrapped, int& last_wrap_at, int& child_limit,
+                           bool& child_waited) {
         const int prev = play_order_[static_cast<std::size_t>(play_index_)];
         ++play_index_;
         if (play_index_ >= static_cast<int>(streams_.size())) {
@@ -463,6 +517,7 @@ private:
             update_order();
             play_index_ = 0;
             wrapped = true;
+            last_wrap_at = i;
             loops_.store(loops_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
             offset_.store((1.0 / mix_rate_) * (to_mix - i), std::memory_order_relaxed);
         }
@@ -487,10 +542,20 @@ private:
             if (!use_prefetched) {
                 next.start_rt(0);
             }
-            if (next.is_playing() && !next.is_ready() && !next.is_failed()) {
+            if (next.is_waiting()) {
                 waiting = true;
             } else {
                 static_cast<void>(next.mix(mix_buffer_.data() + i, 1.0F, to_mix - i));
+                const int next_rendered = next.mix_rendered_frames();
+                if (next_rendered >= 0 && next_rendered < to_mix - i) {
+                    const int next_limit = i + next_rendered;
+                    if (next_rendered == 0) {
+                        waiting = true;
+                    } else if (!child_waited || next_limit < child_limit) {
+                        child_limit = next_limit;
+                        child_waited = true;
+                    }
+                }
             }
         }
         current_child_index_.store(static_cast<std::size_t>(idx), std::memory_order_release);
@@ -515,6 +580,7 @@ private:
     std::array<Frame, kMixBufferSize> fade_buffer_{};
     int play_index_ = -1;
     int fade_index_ = -1;
+    int last_rendered_frames_ = -1;
     double fade_volume_ = 1.0;
     double stream_todo_ = 0.0;
     std::atomic<std::size_t> current_child_index_{kInactiveChild};
@@ -570,7 +636,10 @@ public:
     SynchronizedPlayback(const std::vector<std::shared_ptr<const Stream>>& streams,
                          const std::vector<float>& volumes_db, int mix_rate, std::uint32_t random)
         : playbacks_(instantiate_all(streams, mix_rate, random)), volume_count_(volumes_db.size()),
-          volumes_db_(std::make_unique<std::atomic<float>[]>(volumes_db.size())) {
+          volumes_db_(std::make_unique<std::atomic<float>[]>(volumes_db.size())),
+          layer_buffers_(playbacks_.size()), pending_buffers_(playbacks_.size()),
+          pending_counts_(playbacks_.size(), 0), layer_valid_(playbacks_.size(), 0),
+          layer_active_(playbacks_.size(), 0U) {
         for (std::size_t i = 0; i < volume_count_; ++i) {
             volumes_db_[i].store(volumes_db[i], std::memory_order_relaxed);
             gains_.push_back(db_to_linear(volumes_db[i]));
@@ -610,6 +679,8 @@ public:
         if (playbacks_.empty()) {
             return;
         }
+        std::ranges::fill(pending_counts_, 0);
+        last_rendered_frames_ = -1;
         for (const auto& playback : playbacks_) {
             playback->start(from_seconds);
         }
@@ -623,6 +694,8 @@ public:
         if (playbacks_.empty()) {
             return;
         }
+        std::ranges::fill(pending_counts_, 0);
+        last_rendered_frames_ = -1;
         for (const auto& playback : playbacks_) {
             playback->start_rt(from_seconds);
         }
@@ -631,6 +704,8 @@ public:
 
     void stop() override {
         active_.store(false, std::memory_order_release);
+        std::ranges::fill(pending_counts_, 0);
+        last_rendered_frames_ = -1;
         for (const auto& playback : playbacks_) {
             playback->stop();
         }
@@ -664,6 +739,16 @@ public:
         return false;
     }
 
+    [[nodiscard]] bool is_waiting() const override {
+        if (!active_.load(std::memory_order_acquire) || playbacks_.empty()) {
+            return false;
+        }
+        return std::ranges::any_of(
+            playbacks_, [](const auto& pb) { return pb != nullptr && pb->is_waiting(); });
+    }
+
+    [[nodiscard]] int mix_rendered_frames() const override { return last_rendered_frames_; }
+
     [[nodiscard]] double position() const override {
         double max_pos = 0.0;
         for (const auto& playback : playbacks_) {
@@ -688,9 +773,12 @@ public:
 
     int mix(Frame* buffer, float rate_scale, int frames) override {
         if (!active_.load(std::memory_order_acquire)) {
+            last_rendered_frames_ = -1;
             return 0;
         }
         bool any_active = false;
+        bool waiting_this_call = false;
+        int call_rendered = frames;
         int done = 0;
         while (done < frames) {
             const int to_mix = std::min(frames - done, kMixBufferSize);
@@ -701,33 +789,93 @@ public:
                 if (playback == nullptr) {
                     continue;
                 }
-                if (playback->is_playing() && !playback->is_ready() && !playback->is_failed()) {
+                if (playback->is_waiting()) {
                     waiting = true;
                     any_active = true;
                     break;
                 }
             }
             if (waiting) {
+                if (!waiting_this_call) {
+                    waiting_this_call = true;
+                    call_rendered = done;
+                }
                 done += to_mix;
                 continue;
             }
+            int limit = to_mix;
+            bool entered_wait = false;
             for (std::size_t i = 0; i < playbacks_.size(); ++i) {
-                const float from = gains_[i];
-                const float to = db_to_linear(volumes_db_[i].load(std::memory_order_relaxed));
-                gains_[i] = to;
-                if (!playbacks_[i]->is_playing() && !playbacks_[i]->is_ready()) {
+                layer_active_[i] = 0U;
+                layer_valid_[i] = 0;
+                const int carried = std::min(pending_counts_[i], to_mix);
+                if (carried > 0) {
+                    std::copy_n(pending_buffers_[i].data(), carried, layer_buffers_[i].data());
+                    if (carried < pending_counts_[i]) {
+                        std::copy(pending_buffers_[i].begin() + carried,
+                                  pending_buffers_[i].begin() + pending_counts_[i],
+                                  pending_buffers_[i].begin());
+                    }
+                    pending_counts_[i] -= carried;
+                    layer_active_[i] = 1U;
+                    layer_valid_[i] = carried;
+                    any_active = true;
+                }
+                const int need = to_mix - carried;
+                if (need <= 0) {
                     continue;
                 }
-                any_active = true;
-                static_cast<void>(playbacks_[i]->mix(mix_buffer_.data(), rate_scale, to_mix));
-                const float step = (to - from) / static_cast<float>(to_mix);
-                for (int j = 0; j < to_mix; ++j) {
-                    out[j] += mix_buffer_[static_cast<std::size_t>(j)] *
-                              (from + step * static_cast<float>(j + 1));
+                if (playbacks_[i] == nullptr ||
+                    (!playbacks_[i]->is_playing() && !playbacks_[i]->is_ready())) {
+                    continue;
                 }
+                layer_active_[i] = 1U;
+                any_active = true;
+                static_cast<void>(
+                    playbacks_[i]->mix(layer_buffers_[i].data() + carried, rate_scale, need));
+                const int child_rendered = playbacks_[i]->mix_rendered_frames();
+                if (child_rendered >= 0 && child_rendered < need) {
+                    layer_valid_[i] = carried + child_rendered;
+                    limit = std::min(limit, layer_valid_[i]);
+                    entered_wait = true;
+                } else {
+                    layer_valid_[i] = to_mix;
+                }
+            }
+            for (std::size_t i = 0; i < playbacks_.size(); ++i) {
+                if (layer_active_[i] == 0U) {
+                    continue;
+                }
+                const int extra = layer_valid_[i] - limit;
+                if (extra > 0) {
+                    const int keep = std::min(extra, kMixBufferSize - pending_counts_[i]);
+                    if (pending_counts_[i] > 0) {
+                        std::copy_backward(pending_buffers_[i].begin(),
+                                           pending_buffers_[i].begin() + pending_counts_[i],
+                                           pending_buffers_[i].begin() + pending_counts_[i] + keep);
+                    }
+                    std::copy_n(layer_buffers_[i].data() + limit, keep, pending_buffers_[i].data());
+                    pending_counts_[i] += keep;
+                }
+                const int mix_count = std::min(layer_valid_[i], limit);
+                const float from = gains_[i];
+                const float to = db_to_linear(volumes_db_[i].load(std::memory_order_relaxed));
+                if (mix_count > 0) {
+                    const float step = (to - from) / static_cast<float>(to_mix);
+                    for (int j = 0; j < mix_count; ++j) {
+                        out[j] += layer_buffers_[i][static_cast<std::size_t>(j)] *
+                                  (from + step * static_cast<float>(j + 1));
+                    }
+                    gains_[i] = entered_wait ? (from + step * static_cast<float>(mix_count)) : to;
+                }
+            }
+            if (entered_wait && !waiting_this_call) {
+                waiting_this_call = true;
+                call_rendered = done + limit;
             }
             done += to_mix;
         }
+        last_rendered_frames_ = waiting_this_call ? call_rendered : -1;
         if (!any_active) {
             active_.store(false, std::memory_order_release);
         }
@@ -778,7 +926,12 @@ private:
     std::size_t volume_count_ = 0;
     std::unique_ptr<std::atomic<float>[]> volumes_db_;
     std::vector<float> gains_;
-    std::array<Frame, kMixBufferSize> mix_buffer_{};
+    std::vector<std::array<Frame, kMixBufferSize>> layer_buffers_;
+    std::vector<std::array<Frame, kMixBufferSize>> pending_buffers_;
+    std::vector<int> pending_counts_;
+    std::vector<int> layer_valid_;
+    std::vector<std::uint8_t> layer_active_;
+    int last_rendered_frames_ = -1;
     std::atomic<bool> active_{false};
 };
 

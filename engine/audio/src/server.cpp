@@ -1308,7 +1308,8 @@ struct Server::Impl final : MixContext {
 #endif
                     constexpr float kFadeoutBase = 0.94F;
                     float fadeout = 1;
-                    for (int idx = std::max(mixed, 0); idx < kBufferSize; ++idx) {
+                    for (int idx = kLookahead + std::max(mixed, 0); idx < kLookahead + kBufferSize;
+                         ++idx) {
                         fadeout *= kFadeoutBase;
                         buf[idx] = buf[idx] * fadeout;
                     }

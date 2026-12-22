@@ -1332,9 +1332,14 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
         const bool own_asked =
             asked != requests.end() &&
             std::ranges::any_of(asked->second, [](const Request& r) { return r.track == 0; });
+        const bool own_play_or_stop =
+            asked != requests.end() && std::ranges::any_of(asked->second, [](const Request& r) {
+                return r.track == 0 && r.stream.empty();
+            });
+        bool created_pending_reload = false;
 
         if (player.pending_reload &&
-            (player.pending_reload->server_gen != state.server_replace_gen ||
+            (own_play_or_stop || player.pending_reload->server_gen != state.server_replace_gen ||
              player.pending_reload->originating_path != player.stream_path ||
              player.pending_reload->originating_path != component.stream || !component.playing ||
              player.voices.empty() ||
@@ -1353,7 +1358,8 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
             if (own_asked) {
                 stream_swap_pending = true;
                 play_now = false;
-            } else if (component.playing && !component.stream.empty() && !player.voices.empty()) {
+            } else if (!own_play_or_stop && component.playing && !component.stream.empty() &&
+                       !player.voices.empty()) {
                 std::string next_error;
                 const std::shared_ptr<const Stream> next_stream =
                     state.stream_for(component.stream, next_error);
@@ -1392,7 +1398,8 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
             } else {
                 stop_all(state, player);
             }
-        } else if (component.playing && !component.stream.empty() && !player.voices.empty()) {
+        } else if (!own_play_or_stop && component.playing && !component.stream.empty() &&
+                   !player.voices.empty()) {
             auto commit_reload = [&](Server::PlaybackId candidate_id,
                                      std::optional<LoadedStream> candidate_loaded,
                                      std::vector<std::uint64_t> candidate_versions) {
@@ -1509,6 +1516,7 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                             .loaded = std::move(candidate_loaded),
                             .versions = std::move(candidate_versions),
                         };
+                        created_pending_reload = true;
                     }
                 } else if (reload_error != player.error && !reload_error.empty()) {
                     player.error = reload_error;
@@ -1536,6 +1544,12 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                 for (const Server::PlaybackId id : player.voices) {
                     if (Playback* playback = state.server->playback(id)) {
                         playback->set_parameter(name, value);
+                    }
+                }
+                if (player.pending_reload && !created_pending_reload) {
+                    if (Playback* pending_pb =
+                            state.server->playback(player.pending_reload->candidate_id)) {
+                        pending_pb->set_parameter(name, value);
                     }
                 }
             }
