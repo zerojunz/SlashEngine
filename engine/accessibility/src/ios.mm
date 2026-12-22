@@ -152,25 +152,32 @@ public:
             }
         };
         const auto is_active = [&] {
-            const bool reading = UIAccessibilityIsVoiceOverRunning();
-            detail::sync_screen_reader_active(world, reading);
-            return reading;
+            const bool voice_over = UIAccessibilityIsVoiceOverRunning();
+            const detail::SupportDecision decision =
+                detail::mobile_support_decision(ui::settings(world), voice_over);
+            os_reading_ = decision.screen_reader_active;
+            detail::sync_screen_reader_active(world, decision.screen_reader_active);
+            return decision.publish;
         };
         const auto make_snapshot = [&] { return snapshot(world, name_); };
         const auto apply_update = [&](const Snapshot& before, const Snapshot& now) {
             const Vec2 viewport = ui::settings(world).viewport;
-            const std::vector<std::size_t> changed_nodes = changed(before, now);
+            const std::vector<std::size_t> changed_nodes =
+                detail::changed_without_selection(before, now);
             const bool first = before.nodes.empty();
             const bool focus_moved = before.focus != now.focus;
             if (!changed_nodes.empty() || viewport != gestures_.state.viewport || gone(now)) {
-                apply(now, changed_nodes, viewport, first);
+                apply(before, now, changed_nodes, viewport, first);
             }
             gestures_.state.viewport = viewport;
-            if (first) {
-                UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
-            } else if (focus_moved) {
-                SlashAccessibilityElement* focused = elements_[@(now.focus)];
-                UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, focused);
+            if (os_reading_) {
+                if (first) {
+                    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
+                } else if (focus_moved) {
+                    SlashAccessibilityElement* focused = elements_[@(now.focus)];
+                    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification,
+                                                    focused);
+                }
             }
         };
         const auto clear = [&](const Snapshot& /*before*/) { clear_elements(); };
@@ -180,7 +187,7 @@ public:
 
     void handle_event(const SDL_Event& /*event*/) override {}
 
-    [[nodiscard]] bool active() const override { return gestures_.state.reading; }
+    [[nodiscard]] bool active() const override { return os_reading_; }
 
 private:
     void clear_elements() {
@@ -204,38 +211,13 @@ private:
         return false;
     }
 
-    void apply(const Snapshot& now, const std::vector<std::size_t>& changed_nodes, Vec2 viewport,
-               bool first) {
-        std::unordered_map<std::uint64_t, std::uint64_t> parents;
-        std::unordered_map<std::uint64_t, const Node*> by_id;
-        for (const auto& [id, node] : now.nodes) {
-            by_id.emplace(id, &node);
-            for (const std::uint64_t child : node.children) {
-                parents.emplace(child, id);
-            }
-        }
-        const auto live = [&](std::uint64_t id) {
-            for (std::size_t steps = 0; steps <= now.nodes.size(); ++steps) {
-                const auto node = by_id.find(id);
-                if (node != by_id.end() && node->second->live != "off" &&
-                    !node->second->live.empty()) {
-                    return true;
-                }
-                const auto parent = parents.find(id);
-                if (parent == parents.end()) {
-                    return false;
-                }
-                id = parent->second;
-            }
-            return false;
-        };
-        std::vector<std::string> announcements;
+    void apply(const Snapshot& before, const Snapshot& now,
+               const std::vector<std::size_t>& changed_nodes, Vec2 viewport, bool first) {
         for (const std::size_t at : changed_nodes) {
             const auto& [id, node] = now.nodes[at];
             const IosElement made = ios_element(node);
             SlashAccessibilityElement* element = elements_[@(id)];
-            const bool known = element != nil;
-            if (!known) {
+            if (element == nil) {
                 element = [[SlashAccessibilityElement alloc] initWithAccessibilityContainer:view_];
                 element.node = id;
                 element.gestures = &gestures_;
@@ -250,15 +232,6 @@ private:
             if (node.bounds) {
                 const auto& [x0, y0, x1, y1] = *node.bounds;
                 element.viewportFrame = CGRectMake(x0, y0, x1 - x0, y1 - y0);
-            }
-            if (known && !first && made.element && live(id)) {
-                std::string said = made.label;
-                if (!made.value.empty()) {
-                    said += (said.empty() ? "" : ", ") + made.value;
-                }
-                if (!said.empty()) {
-                    announcements.push_back(std::move(said));
-                }
             }
         }
         NSMutableArray* ordered = [NSMutableArray arrayWithCapacity:now.nodes.size()];
@@ -281,9 +254,9 @@ private:
         }
         elements_ = kept;
         view_.accessibilityElements = ordered;
-        if (gestures_.state.reading && !first) {
+        if (os_reading_ && !first) {
             UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
-            for (const std::string& said : announcements) {
+            for (const std::string& said : detail::ios_announcements(before, now, changed_nodes)) {
                 UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,
                                                 ns_string(said));
             }
@@ -294,6 +267,7 @@ private:
     std::string name_;
     NSMutableDictionary<NSNumber*, SlashAccessibilityElement*>* elements_;
     Gestures gestures_;
+    bool os_reading_ = false;
 };
 
 }

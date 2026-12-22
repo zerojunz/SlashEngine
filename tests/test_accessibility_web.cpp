@@ -234,15 +234,18 @@ TEST_CASE("Clicks and focus the page queued run on the controls they name") {
     CHECK(news->second.checked == false);
 }
 
-TEST_CASE("Web accessibility guard skips idle snapshots and supports bootstrap and always mode") {
+TEST_CASE("Web accessibility guard tracks trigger state across mode transitions and refreshes") {
     Session s;
     make_form(s);
-    accessibility::detail::GuardState state;
-    bool activated = false;
-    bool trigger_fired = false;
+    accessibility::detail::WebState state;
+    bool js_trigger_armed = true;
+    bool js_active = false;
     int snapshots = 0;
     int applies = 0;
-    int clears = 0;
+    int sends = 0;
+    int resets = 0;
+    std::vector<bool> reset_args;
+    json::Value last_diff;
 
     const auto set_support = [&](std::string_view mode) {
         ui::Settings settings = ui::settings(s.world());
@@ -251,18 +254,14 @@ TEST_CASE("Web accessibility guard skips idle snapshots and supports bootstrap a
     };
 
     const auto tick = [&] {
-        return accessibility::detail::update_guarded(
+        return accessibility::detail::update_web(
             state,
             [&] {
-                if (trigger_fired) {
-                    activated = true;
-                    trigger_fired = false;
+                if (js_active) {
+                    state.activated = true;
                 }
-                accessibility::detail::sync_screen_reader_active(s.world(), activated);
             },
-            [&] {
-                return accessibility::detail::web_should_read(ui::settings(s.world()), activated);
-            },
+            [&] { return ui::settings(s.world()); },
             [&] {
                 ++snapshots;
                 return accessibility::snapshot(s.world(), "Sign up");
@@ -270,50 +269,147 @@ TEST_CASE("Web accessibility guard skips idle snapshots and supports bootstrap a
             [&](const accessibility::Snapshot& before, const accessibility::Snapshot& now) {
                 ++applies;
                 const json::Value diff = accessibility::dom_changes(before, now);
-                CHECK(diff.size() > 0);
-                state.viewport = ui::settings(s.world()).viewport;
+                const slash::Vec2 viewport = ui::settings(s.world()).viewport;
+                if (diff.size() > 0 || state.moved || viewport != state.guard.viewport) {
+                    ++sends;
+                    last_diff = diff;
+                    state.moved = false;
+                    state.guard.viewport = viewport;
+                    js_trigger_armed = false;
+                }
             },
-            [&](const accessibility::Snapshot& /*before*/) { ++clears; });
+            [&](bool allow_activate) {
+                ++resets;
+                reset_args.push_back(allow_activate);
+                js_trigger_armed = allow_activate;
+                if (!allow_activate) {
+                    js_active = false;
+                }
+            },
+            [&](bool active) {
+                accessibility::detail::sync_screen_reader_active(s.world(), active);
+            });
     };
 
     CHECK_FALSE(tick());
     CHECK_FALSE(tick());
     CHECK(snapshots == 0);
     CHECK(applies == 0);
-    CHECK(clears == 0);
+    CHECK(sends == 0);
+    CHECK(resets == 0);
+    CHECK(state.trigger == accessibility::detail::WebTrigger::Armed);
+    CHECK(js_trigger_armed);
     CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+
+    set_support("disabled");
+    CHECK_FALSE(tick());
+    CHECK(snapshots == 0);
+    CHECK(resets == 1);
+    CHECK(reset_args.back() == false);
+    CHECK(state.trigger == accessibility::detail::WebTrigger::Hidden);
+    CHECK_FALSE(js_trigger_armed);
+    CHECK_FALSE(state.activated);
+    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+
+    set_support("auto");
+    CHECK_FALSE(tick());
+    CHECK(snapshots == 0);
+    CHECK(resets == 2);
+    CHECK(reset_args.back() == true);
+    CHECK(state.trigger == accessibility::detail::WebTrigger::Armed);
+    CHECK(js_trigger_armed);
 
     set_support("always");
     CHECK(tick());
     CHECK(snapshots == 1);
     CHECK(applies == 1);
-    CHECK(clears == 0);
+    CHECK(sends == 1);
+    CHECK(resets == 2);
+    CHECK(state.trigger == accessibility::detail::WebTrigger::Hidden);
+    CHECK_FALSE(js_trigger_armed);
     CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
-    CHECK_FALSE(state.sent.nodes.empty());
+    CHECK_FALSE(state.guard.sent.nodes.empty());
 
-    set_support("auto");
-    CHECK_FALSE(tick());
-    CHECK(snapshots == 1);
-    CHECK(applies == 1);
-    CHECK(clears == 1);
-    CHECK(state.sent.nodes.empty());
-    CHECK(state.viewport == slash::Vec2{0.0F, 0.0F});
-
-    CHECK_FALSE(tick());
-    CHECK(snapshots == 1);
-    CHECK(clears == 1);
-
-    trigger_fired = true;
     CHECK(tick());
     CHECK(snapshots == 2);
     CHECK(applies == 2);
-    CHECK(clears == 1);
+    CHECK(sends == 1);
+
+    ui::set_viewport(s.world(), {640.0F, 480.0F});
+    CHECK(tick());
+    CHECK(snapshots == 3);
+    CHECK(applies == 3);
+    CHECK(sends == 2);
+    CHECK(last_diff == json::Value(json::Object{}));
+    CHECK(state.guard.viewport == slash::Vec2{640.0F, 480.0F});
+
+    set_support("auto");
+    CHECK_FALSE(tick());
+    CHECK(snapshots == 3);
+    CHECK(resets == 3);
+    CHECK(reset_args.back() == true);
+    CHECK(state.trigger == accessibility::detail::WebTrigger::Armed);
+    CHECK(js_trigger_armed);
+    CHECK(state.guard.sent.nodes.empty());
+    CHECK(state.guard.viewport == slash::Vec2{0.0F, 0.0F});
+
+    js_active = true;
+    CHECK(tick());
+    CHECK(snapshots == 4);
+    CHECK(applies == 4);
+    CHECK(sends == 3);
+    CHECK(last_diff.find("set") != nullptr);
+    CHECK(last_diff.find("set")->size() == state.guard.sent.nodes.size());
     CHECK(ui::settings(s.world()).screen_reader_active);
-    CHECK_FALSE(state.sent.nodes.empty());
+    CHECK(state.trigger == accessibility::detail::WebTrigger::Hidden);
 
     set_support("disabled");
     CHECK_FALSE(tick());
-    CHECK(snapshots == 2);
-    CHECK(clears == 2);
-    CHECK(state.sent.nodes.empty());
+    CHECK(snapshots == 4);
+    CHECK(resets == 4);
+    CHECK(reset_args.back() == false);
+    CHECK_FALSE(js_active);
+    CHECK_FALSE(js_trigger_armed);
+    CHECK_FALSE(state.activated);
+    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+    CHECK(state.guard.sent.nodes.empty());
+    CHECK(state.trigger == accessibility::detail::WebTrigger::Hidden);
+
+    set_support("auto");
+    CHECK_FALSE(tick());
+    CHECK(snapshots == 4);
+    CHECK(resets == 5);
+    CHECK(reset_args.back() == true);
+    CHECK(state.trigger == accessibility::detail::WebTrigger::Armed);
+    CHECK(js_trigger_armed);
+
+    js_active = true;
+    CHECK(tick());
+    CHECK(snapshots == 5);
+    CHECK(applies == 5);
+    CHECK(sends == 4);
+    CHECK(last_diff.find("set") != nullptr);
+    CHECK(last_diff.find("set")->size() == state.guard.sent.nodes.size());
+    CHECK(ui::settings(s.world()).screen_reader_active);
+}
+
+TEST_CASE("DOM changes ignore selection-only edits while keeping value updates") {
+    Session s;
+    make_form(s);
+    s.ok("ui.accessibility_action", R"({"id": "name", "action": "set_value", "value": "Hello"})");
+    const accessibility::Snapshot before = accessibility::snapshot(s.world(), "Sign up");
+
+    const entt::entity name_entity = s.world().find("name");
+    REQUIRE(s.world().valid(name_entity));
+    s.world().ecs().get<world::TextField>(name_entity).caret_column = 2;
+    const accessibility::Snapshot caret_only = accessibility::snapshot(s.world(), "Sign up");
+
+    CHECK(accessibility::changed(before, caret_only).size() == 1);
+    CHECK(accessibility::dom_changes(before, caret_only) == json::Value(json::Object{}));
+
+    s.ok("ui.accessibility_action", R"({"id": "name", "action": "set_value", "value": "World"})");
+    const accessibility::Snapshot edited = accessibility::snapshot(s.world(), "Sign up");
+    const json::Value value_diff = accessibility::dom_changes(caret_only, edited);
+    REQUIRE(value_diff.find("set") != nullptr);
+    CHECK(set_of(value_diff, s.text_id("name")).find("text")->as_string() == "World");
 }

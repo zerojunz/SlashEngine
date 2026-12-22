@@ -27,32 +27,50 @@ EM_JS(int, slash_a11y_start, (), {
     root.id = "slash-accessibility";
     root.style.cssText = "position:absolute;overflow:hidden;pointer-events:none;" +
                          "color:transparent;background:transparent;margin:0;padding:0;";
+    const triggerHiddenStyle = "position:absolute;width:1px;height:1px;overflow:hidden;" +
+                               "clip:rect(0 0 0 0);clip-path:inset(50%);border:0;padding:0;" +
+                               "margin:0;pointer-events:none;opacity:0;";
+    const triggerFocusStyle = "position:fixed;left:8px;top:8px;width:auto;height:auto;" +
+                              "overflow:visible;clip:auto;clip-path:none;padding:6px 10px;" +
+                              "margin:0;border:2px solid #fff;border-radius:4px;" +
+                              "background:#111;color:#fff;font:14px/1.2 sans-serif;" +
+                              "pointer-events:auto;opacity:1;z-index:2147483647;";
     const trigger = document.createElement("button");
     trigger.id = "slash-a11y-activate";
     trigger.type = "button";
     trigger.tabIndex = 0;
+    trigger.textContent = "Enable screen reader support";
     trigger.setAttribute("aria-label", "Enable screen reader support");
-    trigger.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;" +
-                            "clip:rect(0 0 0 0);clip-path:inset(50%);border:0;padding:0;" +
-                            "margin:0;pointer-events:none;opacity:0;";
+    trigger.style.cssText = triggerHiddenStyle;
     root.appendChild(trigger);
     canvas.insertAdjacentElement("afterend", root);
-    const state = {root, canvas, trigger, elements: new Map(), queue: [], viewport: [1, 1],
-                   focusing: false, active: false};
+    const state = {root, canvas, trigger, triggerHiddenStyle, elements: new Map(), queue: [],
+                   viewport: [1, 1], focusing: false, active: false};
     const activate = () => {
         state.active = true;
     };
-    trigger.addEventListener("focus", activate);
+    trigger.addEventListener("focus", () => {
+        trigger.style.cssText = triggerFocusStyle;
+        root.style.overflow = "visible";
+    });
+    trigger.addEventListener("blur", () => {
+        trigger.style.cssText = triggerHiddenStyle;
+        root.style.overflow = "hidden";
+    });
     trigger.addEventListener("click", (event) => {
         event.preventDefault();
         activate();
     });
-    root.addEventListener("focusin", () => {
-        if (!state.focusing) {
+    root.addEventListener("focusin", (event) => {
+        if (!state.focusing && event.target !== trigger) {
             activate();
         }
     });
-    root.addEventListener("click", activate);
+    root.addEventListener("click", (event) => {
+        if (event.target !== trigger) {
+            activate();
+        }
+    });
     const request = (event, action) => {
         state.active = true;
         const actions = (event.currentTarget.dataset.actions || "").split(" ");
@@ -141,8 +159,6 @@ EM_JS(void, slash_a11y_apply, (const char* text, double width, double height), {
     }
     if (top) {
         top.slashBounds = [0, 0, width, height];
-        state.trigger.hidden = true;
-        state.trigger.tabIndex = -1;
     }
     const canvas = state.canvas;
     state.root.style.left = canvas.offsetLeft + "px";
@@ -160,16 +176,25 @@ EM_JS(void, slash_a11y_apply, (const char* text, double width, double height), {
         element.style.width = Math.max(0, x1 - x0) * sx + "px";
         element.style.height = Math.max(0, y1 - y0) * sy + "px";
     }
-    if ("focus" in changes) {
-        const element = state.elements.get(changes.focus);
-        const active = document.activeElement;
-        if (element && changes.focus !== "1" &&
-            (!active || active === document.body || active === canvas ||
-             state.root.contains(active))) {
-            state.focusing = true;
-            element.focus({preventScroll: true});
-            state.focusing = false;
-        }
+    const active = document.activeElement;
+    const replacingTrigger = Boolean(top) && active === state.trigger;
+    const targetId = "focus" in changes ? changes.focus : undefined;
+    const focusTarget = targetId !== undefined ? state.elements.get(targetId) : undefined;
+    if (focusTarget && targetId !== "1" &&
+        (!active || active === document.body || active === canvas || state.root.contains(active))) {
+        state.focusing = true;
+        focusTarget.focus({preventScroll: true});
+        state.focusing = false;
+    } else if (replacingTrigger && top) {
+        state.focusing = true;
+        top.focus({preventScroll: true});
+        state.focusing = false;
+    }
+    if (top) {
+        state.trigger.style.cssText = state.triggerHiddenStyle;
+        state.root.style.overflow = "hidden";
+        state.trigger.hidden = true;
+        state.trigger.tabIndex = -1;
     }
 });
 
@@ -188,10 +213,17 @@ EM_JS(void, slash_a11y_reset, (int allow_activate), {
     }
     state.elements.clear();
     const keep = allow_activate !== 0;
+    state.trigger.style.cssText = state.triggerHiddenStyle;
+    state.root.style.overflow = "hidden";
+    if (!keep && document.activeElement === state.trigger &&
+        typeof state.trigger.blur === "function") {
+        state.trigger.blur();
+    }
     state.trigger.hidden = !keep;
     state.trigger.tabIndex = keep ? 0 : -1;
     if (!keep) {
         state.active = false;
+        state.queue.length = 0;
     }
 });
 
@@ -236,7 +268,7 @@ public:
                 std::free(queued); // NOLINT(cppcoreguidelines-no-malloc)
                 if (parsed) {
                     for (const Request& request : dom_requests(parsed.value())) {
-                        activated_ = true;
+                        state_.activated = true;
                         if (const Result<void> done = perform(world, request); !done) {
                             log::warn(
                                 "a screen reader's request failed",
@@ -246,51 +278,42 @@ public:
                 }
             }
             if (slash_a11y_active() != 0) {
-                activated_ = true;
+                state_.activated = true;
             }
-            detail::sync_screen_reader_active(world, activated_);
         };
-        const auto is_active = [&] {
-            return detail::web_should_read(ui::settings(world), activated_);
-        };
+        const auto read_settings = [&] { return ui::settings(world); };
         const auto make_snapshot = [&] { return snapshot(world, name_); };
         const auto apply = [&](const Snapshot& before, const Snapshot& now) {
             const json::Value changes = dom_changes(before, now);
             const Vec2 viewport = ui::settings(world).viewport;
-            if (changes.size() > 0 || moved_ || viewport != state_.viewport) {
+            if (changes.size() > 0 || state_.moved || viewport != state_.guard.viewport) {
                 const std::string text = json::write(changes, json::Style::Compact);
                 slash_a11y_apply(text.c_str(), viewport.x, viewport.y);
-                moved_ = false;
-                state_.viewport = viewport;
+                state_.moved = false;
+                state_.guard.viewport = viewport;
             }
         };
-        const auto clear = [&](const Snapshot& /*before*/) {
-            const bool allow_activate = ui::settings(world).accessibility_support != "disabled";
-            if (!allow_activate) {
-                activated_ = false;
-                detail::sync_screen_reader_active(world, false);
-            }
-            slash_a11y_reset(allow_activate ? 1 : 0);
-            moved_ = true;
+        const auto reset = [&](bool allow_activate) { slash_a11y_reset(allow_activate ? 1 : 0); };
+        const auto sync_active = [&](bool active) {
+            detail::sync_screen_reader_active(world, active);
         };
-        (void)detail::update_guarded(state_, drain, is_active, make_snapshot, apply, clear);
+        (void)detail::update_web(state_, drain, read_settings, make_snapshot, apply, reset,
+                                 sync_active);
     }
 
     void handle_event(const SDL_Event& event) override {
         if (event.type == SDL_EVENT_WINDOW_RESIZED ||
             event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
             event.type == SDL_EVENT_WINDOW_MOVED) {
-            moved_ = true;
+            state_.moved = true;
         }
     }
 
-    [[nodiscard]] bool active() const override { return activated_; }
+    [[nodiscard]] bool active() const override { return state_.activated; }
 
 private:
     std::string name_;
-    detail::GuardState state_;
-    bool moved_ = true;
-    bool activated_ = false;
+    detail::WebState state_;
 };
 
 }

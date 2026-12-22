@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slash/accessibility/accessibility.hpp"
+#include "slash/accessibility/mobile.hpp"
 #include "slash/core/json.hpp"
 #include "slash/ui/ui.hpp"
 
@@ -14,6 +15,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace slash::accessibility::detail {
 
@@ -129,6 +131,95 @@ inline std::optional<std::uint64_t> id_of(const std::string& text) {
     return id;
 }
 
+[[nodiscard]] inline bool equal_without_selection(const Node& a, const Node& b) {
+    if (a.selection == b.selection) {
+        return a == b;
+    }
+    Node copy = b;
+    copy.selection = a.selection;
+    return a == copy;
+}
+
+[[nodiscard]] inline std::vector<std::size_t> changed_without_selection(const Snapshot& before,
+                                                                        const Snapshot& now) {
+    std::unordered_map<std::uint64_t, const Node*> sent;
+    sent.reserve(before.nodes.size());
+    for (const auto& [id, node] : before.nodes) {
+        sent.emplace(id, &node);
+    }
+    std::vector<std::size_t> out;
+    for (std::size_t i = 0; i < now.nodes.size(); ++i) {
+        const auto& [id, node] = now.nodes[i];
+        const auto found = sent.find(id);
+        if (found == sent.end() || !equal_without_selection(*found->second, node)) {
+            out.push_back(i);
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] inline std::string ios_spoken_text(const IosElement& element) {
+    std::string said = element.label;
+    if (!element.value.empty()) {
+        said += (said.empty() ? "" : ", ") + element.value;
+    }
+    return said;
+}
+
+[[nodiscard]] inline std::vector<std::string>
+ios_announcements(const Snapshot& before, const Snapshot& now,
+                  const std::vector<std::size_t>& changed_nodes) {
+    if (before.nodes.empty()) {
+        return {};
+    }
+    std::unordered_map<std::uint64_t, const Node*> prev_by_id;
+    prev_by_id.reserve(before.nodes.size());
+    for (const auto& [id, node] : before.nodes) {
+        prev_by_id.emplace(id, &node);
+    }
+    std::unordered_map<std::uint64_t, std::uint64_t> parents;
+    std::unordered_map<std::uint64_t, const Node*> by_id;
+    by_id.reserve(now.nodes.size());
+    for (const auto& [id, node] : now.nodes) {
+        by_id.emplace(id, &node);
+        for (const std::uint64_t child : node.children) {
+            parents.emplace(child, id);
+        }
+    }
+    const auto live = [&](std::uint64_t id) {
+        for (std::size_t steps = 0; steps <= now.nodes.size(); ++steps) {
+            const auto node = by_id.find(id);
+            if (node != by_id.end() && node->second->live != "off" && !node->second->live.empty()) {
+                return true;
+            }
+            const auto parent = parents.find(id);
+            if (parent == parents.end()) {
+                return false;
+            }
+            id = parent->second;
+        }
+        return false;
+    };
+    std::vector<std::string> out;
+    for (const std::size_t at : changed_nodes) {
+        const auto& [id, node] = now.nodes[at];
+        const auto prev = prev_by_id.find(id);
+        if (prev == prev_by_id.end()) {
+            continue;
+        }
+        const IosElement made = ios_element(node);
+        if (!made.element || !live(id)) {
+            continue;
+        }
+        const std::string said = ios_spoken_text(made);
+        const std::string prev_said = ios_spoken_text(ios_element(*prev->second));
+        if (!said.empty() && said != prev_said) {
+            out.push_back(said);
+        }
+    }
+    return out;
+}
+
 template <class Fields>
 json::Value changes(const Snapshot& before, const Snapshot& now, Fields fields) {
     std::unordered_map<std::uint64_t, const Node*> kept;
@@ -143,7 +234,7 @@ json::Value changes(const Snapshot& before, const Snapshot& now, Fields fields) 
         }
     }
     json::Array set;
-    for (const std::size_t at : changed(before, now)) {
+    for (const std::size_t at : changed_without_selection(before, now)) {
         const auto& [id, node] = now.nodes[at];
         json::Object item = fields(node);
         json::Array bounds;
@@ -180,6 +271,11 @@ struct GuardState {
     bool reading = false;
 };
 
+struct SupportDecision {
+    bool publish = false;
+    bool screen_reader_active = false;
+};
+
 inline void sync_screen_reader_active(world::World& world, bool active) {
     if (ui::Settings settings = ui::settings(world); settings.screen_reader_active != active) {
         settings.screen_reader_active = active;
@@ -187,9 +283,37 @@ inline void sync_screen_reader_active(world::World& world, bool active) {
     }
 }
 
-inline bool web_should_read(const ui::Settings& settings, bool activated) {
+[[nodiscard]] inline bool should_publish(const ui::Settings& settings, bool reading) {
     return settings.accessibility_support == "always" ||
-           (settings.accessibility_support == "auto" && activated);
+           (settings.accessibility_support == "auto" && reading);
+}
+
+[[nodiscard]] inline SupportDecision mobile_support_decision(const ui::Settings& settings,
+                                                             bool os_reading) {
+    if (settings.accessibility_support == "disabled") {
+        return {.publish = false, .screen_reader_active = false};
+    }
+    if (settings.accessibility_support == "always") {
+        return {.publish = true, .screen_reader_active = os_reading};
+    }
+    if (settings.accessibility_support == "auto") {
+        return {.publish = os_reading, .screen_reader_active = os_reading};
+    }
+    return {.publish = false, .screen_reader_active = false};
+}
+
+enum class WebTrigger : std::uint8_t { Hidden, Armed };
+
+struct WebState {
+    GuardState guard;
+    WebTrigger trigger = WebTrigger::Armed;
+    bool activated = false;
+    bool moved = true;
+};
+
+[[nodiscard]] inline WebTrigger desired_web_trigger(const ui::Settings& settings, bool activated) {
+    return settings.accessibility_support == "auto" && !activated ? WebTrigger::Armed
+                                                                  : WebTrigger::Hidden;
 }
 
 template <class DrainFn, class ActiveFn, class SnapshotFn, class ApplyFn, class ClearFn>
@@ -211,6 +335,39 @@ bool update_guarded(GuardState& state, DrainFn&& drain, ActiveFn&& active_fn,
     std::forward<ApplyFn>(apply_fn)(state.sent, now);
     state.sent = std::move(now);
     return true;
+}
+
+template <class DrainFn, class SettingsFn, class SnapshotFn, class ApplyFn, class ResetFn,
+          class SyncFn>
+bool update_web(WebState& state, DrainFn&& drain, SettingsFn&& settings_fn,
+                SnapshotFn&& snapshot_fn, ApplyFn&& apply_fn, ResetFn&& reset_fn,
+                SyncFn&& sync_active) {
+    std::forward<DrainFn>(drain)();
+    const ui::Settings settings = std::forward<SettingsFn>(settings_fn)();
+    if (settings.accessibility_support == "disabled") {
+        state.activated = false;
+    }
+    std::forward<SyncFn>(sync_active)(state.activated);
+    const bool reading = should_publish(settings, state.activated);
+    const WebTrigger want_trigger = desired_web_trigger(settings, state.activated);
+    bool cleared = false;
+    const auto active_fn = [&] { return reading; };
+    const auto clear_fn = [&](const Snapshot& /*before*/) {
+        cleared = true;
+        std::forward<ResetFn>(reset_fn)(want_trigger == WebTrigger::Armed);
+        state.trigger = want_trigger;
+        state.moved = true;
+    };
+    const bool updated = update_guarded(
+        state.guard, [] {}, active_fn, std::forward<SnapshotFn>(snapshot_fn),
+        std::forward<ApplyFn>(apply_fn), clear_fn);
+    if (updated) {
+        state.trigger = WebTrigger::Hidden;
+    } else if (!cleared && state.trigger != want_trigger) {
+        std::forward<ResetFn>(reset_fn)(want_trigger == WebTrigger::Armed);
+        state.trigger = want_trigger;
+    }
+    return updated;
 }
 
 }

@@ -66,6 +66,7 @@ public:
             return failed(jni, method_name) ? nullptr : found;
         };
         apply_ = method("apply", "(Ljava/lang/String;DD)V");
+        clear_ = method("clear", "(Ljava/lang/String;DD)Ljava/lang/String;");
         take_ = method("take", "()Ljava/lang/String;");
         active_ = method("active", "()Z");
         stop_ = method("stop", "()V");
@@ -98,32 +99,40 @@ public:
             (void)failed(jni, "apply");
             jni->DeleteLocalRef(java_text);
         };
-        const auto drain = [&] {
-            if (auto* queued = static_cast<jstring>(jni->CallStaticObjectMethod(bridge_, take_));
-                !failed(jni, "take") && queued != nullptr) {
-                std::string text;
-                if (const jchar* chars = jni->GetStringChars(queued, nullptr); chars != nullptr) {
-                    const std::u16string units(chars, chars + jni->GetStringLength(queued));
-                    text = detail::utf16_to_utf8(units);
-                    jni->ReleaseStringChars(queued, chars);
-                }
-                jni->DeleteLocalRef(queued);
-                if (auto parsed = json::parse(text); parsed) {
-                    for (const Request& request : android_requests(parsed.value(), state_.sent)) {
-                        if (const Result<void> done = perform(world, request); !done) {
-                            log::warn(
-                                "a screen reader's request failed",
-                                {{"action", request.action}, {"error", done.error().message}});
-                        }
+        const auto drain_text = [&](jstring queued, const Snapshot& against) {
+            if (queued == nullptr) {
+                return;
+            }
+            std::string text;
+            if (const jchar* chars = jni->GetStringChars(queued, nullptr); chars != nullptr) {
+                const std::u16string units(chars, chars + jni->GetStringLength(queued));
+                text = detail::utf16_to_utf8(units);
+                jni->ReleaseStringChars(queued, chars);
+            }
+            jni->DeleteLocalRef(queued);
+            if (auto parsed = json::parse(text); parsed) {
+                for (const Request& request : android_requests(parsed.value(), against)) {
+                    if (const Result<void> done = perform(world, request); !done) {
+                        log::warn("a screen reader's request failed",
+                                  {{"action", request.action}, {"error", done.error().message}});
                     }
                 }
             }
         };
+        const auto drain = [&] {
+            if (auto* queued = static_cast<jstring>(jni->CallStaticObjectMethod(bridge_, take_));
+                !failed(jni, "take") && queued != nullptr) {
+                drain_text(queued, state_.sent);
+            }
+        };
         const auto is_active = [&] {
             const jboolean asked = jni->CallStaticBooleanMethod(bridge_, active_);
-            const bool reading = !failed(jni, "active") && asked == JNI_TRUE;
-            detail::sync_screen_reader_active(world, reading);
-            return reading;
+            const bool os_reading = !failed(jni, "active") && asked == JNI_TRUE;
+            const detail::SupportDecision decision =
+                detail::mobile_support_decision(ui::settings(world), os_reading);
+            screen_reader_active_ = decision.screen_reader_active;
+            detail::sync_screen_reader_active(world, decision.screen_reader_active);
+            return decision.publish;
         };
         const auto make_snapshot = [&] { return snapshot(world, name_); };
         const auto apply = [&](const Snapshot& before, const Snapshot& now) {
@@ -135,8 +144,28 @@ public:
             }
         };
         const auto clear = [&](const Snapshot& before) {
-            if (!before.nodes.empty()) {
-                send(android_changes(before, {}), state_.viewport);
+            if (before.nodes.empty()) {
+                return;
+            }
+            const json::Value changes = android_changes(before, {});
+            if (clear_ != nullptr) {
+                const std::string text = json::write(changes, json::Style::Compact);
+                const std::u16string units = detail::utf8_to_utf16(text);
+                const std::vector<jchar> chars(units.begin(), units.end());
+                jstring java_text = jni->NewString(chars.data(), static_cast<jsize>(chars.size()));
+                auto* final_queued = static_cast<jstring>(jni->CallStaticObjectMethod(
+                    bridge_, clear_, java_text, static_cast<jdouble>(state_.viewport.x),
+                    static_cast<jdouble>(state_.viewport.y)));
+                jni->DeleteLocalRef(java_text);
+                if (failed(jni, "clear")) {
+                    if (final_queued != nullptr) {
+                        jni->DeleteLocalRef(final_queued);
+                    }
+                } else {
+                    drain_text(final_queued, before);
+                }
+            } else {
+                send(changes, state_.viewport);
             }
         };
         (void)detail::update_guarded(state_, drain, is_active, make_snapshot, apply, clear);
@@ -144,16 +173,18 @@ public:
 
     void handle_event(const SDL_Event& /*event*/) override {}
 
-    [[nodiscard]] bool active() const override { return state_.reading; }
+    [[nodiscard]] bool active() const override { return screen_reader_active_; }
 
 private:
     jclass bridge_;
     std::string name_;
     jmethodID apply_ = nullptr;
+    jmethodID clear_ = nullptr;
     jmethodID take_ = nullptr;
     jmethodID active_ = nullptr;
     jmethodID stop_ = nullptr;
     detail::GuardState state_;
+    bool screen_reader_active_ = false;
 };
 
 }

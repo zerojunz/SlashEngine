@@ -313,23 +313,189 @@ TEST_CASE("Text crosses JNI as UTF-16 and comes back as the same UTF-8") {
     CHECK(requests[0].data == json::Value(emoji));
 }
 
-TEST_CASE("Mobile accessibility guard skips snapshots while idle and clears on deactivation") {
+TEST_CASE("Mobile accessibility support policy separates publish from OS reader state") {
+    struct Case {
+        std::string_view mode;
+        bool os_reading;
+        bool publish;
+        bool screen_reader_active;
+    };
+    const std::array<Case, 6> cases{{
+        {"disabled", false, false, false},
+        {"disabled", true, false, false},
+        {"always", false, true, false},
+        {"always", true, true, true},
+        {"auto", false, false, false},
+        {"auto", true, true, true},
+    }};
+    for (const Case& entry : cases) {
+        ui::Settings settings;
+        settings.accessibility_support = std::string(entry.mode);
+        const accessibility::detail::SupportDecision decision =
+            accessibility::detail::mobile_support_decision(settings, entry.os_reading);
+        CHECK(decision.publish == entry.publish);
+        CHECK(decision.screen_reader_active == entry.screen_reader_active);
+    }
+
+    Session s;
+    make_settings(s);
+    accessibility::detail::GuardState state;
+    bool os_reading = false;
+    int snapshots = 0;
+    int clears = 0;
+
+    const auto set_support = [&](std::string_view mode) {
+        ui::Settings settings = ui::settings(s.world());
+        settings.accessibility_support = std::string(mode);
+        ui::set_settings(s.world(), settings);
+    };
+    const auto tick = [&] {
+        return accessibility::detail::update_guarded(
+            state, [] {},
+            [&] {
+                const accessibility::detail::SupportDecision decision =
+                    accessibility::detail::mobile_support_decision(ui::settings(s.world()),
+                                                                   os_reading);
+                accessibility::detail::sync_screen_reader_active(s.world(),
+                                                                 decision.screen_reader_active);
+                return decision.publish;
+            },
+            [&] {
+                ++snapshots;
+                return accessibility::snapshot(s.world(), "Settings");
+            },
+            [&](const accessibility::Snapshot& /*before*/, const accessibility::Snapshot& /*now*/) {
+                state.viewport = ui::settings(s.world()).viewport;
+            },
+            [&](const accessibility::Snapshot& /*before*/) { ++clears; });
+    };
+
+    set_support("always");
+    CHECK(tick());
+    CHECK(snapshots == 1);
+    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+    CHECK_FALSE(state.sent.nodes.empty());
+
+    os_reading = true;
+    CHECK(tick());
+    CHECK(snapshots == 2);
+    CHECK(ui::settings(s.world()).screen_reader_active);
+
+    set_support("disabled");
+    CHECK_FALSE(tick());
+    CHECK(snapshots == 2);
+    CHECK(clears == 1);
+    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+    CHECK(state.sent.nodes.empty());
+
+    set_support("auto");
+    CHECK(tick());
+    CHECK(snapshots == 3);
+    CHECK(ui::settings(s.world()).screen_reader_active);
+    CHECK_FALSE(state.sent.nodes.empty());
+
+    os_reading = false;
+    CHECK_FALSE(tick());
+    CHECK(snapshots == 3);
+    CHECK(clears == 2);
+    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+    CHECK(state.sent.nodes.empty());
+}
+
+TEST_CASE("Mobile platform diffs and live announcements ignore caret-only selection changes") {
+    Session s;
+    make_settings(s);
+    s.ok("batch", R"({"commands": [
+        {"command": "entity.create", "params": {"id": "live_field", "components": {
+            "TextField": {"text": "Hello"},
+            "Widget": {"accessibility_name": "Greeting", "custom_minimum_size": [120, 0]}}}},
+        {"command": "entity.create", "params": {"id": "live_box", "components": {
+            "StackBox": {"vertical": true},
+            "Widget": {"children": ["live_field"], "accessibility_live": "polite"}}}}
+    ]})");
+    const accessibility::Snapshot before = accessibility::snapshot(s.world(), "Settings");
+
+    const entt::entity field_entity = s.world().find("live_field");
+    REQUIRE(s.world().valid(field_entity));
+    s.world().ecs().get<world::TextField>(field_entity).caret_column = 3;
+    const accessibility::Snapshot caret_only = accessibility::snapshot(s.world(), "Settings");
+
+    const std::vector<std::size_t> shared_diff = accessibility::changed(before, caret_only);
+    REQUIRE(shared_diff.size() == 1);
+    CHECK(caret_only.nodes[shared_diff[0]].first == s.id("live_field"));
+
+    CHECK(accessibility::android_changes(before, caret_only) == json::Value(json::Object{}));
+    CHECK(accessibility::detail::changed_without_selection(before, caret_only).empty());
+    CHECK(accessibility::detail::ios_announcements(before, caret_only, shared_diff).empty());
+
+    s.ok("ui.accessibility_action",
+         R"({"id": "live_field", "action": "set_value", "value": "World"})");
+    const accessibility::Snapshot edited = accessibility::snapshot(s.world(), "Settings");
+    const json::Value android_diff = accessibility::android_changes(caret_only, edited);
+    REQUIRE(android_diff.find("set") != nullptr);
+    const std::vector<std::size_t> ios_diff =
+        accessibility::detail::changed_without_selection(caret_only, edited);
+    REQUIRE(ios_diff.size() == 1);
+    CHECK(accessibility::detail::ios_announcements(caret_only, edited, ios_diff) ==
+          Strings{"Greeting, World"});
+}
+
+TEST_CASE("Mobile accessibility guard skips idle ticks, deduplicates steady state and handles "
+          "reactivation and teardown cutoff") {
     Session s;
     make_settings(s);
     accessibility::detail::GuardState state;
     bool reading = false;
+    bool accepting = false;
+    std::vector<std::string> queued;
     int drains = 0;
     int snapshots = 0;
     int applies = 0;
+    int sends = 0;
     int clears = 0;
+    int performed = 0;
+    json::Value last_diff;
     json::Value cleared_diff;
 
+    const auto enqueue = [&](std::string request) -> bool {
+        if (!accepting) {
+            return false;
+        }
+        queued.push_back(std::move(request));
+        return true;
+    };
+    const auto drain_against = [&](std::vector<std::string> pending,
+                                   const accessibility::Snapshot& against) {
+        for (const std::string& raw : pending) {
+            const json::Value parsed = parse("[" + raw + "]");
+            for (const accessibility::Request& request :
+                 accessibility::android_requests(parsed, against)) {
+                REQUIRE(accessibility::perform(s.world(), request));
+                ++performed;
+            }
+        }
+    };
+
+    bool late_action_injected = false;
     const auto tick = [&] {
         return accessibility::detail::update_guarded(
-            state, [&] { ++drains; },
+            state,
             [&] {
-                accessibility::detail::sync_screen_reader_active(s.world(), reading);
-                return reading;
+                ++drains;
+                drain_against(std::exchange(queued, {}), state.sent);
+                if (late_action_injected) {
+                    late_action_injected = false;
+                    REQUIRE(enqueue("{\"node\": \"" + s.text_id("volume") +
+                                    "\", \"action\": \"scroll_forward\"}"));
+                }
+            },
+            [&] {
+                const accessibility::detail::SupportDecision decision =
+                    accessibility::detail::mobile_support_decision(ui::settings(s.world()),
+                                                                   reading);
+                accessibility::detail::sync_screen_reader_active(s.world(),
+                                                                 decision.screen_reader_active);
+                return decision.publish;
             },
             [&] {
                 ++snapshots;
@@ -338,11 +504,18 @@ TEST_CASE("Mobile accessibility guard skips snapshots while idle and clears on d
             [&](const accessibility::Snapshot& before, const accessibility::Snapshot& now) {
                 ++applies;
                 const json::Value diff = accessibility::android_changes(before, now);
-                CHECK(diff.size() > 0);
-                state.viewport = ui::settings(s.world()).viewport;
+                const slash::Vec2 viewport = ui::settings(s.world()).viewport;
+                if (diff.size() > 0 || viewport != state.viewport) {
+                    ++sends;
+                    last_diff = diff;
+                    state.viewport = viewport;
+                    accepting = true;
+                }
             },
             [&](const accessibility::Snapshot& before) {
                 ++clears;
+                accepting = false;
+                drain_against(std::exchange(queued, {}), before);
                 cleared_diff = accessibility::android_changes(before, {});
             });
     };
@@ -352,6 +525,7 @@ TEST_CASE("Mobile accessibility guard skips snapshots while idle and clears on d
     CHECK(drains == 2);
     CHECK(snapshots == 0);
     CHECK(applies == 0);
+    CHECK(sends == 0);
     CHECK(clears == 0);
     CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
     CHECK(state.sent.nodes.empty());
@@ -360,35 +534,65 @@ TEST_CASE("Mobile accessibility guard skips snapshots while idle and clears on d
     CHECK(tick());
     CHECK(snapshots == 1);
     CHECK(applies == 1);
+    CHECK(sends == 1);
     CHECK(clears == 0);
+    CHECK(accepting);
     CHECK(ui::settings(s.world()).screen_reader_active);
-    CHECK_FALSE(state.sent.nodes.empty());
-    CHECK(state.viewport == ui::settings(s.world()).viewport);
+    CHECK(last_diff.find("set")->size() == state.sent.nodes.size());
 
-    s.ok("ui.accessibility_action", R"({"id": "news", "action": "focus"})");
     CHECK(tick());
     CHECK(snapshots == 2);
     CHECK(applies == 2);
-    CHECK(clears == 0);
+    CHECK(sends == 1);
+
+    ui::set_viewport(s.world(), {800.0F, 600.0F});
+    CHECK(tick());
+    CHECK(snapshots == 3);
+    CHECK(applies == 3);
+    CHECK(sends == 2);
+    CHECK(last_diff == json::Value(json::Object{}));
+    CHECK(state.viewport == slash::Vec2{800.0F, 600.0F});
+
+    s.ok("ui.accessibility_action", R"({"id": "news", "action": "focus"})");
+    CHECK(tick());
     CHECK(state.sent.focus == s.id("news"));
 
+    REQUIRE(enqueue("{\"node\": \"" + s.text_id("news") + "\", \"action\": \"click\"}"));
     reading = false;
     CHECK_FALSE(tick());
-    CHECK(drains == 5);
-    CHECK(snapshots == 2);
-    CHECK(applies == 2);
+    CHECK(performed == 1);
     CHECK(clears == 1);
-    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+    CHECK_FALSE(accepting);
     CHECK(state.sent.nodes.empty());
     CHECK(state.viewport == slash::Vec2{0.0F, 0.0F});
-    const json::Value* removed = cleared_diff.find("remove");
-    REQUIRE(removed != nullptr);
-    CHECK(removed->size() > 0);
+    REQUIRE(cleared_diff.find("remove") != nullptr);
+    CHECK(cleared_diff.find("remove")->size() > 0);
     REQUIRE(cleared_diff.find("focus") != nullptr);
     CHECK(cleared_diff.find("focus")->as_string() == "1");
+    CHECK_FALSE(enqueue("{\"node\": \"" + s.text_id("news") + "\", \"action\": \"click\"}"));
 
+    s.ok("step", R"({"ticks": 1})");
+    CHECK(s.get("news", "CheckBox").find("pressed")->as_bool() == false);
+
+    reading = true;
+    CHECK(tick());
+    CHECK(snapshots == 5);
+    CHECK(applies == 5);
+    CHECK(sends == 4);
+    CHECK(accepting);
+    CHECK(last_diff.find("set") != nullptr);
+    CHECK(last_diff.find("set")->size() == state.sent.nodes.size());
+
+    late_action_injected = true;
+    reading = false;
     CHECK_FALSE(tick());
-    CHECK(drains == 6);
-    CHECK(snapshots == 2);
-    CHECK(clears == 1);
+    CHECK(performed == 2);
+    CHECK(clears == 2);
+    CHECK_FALSE(accepting);
+    CHECK(queued.empty());
+    CHECK(state.sent.nodes.empty());
+    CHECK_FALSE(
+        enqueue("{\"node\": \"" + s.text_id("volume") + "\", \"action\": \"scroll_forward\"}"));
+    s.ok("step", R"({"ticks": 1})");
+    CHECK(s.get("volume", "Slider").find("value")->as_double() == doctest::Approx(55.0));
 }
