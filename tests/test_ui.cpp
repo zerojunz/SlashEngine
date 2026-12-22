@@ -2441,15 +2441,16 @@ TEST_CASE("UI layout cache tracks system fallback without rebuilding on atlas ev
         const auto g0 = f->glyph(face, index, 900);
         REQUIRE(g0.has_value());
         CHECK(g0->page == 0);
+        REQUIRE(f->pages().size() >= 1);
         inc0 = f->pages()[0].incarnation;
         const auto g1 = f->glyph(face, index, 901);
         REQUIRE(g1.has_value());
         CHECK(g1->page == 1);
+        REQUIRE(f->pages().size() == 2);
         inc1 = f->pages()[1].incarnation;
         CHECK(inc1 != inc0);
-        CHECK(f->pages().size() == 2);
     }
-    CHECK(f->pages().size() == 1);
+    REQUIRE(f->pages().size() == 1);
     CHECK(f->pages()[0].incarnation == inc1);
     CHECK(f->generation() > gen_before);
     CHECK(f->shaping_generation() == shaping_before);

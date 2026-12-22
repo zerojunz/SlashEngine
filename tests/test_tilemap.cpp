@@ -10,6 +10,7 @@
 #include "slash/platform/process.hpp"
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
+#include "slash/ui/ui.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/scene.hpp"
@@ -32,6 +33,7 @@ namespace asset = slash::asset;
 namespace canvas = slash::canvas;
 namespace json = slash::json;
 namespace render = slash::render;
+namespace ui = slash::ui;
 namespace world = slash::world;
 using slash::Vec2;
 using slash::Vec2i;
@@ -1692,4 +1694,505 @@ TEST_CASE("tile sets give tiles navigation outlines, checked and turned with the
               .starts_with("/sources/a/tiles/0,0/alternatives/1/navigation/0/points"));
     CHECK(first_error(with(R"("layers": 6)", R"("layers": -1)"))
               .starts_with("/navigation_layers/1/layers"));
+}
+
+namespace {
+
+bool images_equal(const render::Image& a, const render::Image& b) {
+    return a.width == b.width && a.height == b.height && a.pixels == b.pixels;
+}
+
+render::Image render_scene(canvas::CanvasRenderer& renderer, world::World& world,
+                           render::RenderDevice& device, render::TextureId target, float width,
+                           float height, double time = 0.0,
+                           canvas::FrameContents* contents = nullptr) {
+    canvas::CanvasOptions options;
+    options.target = target;
+    options.width = width;
+    options.height = height;
+    options.pixel_width = static_cast<std::uint32_t>(width);
+    options.pixel_height = static_cast<std::uint32_t>(height);
+    options.clear = {.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 1.0F};
+    options.time = time;
+    options.contents = contents;
+    REQUIRE(renderer.draw(world, options).ok());
+    auto image = device.read_texture(target);
+    REQUIRE(image.ok());
+    return std::move(image.value());
+}
+
+std::vector<std::string> grid_rows(int width, int height, char fill) {
+    return std::vector<std::string>(static_cast<std::size_t>(height),
+                                    std::string(static_cast<std::size_t>(width), fill));
+}
+
+}
+
+TEST_CASE("tilemap 128x128 panning camera culls offscreen chunks without rebuilding") {
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    Scene scene;
+    const std::string tile_json = R"({"format": 1, "tile_size": [8, 8],
+        "sources": {"m": {"texture": "atlas.png", "tiles": {
+            "0,0": {"name": "a"}, "1,0": {"name": "b"}}}}})";
+    scene.files.write("atlas.png", grid_png({{{255, 0, 0, 255}, {0, 0, 255, 255}}}, 8));
+    scene.files.write("chunk.tileset.json", tile_json);
+    const entt::entity map = scene.create("map", R"({"Transform2D": {}})");
+    world::TileLayer2D layer;
+    layer.tile_set = "chunk.tileset.json";
+    layer.filter = "nearest";
+    layer.legend = {{"a", "a"}, {"b", "b"}};
+    layer.rows = grid_rows(128, 128, 'a');
+    for (int r = 0; r < 128; ++r) {
+        for (int c = 0; c < 128; ++c) {
+            if (((r / 16) + (c / 16)) % 2 == 1) {
+                layer.rows[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)] = 'b';
+            }
+        }
+    }
+    scene.world.ecs().emplace<world::TileLayer2D>(map, std::move(layer));
+    const entt::entity camera = scene.create("cam", R"({"Transform2D": {"position": [512, 512]},
+        "Camera2D": {"enabled": true}})");
+    ui::set_viewport(scene.world, {128.0F, 128.0F});
+
+    auto target = device->create_texture(
+        {.width = 128, .height = 128, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+
+    const render::Image culled_center =
+        render_scene(renderer, scene.world, *device, target.value(), 128.0F, 128.0F);
+    CHECK(renderer.tile_map_stats().chunks_total == 64);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 64);
+    CHECK(renderer.tile_map_stats().chunks_culled > 0);
+    CHECK(renderer.tile_map_stats().chunks_visible < 64);
+    CHECK(renderer.tiles_drawn() < 128U * 128U);
+    const std::size_t center_triangles = device->stats().triangles;
+    CHECK(center_triangles < 128U * 128U * 2U);
+
+    canvas::FrameContents ref_contents;
+    const render::Image ref_center = render_scene(renderer, scene.world, *device, target.value(),
+                                                  128.0F, 128.0F, 0.0, &ref_contents);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 0);
+    CHECK(renderer.tile_map_stats().chunks_culled == 0);
+    CHECK(images_equal(culled_center, ref_center));
+
+    scene.world.ecs().get<world::Transform2D>(camera).position = {128.0F, 128.0F};
+    const render::Image culled_nw =
+        render_scene(renderer, scene.world, *device, target.value(), 128.0F, 128.0F);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 0);
+    CHECK(renderer.tile_map_stats().chunks_culled > 0);
+    CHECK(renderer.tile_map_stats().chunks_visible < 64);
+    const render::Image ref_nw = render_scene(renderer, scene.world, *device, target.value(),
+                                              128.0F, 128.0F, 0.0, &ref_contents);
+    CHECK(images_equal(culled_nw, ref_nw));
+
+    scene.world.ecs().get<world::Transform2D>(camera).position = {896.0F, 896.0F};
+    const render::Image culled_se =
+        render_scene(renderer, scene.world, *device, target.value(), 128.0F, 128.0F);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 0);
+    CHECK(renderer.tile_map_stats().chunks_culled > 0);
+    const render::Image ref_se = render_scene(renderer, scene.world, *device, target.value(),
+                                              128.0F, 128.0F, 0.0, &ref_contents);
+    CHECK(images_equal(culled_se, ref_se));
+}
+
+TEST_CASE("single-tile raw in-place edit rebuilds only one chunk and handles rows, legend, "
+          "reload, and negative origin") {
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    const Warnings warnings;
+    Scene scene;
+    const Rgba red{255, 0, 0, 255};
+    const Rgba blue{0, 0, 255, 255};
+    const Rgba green{0, 255, 0, 255};
+    scene.files.write("atlas.png", grid_png({{red, blue, green}}, 8));
+    scene.files.write("edit.tileset.json", R"({"format": 1, "tile_size": [8, 8],
+        "sources": {"m": {"texture": "atlas.png", "tiles": {
+            "0,0": {"name": "a"}, "1,0": {"name": "b"}, "2,0": {"name": "c"}}}}})");
+    const entt::entity map = scene.create("map", R"({"Transform2D": {}})");
+    world::TileLayer2D layer;
+    layer.tile_set = "edit.tileset.json";
+    layer.filter = "nearest";
+    layer.legend = {{"a", "a"}, {"b", "b"}};
+    layer.rows = grid_rows(64, 64, 'a');
+    scene.world.ecs().emplace<world::TileLayer2D>(map, std::move(layer));
+    ui::set_viewport(scene.world, {512.0F, 512.0F});
+
+    auto target = device->create_texture(
+        {.width = 512, .height = 512, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+
+    render::Image img =
+        render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tile_map_stats().chunks_total == 16);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 16);
+    CHECK(pixel(img, (35 * 8) + 4, (20 * 8) + 4) == red);
+
+    scene.world.ecs().get<world::TileLayer2D>(map).rows[20][35] = 'b';
+    img = render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 1);
+    CHECK(pixel(img, (35 * 8) + 4, (20 * 8) + 4) == blue);
+
+    scene.world.ecs().get<world::TileLayer2D>(map).rows[20][36] = 'b';
+    img = render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 1);
+    CHECK(pixel(img, (36 * 8) + 4, (20 * 8) + 4) == blue);
+
+    scene.world.ecs().get<world::TileLayer2D>(map).rows[0][0] = 'b';
+    img = render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 1);
+    CHECK(pixel(img, 4, 4) == blue);
+
+    scene.world.ecs().get<world::TileLayer2D>(map).rows.emplace_back(16, 'b');
+    (void)render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tile_map_stats().chunks_total == 17);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 1);
+
+    scene.world.ecs().get<world::TileLayer2D>(map).rows.pop_back();
+    (void)render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tile_map_stats().chunks_total == 16);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 0);
+
+    scene.world.ecs().get<world::TileLayer2D>(map).legend["b"] = "c";
+    img = render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 16);
+    CHECK(pixel(img, (35 * 8) + 4, (20 * 8) + 4) == green);
+
+    scene.files.write("edit.tileset.json", R"({"format": 1, "tile_size": [8, 8],
+        "sources": {"m": {"texture": "atlas.png", "tiles": {
+            "0,0": {"name": "a"}, "1,0": {"name": "c"}, "2,0": {"name": "b"}}}}})");
+    scene.assets.poll();
+    img = render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 16);
+    CHECK(pixel(img, (35 * 8) + 4, (20 * 8) + 4) == blue);
+
+    auto& broken = scene.world.ecs().get<world::TileLayer2D>(map);
+    const std::string saved_row = broken.rows[1];
+    broken.rows[1] = std::string(64, '?');
+    (void)render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tiles_drawn() == 0);
+    broken.rows[1] = saved_row;
+    img = render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tiles_drawn() == 64U * 64U);
+    CHECK(pixel(img, (35 * 8) + 4, (20 * 8) + 4) == blue);
+
+    auto& neg = scene.world.ecs().get<world::TileLayer2D>(map);
+    neg.origin = {-20, -20};
+    neg.rows = grid_rows(24, 24, 'a');
+    scene.world.ecs().get<world::Transform2D>(map).position = {200.0F, 200.0F};
+    img = render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tile_map_stats().chunks_total == 9);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 9);
+    CHECK(pixel(img, 200 - 4, 200 - 4) == red);
+
+    scene.world.ecs().get<world::TileLayer2D>(map).rows[19][19] = 'b';
+    img = render_scene(renderer, scene.world, *device, target.value(), 512.0F, 512.0F);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 1);
+    CHECK(pixel(img, 200 - 4, 200 - 4) == blue);
+}
+
+TEST_CASE("oversized tiles and texture origins outside viewport cell grid are not prematurely "
+          "culled") {
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    Scene scene;
+    const Rgba red{255, 0, 0, 255};
+    const Rgba green{0, 255, 0, 255};
+    scene.files.write("big.png", grid_png({{red, red, red, red},
+                                           {red, red, red, red},
+                                           {red, red, red, red},
+                                           {red, red, red, green}},
+                                          8));
+    scene.files.write("big.tileset.json", R"({"format": 1, "tile_size": [8, 8],
+        "sources": {"b": {"texture": "big.png", "tiles": {
+            "0,0": {"name": "huge", "size_in_atlas": [3, 3]},
+            "3,3": {"name": "shifted", "texture_origin": [-20, 0]}}}}})");
+    const entt::entity map = scene.create("map", R"({"Transform2D": {}})");
+    world::TileLayer2D layer;
+    layer.tile_set = "big.tileset.json";
+    layer.filter = "nearest";
+    layer.origin = {-2, 0};
+    layer.legend = {{"h", "huge"}, {"s", "shifted"}};
+    layer.rows = {".h", "..", "s."};
+    scene.world.ecs().emplace<world::TileLayer2D>(map, std::move(layer));
+    ui::set_viewport(scene.world, {32.0F, 32.0F});
+
+    auto target = device->create_texture(
+        {.width = 32, .height = 32, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    const render::Image culled =
+        render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F);
+    canvas::FrameContents contents;
+    const render::Image ref =
+        render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F, 0.0, &contents);
+    CHECK(images_equal(culled, ref));
+    CHECK(pixel(culled, 2, 2) == red);
+    CHECK(pixel(culled, 4, 16) == green);
+}
+
+TEST_CASE("animated tiles advance only in visible chunks without rebuilding static chunks") {
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    Scene scene;
+    const Rgba red{255, 0, 0, 255};
+    const Rgba green{0, 255, 0, 255};
+    scene.files.write("anim.png", grid_png({{red, green}}, 8));
+    scene.files.write("anim.tileset.json", R"({"format": 1, "tile_size": [8, 8],
+        "sources": {"a": {"texture": "anim.png", "tiles": {
+            "0,0": {"name": "blink", "animation_frames": [0.5, 0.5]}}}}})");
+    const entt::entity map = scene.create("map", R"({"Transform2D": {}})");
+    world::TileLayer2D layer;
+    layer.tile_set = "anim.tileset.json";
+    layer.filter = "nearest";
+    layer.legend = {{"b", "blink"}};
+    std::string row(40, '.');
+    row[0] = 'b';
+    row[35] = 'b';
+    layer.rows = {row};
+    scene.world.ecs().emplace<world::TileLayer2D>(map, std::move(layer));
+    const entt::entity cam = scene.create("cam", R"({"Transform2D": {"position": [0, 0]},
+        "Camera2D": {"enabled": true}})");
+    ui::set_viewport(scene.world, {32.0F, 32.0F});
+
+    auto target = device->create_texture(
+        {.width = 32, .height = 32, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+
+    render::Image img =
+        render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F, 0.0);
+    CHECK(renderer.tile_map_stats().chunks_total == 2);
+    CHECK(renderer.tile_map_stats().chunks_visible == 1);
+    CHECK(renderer.tile_map_stats().chunks_culled == 1);
+    CHECK(pixel(img, 16, 16) == red);
+
+    img = render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F, 0.6);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 0);
+    CHECK(renderer.tile_map_stats().chunks_culled == 1);
+    CHECK(pixel(img, 16, 16) == green);
+
+    scene.world.ecs().get<world::Transform2D>(cam).position = {static_cast<float>(35 * 8), 0.0F};
+    img = render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F, 0.6);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 0);
+    CHECK(renderer.tile_map_stats().chunks_visible == 1);
+    CHECK(renderer.tile_map_stats().chunks_culled == 1);
+    CHECK(pixel(img, 16, 16) == green);
+
+    img = render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F, 1.2);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt == 0);
+    CHECK(pixel(img, 16, 16) == red);
+}
+
+TEST_CASE("chunked draw order matches unculled reference across all four tile shapes") {
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    const std::array<std::string_view, 4> shapes = {"square", "isometric", "half_offset_square",
+                                                    "hexagon"};
+    for (const std::string_view shape : shapes) {
+        CAPTURE(shape);
+        Scene scene;
+        const Rgba red{255, 0, 0, 255};
+        const Rgba green{0, 255, 0, 255};
+        const Rgba blue{0, 0, 255, 255};
+        const Rgba yellow{255, 255, 0, 255};
+        scene.files.write("s0.png", grid_png({{red, red}, {green, green}}, 8));
+        scene.files.write("s1.png", grid_png({{blue, blue}, {yellow, yellow}}, 8));
+        const std::string tileset =
+            std::string(R"({"format": 1, "tile_size": [16, 12], "tile_shape": ")") +
+            std::string(shape) +
+            R"(", "sources": {
+                "a": {"texture": "s0.png", "region_size": [8, 8],
+                      "tiles": {"0,0": {"name": "tall_a", "size_in_atlas": [2, 2]}}},
+                "b": {"texture": "s1.png", "region_size": [8, 8],
+                      "tiles": {"0,0": {"name": "tall_b", "size_in_atlas": [2, 2]}}}}})";
+        scene.files.write("shape.tileset.json", tileset);
+        const entt::entity map = scene.create("map", R"({"Transform2D": {}})");
+        world::TileLayer2D layer;
+        layer.tile_set = "shape.tileset.json";
+        layer.filter = "nearest";
+        layer.legend = {{"a", "tall_a"}, {"b", "tall_b"}};
+        layer.rows.reserve(24);
+        for (int r = 0; r < 24; ++r) {
+            std::string row;
+            row.reserve(24);
+            for (int c = 0; c < 24; ++c) {
+                row.push_back(((r + c) % 2 == 0) ? 'a' : 'b');
+            }
+            layer.rows.push_back(std::move(row));
+        }
+        scene.world.ecs().emplace<world::TileLayer2D>(map, std::move(layer));
+        const auto loaded_set = scene.assets.load<canvas::TileSet>("shape.tileset.json");
+        REQUIRE(loaded_set.ok());
+        const Vec2 focus = canvas::map_to_local(*loaded_set.value(), Vec2i{16, 16});
+        const entt::entity cam = scene.create("cam", R"({"Transform2D": {},
+            "Camera2D": {"enabled": true}})");
+        scene.world.ecs().get<world::Transform2D>(cam).position = focus;
+        ui::set_viewport(scene.world, {96.0F, 96.0F});
+
+        auto target = device->create_texture(
+            {.width = 96, .height = 96, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        canvas::CanvasRenderer renderer(*device, scene.assets);
+        const render::Image culled =
+            render_scene(renderer, scene.world, *device, target.value(), 96.0F, 96.0F);
+        CHECK(renderer.tile_map_stats().chunks_total == 4);
+        CHECK(renderer.tile_map_stats().chunks_culled < 4);
+        canvas::FrameContents contents;
+        const render::Image ref = render_scene(renderer, scene.world, *device, target.value(),
+                                               96.0F, 96.0F, 0.0, &contents);
+        CHECK(images_equal(culled, ref));
+    }
+}
+
+TEST_CASE("tilemap culling bypasses parallax repeats, frame summaries, and handles rotated and "
+          "negatively scaled transforms") {
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    const Rgba red{255, 0, 0, 255};
+    const Rgba blue{0, 0, 255, 255};
+
+    {
+        Scene scene;
+        scene.files.write("p.png", grid_png({{red}}, 8));
+        scene.files.write("p.tileset.json", R"({"format": 1, "tile_size": [8, 8],
+            "sources": {"m": {"texture": "p.png", "tiles": {"0,0": {"name": "r"}}}}})");
+        const entt::entity parallax = scene.create("parallax", R"({"Transform2D": {},
+            "Parallax2D": {"repeat_size": [64, 64], "repeat_times": 3}})");
+        const entt::entity map = scene.create("map", R"({"Transform2D": {"position": [72, 72]}})");
+        scene.world.ecs().get<world::Transform2D>(parallax).children.push_back(map);
+        world::TileLayer2D layer;
+        layer.tile_set = "p.tileset.json";
+        layer.filter = "nearest";
+        layer.legend = {{"r", "r"}};
+        layer.rows = {"r"};
+        scene.world.ecs().emplace<world::TileLayer2D>(map, std::move(layer));
+        ui::set_viewport(scene.world, {64.0F, 64.0F});
+
+        auto target = device->create_texture(
+            {.width = 64, .height = 64, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        canvas::CanvasRenderer renderer(*device, scene.assets);
+        const render::Image img =
+            render_scene(renderer, scene.world, *device, target.value(), 64.0F, 64.0F);
+        CHECK(renderer.tile_map_stats().chunks_culled == 0);
+        CHECK(pixel(img, 8, 8) == red);
+    }
+
+    {
+        Scene scene;
+        scene.files.write("r.png", grid_png({{red, blue}}, 8));
+        scene.files.write("r.tileset.json", R"({"format": 1, "tile_size": [8, 8],
+            "sources": {"m": {"texture": "r.png", "tiles": {
+                "0,0": {"name": "a"}, "1,0": {"name": "b"}}}}})");
+        const entt::entity map = scene.create("map", R"({"Transform2D": {
+            "position": [64, 64], "scale": [-1.5, -1.0], "rotation": 0.35}})");
+        world::TileLayer2D layer;
+        layer.tile_set = "r.tileset.json";
+        layer.filter = "nearest";
+        layer.legend = {{"a", "a"}, {"b", "b"}};
+        layer.rows = grid_rows(32, 32, 'a');
+        for (int r = 0; r < 32; ++r) {
+            for (int c = 0; c < 32; ++c) {
+                if ((r + c) % 3 == 0) {
+                    layer.rows[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)] = 'b';
+                }
+            }
+        }
+        scene.world.ecs().emplace<world::TileLayer2D>(map, std::move(layer));
+        const entt::entity cam = scene.create("cam", R"({"Transform2D": {"rotation": 0.65},
+            "Camera2D": {"enabled": true}})");
+        (void)cam;
+        ui::set_viewport(scene.world, {128.0F, 128.0F});
+
+        auto target = device->create_texture({.width = 128,
+                                              .height = 128,
+                                              .filter = render::Filter::Nearest,
+                                              .render_target = true});
+        REQUIRE(target.ok());
+        canvas::CanvasRenderer renderer(*device, scene.assets);
+        const render::Image culled =
+            render_scene(renderer, scene.world, *device, target.value(), 128.0F, 128.0F);
+        canvas::FrameContents contents;
+        const render::Image ref = render_scene(renderer, scene.world, *device, target.value(),
+                                               128.0F, 128.0F, 0.0, &contents);
+        CHECK(renderer.tile_map_stats().chunks_culled == 0);
+        std::size_t reported_tiles = 0;
+        for (const auto& item : contents.items) {
+            if (item.kind == canvas::FrameItem::Kind::Tiles) {
+                reported_tiles += item.count;
+            }
+        }
+        CHECK(reported_tiles == 32U * 32U);
+        CHECK(images_equal(culled, ref));
+    }
+}
+
+TEST_CASE("out-of-bounds atlas and missing source diagnostics persist for culled chunks and "
+          "update on texture reload") {
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    const Warnings warnings;
+    Scene scene;
+    const Rgba red{255, 0, 0, 255};
+    const Rgba green{0, 255, 0, 255};
+    scene.files.write("small.png", grid_png({{red}}, 8));
+    scene.files.write("diag.tileset.json", R"({"format": 1, "tile_size": [8, 8],
+        "sources": {
+            "s": {"texture": "small.png", "tiles": {
+                "0,0": {"name": "ok"}, "1,0": {"name": "oob"}}},
+            "m": {"texture": "missing.png", "tiles": {"0,0": {"name": "gone"}}}}})");
+    const entt::entity map = scene.create("map", R"({"Transform2D": {}})");
+    world::TileLayer2D layer;
+    layer.tile_set = "diag.tileset.json";
+    layer.filter = "nearest";
+    layer.legend = {{"o", "ok"}, {"x", "oob"}, {"g", "gone"}};
+    std::string row(60, '.');
+    row[0] = 'o';
+    row[50] = 'x';
+    row[51] = 'g';
+    row[52] = 'o';
+    layer.rows = {row};
+    scene.world.ecs().emplace<world::TileLayer2D>(map, std::move(layer));
+    scene.create("cam",
+                 R"({"Transform2D": {"position": [16, 16]}, "Camera2D": {"enabled": true}})");
+    ui::set_viewport(scene.world, {32.0F, 32.0F});
+
+    auto target = device->create_texture(
+        {.width = 32, .height = 32, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    (void)render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F);
+    CHECK(renderer.tile_map_stats().chunks_culled >= 1);
+    const auto logged = [&](std::string_view text) {
+        return std::ranges::any_of(warnings.lines, [&](const std::string& line) {
+            return line.find(text) != std::string::npos;
+        });
+    };
+    CHECK(logged("goes outside the 8x8 texture small.png"));
+    CHECK(logged("missing.png"));
+
+    scene.files.write("small.png", grid_png({{red, green}}, 8));
+    scene.assets.poll();
+    canvas::FrameContents after_fix;
+    (void)render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F, 0.0,
+                       &after_fix);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt >= 1);
+    const bool has_oob_after_fix = std::ranges::any_of(after_fix.problems, [](const auto& p) {
+        return p.message.find("goes outside") != std::string::npos;
+    });
+    CHECK_FALSE(has_oob_after_fix);
+
+    scene.files.write("small.png", grid_png({{red}}, 8));
+    scene.assets.poll();
+    canvas::FrameContents after_break;
+    (void)render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F, 0.0,
+                       &after_break);
+    CHECK(renderer.tile_map_stats().chunks_rebuilt >= 1);
+    const bool has_oob_after_break = std::ranges::any_of(after_break.problems, [](const auto& p) {
+        return p.message.find("goes outside") != std::string::npos;
+    });
+    CHECK(has_oob_after_break);
 }
