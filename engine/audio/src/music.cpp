@@ -2,6 +2,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/audio.hpp"
+#include "slash/audio/spsc_ring.hpp"
 
 #include <algorithm>
 #include <array>
@@ -73,64 +74,21 @@ struct InteractiveChangeEvent {
 
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 
-template <std::size_t Capacity>
-class LatestEventRing {
-public:
-    static_assert((Capacity & (Capacity - 1)) == 0 && Capacity > 0);
+thread_local void (*g_interactive_exchange_hook)(void*) = nullptr;
+thread_local void* g_interactive_exchange_ctx = nullptr;
 
-    void push(std::uint64_t word0, std::uint64_t word1 = 0) noexcept {
-        const std::uint64_t seq = write_seq_.load(std::memory_order_relaxed) + 1;
-        Slot& slot = slots_[(seq - 1) & kMask];
-        slot.seq.store((seq << 1U) | 1U, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
-        slot.word0.store(word0, std::memory_order_relaxed);
-        slot.word1.store(word1, std::memory_order_relaxed);
-        slot.seq.store(seq << 1U, std::memory_order_release);
-        write_seq_.store(seq, std::memory_order_release);
-    }
+[[nodiscard]] constexpr std::uint64_t pack_switch_mail(std::uint32_t version,
+                                                       std::uint32_t code) noexcept {
+    return (static_cast<std::uint64_t>(version) << 32U) | static_cast<std::uint64_t>(code);
+}
 
-    template <typename Fn>
-    void drain(Fn&& fn) noexcept(noexcept(fn(std::uint64_t{}, std::uint64_t{}))) {
-        const std::uint64_t latest = write_seq_.load(std::memory_order_acquire);
-        std::uint64_t start = read_seq_ + 1;
-        if (latest > Capacity) {
-            start = std::max(start, latest - Capacity + 1);
-        }
-        for (std::uint64_t s = start; s <= latest; ++s) {
-            const Slot& slot = slots_[(s - 1) & kMask];
-            const std::uint64_t s1 = slot.seq.load(std::memory_order_acquire);
-            if (s1 != (s << 1U)) {
-                const std::uint64_t now = write_seq_.load(std::memory_order_acquire);
-                if (now > Capacity && s < now - Capacity + 1) {
-                    s = now - Capacity;
-                }
-                continue;
-            }
-            const std::uint64_t w0 = slot.word0.load(std::memory_order_relaxed);
-            const std::uint64_t w1 = slot.word1.load(std::memory_order_relaxed);
-            std::atomic_thread_fence(std::memory_order_acquire);
-            const std::uint64_t s2 = slot.seq.load(std::memory_order_relaxed);
-            if (s2 != s1) {
-                continue;
-            }
-            fn(w0, w1);
-        }
-        read_seq_ = latest;
-    }
+[[nodiscard]] constexpr std::uint32_t mail_code(std::uint64_t mail) noexcept {
+    return static_cast<std::uint32_t>(mail & 0xFFFFFFFFU);
+}
 
-private:
-    static constexpr std::size_t kMask = Capacity - 1;
-
-    struct Slot {
-        std::atomic<std::uint64_t> seq{0};
-        std::atomic<std::uint64_t> word0{0};
-        std::atomic<std::uint64_t> word1{0};
-    };
-
-    std::array<Slot, Capacity> slots_{};
-    std::atomic<std::uint64_t> write_seq_{0};
-    std::uint64_t read_seq_ = 0;
-};
+[[nodiscard]] constexpr std::uint32_t mail_version(std::uint64_t mail) noexcept {
+    return static_cast<std::uint32_t>(mail >> 32U);
+}
 
 [[nodiscard]] constexpr std::uint64_t pack_playlist_event(int index, int from) noexcept {
     const auto enc_idx = static_cast<std::uint32_t>(index + 1);
@@ -168,18 +126,19 @@ pack_interactive_word0(const InteractiveChangeEvent& e) noexcept {
     };
 }
 
-[[nodiscard]] constexpr std::uint64_t pack_query_state(int current, int queued) noexcept {
-    const auto c = static_cast<std::uint32_t>(current);
-    const auto q = static_cast<std::uint32_t>(queued);
-    return (static_cast<std::uint64_t>(q) << 32U) | static_cast<std::uint64_t>(c);
+[[nodiscard]] constexpr std::uint64_t pack_query_state(int current, int queued,
+                                                       std::uint32_t acked_version = 0) noexcept {
+    const auto c = static_cast<std::uint64_t>(static_cast<std::uint16_t>(current + 1));
+    const auto q = static_cast<std::uint64_t>(static_cast<std::uint16_t>(queued + 1));
+    return (static_cast<std::uint64_t>(acked_version) << 32U) | (q << 16U) | c;
 }
 
 [[nodiscard]] constexpr int unpack_query_current(std::uint64_t packed) noexcept {
-    return static_cast<int>(static_cast<std::uint32_t>(packed & 0xFFFFFFFFU));
+    return static_cast<int>(static_cast<std::uint16_t>(packed & 0xFFFFU)) - 1;
 }
 
 [[nodiscard]] constexpr int unpack_query_queued(std::uint64_t packed) noexcept {
-    return static_cast<int>(static_cast<std::uint32_t>(packed >> 32U));
+    return static_cast<int>(static_cast<std::uint16_t>((packed >> 16U) & 0xFFFFU)) - 1;
 }
 
 class PlaylistPlayback final : public Playback {
@@ -650,6 +609,8 @@ public:
         }
         playback_current_ = -1;
         queued_ = -1;
+        acked_version_ = 0;
+        switch_mailbox_.store(0, std::memory_order_release);
         publish_query_state();
     }
 
@@ -663,9 +624,24 @@ public:
     }
 
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
-        const int req = switch_request_.exchange(-1, std::memory_order_acq_rel);
-        if (req != -1 && req != heading()) {
-            queue(req, false);
+        const std::uint64_t mail = switch_mailbox_.load(std::memory_order_acquire);
+        if (mail != 0U) {
+            if (g_interactive_exchange_hook != nullptr) {
+                g_interactive_exchange_hook(g_interactive_exchange_ctx);
+            }
+            const std::uint32_t ver = mail_version(mail);
+            const std::uint32_t code = mail_code(mail);
+            if (code >= 2U) {
+                const auto req = static_cast<int>(code - 2U);
+                if (req != heading()) {
+                    queue(req, false);
+                }
+            }
+            acked_version_ = ver;
+            publish_query_state();
+            std::uint64_t expected = mail;
+            static_cast<void>(switch_mailbox_.compare_exchange_strong(
+                expected, 0, std::memory_order_acq_rel, std::memory_order_acquire));
         }
         if (!active_.load(std::memory_order_acquire)) {
             return 0;
@@ -685,14 +661,18 @@ public:
             return;
         }
         const std::string& clip = value.as_string();
+        std::uint32_t ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;
+        if (ver == 0U) {
+            ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;
+        }
         if (clip.empty()) {
-            switch_request_.store(-1, std::memory_order_release);
+            switch_mailbox_.store(pack_switch_mail(ver, 1U), std::memory_order_release);
             return;
         }
-        const int target_heading = atomic_heading();
         for (int i = 0; i < clip_count(); ++i) {
             if (stream_->clips[static_cast<std::size_t>(i)].name == clip) {
-                switch_request_.store(i == target_heading ? -1 : i, std::memory_order_release);
+                switch_mailbox_.store(pack_switch_mail(ver, static_cast<std::uint32_t>(i + 2)),
+                                      std::memory_order_release);
                 return;
             }
         }
@@ -702,8 +682,18 @@ public:
         if (name != "switch_to_clip") {
             return {};
         }
-        const int req = switch_request_.load(std::memory_order_acquire);
-        const int clip = req != -1 ? req : atomic_heading();
+        const std::uint64_t mail = switch_mailbox_.load(std::memory_order_acquire);
+        if (mail != 0U) {
+            const std::uint32_t code = mail_code(mail);
+            if (code == 1U) {
+                return {""};
+            }
+            const auto idx = static_cast<int>(code - 2U);
+            return idx >= 0 && idx < clip_count()
+                       ? json::Value(stream_->clips[static_cast<std::size_t>(idx)].name)
+                       : json::Value("");
+        }
+        const int clip = atomic_heading();
         return clip >= 0 && clip < clip_count()
                    ? json::Value(stream_->clips[static_cast<std::size_t>(clip)].name)
                    : json::Value("");
@@ -778,7 +768,8 @@ private:
         return queued != -1 ? queued : unpack_query_current(q);
     }
     void publish_query_state() noexcept {
-        query_state_.store(pack_query_state(playback_current_, queued_), std::memory_order_release);
+        query_state_.store(pack_query_state(playback_current_, queued_, acked_version_),
+                           std::memory_order_release);
     }
 
     void queue(int to_clip, bool is_auto_advance) {
@@ -1086,7 +1077,9 @@ private:
     std::atomic<std::uint64_t> query_state_{pack_query_state(-1, -1)};
     std::atomic<bool> active_{false};
     int return_memory_ = -1;
-    std::atomic<int> switch_request_{-1};
+    std::uint32_t acked_version_ = 0;
+    std::atomic<std::uint32_t> req_version_{0};
+    std::atomic<std::uint64_t> switch_mailbox_{0};
     std::int64_t mixed_frames_ = 0;
     LatestEventRing<kMaxChanges> changes_;
 };
@@ -1106,6 +1099,13 @@ private:
     std::shared_ptr<const Interactive> data_;
 };
 
+}
+
+namespace detail {
+void set_interactive_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
+    g_interactive_exchange_hook = fn;
+    g_interactive_exchange_ctx = ctx;
+}
 }
 
 int transition_index(std::span<const StreamFile::Transition> transitions, int from, int to) {

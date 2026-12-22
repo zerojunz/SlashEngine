@@ -10,7 +10,6 @@
 #include <cmath>
 #include <miniaudio.h>
 #include <optional>
-#include <thread>
 #include <utility>
 
 namespace slash::audio {
@@ -79,10 +78,15 @@ protected:
         }
         static_cast<void>(mix_internal(internal_.data() + kCubicHistory, kInternalLen));
         mix_offset_ = 0;
-        internal_end_ = -1;
     }
 
     void reset_resample_end() { internal_end_ = -1; }
+
+    void clear_resample_state() noexcept {
+        internal_.fill({});
+        mix_offset_ = 0;
+        internal_end_ = -1;
+    }
 
     virtual int mix_internal(Frame* buffer, int frames) = 0;
     [[nodiscard]] virtual float stream_rate() const = 0;
@@ -373,20 +377,16 @@ public:
     GeneratorPlaybackImpl(float rate, std::size_t size, int mix_rate)
         : Resampled(mix_rate), ring_(size), rate_(rate) {
         static_assert(std::atomic<std::size_t>::is_always_lock_free);
+        static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
         static_assert(std::atomic<double>::is_always_lock_free);
     }
 
     void start(double /*from_seconds*/) override {
-        acquire_clearing();
-        if (mixed_.load(std::memory_order_relaxed) == 0.0) {
-            begin_resample();
-        } else {
-            reset_resample_end();
-        }
         skips_.store(0, std::memory_order_relaxed);
-        active_.store(true, std::memory_order_release);
         mixed_.store(0.0, std::memory_order_relaxed);
-        state_.store(kIdle, std::memory_order_release);
+        const std::uint64_t next = start_epoch_.load(std::memory_order_relaxed) + 1U;
+        start_epoch_.store(next == 0U ? 1U : next, std::memory_order_release);
+        active_.store(true, std::memory_order_release);
     }
     void stop() override { active_.store(false, std::memory_order_release); }
     [[nodiscard]] bool is_playing() const override {
@@ -399,18 +399,24 @@ public:
     [[nodiscard]] const GeneratorPlayback* generator() const override { return this; }
 
     int mix(Frame* buffer, float rate_scale, int frames) override {
-        std::uint8_t expected = kIdle;
-        if (!state_.compare_exchange_strong(expected, kMixing, std::memory_order_acq_rel,
-                                            std::memory_order_acquire)) {
-            if (!active_.load(std::memory_order_acquire)) {
-                return 0;
-            }
-            std::fill_n(buffer, frames, Frame{});
-            return frames;
+        const std::uint64_t mark = clear_mark_.load(std::memory_order_acquire);
+        const std::uint64_t mark_ep = mark >> 32U;
+        bool cleared = false;
+        if (mark_ep != applied_clear_epoch_) {
+            clear_resample_state();
+            const auto mark_pos = static_cast<std::uint32_t>(mark & 0xFFFFFFFFU);
+            read_state_.store((mark_ep << 32U) | mark_pos, std::memory_order_release);
+            applied_clear_epoch_ = mark_ep;
+            cleared = true;
         }
-        const int mixed = Resampled::mix(buffer, rate_scale, frames);
-        state_.store(kIdle, std::memory_order_release);
-        return mixed;
+        const std::uint64_t start_ep = start_epoch_.load(std::memory_order_acquire);
+        if (start_ep != applied_start_epoch_) {
+            if (!cleared) {
+                reset_resample_end();
+            }
+            applied_start_epoch_ = start_ep;
+        }
+        return Resampled::mix(buffer, rate_scale, frames);
     }
 
     bool push_frame(Frame frame) override {
@@ -434,13 +440,16 @@ public:
         if (active_.load(std::memory_order_acquire)) {
             return;
         }
-        acquire_clearing();
-        if (!active_.load(std::memory_order_acquire)) {
-            read_.store(0, std::memory_order_release);
-            write_.store(0, std::memory_order_release);
-            mixed_.store(0.0, std::memory_order_relaxed);
+        auto next_ep = static_cast<std::uint32_t>((clear_epoch_ + 1U) & 0xFFFFFFFFU);
+        if (next_ep == 0U) {
+            next_ep = 1U;
         }
-        state_.store(kIdle, std::memory_order_release);
+        clear_epoch_ = next_ep;
+        const auto pos =
+            static_cast<std::uint32_t>(write_.load(std::memory_order_relaxed) % ring_.size());
+        clear_mark_.store((static_cast<std::uint64_t>(next_ep) << 32U) | pos,
+                          std::memory_order_release);
+        mixed_.store(0.0, std::memory_order_relaxed);
     }
 
 protected:
@@ -448,7 +457,9 @@ protected:
         if (!active_.load(std::memory_order_acquire)) {
             return 0;
         }
-        std::size_t read_pos = read_.load(std::memory_order_relaxed);
+        const std::uint64_t rs = read_state_.load(std::memory_order_relaxed);
+        const std::uint64_t rs_ep = rs >> 32U;
+        std::size_t read_pos = static_cast<std::size_t>(rs & 0xFFFFFFFFU) % ring_.size();
         const std::size_t write_pos = write_.load(std::memory_order_acquire);
         const int avail = static_cast<int>((write_pos + ring_.size() - read_pos) % ring_.size());
         const int read_amount = std::min(avail, frames);
@@ -457,7 +468,8 @@ protected:
             read_pos = (read_pos + 1) % ring_.size();
         }
         if (read_amount > 0) {
-            read_.store(read_pos, std::memory_order_release);
+            read_state_.store((rs_ep << 32U) | static_cast<std::uint32_t>(read_pos),
+                              std::memory_order_release);
         }
         if (read_amount < frames) {
             std::fill(buffer + read_amount, buffer + frames, Frame{});
@@ -470,26 +482,19 @@ protected:
     [[nodiscard]] float stream_rate() const override { return rate_; }
 
 private:
-    static constexpr std::uint8_t kIdle = 0;
-    static constexpr std::uint8_t kMixing = 1;
-    static constexpr std::uint8_t kClearing = 2;
-
-    void acquire_clearing() {
-        std::uint8_t expected = kIdle;
-        while (!state_.compare_exchange_weak(expected, kClearing, std::memory_order_acq_rel,
-                                             std::memory_order_acquire)) {
-            expected = kIdle;
-            std::this_thread::yield();
-        }
-    }
-
     [[nodiscard]] int space_left() const {
         return static_cast<int>(ring_.size()) - data_left() - 1;
     }
     [[nodiscard]] int data_left() const {
-        const std::size_t read_pos = read_.load(std::memory_order_acquire);
+        const std::uint64_t mark = clear_mark_.load(std::memory_order_acquire);
+        const std::uint64_t mark_ep = mark >> 32U;
+        const std::uint64_t rs = read_state_.load(std::memory_order_acquire);
+        const std::size_t read_pos = (rs >> 32U) == mark_ep
+                                         ? static_cast<std::size_t>(rs & 0xFFFFFFFFU)
+                                         : static_cast<std::size_t>(mark & 0xFFFFFFFFU);
         const std::size_t write_pos = write_.load(std::memory_order_acquire);
-        return static_cast<int>((write_pos + ring_.size() - read_pos) % ring_.size());
+        return static_cast<int>((write_pos + ring_.size() - (read_pos % ring_.size())) %
+                                ring_.size());
     }
     void write(std::span<const Frame> frames) {
         std::size_t write_pos = write_.load(std::memory_order_relaxed);
@@ -501,13 +506,17 @@ private:
     }
 
     std::vector<Frame> ring_;
-    std::atomic<std::size_t> read_{0};
+    std::atomic<std::uint64_t> clear_mark_{0};
+    std::atomic<std::uint64_t> read_state_{0};
+    std::atomic<std::uint64_t> start_epoch_{0};
     std::atomic<std::size_t> write_{0};
+    std::uint64_t clear_epoch_ = 0;
+    std::uint64_t applied_clear_epoch_ = 0;
+    std::uint64_t applied_start_epoch_ = 0;
     std::atomic<double> mixed_{0.0};
     float rate_;
     std::atomic<int> skips_{0};
     std::atomic<bool> active_{false};
-    std::atomic<std::uint8_t> state_{kIdle};
 };
 
 class MicrophonePlayback final : public Resampled {
@@ -534,6 +543,23 @@ public:
     [[nodiscard]] bool is_playing() const override { return active_; }
     [[nodiscard]] double position() const override { return 0.0; }
 
+    int mix(Frame* buffer, float rate_scale, int frames) override {
+        if (!active_) {
+            return 0;
+        }
+        const Server::InputSnapshot snap = server_->input_snapshot();
+        if (!snap.active || (generation_ && *generation_ != snap.generation)) {
+            generation_.reset();
+            cursor_.reset();
+            clear_resample_state();
+            if (!snap.active) {
+                std::fill_n(buffer, frames, Frame{});
+                return frames;
+            }
+        }
+        return Resampled::mix(buffer, rate_scale, frames);
+    }
+
 protected:
     int mix_internal(Frame* buffer, int frames) override {
         std::fill(buffer, buffer + frames, Frame{});
@@ -542,6 +568,8 @@ protected:
         }
         const Server::InputSnapshot snap = server_->input_snapshot();
         if (!snap.active) {
+            generation_.reset();
+            cursor_.reset();
             return frames;
         }
         if (!generation_ || *generation_ != snap.generation) {
@@ -552,16 +580,22 @@ protected:
         const auto length = static_cast<std::uint64_t>(server_->input_buffer_length_frames());
         const auto delay = std::min<std::uint64_t>(
             static_cast<std::uint64_t>(50 * server_->mix_rate() / 1000), length / 2);
-        if (cursor_ && (*cursor_ > recorded || *cursor_ + length < recorded)) {
-            cursor_.reset();
+        constexpr std::uint64_t kHalfRange = std::uint64_t{1} << 63U;
+        if (cursor_) {
+            const std::uint64_t behind = recorded - *cursor_;
+            if (behind >= kHalfRange || behind > length) {
+                cursor_.reset();
+            }
         }
         if (!cursor_) {
-            if (recorded < delay) {
+            if ((recorded - snap.base) < delay) {
                 return frames;
             }
             cursor_ = recorded - delay;
         }
-        for (int i = 0; i < frames && *cursor_ < recorded; ++i) {
+        for (int i = 0;
+             i < frames && ((recorded - *cursor_) != 0U && (recorded - *cursor_) < kHalfRange);
+             ++i) {
             Frame sample{};
             if (server_->try_read_input_frame(*generation_, *cursor_, sample)) {
                 buffer[i] = sample;

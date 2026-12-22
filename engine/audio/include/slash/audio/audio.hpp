@@ -358,13 +358,12 @@ public:
     struct InputSnapshot {
         std::uint64_t generation = 0;
         std::uint64_t recorded = 0;
+        std::uint64_t base = 0;
         bool active = false;
     };
 
     void set_input_enabled(bool enabled);
-    [[nodiscard]] bool input_enabled() const noexcept {
-        return input_.enabled.load(std::memory_order_acquire);
-    }
+    [[nodiscard]] bool input_enabled() const noexcept;
     bool set_input_active(bool active);
     [[nodiscard]] bool input_active() const noexcept;
     void push_input(std::span<const Frame> frames);
@@ -380,18 +379,28 @@ public:
     [[nodiscard]] Frame input_frame(std::uint64_t index) const;
 
 private:
+    friend struct AudioRtTestAccess;
+
     struct InputSlot {
         std::atomic<std::uint64_t> tag{0};
+        std::atomic<std::uint64_t> epoch{0};
+        std::atomic<std::uint64_t> index{0};
         std::atomic<std::uint64_t> bits{0};
     };
 
     struct Input {
         std::unique_ptr<InputSlot[]> slots;
         std::size_t capacity = 0;
+        std::size_t mask = 0;
+        std::size_t logical_capacity = 0;
         std::atomic<std::uint64_t> state{0};
-        std::atomic<std::uint64_t> head{0};
-        std::atomic<std::uint64_t> read{0};
-        std::atomic<bool> enabled{false};
+        std::atomic<std::uint64_t> head_seq{0};
+        std::atomic<std::uint64_t> head_epoch{0};
+        std::atomic<std::uint64_t> head_base{0};
+        std::atomic<std::uint64_t> head_cursor{0};
+        std::atomic<std::uint64_t> read_seq{0};
+        std::atomic<std::uint64_t> read_epoch{0};
+        std::atomic<std::uint64_t> read_cursor{0};
     };
 
     void mix_internal(std::span<Frame> out, bool drain_records);

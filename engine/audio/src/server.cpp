@@ -29,38 +29,129 @@ constexpr float kChannelDisableThresholdDb = -60.0F;
 constexpr double kChannelDisableTime = 2.0;
 constexpr double kInputBufferSeconds = 1.0;
 
-constexpr unsigned kInputGenShift = 40U;
-constexpr std::uint64_t kInputGenMask = (std::uint64_t{1} << 24U) - 1U;
-constexpr std::uint64_t kInputCursorMask = (std::uint64_t{1} << kInputGenShift) - 1U;
-constexpr std::uint64_t kInputGameBit = std::uint64_t{1};
-constexpr unsigned kInputUsersShift = 1U;
-constexpr std::uint64_t kInputUsersMax = (std::uint64_t{1} << (kInputGenShift - 1U)) - 1U;
+constexpr std::uint64_t kInputEnabledBit = std::uint64_t{1} << 0U;
+constexpr std::uint64_t kInputGameBit = std::uint64_t{1} << 1U;
+constexpr unsigned kInputUsersShift = 2U;
+constexpr unsigned kInputUsersBits = 16U;
+constexpr std::uint64_t kInputUsersMax = (std::uint64_t{1} << kInputUsersBits) - 1U;
 constexpr std::uint64_t kInputUsersMask = kInputUsersMax << kInputUsersShift;
-constexpr std::uint64_t kInputTagIndexMask = (std::uint64_t{1} << (kInputGenShift - 1U)) - 1U;
+constexpr unsigned kInputGenShift = kInputUsersShift + kInputUsersBits;
+constexpr unsigned kInputGenBits = 64U - kInputGenShift;
+constexpr std::uint64_t kInputGenMask = (std::uint64_t{1} << kInputGenBits) - 1U;
+constexpr std::uint64_t kInputHalfRange = std::uint64_t{1} << 63U;
 
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 
-[[nodiscard]] constexpr std::uint64_t input_gen(std::uint64_t packed) noexcept {
-    return (packed >> kInputGenShift) & kInputGenMask;
+[[nodiscard]] constexpr std::uint64_t input_gen(std::uint64_t state) noexcept {
+    return (state >> kInputGenShift) & kInputGenMask;
 }
 
-[[nodiscard]] constexpr std::uint64_t input_cursor(std::uint64_t packed) noexcept {
-    return packed & kInputCursorMask;
+[[nodiscard]] constexpr std::uint64_t input_users(std::uint64_t state) noexcept {
+    return (state & kInputUsersMask) >> kInputUsersShift;
 }
 
-[[nodiscard]] constexpr std::uint64_t pack_input_cursor(std::uint64_t gen,
-                                                        std::uint64_t cursor) noexcept {
-    return ((gen & kInputGenMask) << kInputGenShift) | (cursor & kInputCursorMask);
+[[nodiscard]] constexpr bool input_state_enabled(std::uint64_t state) noexcept {
+    return (state & kInputEnabledBit) != 0U;
 }
 
 [[nodiscard]] constexpr bool input_state_active(std::uint64_t state) noexcept {
     return (state & (kInputGameBit | kInputUsersMask)) != 0U;
 }
 
-[[nodiscard]] constexpr std::uint64_t make_input_tag(std::uint64_t gen, std::uint64_t index,
-                                                     bool busy) noexcept {
-    return ((gen & kInputGenMask) << kInputGenShift) | ((index & kInputTagIndexMask) << 1U) |
-           (busy ? std::uint64_t{1} : std::uint64_t{0});
+[[nodiscard]] constexpr std::uint64_t next_input_gen(std::uint64_t gen) noexcept {
+    const std::uint64_t next = (gen + 1U) & kInputGenMask;
+    return next == 0U ? 1U : next;
+}
+
+[[nodiscard]] constexpr std::uint64_t pack_input_state(std::uint64_t gen, std::uint64_t users,
+                                                       bool game, bool enabled) noexcept {
+    return ((gen & kInputGenMask) << kInputGenShift) |
+           ((users & kInputUsersMax) << kInputUsersShift) |
+           (game ? kInputGameBit : std::uint64_t{0}) |
+           (enabled ? kInputEnabledBit : std::uint64_t{0});
+}
+
+[[nodiscard]] constexpr std::uint64_t modular_avail(std::uint64_t recorded,
+                                                    std::uint64_t read) noexcept {
+    const std::uint64_t diff = recorded - read;
+    return diff < kInputHalfRange ? diff : 0U;
+}
+
+struct InputHeadSnap {
+    std::uint64_t epoch = 0;
+    std::uint64_t base = 0;
+    std::uint64_t cursor = 0;
+};
+
+struct InputReadSnap {
+    std::uint64_t epoch = 0;
+    std::uint64_t cursor = 0;
+};
+
+[[nodiscard]] inline InputHeadSnap
+load_head_snap(const std::atomic<std::uint64_t>& seq, const std::atomic<std::uint64_t>& epoch,
+               const std::atomic<std::uint64_t>& base,
+               const std::atomic<std::uint64_t>& cursor) noexcept {
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const std::uint64_t s1 = seq.load(std::memory_order_acquire);
+        if (s1 == 0U || (s1 & 1U) != 0U) {
+            if (s1 == 0U) {
+                return {};
+            }
+            continue;
+        }
+        const std::uint64_t ep = epoch.load(std::memory_order_relaxed);
+        const std::uint64_t bs = base.load(std::memory_order_relaxed);
+        const std::uint64_t cur = cursor.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (seq.load(std::memory_order_relaxed) == s1) {
+            return {.epoch = ep, .base = bs, .cursor = cur};
+        }
+    }
+    return {};
+}
+
+inline void store_head_snap(std::atomic<std::uint64_t>& seq, std::atomic<std::uint64_t>& epoch,
+                            std::atomic<std::uint64_t>& base, std::atomic<std::uint64_t>& cursor,
+                            InputHeadSnap next) noexcept {
+    const std::uint64_t s = seq.load(std::memory_order_relaxed);
+    seq.store(s + 1U, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    epoch.store(next.epoch, std::memory_order_relaxed);
+    base.store(next.base, std::memory_order_relaxed);
+    cursor.store(next.cursor, std::memory_order_relaxed);
+    seq.store(s + 2U, std::memory_order_release);
+}
+
+[[nodiscard]] inline InputReadSnap
+load_read_snap(const std::atomic<std::uint64_t>& seq, const std::atomic<std::uint64_t>& epoch,
+               const std::atomic<std::uint64_t>& cursor) noexcept {
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const std::uint64_t s1 = seq.load(std::memory_order_acquire);
+        if (s1 == 0U || (s1 & 1U) != 0U) {
+            if (s1 == 0U) {
+                return {};
+            }
+            continue;
+        }
+        const std::uint64_t ep = epoch.load(std::memory_order_relaxed);
+        const std::uint64_t cur = cursor.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (seq.load(std::memory_order_relaxed) == s1) {
+            return {.epoch = ep, .cursor = cur};
+        }
+    }
+    return {};
+}
+
+inline void store_read_snap(std::atomic<std::uint64_t>& seq, std::atomic<std::uint64_t>& epoch,
+                            std::atomic<std::uint64_t>& cursor, InputReadSnap next) noexcept {
+    const std::uint64_t s = seq.load(std::memory_order_relaxed);
+    seq.store(s + 1U, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    epoch.store(next.epoch, std::memory_order_relaxed);
+    cursor.store(next.cursor, std::memory_order_relaxed);
+    seq.store(s + 2U, std::memory_order_release);
 }
 
 [[nodiscard]] inline std::uint64_t pack_frame(Frame frame) noexcept {
@@ -236,7 +327,7 @@ struct Server::Impl final : MixContext {
         return channel_mix_buffer(find_bus(name), std::clamp(channel, 0, channels - 1));
     }
 
-    Frame* bus_buffer(int bus_index, int channel) override {
+    Frame* bus_buffer_at(int bus_index, int channel) override {
         if (bus_index < 0 || static_cast<std::size_t>(bus_index) >= buses.size()) {
             return nullptr;
         }
@@ -606,8 +697,12 @@ Server::Server(int mix_rate, SpeakerMode speakers)
       speakers_(speakers) {
     const int buf_len = input_buffer_length_frames();
     if (buf_len > 0) {
-        input_.capacity = static_cast<std::size_t>(buf_len);
-        input_.slots = std::make_unique<InputSlot[]>(input_.capacity);
+        input_.logical_capacity = static_cast<std::size_t>(buf_len);
+        input_.capacity = detail::try_next_power_of_two(input_.logical_capacity).value_or(0);
+        input_.mask = input_.capacity > 0 ? input_.capacity - 1 : 0;
+        if (input_.capacity > 0) {
+            input_.slots = std::make_unique<InputSlot[]>(input_.capacity);
+        }
     }
     set_layout(default_bus_layout());
 }
@@ -854,62 +949,96 @@ std::uint64_t Server::bus_name_lookups() const noexcept {
     return impl_->find_bus_calls.load(std::memory_order_relaxed);
 }
 
+bool Server::input_enabled() const noexcept {
+    return input_state_enabled(input_.state.load(std::memory_order_acquire));
+}
+
 void Server::set_input_enabled(bool enabled) {
-    input_.enabled.store(enabled, std::memory_order_release);
-    if (!enabled) {
-        input_.state.fetch_and(~kInputGameBit, std::memory_order_acq_rel);
+    std::uint64_t st = input_.state.load(std::memory_order_acquire);
+    for (;;) {
+        const bool was_enabled = input_state_enabled(st);
+        const bool was_game = (st & kInputGameBit) != 0U;
+        const std::uint64_t users = input_users(st);
+        std::uint64_t gen = input_gen(st);
+        if (enabled) {
+            if (was_enabled) {
+                return;
+            }
+            gen = next_input_gen(gen);
+            const std::uint64_t next = pack_input_state(gen, users, false, true);
+            if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
+                                                   std::memory_order_acquire)) {
+                return;
+            }
+            continue;
+        }
+        if (!was_enabled && !was_game) {
+            return;
+        }
+        gen = next_input_gen(gen);
+        const std::uint64_t next = pack_input_state(gen, users, false, false);
+        if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
+                                               std::memory_order_acquire)) {
+            return;
+        }
     }
 }
 
 bool Server::input_active() const noexcept {
-    return input_.enabled.load(std::memory_order_acquire) &&
-           input_state_active(input_.state.load(std::memory_order_acquire));
+    const std::uint64_t st = input_.state.load(std::memory_order_acquire);
+    return input_state_enabled(st) && input_state_active(st);
 }
 
 bool Server::set_input_active(bool active) {
     if (active) {
-        if (!input_.enabled.load(std::memory_order_acquire)) {
-            log::warn("microphone input is off; turn on audio.input_enabled in project.json");
-            return false;
-        }
         std::uint64_t st = input_.state.load(std::memory_order_acquire);
         for (;;) {
+            if (!input_state_enabled(st)) {
+                log::warn("microphone input is off; turn on audio.input_enabled in project.json");
+                return false;
+            }
             if ((st & kInputGameBit) != 0U) {
                 return true;
             }
             const bool was_active = input_state_active(st);
-            std::uint64_t next = st | kInputGameBit;
-            if (!was_active) {
-                const std::uint64_t next_gen = (input_gen(st) + 1U) & kInputGenMask;
-                next = (next_gen << kInputGenShift) | (next & kInputCursorMask);
-            }
+            const std::uint64_t gen = was_active ? input_gen(st) : next_input_gen(input_gen(st));
+            const std::uint64_t next = pack_input_state(gen, input_users(st), true, true);
             if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
                                                    std::memory_order_acquire)) {
                 return true;
             }
         }
     }
-    input_.state.fetch_and(~kInputGameBit, std::memory_order_acq_rel);
-    return true;
+    std::uint64_t st = input_.state.load(std::memory_order_acquire);
+    for (;;) {
+        if ((st & kInputGameBit) == 0U) {
+            return true;
+        }
+        const std::uint64_t users = input_users(st);
+        const std::uint64_t gen = users == 0U ? next_input_gen(input_gen(st)) : input_gen(st);
+        const std::uint64_t next = pack_input_state(gen, users, false, input_state_enabled(st));
+        if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
+                                               std::memory_order_acquire)) {
+            return true;
+        }
+    }
 }
 
 bool Server::acquire_input() {
-    if (!input_.enabled.load(std::memory_order_acquire)) {
-        log::warn("microphone input is off; turn on audio.input_enabled in project.json");
-        return false;
-    }
     std::uint64_t st = input_.state.load(std::memory_order_acquire);
     for (;;) {
-        const std::uint64_t users = (st & kInputUsersMask) >> kInputUsersShift;
+        if (!input_state_enabled(st)) {
+            log::warn("microphone input is off; turn on audio.input_enabled in project.json");
+            return false;
+        }
+        const std::uint64_t users = input_users(st);
         if (users >= kInputUsersMax) {
             return false;
         }
         const bool was_active = input_state_active(st);
-        const std::uint64_t gen =
-            was_active ? input_gen(st) : ((input_gen(st) + 1U) & kInputGenMask);
-        const std::uint64_t game = st & kInputGameBit;
-        const std::uint64_t next =
-            (gen << kInputGenShift) | ((users + 1U) << kInputUsersShift) | game;
+        const std::uint64_t gen = was_active ? input_gen(st) : next_input_gen(input_gen(st));
+        const bool game = (st & kInputGameBit) != 0U;
+        const std::uint64_t next = pack_input_state(gen, users + 1U, game, true);
         if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
                                                std::memory_order_acquire)) {
             return true;
@@ -920,11 +1049,14 @@ bool Server::acquire_input() {
 void Server::release_input() {
     std::uint64_t st = input_.state.load(std::memory_order_acquire);
     for (;;) {
-        const std::uint64_t users = (st & kInputUsersMask) >> kInputUsersShift;
+        const std::uint64_t users = input_users(st);
         if (users == 0U) {
             return;
         }
-        const std::uint64_t next = (st & ~kInputUsersMask) | ((users - 1U) << kInputUsersShift);
+        const bool game = (st & kInputGameBit) != 0U;
+        const std::uint64_t gen =
+            (users == 1U && !game) ? next_input_gen(input_gen(st)) : input_gen(st);
+        const std::uint64_t next = pack_input_state(gen, users - 1U, game, input_state_enabled(st));
         if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
                                                std::memory_order_acquire)) {
             return;
@@ -937,54 +1069,77 @@ void Server::push_input(std::span<const Frame> frames) {
         return;
     }
     const std::uint64_t st = input_.state.load(std::memory_order_acquire);
-    if (!input_.enabled.load(std::memory_order_acquire) || !input_state_active(st)) {
+    if (!input_state_enabled(st) || !input_state_active(st)) {
         return;
     }
     const std::uint64_t gen = input_gen(st);
-    const std::uint64_t head = input_.head.load(std::memory_order_relaxed);
-    std::uint64_t recorded = input_gen(head) == gen ? input_cursor(head) : 0;
-    const std::size_t cap = input_.capacity;
-    for (const Frame& frame : frames) {
-        InputSlot& slot = input_.slots[static_cast<std::size_t>(recorded % cap)];
-        slot.tag.store(make_input_tag(gen, recorded, true), std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
-        slot.bits.store(pack_frame(frame), std::memory_order_relaxed);
-        slot.tag.store(make_input_tag(gen, recorded, false), std::memory_order_release);
-        ++recorded;
+    const std::uint64_t head_ep = input_.head_epoch.load(std::memory_order_relaxed);
+    std::uint64_t base = 0;
+    std::uint64_t recorded = 0;
+    if (head_ep == gen) {
+        base = input_.head_base.load(std::memory_order_relaxed);
+        recorded = input_.head_cursor.load(std::memory_order_relaxed);
     }
-    input_.head.store(pack_input_cursor(gen, recorded), std::memory_order_release);
+    std::uint64_t pushed = 0;
+    for (const Frame& frame : frames) {
+        const std::uint64_t cur_st = input_.state.load(std::memory_order_relaxed);
+        if (!input_state_enabled(cur_st) || !input_state_active(cur_st) ||
+            input_gen(cur_st) != gen) {
+            break;
+        }
+        InputSlot& slot = input_.slots[static_cast<std::size_t>(recorded) & input_.mask];
+        const std::uint64_t t = slot.tag.load(std::memory_order_relaxed);
+        slot.tag.store(t + 1U, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        slot.epoch.store(gen, std::memory_order_relaxed);
+        slot.index.store(recorded, std::memory_order_relaxed);
+        slot.bits.store(pack_frame(frame), std::memory_order_relaxed);
+        slot.tag.store(t + 2U, std::memory_order_release);
+        ++recorded;
+        ++pushed;
+    }
+    if (pushed > 0) {
+        store_head_snap(input_.head_seq, input_.head_epoch, input_.head_base, input_.head_cursor,
+                        {.epoch = gen, .base = base, .cursor = recorded});
+    }
 }
 
 std::uint64_t Server::input_recorded() const noexcept {
     const std::uint64_t st = input_.state.load(std::memory_order_acquire);
-    const std::uint64_t head = input_.head.load(std::memory_order_acquire);
-    return input_gen(head) == input_gen(st) ? input_cursor(head) : 0;
+    const std::uint64_t gen = input_gen(st);
+    const InputHeadSnap head =
+        load_head_snap(input_.head_seq, input_.head_epoch, input_.head_base, input_.head_cursor);
+    return head.epoch == gen ? (head.cursor - head.base) : 0;
 }
 
 Server::InputSnapshot Server::input_snapshot() const noexcept {
-    const bool enabled = input_.enabled.load(std::memory_order_acquire);
     const std::uint64_t st = input_.state.load(std::memory_order_acquire);
     const std::uint64_t gen = input_gen(st);
-    const std::uint64_t head = input_.head.load(std::memory_order_acquire);
-    return {
-        .generation = gen,
-        .recorded = input_gen(head) == gen ? input_cursor(head) : 0,
-        .active = enabled && input_state_active(st),
-    };
+    const bool active = input_state_enabled(st) && input_state_active(st);
+    const InputHeadSnap head =
+        load_head_snap(input_.head_seq, input_.head_epoch, input_.head_base, input_.head_cursor);
+    if (head.epoch != gen) {
+        return {.generation = gen, .recorded = 0, .base = 0, .active = active};
+    }
+    return {.generation = gen, .recorded = head.cursor, .base = head.base, .active = active};
 }
 
 int Server::input_frames_available() const {
     const std::uint64_t st = input_.state.load(std::memory_order_acquire);
-    const std::uint64_t gen = input_gen(st);
-    const std::uint64_t head = input_.head.load(std::memory_order_acquire);
-    if (input_gen(head) != gen) {
+    if (!input_state_enabled(st) || !input_state_active(st)) {
         return 0;
     }
-    const std::uint64_t recorded = input_cursor(head);
-    const std::uint64_t raw_read = input_.read.load(std::memory_order_acquire);
-    const std::uint64_t read = input_gen(raw_read) == gen ? input_cursor(raw_read) : 0;
-    return static_cast<int>(
-        std::min<std::uint64_t>(recorded >= read ? recorded - read : 0, input_.capacity));
+    const std::uint64_t gen = input_gen(st);
+    const InputHeadSnap head =
+        load_head_snap(input_.head_seq, input_.head_epoch, input_.head_base, input_.head_cursor);
+    if (head.epoch != gen) {
+        return 0;
+    }
+    const InputReadSnap raw_read =
+        load_read_snap(input_.read_seq, input_.read_epoch, input_.read_cursor);
+    const std::uint64_t read = raw_read.epoch == gen ? raw_read.cursor : head.base;
+    const std::uint64_t avail = modular_avail(head.cursor, read);
+    return static_cast<int>(std::min<std::uint64_t>(avail, input_.logical_capacity));
 }
 
 int Server::input_buffer_length_frames() const {
@@ -993,14 +1148,18 @@ int Server::input_buffer_length_frames() const {
 
 bool Server::try_read_input_frame(std::uint64_t generation, std::uint64_t index,
                                   Frame& out) const noexcept {
-    if (input_.capacity == 0) {
+    if (input_.capacity == 0 || generation == 0U) {
         return false;
     }
-    const std::uint64_t expected_tag = make_input_tag(generation, index, false);
-    const InputSlot& slot = input_.slots[static_cast<std::size_t>(index % input_.capacity)];
+    const InputSlot& slot = input_.slots[static_cast<std::size_t>(index) & input_.mask];
     for (int attempt = 0; attempt < 4; ++attempt) {
         const std::uint64_t t1 = slot.tag.load(std::memory_order_acquire);
-        if (t1 != expected_tag) {
+        if (t1 == 0U || (t1 & 1U) != 0U) {
+            return false;
+        }
+        const std::uint64_t ep = slot.epoch.load(std::memory_order_relaxed);
+        const std::uint64_t idx = slot.index.load(std::memory_order_relaxed);
+        if (ep != generation || idx != index) {
             return false;
         }
         const std::uint64_t bits = slot.bits.load(std::memory_order_relaxed);
@@ -1019,33 +1178,45 @@ std::vector<Frame> Server::input_frames(int frames) {
         return {};
     }
     const std::uint64_t st = input_.state.load(std::memory_order_acquire);
+    if (!input_state_enabled(st) || !input_state_active(st)) {
+        return {};
+    }
     const std::uint64_t gen = input_gen(st);
     for (int attempt = 0; attempt < 4; ++attempt) {
-        const std::uint64_t head = input_.head.load(std::memory_order_acquire);
-        if (input_gen(head) != gen) {
+        const InputHeadSnap head = load_head_snap(input_.head_seq, input_.head_epoch,
+                                                  input_.head_base, input_.head_cursor);
+        if (head.epoch != gen) {
             return {};
         }
-        const std::uint64_t recorded = input_cursor(head);
-        const std::uint64_t raw_read = input_.read.load(std::memory_order_acquire);
-        std::uint64_t read = input_gen(raw_read) == gen ? input_cursor(raw_read) : 0;
-        if (recorded > input_.capacity) {
-            read = std::max(read, recorded - input_.capacity);
+        const InputReadSnap raw_read =
+            load_read_snap(input_.read_seq, input_.read_epoch, input_.read_cursor);
+        std::uint64_t read = raw_read.epoch == gen ? raw_read.cursor : head.base;
+        const std::uint64_t total_written = head.cursor - head.base;
+        if (total_written < kInputHalfRange && total_written > input_.logical_capacity) {
+            const std::uint64_t floor_cursor = head.cursor - input_.logical_capacity;
+            if (modular_avail(floor_cursor, read) > 0U) {
+                read = floor_cursor;
+            }
         }
-        const std::uint64_t avail = recorded >= read ? recorded - read : 0;
+        const std::uint64_t avail = modular_avail(head.cursor, read);
         if (static_cast<std::uint64_t>(frames) > avail) {
             return {};
         }
         std::vector<Frame> out(static_cast<std::size_t>(frames));
         bool ok = true;
         for (std::size_t i = 0; i < out.size(); ++i) {
-            if (!try_read_input_frame(gen, read + i, out[i])) {
+            if (!try_read_input_frame(gen, read + static_cast<std::uint64_t>(i), out[i])) {
                 ok = false;
                 break;
             }
         }
         if (ok) {
-            input_.read.store(pack_input_cursor(gen, read + static_cast<std::uint64_t>(frames)),
-                              std::memory_order_release);
+            const std::uint64_t check_st = input_.state.load(std::memory_order_acquire);
+            if (!input_state_enabled(check_st) || input_gen(check_st) != gen) {
+                return {};
+            }
+            store_read_snap(input_.read_seq, input_.read_epoch, input_.read_cursor,
+                            {.epoch = gen, .cursor = read + static_cast<std::uint64_t>(frames)});
             return out;
         }
     }
@@ -1054,7 +1225,11 @@ std::vector<Frame> Server::input_frames(int frames) {
 
 Frame Server::input_frame(std::uint64_t index) const {
     const auto snap = input_snapshot();
-    if (index >= snap.recorded || input_.capacity == 0 || index + input_.capacity < snap.recorded) {
+    if (!snap.active || snap.generation == 0U || input_.capacity == 0) {
+        return {};
+    }
+    const std::uint64_t age = snap.recorded - index;
+    if (age == 0U || age >= kInputHalfRange || age > input_.logical_capacity) {
         return {};
     }
     Frame out{};

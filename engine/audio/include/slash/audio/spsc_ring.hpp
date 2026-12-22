@@ -57,8 +57,13 @@ public:
         static_assert(!std::is_same_v<std::remove_cv_t<T>, bool>);
         static_assert(std::is_default_constructible_v<T>);
         static_assert(std::is_trivially_copyable_v<T>);
-        static_assert(std::atomic<std::size_t>::is_always_lock_free);
+        static_assert(std::is_trivially_copy_assignable_v<T>);
+        static_assert(std::atomic<bool>::is_always_lock_free);
+        static_assert(std::atomic<int>::is_always_lock_free);
+        static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
         static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+        static_assert(std::atomic<std::size_t>::is_always_lock_free);
+        static_assert(std::atomic<double>::is_always_lock_free);
     }
 
     static constexpr std::size_t max_capacity() noexcept {
@@ -167,7 +172,7 @@ public:
         return count;
     }
 
-    void clear() noexcept {
+    void reset_quiescent() noexcept {
         head_.store(0, std::memory_order_relaxed);
         tail_.store(0, std::memory_order_relaxed);
     }
@@ -187,5 +192,137 @@ private:
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
+
+template <std::size_t Capacity>
+class LatestEventRing {
+public:
+    static_assert((Capacity & (Capacity - 1)) == 0 && Capacity > 0);
+
+    static constexpr int kDefaultMaxAttempts = 8;
+
+    void push(std::uint64_t word0, std::uint64_t word1 = 0) noexcept {
+        push_impl(word0, word1, [] {});
+    }
+
+    template <typename BeforePublish>
+    void push_with_hook(std::uint64_t word0, std::uint64_t word1, BeforePublish&& before_publish) {
+        push_impl(word0, word1, std::forward<BeforePublish>(before_publish));
+    }
+
+    template <typename Fn>
+    void drain(Fn&& fn) {
+        static_cast<void>(try_drain(std::forward<Fn>(fn), kDefaultMaxAttempts));
+    }
+
+    template <typename Fn>
+    bool try_drain(Fn&& fn, int max_attempts = kDefaultMaxAttempts) {
+        return try_drain_with_hook(std::forward<Fn>(fn), [] {}, max_attempts);
+    }
+
+    template <typename Fn, typename OnSlotRead>
+    bool try_drain_with_hook(Fn&& fn, OnSlotRead&& on_slot_read,
+                             int max_attempts = kDefaultMaxAttempts) {
+        struct Entry {
+            std::uint64_t word0 = 0;
+            std::uint64_t word1 = 0;
+        };
+        std::array<Entry, Capacity> staged{};
+        const int attempts = std::max(max_attempts, 1);
+        for (int attempt = 0; attempt < attempts; ++attempt) {
+            const std::uint64_t latest = write_seq_.load(std::memory_order_acquire);
+            const std::uint64_t diff = latest - read_seq_;
+            if (diff == 0) {
+                return true;
+            }
+            const std::size_t count =
+                static_cast<std::size_t>(std::min<std::uint64_t>(diff, Capacity));
+            const std::uint64_t start = latest - static_cast<std::uint64_t>(count - 1);
+            bool ok = true;
+            for (std::size_t i = 0; i < count; ++i) {
+                const std::uint64_t seq = start + static_cast<std::uint64_t>(i);
+                const Slot& slot = slots_[static_cast<std::size_t>(seq) & kMask];
+                const std::uint64_t v1 = slot.version.load(std::memory_order_acquire);
+                if (v1 == 0 || (v1 & 1U) != 0U) {
+                    ok = false;
+                    break;
+                }
+                const std::uint64_t got_seq = slot.seq.load(std::memory_order_relaxed);
+                const std::uint64_t w0 = slot.word0.load(std::memory_order_relaxed);
+                const std::uint64_t w1 = slot.word1.load(std::memory_order_relaxed);
+                std::atomic_thread_fence(std::memory_order_acquire);
+                const std::uint64_t v2 = slot.version.load(std::memory_order_relaxed);
+                if (v2 != v1 || got_seq != seq) {
+                    ok = false;
+                    break;
+                }
+                staged[i] = {w0, w1};
+                if (i == 0) {
+                    on_slot_read();
+                }
+            }
+            if (!ok) {
+                continue;
+            }
+            bool window_valid = true;
+            for (std::size_t i = 0; i < count; ++i) {
+                const std::uint64_t seq = start + static_cast<std::uint64_t>(i);
+                const Slot& slot = slots_[static_cast<std::size_t>(seq) & kMask];
+                const std::uint64_t v = slot.version.load(std::memory_order_acquire);
+                const std::uint64_t got_seq = slot.seq.load(std::memory_order_relaxed);
+                if (v == 0 || (v & 1U) != 0U || got_seq != seq) {
+                    window_valid = false;
+                    break;
+                }
+            }
+            if (!window_valid) {
+                continue;
+            }
+            read_seq_ = latest;
+            for (std::size_t i = 0; i < count; ++i) {
+                fn(staged[i].word0, staged[i].word1);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    void seed_for_testing(std::uint64_t seq) noexcept {
+        write_seq_.store(seq, std::memory_order_relaxed);
+        read_seq_ = seq;
+    }
+
+private:
+    static constexpr std::size_t kMask = Capacity - 1;
+
+    template <typename BeforePublish>
+    void push_impl(std::uint64_t word0, std::uint64_t word1, BeforePublish&& before_publish) {
+        const std::uint64_t seq = write_seq_.load(std::memory_order_relaxed) + 1;
+        Slot& slot = slots_[static_cast<std::size_t>(seq) & kMask];
+        const std::uint64_t v = slot.version.load(std::memory_order_relaxed);
+        slot.version.store(v + 1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        slot.seq.store(seq, std::memory_order_relaxed);
+        slot.word0.store(word0, std::memory_order_relaxed);
+        slot.word1.store(word1, std::memory_order_relaxed);
+        before_publish();
+        slot.version.store(v + 2, std::memory_order_release);
+        write_seq_.store(seq, std::memory_order_release);
+    }
+
+    struct Slot {
+        std::atomic<std::uint64_t> version{0};
+        std::atomic<std::uint64_t> seq{0};
+        std::atomic<std::uint64_t> word0{0};
+        std::atomic<std::uint64_t> word1{0};
+    };
+
+    std::array<Slot, Capacity> slots_{};
+    std::atomic<std::uint64_t> write_seq_{0};
+    std::uint64_t read_seq_ = 0;
+};
+
+namespace detail {
+void set_interactive_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+}
 
 }

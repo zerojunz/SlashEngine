@@ -1010,9 +1010,15 @@ public:
         const float mix = mix_;
 
         const Frame* src = src_frames;
-        if (sidechain_index_ >= 0 && current_channel_ != -1) {
-            if (const Frame* sc = context_.bus_buffer(sidechain_index_, current_channel_)) {
-                src = sc;
+        if (current_channel_ != -1) {
+            if (sidechain_index_ >= 0) {
+                if (const Frame* sc = context_.bus_buffer_at(sidechain_index_, current_channel_)) {
+                    src = sc;
+                }
+            } else if (!sidechain_.empty()) {
+                if (const Frame* sc = context_.bus_buffer(sidechain_, current_channel_)) {
+                    src = sc;
+                }
             }
         }
         for (int i = 0; i < frames; ++i) {
@@ -1904,97 +1910,76 @@ void CaptureInstance::clear_buffer() {
 }
 
 namespace {
-constexpr unsigned kRecordDropCountBits = 40U;
-constexpr std::uint64_t kRecordDropCountMask = (std::uint64_t{1} << kRecordDropCountBits) - 1U;
+constexpr std::uint64_t kRecordActiveBit = std::uint64_t{1};
+constexpr std::uint64_t kRecordSlotBit = std::uint64_t{2};
+constexpr unsigned kRecordGenShift = 2U;
+
+[[nodiscard]] constexpr std::uint8_t record_slot_of(std::uint64_t control) noexcept {
+    return (control & kRecordSlotBit) != 0U ? std::uint8_t{1} : std::uint8_t{0};
 }
 
-void RecordInstance::record_drops(std::uint64_t generation, std::uint64_t count) {
-    if (count == 0) {
-        return;
+[[nodiscard]] constexpr std::uint64_t next_record_control(std::uint64_t cur, std::uint8_t next_slot,
+                                                          bool active) noexcept {
+    std::uint64_t next_gen = (cur >> kRecordGenShift) + 1U;
+    if (next_gen == 0U) {
+        next_gen = 1U;
     }
-    std::uint64_t cur = dropped_.load(std::memory_order_acquire);
-    for (;;) {
-        if (generation_.load(std::memory_order_acquire) != generation) {
-            return;
-        }
-        const std::uint64_t cur_gen = cur >> kRecordDropCountBits;
-        const std::uint64_t cur_cnt = cur & kRecordDropCountMask;
-        if (cur_gen > generation) {
-            return;
-        }
-        const std::uint64_t next_cnt = cur_gen == generation
-                                           ? std::min(cur_cnt + count, kRecordDropCountMask)
-                                           : std::min(count, kRecordDropCountMask);
-        const std::uint64_t next = (generation << kRecordDropCountBits) | next_cnt;
-        if (dropped_.compare_exchange_weak(cur, next, std::memory_order_acq_rel,
-                                           std::memory_order_acquire)) {
-            return;
-        }
-    }
+    return (next_gen << kRecordGenShift) | (next_slot != 0U ? kRecordSlotBit : std::uint64_t{0}) |
+           (active ? kRecordActiveBit : std::uint64_t{0});
+}
 }
 
 void RecordInstance::process(const Frame* src, Frame* dst, int frames) {
-    std::copy_n(src, frames, dst);
-    const std::uint64_t gen = generation_.load(std::memory_order_acquire);
-    if ((gen & 1U) == 0U || frames <= 0) {
-        return;
-    }
-    std::array<Packet, 512> batch{};
-    std::size_t offset = 0;
-    const auto total = static_cast<std::size_t>(frames);
-    while (offset < total) {
-        const std::size_t chunk = std::min(total - offset, batch.size());
-        for (std::size_t i = 0; i < chunk; ++i) {
-            batch[i] = {.generation = gen, .frame = src[offset + i]};
-        }
-        const std::size_t pushed = ring_.push(std::span<const Packet>(batch.data(), chunk));
-        if (pushed < chunk) {
-            record_drops(gen, static_cast<std::uint64_t>(total - offset - pushed));
-            return;
-        }
-        offset += chunk;
-    }
+    process_impl(src, dst, frames, [] {}, [](std::size_t) {});
+}
+
+std::size_t RecordInstance::ring_available_read() const noexcept {
+    return slots_[active_slot_].ring.available_read();
 }
 
 void RecordInstance::drain() const {
-    std::array<Packet, 512> chunk{};
+    std::array<Frame, kChunkFrames> chunk{};
+    TakeSlot& slot = slots_[active_slot_];
     for (;;) {
-        const std::size_t got = ring_.pop(chunk);
+        const std::size_t got = slot.ring.pop(chunk);
         if (got == 0) {
             break;
         }
         if (sealed_) {
             continue;
         }
-        for (std::size_t i = 0; i < got; ++i) {
-            if (chunk[i].generation == take_generation_) {
-                frames_.push_back(chunk[i].frame);
-            }
-        }
+        frames_.insert(frames_.end(), chunk.begin(),
+                       chunk.begin() + static_cast<std::ptrdiff_t>(got));
     }
 }
 
 void RecordInstance::set_recording_active(bool record) {
-    const std::uint64_t cur_gen = generation_.load(std::memory_order_acquire);
+    const std::uint64_t prev = control_.fetch_and(~kRecordActiveBit, std::memory_order_seq_cst);
+    const bool was_active = (prev & kRecordActiveBit) != 0U;
     if (record) {
-        const std::uint64_t next_gen = (cur_gen & 1U) != 0U ? cur_gen + 2U : cur_gen + 1U;
-        sealed_ = true;
-        generation_.store(next_gen - 1U, std::memory_order_release);
-        drain();
+        if (was_active) {
+            drain();
+            take_dropped_ = slots_[active_slot_].dropped.load(std::memory_order_acquire);
+            sealed_ = true;
+        }
+        const std::uint64_t in_flight = producer_guard_.load(std::memory_order_seq_cst);
+        const std::uint8_t next_slot =
+            in_flight != 0U ? static_cast<std::uint8_t>(1U - record_slot_of(in_flight))
+                            : static_cast<std::uint8_t>(1U - active_slot_);
+        TakeSlot& target = slots_[next_slot];
+        target.ring.reset_quiescent();
+        target.dropped.store(0, std::memory_order_relaxed);
         frames_.clear();
-        take_generation_ = next_gen;
+        active_slot_ = next_slot;
         take_dropped_ = 0;
         sealed_ = false;
-        dropped_.store(next_gen << kRecordDropCountBits, std::memory_order_release);
-        generation_.store(next_gen, std::memory_order_release);
+        const std::uint64_t next = next_record_control(prev, next_slot, true);
+        control_.store(next, std::memory_order_seq_cst);
         return;
     }
-    if ((cur_gen & 1U) != 0U) {
-        generation_.store(cur_gen + 1U, std::memory_order_release);
+    if (was_active) {
         drain();
-        const std::uint64_t raw = dropped_.load(std::memory_order_acquire);
-        take_dropped_ =
-            (raw >> kRecordDropCountBits) == take_generation_ ? (raw & kRecordDropCountMask) : 0;
+        take_dropped_ = slots_[active_slot_].dropped.load(std::memory_order_acquire);
         sealed_ = true;
         return;
     }
@@ -2006,8 +1991,7 @@ std::uint64_t RecordInstance::dropped_frames() const noexcept {
     if (sealed_) {
         return take_dropped_;
     }
-    const std::uint64_t raw = dropped_.load(std::memory_order_acquire);
-    return (raw >> kRecordDropCountBits) == take_generation_ ? (raw & kRecordDropCountMask) : 0;
+    return slots_[active_slot_].dropped.load(std::memory_order_acquire);
 }
 
 std::span<const Frame> RecordInstance::frames() const {
@@ -2059,7 +2043,9 @@ Result<std::unique_ptr<EffectInstance>> make_effect(const EffectSlot& slot, MixC
     const Params params(slot.params, type.settings);
     std::unique_ptr<EffectInstance> made = type.make(params, context);
     if (type.name == "compressor") {
-        static_cast<Compressor&>(*made).set_current_channel(channel);
+        auto& compressor = static_cast<Compressor&>(*made);
+        compressor.set_current_channel(channel);
+        compressor.resolve_buses(context);
     }
     return made;
 }
