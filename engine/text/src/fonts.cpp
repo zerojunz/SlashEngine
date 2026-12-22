@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ft2build.h>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -50,9 +51,62 @@ bool open_face(FT_Library library, const std::string& bytes, FT_Face& face, FT_L
 
 constexpr std::uint32_t kPageSize = 1024;
 constexpr std::size_t kShapeCacheSize = 1024;
+constexpr std::size_t kMaxDirtyRects = 256;
+constexpr std::size_t kMaxCoalescedRects = 4;
+constexpr std::uint64_t kCoalescePaddingArea = 256;
 constexpr double kUnitsPerPixel = 64.0;
 constexpr int kMaxFallbackDepth = 64;
 constexpr std::size_t kMaxSystemFaces = 4;
+
+std::uint64_t rect_area(const DirtyRect& rect) noexcept {
+    return std::uint64_t{rect.width} * rect.height;
+}
+
+DirtyRect union_rect(const DirtyRect& a, const DirtyRect& b) noexcept {
+    const std::uint32_t x0 = std::min(a.x, b.x);
+    const std::uint32_t y0 = std::min(a.y, b.y);
+    const std::uint32_t x1 = std::max(a.x + a.width, b.x + b.width);
+    const std::uint32_t y1 = std::max(a.y + a.height, b.y + b.height);
+    return {.x = x0,
+            .y = y0,
+            .width = x1 - x0,
+            .height = y1 - y0,
+            .version = std::max(a.version, b.version)};
+}
+
+void record_dirty(AtlasPage& page, std::uint32_t x, std::uint32_t y, std::uint32_t width,
+                  std::uint32_t height) {
+    ++page.version;
+    if (width == 0 || height == 0) {
+        return;
+    }
+    page.dirty.push_back(
+        {.x = x, .y = y, .width = width, .height = height, .version = page.version});
+    if (page.dirty.size() > kMaxDirtyRects) {
+        constexpr std::size_t kFold = kMaxDirtyRects / 2;
+        DirtyRect merged = page.dirty[0];
+        for (std::size_t i = 1; i < kFold; ++i) {
+            merged = union_rect(merged, page.dirty[i]);
+        }
+        page.dirty.erase(page.dirty.begin() + 1,
+                         page.dirty.begin() + static_cast<std::ptrdiff_t>(kFold));
+        page.dirty[0] = merged;
+    }
+}
+
+void reset_page(AtlasPage& page, std::uint32_t width, std::uint32_t height, bool msdf,
+                std::uint64_t used_tick) {
+    const std::size_t bpp = msdf ? 4U : 1U;
+    page.width = width;
+    page.height = height;
+    page.msdf = msdf;
+    page.pixels.assign(static_cast<std::size_t>(width) * height * bpp, 0);
+    page.version = 0;
+    ++page.epoch;
+    page.last_used = used_tick;
+    page.dirty.clear();
+    page.dirty_base = 0;
+}
 
 bool ends_with(std::string_view text, std::string_view suffix) {
     return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
@@ -363,6 +417,10 @@ struct Fonts::Impl {
     std::vector<AtlasPage> pages;
     std::vector<std::vector<Shelf>> shelves;
     std::vector<std::uint32_t> page_bottoms;
+    std::vector<std::size_t> page_glyph_counts;
+    std::size_t max_pages = Fonts::kDefaultMaxAtlasPages;
+    std::uint64_t generation = 1;
+    std::uint64_t use_tick = 0;
     std::map<std::tuple<std::uint32_t, std::uint32_t, int, int>, std::optional<GlyphImage>> glyphs;
     std::size_t glyph_images = 0;
     std::map<ShapeKey, Shaped> shaped;
@@ -389,8 +447,9 @@ struct Fonts::Impl {
         FT_Done_FreeType(library);
     }
 
-    Result<std::uint32_t> make_face(std::shared_ptr<const FontData> data, FontSettings settings,
-                                    std::string_view path, std::string_view name, int index = 0) {
+    Result<std::unique_ptr<Face>> build_face(std::shared_ptr<const FontData> data,
+                                             FontSettings settings, std::string_view path,
+                                             std::string_view name, int index = 0) const {
         auto face = std::make_unique<Face>();
         face->data = std::move(data);
         face->settings = std::move(settings);
@@ -404,8 +463,70 @@ struct Fonts::Impl {
                                     HB_MEMORY_MODE_READONLY, nullptr, nullptr);
         face->hb_face = hb_face_create(face->blob, static_cast<unsigned int>(index));
         face->hb_font = hb_font_create(face->hb_face);
-        faces.push_back(std::move(face));
+        return face;
+    }
+
+    Result<std::uint32_t> make_face(std::shared_ptr<const FontData> data, FontSettings settings,
+                                    std::string_view path, std::string_view name, int index = 0) {
+        auto face = build_face(std::move(data), std::move(settings), path, name, index);
+        if (!face) {
+            return face.error();
+        }
+        faces.push_back(std::move(face).value());
         return to_u32(faces.size() - 1);
+    }
+
+    void purge_face(std::uint32_t face_id) {
+        for (auto it = glyphs.begin(); it != glyphs.end();) {
+            if (std::get<0>(it->first) == face_id) {
+                if (const std::optional<GlyphImage>& entry = it->second; entry.has_value()) {
+                    const std::uint32_t p = entry->page;
+                    if (p < page_glyph_counts.size() && page_glyph_counts[p] > 0) {
+                        --page_glyph_counts[p];
+                    }
+                    if (glyph_images > 0) {
+                        --glyph_images;
+                    }
+                }
+                it = glyphs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = shaped.begin(); it != shaped.end();) {
+            const auto& chain_faces = std::get<0>(it->first);
+            if (std::ranges::find(chain_faces, face_id) != chain_faces.end()) {
+                it = shaped.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (std::uint32_t p = 0; p < pages.size(); ++p) {
+            if (page_glyph_counts[p] == 0 && (pages[p].version != 0 || !shelves[p].empty())) {
+                reset_page(pages[p], pages[p].width, pages[p].height, pages[p].msdf, use_tick);
+                shelves[p].clear();
+                page_bottoms[p] = 0;
+                ++generation;
+            }
+        }
+    }
+
+    void evict_page(std::uint32_t victim) {
+        for (auto it = glyphs.begin(); it != glyphs.end();) {
+            const std::optional<GlyphImage>& entry = it->second;
+            if (entry.has_value() && entry->page == victim) {
+                if (glyph_images > 0) {
+                    --glyph_images;
+                }
+                it = glyphs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        page_glyph_counts[victim] = 0;
+        shelves[victim].clear();
+        page_bottoms[victim] = 0;
+        ++generation;
     }
 
     Result<std::uint32_t> face_for(std::string_view path) {
@@ -455,6 +576,19 @@ struct Fonts::Impl {
             found->second.data_version == source.data_version &&
             found->second.data.path() == source.data.path()) {
             return found->second.face;
+        }
+        if (found != sources.end()) {
+            auto rebuilt =
+                build_face(source.data.share(), std::move(settings), data_path, data_path);
+            if (!rebuilt) {
+                return rebuilt.error();
+            }
+            const std::uint32_t slot = found->second.face;
+            faces[slot] = std::move(rebuilt).value();
+            purge_face(slot);
+            source.face = slot;
+            found->second = std::move(source);
+            return slot;
         }
         auto face = make_face(source.data.share(), std::move(settings), data_path, data_path);
         if (!face) {
@@ -984,8 +1118,10 @@ struct Fonts::Impl {
     }
 
     std::pair<std::uint32_t, Shelf> allocate(std::uint32_t w, std::uint32_t h, bool msdf) {
+        const std::uint32_t needed_w = std::max(kPageSize, ((w + 255U) / 256U) * 256U);
+        const std::uint32_t needed_h = std::max(kPageSize, ((h + 255U) / 256U) * 256U);
         for (std::uint32_t p = 0; p < pages.size(); ++p) {
-            const AtlasPage& page = pages[p];
+            AtlasPage& page = pages[p];
             if (page.msdf != msdf || w > page.width) {
                 continue;
             }
@@ -994,6 +1130,7 @@ struct Fonts::Impl {
                     shelf.x + w <= page.width) {
                     const Shelf at{.y = shelf.y, .height = h, .x = shelf.x};
                     shelf.x += w;
+                    page.last_used = ++use_tick;
                     return {p, at};
                 }
             }
@@ -1001,24 +1138,48 @@ struct Fonts::Impl {
                 const Shelf at{.y = page_bottoms[p], .height = h, .x = 0};
                 shelves[p].push_back({.y = page_bottoms[p], .height = h, .x = w});
                 page_bottoms[p] += h;
+                page.last_used = ++use_tick;
                 return {p, at};
             }
         }
-        AtlasPage page;
-        page.width = std::max(kPageSize, ((w + 255U) / 256U) * 256U);
-        page.height = std::max(kPageSize, ((h + 255U) / 256U) * 256U);
-        page.rgba.assign(static_cast<std::size_t>(page.width) * page.height * 4U, 0);
-        page.msdf = msdf;
-        if (!msdf) {
-            for (std::size_t i = 0; i < page.rgba.size(); i += 4) {
-                page.rgba[i] = 255;
-                page.rgba[i + 1] = 255;
-                page.rgba[i + 2] = 255;
+        for (std::uint32_t p = 0; p < pages.size(); ++p) {
+            if (page_glyph_counts[p] == 0) {
+                AtlasPage& page = pages[p];
+                if (page.msdf != msdf || page.width < needed_w || page.height < needed_h) {
+                    reset_page(page, needed_w, needed_h, msdf, ++use_tick);
+                } else {
+                    page.last_used = ++use_tick;
+                }
+                shelves[p] = {{.y = 0, .height = h, .x = w}};
+                page_bottoms[p] = h;
+                return {p, Shelf{.y = 0, .height = h, .x = 0}};
             }
         }
+        if (pages.size() >= max_pages && !pages.empty()) {
+            std::uint32_t victim = 0;
+            for (std::uint32_t p = 1; p < pages.size(); ++p) {
+                if (pages[p].last_used < pages[victim].last_used) {
+                    victim = p;
+                }
+            }
+            evict_page(victim);
+            reset_page(pages[victim], needed_w, needed_h, msdf, ++use_tick);
+            shelves[victim] = {{.y = 0, .height = h, .x = w}};
+            page_bottoms[victim] = h;
+            return {victim, Shelf{.y = 0, .height = h, .x = 0}};
+        }
+        AtlasPage page;
+        const std::size_t bpp = msdf ? 4U : 1U;
+        page.width = needed_w;
+        page.height = needed_h;
+        page.pixels.assign(static_cast<std::size_t>(page.width) * page.height * bpp, 0);
+        page.epoch = 1;
+        page.last_used = ++use_tick;
+        page.msdf = msdf;
         pages.push_back(std::move(page));
         shelves.push_back({{.y = 0, .height = h, .x = w}});
         page_bottoms.push_back(h);
+        page_glyph_counts.push_back(0);
         return {to_u32(pages.size() - 1), Shelf{.y = 0, .height = h, .x = 0}};
     }
 
@@ -1029,13 +1190,12 @@ struct Fonts::Impl {
         const auto [p, at] = allocate(w, h, false);
         AtlasPage& page = pages[p];
         for (std::uint32_t y = 0; y < rows; ++y) {
-            for (std::uint32_t x = 0; x < width; ++x) {
-                const std::size_t texel =
-                    ((static_cast<std::size_t>(at.y + 1 + y) * page.width) + at.x + 1 + x) * 4U;
-                page.rgba[texel + 3] = alpha[(static_cast<std::size_t>(y) * width) + x];
-            }
+            const std::size_t dst =
+                (static_cast<std::size_t>(at.y + 1 + y) * page.width) + at.x + 1;
+            const std::size_t src = static_cast<std::size_t>(y) * width;
+            std::copy_n(alpha.data() + src, width, page.pixels.data() + dst);
         }
-        ++page.version;
+        record_dirty(page, at.x, at.y, w, h);
         return {.page = p,
                 .x = at.x,
                 .y = at.y,
@@ -1154,12 +1314,12 @@ struct Fonts::Impl {
                     4U;
                 for (std::size_t c = 0; c < 4; ++c) {
                     const float value = row[(static_cast<std::size_t>(x) * 4U) + c] * 256.0F;
-                    page.rgba[texel + c] =
+                    page.pixels[texel + c] =
                         static_cast<std::uint8_t>(std::clamp(value, 0.0F, 255.0F));
                 }
             }
         }
-        ++page.version;
+        record_dirty(page, at.x, at.y, uw, uh);
         return GlyphImage{.page = p,
                           .x = at.x,
                           .y = at.y,
@@ -1400,8 +1560,12 @@ std::optional<GlyphImage> Fonts::glyph(std::uint32_t face_id, std::uint32_t inde
                  : impl_->rasterize(face, index, size, std::max(outline_size, 0));
         if (image) {
             ++impl_->glyph_images;
+            ++impl_->page_glyph_counts[image->page];
+            impl_->pages[image->page].last_used = ++impl_->use_tick;
         }
         found = impl_->glyphs.emplace(key, image).first;
+    } else if (const std::optional<GlyphImage>& cached = found->second; cached.has_value()) {
+        impl_->pages[cached->page].last_used = ++impl_->use_tick;
     }
     std::optional<GlyphImage> image = found->second;
     if (image && msdf) {
@@ -1411,7 +1575,7 @@ std::optional<GlyphImage> Fonts::glyph(std::uint32_t face_id, std::uint32_t inde
 }
 
 FaceInfo Fonts::face_info(std::uint32_t face_id) const {
-    if (face_id >= impl_->faces.size()) {
+    if (face_id >= impl_->faces.size() || !impl_->faces[face_id]) {
         return {};
     }
     const Face& face = *impl_->faces[face_id];
@@ -1420,6 +1584,93 @@ FaceInfo Fonts::face_info(std::uint32_t face_id) const {
             .antialiasing = face.settings.antialiasing,
             .path = face.path,
             .system = face.system};
+}
+
+std::vector<DirtyRect> AtlasPage::dirty_regions_since(std::uint64_t uploaded_version) const {
+    if (uploaded_version == version) {
+        return {};
+    }
+    if (uploaded_version > version || uploaded_version < dirty_base || dirty.empty() ||
+        width == 0 || height == 0) {
+        return {{.x = 0, .y = 0, .width = width, .height = height, .version = version}};
+    }
+    std::vector<DirtyRect> out;
+    for (const DirtyRect& rect : dirty) {
+        if (rect.version > uploaded_version) {
+            out.push_back(rect);
+        }
+    }
+    if (out.empty()) {
+        return {};
+    }
+    bool merged_any = true;
+    while (merged_any && out.size() > 1) {
+        merged_any = false;
+        for (std::size_t i = 0; i < out.size() && !merged_any; ++i) {
+            for (std::size_t j = i + 1; j < out.size(); ++j) {
+                const DirtyRect combined = union_rect(out[i], out[j]);
+                if (rect_area(combined) <=
+                    rect_area(out[i]) + rect_area(out[j]) + kCoalescePaddingArea) {
+                    out[i] = combined;
+                    out.erase(out.begin() + static_cast<std::ptrdiff_t>(j));
+                    merged_any = true;
+                    break;
+                }
+            }
+        }
+    }
+    while (out.size() > kMaxCoalescedRects) {
+        std::size_t best_i = 0;
+        std::size_t best_j = 1;
+        std::uint64_t best_waste = std::numeric_limits<std::uint64_t>::max();
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            for (std::size_t j = i + 1; j < out.size(); ++j) {
+                const DirtyRect combined = union_rect(out[i], out[j]);
+                const std::uint64_t waste =
+                    rect_area(combined) - rect_area(out[i]) - rect_area(out[j]);
+                if (waste < best_waste) {
+                    best_waste = waste;
+                    best_i = i;
+                    best_j = j;
+                }
+            }
+        }
+        out[best_i] = union_rect(out[best_i], out[best_j]);
+        out.erase(out.begin() + static_cast<std::ptrdiff_t>(best_j));
+    }
+    std::uint64_t covered = 0;
+    for (const DirtyRect& rect : out) {
+        covered += rect_area(rect);
+    }
+    if (covered * 2 >= std::uint64_t{width} * height) {
+        return {{.x = 0, .y = 0, .width = width, .height = height, .version = version}};
+    }
+    return out;
+}
+
+void Fonts::set_max_pages(std::size_t max_pages) {
+    impl_->max_pages = std::max<std::size_t>(1, max_pages);
+    if (impl_->pages.size() > impl_->max_pages) {
+        impl_->glyphs.clear();
+        impl_->glyph_images = 0;
+        impl_->pages.clear();
+        impl_->shelves.clear();
+        impl_->page_bottoms.clear();
+        impl_->page_glyph_counts.clear();
+        ++impl_->generation;
+    }
+}
+
+std::size_t Fonts::max_pages() const {
+    return impl_->max_pages;
+}
+
+std::uint64_t Fonts::generation() const {
+    return impl_->generation;
+}
+
+std::size_t Fonts::face_count() const {
+    return impl_->faces.size();
 }
 
 const std::vector<AtlasPage>& Fonts::pages() const {

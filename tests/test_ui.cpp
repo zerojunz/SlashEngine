@@ -498,7 +498,19 @@ std::vector<float> composite(const ui::DrawList& drawn, const text::Fonts& fonts
         render::Image page;
         if (call.source == ui::DrawCall::Source::Atlas) {
             const text::AtlasPage& atlas = fonts.pages().at(call.page);
-            page = {.width = atlas.width, .height = atlas.height, .pixels = atlas.rgba};
+            if (atlas.msdf) {
+                page = {.width = atlas.width, .height = atlas.height, .pixels = atlas.pixels};
+            } else {
+                page.width = atlas.width;
+                page.height = atlas.height;
+                page.pixels.resize(atlas.pixels.size() * 4);
+                for (std::size_t i = 0; i < atlas.pixels.size(); ++i) {
+                    page.pixels[i * 4] = 255;
+                    page.pixels[(i * 4) + 1] = 255;
+                    page.pixels[(i * 4) + 2] = 255;
+                    page.pixels[(i * 4) + 3] = atlas.pixels[i];
+                }
+            }
         }
         for (std::size_t v = 0; v + 6 <= call.vertices.size(); v += 6) {
             const render::Vertex2D& a = call.vertices[v];
@@ -599,5 +611,284 @@ TEST_CASE("text draws on a GPU as the CPU works it out, from glyph images and di
         CHECK(worst[1] <= 12);
         CHECK(total[1] < static_cast<int>(kWidth * (kHeight - 22)));
         CHECK(text_pixels > 100);
+    }
+}
+
+namespace {
+
+class TrackingDevice final : public render::RenderDevice {
+public:
+    using Id = render::TextureId;
+
+    explicit TrackingDevice(std::unique_ptr<render::RenderDevice> inner)
+        : inner_(std::move(inner)) {}
+
+    std::size_t live_textures = 0;
+    std::size_t created_textures = 0;
+    std::size_t destroyed_textures = 0;
+    std::size_t full_updates = 0;
+    std::size_t region_updates = 0;
+    std::uint64_t full_update_bytes = 0;
+    std::uint64_t region_update_bytes = 0;
+    std::optional<render::TextureFormat> last_atlas_format;
+
+    void reset_counters() {
+        full_updates = 0;
+        region_updates = 0;
+        full_update_bytes = 0;
+        region_update_bytes = 0;
+    }
+
+    [[nodiscard]] render::Backend backend() const override { return inner_->backend(); }
+    [[nodiscard]] bool supports(render::TextureFormat format) const override {
+        return inner_->supports(format);
+    }
+    slash::Result<Id> create_texture(const render::TextureDesc& desc,
+                                     std::span<const std::uint8_t> texels = {}) override {
+        auto made = inner_->create_texture(desc, texels);
+        if (made) {
+            ++live_textures;
+            ++created_textures;
+            if (!desc.render_target) {
+                last_atlas_format = desc.format;
+            }
+        }
+        return made;
+    }
+    slash::Result<void> update_texture(Id texture, std::span<const std::uint8_t> texels) override {
+        ++full_updates;
+        full_update_bytes += texels.size();
+        return inner_->update_texture(texture, texels);
+    }
+    slash::Result<void> update_texture_region(Id texture, std::uint32_t x, std::uint32_t y,
+                                              std::uint32_t width, std::uint32_t height,
+                                              std::span<const std::uint8_t> texels) override {
+        ++region_updates;
+        region_update_bytes += texels.size();
+        return inner_->update_texture_region(texture, x, y, width, height, texels);
+    }
+    void destroy_texture(Id texture) override {
+        if (texture != Id::None && live_textures > 0) {
+            --live_textures;
+        }
+        ++destroyed_textures;
+        inner_->destroy_texture(texture);
+    }
+    slash::Result<render::ShaderId> create_shader(const render::CompiledShader& shader) override {
+        return inner_->create_shader(shader);
+    }
+    void destroy_shader(render::ShaderId shader) override { inner_->destroy_shader(shader); }
+    slash::Result<render::ParticlesId> create_particles(std::uint32_t amount,
+                                                        std::uint32_t trail) override {
+        return inner_->create_particles(amount, trail);
+    }
+    void destroy_particles(render::ParticlesId particles) override {
+        inner_->destroy_particles(particles);
+    }
+    slash::Result<void>
+    process_particle_chain(std::span<const render::ParticleRun> chain) override {
+        return inner_->process_particle_chain(chain);
+    }
+    slash::Result<void> draw_particles(render::ParticlesId particles, Id texture,
+                                       const render::ParticleDraw& look,
+                                       const render::Material& material) override {
+        return inner_->draw_particles(particles, texture, look, material);
+    }
+    slash::Result<std::vector<render::Particle>>
+    read_particles(render::ParticlesId particles) override {
+        return inner_->read_particles(particles);
+    }
+    slash::Result<render::MeshId>
+    create_mesh(std::span<const render::Vertex3D> vertices, std::span<const std::uint32_t> indices,
+                std::span<const std::span<const std::uint32_t>> lods) override {
+        return inner_->create_mesh(vertices, indices, lods);
+    }
+    slash::Result<void> update_mesh(render::MeshId mesh,
+                                    std::span<const render::Vertex3D> vertices) override {
+        return inner_->update_mesh(mesh, vertices);
+    }
+    slash::Result<void> update_mesh_indices(render::MeshId mesh,
+                                            std::span<const std::uint32_t> indices) override {
+        return inner_->update_mesh_indices(mesh, indices);
+    }
+    void destroy_mesh(render::MeshId mesh) override { inner_->destroy_mesh(mesh); }
+    slash::Result<bool> begin_frame(const render::Frame& frame) override {
+        return inner_->begin_frame(frame);
+    }
+    slash::Result<void> draw(Id texture, std::span<const render::Vertex2D> vertices,
+                             const render::Material& material) override {
+        return inner_->draw(texture, vertices, material);
+    }
+    slash::Result<void> draw_mesh(render::MeshId mesh, const render::Mat4& transform,
+                                  const render::Material3D& material, std::uint32_t layers,
+                                  render::ShadowCasting shadows,
+                                  const std::optional<render::Mat4>& previous,
+                                  std::uint32_t lod) override {
+        return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+    }
+    slash::Result<void> end_frame() override { return inner_->end_frame(); }
+    slash::Result<render::Image> read_texture(Id texture) override {
+        return inner_->read_texture(texture);
+    }
+    render::VsyncMode set_vsync(render::VsyncMode mode) override { return inner_->set_vsync(mode); }
+    [[nodiscard]] render::VsyncMode vsync() const override { return inner_->vsync(); }
+    [[nodiscard]] render::Stats stats() const override { return inner_->stats(); }
+
+private:
+    std::unique_ptr<render::RenderDevice> inner_;
+};
+
+}
+
+TEST_CASE("CanvasRenderer uploads R8 glyph sub-rects, reports 4x savings, and frees stale pages") {
+    constexpr std::uint32_t kWidth = 96;
+    constexpr std::uint32_t kHeight = 48;
+
+    MemoryFiles files;
+    std::map<std::string, std::int64_t, std::less<>> edits;
+    const std::string font_bytes = default_font_bytes();
+    files.files["fonts/live.ttf"] = font_bytes;
+    edits["fonts/live.ttf"] = 1;
+    asset::FileSource source = files.source();
+    source.stamp = [&files, &edits](std::string_view path) -> std::optional<asset::FileStamp> {
+        const auto it = files.files.find(path);
+        if (it == files.files.end()) {
+            return std::nullopt;
+        }
+        return asset::FileStamp{.modified = edits[std::string(path)], .size = it->second.size()};
+    };
+
+    asset::Assets assets(source);
+    text::add_asset_types(assets);
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    world::World scene_world(components);
+    ui::install(scene_world, assets,
+                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+
+    const entt::entity label_entity = scene_world.create("label").value();
+    const json::Value values = parse(R"({"Widget": {"offset_left": 4, "offset_top": 4,
+                                                    "offset_right": 92, "offset_bottom": 44,
+                                                    "theme_override_fonts": {"font": "fonts/live.ttf"},
+                                                    "theme_override_font_sizes": {"font_size": 24},
+                                                    "theme_override_colors": {"font_color": [1, 1, 1, 1]}},
+                                         "Label": {"text": "A"}})");
+    for (const auto& [name, fields] : values.as_object()) {
+        std::string path;
+        auto assigned = components.find(name)->assign(scene_world, label_entity, fields, path);
+        REQUIRE_MESSAGE(assigned.ok(), assigned.error().message);
+    }
+    auto& label = scene_world.ecs().get<world::Label>(label_entity);
+
+    TrackingDevice device(render::create_software_device());
+    auto target = device.create_texture({.width = kWidth,
+                                         .height = kHeight,
+                                         .filter = render::Filter::Nearest,
+                                         .render_target = true});
+    REQUIRE(target.ok());
+
+    canvas::CanvasRenderer renderer(device, assets);
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    options.width = kWidth;
+    options.height = kHeight;
+    options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+
+    REQUIRE(renderer.draw(scene_world, options).ok());
+    CHECK(device.last_atlas_format == render::TextureFormat::R8);
+    const std::size_t live_after_first = device.live_textures;
+
+    const std::vector<world::MemoryPart> mem = scene_world.memory();
+    const auto text_part =
+        std::ranges::find_if(mem, [](const world::MemoryPart& p) { return p.name == "text"; });
+    REQUIRE(text_part != mem.end());
+    CHECK(text_part->bytes == 1024U * 1024U);
+
+    device.reset_counters();
+    label.text = "AB";
+    REQUIRE(renderer.draw(scene_world, options).ok());
+    CHECK(device.full_updates == 0);
+    CHECK(device.region_updates >= 1);
+    CHECK(device.region_update_bytes > 0);
+    CHECK(device.region_update_bytes < 16U * 1024U);
+
+    auto rendered = device.read_texture(target.value());
+    REQUIRE(rendered.ok());
+    text::Fonts& scene_fonts = *ui::fonts(scene_world);
+    const ui::Layout layout = ui::layout(scene_world, scene_fonts,
+                                         {static_cast<float>(kWidth), static_cast<float>(kHeight)});
+    const ui::DrawList drawn = ui::draw_calls(layout, scene_world, scene_fonts);
+    const std::vector<float> expected = composite(drawn, scene_fonts, kWidth, kHeight);
+    int worst = 0;
+    for (std::size_t i = 0; i < expected.size(); i += 4) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            const int want = static_cast<int>(std::lround(expected[i + c] * 255.0F));
+            worst = std::max(worst, std::abs(want - int{rendered.value().pixels[i + c]}));
+        }
+    }
+    CHECK(worst <= 1);
+
+    for (int i = 0; i < 20; ++i) {
+        ++edits["fonts/live.ttf"];
+        CHECK_FALSE(assets.poll().empty());
+        REQUIRE(renderer.draw(scene_world, options).ok());
+    }
+    CHECK(device.live_textures == live_after_first);
+
+    device.destroy_texture(target.value());
+}
+
+TEST_CASE("dirty glyph sub-rect uploads render identically across drawing devices") {
+    constexpr std::uint32_t kWidth = 96;
+    constexpr std::uint32_t kHeight = 48;
+
+    for (const auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        Scene scene;
+        ui::set_viewport(scene.world, {static_cast<float>(kWidth), static_cast<float>(kHeight)});
+        const entt::entity entity = scene.create(
+            "label", R"({"Widget": {"offset_left": 4, "offset_top": 4, "offset_right": 92,
+                                    "offset_bottom": 44,
+                                    "theme_override_font_sizes": {"font_size": 24},
+                                    "theme_override_colors": {"font_color": [1, 1, 1, 1]}},
+                        "Label": {"text": "A"}})");
+        auto& label = scene.world.ecs().get<world::Label>(entity);
+
+        auto target = device->create_texture({.width = kWidth,
+                                              .height = kHeight,
+                                              .filter = render::Filter::Nearest,
+                                              .render_target = true});
+        REQUIRE(target.ok());
+        canvas::CanvasRenderer renderer(*device, scene.assets);
+        canvas::CanvasOptions options;
+        options.target = target.value();
+        options.width = kWidth;
+        options.height = kHeight;
+        options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+
+        REQUIRE(renderer.draw(scene.world, options).ok());
+        label.text = "AB";
+        REQUIRE(renderer.draw(scene.world, options).ok());
+
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        const ui::Layout layout = ui::layout(
+            scene.world, scene.fonts(), {static_cast<float>(kWidth), static_cast<float>(kHeight)});
+        const ui::DrawList drawn = ui::draw_calls(layout, scene.world, scene.fonts());
+        const std::vector<float> expected = composite(drawn, scene.fonts(), kWidth, kHeight);
+        int worst = 0;
+        std::size_t lit = 0;
+        for (std::size_t i = 0; i < expected.size(); i += 4) {
+            for (std::size_t c = 0; c < 3; ++c) {
+                const int want = static_cast<int>(std::lround(expected[i + c] * 255.0F));
+                worst = std::max(worst, std::abs(want - int{image.value().pixels[i + c]}));
+            }
+            if (image.value().pixels[i] > 128) {
+                ++lit;
+            }
+        }
+        CHECK(worst <= 1);
+        CHECK(lit > 40);
+        device->destroy_texture(target.value());
     }
 }

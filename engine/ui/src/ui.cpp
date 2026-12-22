@@ -189,7 +189,7 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     world.add_memory_source("text", [state](const world::World& /*world*/) {
         world::MemoryPart part{"text", 0, {}, {}};
         for (const text::AtlasPage& page : state->fonts->pages()) {
-            part.bytes += page.rgba.capacity();
+            part.bytes += page.pixels.capacity();
         }
         part.counts = {{"pages", state->fonts->pages().size()}};
         return part;

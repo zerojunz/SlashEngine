@@ -87,7 +87,11 @@ template <typename Known, typename KnownShader>
         if (!known_shader(material.shader)) {
             return unknown_shader(material.shader);
         }
-        if (!material.program.code.empty() || field.pixel_range > 0.0F || material.coverage) {
+        if (material.coverage) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a material with a shader can't use coverage sampling");
+        }
+        if (!material.program.code.empty() || field.pixel_range > 0.0F) {
             return make_error(ErrorCode::InvalidArgument,
                               "a material with a shader has no program or distance field");
         }
@@ -96,6 +100,12 @@ template <typename Known, typename KnownShader>
                                                               std::to_string(kMaxConstants) +
                                                               " constants");
         }
+    }
+    if (material.program.constants.size() > kMaxConstants) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a material program has at most " + std::to_string(kMaxConstants) +
+                              " constants, not " +
+                              std::to_string(material.program.constants.size()));
     }
     if (!material.program.code.empty()) {
         if (auto checked = check_program(material.program); !checked) {

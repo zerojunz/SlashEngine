@@ -95,6 +95,9 @@ and CPU consumers or fallback devices decode on demand via `decode_image_pixels`
 `decode_mip_texels`. Backends cache samplers keyed by `(filter, mipmaps, repeat, max_anisotropy)`
 with trilinear and anisotropic filtering, and the software device selects mip levels from exact
 screen-space UV derivatives (including perspective-correct gradients on 3D meshes and terrain).
+`RenderDevice::update_texture_region` writes only mip level 0 on non-compressed 2D textures
+(`Rgba8`, `R8`, `Rgba16F`) and leaves lower mip levels unchanged; call `update_texture` with a full
+mip chain when lower levels must change.
 `encode_texels` (`slash::texture_encoder`, tools and tests only) compresses texels.
 
 Materials are `.material.json` node graphs (`$cli schema material`) that `Sprite2D`'s `material`

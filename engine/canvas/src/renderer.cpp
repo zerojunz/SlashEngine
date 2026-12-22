@@ -568,8 +568,10 @@ CanvasRenderer::~CanvasRenderer() {
     for (const auto& [key, texture] : textures_) {
         device_->destroy_texture(texture.id);
     }
-    for (const auto& [texture, version] : pages_) {
-        device_->destroy_texture(texture);
+    for (const AtlasTexture& entry : pages_) {
+        if (entry.id != render::TextureId::None) {
+            device_->destroy_texture(entry.id);
+        }
     }
     for (const render::TextureId texture : {atlas_, shadow_map_}) {
         if (texture != render::TextureId::None) {
@@ -1280,34 +1282,88 @@ Result<render::Material> CanvasRenderer::material(const world::Sprite2D& sprite,
 
 Result<render::TextureId> CanvasRenderer::atlas_page(const text::Fonts& fonts, std::uint32_t page) {
     if (pages_of_ != &fonts) {
-        pages_of_ = &fonts;
-        for (auto& entry : pages_) {
-            entry.second = static_cast<std::uint64_t>(-1);
+        for (const AtlasTexture& entry : pages_) {
+            if (entry.id != render::TextureId::None) {
+                device_->destroy_texture(entry.id);
+            }
         }
+        pages_.clear();
+        pages_of_ = &fonts;
     }
-    const text::AtlasPage& source = fonts.pages().at(page);
-    while (pages_.size() <= page) {
-        pages_.emplace_back(render::TextureId::None, static_cast<std::uint64_t>(-1));
+    const auto& all_pages = fonts.pages();
+    while (pages_.size() > all_pages.size()) {
+        if (pages_.back().id != render::TextureId::None) {
+            device_->destroy_texture(pages_.back().id);
+        }
+        pages_.pop_back();
     }
-    auto& [texture, version] = pages_[page];
-    if (texture == render::TextureId::None) {
+    const text::AtlasPage& source = all_pages.at(page);
+    if (pages_.size() <= page) {
+        pages_.resize(static_cast<std::size_t>(page) + 1);
+    }
+    AtlasTexture& entry = pages_[page];
+    if (entry.id != render::TextureId::None &&
+        (entry.epoch != source.epoch || entry.width != source.width ||
+         entry.height != source.height || entry.msdf != source.msdf)) {
+        device_->destroy_texture(entry.id);
+        entry = {};
+    }
+    if (entry.id == render::TextureId::None) {
+        const render::TextureFormat format =
+            source.msdf ? render::TextureFormat::Rgba8 : render::TextureFormat::R8;
         auto created = device_->create_texture({.width = source.width,
                                                 .height = source.height,
                                                 .filter = render::Filter::Linear,
-                                                .render_target = false},
-                                               source.rgba);
+                                                .render_target = false,
+                                                .format = format},
+                                               source.pixels);
         if (!created) {
             return created.error();
         }
-        texture = created.value();
-        version = source.version;
-    } else if (version != source.version) {
-        if (auto updated = device_->update_texture(texture, source.rgba); !updated) {
-            return updated.error();
+        entry = {.id = created.value(),
+                 .version = source.version,
+                 .epoch = source.epoch,
+                 .width = source.width,
+                 .height = source.height,
+                 .msdf = source.msdf};
+    } else if (entry.version != source.version) {
+        const std::vector<text::DirtyRect> regions = source.dirty_regions_since(entry.version);
+        const std::size_t bpp = source.bytes_per_texel();
+        const std::size_t row_stride = static_cast<std::size_t>(source.width) * bpp;
+        std::vector<std::uint8_t> packed;
+        for (const text::DirtyRect& rect : regions) {
+            if (rect.x == 0 && rect.y == 0 && rect.width == source.width &&
+                rect.height == source.height) {
+                if (auto updated = device_->update_texture(entry.id, source.pixels); !updated) {
+                    return updated.error();
+                }
+                continue;
+            }
+            std::span<const std::uint8_t> upload;
+            if (rect.width == source.width) {
+                const std::size_t offset = static_cast<std::size_t>(rect.y) * row_stride;
+                const std::size_t count = static_cast<std::size_t>(rect.height) * row_stride;
+                upload = std::span<const std::uint8_t>(source.pixels.data() + offset, count);
+            } else {
+                const std::size_t copy_bytes = static_cast<std::size_t>(rect.width) * bpp;
+                packed.resize(copy_bytes * rect.height);
+                for (std::uint32_t row = 0; row < rect.height; ++row) {
+                    const std::size_t src_off =
+                        ((static_cast<std::size_t>(rect.y + row) * source.width) + rect.x) * bpp;
+                    std::copy_n(source.pixels.data() + src_off, copy_bytes,
+                                packed.data() + (static_cast<std::size_t>(row) * copy_bytes));
+                }
+                upload = packed;
+            }
+            if (auto updated = device_->update_texture_region(entry.id, rect.x, rect.y, rect.width,
+                                                              rect.height, upload);
+                !updated) {
+                return updated.error();
+            }
         }
-        version = source.version;
+        entry.version = source.version;
     }
-    return texture;
+    return entry.id;
 }
 
 struct CanvasRenderer::Submission {
@@ -3271,9 +3327,10 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                              .texture = {}};
             if (call.source == ui::DrawCall::Source::Atlas) {
                 const text::AtlasPage& page = fonts->pages().at(call.page);
-                piece.pixels = page.rgba.data();
+                piece.pixels = page.pixels.data();
                 piece.width = page.width;
                 piece.height = page.height;
+                piece.coverage = !page.msdf;
             } else if (call.source == ui::DrawCall::Source::Texture) {
                 auto made =
                     texture(call.texture, resolve_filter(call.filter, options.texture_filter));
@@ -3486,16 +3543,18 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             return {};
         }
         render::TextureId texture = *made;
+        render::Material material;
+        material.field = call.field;
+        material.transform = transform;
         if (call.source == ui::DrawCall::Source::Atlas) {
             auto page = atlas_page(submission.fonts, call.page);
             if (!page) {
                 return page.error();
             }
             texture = page.value();
+            const text::AtlasPage& source = submission.fonts.pages().at(call.page);
+            material.coverage = !source.msdf && call.field.pixel_range == 0.0F;
         }
-        render::Material material;
-        material.field = call.field;
-        material.transform = transform;
         return device_->draw(texture, call.vertices, material);
     };
     std::size_t next_item = 0;

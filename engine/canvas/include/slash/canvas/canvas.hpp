@@ -73,6 +73,7 @@ struct FramePiece {
     std::vector<render::Vertex2D> vertices;
     std::size_t order = 0;
     std::string_view texture;
+    bool coverage = false;
 };
 
 struct FrameItem {
@@ -388,8 +389,16 @@ private:
     bool generated_ = false;
     std::optional<render::TextureId> path_target_;
     std::unique_ptr<text::Fonts> fonts_;
+    struct AtlasTexture {
+        render::TextureId id = render::TextureId::None;
+        std::uint64_t version = 0;
+        std::uint64_t epoch = 0;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        bool msdf = false;
+    };
     const text::Fonts* pages_of_ = nullptr;
-    std::vector<std::pair<render::TextureId, std::uint64_t>> pages_;
+    std::vector<AtlasTexture> pages_;
 };
 
 struct Settings {

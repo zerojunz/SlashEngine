@@ -92,6 +92,9 @@ float alpha_at(const Triangle& triangle, float x, float y) {
     const auto column =
         static_cast<std::size_t>(std::clamp(std::floor(u * width), 0.0F, width - 1));
     const auto row = static_cast<std::size_t>(std::clamp(std::floor(v * height), 0.0F, height - 1));
+    if (piece.coverage) {
+        return color * static_cast<float>(piece.pixels[(row * piece.width) + column]) / 255.0F;
+    }
     const std::uint8_t* texel = piece.pixels + (((row * piece.width) + column) * 4);
     if (piece.field.pixel_range > 0.0F) {
         const float texels =
