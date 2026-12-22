@@ -66,10 +66,10 @@ std::vector<Vertex3D> square() {
             corner(-1, 1), corner(1, -1), corner(-1, -1)};
 }
 
-Image draw(RenderDevice& device, const PostProcess& post, const Material3D& material,
-           render::Color clear = {0.0F, 0.0F, 0.0F, 1.0F}, std::uint32_t size = 32,
-           RenderMethod method = RenderMethod::ForwardPlus) {
-    auto target = device.create_texture({.width = size, .height = size, .render_target = true});
+Image draw_size(RenderDevice& device, const PostProcess& post, const Material3D& material,
+                render::Color clear, std::uint32_t width, std::uint32_t height,
+                RenderMethod method = RenderMethod::ForwardPlus) {
+    auto target = device.create_texture({.width = width, .height = height, .render_target = true});
     REQUIRE(target.ok());
     auto mesh = device.create_mesh(square(), {});
     REQUIRE(mesh.ok());
@@ -87,6 +87,12 @@ Image draw(RenderDevice& device, const PostProcess& post, const Material3D& mate
     device.destroy_mesh(mesh.value());
     device.destroy_texture(target.value());
     return image.value();
+}
+
+Image draw(RenderDevice& device, const PostProcess& post, const Material3D& material,
+           render::Color clear = {0.0F, 0.0F, 0.0F, 1.0F}, std::uint32_t size = 32,
+           RenderMethod method = RenderMethod::ForwardPlus) {
+    return draw_size(device, post, material, clear, size, size, method);
 }
 
 const Material3D kBright{
@@ -868,8 +874,255 @@ TEST_CASE("the GPU device runs the clustered renderer's post passes as a frame g
     const auto levels = render::detail::forward_glow_plan(post, 32, 32).count;
     draw(*gpu, post, kBright);
     stats = gpu->stats();
-    CHECK(stats.graph_passes == steps + levels + 1);
+    CHECK(stats.graph_passes == steps + (levels * 2) + 1);
     CHECK(stats.graph_groups == stats.graph_passes);
     CHECK(stats.transient_bytes > 0);
     CHECK(stats.transient_allocated_bytes < stats.transient_bytes);
+}
+
+TEST_CASE("forward glow uniforms encode the separable pass axis without shifting the ABI") {
+    static_assert(sizeof(detail::ForwardPostUniforms) == 368);
+    CHECK(static_cast<std::uint32_t>(detail::ForwardPass::GlowFirst) == 0U);
+    CHECK(static_cast<std::uint32_t>(detail::ForwardPass::GlowNext) == 1U);
+    CHECK(static_cast<std::uint32_t>(detail::ForwardPass::Tonemap) == 2U);
+    CHECK(static_cast<std::uint32_t>(detail::ForwardPass::LuminanceFirst) == 3U);
+    CHECK(static_cast<std::uint32_t>(detail::ForwardPass::DofSize) == 6U);
+    CHECK(static_cast<std::uint32_t>(detail::ForwardPass::MotionBlur) == 11U);
+    const PostProcess post{.tonemapper = Tonemapper::Aces, .glow = true};
+    const detail::ForwardPostUniforms first_h = detail::forward_post_uniforms(
+        post, detail::ForwardPass::GlowFirst, 8, 8, 16, 16, 0, 0, true);
+    const detail::ForwardPostUniforms first_v = detail::forward_post_uniforms(
+        post, detail::ForwardPass::GlowFirst, 8, 8, 16, 16, 0, 0, false);
+    const detail::ForwardPostUniforms next_h = detail::forward_post_uniforms(
+        post, detail::ForwardPass::GlowNext, 4, 4, 16, 16, 0, 0, true);
+    const detail::ForwardPostUniforms next_v = detail::forward_post_uniforms(
+        post, detail::ForwardPass::GlowNext, 4, 4, 16, 16, 0, 0, false);
+    const detail::ForwardPostUniforms tonemap =
+        detail::forward_post_uniforms(post, detail::ForwardPass::Tonemap, 16, 16, 16, 16);
+    CHECK(first_h.options[1] == 1U);
+    CHECK(first_v.options[1] == 0U);
+    CHECK(next_h.options[1] == 1U);
+    CHECK(next_v.options[1] == 0U);
+    CHECK(tonemap.options[1] == static_cast<std::uint32_t>(Tonemapper::Aces));
+}
+
+TEST_CASE("separable forward glow matches a direct 2D 81-tap blur on even and odd dimensions") {
+    constexpr std::array<float, 5> kWeights{0.2024F, 0.1790F, 0.1240F, 0.0672F, 0.0285F};
+    constexpr std::array<int, 9> kTaps{0, 1, 2, 3, -1, -2, -3, 4, -4};
+    const auto kernel = [&](int offset) {
+        return kWeights.at(static_cast<std::size_t>(std::abs(offset)));
+    };
+    const auto place = [](int n, float size) {
+        if (size <= 1.0F) {
+            return 0.5F;
+        }
+        const bool odd = (n & 1) != 0;
+        const auto even = static_cast<float>(odd ? n - 1 : n);
+        return std::min(std::max(even + 0.5F, 0.5F), size - 1.5F) + (odd ? 1.0F : 0.0F);
+    };
+    const auto sample_linear = [](const detail::HdrImage& image, float u, float v) {
+        const auto texel = [&](float x, float y) {
+            const auto col =
+                static_cast<std::size_t>(std::clamp(x, 0.0F, static_cast<float>(image.width - 1)));
+            const auto row =
+                static_cast<std::size_t>(std::clamp(y, 0.0F, static_cast<float>(image.height - 1)));
+            const std::size_t at = ((row * image.width) + col) * 4;
+            return std::array<float, 4>{image.pixels[at], image.pixels[at + 1],
+                                        image.pixels[at + 2], image.pixels[at + 3]};
+        };
+        const float x = (u * static_cast<float>(image.width)) - 0.5F;
+        const float y = (v * static_cast<float>(image.height)) - 0.5F;
+        const float x0 = std::floor(x);
+        const float y0 = std::floor(y);
+        const float tx = x - x0;
+        const float ty = y - y0;
+        const auto a = texel(x0, y0);
+        const auto b = texel(x0 + 1.0F, y0);
+        const auto c = texel(x0, y0 + 1.0F);
+        const auto d = texel(x0 + 1.0F, y0 + 1.0F);
+        std::array<float, 4> out{};
+        for (std::size_t k = 0; k < 4; ++k) {
+            const float top = a.at(k) + ((b.at(k) - a.at(k)) * tx);
+            const float bot = c.at(k) + ((d.at(k) - c.at(k)) * tx);
+            out.at(k) = top + ((bot - top) * ty);
+        }
+        return out;
+    };
+    const auto smooth = [](float low, float high, float x) {
+        const float t = std::clamp((x - low) / (high - low), 0.0F, 1.0F);
+        return t * t * (3.0F - (2.0F * t));
+    };
+    const auto ref_2d = [&](const detail::ForwardPostUniforms& uniforms,
+                            const detail::HdrImage& source, float luminance) {
+        const auto width = static_cast<std::uint32_t>(uniforms.target[0]);
+        const auto height = static_cast<std::uint32_t>(uniforms.target[1]);
+        const bool first =
+            uniforms.options[0] == static_cast<std::uint32_t>(detail::ForwardPass::GlowFirst);
+        const float cap = uniforms.glow_first[1];
+        const float scale = 1.0F / std::max(cap, 6.0F);
+        const auto karis = [&](const std::array<float, 4>& c) {
+            return (c[0] * 0.299F * scale) + (c[1] * 0.587F * scale) + (c[2] * 0.114F * scale);
+        };
+        detail::HdrImage out{
+            .width = width, .height = height, .pixels = std::vector<float>(width * height * 4)};
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t x = 0; x < width; ++x) {
+                std::array<float, 4> color{};
+                for (const int dy : kTaps) {
+                    const float v =
+                        place(static_cast<int>(y) + dy, uniforms.target[1]) * uniforms.target[3];
+                    std::array<float, 4> row{};
+                    for (const int dx : kTaps) {
+                        const float u = place(static_cast<int>(x) + dx, uniforms.target[0]) *
+                                        uniforms.target[2];
+                        std::array<float, 4> s = sample_linear(source, u, v);
+                        if (first) {
+                            const float inv = 1.0F / (1.0F + karis(s));
+                            for (float& ch : s) {
+                                ch *= inv;
+                            }
+                        }
+                        const float w = kernel(dx);
+                        for (std::size_t k = 0; k < 4; ++k) {
+                            row.at(k) += s.at(k) * w;
+                        }
+                    }
+                    const float wy = kernel(dy);
+                    for (std::size_t k = 0; k < 4; ++k) {
+                        color.at(k) += row.at(k) * wy;
+                    }
+                }
+                if (first) {
+                    const float inv = 1.0F / (1.0F - karis(color));
+                    for (float& ch : color) {
+                        ch *= inv;
+                    }
+                }
+                for (float& ch : color) {
+                    ch *= uniforms.glow[0];
+                }
+                if (first && (uniforms.options[2] & detail::kForwardAutoExposure) != 0) {
+                    const float divisor =
+                        std::max(luminance, detail::kMinLuminance) / uniforms.exposure[0];
+                    for (float& ch : color) {
+                        ch /= divisor;
+                    }
+                }
+                if (first) {
+                    for (float& ch : color) {
+                        ch *= uniforms.glow_first[0];
+                    }
+                    const float luma = std::max(color[0], std::max(color[1], color[2]));
+                    const float feedback = std::max(
+                        smooth(uniforms.glow[2], uniforms.glow[2] + uniforms.glow[3], luma),
+                        uniforms.glow[1]);
+                    for (float& ch : color) {
+                        ch = std::min(ch * feedback, cap);
+                    }
+                }
+                const std::size_t at = ((std::size_t{y} * width) + x) * 4;
+                for (std::size_t k = 0; k < 4; ++k) {
+                    out.pixels[at + k] = detail::round_half(color.at(k));
+                }
+            }
+        }
+        return out;
+    };
+
+    const std::array<std::array<std::uint32_t, 4>, 7> cases{{
+        {32, 32, 16, 16},
+        {20, 12, 10, 6},
+        {10, 10, 5, 5},
+        {14, 18, 7, 9},
+        {2, 6, 1, 3},
+        {6, 2, 3, 1},
+        {11, 13, 5, 6},
+    }};
+    for (const auto& [sw, sh, tw, th] : cases) {
+        CAPTURE(sw);
+        CAPTURE(sh);
+        CAPTURE(tw);
+        CAPTURE(th);
+        detail::HdrImage src{
+            .width = sw, .height = sh, .pixels = std::vector<float>(std::size_t{sw} * sh * 4)};
+        for (std::uint32_t y = 0; y < sh; ++y) {
+            for (std::uint32_t x = 0; x < sw; ++x) {
+                const bool border = x == 0 || y == 0 || x + 1 == sw || y + 1 == sh;
+                const bool spike = (x == 0 && y == 0) || (x + 1 == sw && y + 1 == sh) ||
+                                   (x == sw / 2 && y == sh / 2);
+                const std::size_t at = ((std::size_t{y} * sw) + x) * 4;
+                const float pattern = static_cast<float>((x * 3 + y * 7) % 11) * 0.25F;
+                src.pixels[at] = spike ? 12.0F : (border ? 3.5F : pattern);
+                src.pixels[at + 1] = spike ? 5.0F : (border ? 1.25F : pattern * 0.7F);
+                src.pixels[at + 2] = spike ? 8.0F : (border ? 0.5F : pattern * 0.4F);
+                src.pixels[at + 3] = 1.0F;
+            }
+        }
+        for (const bool first : {true, false}) {
+            for (const bool auto_exp : {false, true}) {
+                if (!first && auto_exp) {
+                    continue;
+                }
+                CAPTURE(first);
+                CAPTURE(auto_exp);
+                const PostProcess post{.glow = true,
+                                       .glow_strength = 1.2F,
+                                       .glow_bloom = 0.1F,
+                                       .glow_hdr_threshold = 0.8F,
+                                       .glow_hdr_scale = 2.0F,
+                                       .glow_hdr_luminance_cap = 10.0F,
+                                       .auto_exposure = auto_exp,
+                                       .auto_exposure_scale = 0.5F};
+                const detail::ForwardPass kind =
+                    first ? detail::ForwardPass::GlowFirst : detail::ForwardPass::GlowNext;
+                const detail::ForwardPostUniforms h_uni =
+                    detail::forward_post_uniforms(post, kind, tw, th, sw, sh, 0, 0, true);
+                const detail::ForwardPostUniforms v_uni =
+                    detail::forward_post_uniforms(post, kind, tw, th, sw, sh, 0, 0, false);
+                const float lum = auto_exp ? 2.0F : 1.0F;
+                detail::HdrImage mid;
+                detail::HdrImage out;
+                detail::run_forward_glow_pass(h_uni, src, mid, lum);
+                REQUIRE(mid.width == tw);
+                REQUIRE(mid.height == th);
+                detail::run_forward_glow_pass(v_uni, mid, out, lum);
+                REQUIRE(out.width == tw);
+                REQUIRE(out.height == th);
+                const detail::HdrImage expected = ref_2d(v_uni, src, lum);
+                float worst = 0.0F;
+                for (std::size_t i = 0; i < expected.pixels.size(); ++i) {
+                    const float tol = std::max(0.01F, std::abs(expected.pixels[i]) * 0.01F);
+                    const float err = std::abs(out.pixels[i] - expected.pixels[i]);
+                    worst = std::max(worst, err);
+                    CHECK(err <= tol);
+                }
+                CAPTURE(worst);
+            }
+        }
+    }
+}
+
+TEST_CASE("GPUs match software separable glow across even and odd frame sizes") {
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr) {
+        return;
+    }
+    CAPTURE(render::backend_name(gpu->backend()));
+    const auto software = render::create_software_device();
+    const PostProcess post{.glow = true,
+                           .glow_intensity = 1.0F,
+                           .glow_levels = {1.0F, 0.5F, 0.25F, 0.0F, 0.0F, 0.0F, 0.0F},
+                           .glow_strength = 1.2F,
+                           .glow_bloom = 0.1F,
+                           .glow_hdr_threshold = 0.6F};
+    const render::Color clear{0.05F, 0.1F, 0.15F, 1.0F};
+    const std::array<std::pair<std::uint32_t, std::uint32_t>, 6> sizes{
+        {{32, 32}, {20, 12}, {10, 10}, {14, 18}, {2, 6}, {6, 2}}};
+    for (const auto& [w, h] : sizes) {
+        CAPTURE(w);
+        CAPTURE(h);
+        const Image expected = draw_size(*software, post, kBright, clear, w, h);
+        const Image actual = draw_size(*gpu, post, kBright, clear, w, h);
+        CHECK(difference(actual, expected) <= 3);
+    }
 }

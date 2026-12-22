@@ -269,6 +269,9 @@ float4 dof_pass(int2 pixel, uint kind) {
 
 
 float glow_place(int n, float size) {
+    if (size <= 1.0) {
+        return 0.5;
+    }
     bool odd = (n & 1) != 0;
     float even = (float)(odd ? n - 1 : n);
     return min(max(even + 0.5, 0.5), size - 1.5) + (odd ? 1.0 : 0.0);
@@ -279,8 +282,8 @@ float glow_kernel(int offset) {
     return i == 0 ? 0.2024 : (i == 1 ? 0.1790 : (i == 2 ? 0.1240 : (i == 3 ? 0.0672 : 0.0285)));
 }
 
-float4 glow_sample(int x, int y, bool first) {
-    float2 place = float2(glow_place(x, target.x), glow_place(y, target.y));
+float4 glow_sample_h(int x, int y, bool first) {
+    float2 place = float2(glow_place(x, target.x), (float)y + 0.5);
     float4 color = source.SampleLevel(source_sampler, place * target.zw, 0.0);
     if (first) {
         color /= 1.0 + dot(color.rgb, float3(0.299, 0.587, 0.114) / max(glow_first.y, 6.0));
@@ -288,21 +291,29 @@ float4 glow_sample(int x, int y, bool first) {
     return color;
 }
 
+float4 glow_sample_v(int x, int y) {
+    float2 place = float2((float)x + 0.5, glow_place(y, target.y));
+    return source.SampleLevel(source_sampler, place * target.zw, 0.0);
+}
+
 static const int kGlowTaps[9] = {0, 1, 2, 3, -1, -2, -3, 4, -4};
 
-float4 glow_pass(int2 pixel, bool first) {
+float4 glow_pass(int2 pixel, bool first, bool horizontal) {
     float4 color = 0.0;
-    for (int j = 0; j < 9; ++j) {
-        int dy = kGlowTaps[j];
-        float4 row = 0.0;
+    if (horizontal) {
         for (int i = 0; i < 9; ++i) {
             int dx = kGlowTaps[i];
-            row += glow_sample(pixel.x + dx, pixel.y + dy, first) * glow_kernel(dx);
+            color += glow_sample_h(pixel.x + dx, pixel.y, first) * glow_kernel(dx);
         }
-        color += row * glow_kernel(dy);
+        return color;
+    }
+    for (int j = 0; j < 9; ++j) {
+        int dy = kGlowTaps[j];
+        color += glow_sample_v(pixel.x, pixel.y + dy) * glow_kernel(dy);
     }
     if (first) {
-        color /= 1.0 - dot(color.rgb, float3(0.299, 0.587, 0.114) / max(glow_first.y, 6.0));
+        color /= max(1.0 - dot(color.rgb, float3(0.299, 0.587, 0.114) / max(glow_first.y, 6.0)),
+                     kMinLuminance);
     }
     color *= glow.x;
     if (first && (options.z & kUseAutoExposure) != 0u) {
@@ -717,7 +728,7 @@ float4 motion_blur_pass(int2 pixel) {
 float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     uint pass_kind = options.x;
     if (pass_kind == kGlowFirst || pass_kind == kGlowNext) {
-        return glow_pass((int2)position.xy, pass_kind == kGlowFirst);
+        return glow_pass((int2)position.xy, pass_kind == kGlowFirst, options.y != 0u);
     }
     if (pass_kind == kMotionBlur) {
         return motion_blur_pass((int2)position.xy);

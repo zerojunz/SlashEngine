@@ -97,7 +97,7 @@ struct GlowPlan {
 forward_post_uniforms(const PostProcess& post, ForwardPass pass, std::uint32_t target_width,
                       std::uint32_t target_height, std::uint32_t frame_width,
                       std::uint32_t frame_height, std::uint32_t lut_width = 0,
-                      std::uint32_t lut_height = 0);
+                      std::uint32_t lut_height = 0, bool horizontal = false);
 [[nodiscard]] ForwardPostUniforms luminance_uniforms(const PostProcess& post, ForwardPass pass,
                                                      PostSize source, PostSize target,
                                                      bool last = false);

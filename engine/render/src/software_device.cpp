@@ -1882,14 +1882,19 @@ private:
             const detail::GlowPlan plan =
                 detail::forward_glow_plan(post, target.width, target.height);
             levels.resize(plan.count);
+            detail::HdrImage horizontal;
             for (std::size_t i = 0; i < levels.size(); ++i) {
                 const detail::PostSize size = plan.sizes.at(i);
+                const detail::ForwardPass kind =
+                    i == 0 ? detail::ForwardPass::GlowFirst : detail::ForwardPass::GlowNext;
                 detail::run_forward_glow_pass(
-                    detail::forward_post_uniforms(
-                        post,
-                        i == 0 ? detail::ForwardPass::GlowFirst : detail::ForwardPass::GlowNext,
-                        size.width, size.height, target.width, target.height),
-                    i == 0 ? world : levels.at(i - 1), levels.at(i), luminance);
+                    detail::forward_post_uniforms(post, kind, size.width, size.height, target.width,
+                                                  target.height, 0, 0, true),
+                    i == 0 ? world : levels.at(i - 1), horizontal, luminance);
+                detail::run_forward_glow_pass(
+                    detail::forward_post_uniforms(post, kind, size.width, size.height, target.width,
+                                                  target.height, 0, 0, false),
+                    horizontal, levels.at(i), luminance);
             }
         }
         detail::run_forward_tonemap_pass(
