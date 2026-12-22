@@ -58,9 +58,10 @@ public:
             const Frame y1 = internal_[idx - 2];
             const Frame y2 = internal_[idx - 1];
             const Frame y3 = internal_[idx - 0];
-            if (static_cast<int>(idx) >= internal_end_ && internal_end_ >= 0 &&
-                mixed_frames_total == -1) {
+            if (static_cast<int>(idx) >= internal_end_ && internal_end_ >= 0) {
                 mixed_frames_total = i;
+                std::fill_n(buffer + i, frames - i, Frame{});
+                break;
             }
             const float mu2 = mu * mu;
             const float h11 = mu2 * (mu - 1);
@@ -78,7 +79,11 @@ public:
                         internal_[static_cast<std::size_t>(k) + kInternalLen];
                 }
                 const int mixed = mix_internal(internal_.data() + kCubicHistory, kInternalLen);
-                internal_end_ = mixed != kInternalLen ? mixed : -1;
+                if (internal_end_ >= 0) {
+                    internal_end_ = std::max(0, internal_end_ - kInternalLen);
+                } else if (mixed != kInternalLen) {
+                    internal_end_ = kCubicHistory + mixed + kCubicDelay;
+                }
                 mix_offset_ -= static_cast<std::uint64_t>(kInternalLen) << kFpBits;
             }
         }
@@ -89,6 +94,8 @@ public:
     }
 
 protected:
+    static constexpr int kCubicDelay = 2;
+
     void begin_resample() {
         for (int k = 0; k < kCubicHistory; ++k) {
             internal_[static_cast<std::size_t>(k)] = {};
@@ -101,34 +108,34 @@ protected:
         internal_.fill({});
         mix_offset_ = 0;
         internal_end_ = -1;
-        static_cast<void>(mix_internal(internal_.data() + kCubicHistory, kInternalLen));
+        const int mixed = mix_internal(internal_.data() + kCubicHistory, kInternalLen);
+        if (mixed == 0) {
+            internal_end_ = 0;
+        } else if (mixed != kInternalLen) {
+            internal_end_ = kCubicHistory + mixed + kCubicDelay;
+        } else {
+            internal_end_ = -1;
+        }
     }
 
-    void begin_resample_with_prefix(std::size_t prefix_len, bool preserve_history = false,
-                                    std::uint64_t keep_frac = 0) {
-        if (!preserve_history) {
-            for (int k = 0; k < kCubicHistory; ++k) {
-                internal_[static_cast<std::size_t>(k)] = {};
-            }
-        }
+    void begin_resample_with_prefix(std::size_t prefix_len, std::uint64_t keep_frac = 0,
+                                    std::size_t keep_offset = 0) {
         const std::size_t clamped = std::min<std::size_t>(prefix_len, kInternalLen);
         const auto remaining = static_cast<int>(kInternalLen - clamped);
         if (remaining > 0) {
             static_cast<void>(mix_internal(internal_.data() + kCubicHistory + clamped, remaining));
         }
-        mix_offset_ = keep_frac;
+        mix_offset_ = (static_cast<std::uint64_t>(keep_offset) << kFpBits) | keep_frac;
         internal_end_ = -1;
     }
 
     void shift_internal_for_prefix(std::size_t src_offset, std::size_t count,
-                                   bool preserve_history) noexcept {
-        if (preserve_history) {
-            for (int k = 0; k < kCubicHistory; ++k) {
+                                   std::uint8_t hist_keep_mask) noexcept {
+        for (int k = 0; k < kCubicHistory; ++k) {
+            if ((hist_keep_mask & (1U << static_cast<unsigned>(k))) != 0U) {
                 internal_[static_cast<std::size_t>(k)] =
                     internal_[src_offset + static_cast<std::size_t>(k)];
-            }
-        } else {
-            for (int k = 0; k < kCubicHistory; ++k) {
+            } else {
                 internal_[static_cast<std::size_t>(k)] = {};
             }
         }
@@ -482,7 +489,12 @@ public:
         }
     }
 
-    void set_stream_async(bool enabled) override { core_->set_async(enabled); }
+    void set_stream_async(bool enabled) override {
+        core_->set_async(enabled);
+        if (!enabled) {
+            finish_pending_if_active();
+        }
+    }
 
     void start(double from_seconds) override {
         std::uint64_t gen = 0;
@@ -490,7 +502,19 @@ public:
             return;
         }
         if (core_->is_async()) {
-            core_->request_seek_async(gen, from_seconds);
+            constexpr std::int64_t kSyncStartVorbisLimit =
+                static_cast<std::int64_t>(detail::StreamCore::kSeekChunkFrames) * 4;
+            std::int64_t start_frame = 0;
+            const detail::StreamCore::StartSyncResult prep = core_->start_seek_sync_bounded(
+                gen, from_seconds, kSyncStartVorbisLimit, start_frame);
+            if (prep == detail::StreamCore::StartSyncResult::Error) {
+                deactivate_generation(gen);
+                core_->mark_eof_from_stop();
+                return;
+            }
+            if (prep == detail::StreamCore::StartSyncResult::Ready) {
+                publish_init_clock(gen, start_frame);
+            }
             core_->clear_stop_flag();
             if (pool_ != nullptr) {
                 pool_->notify();
@@ -505,11 +529,7 @@ public:
             return;
         }
         core_->clear_stop_flag();
-        publish_clock(gen,
-                      sound_->mix_rate > 0
-                          ? static_cast<double>(start_frame) / static_cast<double>(sound_->mix_rate)
-                          : 0.0,
-                      0);
+        publish_init_clock(gen, start_frame);
     }
 
     void start_rt(double from_seconds) override {
@@ -557,12 +577,21 @@ public:
             const std::uint64_t pos_bits = clock_pos_bits_.load(std::memory_order_relaxed);
             std::atomic_thread_fence(std::memory_order_acquire);
             if (clock_seq_.load(std::memory_order_relaxed) == s1) {
-                if (gen != expected_gen ||
-                    gen_of(active_word_.load(std::memory_order_acquire)) != expected_gen) {
+                if (gen_of(active_word_.load(std::memory_order_acquire)) != expected_gen) {
                     return 0.0;
                 }
-                return std::bit_cast<double>(pos_bits);
+                if (gen == expected_gen) {
+                    return std::bit_cast<double>(pos_bits);
+                }
+                break;
             }
+        }
+        const std::uint64_t init = init_clock_.load(std::memory_order_acquire);
+        if ((init >> kInitFrameBits) == (expected_gen & kInitGenMask) &&
+            gen_of(active_word_.load(std::memory_order_acquire)) == expected_gen &&
+            sound_->mix_rate > 0) {
+            return static_cast<double>(init & kInitFrameMask) /
+                   static_cast<double>(sound_->mix_rate);
         }
         return 0.0;
     }
@@ -620,11 +649,27 @@ public:
             return 0;
         }
         const std::uint64_t my_gen = gen_of(word);
+        if (!core_->is_async() && (core_->has_pending_seek() || core_->has_incomplete_seek()) &&
+            !core_->has_error_for(my_gen)) {
+            static_cast<void>(core_->finish_pending_sync());
+        }
+        if (core_->has_error_for(my_gen)) {
+            produced_epoch_ = my_gen;
+            std::fill_n(buffer, frames, Frame{});
+            last_short_word_ = deactivate_generation(my_gen);
+            return 0;
+        }
         std::uint64_t slot_gen = 0;
         detail::StreamCore::Slot* slot = core_->acquire_rt_slot(slot_gen);
         if (slot == nullptr || slot_gen != my_gen) {
             if (slot != nullptr) {
                 core_->release_rt_slot();
+            }
+            if (core_->has_error_for(my_gen)) {
+                produced_epoch_ = my_gen;
+                std::fill_n(buffer, frames, Frame{});
+                last_short_word_ = deactivate_generation(my_gen);
+                return 0;
             }
             produced_epoch_ = 0U;
             std::fill_n(buffer, frames, Frame{});
@@ -649,8 +694,16 @@ public:
             pos_sign_ =
                 (sound_->format == Sound::Format::Wav && loop_mode_ == LoopMode::Backward) ? -1 : 1;
             gen_loops_ = 0;
+            loop_rem_ = 0;
             cur_span_ = {};
             source_eof_ = false;
+            if (sound_->mix_rate > 0) {
+                const std::int64_t clamped =
+                    std::clamp<std::int64_t>(pos_offset_, 0, sound_->frames);
+                publish_mixer_clock(
+                    pinned_gen_,
+                    static_cast<double>(clamped) / static_cast<double>(sound_->mix_rate), 0);
+            }
             begin_resample_fresh();
         }
         const int result = Resampled::mix(buffer, rate_scale, frames);
@@ -701,6 +754,18 @@ private:
     static constexpr std::uint64_t kServerOwnedBit = std::uint64_t{1} << 2U;
     static constexpr std::uint64_t kServerRetiredMask = kServerOwnedBit | kRetiredBit;
     static constexpr unsigned kGenShift = 3U;
+    static constexpr unsigned kInitFrameBits = 40U;
+    static constexpr std::uint64_t kInitFrameMask = (std::uint64_t{1} << kInitFrameBits) - 1U;
+    static constexpr std::uint64_t kInitGenMask = (std::uint64_t{1} << (64U - kInitFrameBits)) - 1U;
+
+    [[nodiscard]] static constexpr int saturating_add_loops(int cur, std::uint64_t delta) noexcept {
+        constexpr auto kMax = static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+        const auto cur_u = cur > 0 ? static_cast<std::uint64_t>(cur) : 0U;
+        if (delta >= kMax || cur_u >= kMax - delta) {
+            return std::numeric_limits<int>::max();
+        }
+        return static_cast<int>(cur_u + delta);
+    }
 
     [[nodiscard]] static constexpr std::uint64_t gen_of(std::uint64_t word) noexcept {
         return word >> kGenShift;
@@ -709,6 +774,39 @@ private:
     [[nodiscard]] static constexpr std::uint64_t next_generation(std::uint64_t gen) noexcept {
         const std::uint64_t next = (gen + 1U) & ((std::uint64_t{1} << (64U - kGenShift)) - 1U);
         return next == 0U ? 1U : next;
+    }
+
+    void publish_init_clock(std::uint64_t gen, std::int64_t frame) noexcept {
+        const std::uint64_t gen_tag = gen & kInitGenMask;
+        const std::uint64_t clamped_frame = static_cast<std::uint64_t>(
+            std::clamp<std::int64_t>(frame, 0, static_cast<std::int64_t>(kInitFrameMask)));
+        const std::uint64_t desired = (gen_tag << kInitFrameBits) | clamped_frame;
+        std::uint64_t cur = init_clock_.load(std::memory_order_acquire);
+        for (;;) {
+            const std::uint64_t cur_tag = cur >> kInitFrameBits;
+            if (cur_tag != 0U && cur_tag != gen_tag) {
+                const auto diff = static_cast<std::int64_t>((gen_tag - cur_tag) << kInitFrameBits);
+                if (diff < 0) {
+                    return;
+                }
+            }
+            if (init_clock_.compare_exchange_weak(cur, desired, std::memory_order_release,
+                                                  std::memory_order_acquire)) {
+                return;
+            }
+        }
+    }
+
+    void finish_pending_if_active() {
+        const std::uint64_t word = active_word_.load(std::memory_order_acquire);
+        if ((word & kActiveBit) == 0U || core_->stopped()) {
+            return;
+        }
+        const std::uint64_t cur_gen = gen_of(word);
+        if (!core_->finish_pending_sync() && core_->has_error_for(cur_gen)) {
+            static_cast<void>(deactivate_generation(cur_gen));
+            core_->mark_eof_from_stop();
+        }
     }
 
     bool begin_generation(double from_seconds, std::uint64_t& out_gen) noexcept {
@@ -723,12 +821,7 @@ private:
             if (active_word_.compare_exchange_weak(cur, next, std::memory_order_seq_cst,
                                                    std::memory_order_acquire)) {
                 out_gen = next_gen;
-                const std::int64_t req_frame = core_->clamp_start_frame(from_seconds);
-                const double pos_sec =
-                    sound_->mix_rate > 0
-                        ? static_cast<double>(req_frame) / static_cast<double>(sound_->mix_rate)
-                        : 0.0;
-                publish_clock(next_gen, pos_sec, 0);
+                publish_init_clock(next_gen, core_->clamp_start_frame(from_seconds));
                 return true;
             }
         }
@@ -746,7 +839,7 @@ private:
         return cur;
     }
 
-    void publish_clock(std::uint64_t gen, double pos_sec, int loops) noexcept {
+    void publish_mixer_clock(std::uint64_t gen, double pos_sec, int loops) noexcept {
         const std::uint64_t s = clock_seq_.load(std::memory_order_relaxed);
         clock_seq_.store(s + 1U, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);
@@ -765,9 +858,13 @@ private:
                 if (!active_slot_->spans.try_pop(next)) {
                     break;
                 }
+                if (next.wraps_before > 0U) {
+                    gen_loops_ = saturating_add_loops(gen_loops_, next.wraps_before);
+                    updated = true;
+                }
                 if (next.count == 0U) {
                     if (next.wraps_after > 0U) {
-                        gen_loops_ += static_cast<int>(next.wraps_after);
+                        gen_loops_ = saturating_add_loops(gen_loops_, next.wraps_after);
                         pos_offset_ = next.pos_after;
                         pos_sign_ = next.sign_after;
                         updated = true;
@@ -775,20 +872,36 @@ private:
                     continue;
                 }
                 cur_span_ = next;
+                loop_rem_ = next.loop_period;
                 pos_offset_ = next.pos_frame;
                 pos_sign_ = next.sign;
             }
             const auto take = static_cast<std::uint32_t>(
                 std::min<std::size_t>(rem, static_cast<std::size_t>(cur_span_.count)));
-            pos_offset_ += static_cast<std::int64_t>(cur_span_.sign) * take;
+            if (cur_span_.loop_period > 0U) {
+                const std::uint64_t total_steps =
+                    static_cast<std::uint64_t>(cur_span_.loop_period - loop_rem_) + take;
+                const std::uint64_t completed_wraps = total_steps / cur_span_.loop_period;
+                const auto new_phase =
+                    static_cast<std::uint32_t>(total_steps % cur_span_.loop_period);
+                if (completed_wraps > 0U) {
+                    gen_loops_ = saturating_add_loops(gen_loops_, completed_wraps);
+                }
+                loop_rem_ = cur_span_.loop_period - new_phase;
+                pos_offset_ = cur_span_.pos_frame + static_cast<std::int64_t>(cur_span_.sign) *
+                                                        static_cast<std::int64_t>(new_phase);
+            } else {
+                pos_offset_ += static_cast<std::int64_t>(cur_span_.sign) * take;
+            }
             cur_span_.count -= take;
             rem -= take;
             updated = true;
             if (cur_span_.count == 0U) {
                 pos_offset_ = cur_span_.pos_after;
                 pos_sign_ = cur_span_.sign_after;
+                loop_rem_ = 0U;
                 if (cur_span_.wraps_after > 0U) {
-                    gen_loops_ += static_cast<int>(cur_span_.wraps_after);
+                    gen_loops_ = saturating_add_loops(gen_loops_, cur_span_.wraps_after);
                 }
             }
         }
@@ -796,8 +909,12 @@ private:
             detail::StreamCore::FrameSpan peek{};
             while (active_slot_->spans.try_peek(peek) && peek.count == 0U) {
                 static_cast<void>(active_slot_->spans.try_pop(peek));
+                if (peek.wraps_before > 0U) {
+                    gen_loops_ = saturating_add_loops(gen_loops_, peek.wraps_before);
+                    updated = true;
+                }
                 if (peek.wraps_after > 0U) {
-                    gen_loops_ += static_cast<int>(peek.wraps_after);
+                    gen_loops_ = saturating_add_loops(gen_loops_, peek.wraps_after);
                     pos_offset_ = peek.pos_after;
                     pos_sign_ = peek.sign_after;
                     updated = true;
@@ -807,9 +924,9 @@ private:
         if (updated && sound_->mix_rate > 0 &&
             gen_of(active_word_.load(std::memory_order_acquire)) == pinned_gen_) {
             const std::int64_t clamped = std::clamp<std::int64_t>(pos_offset_, 0, sound_->frames);
-            publish_clock(pinned_gen_,
-                          static_cast<double>(clamped) / static_cast<double>(sound_->mix_rate),
-                          gen_loops_);
+            publish_mixer_clock(
+                pinned_gen_, static_cast<double>(clamped) / static_cast<double>(sound_->mix_rate),
+                gen_loops_);
         }
     }
 
@@ -822,6 +939,7 @@ private:
     std::int64_t loop_end_ = 0;
     std::int64_t loop_offset_frame_ = 0;
     detail::StreamCore::FrameSpan cur_span_{};
+    std::uint32_t loop_rem_ = 0;
     std::int64_t pos_offset_ = 0;
     std::int8_t pos_sign_ = 1;
     int gen_loops_ = 0;
@@ -831,6 +949,7 @@ private:
     std::uint64_t produced_epoch_ = 0;
     std::uint64_t last_short_word_ = 0;
     std::atomic<std::uint64_t> active_word_{0};
+    std::atomic<std::uint64_t> init_clock_{0};
     std::atomic<std::uint64_t> clock_seq_{0};
     std::atomic<std::uint64_t> clock_gen_{0};
     std::atomic<std::uint64_t> clock_pos_bits_{0};
@@ -1102,19 +1221,46 @@ public:
                     const std::size_t consumed = current_resample_index();
                     const std::uint64_t frac = current_resample_frac();
                     const bool staged_matches = has_staged_ && staged_slot_ == pinned_slot_;
+                    constexpr auto kDelay = static_cast<std::size_t>(kCubicDelay);
+                    const std::size_t unrendered_pcm = consumed > kDelay ? (consumed - kDelay) : 0;
                     const std::size_t unrendered_begin =
-                        staged_matches ? (staged_begin_ + consumed) : 0;
-                    const std::size_t inter_begin =
-                        staged_matches ? std::max(unrendered_begin, range.begin) : 0;
-                    const std::size_t inter_end =
-                        staged_matches ? std::min(staged_end_, range.end) : 0;
+                        staged_matches ? (staged_begin_ + unrendered_pcm) : 0;
+                    const auto cursor_ge = [](std::size_t a, std::size_t b) noexcept {
+                        return static_cast<std::ptrdiff_t>(a - b) >= 0;
+                    };
+                    std::size_t inter_begin = 0;
+                    std::size_t inter_end = 0;
+                    if (staged_matches) {
+                        inter_begin = cursor_ge(unrendered_begin, range.begin) ? unrendered_begin
+                                                                               : range.begin;
+                        inter_end = cursor_ge(range.end, staged_end_) ? staged_end_ : range.end;
+                    }
                     const std::size_t inter_len =
-                        (staged_matches && inter_end > inter_begin) ? (inter_end - inter_begin) : 0;
+                        (staged_matches && cursor_ge(inter_end, inter_begin) &&
+                         inter_end > inter_begin)
+                            ? (inter_end - inter_begin)
+                            : 0;
                     if (inter_len > 0) {
                         const std::size_t src_off = inter_begin - staged_begin_;
-                        const bool preserve_hist = range.begin <= unrendered_begin && consumed > 0;
-                        const std::uint64_t keep_frac = preserve_hist ? frac : 0;
-                        shift_internal_for_prefix(src_off, inter_len, preserve_hist);
+                        std::uint8_t hist_keep_mask = 0U;
+                        constexpr std::size_t kHist = 4;
+                        for (std::size_t k = 0; k < kHist; ++k) {
+                            const bool has_src = (src_off + k >= kHist) || staged_hist_valid_;
+                            const std::size_t src_pos = inter_begin - (kHist - k);
+                            if (has_src && cursor_ge(src_pos, range.begin)) {
+                                hist_keep_mask |= static_cast<std::uint8_t>(1U << k);
+                            }
+                        }
+                        std::size_t keep_offset = 0;
+                        std::uint64_t keep_frac = 0;
+                        if (inter_begin == staged_begin_ && consumed <= kDelay) {
+                            keep_offset = consumed;
+                            keep_frac = frac;
+                        } else if (inter_begin == unrendered_begin && consumed > kDelay) {
+                            keep_offset = kDelay;
+                            keep_frac = frac;
+                        }
+                        shift_internal_for_prefix(src_off, inter_len, hist_keep_mask);
                         const std::size_t clamped_len = std::min<std::size_t>(inter_len, kPrimeCap);
                         const std::size_t total_limit =
                             range.end > inter_begin
@@ -1124,12 +1270,15 @@ public:
                         prime_prefix_ = clamped_len;
                         prime_begin_ = inter_begin;
                         prime_limit_ = total_limit > clamped_len ? (total_limit - clamped_len) : 0;
-                        begin_resample_with_prefix(clamped_len, preserve_hist, keep_frac);
+                        begin_resample_with_prefix(clamped_len, keep_frac, keep_offset);
                         if (prime_limit_ == 0) {
                             staged_slot_ = pinned_slot_;
                             staged_begin_ = inter_begin;
                             staged_end_ = inter_begin + clamped_len;
+                            staged_hist_valid_ = (hist_keep_mask != 0U);
                             has_staged_ = true;
+                        } else {
+                            staged_hist_valid_ = (hist_keep_mask != 0U);
                         }
                         prime_limit_ = 0;
                         prime_prefix_ = 0;
@@ -1145,6 +1294,7 @@ public:
                             prime_begin_ = clamped_begin;
                             prime_limit_ =
                                 std::min<std::size_t>(kPrimeCap, range.end - clamped_begin);
+                            staged_hist_valid_ = false;
                             begin_resample_fresh();
                             prime_limit_ = 0;
                             prime_begin_ = 0;
@@ -1276,13 +1426,14 @@ protected:
             }
             staged_slot_ = pinned_slot_;
             staged_begin_ = prime_begin_;
-            staged_end_ = tail + got;
+            staged_end_ = prime_begin_ + prime_prefix_ + got;
             has_staged_ = (prime_prefix_ + got) > 0;
             return frames;
         }
         staged_slot_ = pinned_slot_;
         staged_begin_ = tail;
         staged_end_ = tail + got;
+        staged_hist_valid_ = has_staged_;
         has_staged_ = got > 0;
 #ifdef SLASH_AUDIO_TEST_HOOKS
         if (g_generator_stage_hook != nullptr) {
@@ -1505,6 +1656,7 @@ private:
         staged_slot_ = 0;
         staged_begin_ = 0;
         staged_end_ = 0;
+        staged_hist_valid_ = false;
         has_staged_ = false;
     }
 
@@ -1512,6 +1664,7 @@ private:
     std::uint8_t staged_slot_ = 0;
     std::size_t staged_begin_ = 0;
     std::size_t staged_end_ = 0;
+    bool staged_hist_valid_ = false;
     bool has_staged_ = false;
     bool priming_ = false;
     std::size_t prime_limit_ = 0;
@@ -1695,10 +1848,26 @@ public:
 
     void attach(Server& server) override {
         server_ = &server;
-        rt_mode_.store(server.real_time(), std::memory_order_release);
+        const bool rt = server.real_time();
+        rt_mode_.store(rt, std::memory_order_release);
         for (const RtSlot& slot : rt_slots_) {
             if (slot.child != nullptr && slot.child->playback != nullptr) {
                 slot.child->playback->attach(server);
+                slot.child->playback->set_stream_async(rt);
+            }
+        }
+        std::vector<PolyCommand> drained;
+        PolyCommand cmd;
+        while (cmd_queue_.try_pop(cmd)) {
+            if (cmd.child != nullptr && cmd.child->playback != nullptr) {
+                cmd.child->playback->attach(server);
+                cmd.child->playback->set_stream_async(rt);
+            }
+            drained.push_back(cmd);
+        }
+        for (const PolyCommand& each : drained) {
+            if (!cmd_queue_.try_push(each) && each.child != nullptr) {
+                delete each.child;
             }
         }
     }
@@ -1735,6 +1904,8 @@ public:
         }
         active_.store(true, std::memory_order_release);
     }
+
+    void start_rt(double from_seconds) override { start(from_seconds); }
 
     void stop() override {
         if (!active_.load(std::memory_order_acquire)) {
@@ -1815,7 +1986,7 @@ public:
                 next_volume = 0.0F;
             }
             if (slot.pending_play) {
-                slot.child->playback->start(slot.play_offset);
+                slot.child->playback->start_rt(slot.play_offset);
                 slot.pending_play = false;
             }
             slot.first_mix = false;
@@ -2119,19 +2290,34 @@ public:
         }
     }
     void start(double from_seconds) override {
+        wrapper_epoch_.fetch_add(1U, std::memory_order_acq_rel);
         if (playing_) {
             playing_->start(from_seconds);
         }
     }
     void start_rt(double from_seconds) override {
+        wrapper_epoch_.fetch_add(1U, std::memory_order_acq_rel);
         if (playing_) {
             playing_->start_rt(from_seconds);
         }
+    }
+    [[nodiscard]] std::uint64_t reset_epoch() const override {
+        const std::uint64_t w = wrapper_epoch_.load(std::memory_order_acquire);
+        const std::uint64_t c = playing_ ? playing_->reset_epoch() : 0U;
+        return combine_epochs(w, c);
+    }
+    [[nodiscard]] std::uint64_t produced_epoch() const override {
+        const std::uint64_t c = playing_ ? playing_->produced_epoch() : 0U;
+        return combine_epochs(produced_wrapper_epoch_, c);
+    }
+    bool try_retire_on_short_mix() override {
+        return playing_ ? playing_->try_retire_on_short_mix() : true;
     }
     [[nodiscard]] std::size_t buffer_bytes() const override {
         return playing_ ? playing_->buffer_bytes() : 0;
     }
     void stop() override {
+        wrapper_epoch_.fetch_add(1U, std::memory_order_acq_rel);
         if (playing_) {
             playing_->stop();
         }
@@ -2140,6 +2326,7 @@ public:
     [[nodiscard]] double position() const override { return playing_ ? playing_->position() : 0.0; }
     [[nodiscard]] int loop_count() const override { return playing_ ? playing_->loop_count() : 0; }
     int mix(Frame* buffer, float rate_scale, int frames) override {
+        produced_wrapper_epoch_ = wrapper_epoch_.load(std::memory_order_acquire);
         if (!playing_) {
             std::fill(buffer, buffer + frames, Frame{});
             return frames;
@@ -2153,9 +2340,16 @@ public:
     }
 
 private:
+    [[nodiscard]] static constexpr std::uint64_t combine_epochs(std::uint64_t wrap,
+                                                                std::uint64_t child) noexcept {
+        return ((wrap & 0xFFFFULL) << 48U) | (child & 0xFFFFFFFFFFFFULL);
+    }
+
     std::unique_ptr<Playback> playing_;
     float pitch_scale_;
     float volume_scale_;
+    std::atomic<std::uint64_t> wrapper_epoch_{0};
+    std::uint64_t produced_wrapper_epoch_ = 0;
 };
 
 class SoundStream final : public Stream {

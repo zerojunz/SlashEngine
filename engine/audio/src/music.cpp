@@ -218,7 +218,11 @@ public:
         return total;
     }
 
-    void start(double from_seconds) override {
+    void start(double from_seconds) override { start_impl(from_seconds, false); }
+
+    void start_rt(double from_seconds) override { start_impl(from_seconds, true); }
+
+    void start_impl(double from_seconds, bool from_rt) {
         if (active_.load(std::memory_order_acquire)) {
             stop();
         }
@@ -248,7 +252,11 @@ public:
         if (play_index_ == -1) {
             return;
         }
-        current().start(play_ofs);
+        if (from_rt) {
+            current().start_rt(play_ofs);
+        } else {
+            current().start(play_ofs);
+        }
         fade_index_ = -1;
         loops_.store(0, std::memory_order_relaxed);
         offset_.store(from_seconds, std::memory_order_relaxed);
@@ -494,6 +502,16 @@ public:
         }
     }
 
+    void start_rt(double from_seconds) override {
+        if (active_.load(std::memory_order_acquire)) {
+            stop();
+        }
+        for (const auto& playback : playbacks_) {
+            playback->start_rt(from_seconds);
+            active_.store(true, std::memory_order_release);
+        }
+    }
+
     void stop() override {
         active_.store(false, std::memory_order_release);
         for (const auto& playback : playbacks_) {
@@ -723,7 +741,19 @@ public:
             return;
         }
         active_.store(true, std::memory_order_release);
-        queue(current, false);
+        queue(current, false, false);
+    }
+
+    void start_rt(double /*from_seconds*/) override {
+        if (active_.load(std::memory_order_acquire)) {
+            stop();
+        }
+        const int current = stream_->initial_clip;
+        if (current < 0 || current >= clip_count()) {
+            return;
+        }
+        active_.store(true, std::memory_order_release);
+        queue(current, false, true);
     }
 
     void stop() override {

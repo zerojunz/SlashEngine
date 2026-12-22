@@ -548,7 +548,9 @@ public:
         return total;
     }
 
-    void start(double from_seconds) override {
+    void start(double from_seconds) override { start_impl(from_seconds, false); }
+    void start_rt(double from_seconds) override { start_impl(from_seconds, true); }
+    void start_impl(double from_seconds, bool from_rt) {
         const double start_time = std::max(from_seconds, 0.0);
         time_.store(start_time, std::memory_order_relaxed);
         playing_.store(graph_->length <= 0.0 || start_time < graph_->length,
@@ -561,7 +563,11 @@ public:
             state.history = {};
             std::ranges::fill(state.line, 0.0F);
             if (state.playback != nullptr) {
-                state.playback->start(from_seconds);
+                if (from_rt) {
+                    state.playback->start_rt(from_seconds);
+                } else {
+                    state.playback->start(from_seconds);
+                }
             }
         }
     }

@@ -193,8 +193,10 @@ struct AnimationState {
 asset::FileSource with_texture_forms(const asset::FileSource& files,
                                      std::function<bool(render::TextureFormat)> samples) {
     using render::TextureFormat;
-    auto form_of = [files, samples = std::move(samples)](std::string_view path) -> std::string {
-        if (!render::is_image_path(path) || files.stamp(path)) {
+    auto shared_files = std::make_shared<const asset::FileSource>(files);
+    auto form_of = [shared_files,
+                    samples = std::move(samples)](std::string_view path) -> std::string {
+        if (!render::is_image_path(path) || shared_files->stamp(path)) {
             return {};
         }
         constexpr std::array<TextureFormat, 2> kCompressed{TextureFormat::Bc7,
@@ -209,27 +211,31 @@ asset::FileSource with_texture_forms(const asset::FileSource& files,
         order.insert(order.end(), kCompressed.begin(), kCompressed.end());
         for (const TextureFormat format : order) {
             std::string form = render::texture_form_path(path, format);
-            if (files.stamp(form)) {
+            if (shared_files->stamp(form)) {
                 return form;
             }
         }
         return {};
     };
+    const std::size_t wrapped_bytes = files.source_bytes + sizeof(asset::FileSource) +
+                                      sizeof(std::function<bool(render::TextureFormat)>) +
+                                      sizeof(decltype(form_of));
     return {
-        .read = [files, form_of](std::string_view path) -> Result<std::string> {
+        .read = [shared_files, form_of](std::string_view path) -> Result<std::string> {
             const std::string form = form_of(path);
-            return files.read(form.empty() ? path : form);
+            return shared_files->read(form.empty() ? path : form);
         },
-        .stamp = [files, form_of](std::string_view path) -> std::optional<asset::FileStamp> {
+        .stamp = [shared_files, form_of](std::string_view path) -> std::optional<asset::FileStamp> {
             const std::string form = form_of(path);
-            return files.stamp(form.empty() ? path : form);
+            return shared_files->stamp(form.empty() ? path : form);
         },
-        .open = files.open ? asset::StreamOpener([files, form_of](std::string_view path) {
-            const std::string form = form_of(path);
-            return files.open(form.empty() ? path : form);
-        })
-                           : nullptr,
-        .source_bytes = files.source_bytes,
+        .open = shared_files->open
+                    ? asset::StreamOpener([shared_files, form_of](std::string_view path) {
+                          const std::string form = form_of(path);
+                          return shared_files->open(form.empty() ? path : form);
+                      })
+                    : nullptr,
+        .source_bytes = wrapped_bytes,
     };
 }
 

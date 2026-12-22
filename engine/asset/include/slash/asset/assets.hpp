@@ -63,6 +63,7 @@ using Value = std::shared_ptr<const void>;
 struct Loaded {
     Value value;
     std::size_t bytes = 0;
+    bool retains_opener = false;
 };
 using Loader = std::function<Result<Loaded>(std::string_view text, std::string_view path)>;
 using StreamLoader = std::function<Result<Loaded>(std::string_view path, const StreamOpener& open)>;
@@ -130,7 +131,8 @@ public:
         std::string name, std::vector<std::string> suffixes,
         std::function<Result<T>(std::string_view text, std::string_view path)> load,
         std::function<Result<T>(std::string_view path, const StreamOpener& open)> load_stream,
-        std::function<std::size_t(const T& asset)> bytes = {}) {
+        std::function<std::size_t(const T& asset)> bytes = {},
+        std::function<bool(const T& asset)> retains_opener = {}) {
         detail::Loader loader = [load = std::move(load),
                                  bytes](std::string_view text,
                                         std::string_view path) -> Result<detail::Loaded> {
@@ -140,18 +142,20 @@ public:
             }
             auto value = std::make_shared<const T>(std::move(loaded).value());
             const std::size_t size = bytes ? bytes(*value) : text.size();
-            return detail::Loaded{std::move(value), size};
+            return detail::Loaded{std::move(value), size, false};
         };
         detail::StreamLoader stream_loader =
-            [load_stream = std::move(load_stream),
-             bytes](std::string_view path, const StreamOpener& open) -> Result<detail::Loaded> {
+            [load_stream = std::move(load_stream), bytes,
+             retains_opener = std::move(retains_opener)](
+                std::string_view path, const StreamOpener& open) -> Result<detail::Loaded> {
             auto loaded = load_stream(path, open);
             if (!loaded) {
                 return loaded.error();
             }
             auto value = std::make_shared<const T>(std::move(loaded).value());
             const std::size_t size = bytes ? bytes(*value) : sizeof(T);
-            return detail::Loaded{std::move(value), size};
+            const bool keeps_opener = retains_opener ? retains_opener(*value) : true;
+            return detail::Loaded{std::move(value), size, keeps_opener};
         };
         const entt::id_type id = entt::type_hash<T>::value();
         add_loader(std::move(name), id, std::move(suffixes), std::move(loader),

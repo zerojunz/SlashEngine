@@ -369,6 +369,7 @@ public:
     [[nodiscard]] std::size_t retired_layout_count() const noexcept;
     [[nodiscard]] std::size_t in_flight_layout_count() const noexcept;
     [[nodiscard]] std::size_t streaming_buffer_bytes() const noexcept;
+    [[nodiscard]] std::size_t streaming_voice_count() const noexcept;
 
     [[nodiscard]] int mix_rate() const noexcept { return mix_rate_; }
     [[nodiscard]] SpeakerMode speaker_mode() const noexcept {

@@ -124,7 +124,7 @@ Result<detail::Loaded> Assets::run_loader(const Type& type, std::string_view tex
 Result<detail::Loaded> Assets::run_stream_loader(const Type& type, std::string_view path) {
     loading_.emplace_back(path);
     auto loaded = type.load_stream(path, source_.open);
-    if (loaded) {
+    if (loaded && loaded.value().retains_opener) {
         loaded.value().bytes += source_.source_bytes;
     }
     loading_.pop_back();

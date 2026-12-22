@@ -300,7 +300,8 @@ struct State {
         if (server != nullptr) {
             const std::uint64_t ring_bytes = server->streaming_buffer_bytes();
             if (ring_bytes > 0) {
-                part.items.push_back({"stream buffers", ring_bytes, server->playback_count()});
+                part.items.push_back(
+                    {"stream buffers", ring_bytes, server->streaming_voice_count()});
                 part.bytes += ring_bytes;
             }
         }
@@ -1363,6 +1364,9 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                 cached != state.streams.end() && cached->second.versions != player.stream_versions;
             if (cache_stale || version_drift) {
                 std::string reload_error;
+                std::optional<LoadedStream> candidate_loaded;
+                std::shared_ptr<const Stream> candidate_stream;
+                std::vector<std::uint64_t> candidate_versions;
                 bool reloaded_ok = true;
                 if (cache_stale) {
                     auto loaded = load_stream(*state.assets, player.stream_path);
@@ -1370,28 +1374,57 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                         reload_error = loaded.error().message;
                         reloaded_ok = false;
                     } else {
-                        state.streams[player.stream_path] = std::move(loaded).value();
+                        candidate_stream = loaded.value().stream;
+                        candidate_versions = loaded.value().versions;
+                        candidate_loaded = std::move(loaded).value();
                     }
+                } else if (cached != state.streams.end()) {
+                    candidate_stream = cached->second.stream;
+                    candidate_versions = cached->second.versions;
                 }
-                if (reloaded_ok) {
-                    const auto next_it = state.streams.find(player.stream_path);
+                if (reloaded_ok && candidate_stream != nullptr) {
                     const double cur_pos = state.server->position(player.voices.back());
-                    const double next_len =
-                        next_it != state.streams.end() && next_it->second.stream != nullptr
-                            ? next_it->second.stream->length()
-                            : 0.0;
+                    const double next_len = candidate_stream->length();
                     const double start_at =
                         next_len > 0.0 && cur_pos >= 0.0 && cur_pos < next_len ? cur_pos : 0.0;
-                    auto old_voices = player.voices;
-                    if (start_voice(state, player, component, key, start_at)) {
-                        const Server::PlaybackId kept = player.voices.back();
+                    auto playback = candidate_stream->instantiate(state.server->mix_rate(),
+                                                                  seed_of(key, ++player.plays));
+                    for (const auto& [name, value] : component.parameters) {
+                        playback->set_parameter(name, value);
+                    }
+                    const Server::PlaybackId candidate_id = state.server->start(
+                        std::move(playback), player.bus, player.volume, std::max(start_at, 0.0),
+                        player.pitch, component.stream_paused);
+                    Playback* candidate_pb =
+                        candidate_id != 0 ? state.server->playback(candidate_id) : nullptr;
+                    if (candidate_id != 0 && candidate_pb != nullptr &&
+                        candidate_pb->is_playing()) {
+                        if (candidate_loaded) {
+                            state.streams[player.stream_path] = std::move(*candidate_loaded);
+                        }
+                        player.stream_versions = std::move(candidate_versions);
+                        state.server->retain_clip_changes(candidate_id);
+                        if (player.highshelf != 0.0F) {
+                            state.server->set_highshelf(candidate_id, player.highshelf,
+                                                        player.cutoff_hz);
+                        }
+                        auto old_voices = player.voices;
+                        player.voices.clear();
+                        player.voices.push_back(candidate_id);
                         for (const Server::PlaybackId old_id : old_voices) {
-                            if (old_id != kept) {
-                                discard_voice(*state.server, player, old_id);
-                                std::erase(player.voices, old_id);
-                            }
+                            discard_voice(*state.server, player, old_id);
                         }
                         player.error.clear();
+                    } else {
+                        if (candidate_id != 0) {
+                            state.server->stop(candidate_id);
+                        }
+                        reload_error = "the reloaded stream could not be opened";
+                        if (reload_error != player.error) {
+                            player.error = reload_error;
+                            log::warn("an audio player's stream failed to reload",
+                                      {{"player", std::string(key)}, {"error", reload_error}});
+                        }
                     }
                 } else if (reload_error != player.error && !reload_error.empty()) {
                     player.error = reload_error;
@@ -2131,12 +2164,13 @@ void add_asset_types(asset::Assets& assets) {
         }
         return decode_sound(bytes.value(), file);
     };
-    assets.add_stream_type<Sound>("sound", {".wav", ".ogg", ".mp3"}, load_memory_sound,
-                                  load_stream_sound, [](const Sound& sound) {
-                                      return sizeof(Sound) +
-                                             (sound.samples.capacity() * sizeof(float)) +
-                                             sound.data.capacity() + sound.opener_bytes;
-                                  });
+    assets.add_stream_type<Sound>(
+        "sound", {".wav", ".ogg", ".mp3"}, load_memory_sound, load_stream_sound,
+        [](const Sound& sound) {
+            return sizeof(Sound) + (sound.samples.capacity() * sizeof(float)) +
+                   sound.data.capacity() + sound.opener_bytes;
+        },
+        [](const Sound& sound) { return static_cast<bool>(sound.open_stream); });
     assets.add_type<StreamFile>("audio_stream", {std::string(kStreamSuffix)},
                                 [](std::string_view text, std::string_view /*path*/) {
                                     return parse_json_file<StreamFile>(text, parse_stream_file);

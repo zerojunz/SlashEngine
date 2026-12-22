@@ -3147,7 +3147,7 @@ TEST_CASE("GeneratorPlayback isolates 2 slots across clear, stop, and restart") 
             static_cast<void>(playback->mix(out.data(), 1.0F, 128));
             static_cast<void>(playback->mix(out.data(), 1.0F, 128));
             playback->start(0.0);
-            CHECK(playback->mix(out.data(), 1.0F, 64) == 0);
+            CHECK(playback->mix(out.data(), 1.0F, 64) == 2);
         }
 
         auto stream_228 = make_same_sign_stream(228, 0.5F, false);
@@ -3156,7 +3156,7 @@ TEST_CASE("GeneratorPlayback isolates 2 slots across clear, stop, and restart") 
         std::vector<Frame> out_228(128);
         CHECK(pb_228->mix(out_228.data(), 1.0F, 128) == 128);
         pb_228->start(0.0);
-        CHECK(pb_228->mix(out_228.data(), 1.0F, 128) == 96);
+        CHECK(pb_228->mix(out_228.data(), 1.0F, 128) == 102);
 
         const auto graph_json = parse_json(R"({
             "length": 0,
@@ -9960,45 +9960,47 @@ TEST_CASE("I14: live hot-reload swaps active looping stream and keeps prior voic
             R"({"format": 1, "source": "loop.wav", "load_mode": "stream", "loop_mode": "forward", "loop_begin": 0, "loop_end": 4096})")
             .ok());
 
-    slash::asset::Assets assets(slash::asset::folder_source(root.string()));
-    slash::world::ComponentRegistry comps;
-    slash::world::register_builtin_components(comps);
-    slash::world::World world(comps);
-    audio::install(world, assets);
+    {
+        slash::asset::Assets assets(slash::asset::folder_source(root.string()));
+        slash::world::ComponentRegistry comps;
+        slash::world::register_builtin_components(comps);
+        slash::world::World world(comps);
+        audio::install(world, assets);
 
-    auto made = world.create("loop");
-    REQUIRE(made.ok());
-    const entt::entity e = made.value();
-    slash::world::SoundPlayer sp;
-    sp.stream = "loop.audio.json";
-    sp.autoplay = true;
-    world.ecs().emplace<slash::world::SoundPlayer>(e, sp);
+        auto made = world.create("loop");
+        REQUIRE(made.ok());
+        const entt::entity e = made.value();
+        slash::world::SoundPlayer sp;
+        sp.stream = "loop.audio.json";
+        sp.autoplay = true;
+        world.ecs().emplace<slash::world::SoundPlayer>(e, sp);
 
-    std::vector<Frame> last_frames;
-    audio::set_sink(world, [&](std::span<const Frame> frames, audio::SpeakerMode) {
-        last_frames.assign(frames.begin(), frames.end());
-    });
-    world.step(0.02);
-    REQUIRE_FALSE(last_frames.empty());
-    CHECK(last_frames.back().left > 0.1F);
+        std::vector<Frame> last_frames;
+        audio::set_sink(world, [&](std::span<const Frame> frames, audio::SpeakerMode) {
+            last_frames.assign(frames.begin(), frames.end());
+        });
+        world.step(0.02);
+        REQUIRE_FALSE(last_frames.empty());
+        CHECK(last_frames.back().left > 0.1F);
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    REQUIRE(slash::platform::write_file((root / "loop.wav.tmp").string(), wav_b).ok());
-    REQUIRE(
-        slash::platform::rename_file((root / "loop.wav.tmp").string(), (root / "loop.wav").string())
-            .ok());
-    CHECK_FALSE(assets.poll().empty());
-    world.step(0.02);
-    CHECK(last_frames.back().left < -0.2F);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        REQUIRE(slash::platform::write_file((root / "loop.wav.tmp").string(), wav_b).ok());
+        REQUIRE(slash::platform::rename_file((root / "loop.wav.tmp").string(),
+                                             (root / "loop.wav").string())
+                    .ok());
+        CHECK_FALSE(assets.poll().empty());
+        world.step(0.02);
+        CHECK(last_frames.back().left < -0.2F);
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    REQUIRE(slash::platform::write_file((root / "loop.wav.tmp").string(), "not a wav").ok());
-    REQUIRE(
-        slash::platform::rename_file((root / "loop.wav.tmp").string(), (root / "loop.wav").string())
-            .ok());
-    static_cast<void>(assets.poll());
-    world.step(0.02);
-    CHECK(last_frames.back().left < -0.2F);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        REQUIRE(slash::platform::write_file((root / "loop.wav.tmp").string(), "not a wav").ok());
+        REQUIRE(slash::platform::rename_file((root / "loop.wav.tmp").string(),
+                                             (root / "loop.wav").string())
+                    .ok());
+        static_cast<void>(assets.poll());
+        world.step(0.02);
+        CHECK(last_frames.back().left < -0.2F);
+    }
 
     std::filesystem::remove_all(root);
 }
@@ -10077,37 +10079,82 @@ TEST_CASE("I15 & I16 & M2 & M3: truncation, corrupt data, bounded probe, reopen 
     const std::string big = make_sine_wav(kTestRate, 4096, 440.0F);
     REQUIRE(slash::platform::write_file((short_root / "x.wav").string(), big).ok());
     REQUIRE(slash::platform::write_file((long_root / "x.wav").string(), big).ok());
-    slash::asset::Assets a_short(slash::asset::folder_source(short_root.string()));
-    slash::asset::Assets a_long(slash::asset::folder_source(long_root.string()));
-    audio::add_asset_types(a_short);
-    audio::add_asset_types(a_long);
-    auto h_short = a_short.load<audio::Sound>("x.wav::stream");
-    auto h_long = a_long.load<audio::Sound>("x.wav::stream");
-    REQUIRE(h_short.ok());
-    REQUIRE(h_long.ok());
-    std::size_t short_bytes = 0;
-    std::size_t long_bytes = 0;
-    for (const auto& info : a_short.list()) {
-        if (info.path == "x.wav::stream") {
-            short_bytes = info.bytes;
+    {
+        slash::asset::Assets a_short(slash::asset::folder_source(short_root.string()));
+        slash::asset::Assets a_long(slash::asset::folder_source(long_root.string()));
+        audio::add_asset_types(a_short);
+        audio::add_asset_types(a_long);
+        auto h_short = a_short.load<audio::Sound>("x.wav::stream");
+        auto h_long = a_long.load<audio::Sound>("x.wav::stream");
+        REQUIRE(h_short.ok());
+        REQUIRE(h_long.ok());
+        std::size_t short_bytes = 0;
+        std::size_t long_bytes = 0;
+        for (const auto& info : a_short.list()) {
+            if (info.path == "x.wav::stream") {
+                short_bytes = info.bytes;
+            }
         }
-    }
-    for (const auto& info : a_long.list()) {
-        if (info.path == "x.wav::stream") {
-            long_bytes = info.bytes;
+        for (const auto& info : a_long.list()) {
+            if (info.path == "x.wav::stream") {
+                long_bytes = info.bytes;
+            }
         }
-    }
-    CHECK(long_bytes > short_bytes);
+        CHECK(long_bytes > short_bytes);
 
-    audio::Server srv(kTestRate, audio::SpeakerMode::Stereo);
-    CHECK(srv.streaming_buffer_bytes() == 0);
-    audio::Volumes unity{};
-    unity[0] = {1.0F, 1.0F};
-    const auto snd = h_short.value().share();
-    const auto vid =
-        srv.start(audio::sound_stream(snd)->instantiate(kTestRate, 1), "Master", unity, 0.0, 1.0F);
-    REQUIRE(vid != 0);
-    CHECK(srv.streaming_buffer_bytes() >= 3 * 32768 * sizeof(Frame));
+        auto h_short_mem = a_short.load<audio::Sound>("x.wav::memory");
+        auto h_long_mem = a_long.load<audio::Sound>("x.wav::memory");
+        REQUIRE(h_short_mem.ok());
+        REQUIRE(h_long_mem.ok());
+        std::size_t short_mem_bytes = 0;
+        std::size_t long_mem_bytes = 0;
+        for (const auto& info : a_short.list()) {
+            if (info.path == "x.wav::memory") {
+                short_mem_bytes = info.bytes;
+            }
+        }
+        for (const auto& info : a_long.list()) {
+            if (info.path == "x.wav::memory") {
+                long_mem_bytes = info.bytes;
+            }
+        }
+        CHECK(short_mem_bytes == long_mem_bytes);
+
+        auto h_short_auto = a_short.load<audio::Sound>("x.wav");
+        auto h_long_auto = a_long.load<audio::Sound>("x.wav");
+        REQUIRE(h_short_auto.ok());
+        REQUIRE(h_long_auto.ok());
+        std::size_t short_auto_bytes = 0;
+        std::size_t long_auto_bytes = 0;
+        for (const auto& info : a_short.list()) {
+            if (info.path == "x.wav") {
+                short_auto_bytes = info.bytes;
+            }
+        }
+        for (const auto& info : a_long.list()) {
+            if (info.path == "x.wav") {
+                long_auto_bytes = info.bytes;
+            }
+        }
+        CHECK(short_auto_bytes == long_auto_bytes);
+
+        audio::Server srv(kTestRate, audio::SpeakerMode::Stereo);
+        CHECK(srv.streaming_buffer_bytes() == 0);
+        CHECK(srv.streaming_voice_count() == 0);
+        audio::Volumes unity{};
+        unity[0] = {1.0F, 1.0F};
+        const auto snd = h_short.value().share();
+        const auto mem_snd = h_short_mem.value().share();
+        const auto mem_vid = srv.start(audio::sound_stream(mem_snd)->instantiate(kTestRate, 2),
+                                       "Master", unity, 0.0, 1.0F);
+        REQUIRE(mem_vid != 0);
+        CHECK(srv.streaming_voice_count() == 0);
+        const auto vid = srv.start(audio::sound_stream(snd)->instantiate(kTestRate, 1), "Master",
+                                   unity, 0.0, 1.0F);
+        REQUIRE(vid != 0);
+        CHECK(srv.streaming_voice_count() == 1);
+        CHECK(srv.streaming_buffer_bytes() >= 3 * 32768 * sizeof(Frame));
+    }
 
     std::filesystem::remove_all(short_root);
     std::filesystem::remove_all(long_root);
@@ -10171,6 +10218,8 @@ TEST_CASE("I16: bounded OGG probe and incremental cancellable seek alongside a s
 
     std::vector<Frame> chunk(512);
     bool saw_audio = false;
+    double wav_max_pos = 0.0;
+    double ogg_post_seek_pos = 0.0;
     for (int i = 0; i < 60; ++i) {
         if (i == 10) {
             if (auto* pb = server.playback(v_ogg); pb != nullptr) {
@@ -10184,8 +10233,805 @@ TEST_CASE("I16: bounded OGG probe and incremental cancellable seek alongside a s
                 saw_audio = true;
             }
         }
+        wav_max_pos = std::max(wav_max_pos, server.position(v_wav));
+        if (i >= 15) {
+            ogg_post_seek_pos = std::max(ogg_post_seek_pos, server.position(v_ogg));
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     CHECK(saw_audio);
+    CHECK(wav_max_pos > 0.2);
+    CHECK(ogg_post_seek_pos > 0.1);
+    REQUIRE(server.unbind_consumer(token));
+}
+
+TEST_CASE("Fix wave 2: C2 pre-queued polyphonic child and Playlist->Synchronized RT transition") {
+    constexpr int kTestRate = 48000;
+    const std::string wav_bytes = make_sine_wav(kTestRate, 24000, 330.0F);
+    std::atomic<int> open_calls{0};
+    thread_local bool on_rt_thread = false;
+    std::atomic<int> rt_open_calls{0};
+
+    auto make_stream = [&](std::int64_t frames) {
+        const std::string bytes =
+            frames == 24000 ? wav_bytes
+                            : make_sine_wav(kTestRate, static_cast<std::size_t>(frames), 440.0F);
+        auto s = std::make_shared<audio::Sound>();
+        s->format = audio::Sound::Format::Wav;
+        s->mix_rate = kTestRate;
+        s->channels = 2;
+        s->frames = frames;
+        s->file_bytes = bytes.size();
+        s->streamed = true;
+        s->open_stream = [&open_calls, &rt_open_calls,
+                          bytes]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+            open_calls.fetch_add(1, std::memory_order_relaxed);
+            if (on_rt_thread) {
+                rt_open_calls.fetch_add(1, std::memory_order_relaxed);
+            }
+            auto mem = slash::platform::ReadStream::open_memory(bytes);
+            if (!mem) {
+                return mem.error();
+            }
+            return std::make_unique<slash::platform::ReadStream>(std::move(mem).value());
+        };
+        return audio::sound_stream(s);
+    };
+
+    const auto long_stream = make_stream(24000);
+    const auto short_stream = make_stream(128);
+
+    audio::StreamFile poly_sf;
+    poly_sf.kind = audio::StreamFile::Kind::Polyphonic;
+    poly_sf.polyphony = 4;
+    auto poly_pb = audio::polyphonic_stream(poly_sf)->instantiate(kTestRate, 1);
+    REQUIRE(poly_pb->polyphonic() != nullptr);
+    CHECK(poly_pb->polyphonic()->play_stream(long_stream, 0.0, 0.0F, 1.0F) !=
+          audio::PolyphonicPlayback::kInvalidId);
+
+    audio::StreamFile sync_sf;
+    sync_sf.kind = audio::StreamFile::Kind::Synchronized;
+    sync_sf.streams = {{"a", 1.0F, 0.0F}};
+    const auto sync_stream = audio::synchronized_stream({long_stream}, sync_sf);
+
+    audio::StreamFile pl_sf;
+    pl_sf.kind = audio::StreamFile::Kind::Playlist;
+    pl_sf.loop = false;
+    pl_sf.streams = {{"short"}, {"sync"}};
+    auto pl_pb =
+        audio::playlist_stream({short_stream, sync_stream}, pl_sf)->instantiate(kTestRate, 2);
+
+    audio::Server server(kTestRate, audio::SpeakerMode::Stereo);
+    const std::uint64_t token = server.bind_consumer();
+    REQUIRE(token != 0);
+    audio::Volumes unity{};
+    unity[0] = {1.0F, 1.0F};
+    const auto poly_id = server.start(std::move(poly_pb), "Master", unity, 0.0, 1.0F);
+    const auto pl_id = server.start(std::move(pl_pb), "Master", unity, 0.0, 1.0F);
+    REQUIRE(poly_id != 0);
+    REQUIRE(pl_id != 0);
+
+    std::vector<Frame> buf(512);
+    on_rt_thread = true;
+#ifdef SLASH_TEST_COUNT_ALLOCS
+    std::size_t rt_allocs = 0;
+    {
+        AllocScope const scope;
+        static_cast<void>(server.mix_realtime_chunk(token, buf));
+        rt_allocs = g_alloc_count;
+    }
+    on_rt_thread = false;
+    CHECK(rt_allocs == 0);
+#else
+    static_cast<void>(server.mix_realtime_chunk(token, buf));
+    on_rt_thread = false;
+#endif
+    CHECK(rt_open_calls.load(std::memory_order_acquire) == 0);
+    CHECK(open_calls.load(std::memory_order_acquire) >= 1);
+    bool any_nonzero = false;
+    for (const Frame& f : buf) {
+        if (std::fabs(f.left) > 1e-4F) {
+            any_nonzero = true;
+            break;
+        }
+    }
+    CHECK(any_nonzero);
+    REQUIRE(server.unbind_consumer(token));
+}
+
+TEST_CASE("Fix wave 2: C3 unbind before pump finishes pending generation beyond ring capacity") {
+    constexpr int kTestRate = 48000;
+    constexpr std::size_t kTotalFrames = 40000;
+    std::vector<Frame> samples(kTotalFrames);
+    for (std::size_t i = 0; i < kTotalFrames; ++i) {
+        const float v = (i < 33000) ? 0.2F : -0.6F;
+        samples[i] = {v, -v};
+    }
+    const std::string wav_bytes = audio::encode_wav(samples, kTestRate, 16, 1);
+    auto snd = std::make_shared<audio::Sound>();
+    snd->format = audio::Sound::Format::Wav;
+    snd->mix_rate = kTestRate;
+    snd->channels = 2;
+    snd->frames = static_cast<std::int64_t>(kTotalFrames);
+    snd->streamed = true;
+    snd->open_stream =
+        [wav_bytes]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+        auto m = slash::platform::ReadStream::open_memory(wav_bytes);
+        if (!m) {
+            return m.error();
+        }
+        return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+    };
+
+    audio::Server server(kTestRate, audio::SpeakerMode::Stereo);
+    const std::uint64_t token = server.bind_consumer();
+    REQUIRE(token != 0);
+    audio::detail::set_stream_pool_running_for_testing(server, false);
+    audio::Volumes unity{};
+    unity[0] = {1.0F, 1.0F};
+    const auto id = server.start(audio::sound_stream(snd)->instantiate(kTestRate, 1), "Master",
+                                 unity, 0.0, 1.0F);
+    REQUIRE(id != 0);
+    if (auto* pb = server.playback(id); pb != nullptr) {
+        pb->start_rt(0.0);
+    }
+    REQUIRE(server.unbind_consumer(token));
+
+    std::vector<Frame> chunk(512);
+    std::size_t mixed = 0;
+    bool saw_tail_marker = false;
+    while (mixed < 38000) {
+        server.mix(chunk);
+        mixed += chunk.size();
+        if (mixed > 34000) {
+            for (const Frame& f : chunk) {
+                if (f.left < -0.4F) {
+                    saw_tail_marker = true;
+                }
+            }
+        }
+    }
+    CHECK(saw_tail_marker);
+}
+
+TEST_CASE("Fix wave 2: I8 Schedule B 128/129/130/131, stage-6 256/257, and fractional rate") {
+    constexpr int kTestRate = 44100;
+    audio::StreamFile wide;
+    wide.mix_rate_mode = audio::MixRateMode::Custom;
+    wide.mix_rate = static_cast<float>(kTestRate);
+    wide.buffer_length = 0.006F;
+
+    std::vector<Frame> b_frames(127);
+    for (std::size_t i = 0; i < b_frames.size(); ++i) {
+        const float v = static_cast<float>(i + 10);
+        b_frames[i] = {v, -v};
+    }
+
+    for (const int first_pull : {128, 129, 130, 131}) {
+        auto playback = audio::generator_stream(wide)->instantiate(
+            kTestRate, static_cast<std::uint32_t>(first_pull));
+        auto* gen = playback->generator();
+        REQUIRE(gen != nullptr);
+        const int full_cap = gen->frames_available();
+        playback->start(0.0);
+        REQUIRE(gen->push_frame(Frame{0.75F, -0.75F}));
+
+        struct HookCtx {
+            audio::GeneratorPlayback* gen = nullptr;
+            audio::Playback* pb = nullptr;
+            const std::vector<Frame>* b = nullptr;
+            bool armed = true;
+            bool did_restart = false;
+        } ctx{gen, playback.get(), &b_frames, true, false};
+        audio::detail::set_generator_stage_hook_for_testing(
+            [](void* raw, int stage) {
+                auto* c = static_cast<HookCtx*>(raw);
+                if (stage == 8 && c->armed) {
+                    c->armed = false;
+                    c->did_restart = true;
+                    REQUIRE(c->gen->push_buffer(*c->b));
+                    c->pb->start(0.0);
+                }
+            },
+            &ctx);
+        struct ResetHook {
+            ~ResetHook() { audio::detail::set_generator_stage_hook_for_testing(nullptr, nullptr); }
+        } const reset;
+
+        std::vector<Frame> p1(static_cast<std::size_t>(first_pull));
+        std::vector<Frame> p2(128);
+        std::vector<Frame> p3(128);
+        REQUIRE(playback->mix(p1.data(), 1.0F, first_pull) == first_pull);
+        REQUIRE(ctx.did_restart);
+        REQUIRE(playback->mix(p2.data(), 1.0F, 128) == 128);
+        REQUIRE(playback->mix(p3.data(), 1.0F, 128) == 128);
+        CHECK(gen->frames_available() == full_cap);
+
+        std::vector<Frame> all;
+        all.insert(all.end(), p1.begin(), p1.end());
+        all.insert(all.end(), p2.begin(), p2.end());
+        all.insert(all.end(), p3.begin(), p3.end());
+        int a_hits = 0;
+        std::size_t a_idx = 0;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            if (std::fabs(all[i].left - 0.75F) < 1e-4F) {
+                ++a_hits;
+                a_idx = i;
+            }
+        }
+        CAPTURE(first_pull);
+        CHECK(a_hits == 1);
+        if (first_pull <= 130) {
+            CHECK(a_idx == 130U);
+            for (std::size_t k = 0; k < b_frames.size(); ++k) {
+                CHECK(all[131U + k].left == doctest::Approx(b_frames[k].left).epsilon(1e-4));
+            }
+        } else {
+            CHECK(a_idx == 130U);
+            int b0_hits = 0;
+            std::size_t b0_idx = 0;
+            for (std::size_t i = 0; i < all.size(); ++i) {
+                if (std::fabs(all[i].left - b_frames[0].left) < 1e-4F) {
+                    ++b0_hits;
+                    b0_idx = i;
+                }
+            }
+            CHECK(b0_hits == 1);
+            for (std::size_t k = 0; k < b_frames.size(); ++k) {
+                CHECK(all[b0_idx + k].left == doctest::Approx(b_frames[k].left).epsilon(1e-4));
+            }
+        }
+    }
+
+    for (const int first_pull : {256, 257}) {
+        auto playback = audio::generator_stream(wide)->instantiate(
+            kTestRate, static_cast<std::uint32_t>(first_pull));
+        auto* gen = playback->generator();
+        REQUIRE(gen != nullptr);
+        playback->start(0.0);
+
+        struct HookCtx {
+            audio::GeneratorPlayback* gen = nullptr;
+            audio::Playback* pb = nullptr;
+            int hits = 0;
+        } ctx{gen, playback.get(), 0};
+        audio::detail::set_generator_stage_hook_for_testing(
+            [](void* raw, int stage) {
+                auto* c = static_cast<HookCtx*>(raw);
+                if (stage == 6 && ++c->hits == 1) {
+                    REQUIRE(c->gen->push_frame(Frame{0.99F, -0.99F}));
+                    c->pb->start(0.0);
+                    std::vector<Frame> b(128);
+                    for (std::size_t i = 0; i < b.size(); ++i) {
+                        const float v = 0.1F + static_cast<float>(i) * 0.001F;
+                        b[i] = {v, -v};
+                    }
+                    REQUIRE(c->gen->push_buffer(b));
+                    c->pb->start(0.0);
+                }
+            },
+            &ctx);
+        struct ResetHook {
+            ~ResetHook() { audio::detail::set_generator_stage_hook_for_testing(nullptr, nullptr); }
+        } const reset;
+
+        std::vector<Frame> pull1(static_cast<std::size_t>(first_pull));
+        std::vector<Frame> pull2(128);
+        std::vector<Frame> pull3(128);
+        REQUIRE(playback->mix(pull1.data(), 1.0F, first_pull) == first_pull);
+        REQUIRE(playback->mix(pull2.data(), 1.0F, 128) == 128);
+        REQUIRE(playback->mix(pull3.data(), 1.0F, 128) == 128);
+        CAPTURE(first_pull);
+        for (const Frame& f : pull2) {
+            CHECK(std::fabs(f.left - 0.99F) > 1e-4F);
+        }
+        CHECK(std::fabs(pull2[2].left - 0.1F) < 1e-4F);
+        CHECK(std::fabs(pull3[1].left - 0.227F) < 1e-3F);
+    }
+
+    {
+        auto playback = audio::generator_stream(wide)->instantiate(kTestRate, 77);
+        auto* gen = playback->generator();
+        REQUIRE(gen != nullptr);
+        playback->start(0.0);
+        std::vector<Frame> warm_zeros(128, Frame{});
+        REQUIRE(gen->push_buffer(warm_zeros));
+        std::vector<Frame> warm(128);
+        REQUIRE(playback->mix(warm.data(), 1.0F, 128) == 128);
+        REQUIRE(gen->push_frame(Frame{0.75F, -0.75F}));
+        struct HookCtx {
+            audio::GeneratorPlayback* gen = nullptr;
+            audio::Playback* pb = nullptr;
+            const std::vector<Frame>* b = nullptr;
+            bool armed = true;
+        } ctx{gen, playback.get(), &b_frames, true};
+        audio::detail::set_generator_stage_hook_for_testing(
+            [](void* raw, int stage) {
+                auto* c = static_cast<HookCtx*>(raw);
+                if (stage == 8 && c->armed) {
+                    c->armed = false;
+                    REQUIRE(c->gen->push_buffer(*c->b));
+                    c->pb->start(0.0);
+                }
+            },
+            &ctx);
+        struct ResetHook {
+            ~ResetHook() { audio::detail::set_generator_stage_hook_for_testing(nullptr, nullptr); }
+        } const reset;
+        std::vector<Frame> p1(259);
+        std::vector<Frame> p2(128);
+        REQUIRE(playback->mix(p1.data(), 0.5F, 259) == 259);
+        REQUIRE_FALSE(ctx.armed);
+        REQUIRE(playback->mix(p2.data(), 0.5F, 128) == 128);
+        bool saw_a_peak = false;
+        for (const Frame& f : p2) {
+            if (f.left > 0.3F && f.left < 5.0F) {
+                saw_a_peak = true;
+                break;
+            }
+        }
+        CHECK(saw_a_peak);
+    }
+}
+
+TEST_CASE("Fix wave 2: I9 & I10 Randomizer lookahead epoch and conditional retirement") {
+    constexpr int kTestRate = 48000;
+    std::vector<Frame> samples(2000);
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        samples[i] = i < 1000 ? Frame{0.5F, 0.5F} : Frame{-0.5F, -0.5F};
+    }
+    const std::string wav = audio::encode_wav(samples, kTestRate, 16, 1);
+    auto snd = std::make_shared<audio::Sound>();
+    snd->format = audio::Sound::Format::Wav;
+    snd->mix_rate = kTestRate;
+    snd->channels = 2;
+    snd->frames = static_cast<std::int64_t>(samples.size());
+    snd->streamed = true;
+    snd->open_stream = [wav]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+        auto m = slash::platform::ReadStream::open_memory(wav);
+        if (!m) {
+            return m.error();
+        }
+        return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+    };
+
+    audio::StreamFile rand_sf;
+    rand_sf.kind = audio::StreamFile::Kind::Randomizer;
+    const auto stream = audio::randomizer_stream({{audio::sound_stream(snd), 1.0F}}, rand_sf);
+
+    audio::Server server(kTestRate, audio::SpeakerMode::Stereo);
+    audio::Volumes unity{};
+    unity[0] = {1.0F, 1.0F};
+    const auto id = server.start(stream->instantiate(kTestRate, 1), "Master", unity, 0.0, 1.0F);
+    REQUIRE(id != 0);
+
+    std::vector<Frame> out(512);
+    server.mix(out);
+    if (auto* pb = server.playback(id); pb != nullptr) {
+        pb->start(static_cast<double>(1100) / kTestRate);
+    }
+    server.mix(out);
+    bool saw_positive_leak = false;
+    for (int i = 0; i < 64; ++i) {
+        if (out[static_cast<std::size_t>(i)].left > 0.1F) {
+            saw_positive_leak = true;
+        }
+    }
+    CHECK_FALSE(saw_positive_leak);
+
+    if (auto* pb = server.playback(id); pb != nullptr) {
+        pb->start(static_cast<double>(1800) / kTestRate);
+    }
+    struct RetireCtx {
+        audio::Server* server = nullptr;
+        audio::Server::PlaybackId id = 0;
+        bool restarted = false;
+    } rctx{&server, id, false};
+    audio::detail::set_server_before_retire_hook_for_testing(
+        [](void* raw) {
+            auto* c = static_cast<RetireCtx*>(raw);
+            if (!c->restarted) {
+                c->restarted = true;
+                if (auto* pb = c->server->playback(c->id); pb != nullptr) {
+                    pb->start(0.0);
+                }
+            }
+        },
+        &rctx);
+    struct ClearRetire {
+        ~ClearRetire() {
+            audio::detail::set_server_before_retire_hook_for_testing(nullptr, nullptr);
+        }
+    } const clear_retire;
+    server.mix(out);
+    CHECK(rctx.restarted);
+    CHECK(server.is_active(id));
+}
+
+TEST_CASE("Fix wave 2: I11 exact drain counts at 1, 127, 128, 129, and 200 frames") {
+    constexpr int kTestRate = 48000;
+    for (const std::size_t len : {1U, 127U, 128U, 129U, 200U}) {
+        std::vector<Frame> data(len);
+        for (std::size_t i = 0; i < len; ++i) {
+            const float v = 0.1F + static_cast<float>(i) * 0.002F;
+            data[i] = {v, -v};
+        }
+        const std::string bytes = audio::encode_wav(data, kTestRate, 16, 1);
+        auto snd = std::make_shared<audio::Sound>();
+        snd->format = audio::Sound::Format::Wav;
+        snd->mix_rate = kTestRate;
+        snd->channels = 2;
+        snd->frames = static_cast<std::int64_t>(len);
+        snd->streamed = true;
+        snd->open_stream =
+            [bytes]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+            auto m = slash::platform::ReadStream::open_memory(bytes);
+            if (!m) {
+                return m.error();
+            }
+            return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+        };
+
+        for (const int pull_size : {1, 128}) {
+            auto pb = audio::sound_stream(snd)->instantiate(kTestRate, 1);
+            pb->start(0.0);
+            std::vector<Frame> collected;
+            std::vector<Frame> chunk(static_cast<std::size_t>(pull_size));
+            int total = 0;
+            for (int iter = 0; iter < 512; ++iter) {
+                const int got = pb->mix(chunk.data(), 1.0F, pull_size);
+                if (got <= 0) {
+                    break;
+                }
+                collected.insert(collected.end(), chunk.begin(), chunk.begin() + got);
+                total += got;
+                if (got < pull_size) {
+                    break;
+                }
+            }
+            CAPTURE(len);
+            CAPTURE(pull_size);
+            CHECK(total == static_cast<int>(len + 2));
+            REQUIRE(collected.size() == len + 2);
+            CHECK(collected[len + 1].left == doctest::Approx(data.back().left).epsilon(1e-3));
+        }
+    }
+}
+
+TEST_CASE("Fix wave 2: I13 leading wrap updates immediately on first 128-frame pop") {
+    constexpr int kTestRate = 48000;
+    std::vector<Frame> data(512, Frame{0.25F, 0.25F});
+    const std::string bytes = audio::encode_wav(data, kTestRate, 16, 1);
+    auto snd = std::make_shared<audio::Sound>();
+    snd->format = audio::Sound::Format::Wav;
+    snd->mix_rate = kTestRate;
+    snd->channels = 2;
+    snd->frames = static_cast<std::int64_t>(data.size());
+    snd->streamed = true;
+    snd->open_stream = [bytes]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+        auto m = slash::platform::ReadStream::open_memory(bytes);
+        if (!m) {
+            return m.error();
+        }
+        return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+    };
+    audio::StreamFile bwd;
+    bwd.loop_mode = audio::LoopMode::Backward;
+    bwd.loop_begin = 128;
+    bwd.loop_end = 512;
+    auto pb = audio::sound_stream(snd, bwd)->instantiate(kTestRate, 1);
+    pb->start(0.0);
+    std::vector<Frame> out(128);
+    CHECK(pb->mix(out.data(), 1.0F, 128) == 128);
+    CHECK(pb->loop_count() == 1);
+}
+
+TEST_CASE("Fix wave 2: I14 Vorbis loop keeps playing after disk file corruption") {
+    constexpr int kTestRate = 44100;
+    const std::filesystem::path root = std::filesystem::absolute("slash_test_audio_i14_vorbis");
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root.string()).ok());
+    const std::string ogg_bytes = make_test_ogg(kTestRate, 4096);
+    const std::filesystem::path ogg_path = root / "loop.ogg";
+    REQUIRE(slash::platform::write_file(ogg_path.string(), ogg_bytes).ok());
+
+    {
+        auto mem = slash::platform::ReadStream::open_memory(ogg_bytes);
+        REQUIRE(mem.ok());
+        auto probed = audio::probe_sound_stream(
+            std::make_unique<slash::platform::ReadStream>(std::move(mem).value()), "loop.ogg");
+        REQUIRE(probed.ok());
+        auto snd = std::make_shared<audio::Sound>(std::move(probed).value());
+        snd->open_stream =
+            [ogg_path]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+            auto f = slash::platform::ReadStream::open(ogg_path.string());
+            if (!f) {
+                return f.error();
+            }
+            return std::make_unique<slash::platform::ReadStream>(std::move(f).value());
+        };
+        audio::StreamFile sf;
+        sf.loop = true;
+        sf.loop_offset = 0.0;
+        auto pb = audio::sound_stream(snd, sf)->instantiate(kTestRate, 1);
+        pb->start(0.0);
+        REQUIRE(slash::platform::write_file((root / "loop.ogg.tmp").string(), "corrupt").ok());
+        REQUIRE(
+            slash::platform::rename_file((root / "loop.ogg.tmp").string(), ogg_path.string()).ok());
+
+        std::vector<Frame> out(512);
+        bool saw_post_wrap_audio = false;
+        for (int i = 0; i < 20; ++i) {
+            CHECK(pb->mix(out.data(), 1.0F, 512) == 512);
+            if (i >= 10) {
+                for (const Frame& f : out) {
+                    if (std::fabs(f.left) > 1e-4F) {
+                        saw_post_wrap_audio = true;
+                    }
+                }
+            }
+        }
+        CHECK(saw_post_wrap_audio);
+        CHECK(pb->loop_count() >= 1);
+    }
+
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Fix wave 2: I14 atomic hot-reload keeps old voice when candidate reopen fails") {
+    constexpr int kTestRate = 48000;
+    const std::string wav_a =
+        audio::encode_wav(std::vector<Frame>(4096, Frame{0.3F, 0.3F}), kTestRate, 16, 1);
+    const std::string wav_b =
+        audio::encode_wav(std::vector<Frame>(4096, Frame{-0.6F, -0.6F}), kTestRate, 16, 1);
+    const std::string stream_cfg =
+        R"({"format": 1, "source": "loop.wav", "load_mode": "stream", "loop_mode": "forward", "loop_begin": 0, "loop_end": 4096})";
+    std::atomic<int> version{1};
+    std::atomic<bool> fail_reopen{false};
+    slash::asset::FileSource src{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            if (path == "loop.audio.json") {
+                return stream_cfg;
+            }
+            return version.load() == 1 ? wav_a : wav_b;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            if (path == "loop.audio.json") {
+                return slash::asset::FileStamp{
+                    .modified = 1, .size = static_cast<std::uint64_t>(stream_cfg.size())};
+            }
+            const int v = version.load();
+            return slash::asset::FileStamp{
+                .modified = v, .size = static_cast<std::uint64_t>((v == 1 ? wav_a : wav_b).size())};
+        },
+        .open = [&](std::string_view path)
+            -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+            if (path == "loop.wav" && fail_reopen.load(std::memory_order_acquire)) {
+                return make_error(slash::ErrorCode::PlatformFailure, "reopen failed");
+            }
+            const std::string& bytes =
+                path == "loop.audio.json" ? stream_cfg : (version.load() == 1 ? wav_a : wav_b);
+            auto m = slash::platform::ReadStream::open_memory(bytes);
+            if (!m) {
+                return m.error();
+            }
+            return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+        },
+    };
+    slash::asset::Assets assets(src);
+    slash::world::ComponentRegistry comps;
+    slash::world::register_builtin_components(comps);
+    slash::world::World world(comps);
+    audio::install(world, assets);
+    auto made = world.create("loop");
+    REQUIRE(made.ok());
+    slash::world::SoundPlayer sp;
+    sp.stream = "loop.audio.json";
+    sp.autoplay = true;
+    world.ecs().emplace<slash::world::SoundPlayer>(made.value(), sp);
+
+    std::vector<Frame> last_frames;
+    audio::set_sink(world, [&](std::span<const Frame> frames, audio::SpeakerMode) {
+        last_frames.assign(frames.begin(), frames.end());
+    });
+    world.step(0.02);
+    REQUIRE_FALSE(last_frames.empty());
+    CHECK(last_frames.back().left > 0.15F);
+
+    version.store(2);
+    fail_reopen.store(false);
+    REQUIRE_FALSE(assets.poll().empty());
+    fail_reopen.store(true);
+    world.step(0.02);
+    CHECK(last_frames.back().left > 0.15F);
+}
+
+TEST_CASE("Fix wave 2: I15 async reopen error terminates generation without silent hang") {
+    constexpr int kTestRate = 48000;
+    const std::string wav_bytes = make_sine_wav(kTestRate, 8192, 440.0F);
+    std::atomic<bool> fail_open{false};
+    auto snd = std::make_shared<audio::Sound>();
+    snd->format = audio::Sound::Format::Wav;
+    snd->mix_rate = kTestRate;
+    snd->channels = 2;
+    snd->frames = 8192;
+    snd->streamed = true;
+    snd->open_stream =
+        [wav_bytes, &fail_open]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+        if (fail_open.load(std::memory_order_acquire)) {
+            return make_error(slash::ErrorCode::PlatformFailure, "simulated open failure");
+        }
+        auto m = slash::platform::ReadStream::open_memory(wav_bytes);
+        if (!m) {
+            return m.error();
+        }
+        return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+    };
+
+    audio::Server server(kTestRate, audio::SpeakerMode::Stereo);
+    const std::uint64_t token = server.bind_consumer();
+    REQUIRE(token != 0);
+    fail_open.store(true, std::memory_order_release);
+    audio::Volumes unity{};
+    unity[0] = {1.0F, 1.0F};
+    const auto id = server.start(audio::sound_stream(snd)->instantiate(kTestRate, 1), "Master",
+                                 unity, 0.0, 1.0F);
+    REQUIRE(id != 0);
+    std::vector<Frame> buf(512);
+    static_cast<void>(server.mix_realtime_chunk(token, buf));
+    server.pump_events();
+    CHECK_FALSE(server.is_active(id));
+    REQUIRE(server.unbind_consumer(token));
+
+    const std::string short_ogg = make_test_ogg(44100, 4096);
+    auto ogg_mem = slash::platform::ReadStream::open_memory(short_ogg);
+    REQUIRE(ogg_mem.ok());
+    auto ogg_probe = audio::probe_sound_stream(
+        std::make_unique<slash::platform::ReadStream>(std::move(ogg_mem).value()), "short.ogg");
+    REQUIRE(ogg_probe.ok());
+    auto bad_ogg_snd = std::make_shared<audio::Sound>(std::move(ogg_probe).value());
+    bad_ogg_snd->frames = 44100;
+    bad_ogg_snd->open_stream =
+        [short_ogg]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+        auto m = slash::platform::ReadStream::open_memory(short_ogg);
+        if (!m) {
+            return m.error();
+        }
+        return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+    };
+    CHECK_FALSE(audio::decode_frames(*bad_ogg_snd).ok());
+}
+
+TEST_CASE("Fix wave 2: I16 sync late Vorbis loop completes without silence padding") {
+    constexpr int kTestRate = 44100;
+    const std::size_t total_frames = static_cast<std::size_t>(kTestRate) * 4;
+    const std::string ogg_bytes = make_test_ogg(kTestRate, total_frames);
+    auto ogg_mem = slash::platform::ReadStream::open_memory(ogg_bytes);
+    REQUIRE(ogg_mem.ok());
+    auto probed = audio::probe_sound_stream(
+        std::make_unique<slash::platform::ReadStream>(std::move(ogg_mem).value()), "late.ogg");
+    REQUIRE(probed.ok());
+    auto snd = std::make_shared<audio::Sound>(std::move(probed).value());
+    snd->open_stream =
+        [ogg_bytes]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+        auto m = slash::platform::ReadStream::open_memory(ogg_bytes);
+        if (!m) {
+            return m.error();
+        }
+        return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+    };
+    audio::StreamFile sf;
+    sf.loop = true;
+    sf.loop_offset = static_cast<double>(total_frames - 48) / kTestRate;
+    auto pb = audio::sound_stream(snd, sf)->instantiate(kTestRate, 1);
+    pb->start(sf.loop_offset);
+    std::vector<Frame> out(512);
+    CHECK(pb->mix(out.data(), 1.0F, 512) == 512);
+    int nonzero_after_wrap = 0;
+    for (int i = 100; i < 512; ++i) {
+        if (std::fabs(out[static_cast<std::size_t>(i)].left) > 1e-4F) {
+            ++nonzero_after_wrap;
+        }
+    }
+    CHECK(nonzero_after_wrap > 100);
+}
+
+TEST_CASE("Fix wave 2: N1 newly admitted RT voice outputs PCM on first callback without worker") {
+    constexpr int kTestRate = 48000;
+    const std::string wav_bytes = make_sine_wav(kTestRate, 16384, 440.0F);
+    auto snd = std::make_shared<audio::Sound>();
+    snd->format = audio::Sound::Format::Wav;
+    snd->mix_rate = kTestRate;
+    snd->channels = 2;
+    snd->frames = 16384;
+    snd->streamed = true;
+    snd->open_stream =
+        [wav_bytes]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+        auto m = slash::platform::ReadStream::open_memory(wav_bytes);
+        if (!m) {
+            return m.error();
+        }
+        return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+    };
+    audio::Server server(kTestRate, audio::SpeakerMode::Stereo);
+    const std::uint64_t token = server.bind_consumer();
+    REQUIRE(token != 0);
+    audio::detail::set_stream_pool_running_for_testing(server, false);
+    audio::Volumes unity{};
+    unity[0] = {1.0F, 1.0F};
+    const auto id = server.start(audio::sound_stream(snd)->instantiate(kTestRate, 1), "Master",
+                                 unity, 0.0, 1.0F);
+    REQUIRE(id != 0);
+    std::vector<Frame> buf(512);
+    static_cast<void>(server.mix_realtime_chunk(token, buf));
+    bool audible = false;
+    for (const Frame& f : buf) {
+        if (std::fabs(f.left) > 1e-4F) {
+            audible = true;
+            break;
+        }
+    }
+    CHECK(audible);
+    REQUIRE(server.unbind_consumer(token));
+}
+
+TEST_CASE("Fix wave 2: N2 1-frame WAV loop runs >40000 frames at 30 Hz without worker") {
+    constexpr int kTestRate = 48000;
+    const std::vector<Frame> one{{0.42F, -0.42F}};
+    const std::string wav_bytes = audio::encode_wav(one, kTestRate, 16, 1);
+    auto snd = std::make_shared<audio::Sound>();
+    snd->format = audio::Sound::Format::Wav;
+    snd->mix_rate = kTestRate;
+    snd->channels = 2;
+    snd->frames = 1;
+    snd->streamed = true;
+    snd->open_stream =
+        [wav_bytes]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+        auto m = slash::platform::ReadStream::open_memory(wav_bytes);
+        if (!m) {
+            return m.error();
+        }
+        return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+    };
+    audio::StreamFile sf;
+    sf.loop_mode = audio::LoopMode::Forward;
+    sf.loop_begin = 0;
+    sf.loop_end = 1;
+
+    audio::Server server(kTestRate, audio::SpeakerMode::Stereo);
+    const std::uint64_t token = server.bind_consumer();
+    REQUIRE(token != 0);
+    audio::detail::set_stream_pool_running_for_testing(server, false);
+    audio::Volumes unity{};
+    unity[0] = {1.0F, 1.0F};
+    const auto id = server.start(audio::sound_stream(snd, sf)->instantiate(kTestRate, 1), "Master",
+                                 unity, 0.0, 1.0F);
+    REQUIRE(id != 0);
+
+    std::vector<Frame> tick_buf(1600);
+    std::size_t total_frames = 0;
+    bool all_valid_after_delay = true;
+    for (int tick = 0; tick < 26; ++tick) {
+        server.pump_streams();
+        std::size_t got_tick = 0;
+        while (got_tick < tick_buf.size()) {
+            const auto res =
+                server.mix_realtime_chunk(token, std::span(tick_buf).subspan(got_tick));
+            REQUIRE(res.frames > 0);
+            got_tick += res.frames;
+        }
+        for (std::size_t i = 0; i < tick_buf.size(); ++i) {
+            const std::size_t global = total_frames + i;
+            if (global >= 128 && std::fabs(tick_buf[i].left - 0.42F) > 1e-2F) {
+                all_valid_after_delay = false;
+            }
+        }
+        total_frames += tick_buf.size();
+    }
+    CHECK(total_frames > 40000);
+    CHECK(all_valid_after_delay);
+    if (auto* pb = server.playback(id); pb != nullptr) {
+        CHECK(pb->loop_count() > 40000);
+    }
     REQUIRE(server.unbind_consumer(token));
 }

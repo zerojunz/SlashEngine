@@ -140,6 +140,8 @@ public:
             stream_.reset();
             return false;
         }
+        output_format_ = output_format;
+        output_channels_ = output_channels;
         ready_ = true;
         return true;
     }
@@ -177,9 +179,46 @@ public:
         if (!open(std::move(stream), format, integer ? ma_format_s32 : ma_format_f32, clamped_ch)) {
             return false;
         }
-        out_channels = static_cast<int>(clamped_ch);
-        out_rate = static_cast<int>(rate);
+        expected_channels_ = static_cast<int>(clamped_ch);
+        expected_rate_ = static_cast<int>(rate);
+        out_channels = expected_channels_;
+        out_rate = expected_rate_;
         out_integer = integer;
+        return true;
+    }
+
+    bool rewind_same_handle(Sound::Format format) {
+        if (stream_ == nullptr || !stream_->is_open()) {
+            return false;
+        }
+        if (ready_) {
+            ma_decoder_uninit(&decoder_);
+            ready_ = false;
+        }
+        if (!stream_->seek(0, platform::ReadStream::SeekOrigin::Start)) {
+            vfs_.stream = nullptr;
+            return false;
+        }
+        vfs_.cb = make_vfs_callbacks();
+        vfs_.stream = stream_.get();
+        ma_decoder_config config = ma_decoder_config_init(output_format_, output_channels_, 0);
+        config.encodingFormat = encoding_format_of(format);
+        if (ma_decoder_init_vfs(&vfs_, "stream", &config, &decoder_) != MA_SUCCESS) {
+            vfs_.stream = nullptr;
+            return false;
+        }
+        ma_format fmt = ma_format_unknown;
+        ma_uint32 channels = 0;
+        ma_uint32 rate = 0;
+        if (ma_decoder_get_data_format(&decoder_, &fmt, &channels, &rate, nullptr, 0) !=
+                MA_SUCCESS ||
+            (expected_channels_ > 0 && static_cast<int>(channels) != expected_channels_) ||
+            (expected_rate_ > 0 && static_cast<int>(rate) != expected_rate_)) {
+            ma_decoder_uninit(&decoder_);
+            vfs_.stream = nullptr;
+            return false;
+        }
+        ready_ = true;
         return true;
     }
 
@@ -323,6 +362,10 @@ private:
     std::unique_ptr<platform::ReadStream> stream_;
     Vfs vfs_{};
     ma_decoder decoder_{};
+    ma_format output_format_ = ma_format_unknown;
+    ma_uint32 output_channels_ = 0;
+    int expected_channels_ = 0;
+    int expected_rate_ = 0;
     bool ready_ = false;
 };
 
@@ -347,7 +390,9 @@ public:
         std::int64_t pos_frame = 0;
         std::int64_t pos_after = 0;
         std::uint32_t count = 0;
+        std::uint32_t wraps_before = 0;
         std::uint32_t wraps_after = 0;
+        std::uint32_t loop_period = 0;
         std::int8_t sign = 1;
         std::int8_t sign_after = 1;
     };
@@ -413,6 +458,75 @@ public:
         req_seek_gen_.store(gen, std::memory_order_release);
     }
 
+    enum class StartSyncResult : std::uint8_t { Ready, DeferredAsync, Error };
+
+    [[nodiscard]] StartSyncResult start_seek_sync_bounded(std::uint64_t gen, double from_seconds,
+                                                          std::int64_t max_sync_frames,
+                                                          std::int64_t& out_start_frame) {
+        const std::int64_t target = clamp_start_frame(from_seconds);
+        req_seek_frame_.store(target, std::memory_order_relaxed);
+        req_seek_gen_.store(gen, std::memory_order_release);
+
+        struct SeekWaitGuard {
+            std::atomic<std::uint32_t>& waiters;
+            explicit SeekWaitGuard(std::atomic<std::uint32_t>& w) noexcept : waiters(w) {
+                waiters.fetch_add(1U, std::memory_order_release);
+            }
+            ~SeekWaitGuard() noexcept { waiters.fetch_sub(1U, std::memory_order_release); }
+            SeekWaitGuard(const SeekWaitGuard&) = delete;
+            SeekWaitGuard& operator=(const SeekWaitGuard&) = delete;
+            SeekWaitGuard(SeekWaitGuard&&) = delete;
+            SeekWaitGuard& operator=(SeekWaitGuard&&) = delete;
+        } const wait_guard{seek_waiters_};
+        const std::lock_guard<std::mutex> lock(decode_mutex_);
+        if (closed_.load(std::memory_order_acquire)) {
+            publish_error_locked(gen);
+            return StartSyncResult::Error;
+        }
+        if (req_seek_gen_.load(std::memory_order_acquire) != gen) {
+            return StartSyncResult::DeferredAsync;
+        }
+        if (!begin_seek_locked(gen, target, false)) {
+            publish_error_locked(gen);
+            return StartSyncResult::Error;
+        }
+        if (seeking_) {
+            const std::int64_t dist = decoder_pos_ >= 0 && seek_target_ >= decoder_pos_
+                                          ? (seek_target_ - decoder_pos_)
+                                          : seek_target_;
+            if (dist > max_sync_frames) {
+                return StartSyncResult::DeferredAsync;
+            }
+            while (seeking_ && !closed_.load(std::memory_order_acquire)) {
+                if (!advance_seek_locked(kSeekChunkFrames * 64, false)) {
+                    publish_error_locked(gen);
+                    return StartSyncResult::Error;
+                }
+            }
+        }
+        if (seeking_ || closed_.load(std::memory_order_acquire) || active_seek_slot_ == nullptr) {
+            publish_error_locked(gen);
+            return StartSyncResult::Error;
+        }
+        Slot& slot = *active_seek_slot_;
+        if (!slot.eof.load(std::memory_order_relaxed)) {
+            fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false);
+        }
+        if (io_error_) {
+            publish_error_locked(gen);
+            return StartSyncResult::Error;
+        }
+        if (req_seek_gen_.load(std::memory_order_acquire) == gen &&
+            !closed_.load(std::memory_order_acquire)) {
+            const std::uint64_t next_pub =
+                (gen << 2U) | static_cast<std::uint64_t>(active_seek_idx_);
+            published_.store(next_pub, std::memory_order_seq_cst);
+        }
+        active_seek_slot_ = nullptr;
+        out_start_frame = target;
+        return StartSyncResult::Ready;
+    }
+
     bool start_seek_sync(std::uint64_t gen, double from_seconds, std::int64_t& out_start_frame) {
         const std::int64_t target = clamp_start_frame(from_seconds);
         req_seek_frame_.store(target, std::memory_order_relaxed);
@@ -431,31 +545,94 @@ public:
         } const wait_guard{seek_waiters_};
         const std::lock_guard<std::mutex> lock(decode_mutex_);
         if (closed_.load(std::memory_order_acquire)) {
+            publish_error_locked(gen);
             return false;
         }
-        if (!begin_seek_locked(gen, target)) {
+        if (!begin_seek_locked(gen, target, false)) {
+            publish_error_locked(gen);
             return false;
         }
         while (seeking_ && !closed_.load(std::memory_order_acquire)) {
             if (!advance_seek_locked(kSeekChunkFrames * 64, false)) {
+                publish_error_locked(gen);
                 return false;
             }
         }
         if (seeking_ || closed_.load(std::memory_order_acquire)) {
+            publish_error_locked(gen);
             return false;
         }
         if (active_seek_slot_ == nullptr) {
+            publish_error_locked(gen);
             return false;
         }
         Slot& slot = *active_seek_slot_;
         if (!slot.eof.load(std::memory_order_relaxed)) {
             fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false);
         }
+        if (io_error_) {
+            publish_error_locked(gen);
+            return false;
+        }
         const std::uint64_t next_pub = (gen << 2U) | static_cast<std::uint64_t>(active_seek_idx_);
         published_.store(next_pub, std::memory_order_seq_cst);
         active_seek_slot_ = nullptr;
         out_start_frame = target;
         return true;
+    }
+
+    bool finish_pending_sync() {
+        const std::lock_guard<std::mutex> lock(decode_mutex_);
+        if (closed_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        const std::uint64_t req_gen = req_seek_gen_.load(std::memory_order_acquire);
+        if (req_gen == 0U) {
+            return true;
+        }
+        if (error_gen_.load(std::memory_order_acquire) == req_gen) {
+            return false;
+        }
+        if (req_gen != applied_req_gen_) {
+            const std::int64_t target = req_seek_frame_.load(std::memory_order_relaxed);
+            if (!begin_seek_locked(req_gen, target, false)) {
+                publish_error_locked(req_gen);
+                return false;
+            }
+        }
+        while (seeking_ && !closed_.load(std::memory_order_acquire)) {
+            if (!advance_seek_locked(kSeekChunkFrames * 64, false)) {
+                publish_error_locked(applied_req_gen_);
+                return false;
+            }
+        }
+        if (closed_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (active_seek_slot_ != nullptr) {
+            Slot& slot = *active_seek_slot_;
+            if (!slot.eof.load(std::memory_order_relaxed)) {
+                fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false);
+            }
+            if (io_error_) {
+                publish_error_locked(applied_req_gen_);
+                return false;
+            }
+            if (req_seek_gen_.load(std::memory_order_acquire) == applied_req_gen_ &&
+                !closed_.load(std::memory_order_acquire)) {
+                const std::uint64_t next_pub =
+                    (applied_req_gen_ << 2U) | static_cast<std::uint64_t>(active_seek_idx_);
+                published_.store(next_pub, std::memory_order_seq_cst);
+            }
+            active_seek_slot_ = nullptr;
+            return true;
+        }
+        if (loop_seeking_) {
+            loop_seeking_ = false;
+            decoder_eof_ = false;
+            frames_decoded_ = static_cast<std::uint64_t>(seek_target_);
+        }
+        return published_gen() == req_gen;
     }
 
     bool pump(bool try_lock) {
@@ -479,17 +656,27 @@ public:
         const std::uint64_t req_gen = req_seek_gen_.load(std::memory_order_acquire);
         if (req_gen != 0U && req_gen != applied_req_gen_) {
             const std::int64_t target = req_seek_frame_.load(std::memory_order_relaxed);
-            if (!begin_seek_locked(req_gen, target)) {
+            if (!begin_seek_locked(req_gen, target, try_lock)) {
+                publish_error_locked(req_gen);
                 return false;
             }
         }
         if (seeking_) {
-            const std::size_t budget = try_lock ? kSeekChunkFrames : (kSeekChunkFrames * 64);
-            if (!advance_seek_locked(budget, try_lock)) {
-                return false;
-            }
-            if (seeking_) {
-                return true;
+            if (try_lock) {
+                if (!advance_seek_locked(kSeekChunkFrames, true)) {
+                    publish_error_locked(applied_req_gen_);
+                    return false;
+                }
+                if (seeking_) {
+                    return true;
+                }
+            } else {
+                while (seeking_ && !closed_.load(std::memory_order_acquire)) {
+                    if (!advance_seek_locked(kSeekChunkFrames * 64, false)) {
+                        publish_error_locked(applied_req_gen_);
+                        return false;
+                    }
+                }
             }
         }
         if (active_seek_slot_ != nullptr) {
@@ -497,6 +684,10 @@ public:
             if (!slot.eof.load(std::memory_order_relaxed)) {
                 const std::size_t pre_budget = try_lock ? kMaxPumpFrames : kPrebufferFrames;
                 fill_slot_locked(slot, kPrebufferFrames, pre_budget, try_lock);
+            }
+            if (io_error_) {
+                publish_error_locked(applied_req_gen_);
+                return false;
             }
             const std::uint64_t cur_req = req_seek_gen_.load(std::memory_order_acquire);
             if (cur_req == applied_req_gen_ && !closed_.load(std::memory_order_acquire)) {
@@ -519,14 +710,23 @@ public:
             return false;
         }
         if (loop_seeking_) {
-            const std::size_t budget = try_lock ? kSeekChunkFrames : (kSeekChunkFrames * 64);
-            if (!advance_seek_locked(budget, try_lock)) {
-                slot.eof.store(true, std::memory_order_release);
-                loop_seeking_ = false;
-                return false;
-            }
-            if (seeking_) {
-                return true;
+            if (try_lock) {
+                if (!advance_seek_locked(kSeekChunkFrames, true)) {
+                    slot.eof.store(true, std::memory_order_release);
+                    publish_error_locked(applied_req_gen_);
+                    return false;
+                }
+                if (seeking_) {
+                    return true;
+                }
+            } else {
+                while (seeking_ && !closed_.load(std::memory_order_acquire)) {
+                    if (!advance_seek_locked(kSeekChunkFrames * 64, false)) {
+                        slot.eof.store(true, std::memory_order_release);
+                        publish_error_locked(applied_req_gen_);
+                        return false;
+                    }
+                }
             }
             loop_seeking_ = false;
             decoder_eof_ = false;
@@ -545,6 +745,14 @@ public:
         return req_seek_gen_.load(std::memory_order_acquire) != published_gen();
     }
 
+    [[nodiscard]] bool has_incomplete_seek() const noexcept {
+        return has_incomplete_seek_.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] bool has_error_for(std::uint64_t gen) const noexcept {
+        return gen != 0U && error_gen_.load(std::memory_order_acquire) == gen;
+    }
+
     [[nodiscard]] std::uint64_t published_gen() const noexcept {
         return published_.load(std::memory_order_acquire) >> 2U;
     }
@@ -556,6 +764,7 @@ public:
         decoder_eof_ = true;
         seeking_ = false;
         loop_seeking_ = false;
+        has_incomplete_seek_.store(false, std::memory_order_release);
         active_seek_slot_ = nullptr;
     }
 
@@ -636,7 +845,29 @@ private:
         return true;
     }
 
+    void publish_error_locked(std::uint64_t gen) noexcept {
+        if (gen != 0U) {
+            error_gen_.store(gen, std::memory_order_release);
+        }
+        decoder_eof_ = true;
+        io_error_ = true;
+        seeking_ = false;
+        loop_seeking_ = false;
+        has_incomplete_seek_.store(false, std::memory_order_release);
+        if (active_seek_slot_ != nullptr) {
+            active_seek_slot_->eof.store(true, std::memory_order_release);
+            active_seek_slot_ = nullptr;
+        }
+    }
+
     bool reopen_decoder_at_zero() {
+        if (decoder_.stream() != nullptr && decoder_.stream()->is_open()) {
+            if (decoder_.rewind_same_handle(sound_->format)) {
+                decoder_pos_ = 0;
+                return true;
+            }
+            return false;
+        }
         decoder_.close();
         if (!ensure_decoder()) {
             return false;
@@ -645,11 +876,12 @@ private:
         return true;
     }
 
-    bool begin_seek_locked(std::uint64_t gen, std::int64_t target) {
+    bool begin_seek_locked(std::uint64_t gen, std::int64_t target, bool async_seek) {
         applied_req_gen_ = gen;
         active_seek_slot_ = nullptr;
         seeking_ = false;
         loop_seeking_ = false;
+        has_incomplete_seek_.store(false, std::memory_order_release);
         if (!ensure_decoder()) {
             decoder_eof_ = true;
             return false;
@@ -696,7 +928,21 @@ private:
             seeking_ = false;
             return true;
         }
-        if (sound_->format == Sound::Format::Vorbis && seek_target_ > 0) {
+        if (seek_target_ == 0) {
+            if (decoder_pos_ != 0) {
+                if (!reopen_decoder_at_zero()) {
+                    slot.eof.store(true, std::memory_order_relaxed);
+                    decoder_eof_ = true;
+                    io_error_ = true;
+                    active_seek_slot_ = nullptr;
+                    return false;
+                }
+            }
+            seeking_ = false;
+            return true;
+        }
+        if (sound_->format == Sound::Format::Vorbis ||
+            (sound_->format == Sound::Format::Mp3 && async_seek)) {
             if (decoder_pos_ < 0 || seek_target_ < decoder_pos_) {
                 if (!reopen_decoder_at_zero()) {
                     slot.eof.store(true, std::memory_order_relaxed);
@@ -707,6 +953,7 @@ private:
                 }
             }
             seeking_ = decoder_pos_ < seek_target_;
+            has_incomplete_seek_.store(seeking_, std::memory_order_release);
             return true;
         }
         if (!decoder_.seek_frame(static_cast<ma_uint64>(seek_target_))) {
@@ -724,6 +971,7 @@ private:
 
     bool advance_seek_locked(std::size_t budget_frames, bool cancellable) {
         if (!seeking_) {
+            has_incomplete_seek_.store(false, std::memory_order_release);
             return true;
         }
         std::size_t skipped = 0;
@@ -743,6 +991,7 @@ private:
                 decoder_eof_ = true;
                 io_error_ = true;
                 seeking_ = false;
+                has_incomplete_seek_.store(false, std::memory_order_release);
                 if (active_seek_slot_ != nullptr) {
                     active_seek_slot_->eof.store(true, std::memory_order_release);
                     active_seek_slot_ = nullptr;
@@ -754,6 +1003,7 @@ private:
             if (got < step) {
                 decoder_eof_ = true;
                 seeking_ = false;
+                has_incomplete_seek_.store(false, std::memory_order_release);
                 if (active_seek_slot_ != nullptr) {
                     active_seek_slot_->eof.store(true, std::memory_order_release);
                 }
@@ -762,6 +1012,7 @@ private:
         }
         if (decoder_pos_ >= seek_target_) {
             seeking_ = false;
+            has_incomplete_seek_.store(false, std::memory_order_release);
         }
         return true;
     }
@@ -916,14 +1167,65 @@ private:
                 offset_ -= got_total;
             }
             if (got_total > 0) {
+                const bool periodic_loop =
+                    !short_read && !io_error_ &&
+                    (loop_mode_ == LoopMode::Forward || loop_mode_ == LoopMode::Backward) &&
+                    loop_end_ > loop_begin_;
+                const std::int64_t period = periodic_loop ? (loop_end_ - loop_begin_) : 0;
+                const bool at_period_start = periodic_loop &&
+                                             ((span_sign > 0 && span_start_pos == loop_begin_) ||
+                                              (span_sign < 0 && span_start_pos == loop_end_ - 1)) &&
+                                             got_total == period &&
+                                             period <= static_cast<std::int64_t>(kChunkFrames);
+                if (at_period_start) {
+                    const auto max_coalesce = std::min<std::size_t>(
+                        {free_space, target_level - slot.ring.available_read(),
+                         max_frames - total_pushed});
+                    const auto p = static_cast<std::size_t>(period);
+                    const std::size_t total_coalesced = (max_coalesce / p) * p;
+                    if (total_coalesced > p) {
+                        const FrameSpan span{
+                            .pos_frame = span_start_pos,
+                            .pos_after = span_start_pos,
+                            .count = static_cast<std::uint32_t>(total_coalesced),
+                            .wraps_before = static_cast<std::uint32_t>(step.wraps),
+                            .wraps_after = 0U,
+                            .loop_period = static_cast<std::uint32_t>(p),
+                            .sign = span_sign,
+                            .sign_after = span_sign,
+                        };
+                        static_cast<void>(slot.spans.try_push(span));
+                        const std::size_t tile_frames = (kChunkFrames / p) * p;
+                        for (std::size_t dst = p; dst < tile_frames; dst += p) {
+                            std::copy_n(frames_.data(), p, frames_.data() + dst);
+                        }
+                        std::size_t pushed_total = 0;
+                        while (pushed_total < total_coalesced) {
+                            const std::size_t chunk =
+                                std::min(tile_frames, total_coalesced - pushed_total);
+                            const std::size_t pushed =
+                                slot.ring.push(std::span<const Frame>(frames_.data(), chunk));
+                            pushed_total += pushed;
+                            if (pushed < chunk) {
+                                break;
+                            }
+                        }
+                        slot.frames_written.fetch_add(pushed_total, std::memory_order_release);
+                        total_pushed += pushed_total;
+                        offset_ = span_start_pos;
+                        sign_ = span_sign;
+                        continue;
+                    }
+                }
                 std::int64_t next_pos = offset_;
                 std::int8_t next_sign = sign_;
-                auto wraps = static_cast<std::uint32_t>(step.wraps);
+                const auto leading_wraps = static_cast<std::uint32_t>(step.wraps);
+                std::uint32_t trailing_wraps = 0U;
                 if (!short_read && loop_mode_ != LoopMode::Disabled && loop_end_ > loop_begin_) {
                     const WavCursorStep peek =
                         wav_next_step(offset_, sign_, len, loop_mode_, loop_begin_, loop_end_, 1);
                     if (!peek.eof && peek.wraps > 0) {
-                        wraps += static_cast<std::uint32_t>(peek.wraps);
+                        trailing_wraps = static_cast<std::uint32_t>(peek.wraps);
                         next_pos = peek.next_offset;
                         next_sign = peek.next_sign;
                         offset_ = peek.next_offset;
@@ -934,7 +1236,9 @@ private:
                     .pos_frame = span_start_pos,
                     .pos_after = next_pos,
                     .count = static_cast<std::uint32_t>(got_total),
-                    .wraps_after = wraps,
+                    .wraps_before = leading_wraps,
+                    .wraps_after = trailing_wraps,
+                    .loop_period = 0U,
                     .sign = span_sign,
                     .sign_after = next_sign,
                 };
@@ -951,6 +1255,46 @@ private:
             }
         }
         return total_pushed;
+    }
+
+    bool begin_loop_seek_locked(ma_uint64 safe_loop_frame, bool async_seek, bool& out_started_inc) {
+        out_started_inc = false;
+        const auto target = static_cast<std::int64_t>(safe_loop_frame);
+        if (target == 0) {
+            return reopen_decoder_at_zero();
+        }
+        if (sound_->format == Sound::Format::Vorbis ||
+            (sound_->format == Sound::Format::Mp3 && async_seek)) {
+            if (decoder_pos_ < 0 || target < decoder_pos_) {
+                if (!reopen_decoder_at_zero()) {
+                    return false;
+                }
+            }
+            if (decoder_pos_ < target) {
+                seek_target_ = target;
+                seeking_ = true;
+                loop_seeking_ = true;
+                has_incomplete_seek_.store(true, std::memory_order_release);
+                out_started_inc = true;
+            }
+            return true;
+        }
+        return decoder_.seek_frame(safe_loop_frame);
+    }
+
+    bool finish_loop_seek_sync_locked(Slot& slot) {
+        while (seeking_ && !closed_.load(std::memory_order_acquire)) {
+            if (!advance_seek_locked(kSeekChunkFrames * 64, false)) {
+                decoder_eof_ = true;
+                slot.eof.store(true, std::memory_order_release);
+                loop_seeking_ = false;
+                has_incomplete_seek_.store(false, std::memory_order_release);
+                return false;
+            }
+        }
+        loop_seeking_ = seeking_;
+        has_incomplete_seek_.store(seeking_, std::memory_order_release);
+        return !loop_seeking_;
     }
 
     std::size_t decode_compressed_locked(Slot& slot, std::size_t target_level,
@@ -1012,22 +1356,9 @@ private:
                     decoder_pos_ += faded;
                     std::fill(loop_fade_.begin() + faded, loop_fade_.end(), Frame{});
                     loop_fade_remaining_ = 0;
-                    bool seek_ok = true;
                     bool started_inc_seek = false;
-                    if (sound_->format == Sound::Format::Vorbis &&
-                        safe_loop_frame <
-                            static_cast<ma_uint64>(std::max<std::int64_t>(decoder_pos_, 0))) {
-                        if (!reopen_decoder_at_zero()) {
-                            seek_ok = false;
-                        } else if (safe_loop_frame > 0) {
-                            seek_target_ = static_cast<std::int64_t>(safe_loop_frame);
-                            seeking_ = true;
-                            loop_seeking_ = true;
-                            started_inc_seek = true;
-                        }
-                    } else {
-                        seek_ok = decoder_.seek_frame(safe_loop_frame);
-                    }
+                    const bool seek_ok =
+                        begin_loop_seek_locked(safe_loop_frame, yield_to_seek, started_inc_seek);
                     if (!seek_ok) {
                         seek_failed = true;
                     } else {
@@ -1043,7 +1374,9 @@ private:
                     .pos_frame = span_start,
                     .pos_after = pos_after,
                     .count = static_cast<std::uint32_t>(got),
+                    .wraps_before = 0U,
                     .wraps_after = wraps_after,
+                    .loop_period = 0U,
                     .sign = 1,
                     .sign_after = 1,
                 };
@@ -1062,14 +1395,7 @@ private:
                     if (yield_to_seek) {
                         break;
                     }
-                    if (!advance_seek_locked(kSeekChunkFrames * 64, false)) {
-                        decoder_eof_ = true;
-                        slot.eof.store(true, std::memory_order_release);
-                        loop_seeking_ = false;
-                        break;
-                    }
-                    loop_seeking_ = seeking_;
-                    if (loop_seeking_) {
+                    if (!finish_loop_seek_sync_locked(slot)) {
                         break;
                     }
                 }
@@ -1081,22 +1407,9 @@ private:
                 break;
             }
             if (use_loop && ++zero_retries <= kMaxZeroProgressRetries) {
-                bool seek_ok = true;
                 bool started_inc_seek = false;
-                if (sound_->format == Sound::Format::Vorbis &&
-                    safe_loop_frame <
-                        static_cast<ma_uint64>(std::max<std::int64_t>(decoder_pos_, 0))) {
-                    if (!reopen_decoder_at_zero()) {
-                        seek_ok = false;
-                    } else if (safe_loop_frame > 0) {
-                        seek_target_ = static_cast<std::int64_t>(safe_loop_frame);
-                        seeking_ = true;
-                        loop_seeking_ = true;
-                        started_inc_seek = true;
-                    }
-                } else {
-                    seek_ok = decoder_.seek_frame(safe_loop_frame);
-                }
+                const bool seek_ok =
+                    begin_loop_seek_locked(safe_loop_frame, yield_to_seek, started_inc_seek);
                 if (seek_ok) {
                     if (!started_inc_seek) {
                         decoder_pos_ = static_cast<std::int64_t>(safe_loop_frame);
@@ -1106,7 +1419,9 @@ private:
                         .pos_frame = static_cast<std::int64_t>(safe_loop_frame),
                         .pos_after = static_cast<std::int64_t>(safe_loop_frame),
                         .count = 0,
+                        .wraps_before = 0U,
                         .wraps_after = 1U,
+                        .loop_period = 0U,
                         .sign = 1,
                         .sign_after = 1,
                     };
@@ -1115,14 +1430,7 @@ private:
                         if (yield_to_seek) {
                             break;
                         }
-                        if (!advance_seek_locked(kSeekChunkFrames * 64, false)) {
-                            decoder_eof_ = true;
-                            slot.eof.store(true, std::memory_order_release);
-                            loop_seeking_ = false;
-                            break;
-                        }
-                        loop_seeking_ = seeking_;
-                        if (loop_seeking_) {
+                        if (!finish_loop_seek_sync_locked(slot)) {
                             break;
                         }
                     }
@@ -1153,36 +1461,37 @@ private:
 
     std::array<Slot, 3> slots_;
     std::atomic<std::uint64_t> published_{0};
-    std::atomic<std::uint32_t> rt_busy_slot_{kNoSlot};
-    std::atomic<bool> closed_{false};
-    std::atomic<bool> closed_for_play_{true};
-    std::atomic<bool> async_{false};
-    std::atomic<std::uint32_t> seek_waiters_{0};
     std::atomic<std::uint64_t> req_seek_gen_{0};
     std::atomic<std::int64_t> req_seek_frame_{0};
-
-    std::mutex decode_mutex_;
-    StreamDecoder decoder_;
-    int channels_ = 0;
-    int rate_ = 0;
-    bool integer_pcm_ = false;
-    bool decoder_eof_ = false;
-    bool io_error_ = false;
-    bool seeking_ = false;
-    bool loop_seeking_ = false;
+    std::atomic<std::uint64_t> error_gen_{0};
     std::uint64_t applied_req_gen_ = 0;
-    std::uint32_t active_seek_idx_ = 0;
     Slot* active_seek_slot_ = nullptr;
     std::int64_t seek_target_ = 0;
     std::int64_t offset_ = 0;
     std::int64_t decoder_pos_ = -1;
     std::uint64_t frames_decoded_ = 0;
-    std::int8_t sign_ = 1;
-    std::array<Frame, kFadeSize> loop_fade_{};
+    std::mutex decode_mutex_;
+    StreamDecoder decoder_;
+    std::atomic<std::uint32_t> rt_busy_slot_{kNoSlot};
+    std::atomic<std::uint32_t> seek_waiters_{0};
+    int channels_ = 0;
+    int rate_ = 0;
+    std::uint32_t active_seek_idx_ = 0;
     int loop_fade_remaining_ = kFadeSize;
+    std::array<Frame, kFadeSize> loop_fade_{};
     std::array<float, kChunkFrames * 2> floats_{};
     std::array<std::int32_t, kChunkFrames * 2> ints_{};
     std::array<Frame, kChunkFrames> frames_{};
+    std::atomic<bool> closed_{false};
+    std::atomic<bool> closed_for_play_{true};
+    std::atomic<bool> async_{false};
+    std::atomic<bool> has_incomplete_seek_{false};
+    bool integer_pcm_ = false;
+    bool decoder_eof_ = false;
+    bool io_error_ = false;
+    bool seeking_ = false;
+    bool loop_seeking_ = false;
+    std::int8_t sign_ = 1;
 };
 #ifdef _MSC_VER
 #pragma warning(pop)

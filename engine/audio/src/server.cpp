@@ -1856,6 +1856,28 @@ std::size_t Server::streaming_buffer_bytes() const noexcept {
     return total;
 }
 
+std::size_t Server::streaming_voice_count() const noexcept {
+    if (impl_ == nullptr) {
+        return 0;
+    }
+    std::size_t count = 0;
+    if (real_time()) {
+        for (const auto& shadow : impl_->voice_shadows) {
+            if (shadow.id != 0 && shadow.playback != nullptr &&
+                shadow.playback->buffer_bytes() > 0) {
+                ++count;
+            }
+        }
+        return count;
+    }
+    for (const Impl::Node* node : impl_->playbacks) {
+        if (node != nullptr && node->playback != nullptr && node->playback->buffer_bytes() > 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 bool Server::set_speaker_mode(SpeakerMode speakers) {
     if (speakers == speaker_mode()) {
         return true;
