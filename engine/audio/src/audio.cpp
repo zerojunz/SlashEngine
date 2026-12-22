@@ -48,6 +48,7 @@ struct PlayerState {
     std::string stream_path;
     std::string error;
     std::vector<Server::PlaybackId> voices;
+    std::vector<Server::PlaybackId> pre_ended;
     std::vector<std::pair<Server::PlaybackId, ClipChange>> pending_changes;
     bool known = false;
     bool playing = false;
@@ -414,6 +415,8 @@ struct State {
             server = std::make_unique<Server>(std::max(settings.mix_rate, 8000), speakers());
             for (auto& [key, player] : players) {
                 player.voices.clear();
+                player.pre_ended.clear();
+                player.pending_changes.clear();
                 player.track_voice.reset();
             }
             track_streams.clear();
@@ -538,6 +541,7 @@ void discard_voice(Server& server, PlayerState& player, Server::PlaybackId id) {
     server.stop(id);
     server.discard_clip_changes(id);
     std::erase_if(player.pending_changes, [id](const auto& entry) { return entry.first == id; });
+    std::erase(player.pre_ended, id);
 }
 
 void stop_all(Server& server, PlayerState& player) {
@@ -547,6 +551,7 @@ void stop_all(Server& server, PlayerState& player) {
     }
     player.voices.clear();
     player.pending_changes.clear();
+    player.pre_ended.clear();
 }
 
 void drain_player_clips(Server& server, PlayerState& player) {
@@ -1644,28 +1649,25 @@ void play_videos(State& state, world::World& world) {
 }
 
 void run(State& state, world::World& world, double tick_seconds) {
-    std::map<std::string, std::size_t, std::less<>> pre_ended;
-    auto prune_finished = [&](PlayerState& player, const std::string& key) {
+    auto prune_finished = [&](PlayerState& player) {
         drain_player_clips(*state.server, player);
-        const auto ended = std::erase_if(player.voices, [&](Server::PlaybackId id) {
+        std::erase_if(player.voices, [&](Server::PlaybackId id) {
             const Server::VoiceState vs = state.server->voice_state(id);
             const bool done =
                 vs != Server::VoiceState::Active && vs != Server::VoiceState::Paused &&
                 vs != Server::VoiceState::Stopping && vs != Server::VoiceState::Retiring;
             if (done) {
                 state.server->release_retained_id(id);
+                player.pre_ended.push_back(id);
             }
             return done;
         });
-        if (ended > 0) {
-            pre_ended[key] += ended;
-        }
     };
     if (state.server->real_time()) {
         state.server->pump_events();
         state.drain_history();
         for (auto& [key, player] : state.players) {
-            prune_finished(player, key);
+            prune_finished(player);
         }
     }
     state.retry_pending_settings();
@@ -1783,8 +1785,9 @@ void run(State& state, world::World& world, double tick_seconds) {
             }
             return done;
         });
-        const auto pre_it = pre_ended.find(key);
-        const std::size_t total_ended = ended + (pre_it != pre_ended.end() ? pre_it->second : 0);
+        const std::size_t pre_count = player.pre_ended.size();
+        player.pre_ended.clear();
+        const std::size_t total_ended = ended + pre_count;
         if (total_ended == 0) {
             continue;
         }

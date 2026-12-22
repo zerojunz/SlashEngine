@@ -369,6 +369,7 @@ private:
 namespace detail {
 void set_interactive_before_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_interactive_before_claim_cas_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void set_interactive_after_claim_cas_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_interactive_before_publish_claim_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_interactive_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_interactive_ctrl_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;

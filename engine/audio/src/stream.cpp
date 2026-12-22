@@ -482,6 +482,11 @@ public:
                         continue;
                     }
                     if (mixer_guard_.load(std::memory_order_seq_cst) == 0U) {
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                        if (g_generator_stage_hook != nullptr) {
+                            g_generator_stage_hook(g_generator_stage_ctx, 7);
+                        }
+#endif
                         const std::size_t c_head = rings_[slot].write_cursor();
                         const std::size_t c_tail = rings_[slot].read_cursor();
                         const std::size_t c_prev_end =
@@ -604,6 +609,10 @@ public:
             std::fill_n(buffer, frames, Frame{});
             return std::min(frames, kStoppedMixLimit);
         }
+        if ((cur & kCompactingBit) != 0U) {
+            std::fill_n(buffer, frames, Frame{});
+            return frames;
+        }
         mixer_guard_.store(cur, std::memory_order_seq_cst);
 #ifdef SLASH_AUDIO_TEST_HOOKS
         if (g_generator_stage_hook != nullptr) {
@@ -611,7 +620,7 @@ public:
         }
 #endif
         const std::uint64_t check = control_.load(std::memory_order_seq_cst);
-        if (check != cur) {
+        if ((check & kCompactingBit) != 0U || check != cur) {
             mixer_guard_.store(0, std::memory_order_release);
             std::fill_n(buffer, frames, Frame{});
             if ((check & kActiveBit) == 0U) {
@@ -656,7 +665,9 @@ public:
                 clear_resample_state();
             } else if (range.action == PrimeAction::PrimeRange) {
                 std::size_t tail = rings_[pinned_slot_].read_cursor();
-                if (tail < range.end) {
+                if (range.begin == range.end) {
+                    clear_resample_state();
+                } else if (tail < range.end) {
                     while (tail < range.begin) {
                         const std::size_t chunk =
                             std::min<std::size_t>(kPrimeCap, range.begin - tail);
@@ -761,9 +772,16 @@ protected:
             g_generator_mix_hook(g_generator_mix_ctx, ring.available_read());
         }
 #endif
-        const std::size_t want =
+        std::size_t want =
             priming_ ? std::min<std::size_t>(static_cast<std::size_t>(frames), prime_limit_)
                      : static_cast<std::size_t>(frames);
+        if (!priming_) {
+            const std::size_t tail = ring.read_cursor();
+            const std::size_t pe = prime_end_[pinned_slot_].load(std::memory_order_acquire);
+            if (pe > tail && pe - tail < want) {
+                want = pe - tail;
+            }
+        }
         const std::size_t got = ring.pop(std::span<Frame>(buffer, want));
         if (priming_) {
             if (got < static_cast<std::size_t>(frames)) {

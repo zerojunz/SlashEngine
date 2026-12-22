@@ -79,6 +79,8 @@ thread_local void (*g_interactive_before_exchange_hook)(void*) = nullptr;
 thread_local void* g_interactive_before_exchange_ctx = nullptr;
 thread_local void (*g_interactive_before_claim_cas_hook)(void*) = nullptr;
 thread_local void* g_interactive_before_claim_cas_ctx = nullptr;
+thread_local void (*g_interactive_after_claim_cas_hook)(void*) = nullptr;
+thread_local void* g_interactive_after_claim_cas_ctx = nullptr;
 thread_local void (*g_interactive_before_publish_claim_hook)(void*) = nullptr;
 thread_local void* g_interactive_before_publish_claim_ctx = nullptr;
 thread_local void (*g_interactive_exchange_hook)(void*) = nullptr;
@@ -93,41 +95,27 @@ thread_local void (*g_interactive_query_hook)(void*) = nullptr;
 thread_local void* g_interactive_query_ctx = nullptr;
 #endif
 
-constexpr std::uint64_t kClaimedBit = std::uint64_t{1} << 63U;
-constexpr std::uint64_t kReqClaimedBit = std::uint64_t{1} << 32U;
-constexpr std::uint32_t kCancelCode = 1U;
-
-[[nodiscard]] constexpr std::uint64_t pack_request_word(std::uint32_t version, std::uint32_t code,
-                                                        bool claimed = false) noexcept {
-    return ((static_cast<std::uint64_t>(version) & 0x7FFFFFFFU) << 33U) |
-           (claimed ? kReqClaimedBit : 0U) | static_cast<std::uint64_t>(code);
+[[nodiscard]] constexpr std::uint64_t
+pack_switch_state(std::uint32_t version, std::uint16_t claimed, std::uint16_t pending) noexcept {
+    return (static_cast<std::uint64_t>(version) << 32U) |
+           (static_cast<std::uint64_t>(claimed) << 16U) | static_cast<std::uint64_t>(pending);
 }
 
-[[nodiscard]] constexpr std::uint32_t req_version(std::uint64_t word) noexcept {
-    return static_cast<std::uint32_t>(word >> 33U);
+[[nodiscard]] constexpr std::uint32_t switch_version(std::uint64_t state) noexcept {
+    return static_cast<std::uint32_t>(state >> 32U);
 }
 
-[[nodiscard]] constexpr bool req_claimed(std::uint64_t word) noexcept {
-    return (word & kReqClaimedBit) != 0U;
+[[nodiscard]] constexpr std::uint16_t switch_claimed(std::uint64_t state) noexcept {
+    return static_cast<std::uint16_t>((state >> 16U) & 0xFFFFU);
 }
 
-[[nodiscard]] constexpr std::uint32_t req_code(std::uint64_t word) noexcept {
-    return static_cast<std::uint32_t>(word & 0xFFFFFFFFU);
+[[nodiscard]] constexpr std::uint16_t switch_pending(std::uint64_t state) noexcept {
+    return static_cast<std::uint16_t>(state & 0xFFFFU);
 }
 
-[[nodiscard]] constexpr std::uint64_t pack_claimed_word(std::uint32_t version,
-                                                        int clip_index) noexcept {
-    return kClaimedBit | ((static_cast<std::uint64_t>(version) & 0x7FFFFFFFU) << 32U) |
-           static_cast<std::uint64_t>(static_cast<std::uint32_t>(clip_index + 2));
-}
-
-[[nodiscard]] constexpr std::uint32_t claimed_version(std::uint64_t word) noexcept {
-    return static_cast<std::uint32_t>((word >> 32U) & 0x7FFFFFFFU);
-}
-
-[[nodiscard]] constexpr int claimed_clip_index(std::uint64_t word) noexcept {
-    const auto code = static_cast<std::uint32_t>(word & 0xFFFFFFFFU);
-    return code >= 2U ? static_cast<int>(code - 2U) : -1;
+[[nodiscard]] constexpr std::uint32_t next_switch_version(std::uint64_t state) noexcept {
+    const std::uint32_t next = switch_version(state) + 1U;
+    return next == 0U ? 1U : next;
 }
 
 [[nodiscard]] constexpr std::uint64_t pack_playlist_event(int index, int from) noexcept {
@@ -674,7 +662,15 @@ public:
         playback_current_ = -1;
         queued_ = -1;
         claiming_switch_ = false;
-        claimed_word_.store(0U, std::memory_order_seq_cst);
+        std::uint64_t s = switch_state_.load(std::memory_order_seq_cst);
+        while (switch_claimed(s) != 0U) {
+            const std::uint64_t next =
+                pack_switch_state(next_switch_version(s), 0U, switch_pending(s));
+            if (switch_state_.compare_exchange_weak(s, next, std::memory_order_seq_cst,
+                                                    std::memory_order_seq_cst)) {
+                break;
+            }
+        }
         publish_query_state();
     }
 
@@ -688,59 +684,82 @@ public:
     }
 
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
-        const std::uint32_t applied = last_applied_version_.load(std::memory_order_relaxed);
-        const std::uint64_t req_hint = latest_request_.load(std::memory_order_acquire);
-        if (req_version(req_hint) != applied) {
+        constexpr int kMaxClearAttempts = 8;
+        const std::uint64_t s_hint = switch_state_.load(std::memory_order_acquire);
+        if (switch_claimed(s_hint) != 0U || switch_pending(s_hint) != 0U) {
 #ifdef SLASH_AUDIO_TEST_HOOKS
             if (g_interactive_before_exchange_hook != nullptr) {
                 g_interactive_before_exchange_hook(g_interactive_before_exchange_ctx);
             }
 #endif
-            std::uint64_t req = latest_request_.load(std::memory_order_seq_cst);
-            const std::uint32_t rver = req_version(req);
-            if (rver != applied) {
-                const std::uint32_t code = req_code(req);
-                if (code >= 2U && !req_claimed(req)) {
-                    const std::uint64_t claimed_req = pack_request_word(rver, code, true);
+            std::uint64_t s = switch_state_.load(std::memory_order_seq_cst);
+            if (switch_claimed(s) != 0U) {
+                for (int attempt = 0; attempt < kMaxClearAttempts; ++attempt) {
+                    if (switch_claimed(s) == 0U) {
+                        break;
+                    }
+                    const std::uint64_t cleared =
+                        pack_switch_state(next_switch_version(s), 0U, switch_pending(s));
+                    if (switch_state_.compare_exchange_strong(s, cleared, std::memory_order_seq_cst,
+                                                              std::memory_order_seq_cst)) {
+                        s = cleared;
+                        break;
+                    }
+                }
+            }
+            const std::uint16_t pending = switch_pending(s);
+            if (switch_claimed(s) == 0U && pending != 0U) {
+                const std::uint64_t claimed_state =
+                    pack_switch_state(next_switch_version(s), pending, 0U);
 #ifdef SLASH_AUDIO_TEST_HOOKS
-                    if (g_interactive_before_claim_cas_hook != nullptr) {
-                        g_interactive_before_claim_cas_hook(g_interactive_before_claim_cas_ctx);
+                if (g_interactive_before_claim_cas_hook != nullptr) {
+                    g_interactive_before_claim_cas_hook(g_interactive_before_claim_cas_ctx);
+                }
+#endif
+                if (switch_state_.compare_exchange_strong(
+                        s, claimed_state, std::memory_order_seq_cst, std::memory_order_seq_cst)) {
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                    if (g_interactive_after_claim_cas_hook != nullptr) {
+                        g_interactive_after_claim_cas_hook(g_interactive_after_claim_cas_ctx);
                     }
 #endif
-                    if (latest_request_.compare_exchange_strong(req, claimed_req,
-                                                                std::memory_order_seq_cst,
-                                                                std::memory_order_seq_cst)) {
-                        const auto target = static_cast<int>(code - 2U);
-                        claiming_switch_ = true;
-                        claimed_word_.store(pack_claimed_word(rver, target),
-                                            std::memory_order_seq_cst);
+                    const auto target = static_cast<int>(pending) - 1;
+                    claiming_switch_ = true;
 #ifdef SLASH_AUDIO_TEST_HOOKS
-                        if (g_interactive_before_publish_claim_hook != nullptr) {
-                            g_interactive_before_publish_claim_hook(
-                                g_interactive_before_publish_claim_ctx);
-                        }
-#endif
-                        publish_query_state();
-#ifdef SLASH_AUDIO_TEST_HOOKS
-                        if (g_interactive_exchange_hook != nullptr) {
-                            g_interactive_exchange_hook(g_interactive_exchange_ctx);
-                        }
-#endif
-                        if (target >= 0 && target != heading()) {
-                            queue(target, false);
-                        }
-#ifdef SLASH_AUDIO_TEST_HOOKS
-                        if (g_interactive_post_queue_hook != nullptr) {
-                            g_interactive_post_queue_hook(g_interactive_post_queue_ctx);
-                        }
-#endif
-                        claiming_switch_ = false;
-                        publish_query_state();
-                        last_applied_version_.store(rver, std::memory_order_seq_cst);
-                        claimed_word_.store(0U, std::memory_order_seq_cst);
+                    if (g_interactive_before_publish_claim_hook != nullptr) {
+                        g_interactive_before_publish_claim_hook(
+                            g_interactive_before_publish_claim_ctx);
                     }
-                } else if (code < 2U) {
-                    last_applied_version_.store(rver, std::memory_order_seq_cst);
+#endif
+                    publish_query_state();
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                    if (g_interactive_exchange_hook != nullptr) {
+                        g_interactive_exchange_hook(g_interactive_exchange_ctx);
+                    }
+#endif
+                    if (target >= 0 && target != heading()) {
+                        queue(target, false);
+                    }
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                    if (g_interactive_post_queue_hook != nullptr) {
+                        g_interactive_post_queue_hook(g_interactive_post_queue_ctx);
+                    }
+#endif
+                    claiming_switch_ = false;
+                    publish_query_state();
+                    std::uint64_t cs = claimed_state;
+                    for (int attempt = 0; attempt < kMaxClearAttempts; ++attempt) {
+                        if (switch_claimed(cs) == 0U) {
+                            break;
+                        }
+                        const std::uint64_t cleared =
+                            pack_switch_state(next_switch_version(cs), 0U, switch_pending(cs));
+                        if (switch_state_.compare_exchange_strong(cs, cleared,
+                                                                  std::memory_order_seq_cst,
+                                                                  std::memory_order_seq_cst)) {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -763,55 +782,56 @@ public:
         }
         const std::string& clip = value.as_string();
         if (clip.empty()) {
-            const std::uint32_t ver = next_req_version();
-            latest_request_.store(pack_request_word(ver, kCancelCode), std::memory_order_seq_cst);
-            return;
+            std::uint64_t s = switch_state_.load(std::memory_order_seq_cst);
+            for (;;) {
+                const std::uint64_t next =
+                    pack_switch_state(next_switch_version(s), switch_claimed(s), 0U);
+                if (switch_state_.compare_exchange_weak(s, next, std::memory_order_seq_cst,
+                                                        std::memory_order_seq_cst)) {
+                    return;
+                }
+            }
         }
         for (int i = 0; i < clip_count(); ++i) {
             if (stream_->clips[static_cast<std::size_t>(i)].name == clip) {
-                const std::uint64_t claimed = claimed_word_.load(std::memory_order_seq_cst);
-                const std::uint64_t req = latest_request_.load(std::memory_order_seq_cst);
-                const std::uint32_t applied = last_applied_version_.load(std::memory_order_seq_cst);
-#ifdef SLASH_AUDIO_TEST_HOOKS
-                if (g_interactive_between_loads_hook != nullptr) {
-                    g_interactive_between_loads_hook(g_interactive_between_loads_ctx);
-                }
-#endif
-                const std::uint64_t qs = query_state_.load(std::memory_order_seq_cst);
-#ifdef SLASH_AUDIO_TEST_HOOKS
-                if (g_interactive_ctrl_hook != nullptr) {
-                    g_interactive_ctrl_hook(g_interactive_ctrl_ctx);
-                }
-#endif
-                const std::uint32_t seen_ver = req_version(req);
-                const bool claimed_active =
-                    (claimed & kClaimedBit) != 0U || (seen_ver != applied && req_claimed(req));
-                if (!claimed_active && !unpack_query_in_flight(qs) && i == query_heading(qs)) {
-                    if (seen_ver != applied) {
-                        const std::uint32_t ver = next_req_version();
-                        std::uint64_t expected = req;
-                        const bool cancelled = latest_request_.compare_exchange_strong(
-                            expected, pack_request_word(ver, kCancelCode),
-                            std::memory_order_seq_cst, std::memory_order_seq_cst);
-                        const std::uint64_t cw = claimed_word_.load(std::memory_order_seq_cst);
-                        const bool mixer_took_req =
-                            (!cancelled && req_version(expected) == seen_ver &&
-                             req_claimed(expected)) ||
-                            ((cw & kClaimedBit) != 0U && claimed_version(cw) == seen_ver) ||
-                            last_applied_version_.load(std::memory_order_seq_cst) == seen_ver;
-                        if (mixer_took_req) {
-                            const std::uint32_t ver2 = next_req_version();
-                            latest_request_.store(
-                                pack_request_word(ver2, static_cast<std::uint32_t>(i + 2)),
-                                std::memory_order_seq_cst);
-                        }
-                    }
+                if (i >= 65535) {
                     return;
                 }
-                const std::uint32_t ver = next_req_version();
-                latest_request_.store(pack_request_word(ver, static_cast<std::uint32_t>(i + 2)),
-                                      std::memory_order_seq_cst);
-                return;
+                const auto code = static_cast<std::uint16_t>(i + 1);
+                std::uint64_t s = switch_state_.load(std::memory_order_seq_cst);
+                for (;;) {
+                    const std::uint16_t claimed = switch_claimed(s);
+                    const std::uint16_t pending = switch_pending(s);
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                    if (g_interactive_between_loads_hook != nullptr) {
+                        g_interactive_between_loads_hook(g_interactive_between_loads_ctx);
+                    }
+#endif
+                    const std::uint64_t qs = query_state_.load(std::memory_order_seq_cst);
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                    if (g_interactive_ctrl_hook != nullptr) {
+                        g_interactive_ctrl_hook(g_interactive_ctrl_ctx);
+                    }
+#endif
+                    if (claimed == 0U && !unpack_query_in_flight(qs) && i == query_heading(qs)) {
+                        if (pending == 0U) {
+                            return;
+                        }
+                        const std::uint64_t next =
+                            pack_switch_state(next_switch_version(s), 0U, 0U);
+                        if (switch_state_.compare_exchange_weak(s, next, std::memory_order_seq_cst,
+                                                                std::memory_order_seq_cst)) {
+                            return;
+                        }
+                        continue;
+                    }
+                    const std::uint64_t next =
+                        pack_switch_state(next_switch_version(s), claimed, code);
+                    if (switch_state_.compare_exchange_weak(s, next, std::memory_order_seq_cst,
+                                                            std::memory_order_seq_cst)) {
+                        return;
+                    }
+                }
             }
         }
     }
@@ -821,40 +841,38 @@ public:
             return {};
         }
         for (int attempt = 0; attempt < 4; ++attempt) {
-            const std::uint64_t claimed = claimed_word_.load(std::memory_order_seq_cst);
+            const std::uint64_t s = switch_state_.load(std::memory_order_seq_cst);
 #ifdef SLASH_AUDIO_TEST_HOOKS
             if (g_interactive_query_hook != nullptr) {
                 g_interactive_query_hook(g_interactive_query_ctx);
             }
 #endif
-            const std::uint64_t req = latest_request_.load(std::memory_order_seq_cst);
-            const std::uint32_t applied = last_applied_version_.load(std::memory_order_seq_cst);
             const std::uint64_t qs = query_state_.load(std::memory_order_seq_cst);
-            const std::uint32_t rver = req_version(req);
-            const std::uint32_t rcode = req_code(req);
-            if ((claimed & kClaimedBit) != 0U) {
-                if (claimed_word_.load(std::memory_order_seq_cst) != claimed ||
-                    latest_request_.load(std::memory_order_seq_cst) != req ||
-                    last_applied_version_.load(std::memory_order_seq_cst) != applied) {
+            const std::uint16_t pending = switch_pending(s);
+            const std::uint16_t claimed = switch_claimed(s);
+            if (claimed != 0U) {
+                if (switch_state_.load(std::memory_order_seq_cst) != s) {
                     continue;
                 }
-                if (rver != applied && rver != claimed_version(claimed) && rcode >= 2U) {
-                    return clip_name_value(static_cast<int>(rcode - 2U));
+                if (pending != 0U) {
+                    return clip_name_value(static_cast<int>(pending) - 1);
                 }
-                return clip_name_value(claimed_clip_index(claimed));
+                return clip_name_value(static_cast<int>(claimed) - 1);
             }
-            if (rver != applied && rcode >= 2U) {
-                return clip_name_value(static_cast<int>(rcode - 2U));
+            if (pending != 0U) {
+                return clip_name_value(static_cast<int>(pending) - 1);
             }
             return clip_name_value(query_heading(qs));
         }
-        const std::uint64_t req = latest_request_.load(std::memory_order_seq_cst);
-        const std::uint32_t applied = last_applied_version_.load(std::memory_order_seq_cst);
+        const std::uint64_t s = switch_state_.load(std::memory_order_seq_cst);
         const std::uint64_t qs = query_state_.load(std::memory_order_seq_cst);
-        const std::uint32_t rver = req_version(req);
-        const std::uint32_t rcode = req_code(req);
-        if (rver != applied && rcode >= 2U) {
-            return clip_name_value(static_cast<int>(rcode - 2U));
+        const std::uint16_t pending = switch_pending(s);
+        if (pending != 0U) {
+            return clip_name_value(static_cast<int>(pending) - 1);
+        }
+        const std::uint16_t claimed = switch_claimed(s);
+        if (claimed != 0U) {
+            return clip_name_value(static_cast<int>(claimed) - 1);
         }
         return clip_name_value(query_heading(qs));
     }
@@ -928,18 +946,8 @@ private:
                    : json::Value("");
     }
     void publish_query_state() noexcept {
-        const std::uint64_t cw = claimed_word_.load(std::memory_order_relaxed);
-        const int cc = (cw & kClaimedBit) != 0U ? claimed_clip_index(cw) : -1;
-        query_state_.store(pack_query_state(playback_current_, queued_, claiming_switch_, cc),
+        query_state_.store(pack_query_state(playback_current_, queued_, claiming_switch_),
                            std::memory_order_seq_cst);
-    }
-    [[nodiscard]] std::uint32_t next_req_version() noexcept {
-        std::uint32_t ver =
-            (req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U) & 0x7FFFFFFFU;
-        if (ver == 0U) {
-            ver = (req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U) & 0x7FFFFFFFU;
-        }
-        return ver;
     }
 
     void queue(int to_clip, bool is_auto_advance) {
@@ -1245,13 +1253,10 @@ private:
     int playback_current_ = -1;
     int queued_ = -1;
     bool claiming_switch_ = false;
-    std::atomic<std::uint64_t> claimed_word_{0};
+    std::atomic<std::uint64_t> switch_state_{0};
     std::atomic<std::uint64_t> query_state_{pack_query_state(-1, -1)};
     std::atomic<bool> active_{false};
     int return_memory_ = -1;
-    std::atomic<std::uint32_t> req_version_{0};
-    std::atomic<std::uint32_t> last_applied_version_{0};
-    std::atomic<std::uint64_t> latest_request_{0};
     std::int64_t mixed_frames_ = 0;
     LatestEventRing<kMaxChanges> changes_;
 };
@@ -1282,6 +1287,10 @@ void set_interactive_before_exchange_hook_for_testing(void (*fn)(void*), void* c
 void set_interactive_before_claim_cas_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_interactive_before_claim_cas_hook = fn;
     g_interactive_before_claim_cas_ctx = ctx;
+}
+void set_interactive_after_claim_cas_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
+    g_interactive_after_claim_cas_hook = fn;
+    g_interactive_after_claim_cas_ctx = ctx;
 }
 void set_interactive_before_publish_claim_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_interactive_before_publish_claim_hook = fn;
