@@ -2292,6 +2292,124 @@ TEST_CASE("UI layout cache tracks expired themes, missing files, recreated made 
     CHECK(after_l10n->labels.at(label).source == "Greetings!");
 }
 
+TEST_CASE("UI layout cache invalidates when expired failed-reload theme is reacquired") {
+    MemoryFiles files;
+    bool fail_once = false;
+    asset::FileSource src = files.source();
+    const auto base_read = src.read;
+    src.read = [base_read, &fail_once](std::string_view path) -> slash::Result<std::string> {
+        if (path == "themes/live.theme.json" && fail_once) {
+            fail_once = false;
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "transient read failure");
+        }
+        return base_read(path);
+    };
+
+    asset::Assets assets(std::move(src));
+    world::ComponentRegistry components;
+    world::World world(components);
+    world::register_builtin_components(components);
+    ui::install(world, assets, {.viewport = {240.0F, 120.0F}, .theme = "themes/live.theme.json"});
+
+    files.put("themes/live.theme.json",
+              R"({"format": 1, "types": {"Label": {"font_sizes": {"font_size": 12}}}})");
+    const auto parsed = json::parse(R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                                   "offset_right": 200, "offset_bottom": 40},
+                                        "Label": {"text": "Theme"}})");
+    REQUIRE(parsed.ok());
+    const entt::entity label = world.create("label").value();
+    for (const auto& [name, fields] : parsed.value().as_object()) {
+        std::string path;
+        auto assigned = components.find(name)->assign(world, label, fields, path);
+        REQUIRE_MESSAGE(assigned.ok(), assigned.error().message);
+    }
+    auto* f = ui::fonts(world);
+
+    float h12 = 0.0F;
+    {
+        auto held = assets.load<ui::Theme>("themes/live.theme.json");
+        REQUIRE(held.ok());
+        const auto first = ui::cached_layout(world, *f, {240.0F, 120.0F});
+        h12 = first->labels.at(label).text.metrics.height();
+
+        files.put("themes/live.theme.json",
+                  R"({"format": 1, "types": {"Label": {"font_sizes": {"font_size": 28}}}})");
+        fail_once = true;
+        const auto changes = assets.poll();
+        REQUIRE_FALSE(fail_once);
+        REQUIRE(changes.size() == 1);
+        CHECK_FALSE(changes[0].error.empty());
+
+        const auto retained = ui::cached_layout(world, *f, {240.0F, 120.0F});
+        CHECK(retained->labels.at(label).text.metrics.height() == doctest::Approx(h12));
+    }
+
+    const ui::Layout fresh_reacquire = ui::layout(world, *f, {240.0F, 120.0F});
+    const float h28 = fresh_reacquire.labels.at(label).text.metrics.height();
+    CHECK(h28 > h12);
+
+    const std::uint64_t rev_after_reacquire = assets.revision();
+    const std::uint64_t rebuilds_before_poll = ui::layout_rebuilds(world);
+    CHECK(assets.poll().empty());
+    CHECK(assets.revision() == rev_after_reacquire);
+
+    const auto cached_after_poll = ui::cached_layout(world, *f, {240.0F, 120.0F});
+    const ui::Layout fresh_after_poll = ui::layout(world, *f, {240.0F, 120.0F});
+    CHECK(ui::layout_rebuilds(world) == rebuilds_before_poll + 1);
+    CHECK(cached_after_poll->labels.at(label).text.metrics.height() == doctest::Approx(h28));
+    CHECK(cached_after_poll->labels.at(label).text.metrics.height() ==
+          doctest::Approx(fresh_after_poll.labels.at(label).text.metrics.height()));
+}
+
+TEST_CASE("Localization tracks moved asset stores and survives store destruction") {
+    Scene scene;
+    MemoryFiles l10n_files;
+    l10n_files.put("l10n/a.csv", "keys,en\nGREET,Hello\n");
+    l10n_files.put("l10n/b.csv", "keys,en\nFAREWELL,Bye\n");
+
+    auto orig_store = std::make_unique<asset::Assets>(l10n_files.source());
+    l10n::install(scene.world, *orig_store, {.translations = {"l10n/a.csv", "l10n/b.csv"}}, "en");
+    ui::set_viewport(scene.world, {240.0F, 120.0F});
+    const entt::entity label =
+        scene.create("label", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                             "offset_right": 200, "offset_bottom": 40},
+                                  "Label": {"text": "GREET"}})");
+    auto* f = ui::fonts(scene.world);
+    const auto first = ui::cached_layout(scene.world, *f, {240.0F, 120.0F});
+    CHECK(first->labels.at(label).source == "Hello");
+
+    auto moved_store = std::make_unique<asset::Assets>(std::move(*orig_store));
+    CHECK(orig_store->revision() == 0);
+    CHECK(orig_store->revision_token() == nullptr);
+
+    const std::uint64_t l10n_rev_before = l10n::revision(scene.world);
+    const std::uint64_t rebuilds_before = ui::layout_rebuilds(scene.world);
+    l10n_files.put("l10n/a.csv", "keys,en\nGREET,Howdy\n");
+    (void)moved_store->poll();
+    CHECK(l10n::revision(scene.world) > l10n_rev_before);
+    CHECK(l10n::tr(scene.world, "GREET") == "Howdy");
+    CHECK(l10n::tr(scene.world, "FAREWELL") == "Bye");
+    const auto after_move_reload = ui::cached_layout(scene.world, *f, {240.0F, 120.0F});
+    CHECK(ui::layout_rebuilds(scene.world) == rebuilds_before + 1);
+    CHECK(after_move_reload->labels.at(label).source == "Howdy");
+
+    orig_store.reset();
+    l10n_files.put("l10n/a.csv", "keys,en\nGREET,Ahoy\n");
+    (void)moved_store->poll();
+    CHECK(l10n::tr(scene.world, "GREET") == "Ahoy");
+    const auto after_orig_destroyed = ui::cached_layout(scene.world, *f, {240.0F, 120.0F});
+    CHECK(after_orig_destroyed->labels.at(label).source == "Ahoy");
+
+    moved_store.reset();
+    const std::uint64_t final_rev = l10n::revision(scene.world);
+    const std::uint64_t final_rebuilds = ui::layout_rebuilds(scene.world);
+    CHECK(l10n::tr(scene.world, "GREET") == "Ahoy");
+    CHECK(l10n::revision(scene.world) == final_rev);
+    const auto after_all_destroyed = ui::cached_layout(scene.world, *f, {240.0F, 120.0F});
+    CHECK(ui::layout_rebuilds(scene.world) == final_rebuilds);
+    CHECK(after_all_destroyed->labels.at(label).source == "Ahoy");
+}
+
 TEST_CASE("UI layout cache tracks system fallback without rebuilding on atlas eviction") {
     Scene scene;
     ui::set_viewport(scene.world, {240.0F, 100.0F});
@@ -2311,18 +2429,28 @@ TEST_CASE("UI layout cache tracks system fallback without rebuilding on atlas ev
     REQUIRE_FALSE(shaped.value().glyphs.empty());
     const std::uint32_t face = shaped.value().glyphs[0].face;
     const std::uint32_t index = shaped.value().glyphs[0].index;
-    f->set_max_pages(2);
-    REQUIRE(f->glyph(face, index, 900).has_value());
-    REQUIRE(f->glyph(face, index, 901).has_value());
-    REQUIRE(f->pages().size() == 2);
-
+    f->set_max_pages(1);
     (void)ui::cached_layout(scene.world, *f, {240.0F, 100.0F});
     const std::uint64_t r2 = ui::layout_rebuilds(scene.world);
     const std::uint64_t gen_before = f->generation();
     const std::uint64_t shaping_before = f->shaping_generation();
-    f->set_max_pages(1);
-    REQUIRE(f->glyph(face, index, 902).has_value());
+    std::uint64_t inc0 = 0;
+    std::uint64_t inc1 = 0;
+    {
+        const text::Fonts::FramePin pin = f->pin_frame();
+        const auto g0 = f->glyph(face, index, 900);
+        REQUIRE(g0.has_value());
+        CHECK(g0->page == 0);
+        inc0 = f->pages()[0].incarnation;
+        const auto g1 = f->glyph(face, index, 901);
+        REQUIRE(g1.has_value());
+        CHECK(g1->page == 1);
+        inc1 = f->pages()[1].incarnation;
+        CHECK(inc1 != inc0);
+        CHECK(f->pages().size() == 2);
+    }
     CHECK(f->pages().size() == 1);
+    CHECK(f->pages()[0].incarnation == inc1);
     CHECK(f->generation() > gen_before);
     CHECK(f->shaping_generation() == shaping_before);
     (void)ui::cached_layout(scene.world, *f, {240.0F, 100.0F});

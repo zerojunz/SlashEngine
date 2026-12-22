@@ -125,7 +125,7 @@ Result<void> Assets::put_record(std::string_view path, entt::id_type id, detail:
         it->second.record->value = std::move(value);
         it->second.record->bytes = bytes;
         ++it->second.record->version;
-        ++revision_;
+        bump_revision();
         return {};
     }
     const std::uint64_t version = it != made_.end() ? it->second.record->version + 1 : 1;
@@ -138,7 +138,7 @@ Result<void> Assets::put_record(std::string_view path, entt::id_type id, detail:
         .bytes = bytes,
     });
     made_.insert_or_assign(std::string(path), Made{std::move(record), id});
-    ++revision_;
+    bump_revision();
     return {};
 }
 
@@ -148,7 +148,7 @@ bool Assets::drop(std::string_view path) {
         return false;
     }
     made_.erase(it);
-    ++revision_;
+    bump_revision();
     return true;
 }
 
@@ -193,7 +193,8 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
         return make_error(ErrorCode::InvalidArgument,
                           quoted(path) + " is a " + type->name + " asset, not the type asked for");
     }
-    if (const auto it = loaded_.find(loaded_key(path, type->name)); it != loaded_.end()) {
+    const std::string key = loaded_key(path, type->name);
+    if (const auto it = loaded_.find(key); it != loaded_.end()) {
         if (auto record = it->second.record.lock(); record != nullptr) {
             return record;
         }
@@ -202,7 +203,7 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
     if (const auto seen = seen_stamps_.find(file); seen != seen_stamps_.end()) {
         if (seen->second != stamp) {
             seen->second = stamp;
-            ++revision_;
+            bump_revision();
         }
     } else {
         seen_stamps_.emplace(std::string(file), stamp);
@@ -225,7 +226,14 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
         .stamp = stamp,
         .bytes = loaded.value().bytes,
     });
-    loaded_[loaded_key(path, type->name)] = LoadedEntry{.record = record};
+    if (const auto it = loaded_.find(key); it != loaded_.end()) {
+        if (it->second.retained_after_error) {
+            bump_revision();
+        }
+        it->second = LoadedEntry{.record = record};
+    } else {
+        loaded_.emplace(key, LoadedEntry{.record = record});
+    }
     return record;
 }
 
@@ -247,7 +255,7 @@ Result<std::string> Assets::read(std::string_view path, std::string_view type) {
     if (const auto seen = seen_stamps_.find(path); seen != seen_stamps_.end()) {
         if (seen->second != stamp) {
             seen->second = stamp;
-            ++revision_;
+            bump_revision();
         }
     } else {
         seen_stamps_.emplace(std::string(path), stamp);
@@ -334,7 +342,7 @@ std::vector<Assets::Change> Assets::poll() {
         changes.push_back(std::move(change));
     }
     if (bumped) {
-        ++revision_;
+        bump_revision();
     }
     std::ranges::sort(changes, {}, &Change::path);
     return changes;
@@ -357,7 +365,7 @@ void Assets::mark_changed(std::string_view path) {
         hit = true;
     }
     if (hit) {
-        ++revision_;
+        bump_revision();
     }
 }
 

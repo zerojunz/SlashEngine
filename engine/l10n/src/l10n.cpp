@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -43,8 +44,11 @@ struct State {
     mutable std::vector<Source> sources;
     std::vector<FileProblem> load_problems;
     mutable std::map<std::string, std::vector<int>, std::less<>> scores;
-    const asset::Assets* assets = nullptr;
-    mutable std::uint64_t last_assets_revision = 0;
+    struct RevisionWatch {
+        std::shared_ptr<const std::atomic<std::uint64_t>> token;
+        std::uint64_t last_revision = 0;
+    };
+    mutable std::vector<RevisionWatch> revision_watches;
     mutable std::uint64_t source_scans = 0;
     mutable std::uint64_t revision = 1;
 };
@@ -59,13 +63,38 @@ State* state_of(world::World& world) {
     return found != nullptr ? found->get() : nullptr;
 }
 
+void track_revision_token(State& state, const asset::Assets& assets) {
+    auto token = assets.revision_token();
+    if (token == nullptr) {
+        return;
+    }
+    const bool already_tracked =
+        std::ranges::any_of(state.revision_watches, [&token](const State::RevisionWatch& watch) {
+            return watch.token.get() == token.get();
+        });
+    if (already_tracked) {
+        return;
+    }
+    const std::uint64_t current = token->load(std::memory_order_acquire);
+    state.revision_watches.push_back({std::move(token), current});
+}
+
 void refresh(const State& state, bool force = false) {
-    if (!force && state.assets != nullptr) {
-        const std::uint64_t current = state.assets->revision();
-        if (current == state.last_assets_revision) {
+    if (!force && !state.revision_watches.empty()) {
+        bool any_changed = false;
+        for (State::RevisionWatch& watch : state.revision_watches) {
+            if (watch.token == nullptr) {
+                continue;
+            }
+            const std::uint64_t current = watch.token->load(std::memory_order_acquire);
+            if (current != watch.last_revision) {
+                watch.last_revision = current;
+                any_changed = true;
+            }
+        }
+        if (!any_changed) {
             return;
         }
-        state.last_assets_revision = current;
     }
     bool changed = false;
     for (Source& source : state.sources) {
@@ -284,6 +313,7 @@ void load_sources(State& state, asset::Assets& assets) {
     state.sources.clear();
     state.scores.clear();
     state.load_problems.clear();
+    state.revision_watches.clear();
     for (const std::string& path : state.settings.translations) {
         Source source;
         source.path = path;
@@ -303,9 +333,8 @@ void load_sources(State& state, asset::Assets& assets) {
             source.text = std::move(loaded).value();
         }
         state.sources.push_back(std::move(source));
+        track_revision_token(state, assets);
     }
-    state.assets = &assets;
-    state.last_assets_revision = assets.revision();
     refresh(state, true);
 }
 
