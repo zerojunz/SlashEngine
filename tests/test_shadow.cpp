@@ -415,22 +415,38 @@ TEST_CASE("GPUs draw the last positional shadow slots as the software device doe
 }
 
 TEST_CASE("omni shadows honor positional PCF softness settings") {
-    const auto count_penumbra = [](const Image& image) {
+    const auto edge_mask = [](const Image& hard_img, const Image& soft_img) {
+        std::vector<std::uint8_t> mask(std::size_t{hard_img.width} * hard_img.height, 0);
+        for (std::uint32_t y = 0; y < hard_img.height; ++y) {
+            for (std::uint32_t x = 0; x < hard_img.width; ++x) {
+                const auto h = pixel(hard_img, x, y);
+                if (h[0] > h[1] + 40) {
+                    continue;
+                }
+                const auto s = pixel(soft_img, x, y);
+                if (std::abs(h[1] - s[1]) > 2) {
+                    mask[(std::size_t{y} * hard_img.width) + x] = 1;
+                }
+            }
+        }
+        return mask;
+    };
+    const auto count_penumbra = [](const Image& image, const std::vector<std::uint8_t>& mask) {
         int lit = 0;
         int shadowed_px = 0;
         int mid = 0;
         for (std::uint32_t y = 0; y < image.height; ++y) {
             for (std::uint32_t x = 0; x < image.width; ++x) {
-                const auto p = pixel(image, x, y);
-                if (p[0] > p[1] + 40) {
+                if (mask[(std::size_t{y} * image.width) + x] == 0) {
                     continue;
                 }
+                const auto p = pixel(image, x, y);
                 const int g = p[1];
                 if (g >= 180) {
                     ++lit;
                 } else if (g <= 115) {
                     ++shadowed_px;
-                } else if (g > 115 && g < 180) {
+                } else {
                     ++mid;
                 }
             }
@@ -439,6 +455,21 @@ TEST_CASE("omni shadows honor positional PCF softness settings") {
         CAPTURE(shadowed_px);
         CAPTURE(mid);
         return mid;
+    };
+    const auto diff_count = [](const Image& a, const Image& b, int tol) {
+        int differing = 0;
+        for (std::uint32_t y = 0; y < a.height; ++y) {
+            for (std::uint32_t x = 0; x < a.width; ++x) {
+                const auto pa = pixel(a, x, y);
+                const auto pb = pixel(b, x, y);
+                int most = 0;
+                for (std::size_t c = 0; c < 4; ++c) {
+                    most = std::max(most, std::abs(pa.at(c) - pb.at(c)));
+                }
+                differing += most > tol ? 1 : 0;
+            }
+        }
+        return differing;
     };
     const auto make_omni_scene = [](render::ShadowQuality quality) {
         Light3D omni = shadowed(LightType::Omni);
@@ -456,33 +487,28 @@ TEST_CASE("omni shadows honor positional PCF softness settings") {
         draw_shadow(*software, make_omni_scene(render::ShadowQuality::SoftLow), {}, 96);
     const Image soft_high =
         draw_shadow(*software, make_omni_scene(render::ShadowQuality::SoftHigh), {}, 96);
-    const int hard_mid = count_penumbra(hard);
-    const int low_mid = count_penumbra(soft_low);
-    const int high_mid = count_penumbra(soft_high);
+    const std::vector<std::uint8_t> sw_mask = edge_mask(hard, soft_high);
+    const int hard_mid = count_penumbra(hard, sw_mask);
+    const int low_mid = count_penumbra(soft_low, sw_mask);
+    const int high_mid = count_penumbra(soft_high, sw_mask);
     CHECK(low_mid > hard_mid);
     CHECK(high_mid > hard_mid);
-    CHECK(high_mid >= low_mid);
+    CHECK(high_mid > low_mid);
 
     for (auto& device : slash::test::hardware_devices()) {
         CAPTURE(render::backend_name(device->backend()));
-        const Image gpu_high =
-            draw_shadow(*device, make_omni_scene(render::ShadowQuality::SoftHigh), {}, 96);
         const Image gpu_hard =
             draw_shadow(*device, make_omni_scene(render::ShadowQuality::Hard), {}, 96);
-        CHECK(count_penumbra(gpu_high) > count_penumbra(gpu_hard));
-        int differing = 0;
-        for (std::uint32_t y = 0; y < gpu_high.height; ++y) {
-            for (std::uint32_t x = 0; x < gpu_high.width; ++x) {
-                const auto a = pixel(gpu_high, x, y);
-                const auto b = pixel(soft_high, x, y);
-                int most = 0;
-                for (std::size_t c = 0; c < 4; ++c) {
-                    most = std::max(most, std::abs(a.at(c) - b.at(c)));
-                }
-                differing += most > 4 ? 1 : 0;
-            }
-        }
-        CHECK(differing <= 80);
+        const Image gpu_low =
+            draw_shadow(*device, make_omni_scene(render::ShadowQuality::SoftLow), {}, 96);
+        const Image gpu_high =
+            draw_shadow(*device, make_omni_scene(render::ShadowQuality::SoftHigh), {}, 96);
+        const std::vector<std::uint8_t> gpu_mask = edge_mask(gpu_hard, gpu_high);
+        CHECK(count_penumbra(gpu_low, gpu_mask) > count_penumbra(gpu_hard, gpu_mask));
+        CHECK(count_penumbra(gpu_high, gpu_mask) > count_penumbra(gpu_hard, gpu_mask));
+        CHECK(count_penumbra(gpu_high, gpu_mask) > count_penumbra(gpu_low, gpu_mask));
+        CHECK(diff_count(gpu_low, soft_low, 4) <= 80);
+        CHECK(diff_count(gpu_high, soft_high, 4) <= 80);
     }
 }
 

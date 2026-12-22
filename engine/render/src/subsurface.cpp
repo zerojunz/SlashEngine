@@ -153,9 +153,11 @@ void filter(const Source& source, std::span<const Tap> kernel, std::array<float,
             float center_view_z) {
     const int size_axis = vertical ? source.height : source.width;
     const int center_axis = vertical ? y : x;
+    const auto max_axis = static_cast<float>(size_axis - 1);
     for (std::size_t i = 1; i < kernel.size(); ++i) {
-        const float coord = static_cast<float>(center_axis) +
-                            (kernel[i].offset * step * static_cast<float>(size_axis));
+        const float raw = static_cast<float>(center_axis) +
+                          (kernel[i].offset * step * static_cast<float>(size_axis));
+        const float coord = std::clamp(raw, 0.0F, max_axis);
         float base_f = std::floor(coord);
         float f = coord - base_f;
         if (f < 1e-4F) {

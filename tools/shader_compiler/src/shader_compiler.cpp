@@ -14,6 +14,7 @@
 #include <initializer_list>
 #include <mutex>
 #include <span>
+#include <spirv-tools/libspirv.hpp>
 #include <spirv-tools/optimizer.hpp>
 #include <spirv_glsl.hpp>
 #include <spirv_msl.hpp>
@@ -939,10 +940,28 @@ void initialize_glslang() {
 
 enum class Samplers : std::uint8_t { Combined, Apart };
 
-thread_local bool t_optimize = false;
+thread_local bool t_optimize = true;
+
+class OptimizeScope {
+public:
+    explicit OptimizeScope(bool optimize) : previous_(t_optimize) { t_optimize = optimize; }
+    ~OptimizeScope() { t_optimize = previous_; }
+    OptimizeScope(const OptimizeScope&) = delete;
+    OptimizeScope& operator=(const OptimizeScope&) = delete;
+    OptimizeScope(OptimizeScope&&) = delete;
+    OptimizeScope& operator=(OptimizeScope&&) = delete;
+
+private:
+    bool previous_;
+};
 
 std::vector<std::uint32_t> optimized(std::vector<std::uint32_t> spirv) {
+    if (spirv.empty()) {
+        return spirv;
+    }
     spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_0);
+    optimizer.SetMessageConsumer(
+        [](spv_message_level_t, const char*, const spv_position_t&, const char*) {});
     optimizer.RegisterPass(spvtools::CreateMergeReturnPass())
         .RegisterPass(spvtools::CreateInlineExhaustivePass())
         .RegisterPass(spvtools::CreateEliminateDeadFunctionsPass())
@@ -959,7 +978,7 @@ std::vector<std::uint32_t> optimized(std::vector<std::uint32_t> spirv) {
         .RegisterPass(spvtools::CreateDeadBranchElimPass())
         .RegisterPass(spvtools::CreateAggressiveDCEPass());
     std::vector<std::uint32_t> out;
-    if (!optimizer.Run(spirv.data(), spirv.size(), &out)) {
+    if (!optimizer.Run(spirv.data(), spirv.size(), &out) || out.empty()) {
         return spirv;
     }
     return out;
@@ -969,7 +988,7 @@ std::vector<std::uint32_t> to_spirv(const Parts& parts, const render::ShaderSour
                                     EShLanguage stage, const char* entry,
                                     std::vector<std::string>& errors,
                                     Samplers samplers = Samplers::Combined,
-                                    std::uint32_t sampler_shift = 8) {
+                                    std::uint32_t sampler_shift = 8, bool for_cpu = false) {
     initialize_glslang();
     glslang::TShader shader(stage);
     const std::array<const char*, 3> strings{parts.before.c_str(), source.code.c_str(),
@@ -1010,7 +1029,17 @@ std::vector<std::uint32_t> to_spirv(const Parts& parts, const render::ShaderSour
     glslang::SpvOptions options;
     options.disableOptimizer = true;
     glslang::GlslangToSpv(*program.getIntermediate(stage), spirv, &options);
-    return t_optimize ? optimized(std::move(spirv)) : spirv;
+    if (!t_optimize || spirv.empty()) {
+        return spirv;
+    }
+    if (!for_cpu) {
+        return optimized(std::move(spirv));
+    }
+    std::vector<std::uint32_t> result = optimized(spirv);
+    if (!render::ShaderVm::load(result).ok()) {
+        return spirv;
+    }
+    return result;
 }
 
 std::string to_msl(const std::vector<std::uint32_t>& spirv) {
@@ -1217,15 +1246,15 @@ Result<render::CompiledShader> compile_spatial(const render::ShaderSource& sourc
     }
     if (errors.empty()) {
         out.cpu_fragment = to_spirv(cpu_spatial_parts(source, found), source, EShLangFragment,
-                                    "cpu_fragment", errors);
+                                    "cpu_fragment", errors, Samplers::Combined, 8, true);
     }
     if (errors.empty() && found.vertex) {
         out.cpu_vertex = to_spirv(cpu_spatial_vertex_parts(source, found), source, EShLangVertex,
-                                  "cpu_vertex", errors);
+                                  "cpu_vertex", errors, Samplers::Combined, 8, true);
     }
     if (errors.empty() && found.light) {
         out.cpu_light = to_spirv(cpu_spatial_light_parts(source, found), source, EShLangFragment,
-                                 "cpu_light", errors);
+                                 "cpu_light", errors, Samplers::Combined, 8, true);
     }
     if (!errors.empty()) {
         return compile_errors(errors);
@@ -1257,7 +1286,7 @@ Result<render::CompiledShader> compile_compositor(const render::ShaderSource& so
     compile_gpu_stages(gpu, source, out, errors);
     if (errors.empty()) {
         out.cpu_fragment = to_spirv(cpu_compositor_parts(source, found), source, EShLangFragment,
-                                    "cpu_fragment", errors);
+                                    "cpu_fragment", errors, Samplers::Combined, 8, true);
     }
     if (!errors.empty()) {
         return compile_errors(errors);
@@ -1351,12 +1380,12 @@ Result<render::CompiledShader> compile_source(const render::ShaderSource& source
     const Parts gpu = gpu_parts(source, found);
     compile_gpu_stages(gpu, source, out, errors);
     if (errors.empty() && found.vertex) {
-        out.cpu_vertex =
-            to_spirv(cpu_vertex_parts(source), source, EShLangVertex, "cpu_vertex", errors);
+        out.cpu_vertex = to_spirv(cpu_vertex_parts(source), source, EShLangVertex, "cpu_vertex",
+                                  errors, Samplers::Combined, 8, true);
     }
     if (errors.empty()) {
         out.cpu_fragment = to_spirv(cpu_fragment_parts(source, found), source, EShLangFragment,
-                                    "cpu_fragment", errors);
+                                    "cpu_fragment", errors, Samplers::Combined, 8, true);
     }
     if (!errors.empty()) {
         return compile_errors(errors);
@@ -1380,16 +1409,38 @@ Result<render::CompiledShader> compile_source(const render::ShaderSource& source
 
 }
 
-Result<render::CompiledShader> compile(const render::ShaderSource& source) {
+std::vector<std::uint32_t> optimize_spirv(std::vector<std::uint32_t> spirv) {
+    return optimized(std::move(spirv));
+}
+
+std::string validate_spirv(std::span<const std::uint32_t> spirv) {
+    std::string message;
+    spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_0);
+    tools.SetMessageConsumer(
+        [&message](spv_message_level_t, const char*, const spv_position_t&, const char* text) {
+            if (text != nullptr) {
+                message += (message.empty() ? "" : "\n") + std::string(text);
+            }
+        });
+    if (tools.Validate(spirv.data(), spirv.size())) {
+        return {};
+    }
+    return message.empty() ? "SPIR-V validation failed" : message;
+}
+
+Result<render::CompiledShader> compile_with(const render::ShaderSource& source,
+                                            CompileOptions options) {
+    const OptimizeScope scope(options.optimize);
     if (source.code.find("#include") == std::string::npos) {
         return compile_source(source);
     }
     render::ShaderSource expanded = source;
     expanded.code = with_engine_includes(source.code);
-    t_optimize = source.code.find("#include \"texture_graph_ops.hlsl\"") != std::string::npos;
-    auto compiled = compile_source(expanded);
-    t_optimize = false;
-    return compiled;
+    return compile_source(expanded);
+}
+
+Result<render::CompiledShader> compile(const render::ShaderSource& source) {
+    return compile_with(source, {});
 }
 
 void install() {

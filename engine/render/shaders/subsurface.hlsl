@@ -99,8 +99,10 @@ void filter(inout float3 color, inout float3 divisor, int2 pixel, float step, bo
     bool vertical = size.z != 0u;
     int size_axis = vertical ? (int)size.y : (int)size.x;
     int center_axis = vertical ? pixel.y : pixel.x;
+    float max_axis = (float)(size_axis - 1);
     [loop] for (uint i = 1u; i < samples; ++i) {
-        float coord = (float)center_axis + kernel_offset(samples, i) * step * (float)size_axis;
+        float coord = clamp((float)center_axis + kernel_offset(samples, i) * step * (float)size_axis,
+                            0.0, max_axis);
         float base_f = floor(coord);
         float f = coord - base_f;
         if (f < 1e-4) {

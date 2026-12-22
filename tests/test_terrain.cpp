@@ -866,3 +866,145 @@ TEST_CASE("GPUs shade terrains as the software device does") {
         CHECK(differing <= 20);
     }
 }
+
+namespace {
+
+render::Image draw_virtual_terrain(render::RenderDevice& device, bool tilted_normal, bool alt_splat,
+                                   bool strip_virtual = false) {
+    std::vector<float> heights;
+    for (int z = 0; z < 65; ++z) {
+        for (int x = 0; x < 65; ++x) {
+            heights.push_back(4.0F + (2.0F * std::sin(static_cast<float>(x) * 0.1F)));
+        }
+    }
+    const TerrainData data = data_of(65, heights);
+    const TerrainChunk chunk{.x = 0, .z = 0, .lod = 2, .seams = 0};
+    const std::vector<render::Vertex3D> vertices = scene3d::terrain_chunk_vertices(data, 16, chunk);
+    const std::vector<std::uint32_t> indices = scene3d::terrain_indices(16, 16, 0);
+    auto mesh = device.create_mesh(vertices, indices);
+    REQUIRE(mesh.ok());
+    const auto texture = [&](std::uint32_t size, const std::vector<std::uint8_t>& texels,
+                             bool srgb) {
+        auto made = device.create_texture(
+            {.width = size, .height = size, .filter = render::Filter::Linear, .srgb = srgb},
+            texels);
+        REQUIRE(made.ok());
+        return made.value();
+    };
+    std::vector<std::uint8_t> color;
+    std::vector<std::uint8_t> splat;
+    for (int z = 0; z < 65; ++z) {
+        for (int x = 0; x < 65; ++x) {
+            const bool hole = x > 38 && x < 46 && z > 22 && z < 30;
+            color.insert(color.end(), {255, 255, 255, static_cast<std::uint8_t>(hole ? 0 : 255)});
+            if (alt_splat) {
+                splat.insert(splat.end(), {0, 0, 255, 0});
+            } else {
+                splat.insert(splat.end(), {255, 0, 0, 0});
+            }
+        }
+    }
+    std::vector<std::uint8_t> virtual_ground;
+    std::vector<std::uint8_t> virtual_normal;
+    std::vector<std::uint8_t> layer0;
+    std::vector<std::uint8_t> layer2;
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            const bool check = ((x + y) % 2) == 0;
+            virtual_ground.insert(virtual_ground.end(),
+                                  {static_cast<std::uint8_t>(check ? 210 : 70),
+                                   static_cast<std::uint8_t>(check ? 120 : 190),
+                                   static_cast<std::uint8_t>(check ? 60 : 150),
+                                   static_cast<std::uint8_t>(check ? 180 : 230)});
+            if (tilted_normal) {
+                virtual_normal.insert(virtual_normal.end(), {230, 128, 175, 220});
+            } else {
+                virtual_normal.insert(virtual_normal.end(), {128, 128, 255, 220});
+            }
+            layer0.insert(layer0.end(), {255, 0, 255, 255});
+            layer2.insert(layer2.end(), {0, 255, 255, 255});
+        }
+    }
+    const render::Image normals = scene3d::terrain_normals(data, {1.0F, 1.0F, 1.0F});
+    render::Material3D material;
+    material.specular = 0.4F;
+    render::TerrainShading& shading = material.terrain;
+    shading.enabled = true;
+    shading.resolution = 65;
+    shading.colormap = {.texture = texture(65, color, false)};
+    shading.splatmap = {.texture = texture(65, splat, false)};
+    shading.normalmap = {.texture = texture(65, normals.pixels, false)};
+    shading.layers[0].albedo_bump = {.texture = texture(8, layer0, true), .repeat = true};
+    shading.layers[2].albedo_bump = {.texture = texture(8, layer2, true), .repeat = true};
+    shading.virtual_ground = {.texture = texture(8, virtual_ground, true), .repeat = false};
+    shading.virtual_normal = {.texture = texture(8, virtual_normal, false), .repeat = false};
+    shading.virtual_rect = {0.5F, 0.5F, 0.25F, 0.125F};
+    if (strip_virtual) {
+        shading.virtual_ground = {};
+        shading.virtual_normal = {};
+        shading.virtual_rect = render::TerrainShading{}.virtual_rect;
+    }
+
+    render::Scene3D scene;
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.camera = render::look_at({32.0F, 45.0F, 72.0F}, {32.0F, 4.0F, 32.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.5F, 300.0F);
+    scene.ambient = {0.2F, 0.2F, 0.25F};
+    scene.ambient_energy = 0.5F;
+    scene.lights = {{.type = render::LightType::Directional,
+                     .color = {1.0F, 0.95F, 0.85F},
+                     .direction = {-0.75F, -0.55F, -0.25F}}};
+    auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
+    REQUIRE(target.ok());
+    REQUIRE(
+        device
+            .begin_frame(
+                {.target = target.value(), .clear = {0.05F, 0.05F, 0.12F, 1.0F}, .scene = scene})
+            .ok());
+    const std::array<float, 16> identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    REQUIRE(device.draw_mesh(mesh.value(), identity, material).ok());
+    REQUIRE(device.end_frame().ok());
+    auto image = device.read_texture(target.value());
+    REQUIRE(image.ok());
+    return image.value();
+}
+
+}
+
+TEST_CASE("virtual terrain matches software output and reacts to virtual normal only") {
+    const auto software = render::create_software_device();
+    const render::Image expected = draw_virtual_terrain(*software, false, false);
+    const render::Image expected_tilted = draw_virtual_terrain(*software, true, false);
+    const render::Image expected_alt_splat = draw_virtual_terrain(*software, false, true);
+    const render::Image expected_layered = draw_virtual_terrain(*software, false, false, true);
+
+    const auto count_diff = [](const render::Image& a, const render::Image& b, int tol) {
+        int differing = 0;
+        for (std::size_t i = 0; i < a.pixels.size(); i += 4) {
+            int most = 0;
+            for (std::size_t c = 0; c < 4; ++c) {
+                most = std::max(most, std::abs(int{a.pixels[i + c]} - int{b.pixels[i + c]}));
+            }
+            differing += most > tol ? 1 : 0;
+        }
+        return differing;
+    };
+
+    CHECK(count_diff(expected, expected_alt_splat, 0) == 0);
+    CHECK(count_diff(expected, expected_tilted, 4) > 50);
+
+    for (auto& device : slash::test::hardware_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        const render::Image actual = draw_virtual_terrain(*device, false, false);
+        if (backend == render::Backend::OpenGl || backend == render::Backend::OpenGlEs) {
+            CHECK(count_diff(actual, expected_layered, 3) <= 40);
+            continue;
+        }
+        const render::Image actual_tilted = draw_virtual_terrain(*device, true, false);
+        const render::Image actual_alt_splat = draw_virtual_terrain(*device, false, true);
+        CHECK(count_diff(actual, expected, 3) <= 40);
+        CHECK(count_diff(actual, actual_alt_splat, 0) == 0);
+        CHECK(count_diff(actual, actual_tilted, 4) > 50);
+    }
+}

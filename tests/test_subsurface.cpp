@@ -661,6 +661,58 @@ TEST_CASE("the subsurface blur rejects samples across depth discontinuities") {
             detail::run_subsurface_pass(make_uni(persp, kWidth, 1, false), s, d, s);
         CHECK(out[16U * 4U] == doctest::Approx(0.0F).epsilon(1e-4));
     }
+
+    {
+        constexpr std::uint32_t kStripW = 4U;
+        constexpr std::uint32_t kStripH = 4096U;
+        const Mat4 extreme = render::perspective(1.0F, 1.0F / 16.0F, 0.001F, 4000.0F);
+        const float plane_d = reversed_depth(extreme, -0.002F);
+        const std::size_t v_count = std::size_t{kStripW} * kStripH;
+        std::vector<float> v_src(v_count * 4U, 0.0F);
+        std::vector<float> v_depth(v_count, plane_d);
+        for (std::uint32_t y = 0; y < kStripH; ++y) {
+            for (std::uint32_t x = 0; x < kStripW; ++x) {
+                const std::size_t idx = (std::size_t{y} * kStripW) + x;
+                v_src[(idx * 4U) + 3U] = 1.0F;
+                if (y == 0U) {
+                    v_src[idx * 4U] = 10.0F;
+                } else if (y + 1U == kStripH) {
+                    v_src[(idx * 4U) + 2U] = 10.0F;
+                }
+            }
+        }
+        const detail::SubsurfaceUniforms v_uni =
+            make_uni_scaled(extreme, kStripW, kStripH, true, 1.0F, 1.0F);
+        const std::vector<float> v_out = detail::run_subsurface_pass(v_uni, v_src, v_depth, v_src);
+        const std::size_t mid_v = (std::size_t{kStripH / 2U} * kStripW) + 1U;
+        CHECK(std::isfinite(v_out[mid_v * 4U]));
+        CHECK(std::isfinite(v_out[(mid_v * 4U) + 2U]));
+        CHECK(v_out[mid_v * 4U] > 0.1F);
+        CHECK(v_out[(mid_v * 4U) + 2U] > 0.1F);
+        CHECK(v_out[mid_v * 4U] == doctest::Approx(v_out[(mid_v * 4U) + 2U]).epsilon(1e-4));
+
+        std::vector<float> h_src(v_count * 4U, 0.0F);
+        for (std::uint32_t y = 0; y < kStripW; ++y) {
+            for (std::uint32_t x = 0; x < kStripH; ++x) {
+                const std::size_t idx = (std::size_t{y} * kStripH) + x;
+                h_src[(idx * 4U) + 3U] = 1.0F;
+                if (x == 0U) {
+                    h_src[idx * 4U] = 10.0F;
+                } else if (x + 1U == kStripH) {
+                    h_src[(idx * 4U) + 2U] = 10.0F;
+                }
+            }
+        }
+        const detail::SubsurfaceUniforms h_uni =
+            make_uni_scaled(extreme, kStripH, kStripW, false, 1.0F, 1.0F);
+        const std::vector<float> h_out = detail::run_subsurface_pass(h_uni, h_src, v_depth, h_src);
+        const std::size_t mid_h = std::size_t{kStripH} + (kStripH / 2U);
+        CHECK(std::isfinite(h_out[mid_h * 4U]));
+        CHECK(std::isfinite(h_out[(mid_h * 4U) + 2U]));
+        CHECK(h_out[mid_h * 4U] > 0.1F);
+        CHECK(h_out[(mid_h * 4U) + 2U] > 0.1F);
+        CHECK(h_out[mid_h * 4U] == doctest::Approx(h_out[(mid_h * 4U) + 2U]).epsilon(1e-4));
+    }
 }
 
 TEST_CASE("overlapping subsurface meshes do not bleed across silhouettes") {

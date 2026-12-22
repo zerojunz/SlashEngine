@@ -628,3 +628,154 @@ void fragment() {
         REQUIRE(device->end_frame().ok());
     }
 }
+
+TEST_CASE("shader compiler optimizes SPIR-V across shader families with safe fallback") {
+    const auto check_family = [](const render::ShaderSource& source, bool expect_glsl) {
+        CAPTURE(source.path);
+        const auto unopt_res = shader_compiler::compile_with(source, {.optimize = false});
+        const auto opt_res = shader_compiler::compile_with(source, {.optimize = true});
+        const auto default_res = shader_compiler::compile(source);
+        REQUIRE_MESSAGE(unopt_res.ok(), (unopt_res.ok() ? "" : unopt_res.error().message));
+        REQUIRE_MESSAGE(opt_res.ok(), (opt_res.ok() ? "" : opt_res.error().message));
+        REQUIRE_MESSAGE(default_res.ok(), (default_res.ok() ? "" : default_res.error().message));
+        const render::CompiledShader& unopt = unopt_res.value();
+        const render::CompiledShader& opt = opt_res.value();
+        CHECK(opt == default_res.value());
+        CHECK(shader_compiler::validate_spirv(opt.spirv_vertex).empty());
+        CHECK(shader_compiler::validate_spirv(opt.spirv_fragment).empty());
+        CHECK(shader_compiler::validate_spirv(opt.cpu_fragment).empty());
+        CHECK(opt.spirv_fragment.size() < unopt.spirv_fragment.size());
+        CHECK(opt.cpu_fragment.size() < unopt.cpu_fragment.size());
+        CHECK(render::ShaderVm::load(opt.cpu_fragment).ok());
+        CHECK_FALSE(opt.msl_vertex.empty());
+        CHECK_FALSE(opt.msl_fragment.empty());
+        CHECK_FALSE(opt.wgsl_vertex.empty());
+        CHECK_FALSE(opt.wgsl_fragment.empty());
+        if (expect_glsl) {
+            CHECK(opt.glsl_vertex.starts_with("#version 300 es"));
+            CHECK(opt.glsl_fragment.starts_with("#version 300 es"));
+        }
+        MESSAGE(source.path << " frag words: " << unopt.spirv_fragment.size() << " -> "
+                            << opt.spirv_fragment.size() << " (cpu: " << unopt.cpu_fragment.size()
+                            << " -> " << opt.cpu_fragment.size() << ")");
+        return std::pair{unopt, opt};
+    };
+
+    const auto [canvas_unopt, canvas_opt] = check_family({.path = "shaders/opt_canvas.hlsl",
+                                                          .code = R"(float dead_math(float x) {
+    float a = x * 3.0 + 1.0;
+    return a * a - 2.0 * a + 1.0;
+}
+void fragment() {
+    float unused = dead_math(UV.x + UV.y);
+    float gain = 0.25 + 0.25;
+    if (false) {
+        COLOR.rgb = float3(unused, unused, unused);
+    } else {
+        COLOR.rgb = texture(TEXTURE, UV).rgb * gain;
+    }
+}
+)",
+                                                          .type = render::ShaderType::Canvas,
+                                                          .params = {}},
+                                                         true);
+
+    (void)check_family({.path = "shaders/opt_compositor.hlsl",
+                        .code = R"(float dead_term(float v) {
+    return (v * 5.0 + 2.0) * (v + 3.0);
+}
+void fragment() {
+    float unused = dead_term(SCREEN_UV.x);
+    float scale = 0.5 * 1.5;
+    if (false) {
+        COLOR.rgb = float3(unused, 0.0, 0.0);
+    } else {
+        COLOR.rgb = COLOR.rgb * scale;
+    }
+}
+)",
+                        .type = render::ShaderType::Compositor,
+                        .params = {}},
+                       false);
+
+    const render::ShaderSource graph_source{.path = "shaders/opt_graph.hlsl",
+                                            .code = R"(#include "texture_graph_common.hlsl"
+#define TG(name) tg_ ## name
+#define TG_OP 0
+#define TG_OP_VALUE 0u
+#define TG_PARAM(tg_i) 0.5
+#define TG_WIDTH 8
+#define TG_HEIGHT 8
+#define TG_TILING true
+#define TG_HAS_INPUT(tg_k) false
+#define TG_INPUT(tg_k, tg_x, tg_y) float4(0.0, 0.0, 0.0, 1.0)
+#define TG_IMAGE_WIDTH 1
+#define TG_IMAGE_HEIGHT 1
+#define TG_IMAGE(tg_x, tg_y) float4(0.0, 0.0, 0.0, 1.0)
+#include "texture_graph_ops.hlsl"
+void fragment() {
+    float dead_v = (UV.x * 7.0 + 3.0) * (UV.y + 2.0);
+    float3 c = float3(0.2 + 0.3, 0.4, 0.1);
+    if (false) {
+        c = float3(dead_v, dead_v, dead_v);
+    }
+    COLOR = float4(c, 1.0);
+}
+)",
+                                            .type = render::ShaderType::Canvas,
+                                            .params = {}};
+    const auto graph_unopt = shader_compiler::compile_with(graph_source, {.optimize = false});
+    CHECK_FALSE(graph_unopt.ok());
+    const auto graph_opt = shader_compiler::compile_with(graph_source, {.optimize = true});
+    const auto graph_default = shader_compiler::compile(graph_source);
+    REQUIRE_MESSAGE(graph_opt.ok(), (graph_opt.ok() ? "" : graph_opt.error().message));
+    REQUIRE_MESSAGE(graph_default.ok(), (graph_default.ok() ? "" : graph_default.error().message));
+    CHECK(graph_opt.value() == graph_default.value());
+    CHECK(shader_compiler::validate_spirv(graph_opt.value().spirv_vertex).empty());
+    CHECK(shader_compiler::validate_spirv(graph_opt.value().spirv_fragment).empty());
+    CHECK(shader_compiler::validate_spirv(graph_opt.value().cpu_fragment).empty());
+    CHECK(render::ShaderVm::load(graph_opt.value().cpu_fragment).ok());
+    CHECK_FALSE(graph_opt.value().msl_fragment.empty());
+    CHECK(graph_opt.value().glsl_fragment.starts_with("#version 300 es"));
+    CHECK_FALSE(graph_opt.value().wgsl_fragment.empty());
+    MESSAGE("shaders/opt_graph.hlsl frag words (opt): "
+            << graph_opt.value().spirv_fragment.size()
+            << " (cpu: " << graph_opt.value().cpu_fragment.size() << ")");
+
+    const auto draw_canvas = [](const render::CompiledShader& shader) {
+        auto device = render::create_software_device();
+        auto target = device->create_texture({.width = 8, .height = 8, .render_target = true});
+        const std::array<std::uint8_t, 4> texel{200, 100, 50, 255};
+        auto tex = device->create_texture({.width = 1, .height = 1}, texel);
+        auto made = device->create_shader(shader);
+        REQUIRE(target.ok());
+        REQUIRE(tex.ok());
+        REQUIRE(made.ok());
+        render::Material material;
+        material.shader = made.value();
+        const std::array<std::uint8_t, 4> white{255, 255, 255, 255};
+        const std::vector<render::Vertex2D> quad{
+            {.x = 0.0F, .y = 0.0F, .u = 0.0F, .v = 0.0F, .rgba = white},
+            {.x = 8.0F, .y = 0.0F, .u = 1.0F, .v = 0.0F, .rgba = white},
+            {.x = 0.0F, .y = 8.0F, .u = 0.0F, .v = 1.0F, .rgba = white},
+            {.x = 8.0F, .y = 0.0F, .u = 1.0F, .v = 0.0F, .rgba = white},
+            {.x = 8.0F, .y = 8.0F, .u = 1.0F, .v = 1.0F, .rgba = white},
+            {.x = 0.0F, .y = 8.0F, .u = 0.0F, .v = 1.0F, .rgba = white}};
+        REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .view = {}}).ok());
+        REQUIRE(device->draw(tex.value(), quad, material).ok());
+        REQUIRE(device->end_frame().ok());
+        auto img = device->read_texture(target.value());
+        REQUIRE(img.ok());
+        return img.value();
+    };
+    const render::Image expected_img = draw_canvas(canvas_unopt);
+    const render::Image actual_img = draw_canvas(canvas_opt);
+    CHECK(actual_img.pixels == expected_img.pixels);
+    CHECK(std::abs(static_cast<int>(actual_img.pixels[0]) - 100) <= 1);
+    CHECK(std::abs(static_cast<int>(actual_img.pixels[1]) - 50) <= 1);
+    CHECK(std::abs(static_cast<int>(actual_img.pixels[2]) - 25) <= 1);
+
+    const std::vector<std::uint32_t> broken{0xDEADBEEFU, 1U, 2U};
+    CHECK(shader_compiler::optimize_spirv(broken) == broken);
+    CHECK(shader_compiler::optimize_spirv({}).empty());
+}

@@ -451,7 +451,7 @@ foreach(args IN LISTS unit_args)
     set_tests_properties(unit_${unit_index} PROPERTIES TIMEOUT 2400)
 endforeach()
 
-foreach(shader IN ITEMS sprite material mesh mesh_clustered mesh_normal mesh_motion mesh_plain
+foreach(shader IN ITEMS sprite material mesh mesh_blend_id mesh_clustered mesh_normal mesh_motion mesh_plain
         mesh_subsurface subsurface
         shadow shadow_plain post
         forward_post ssao ssr ssr_trace sky radiance taa particles_process particles_emit
