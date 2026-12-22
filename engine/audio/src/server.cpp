@@ -17,6 +17,7 @@
 #include <optional>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace slash::audio {
@@ -1595,6 +1596,23 @@ struct Server::Impl final : MixContext {
         }
     }
 
+    struct BusFieldRevisions {
+        std::uint64_t volume_db = 0;
+        std::uint64_t mute = 0;
+        std::uint64_t solo = 0;
+        std::uint64_t bypass_effects = 0;
+        std::vector<std::uint64_t> effects_enabled;
+    };
+
+    void reset_bus_revisions(const BusLayout& layout) {
+        ++layout_generation;
+        bus_revisions.clear();
+        bus_revisions.resize(layout.buses.size());
+        for (std::size_t i = 0; i < layout.buses.size(); ++i) {
+            bus_revisions[i].effects_enabled.assign(layout.buses[i].effects.size(), 0U);
+        }
+    }
+
     static constexpr std::uint16_t kInvalidSlot = 0xFFFFU;
 
     int rate_;
@@ -1604,6 +1622,8 @@ struct Server::Impl final : MixContext {
     LayoutState* active_layout = nullptr;
     LayoutState* main_layout = nullptr;
     const BusLayout* building_layout = nullptr;
+    std::uint64_t layout_generation = 0;
+    std::vector<BusFieldRevisions> bus_revisions;
     std::vector<std::string> target_names;
     std::vector<Node*> playbacks;
     std::vector<Event> pending_retire_voices;
@@ -1612,6 +1632,7 @@ struct Server::Impl final : MixContext {
     std::array<VoiceShadow, Server::kMaxVoices> voice_shadows{};
     std::array<VoiceStatus, Server::kMaxVoices> voice_status{};
     std::unordered_map<PlaybackId, PendingClipEntry> pending_clip_changes;
+    std::unordered_set<PlaybackId> retained_ids;
     std::list<PlaybackId> pending_clip_order;
     std::size_t rt_pending_clip_count = 0;
     SpscRing<Command> command_queue{kCommandQueueSize};
@@ -1854,12 +1875,14 @@ bool Server::set_layout(const BusLayout& layout) {
         }
         ++impl_->in_flight_layouts;
         layout_ = std::move(next_layout);
+        impl_->reset_bus_revisions(layout_);
         impl_->main_layout = raw;
         return true;
     }
     std::unique_ptr<Impl::LayoutState> built =
         impl_->build_layout(next_layout, impl_->main_speakers);
     layout_ = std::move(next_layout);
+    impl_->reset_bus_revisions(layout_);
     Impl::LayoutState* old = impl_->active_layout;
     impl_->active_layout = built.release();
     impl_->main_layout = impl_->active_layout;
@@ -1868,6 +1891,33 @@ bool Server::set_layout(const BusLayout& layout) {
         Impl::remap_node_buses(*node, *impl_->active_layout);
     }
     return true;
+}
+
+std::uint64_t Server::layout_generation() const noexcept {
+    return impl_->layout_generation;
+}
+
+std::uint64_t Server::bus_field_revision(int bus, BusField field, int effect) const {
+    if (bus < 0 || static_cast<std::size_t>(bus) >= impl_->bus_revisions.size()) {
+        return 0U;
+    }
+    const Impl::BusFieldRevisions& revs = impl_->bus_revisions[static_cast<std::size_t>(bus)];
+    switch (field) {
+    case BusField::VolumeDb:
+        return revs.volume_db;
+    case BusField::Mute:
+        return revs.mute;
+    case BusField::Solo:
+        return revs.solo;
+    case BusField::BypassEffects:
+        return revs.bypass_effects;
+    case BusField::EffectEnabled:
+        if (effect < 0 || static_cast<std::size_t>(effect) >= revs.effects_enabled.size()) {
+            return 0U;
+        }
+        return revs.effects_enabled[static_cast<std::size_t>(effect)];
+    }
+    return 0U;
 }
 
 int Server::bus_index(std::string_view name) const {
@@ -1883,16 +1933,19 @@ bool Server::set_bus_volume_db(int bus, float volume_db) {
     if (bus < 0 || bus >= static_cast<int>(layout_.buses.size())) {
         return false;
     }
+    const auto bi = static_cast<std::size_t>(bus);
     if (real_time()) {
         if (!impl_->command_queue.try_push(
                 {.kind = Impl::CommandKind::SetBusVolumeDb, .index = bus, .value_a = volume_db})) {
             return false;
         }
-        layout_.buses[static_cast<std::size_t>(bus)].volume_db = volume_db;
+        layout_.buses[bi].volume_db = volume_db;
+        ++impl_->bus_revisions[bi].volume_db;
         return true;
     }
-    layout_.buses[static_cast<std::size_t>(bus)].volume_db = volume_db;
-    impl_->active_layout->buses[static_cast<std::size_t>(bus)]->volume_db = volume_db;
+    layout_.buses[bi].volume_db = volume_db;
+    impl_->active_layout->buses[bi]->volume_db = volume_db;
+    ++impl_->bus_revisions[bi].volume_db;
     return true;
 }
 
@@ -1900,16 +1953,19 @@ bool Server::set_bus_mute(int bus, bool mute) {
     if (bus < 0 || bus >= static_cast<int>(layout_.buses.size())) {
         return false;
     }
+    const auto bi = static_cast<std::size_t>(bus);
     if (real_time()) {
         if (!impl_->command_queue.try_push(
                 {.kind = Impl::CommandKind::SetBusMute, .flag = mute, .index = bus})) {
             return false;
         }
-        layout_.buses[static_cast<std::size_t>(bus)].mute = mute;
+        layout_.buses[bi].mute = mute;
+        ++impl_->bus_revisions[bi].mute;
         return true;
     }
-    layout_.buses[static_cast<std::size_t>(bus)].mute = mute;
-    impl_->active_layout->buses[static_cast<std::size_t>(bus)]->mute = mute;
+    layout_.buses[bi].mute = mute;
+    impl_->active_layout->buses[bi]->mute = mute;
+    ++impl_->bus_revisions[bi].mute;
     return true;
 }
 
@@ -1917,16 +1973,19 @@ bool Server::set_bus_solo(int bus, bool solo) {
     if (bus < 0 || bus >= static_cast<int>(layout_.buses.size())) {
         return false;
     }
+    const auto bi = static_cast<std::size_t>(bus);
     if (real_time()) {
         if (!impl_->command_queue.try_push(
                 {.kind = Impl::CommandKind::SetBusSolo, .flag = solo, .index = bus})) {
             return false;
         }
-        layout_.buses[static_cast<std::size_t>(bus)].solo = solo;
+        layout_.buses[bi].solo = solo;
+        ++impl_->bus_revisions[bi].solo;
         return true;
     }
-    layout_.buses[static_cast<std::size_t>(bus)].solo = solo;
-    impl_->active_layout->buses[static_cast<std::size_t>(bus)]->solo = solo;
+    layout_.buses[bi].solo = solo;
+    impl_->active_layout->buses[bi]->solo = solo;
+    ++impl_->bus_revisions[bi].solo;
     return true;
 }
 
@@ -1934,16 +1993,19 @@ bool Server::set_bus_bypass_effects(int bus, bool bypass) {
     if (bus < 0 || bus >= static_cast<int>(layout_.buses.size())) {
         return false;
     }
+    const auto bi = static_cast<std::size_t>(bus);
     if (real_time()) {
         if (!impl_->command_queue.try_push(
                 {.kind = Impl::CommandKind::SetBusBypass, .flag = bypass, .index = bus})) {
             return false;
         }
-        layout_.buses[static_cast<std::size_t>(bus)].bypass_effects = bypass;
+        layout_.buses[bi].bypass_effects = bypass;
+        ++impl_->bus_revisions[bi].bypass_effects;
         return true;
     }
-    layout_.buses[static_cast<std::size_t>(bus)].bypass_effects = bypass;
-    impl_->active_layout->buses[static_cast<std::size_t>(bus)]->bypass = bypass;
+    layout_.buses[bi].bypass_effects = bypass;
+    impl_->active_layout->buses[bi]->bypass = bypass;
+    ++impl_->bus_revisions[bi].bypass_effects;
     return true;
 }
 
@@ -1951,10 +2013,12 @@ bool Server::set_bus_effect_enabled(int bus, int effect, bool enabled) {
     if (bus < 0 || bus >= static_cast<int>(layout_.buses.size())) {
         return false;
     }
-    BusSettings& settings = layout_.buses[static_cast<std::size_t>(bus)];
+    const auto bi = static_cast<std::size_t>(bus);
+    BusSettings& settings = layout_.buses[bi];
     if (effect < 0 || effect >= static_cast<int>(settings.effects.size())) {
         return false;
     }
+    const auto ei = static_cast<std::size_t>(effect);
     if (real_time()) {
         if (!impl_->command_queue.try_push({.kind = Impl::CommandKind::SetBusEffectEnabled,
                                             .flag = enabled,
@@ -1962,13 +2026,13 @@ bool Server::set_bus_effect_enabled(int bus, int effect, bool enabled) {
                                             .sub_index = effect})) {
             return false;
         }
-        settings.effects[static_cast<std::size_t>(effect)].enabled = enabled;
+        settings.effects[ei].enabled = enabled;
+        ++impl_->bus_revisions[bi].effects_enabled[ei];
         return true;
     }
-    settings.effects[static_cast<std::size_t>(effect)].enabled = enabled;
-    impl_->active_layout->buses[static_cast<std::size_t>(bus)]
-        ->effects[static_cast<std::size_t>(effect)]
-        .enabled = enabled;
+    settings.effects[ei].enabled = enabled;
+    impl_->active_layout->buses[bi]->effects[ei].enabled = enabled;
+    ++impl_->bus_revisions[bi].effects_enabled[ei];
     return true;
 }
 
@@ -2022,7 +2086,7 @@ Server::PlaybackId Server::start(std::unique_ptr<Playback> playback, const std::
         }
         const bool in_use =
             (rt ? impl_->find_shadow_slot(id) != Impl::kInvalidSlot : impl_->find(id) != nullptr) ||
-            impl_->pending_clip_changes.contains(id);
+            impl_->pending_clip_changes.contains(id) || impl_->retained_ids.contains(id);
         if (!in_use) {
             break;
         }
@@ -2246,19 +2310,29 @@ void Server::retain_clip_changes(PlaybackId id) {
     if (real_time()) {
         const std::uint16_t slot = impl_->find_shadow_slot(id);
         if (slot != Impl::kInvalidSlot && impl_->voice_shadows[slot].node != nullptr) {
+            impl_->retained_ids.insert(id);
             impl_->voice_shadows[slot].node->retain_clips.store(true, std::memory_order_release);
         }
         return;
     }
     if (Impl::Node* node = impl_->find(id); node != nullptr) {
+        impl_->retained_ids.insert(id);
         node->retain_clips.store(true, std::memory_order_release);
     }
+}
+
+void Server::release_retained_id(PlaybackId id) {
+    if (id == 0) {
+        return;
+    }
+    impl_->retained_ids.erase(id);
 }
 
 void Server::discard_clip_changes(PlaybackId id) {
     if (id == 0) {
         return;
     }
+    impl_->retained_ids.erase(id);
     const auto found = impl_->pending_clip_changes.find(id);
     if (found != impl_->pending_clip_changes.end()) {
         if (!found->second.sync_owned && impl_->rt_pending_clip_count > 0) {

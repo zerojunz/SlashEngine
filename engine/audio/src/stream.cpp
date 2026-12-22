@@ -446,6 +446,10 @@ public:
             if ((cur & kServerRetiredMask) == kServerRetiredMask) {
                 return;
             }
+            if ((cur & kCompactingBit) != 0U) {
+                cur = control_.load(std::memory_order_acquire);
+                continue;
+            }
             const bool was_active = (cur & kActiveBit) != 0U;
             const std::uint8_t slot = slot_of(cur);
             const std::uint64_t clear_ep = cur >> kClearEpochShift;
@@ -453,20 +457,80 @@ public:
             const std::uint64_t cur_pos_ep = pos_epoch_of(cur);
             const bool staged = cur_pos_ep != 0U && staged_refill_token_[slot].load(
                                                         std::memory_order_acquire) == cur_pos_ep;
+            const SpscRing<Frame>& ring = rings_[slot];
+            const std::size_t head = ring.write_cursor();
+            const std::size_t tail = ring.read_cursor();
+            const std::size_t prev_end = prime_end_[slot].load(std::memory_order_acquire);
+            const bool pending_prime = prev_end > tail;
             PrimeAction action = PrimeAction::ClearResampler;
             std::size_t begin = 0;
             std::size_t end = 0;
+            bool preserve_pending = false;
             if (staged) {
                 action = PrimeAction::KeepStaged;
             } else if (was_active) {
                 action = PrimeAction::PrimeRange;
-                const SpscRing<Frame>& ring = rings_[slot];
-                const std::size_t head = ring.write_cursor();
-                const std::size_t tail = ring.read_cursor();
-                const std::size_t prev_end = prime_end_[slot].load(std::memory_order_acquire);
-                begin = prev_end > tail ? prev_end : tail;
+                begin = pending_prime ? prev_end : tail;
                 const std::size_t unprimed = head > begin ? head - begin : 0;
                 end = begin + std::min<std::size_t>(kPrimeCap, unprimed);
+                if (pending_prime && ring.available_write() < max_frames_) {
+                    std::uint64_t compact_expected = cur;
+                    if (!control_.compare_exchange_strong(compact_expected, cur | kCompactingBit,
+                                                          std::memory_order_seq_cst,
+                                                          std::memory_order_acquire)) {
+                        cur = compact_expected;
+                        continue;
+                    }
+                    if (mixer_guard_.load(std::memory_order_seq_cst) == 0U) {
+                        const std::size_t c_head = rings_[slot].write_cursor();
+                        const std::size_t c_tail = rings_[slot].read_cursor();
+                        const std::size_t c_prev_end =
+                            prime_end_[slot].load(std::memory_order_acquire);
+                        const bool c_staged =
+                            cur_pos_ep != 0U && staged_refill_token_[slot].load(
+                                                    std::memory_order_acquire) == cur_pos_ep;
+                        if (!c_staged && c_prev_end > c_tail) {
+                            const std::size_t c_unprimed =
+                                c_head > c_prev_end ? c_head - c_prev_end : 0;
+                            const std::size_t c_prime_len =
+                                std::min<std::size_t>(kPrimeCap, c_unprimed);
+                            const auto next_slot = static_cast<std::uint8_t>(slot ^ 1U);
+                            rings_[slot].copy_range_to_quiescent(c_prev_end, c_unprimed,
+                                                                 rings_[next_slot]);
+                            rings_[slot].reset_quiescent();
+                            prime_end_[slot].store(0, std::memory_order_relaxed);
+                            staged_refill_token_[slot].store(0, std::memory_order_relaxed);
+                            prime_end_[next_slot].store(c_prime_len, std::memory_order_relaxed);
+                            staged_refill_token_[next_slot].store(0, std::memory_order_relaxed);
+                            store_prime_range(next_slot, PrimeAction::PrimeRange, 0, c_prime_len,
+                                              start_ep);
+                            producer_slot_.store(next_slot, std::memory_order_release);
+                            const std::uint64_t next_ctrl =
+                                (clear_ep << kClearEpochShift) | (start_ep << kStartEpochShift) |
+                                (cur & kServerOwnedBit) |
+                                (static_cast<std::uint64_t>(next_slot) << 1U) | kActiveBit;
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                            if (g_generator_start_hook != nullptr) {
+                                g_generator_start_hook(g_generator_start_ctx);
+                            }
+#endif
+                            control_.store(next_ctrl, std::memory_order_seq_cst);
+                            return;
+                        }
+                        control_.fetch_and(~kCompactingBit, std::memory_order_seq_cst);
+                        cur = control_.load(std::memory_order_acquire);
+                        continue;
+                    }
+                    control_.fetch_and(~kCompactingBit, std::memory_order_seq_cst);
+                }
+            } else if (pending_prime) {
+                const PrimeRange prev = load_prime_range(slot);
+                if (prev.valid && prev.action == PrimeAction::PrimeRange) {
+                    action = PrimeAction::PrimeRange;
+                    begin = prev.begin;
+                    end = prev.end;
+                    preserve_pending = true;
+                }
             }
             store_prime_range(slot, action, begin, end, start_ep);
             const std::uint64_t keep_flags = cur & (kSlotBit | kServerOwnedBit);
@@ -479,7 +543,7 @@ public:
 #endif
             if (control_.compare_exchange_weak(cur, next, std::memory_order_seq_cst,
                                                std::memory_order_acquire)) {
-                if (action == PrimeAction::PrimeRange) {
+                if (action == PrimeAction::PrimeRange && !preserve_pending) {
                     prime_end_[slot].store(end, std::memory_order_release);
                 }
                 return;
@@ -592,23 +656,27 @@ public:
                 clear_resample_state();
             } else if (range.action == PrimeAction::PrimeRange) {
                 std::size_t tail = rings_[pinned_slot_].read_cursor();
-                while (tail < range.begin) {
-                    const std::size_t chunk = std::min<std::size_t>(kPrimeCap, range.begin - tail);
-                    const std::size_t got =
-                        rings_[pinned_slot_].pop(std::span<Frame>(discard_buf_.data(), chunk));
-                    if (got == 0) {
-                        break;
+                if (tail < range.end) {
+                    while (tail < range.begin) {
+                        const std::size_t chunk =
+                            std::min<std::size_t>(kPrimeCap, range.begin - tail);
+                        const std::size_t got =
+                            rings_[pinned_slot_].pop(std::span<Frame>(discard_buf_.data(), chunk));
+                        if (got == 0) {
+                            break;
+                        }
+                        tail += got;
                     }
-                    tail += got;
-                }
-                if (range.end <= range.begin) {
-                    clear_resample_state();
-                } else {
-                    priming_ = true;
-                    prime_limit_ = std::min<std::size_t>(kPrimeCap, range.end - range.begin);
-                    begin_resample();
-                    prime_limit_ = 0;
-                    priming_ = false;
+                    const std::size_t clamped_begin = std::max(tail, range.begin);
+                    if (range.end <= clamped_begin) {
+                        clear_resample_state();
+                    } else {
+                        priming_ = true;
+                        prime_limit_ = std::min<std::size_t>(kPrimeCap, range.end - clamped_begin);
+                        begin_resample();
+                        prime_limit_ = 0;
+                        priming_ = false;
+                    }
                 }
             }
             applied_start_epoch_ = start_ep;
@@ -775,6 +843,7 @@ private:
     static constexpr std::uint64_t kSlotBit = std::uint64_t{1} << 1U;
     static constexpr std::uint64_t kRetiredBit = std::uint64_t{1} << 2U;
     static constexpr std::uint64_t kServerOwnedBit = std::uint64_t{1} << 3U;
+    static constexpr std::uint64_t kCompactingBit = std::uint64_t{1} << 4U;
     static constexpr std::uint64_t kServerRetiredMask = kServerOwnedBit | kRetiredBit;
     static constexpr unsigned kStartEpochShift = 12U;
     static constexpr unsigned kStartEpochBits = 20U;

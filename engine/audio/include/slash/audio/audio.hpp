@@ -360,8 +360,12 @@ public:
     }
     bool set_speaker_mode(SpeakerMode speakers);
 
+    enum class BusField : std::uint8_t { VolumeDb, Mute, Solo, BypassEffects, EffectEnabled };
+
     bool set_layout(const BusLayout& layout);
     [[nodiscard]] const BusLayout& layout() const noexcept { return layout_; }
+    [[nodiscard]] std::uint64_t layout_generation() const noexcept;
+    [[nodiscard]] std::uint64_t bus_field_revision(int bus, BusField field, int effect = 0) const;
     [[nodiscard]] int bus_index(std::string_view name) const;
     bool set_bus_volume_db(int bus, float volume_db);
     bool set_bus_mute(int bus, bool mute);
@@ -388,6 +392,7 @@ public:
     [[nodiscard]] double position(PlaybackId id) const;
     void take_clip_changes(PlaybackId id, std::vector<ClipChange>& changes);
     void retain_clip_changes(PlaybackId id);
+    void release_retained_id(PlaybackId id);
     void discard_clip_changes(PlaybackId id);
     [[nodiscard]] Playback* playback(PlaybackId id);
     [[nodiscard]] const Playback* playback(PlaybackId id) const;

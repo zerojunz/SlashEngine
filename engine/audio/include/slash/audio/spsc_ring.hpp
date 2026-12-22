@@ -152,6 +152,24 @@ public:
         return true;
     }
 
+    void copy_range_to_quiescent(std::size_t begin, std::size_t count, SpscRing<T>& dst) const {
+        if (capacity_ == 0 || count == 0 || dst.capacity_ < count) {
+            dst.reset_quiescent();
+            return;
+        }
+        const std::size_t first_pos = begin & mask_;
+        const std::size_t first = std::min(count, capacity_ - first_pos);
+        auto in = std::span<const T>(buffer_);
+        auto out = std::span<T>(dst.buffer_);
+        std::copy_n(in.subspan(first_pos).begin(), static_cast<std::ptrdiff_t>(first), out.begin());
+        if (count > first) {
+            std::copy_n(in.begin(), static_cast<std::ptrdiff_t>(count - first),
+                        out.subspan(first).begin());
+        }
+        dst.head_.store(count, std::memory_order_relaxed);
+        dst.tail_.store(0, std::memory_order_relaxed);
+    }
+
     std::size_t push(std::span<const T> items) {
         if (capacity_ == 0 || items.empty()) {
             return 0;
@@ -350,11 +368,13 @@ private:
 #ifdef SLASH_AUDIO_TEST_HOOKS
 namespace detail {
 void set_interactive_before_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void set_interactive_before_claim_cas_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_interactive_before_publish_claim_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_interactive_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_interactive_ctrl_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_interactive_between_loads_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_interactive_post_queue_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void set_interactive_query_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_generator_mix_hook_for_testing(void (*fn)(void*, std::size_t), void* ctx) noexcept;
 void set_generator_stage_hook_for_testing(void (*fn)(void*, int), void* ctx) noexcept;
 void set_generator_start_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
