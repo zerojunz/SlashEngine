@@ -397,17 +397,33 @@ public:
         static_assert(std::atomic<std::uint8_t>::is_always_lock_free);
     }
 
+    void attach(Server& /*server*/) override {
+        control_.fetch_or(kServerOwnedBit, std::memory_order_release);
+    }
+
     void start(double /*from_seconds*/) override {
-        const bool reset_phase = position() == 0.0;
+        std::uint64_t cur = control_.load(std::memory_order_acquire);
+        if ((cur & kServerRetiredMask) == kServerRetiredMask) {
+            return;
+        }
         const std::uint64_t next_pos = next_pos_epoch();
         pos_epoch_.store(next_pos, std::memory_order_seq_cst);
         const std::uint64_t next_skips = next_skips_epoch();
         skips_epoch_.store(next_skips, std::memory_order_seq_cst);
         skips_.store(counter_word(next_skips, 0U), std::memory_order_seq_cst);
-        std::uint64_t cur = control_.load(std::memory_order_acquire);
+        cur = control_.load(std::memory_order_acquire);
         for (;;) {
-            const std::uint64_t epoch = reset_phase ? next_epoch_value(cur) : (cur >> kEpochShift);
-            const std::uint64_t next = (epoch << kEpochShift) | (cur & kSlotBit) | kActiveBit;
+            if ((cur & kServerRetiredMask) == kServerRetiredMask) {
+                return;
+            }
+            const bool was_active = (cur & kActiveBit) != 0U;
+            const std::uint64_t clear_ep = cur >> kClearEpochShift;
+            const std::uint64_t start_ep = next_start_epoch(cur);
+            const std::uint64_t keep_flags = cur & (kSlotBit | kServerOwnedBit);
+            const std::uint64_t restart_flag = was_active ? kActiveRestartBit : std::uint64_t{0};
+            const std::uint64_t next = (clear_ep << kClearEpochShift) |
+                                       (start_ep << kStartEpochShift) | restart_flag | keep_flags |
+                                       kActiveBit;
             if (control_.compare_exchange_weak(cur, next, std::memory_order_seq_cst,
                                                std::memory_order_acquire)) {
                 return;
@@ -441,8 +457,9 @@ public:
     [[nodiscard]] GeneratorPlayback* generator() override { return this; }
     [[nodiscard]] const GeneratorPlayback* generator() const override { return this; }
     [[nodiscard]] std::uint64_t reset_epoch() const override {
-        return control_.load(std::memory_order_acquire) >> kEpochShift;
+        return control_.load(std::memory_order_acquire) >> kClearEpochShift;
     }
+    [[nodiscard]] std::uint64_t produced_epoch() const override { return produced_epoch_; }
     bool try_retire_on_short_mix() override {
         std::uint64_t expected = last_short_control_;
         if ((expected & kActiveBit) != 0U) {
@@ -494,15 +511,30 @@ public:
             std::atomic<std::uint64_t>& guard;
         } const release_guard{mixer_guard_};
 
-        const std::uint64_t epoch = cur >> kEpochShift;
-        if (epoch != applied_epoch_) {
-            clear_resample_state();
-            applied_epoch_ = epoch;
-        }
+        const std::uint64_t clear_ep = cur >> kClearEpochShift;
+        const std::uint64_t start_ep = (cur >> kStartEpochShift) & kStartEpochMask;
         pinned_control_ = cur;
         pinned_slot_ = slot_of(cur);
         pinned_pos_epoch_ = pos_epoch_.load(std::memory_order_seq_cst);
         pinned_skips_tag_ = skips_epoch_.load(std::memory_order_seq_cst) & kCounterTagMask;
+        produced_epoch_ = clear_ep;
+        if (clear_ep != applied_clear_epoch_) {
+            clear_resample_state();
+            has_staged_refill_ = false;
+            applied_clear_epoch_ = clear_ep;
+            applied_start_epoch_ = start_ep;
+        } else if (start_ep != applied_start_epoch_) {
+            if (!has_staged_refill_) {
+                if ((cur & kActiveRestartBit) != 0U) {
+                    priming_ = true;
+                    begin_resample();
+                    priming_ = false;
+                } else {
+                    clear_resample_state();
+                }
+            }
+            applied_start_epoch_ = start_ep;
+        }
         return Resampled::mix(buffer, rate_scale, frames);
     }
 
@@ -530,8 +562,8 @@ public:
         return static_cast<int>(word & kCounterMask);
     }
     void clear_buffer() override {
-        const std::uint64_t cur = control_.load(std::memory_order_acquire);
-        if ((cur & kActiveBit) != 0U) {
+        std::uint64_t cur = control_.load(std::memory_order_acquire);
+        if ((cur & kActiveBit) != 0U || (cur & kServerRetiredMask) == kServerRetiredMask) {
             return;
         }
         const std::uint64_t in_flight = mixer_guard_.load(std::memory_order_seq_cst);
@@ -542,10 +574,21 @@ public:
         producer_slot_.store(next_slot, std::memory_order_release);
         const std::uint64_t next_pos = next_pos_epoch();
         pos_epoch_.store(next_pos, std::memory_order_seq_cst);
-        const std::uint64_t next_epoch = next_epoch_value(cur);
-        const std::uint64_t next =
-            (next_epoch << kEpochShift) | (static_cast<std::uint64_t>(next_slot) << 1U);
-        control_.store(next, std::memory_order_seq_cst);
+        for (;;) {
+            if ((cur & kActiveBit) != 0U || (cur & kServerRetiredMask) == kServerRetiredMask) {
+                return;
+            }
+            const std::uint64_t clear_ep = next_clear_epoch(cur);
+            const std::uint64_t start_ep = (cur >> kStartEpochShift) & kStartEpochMask;
+            const std::uint64_t keep_flags = cur & kServerOwnedBit;
+            const std::uint64_t next = (clear_ep << kClearEpochShift) |
+                                       (start_ep << kStartEpochShift) | keep_flags |
+                                       (static_cast<std::uint64_t>(next_slot) << 1U);
+            if (control_.compare_exchange_weak(cur, next, std::memory_order_seq_cst,
+                                               std::memory_order_acquire)) {
+                return;
+            }
+        }
     }
 
 protected:
@@ -558,6 +601,16 @@ protected:
 #endif
         const std::size_t got =
             ring.pop(std::span<Frame>(buffer, static_cast<std::size_t>(frames)));
+        if (priming_) {
+            if (got > 0) {
+                has_staged_refill_ = true;
+            }
+            if (got < static_cast<std::size_t>(frames)) {
+                std::fill(buffer + static_cast<std::ptrdiff_t>(got), buffer + frames, Frame{});
+            }
+            return frames;
+        }
+        has_staged_refill_ = true;
         if (got < static_cast<std::size_t>(frames)) {
             std::fill(buffer + static_cast<std::ptrdiff_t>(got), buffer + frames, Frame{});
             if (control_.load(std::memory_order_relaxed) == pinned_control_) {
@@ -587,6 +640,11 @@ protected:
                 const std::uint64_t s = pos_seq_.load(std::memory_order_relaxed);
                 pos_seq_.store(s + 1U, std::memory_order_relaxed);
                 std::atomic_thread_fence(std::memory_order_release);
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                if (g_generator_stage_hook != nullptr) {
+                    g_generator_stage_hook(g_generator_stage_ctx, 5);
+                }
+#endif
                 pos_stored_epoch_.store(pinned_pos_epoch_, std::memory_order_relaxed);
                 pos_bits_.store(std::bit_cast<std::uint64_t>(next_pos), std::memory_order_relaxed);
                 pos_seq_.store(s + 2U, std::memory_order_release);
@@ -597,11 +655,17 @@ protected:
     [[nodiscard]] float stream_rate() const override { return rate_; }
 
 private:
-    static constexpr std::uint64_t kActiveBit = std::uint64_t{1};
-    static constexpr std::uint64_t kSlotBit = std::uint64_t{2};
-    static constexpr std::uint64_t kRetiredBit = std::uint64_t{4};
-    static constexpr unsigned kEpochShift = 3U;
-    static constexpr std::uint64_t kEpochMask = (std::uint64_t{1} << (64U - kEpochShift)) - 1U;
+    static constexpr std::uint64_t kActiveBit = std::uint64_t{1} << 0U;
+    static constexpr std::uint64_t kSlotBit = std::uint64_t{1} << 1U;
+    static constexpr std::uint64_t kRetiredBit = std::uint64_t{1} << 2U;
+    static constexpr std::uint64_t kServerOwnedBit = std::uint64_t{1} << 3U;
+    static constexpr std::uint64_t kActiveRestartBit = std::uint64_t{1} << 4U;
+    static constexpr std::uint64_t kServerRetiredMask = kServerOwnedBit | kRetiredBit;
+    static constexpr unsigned kStartEpochShift = 5U;
+    static constexpr unsigned kStartEpochBits = 27U;
+    static constexpr std::uint64_t kStartEpochMask = (std::uint64_t{1} << kStartEpochBits) - 1U;
+    static constexpr unsigned kClearEpochShift = 32U;
+    static constexpr std::uint64_t kClearEpochMask = (std::uint64_t{1} << 32U) - 1U;
     static constexpr unsigned kCounterBits = 40U;
     static constexpr std::uint64_t kCounterMask = (std::uint64_t{1} << kCounterBits) - 1U;
     static constexpr std::uint64_t kCounterTagMask =
@@ -612,8 +676,13 @@ private:
         return (control & kSlotBit) != 0U ? std::uint8_t{1} : std::uint8_t{0};
     }
 
-    [[nodiscard]] static constexpr std::uint64_t next_epoch_value(std::uint64_t cur) noexcept {
-        const std::uint64_t next = ((cur >> kEpochShift) + 1U) & kEpochMask;
+    [[nodiscard]] static constexpr std::uint64_t next_start_epoch(std::uint64_t cur) noexcept {
+        const std::uint64_t next = ((cur >> kStartEpochShift) + 1U) & kStartEpochMask;
+        return next == 0U ? 1U : next;
+    }
+
+    [[nodiscard]] static constexpr std::uint64_t next_clear_epoch(std::uint64_t cur) noexcept {
+        const std::uint64_t next = ((cur >> kClearEpochShift) + 1U) & kClearEpochMask;
         return next == 0U ? 1U : next;
     }
 
@@ -679,12 +748,16 @@ private:
     std::atomic<std::uint64_t> pos_stored_epoch_{1};
     std::atomic<std::uint64_t> pos_bits_{0};
     std::atomic<std::uint64_t> skips_epoch_{1};
-    std::uint64_t applied_epoch_ = 0;
+    std::uint64_t applied_clear_epoch_ = 0;
+    std::uint64_t applied_start_epoch_ = 0;
+    std::uint64_t produced_epoch_ = 0;
     std::uint64_t pinned_control_ = 0;
     std::uint64_t pinned_pos_epoch_ = 1;
     std::uint64_t pinned_skips_tag_ = 1;
     std::uint64_t last_short_control_ = kActiveBit;
     std::uint8_t pinned_slot_ = 0;
+    bool has_staged_refill_ = false;
+    bool priming_ = false;
     std::atomic<std::uint64_t> skips_{0};
     float rate_;
 };

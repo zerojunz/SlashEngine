@@ -218,6 +218,7 @@ public:
     [[nodiscard]] virtual PolyphonicPlayback* polyphonic() { return nullptr; }
     [[nodiscard]] virtual const PolyphonicPlayback* polyphonic() const { return nullptr; }
     [[nodiscard]] virtual std::uint64_t reset_epoch() const { return 0; }
+    [[nodiscard]] virtual std::uint64_t produced_epoch() const { return reset_epoch(); }
     [[nodiscard]] virtual bool try_retire_on_short_mix() { return true; }
 };
 
