@@ -20,6 +20,8 @@
 #include <string_view>
 #include <vector>
 
+struct SDL_AudioStream;
+
 namespace slash::audio {
 
 inline constexpr std::string_view kStreamSuffix = ".audio.json";
@@ -317,9 +319,22 @@ public:
     Server(Server&&) = delete;
     Server& operator=(Server&&) = delete;
 
+    void set_real_time(bool enabled);
+    [[nodiscard]] bool real_time() const noexcept {
+        return real_time_.load(std::memory_order_acquire);
+    }
+    void set_history_seconds(double seconds);
+    void pump_events();
+    [[nodiscard]] std::size_t drain_bus_history(int bus, int channel, std::span<Frame> out);
+    [[nodiscard]] std::size_t retired_voice_count() const noexcept;
+
     [[nodiscard]] int mix_rate() const noexcept { return mix_rate_; }
-    [[nodiscard]] SpeakerMode speaker_mode() const noexcept { return speakers_; }
-    [[nodiscard]] int channel_count() const noexcept { return audio::channel_count(speakers_); }
+    [[nodiscard]] SpeakerMode speaker_mode() const noexcept {
+        return speakers_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] int channel_count() const noexcept {
+        return audio::channel_count(speaker_mode());
+    }
     void set_speaker_mode(SpeakerMode speakers);
 
     void set_layout(const BusLayout& layout);
@@ -353,7 +368,9 @@ public:
 
     void mix(std::span<Frame> out);
     void mix_realtime(std::span<Frame> out);
-    [[nodiscard]] std::uint64_t mixed_frames() const noexcept { return mixed_frames_; }
+    [[nodiscard]] std::uint64_t mixed_frames() const noexcept {
+        return mixed_frames_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] std::uint64_t bus_name_lookups() const noexcept;
 
     using BusListener = std::function<void(int bus, int channel, std::span<const Frame> frames)>;
@@ -413,14 +430,15 @@ private:
         std::mutex lifecycle_mutex_;
     };
 
-    void mix_internal(std::span<Frame> out, bool drain_records);
+    void mix_internal(std::span<Frame> out, bool drain_records, bool real_time_mode);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
     int mix_rate_;
-    SpeakerMode speakers_;
+    std::atomic<SpeakerMode> speakers_;
+    std::atomic<bool> real_time_{false};
     BusLayout layout_;
-    std::uint64_t mixed_frames_ = 0;
+    std::atomic<std::uint64_t> mixed_frames_{0};
     BusListener bus_listener_;
     Input input_;
 };
@@ -577,6 +595,9 @@ class SdlOutput {
 public:
     [[nodiscard]] static Result<std::unique_ptr<SdlOutput>> open(int mix_rate,
                                                                  float output_latency_ms);
+    [[nodiscard]] static Result<std::unique_ptr<SdlOutput>>
+    open(Server& server, float output_latency_ms,
+         std::optional<SpeakerMode> forced_speakers = std::nullopt);
     [[nodiscard]] SpeakerMode speaker_mode() const noexcept { return device_speakers_; }
     ~SdlOutput();
     SdlOutput(const SdlOutput&) = delete;
@@ -586,14 +607,19 @@ public:
 
     void push(std::span<const Frame> frames, SpeakerMode speakers = SpeakerMode::Stereo);
     [[nodiscard]] Sink sink();
+    void close();
 
 private:
     SdlOutput() = default;
+    static void audio_callback(void* userdata, SDL_AudioStream* stream, int additional_amount,
+                               int total_amount);
 
     void* stream_ = nullptr;
+    Server* server_ = nullptr;
     int latency_frames_ = 0;
     SpeakerMode device_speakers_ = SpeakerMode::Stereo;
     SpeakerMode stream_speakers_ = SpeakerMode::Stereo;
+    std::vector<Frame> pull_chunk_;
     std::vector<Frame> expanded_;
 };
 

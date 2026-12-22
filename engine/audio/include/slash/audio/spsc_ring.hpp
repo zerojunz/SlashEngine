@@ -323,10 +323,14 @@ private:
 
 #ifdef SLASH_AUDIO_TEST_HOOKS
 namespace detail {
+void set_interactive_before_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void set_interactive_before_publish_claim_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_interactive_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_interactive_ctrl_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void set_interactive_between_loads_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_generator_mix_hook_for_testing(void (*fn)(void*, std::size_t), void* ctx) noexcept;
 void set_generator_stage_hook_for_testing(void (*fn)(void*, int), void* ctx) noexcept;
+void set_generator_start_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_microphone_refill_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_server_before_mix_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_server_before_retire_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;

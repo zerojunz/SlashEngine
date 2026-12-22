@@ -76,7 +76,21 @@ private:
     std::size_t prev_frees_;
 };
 
-void* alloc_aligned(std::size_t size, std::size_t alignment) {
+#if defined(__GNUC__) || defined(__clang__)
+#define SLASH_TEST_NOINLINE __attribute__((noinline))
+#else
+#define SLASH_TEST_NOINLINE
+#endif
+
+SLASH_TEST_NOINLINE void* alloc_raw(std::size_t size) noexcept {
+    return std::malloc(size == 0 ? 1 : size);
+}
+
+SLASH_TEST_NOINLINE void free_raw(void* ptr) noexcept {
+    std::free(ptr);
+}
+
+SLASH_TEST_NOINLINE void* alloc_aligned(std::size_t size, std::size_t alignment) noexcept {
     const std::size_t actual_size = size == 0 ? 1 : size;
     const std::size_t actual_align = std::max(alignment, sizeof(void*));
 #ifdef _WIN32
@@ -90,7 +104,7 @@ void* alloc_aligned(std::size_t size, std::size_t alignment) {
 #endif
 }
 
-void free_aligned(void* ptr) noexcept {
+SLASH_TEST_NOINLINE void free_aligned(void* ptr) noexcept {
 #ifdef _WIN32
     _aligned_free(ptr);
 #else
@@ -104,37 +118,27 @@ void touch_ptr(void* ptr) {
 }
 }
 
-void* operator new(std::size_t size) {
+SLASH_TEST_NOINLINE void* operator new(std::size_t size) {
     if (g_count_allocs) {
         ++g_alloc_count;
     }
-    if (void* ptr = std::malloc(size == 0 ? 1 : size)) {
+    if (void* ptr = alloc_raw(size)) {
         return ptr;
     }
     std::abort();
 }
 
-void* operator new[](std::size_t size) {
+SLASH_TEST_NOINLINE void* operator new[](std::size_t size) {
     if (g_count_allocs) {
         ++g_alloc_count;
     }
-    if (void* ptr = std::malloc(size == 0 ? 1 : size)) {
+    if (void* ptr = alloc_raw(size)) {
         return ptr;
     }
     std::abort();
 }
 
-void* operator new(std::size_t size, std::align_val_t alignment) {
-    if (g_count_allocs) {
-        ++g_alloc_count;
-    }
-    if (void* ptr = alloc_aligned(size, static_cast<std::size_t>(alignment))) {
-        return ptr;
-    }
-    std::abort();
-}
-
-void* operator new[](std::size_t size, std::align_val_t alignment) {
+SLASH_TEST_NOINLINE void* operator new(std::size_t size, std::align_val_t alignment) {
     if (g_count_allocs) {
         ++g_alloc_count;
     }
@@ -144,56 +148,68 @@ void* operator new[](std::size_t size, std::align_val_t alignment) {
     std::abort();
 }
 
-void operator delete(void* ptr) noexcept {
+SLASH_TEST_NOINLINE void* operator new[](std::size_t size, std::align_val_t alignment) {
+    if (g_count_allocs) {
+        ++g_alloc_count;
+    }
+    if (void* ptr = alloc_aligned(size, static_cast<std::size_t>(alignment))) {
+        return ptr;
+    }
+    std::abort();
+}
+
+SLASH_TEST_NOINLINE void operator delete(void* ptr) noexcept {
     if (ptr != nullptr && g_count_allocs) {
         ++g_free_count;
     }
-    std::free(ptr);
+    free_raw(ptr);
 }
 
-void operator delete[](void* ptr) noexcept {
+SLASH_TEST_NOINLINE void operator delete[](void* ptr) noexcept {
     if (ptr != nullptr && g_count_allocs) {
         ++g_free_count;
     }
-    std::free(ptr);
+    free_raw(ptr);
 }
 
-void operator delete(void* ptr, std::size_t /*size*/) noexcept {
+SLASH_TEST_NOINLINE void operator delete(void* ptr, std::size_t /*size*/) noexcept {
     if (ptr != nullptr && g_count_allocs) {
         ++g_free_count;
     }
-    std::free(ptr);
+    free_raw(ptr);
 }
 
-void operator delete[](void* ptr, std::size_t /*size*/) noexcept {
+SLASH_TEST_NOINLINE void operator delete[](void* ptr, std::size_t /*size*/) noexcept {
     if (ptr != nullptr && g_count_allocs) {
         ++g_free_count;
     }
-    std::free(ptr);
+    free_raw(ptr);
 }
 
-void operator delete(void* ptr, std::align_val_t /*alignment*/) noexcept {
-    if (ptr != nullptr && g_count_allocs) {
-        ++g_free_count;
-    }
-    free_aligned(ptr);
-}
-
-void operator delete[](void* ptr, std::align_val_t /*alignment*/) noexcept {
-    if (ptr != nullptr && g_count_allocs) {
-        ++g_free_count;
-    }
-    free_aligned(ptr);
-}
-
-void operator delete(void* ptr, std::size_t /*size*/, std::align_val_t /*alignment*/) noexcept {
+SLASH_TEST_NOINLINE void operator delete(void* ptr, std::align_val_t /*alignment*/) noexcept {
     if (ptr != nullptr && g_count_allocs) {
         ++g_free_count;
     }
     free_aligned(ptr);
 }
 
-void operator delete[](void* ptr, std::size_t /*size*/, std::align_val_t /*alignment*/) noexcept {
+SLASH_TEST_NOINLINE void operator delete[](void* ptr, std::align_val_t /*alignment*/) noexcept {
+    if (ptr != nullptr && g_count_allocs) {
+        ++g_free_count;
+    }
+    free_aligned(ptr);
+}
+
+SLASH_TEST_NOINLINE void operator delete(void* ptr, std::size_t /*size*/,
+                                         std::align_val_t /*alignment*/) noexcept {
+    if (ptr != nullptr && g_count_allocs) {
+        ++g_free_count;
+    }
+    free_aligned(ptr);
+}
+
+SLASH_TEST_NOINLINE void operator delete[](void* ptr, std::size_t /*size*/,
+                                           std::align_val_t /*alignment*/) noexcept {
     if (ptr != nullptr && g_count_allocs) {
         ++g_free_count;
     }
@@ -1228,6 +1244,8 @@ TEST_CASE("Server input unifies enable/active transitions, resets mic epochs, an
         REQUIRE(guard.ok());
         REQUIRE(finished.load());
         CHECK(server.playback_count() == 0);
+        CHECK(server.input_active());
+        server.pump_events();
         CHECK(!server.input_active());
 
         StressGuard stress_guard;
@@ -1241,16 +1259,21 @@ TEST_CASE("Server input unifies enable/active transitions, resets mic epochs, an
                 std::this_thread::yield();
             }
         });
+        bool all_retired = true;
         for (int i = 0; i < 32 && stress_guard.keep_going(); ++i) {
             const auto id = server.start(audio::microphone_stream()->instantiate(kRate, 1),
                                          "Master", {Frame{1.0F, 1.0F}}, 0.0, 1.0F);
             server.stop(id);
             server.mix_realtime(step);
-            CHECK(server.playback_count() == 0);
+            if (server.playback_count() != 0) {
+                all_retired = false;
+            }
         }
         stop_ctrl.store(true, std::memory_order_release);
         ctrl.join();
+        server.pump_events();
         REQUIRE(stress_guard.ok());
+        CHECK(all_retired);
     }
 
     SUBCASE("bulk reader clamps lag properly with old base near half-range") {
@@ -2439,13 +2462,16 @@ TEST_CASE("GeneratorPlayback isolates 2 slots across clear, stop, and restart") 
                                      "Master", {Frame{1.0F, 1.0F}}, 0.0, 1.0F);
         auto* gen = server.playback(id)->generator();
         REQUIRE(gen != nullptr);
-        const std::vector<Frame> take_a(512, Frame{0.75F, -0.75F});
+        const std::vector<Frame> take_a(1024, Frame{0.75F, -0.75F});
         std::vector<Frame> take_b(1536);
         for (std::size_t i = 0; i < take_b.size(); ++i) {
             const float val = static_cast<float>(i + 1) / 2048.0F;
             take_b[i] = {val, -val};
         }
         REQUIRE(gen->push_buffer(take_a));
+        const auto warm = mix_all(server, static_cast<std::size_t>(audio::Server::kMixStep));
+        REQUIRE(warm.size() == 512);
+        CHECK(warm.back().left == doctest::Approx(0.75F));
 
         struct HookState {
             StressGuard guard;
@@ -2526,13 +2552,16 @@ TEST_CASE("GeneratorPlayback isolates 2 slots across clear, stop, and restart") 
                                      "Master", {Frame{1.0F, 1.0F}}, 0.0, 1.0F);
         auto* gen = server.playback(id)->generator();
         REQUIRE(gen != nullptr);
-        const std::vector<Frame> take_a(512, Frame{0.75F, -0.75F});
+        const std::vector<Frame> take_a(1024, Frame{0.75F, -0.75F});
         std::vector<Frame> take_b(1536);
         for (std::size_t i = 0; i < take_b.size(); ++i) {
             const float val = static_cast<float>(i + 1) / 2048.0F;
             take_b[i] = {val, -val};
         }
         REQUIRE(gen->push_buffer(take_a));
+        const auto warm = mix_all(server, static_cast<std::size_t>(audio::Server::kMixStep));
+        REQUIRE(warm.size() == 512);
+        CHECK(warm.back().left == doctest::Approx(0.75F));
         server.playback(id)->stop();
 
         struct HookState {
@@ -2614,13 +2643,16 @@ TEST_CASE("GeneratorPlayback isolates 2 slots across clear, stop, and restart") 
                                      "Master", {Frame{1.0F, 1.0F}}, 0.0, 1.0F);
         auto* gen = server.playback(id)->generator();
         REQUIRE(gen != nullptr);
-        const std::vector<Frame> take_a(512, Frame{0.75F, -0.75F});
+        const std::vector<Frame> take_a(1024, Frame{0.75F, -0.75F});
         std::vector<Frame> take_b(1536);
         for (std::size_t i = 0; i < take_b.size(); ++i) {
             const float val = static_cast<float>(i + 1) / 2048.0F;
             take_b[i] = {val, -val};
         }
         REQUIRE(gen->push_buffer(take_a));
+        const auto warm = mix_all(server, static_cast<std::size_t>(audio::Server::kMixStep));
+        REQUIRE(warm.size() == 512);
+        CHECK(warm.back().left == doctest::Approx(0.75F));
 
         struct HookState {
             StressGuard guard;
@@ -2838,11 +2870,11 @@ TEST_CASE("GeneratorPlayback isolates 2 slots across clear, stop, and restart") 
         REQUIRE(hook.guard.ok());
         CHECK(pos_during_pause == 0.0);
 
-        std::vector<Frame> out2(128, Frame{9.0F, -9.0F});
-        REQUIRE(playback->mix(out2.data(), 1.0F, 128) == 128);
+        std::vector<Frame> out2(130, Frame{9.0F, -9.0F});
+        REQUIRE(playback->mix(out2.data(), 1.0F, 130) == 130);
         CHECK(out2[0] == Frame{});
         CHECK(out2[1] == Frame{});
-        for (int i = 2; i < 128; ++i) {
+        for (int i = 2; i < 130; ++i) {
             const float expected = static_cast<float>(i - 1);
             CHECK(out2[static_cast<std::size_t>(i)] == Frame{expected, -expected});
         }
@@ -2915,9 +2947,9 @@ TEST_CASE("GeneratorPlayback isolates 2 slots across clear, stop, and restart") 
         REQUIRE(hook.guard.ok());
         CHECK(busy_pos == 0.0);
 
-        std::vector<Frame> out3(128, Frame{9.0F, -9.0F});
-        REQUIRE(playback->mix(out3.data(), 1.0F, 128) == 128);
-        for (int i = 0; i < 128; ++i) {
+        std::vector<Frame> out3(130, Frame{9.0F, -9.0F});
+        REQUIRE(playback->mix(out3.data(), 1.0F, 130) == 130);
+        for (int i = 0; i < 130; ++i) {
             const float expected = static_cast<float>(127 + i);
             CHECK(out3[static_cast<std::size_t>(i)] == Frame{expected, -expected});
         }
@@ -4428,4 +4460,712 @@ TEST_CASE("Server::mix, InteractivePlayback, and GraphPlayback perform zero allo
     audio::record_effect(server, 0, 3)->set_recording_active(false);
     CHECK(audio::record_effect(server, 0, 3)->frames().size() ==
           static_cast<std::size_t>(audio::Server::kMixStep) * 7);
+}
+
+TEST_CASE("Server short-result retirement after clear zeroes copied lookahead prefix") {
+    audio::Server server(kRate);
+    audio::StreamFile settings;
+    settings.mix_rate = static_cast<float>(kRate);
+    settings.buffer_length = 0.25F;
+    const auto id = server.start(audio::generator_stream(settings)->instantiate(kRate, 1), "Master",
+                                 {Frame{1.0F, 1.0F}}, 0.0, 1.0F);
+    auto* gen = server.playback(id)->generator();
+    REQUIRE(gen != nullptr);
+    const std::vector<Frame> take_a(1024, Frame{0.75F, -0.75F});
+    REQUIRE(gen->push_buffer(take_a));
+    const auto warm = mix_all(server, static_cast<std::size_t>(audio::Server::kMixStep));
+    REQUIRE(warm.size() == 512);
+    CHECK(warm.back().left == doctest::Approx(0.75F));
+
+    struct HookState {
+        StressGuard guard;
+        std::atomic<bool> armed{true};
+        std::atomic<bool> paused{false};
+        std::atomic<bool> resume{false};
+    } hook;
+
+    struct BeforeMixHookGuard {
+        ~BeforeMixHookGuard() noexcept {
+            audio::detail::set_server_before_mix_hook_for_testing(nullptr, nullptr);
+        }
+    };
+
+    std::vector<Frame> step(static_cast<std::size_t>(audio::Server::kMixStep));
+    std::thread mixer([&] {
+        BeforeMixHookGuard const hook_guard;
+        audio::detail::set_server_before_mix_hook_for_testing(
+            [](void* ctx) {
+                auto* s = static_cast<HookState*>(ctx);
+                if (s->armed.exchange(false, std::memory_order_acq_rel)) {
+                    s->paused.store(true, std::memory_order_release);
+                    while (!s->resume.load(std::memory_order_acquire) && s->guard.keep_going()) {
+                        std::this_thread::yield();
+                    }
+                }
+            },
+            &hook);
+        server.mix(step);
+    });
+
+    while (!hook.paused.load(std::memory_order_acquire) && hook.guard.keep_going()) {
+        std::this_thread::yield();
+    }
+    const bool paused_ok = hook.guard.ok();
+    if (paused_ok) {
+        server.playback(id)->stop();
+        gen->clear_buffer();
+    }
+    hook.resume.store(true, std::memory_order_release);
+    mixer.join();
+
+    REQUIRE(paused_ok);
+    REQUIRE(hook.guard.ok());
+    CHECK(server.playback_count() == 0);
+    for (int i = 0; i < 64; ++i) {
+        CHECK(step[static_cast<std::size_t>(i)] == Frame{});
+    }
+}
+
+TEST_CASE("Server mix_realtime defers destruction of borrowed handle until pump_events") {
+    audio::Server server(kRate);
+    audio::StreamFile settings;
+    settings.mix_rate = static_cast<float>(kRate);
+    settings.buffer_length = 0.25F;
+    const auto id = server.start(audio::generator_stream(settings)->instantiate(kRate, 1), "Master",
+                                 {Frame{1.0F, 1.0F}}, 0.0, 1.0F);
+    auto* pb = server.playback(id);
+    REQUIRE(pb != nullptr);
+    pb->stop();
+
+    struct StartHookState {
+        StressGuard guard;
+        std::atomic<bool> armed{true};
+        std::atomic<bool> paused{false};
+        std::atomic<bool> resume{false};
+    } hook;
+
+    struct StartHookGuard {
+        ~StartHookGuard() noexcept {
+            audio::detail::set_generator_start_hook_for_testing(nullptr, nullptr);
+        }
+    };
+
+    std::thread ctrl([&] {
+        StartHookGuard const hook_guard;
+        audio::detail::set_generator_start_hook_for_testing(
+            [](void* ctx) {
+                auto* s = static_cast<StartHookState*>(ctx);
+                if (s->armed.exchange(false, std::memory_order_acq_rel)) {
+                    s->paused.store(true, std::memory_order_release);
+                    while (!s->resume.load(std::memory_order_acquire) && s->guard.keep_going()) {
+                        std::this_thread::yield();
+                    }
+                }
+            },
+            &hook);
+        pb->start(0.0);
+    });
+
+    while (!hook.paused.load(std::memory_order_acquire) && hook.guard.keep_going()) {
+        std::this_thread::yield();
+    }
+    const bool paused_ok = hook.guard.ok();
+    std::vector<Frame> step(static_cast<std::size_t>(audio::Server::kMixStep));
+#ifdef SLASH_TEST_COUNT_ALLOCS
+    std::size_t rt_allocs = 0;
+    std::size_t rt_frees = 0;
+    {
+        AllocScope scope;
+        server.mix_realtime(step);
+        rt_allocs = scope.allocs();
+        rt_frees = scope.frees();
+    }
+#else
+    server.mix_realtime(step);
+#endif
+    const std::size_t count_after_mix = server.playback_count();
+    const std::size_t retired_before_pump = server.retired_voice_count();
+    hook.resume.store(true, std::memory_order_release);
+    ctrl.join();
+
+    REQUIRE(paused_ok);
+    REQUIRE(hook.guard.ok());
+    CHECK(count_after_mix == 0);
+    CHECK(retired_before_pump == 0);
+#ifdef SLASH_TEST_COUNT_ALLOCS
+    CHECK(rt_allocs == 0);
+    CHECK(rt_frees == 0);
+#endif
+    server.pump_events();
+    CHECK(server.retired_voice_count() == 1);
+}
+
+TEST_CASE("InteractivePlayback never exposes speculative hint as confirmed switch query") {
+    audio::StreamFile cfg;
+    cfg.kind = audio::StreamFile::Kind::Interactive;
+    cfg.initial_clip = 0;
+    cfg.clips = {
+        {.name = "spec_clip_alpha_exceeding_small_string_storage", .stream = "a"},
+        {.name = "spec_clip_beta_exceeding_small_string_storage", .stream = "b"},
+        {.name = "spec_clip_gamma_exceeding_small_string_storage", .stream = "c"},
+    };
+    audio::StreamFile::Transition transition;
+    transition.from_clip = -1;
+    transition.to_clip = -1;
+    transition.from_time = audio::TransitionFrom::Immediate;
+    transition.fade_mode = audio::FadeMode::Disabled;
+    cfg.transitions = {transition};
+
+    struct BeforeExGuard {
+        ~BeforeExGuard() noexcept {
+            audio::detail::set_interactive_before_exchange_hook_for_testing(nullptr, nullptr);
+        }
+    };
+    struct BeforePubGuard {
+        ~BeforePubGuard() noexcept {
+            audio::detail::set_interactive_before_publish_claim_hook_for_testing(nullptr, nullptr);
+        }
+    };
+    struct ExGuard {
+        ~ExGuard() noexcept {
+            audio::detail::set_interactive_exchange_hook_for_testing(nullptr, nullptr);
+        }
+    };
+    struct BetweenGuard {
+        ~BetweenGuard() noexcept {
+            audio::detail::set_interactive_between_loads_hook_for_testing(nullptr, nullptr);
+        }
+    };
+
+    SUBCASE("cancelled request before exchange queries A and stays on A") {
+        auto playback = audio::interactive_stream({make_tone_stream(4096, 0.1F, true),
+                                                   make_tone_stream(4096, 0.2F, true),
+                                                   make_tone_stream(4096, 0.3F, true)},
+                                                  cfg)
+                            ->instantiate(kRate, 7);
+        playback->start(0.0);
+        std::vector<Frame> out(256);
+        static_cast<void>(playback->mix(out.data(), 1.0F, 256));
+        REQUIRE(playback->clip() == cfg.clips[0].name);
+        playback->set_parameter("switch_to_clip", json::Value(cfg.clips[1].name));
+
+        struct HookState {
+            StressGuard guard;
+            std::atomic<bool> armed{true};
+            std::atomic<bool> paused{false};
+            std::atomic<bool> resume{false};
+        } hook;
+
+        std::thread mixer([&] {
+            BeforeExGuard const hook_guard;
+            audio::detail::set_interactive_before_exchange_hook_for_testing(
+                [](void* ctx) {
+                    auto* s = static_cast<HookState*>(ctx);
+                    if (s->armed.exchange(false, std::memory_order_acq_rel)) {
+                        s->paused.store(true, std::memory_order_release);
+                        while (!s->resume.load(std::memory_order_acquire) &&
+                               s->guard.keep_going()) {
+                            std::this_thread::yield();
+                        }
+                    }
+                },
+                &hook);
+            static_cast<void>(playback->mix(out.data(), 1.0F, 256));
+        });
+
+        while (!hook.paused.load(std::memory_order_acquire) && hook.guard.keep_going()) {
+            std::this_thread::yield();
+        }
+        const bool paused_ok = hook.guard.ok();
+        std::string queried;
+        if (paused_ok) {
+            playback->set_parameter("switch_to_clip", json::Value(""));
+            queried = playback->parameter("switch_to_clip").as_string();
+        }
+        hook.resume.store(true, std::memory_order_release);
+        mixer.join();
+
+        REQUIRE(paused_ok);
+        REQUIRE(hook.guard.ok());
+        CHECK(queried == cfg.clips[0].name);
+        CHECK(playback->clip() == cfg.clips[0].name);
+        std::vector<audio::ClipChange> changes;
+        playback->take_clip_changes(changes);
+        REQUIRE(changes.size() == 1);
+        CHECK(changes[0].clip == cfg.clips[0].name);
+    }
+
+    SUBCASE("replacement B->C before exchange never exposes speculative B") {
+        auto playback = audio::interactive_stream({make_tone_stream(4096, 0.1F, true),
+                                                   make_tone_stream(4096, 0.2F, true),
+                                                   make_tone_stream(4096, 0.3F, true)},
+                                                  cfg)
+                            ->instantiate(kRate, 7);
+        playback->start(0.0);
+        std::vector<Frame> out(256);
+        static_cast<void>(playback->mix(out.data(), 1.0F, 256));
+        REQUIRE(playback->clip() == cfg.clips[0].name);
+        playback->set_parameter("switch_to_clip", json::Value(cfg.clips[1].name));
+
+        struct HookState {
+            StressGuard guard;
+            std::atomic<bool> armed_ex{true};
+            std::atomic<bool> paused_ex{false};
+            std::atomic<bool> resume_ex{false};
+            std::atomic<bool> armed_pub{true};
+            std::atomic<bool> paused_pub{false};
+            std::atomic<bool> resume_pub{false};
+            std::atomic<bool> armed_after{true};
+            std::atomic<bool> paused_after{false};
+            std::atomic<bool> resume_after{false};
+        } hook;
+
+        std::thread mixer([&] {
+            BeforeExGuard const g1;
+            BeforePubGuard const g2;
+            ExGuard const g3;
+            audio::detail::set_interactive_before_exchange_hook_for_testing(
+                [](void* ctx) {
+                    auto* s = static_cast<HookState*>(ctx);
+                    if (s->armed_ex.exchange(false, std::memory_order_acq_rel)) {
+                        s->paused_ex.store(true, std::memory_order_release);
+                        while (!s->resume_ex.load(std::memory_order_acquire) &&
+                               s->guard.keep_going()) {
+                            std::this_thread::yield();
+                        }
+                    }
+                },
+                &hook);
+            audio::detail::set_interactive_before_publish_claim_hook_for_testing(
+                [](void* ctx) {
+                    auto* s = static_cast<HookState*>(ctx);
+                    if (s->armed_pub.exchange(false, std::memory_order_acq_rel)) {
+                        s->paused_pub.store(true, std::memory_order_release);
+                        while (!s->resume_pub.load(std::memory_order_acquire) &&
+                               s->guard.keep_going()) {
+                            std::this_thread::yield();
+                        }
+                    }
+                },
+                &hook);
+            audio::detail::set_interactive_exchange_hook_for_testing(
+                [](void* ctx) {
+                    auto* s = static_cast<HookState*>(ctx);
+                    if (s->armed_after.exchange(false, std::memory_order_acq_rel)) {
+                        s->paused_after.store(true, std::memory_order_release);
+                        while (!s->resume_after.load(std::memory_order_acquire) &&
+                               s->guard.keep_going()) {
+                            std::this_thread::yield();
+                        }
+                    }
+                },
+                &hook);
+            static_cast<void>(playback->mix(out.data(), 1.0F, 256));
+        });
+
+        while (!hook.paused_ex.load(std::memory_order_acquire) && hook.guard.keep_going()) {
+            std::this_thread::yield();
+        }
+        const bool ok_ex = hook.guard.ok();
+        if (ok_ex) {
+            playback->set_parameter("switch_to_clip", json::Value(cfg.clips[2].name));
+        }
+        hook.resume_ex.store(true, std::memory_order_release);
+
+        while (ok_ex && !hook.paused_pub.load(std::memory_order_acquire) &&
+               hook.guard.keep_going()) {
+            std::this_thread::yield();
+        }
+        const bool ok_pub = ok_ex && hook.guard.ok();
+        std::string before_pub_query;
+        if (ok_pub) {
+            before_pub_query = playback->parameter("switch_to_clip").as_string();
+        }
+        hook.resume_pub.store(true, std::memory_order_release);
+
+        while (ok_pub && !hook.paused_after.load(std::memory_order_acquire) &&
+               hook.guard.keep_going()) {
+            std::this_thread::yield();
+        }
+        const bool ok_after = ok_pub && hook.guard.ok();
+        std::string after_pub_query;
+        if (ok_after) {
+            after_pub_query = playback->parameter("switch_to_clip").as_string();
+        }
+        hook.resume_after.store(true, std::memory_order_release);
+        mixer.join();
+
+        REQUIRE(ok_ex);
+        REQUIRE(ok_pub);
+        REQUIRE(ok_after);
+        REQUIRE(hook.guard.ok());
+        CHECK(before_pub_query == cfg.clips[0].name);
+        CHECK(after_pub_query == cfg.clips[2].name);
+        CHECK(playback->clip() == cfg.clips[2].name);
+        std::vector<audio::ClipChange> changes;
+        playback->take_clip_changes(changes);
+        REQUIRE(changes.size() == 2);
+        CHECK(changes[1].clip == cfg.clips[2].name);
+    }
+
+    SUBCASE("direct between-loads hook protects return switch A while B completes") {
+        auto playback = audio::interactive_stream({make_tone_stream(4096, 0.1F, true),
+                                                   make_tone_stream(4096, 0.2F, true),
+                                                   make_tone_stream(4096, 0.3F, true)},
+                                                  cfg)
+                            ->instantiate(kRate, 7);
+        playback->start(0.0);
+        std::vector<Frame> out(256);
+        static_cast<void>(playback->mix(out.data(), 1.0F, 256));
+        REQUIRE(playback->clip() == cfg.clips[0].name);
+        playback->set_parameter("switch_to_clip", json::Value(cfg.clips[1].name));
+
+        struct HookState {
+            StressGuard guard;
+            std::atomic<bool> armed{true};
+            std::atomic<bool> paused{false};
+            std::atomic<bool> resume{false};
+        } hook;
+
+        const json::Value target_a(cfg.clips[0].name);
+        std::thread ctrl([&] {
+            BetweenGuard const hook_guard;
+            audio::detail::set_interactive_between_loads_hook_for_testing(
+                [](void* ctx) {
+                    auto* s = static_cast<HookState*>(ctx);
+                    if (s->armed.exchange(false, std::memory_order_acq_rel)) {
+                        s->paused.store(true, std::memory_order_release);
+                        while (!s->resume.load(std::memory_order_acquire) &&
+                               s->guard.keep_going()) {
+                            std::this_thread::yield();
+                        }
+                    }
+                },
+                &hook);
+            playback->set_parameter("switch_to_clip", target_a);
+        });
+
+        while (!hook.paused.load(std::memory_order_acquire) && hook.guard.keep_going()) {
+            std::this_thread::yield();
+        }
+        const bool paused_ok = hook.guard.ok();
+        if (paused_ok) {
+            static_cast<void>(playback->mix(out.data(), 1.0F, 256));
+        }
+        hook.resume.store(true, std::memory_order_release);
+        ctrl.join();
+
+        REQUIRE(paused_ok);
+        REQUIRE(hook.guard.ok());
+        REQUIRE(playback->clip() == cfg.clips[1].name);
+        static_cast<void>(playback->mix(out.data(), 1.0F, 256));
+        CHECK(playback->clip() == cfg.clips[0].name);
+    }
+}
+
+TEST_CASE("GeneratorPlayback active-restart parity and admission-bound counter epochs") {
+    audio::StreamFile settings;
+    settings.mix_rate = static_cast<float>(kRate);
+    settings.buffer_length = 0.25F;
+
+    std::vector<Frame> seq(128);
+    for (std::size_t i = 0; i < seq.size(); ++i) {
+        const float val = static_cast<float>(i + 1);
+        seq[i] = {val, -val};
+    }
+
+    SUBCASE("start, start, push 128 emits silence, 0 skips, first marker at 130") {
+        auto playback = audio::generator_stream(settings)->instantiate(kRate, 1);
+        auto* gen = playback->generator();
+        REQUIRE(gen != nullptr);
+        playback->start(0.0);
+        playback->start(0.0);
+        REQUIRE(gen->push_buffer(seq));
+
+        std::vector<Frame> out1(128, Frame{9.0F, -9.0F});
+        REQUIRE(playback->mix(out1.data(), 1.0F, 128) == 128);
+        CHECK(gen->skips() == 0);
+        for (int i = 0; i < 128; ++i) {
+            CHECK(out1[static_cast<std::size_t>(i)] == Frame{});
+        }
+        std::vector<Frame> out2(128, Frame{9.0F, -9.0F});
+        REQUIRE(playback->mix(out2.data(), 1.0F, 128) == 128);
+        CHECK(out2[0] == Frame{});
+        CHECK(out2[1] == Frame{});
+        for (int i = 2; i < 128; ++i) {
+            const float expected = static_cast<float>(i - 1);
+            CHECK(out2[static_cast<std::size_t>(i)] == Frame{expected, -expected});
+        }
+    }
+
+    SUBCASE("clear while stopped, start, push 128, start primes marker 1 at index 2 with 1 skip") {
+        auto playback = audio::generator_stream(settings)->instantiate(kRate, 1);
+        auto* gen = playback->generator();
+        REQUIRE(gen != nullptr);
+        gen->clear_buffer();
+        playback->start(0.0);
+        REQUIRE(gen->push_buffer(seq));
+        playback->start(0.0);
+
+        std::vector<Frame> out(128, Frame{9.0F, -9.0F});
+        REQUIRE(playback->mix(out.data(), 1.0F, 128) == 128);
+        CHECK(gen->skips() == 1);
+        CHECK(out[0] == Frame{});
+        CHECK(out[1] == Frame{});
+        for (int i = 2; i < 128; ++i) {
+            const float expected = static_cast<float>(i - 1);
+            CHECK(out[static_cast<std::size_t>(i)] == Frame{expected, -expected});
+        }
+    }
+
+    SUBCASE("controller paused before start CAS leaves position and skips reset after mix") {
+        auto playback = audio::generator_stream(settings)->instantiate(kRate, 1);
+        auto* gen = playback->generator();
+        REQUIRE(gen != nullptr);
+        playback->start(0.0);
+        REQUIRE(gen->push_buffer(seq));
+
+        struct HookState {
+            StressGuard guard;
+            std::atomic<bool> armed{true};
+            std::atomic<bool> paused{false};
+            std::atomic<bool> resume{false};
+        } hook;
+
+        struct StartHookGuard {
+            ~StartHookGuard() noexcept {
+                audio::detail::set_generator_start_hook_for_testing(nullptr, nullptr);
+            }
+        };
+
+        std::thread ctrl([&] {
+            StartHookGuard const hook_guard;
+            audio::detail::set_generator_start_hook_for_testing(
+                [](void* ctx) {
+                    auto* s = static_cast<HookState*>(ctx);
+                    if (s->armed.exchange(false, std::memory_order_acq_rel)) {
+                        s->paused.store(true, std::memory_order_release);
+                        while (!s->resume.load(std::memory_order_acquire) &&
+                               s->guard.keep_going()) {
+                            std::this_thread::yield();
+                        }
+                    }
+                },
+                &hook);
+            playback->start(0.0);
+        });
+
+        while (!hook.paused.load(std::memory_order_acquire) && hook.guard.keep_going()) {
+            std::this_thread::yield();
+        }
+        const bool paused_ok = hook.guard.ok();
+        std::vector<Frame> out(128);
+        if (paused_ok) {
+            static_cast<void>(playback->mix(out.data(), 1.0F, 128));
+        }
+        hook.resume.store(true, std::memory_order_release);
+        ctrl.join();
+
+        REQUIRE(paused_ok);
+        REQUIRE(hook.guard.ok());
+        CHECK(playback->position() == 0.0);
+        CHECK(gen->skips() == 0);
+    }
+}
+
+TEST_CASE("Server real-time mode zero alloc/free and history drain") {
+    audio::Server server(kRate);
+    audio::BusLayout layout = audio::default_bus_layout();
+    audio::BusSettings sfx;
+    sfx.name = "SFX";
+    sfx.send = "Master";
+    sfx.effects.push_back({"capture", parse_json(R"({"buffer_length": 0.25})")});
+    sfx.effects.push_back({"spectrum_analyzer", parse_json(R"({"fft_size": 256})")});
+    layout.buses.push_back(sfx);
+    layout.buses.front().effects.push_back({"record", parse_json(R"({"format": "16bit"})")});
+    server.set_layout(layout);
+    server.set_history_seconds(0.25);
+    server.set_real_time(true);
+    server.set_input_enabled(true);
+
+    const auto tone = make_tone_stream(4096, 0.25F, true);
+    const auto v1 =
+        server.start(tone->instantiate(kRate, 1), "SFX", {Frame{0.5F, 0.5F}}, 0.0, 1.0F);
+    const auto mic = server.start(audio::microphone_stream()->instantiate(kRate, 2), "Master",
+                                  {Frame{0.5F, 0.5F}}, 0.0, 1.0F);
+    server.stop(mic);
+    audio::record_effect(server, 0, 0)->set_recording_active(true);
+
+    std::vector<Frame> out(static_cast<std::size_t>(audio::Server::kMixStep));
+#ifdef SLASH_TEST_COUNT_ALLOCS
+    std::size_t rt_allocs = 0;
+    std::size_t rt_frees = 0;
+    {
+        AllocScope scope;
+        for (int i = 0; i < 4; ++i) {
+            server.mix_realtime(out);
+        }
+        rt_allocs = scope.allocs();
+        rt_frees = scope.frees();
+    }
+    CHECK(rt_allocs == 0);
+    CHECK(rt_frees == 0);
+#else
+    for (int i = 0; i < 4; ++i) {
+        server.mix_realtime(out);
+    }
+#endif
+    CHECK(server.is_active(v1));
+    CHECK(!server.is_active(mic));
+    CHECK(server.mixed_frames() == static_cast<std::uint64_t>(audio::Server::kMixStep) * 4);
+    CHECK(server.bus_peak_db(0).left > -100.0F);
+
+    std::vector<Frame> hist(static_cast<std::size_t>(audio::Server::kMixStep) * 4);
+    const std::size_t drained = server.drain_bus_history(0, 0, hist);
+    CHECK(drained == hist.size());
+
+    server.pump_events();
+    CHECK(server.retired_voice_count() >= 1);
+    CHECK(audio::record_effect(server, 0, 0)->frames().size() ==
+          static_cast<std::size_t>(audio::Server::kMixStep) * 4);
+
+    server.set_layout(audio::default_bus_layout());
+#ifdef SLASH_TEST_COUNT_ALLOCS
+    std::size_t swap_allocs = 0;
+    std::size_t swap_frees = 0;
+    {
+        AllocScope scope;
+        server.mix_realtime(out);
+        swap_allocs = scope.allocs();
+        swap_frees = scope.frees();
+    }
+    CHECK(swap_allocs == 0);
+    CHECK(swap_frees == 0);
+#else
+    server.mix_realtime(out);
+#endif
+    server.set_real_time(false);
+}
+
+TEST_CASE("Server real-time multi-threaded TSan stress test and clean shutdown ordering") {
+    audio::Server server(kRate);
+    audio::BusLayout layout_a = audio::default_bus_layout();
+    audio::BusSettings sfx;
+    sfx.name = "SFX";
+    sfx.send = "Master";
+    sfx.effects.push_back({"capture", parse_json(R"({"buffer_length": 0.25})")});
+    sfx.effects.push_back({"spectrum_analyzer", parse_json(R"({"fft_size": 256})")});
+    layout_a.buses.push_back(sfx);
+    layout_a.buses.front().effects.push_back({"record", parse_json(R"({"format": "16bit"})")});
+    audio::BusSettings music;
+    music.name = "Music";
+    music.send = "Master";
+    music.effects.push_back(
+        {"compressor", parse_json(R"({"threshold": -20, "ratio": 4, "sidechain": "SFX"})")});
+    layout_a.buses.push_back(music);
+
+    audio::BusLayout layout_b = layout_a;
+    audio::BusSettings extra;
+    extra.name = "Ambience";
+    extra.send = "Master";
+    layout_b.buses.push_back(extra);
+
+    server.set_layout(layout_a);
+    server.set_history_seconds(0.25);
+    server.set_input_enabled(true);
+    server.set_real_time(true);
+
+    const auto tone = make_tone_stream(4096, 0.2F, true);
+    audio::StreamFile gen_cfg;
+    gen_cfg.mix_rate = static_cast<float>(kRate);
+    gen_cfg.buffer_length = 0.25F;
+    const auto gen_stream = audio::generator_stream(gen_cfg);
+    const auto mic_stream = audio::microphone_stream();
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> rt_allocs{0};
+    std::atomic<std::size_t> rt_frees{0};
+    std::atomic<std::uint64_t> steps{0};
+
+    std::thread audio_thread([&] {
+        std::vector<Frame> out(static_cast<std::size_t>(audio::Server::kMixStep) *
+                               static_cast<std::size_t>(audio::kMaxChannels));
+        while (!stop.load(std::memory_order_acquire)) {
+            const std::size_t ch = static_cast<std::size_t>(server.channel_count());
+            const std::span<Frame> slice(out.data(),
+                                         static_cast<std::size_t>(audio::Server::kMixStep) * ch);
+#ifdef SLASH_TEST_COUNT_ALLOCS
+            AllocScope scope;
+            server.mix_realtime(slice);
+            rt_allocs.fetch_add(scope.allocs(), std::memory_order_relaxed);
+            rt_frees.fetch_add(scope.frees(), std::memory_order_relaxed);
+#else
+            server.mix_realtime(slice);
+#endif
+            steps.fetch_add(1, std::memory_order_relaxed);
+            std::this_thread::yield();
+        }
+    });
+
+    std::vector<Frame> input_chunk(128, Frame{0.1F, -0.1F});
+    std::vector<Frame> hist_chunk(512);
+    for (int i = 0; i < 60; ++i) {
+        server.pump_events();
+        const auto v = server.start(tone->instantiate(kRate, static_cast<std::uint32_t>(i + 1)),
+                                    "SFX", {Frame{0.3F, 0.3F}}, 0.0, 1.0F);
+        const auto g =
+            server.start(gen_stream->instantiate(kRate, static_cast<std::uint32_t>(i + 100)),
+                         "Master", {Frame{0.2F, 0.2F}}, 0.0, 1.0F);
+        const auto m =
+            server.start(mic_stream->instantiate(kRate, static_cast<std::uint32_t>(i + 200)),
+                         "Master", {Frame{0.1F, 0.1F}}, 0.0, 1.0F);
+        if (auto* pb = server.playback(g); pb != nullptr) {
+            if (auto* gen = pb->generator(); gen != nullptr) {
+                static_cast<void>(gen->push_buffer(input_chunk));
+            }
+        }
+        server.push_input(input_chunk);
+        server.set_bus_volumes(v,
+                               {{"SFX", {Frame{0.25F, 0.25F}}}, {"Music", {Frame{0.15F, 0.15F}}}});
+        server.set_highshelf(v, 0.5F, 2000.0F);
+        server.set_pitch_scale(v, 1.05F);
+        server.set_bus_volume_db(0, -1.0F);
+        server.set_bus_mute(1, (i % 5) == 0);
+        server.set_bus_solo(1, (i % 7) == 0);
+        server.set_bus_bypass_effects(1, (i % 11) == 0);
+        if ((i % 10) == 0) {
+            server.set_layout((i / 10) % 2 == 0 ? layout_b : layout_a);
+        }
+        if ((i % 15) == 0) {
+            server.set_speaker_mode((i / 15) % 2 == 0 ? audio::SpeakerMode::Surround51
+                                                      : audio::SpeakerMode::Stereo);
+        }
+        if (auto* cap = audio::capture_effect(server, 1, 0); cap != nullptr) {
+            static_cast<void>(cap->get_buffer(64));
+        }
+        if (auto* spec = audio::spectrum_analyzer(server, 1, 1); spec != nullptr) {
+            static_cast<void>(spec->magnitude_for_frequency_range(100.0F, 1000.0F));
+        }
+        if (auto* rec = audio::record_effect(server, 0, 0); rec != nullptr) {
+            rec->set_recording_active((i % 4) != 0);
+        }
+        static_cast<void>(server.bus_peak_db(0));
+        static_cast<void>(server.mixed_frames());
+        static_cast<void>(server.is_active(v));
+        static_cast<void>(server.position(v));
+        static_cast<void>(server.drain_bus_history(0, 0, hist_chunk));
+        server.stop(v);
+        server.stop(g);
+        server.stop(m);
+        std::this_thread::yield();
+    }
+
+    stop.store(true, std::memory_order_release);
+    audio_thread.join();
+    server.set_real_time(false);
+    server.pump_events();
+
+    CHECK(steps.load() > 0);
+    CHECK(rt_allocs.load() == 0);
+    CHECK(rt_frees.load() == 0);
 }

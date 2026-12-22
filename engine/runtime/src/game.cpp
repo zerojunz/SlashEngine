@@ -358,13 +358,15 @@ Game::Game(Project project, platform::Platform platform, const std::string& data
     l10n::install(world_, assets_, project_.internationalization, l10n::preferred_locale());
     platform_.set_event_handler([this](const SDL_Event& event) { handle_event(event); });
     if (!platform_.headless()) {
-        auto output =
-            audio::SdlOutput::open(project_.audio.mix_rate, project_.audio.output_latency);
-        if (output) {
-            audio_output_ = std::move(output).value();
-            audio::set_sink(world_, audio_output_->sink(), audio_output_->speaker_mode());
-        } else {
-            log::warn("no sound", {{"error", output.error().message}});
+        if (audio::Server* srv = audio::server(world_); srv != nullptr) {
+            auto output = audio::SdlOutput::open(*srv, project_.audio.output_latency,
+                                                 project_.audio.speaker_mode);
+            if (output) {
+                audio_output_ = std::move(output).value();
+                audio::set_sink(world_, nullptr, audio_output_->speaker_mode());
+            } else {
+                log::warn("no sound", {{"error", output.error().message}});
+            }
         }
         if (project_.audio.enable_input) {
             audio_input_ = std::make_unique<audio::SdlInput>();
@@ -390,7 +392,12 @@ Game::~Game() {
     world::set_grains_solver(world_, {});
     services::stop(world_);
     audio::set_sink(world_, nullptr);
+    audio_output_.reset();
+    if (audio::Server* srv = audio::server(world_); srv != nullptr) {
+        srv->pump_events();
+    }
     audio::set_input_device(world_, nullptr);
+    audio_input_.reset();
     platform::uninstall_crash_handler();
 }
 

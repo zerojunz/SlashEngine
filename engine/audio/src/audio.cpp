@@ -300,6 +300,7 @@ struct State {
         server->set_input_enabled(settings.enable_input);
         server->set_channel_disable(settings.channel_disable_threshold_db,
                                     settings.channel_disable_time);
+        server->set_history_seconds(settings.history_seconds);
         server->set_layout(default_bus_layout());
         refresh_layout();
         reset_history();
@@ -315,6 +316,25 @@ struct State {
                       }
                   })
                 : Server::BusListener{});
+    }
+
+    void drain_history() {
+        if (settings.history_seconds <= 0.0 || !server || !server->real_time()) {
+            return;
+        }
+        std::array<Frame, Server::kMixStep> chunk{};
+        for (std::size_t b = 0; b < history.size(); ++b) {
+            for (std::size_t ch = 0; ch < history[b].size(); ++ch) {
+                for (;;) {
+                    const std::size_t got =
+                        server->drain_bus_history(static_cast<int>(b), static_cast<int>(ch), chunk);
+                    if (got == 0) {
+                        break;
+                    }
+                    history[b][ch].push(std::span<const Frame>(chunk.data(), got), 0);
+                }
+            }
+        }
     }
 
     void refresh_layout() {
@@ -1351,6 +1371,10 @@ void play_videos(State& state, world::World& world) {
 }
 
 void run(State& state, world::World& world, double tick_seconds) {
+    if (state.server->real_time()) {
+        state.server->pump_events();
+        state.drain_history();
+    }
     state.refresh_layout();
 
     std::map<std::string, std::vector<Request>> requests;
@@ -1406,25 +1430,30 @@ void run(State& state, world::World& world, double tick_seconds) {
     const auto frames = static_cast<std::size_t>(std::floor(exact));
     state.carry = exact - static_cast<double>(frames);
     feed_input(state, frames);
-    state.out.resize(frames * static_cast<std::size_t>(state.server->channel_count()));
-    state.server->mix(state.out);
-    const auto& buses = state.server->layout().buses;
-    const int channels = state.server->channel_count();
-    for (std::size_t b = 0; b < buses.size(); ++b) {
-        for (std::size_t e = 0; e < buses[b].effects.size(); ++e) {
-            if (buses[b].effects[e].type != "record") {
-                continue;
-            }
-            for (int ch = 0; ch < channels; ++ch) {
-                if (RecordInstance* record = record_effect(*state.server, static_cast<int>(b),
-                                                           static_cast<int>(e), ch)) {
-                    record->drain();
+    if (state.server->real_time()) {
+        state.server->pump_events();
+        state.drain_history();
+    } else {
+        state.out.resize(frames * static_cast<std::size_t>(state.server->channel_count()));
+        state.server->mix(state.out);
+        const auto& buses = state.server->layout().buses;
+        const int channels = state.server->channel_count();
+        for (std::size_t b = 0; b < buses.size(); ++b) {
+            for (std::size_t e = 0; e < buses[b].effects.size(); ++e) {
+                if (buses[b].effects[e].type != "record") {
+                    continue;
+                }
+                for (int ch = 0; ch < channels; ++ch) {
+                    if (RecordInstance* record = record_effect(*state.server, static_cast<int>(b),
+                                                               static_cast<int>(e), ch)) {
+                        record->drain();
+                    }
                 }
             }
         }
-    }
-    if (state.sink && frames > 0) {
-        state.sink(state.out, state.server->speaker_mode());
+        if (state.sink && frames > 0) {
+            state.sink(state.out, state.server->speaker_mode());
+        }
     }
     for (auto& [key, player] : state.players) {
         if (player.kind == kPlayer) {

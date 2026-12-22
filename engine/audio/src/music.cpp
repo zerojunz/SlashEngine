@@ -75,10 +75,16 @@ struct InteractiveChangeEvent {
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 
 #ifdef SLASH_AUDIO_TEST_HOOKS
+thread_local void (*g_interactive_before_exchange_hook)(void*) = nullptr;
+thread_local void* g_interactive_before_exchange_ctx = nullptr;
+thread_local void (*g_interactive_before_publish_claim_hook)(void*) = nullptr;
+thread_local void* g_interactive_before_publish_claim_ctx = nullptr;
 thread_local void (*g_interactive_exchange_hook)(void*) = nullptr;
 thread_local void* g_interactive_exchange_ctx = nullptr;
 thread_local void (*g_interactive_ctrl_hook)(void*) = nullptr;
 thread_local void* g_interactive_ctrl_ctx = nullptr;
+thread_local void (*g_interactive_between_loads_hook)(void*) = nullptr;
+thread_local void* g_interactive_between_loads_ctx = nullptr;
 #endif
 
 [[nodiscard]] constexpr std::uint64_t pack_switch_mail(std::uint32_t version,
@@ -133,12 +139,11 @@ pack_interactive_word0(const InteractiveChangeEvent& e) noexcept {
 
 constexpr std::uint64_t kQueryInFlightBit = std::uint64_t{1} << 32U;
 
-[[nodiscard]] constexpr std::uint64_t pack_query_state(int current, int queued,
-                                                       bool in_flight = false,
-                                                       int in_flight_clip = -1) noexcept {
+[[nodiscard]] constexpr std::uint64_t
+pack_query_state(int current, int queued, bool in_flight = false, int claimed_clip = -1) noexcept {
     const auto c = static_cast<std::uint64_t>(static_cast<std::uint16_t>(current + 1));
     const auto q = static_cast<std::uint64_t>(static_cast<std::uint16_t>(queued + 1));
-    const auto f = static_cast<std::uint64_t>(static_cast<std::uint16_t>(in_flight_clip + 1));
+    const auto f = static_cast<std::uint64_t>(static_cast<std::uint16_t>(claimed_clip + 1));
     return (f << 33U) | (in_flight ? kQueryInFlightBit : std::uint64_t{0}) | (q << 16U) | c;
 }
 
@@ -154,7 +159,7 @@ constexpr std::uint64_t kQueryInFlightBit = std::uint64_t{1} << 32U;
     return (packed & kQueryInFlightBit) != 0U;
 }
 
-[[nodiscard]] constexpr int unpack_query_in_flight_clip(std::uint64_t packed) noexcept {
+[[nodiscard]] constexpr int unpack_query_claimed_clip(std::uint64_t packed) noexcept {
     return static_cast<int>(static_cast<std::uint16_t>((packed >> 33U) & 0xFFFFU)) - 1;
 }
 
@@ -631,6 +636,8 @@ public:
         }
         playback_current_ = -1;
         queued_ = -1;
+        claiming_switch_ = false;
+        claimed_clip_ = -1;
         publish_query_state();
     }
 
@@ -647,12 +654,22 @@ public:
         const std::uint64_t mail_hint = switch_mailbox_.load(std::memory_order_acquire);
         if (mail_hint != 0U) {
             claiming_switch_ = true;
-            in_flight_clip_ = mail_clip_index(mail_hint);
+            claimed_clip_ = -1;
             publish_query_state();
+#ifdef SLASH_AUDIO_TEST_HOOKS
+            if (g_interactive_before_exchange_hook != nullptr) {
+                g_interactive_before_exchange_hook(g_interactive_before_exchange_ctx);
+            }
+#endif
             const std::uint64_t mail = switch_mailbox_.exchange(0U, std::memory_order_seq_cst);
             if (mail != 0U) {
                 const int req = mail_clip_index(mail);
-                in_flight_clip_ = req;
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                if (g_interactive_before_publish_claim_hook != nullptr) {
+                    g_interactive_before_publish_claim_hook(g_interactive_before_publish_claim_ctx);
+                }
+#endif
+                claimed_clip_ = req;
                 publish_query_state();
 #ifdef SLASH_AUDIO_TEST_HOOKS
                 if (g_interactive_exchange_hook != nullptr) {
@@ -664,7 +681,7 @@ public:
                 }
             }
             claiming_switch_ = false;
-            in_flight_clip_ = -1;
+            claimed_clip_ = -1;
             publish_query_state();
         }
         if (!active_.load(std::memory_order_acquire)) {
@@ -697,6 +714,11 @@ public:
             if (stream_->clips[static_cast<std::size_t>(i)].name == clip) {
                 for (;;) {
                     std::uint64_t mail = switch_mailbox_.load(std::memory_order_seq_cst);
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                    if (g_interactive_between_loads_hook != nullptr) {
+                        g_interactive_between_loads_hook(g_interactive_between_loads_ctx);
+                    }
+#endif
                     const std::uint64_t qs = query_state_.load(std::memory_order_seq_cst);
 #ifdef SLASH_AUDIO_TEST_HOOKS
                     if (g_interactive_ctrl_hook != nullptr) {
@@ -745,11 +767,9 @@ public:
                        ? json::Value(stream_->clips[static_cast<std::size_t>(idx)].name)
                        : json::Value("");
         }
-        if (unpack_query_in_flight(qs)) {
-            const int in_flight_clip = unpack_query_in_flight_clip(qs);
-            if (in_flight_clip >= 0 && in_flight_clip < clip_count()) {
-                return {stream_->clips[static_cast<std::size_t>(in_flight_clip)].name};
-            }
+        const int claimed = unpack_query_claimed_clip(qs);
+        if (claimed >= 0 && claimed < clip_count()) {
+            return {stream_->clips[static_cast<std::size_t>(claimed)].name};
         }
         const int clip = query_heading(qs);
         return clip >= 0 && clip < clip_count()
@@ -822,7 +842,7 @@ private:
     [[nodiscard]] int heading() const { return queued_ != -1 ? queued_ : playback_current_; }
     void publish_query_state() noexcept {
         query_state_.store(
-            pack_query_state(playback_current_, queued_, claiming_switch_, in_flight_clip_),
+            pack_query_state(playback_current_, queued_, claiming_switch_, claimed_clip_),
             std::memory_order_seq_cst);
     }
     [[nodiscard]] std::uint32_t next_req_version() noexcept {
@@ -838,6 +858,7 @@ private:
             return;
         }
         queued_ = to_clip;
+        claimed_clip_ = -1;
         if (playback_current_ == -1) {
             State& start_state = state(to_clip);
             start_state.active = true;
@@ -1136,7 +1157,7 @@ private:
     int playback_current_ = -1;
     int queued_ = -1;
     bool claiming_switch_ = false;
-    int in_flight_clip_ = -1;
+    int claimed_clip_ = -1;
     std::atomic<std::uint64_t> query_state_{pack_query_state(-1, -1)};
     std::atomic<bool> active_{false};
     int return_memory_ = -1;
@@ -1165,6 +1186,14 @@ private:
 
 #ifdef SLASH_AUDIO_TEST_HOOKS
 namespace detail {
+void set_interactive_before_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
+    g_interactive_before_exchange_hook = fn;
+    g_interactive_before_exchange_ctx = ctx;
+}
+void set_interactive_before_publish_claim_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
+    g_interactive_before_publish_claim_hook = fn;
+    g_interactive_before_publish_claim_ctx = ctx;
+}
 void set_interactive_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_interactive_exchange_hook = fn;
     g_interactive_exchange_ctx = ctx;
@@ -1172,6 +1201,10 @@ void set_interactive_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noe
 void set_interactive_ctrl_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_interactive_ctrl_hook = fn;
     g_interactive_ctrl_ctx = ctx;
+}
+void set_interactive_between_loads_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
+    g_interactive_between_loads_hook = fn;
+    g_interactive_between_loads_ctx = ctx;
 }
 }
 #endif
