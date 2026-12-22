@@ -21062,6 +21062,25 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     game_specular = game.material.z;
 #else
     bool terrain = (options.w & kTerrain) != 0u;
+#ifdef SLASH_GLSL
+    bool virtual_ground = false;
+#define FIRST_UV (input.uv * terrain_uv.x)
+    float4 texel = albedo_texture.Sample(albedo_sampler, input.uv);
+    float4 metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
+    float4 roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
+    float4 emission_texel =
+        emission_texture.Sample(emission_sampler, terrain ? FIRST_UV : input.uv);
+    float4 mapped_texel =
+        normal_texture.Sample(normal_sampler, terrain ? input.uv * terrain_uv.y : input.uv);
+    float4 ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
+    float4 ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv * terrain_uv.w);
+    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+#undef FIRST_UV
+    float4 normal_1 = ground_normal_1.Sample(ground_normal_sampler_1, input.uv * terrain_uv.y);
+    float4 normal_2 = ground_normal_2.Sample(ground_normal_sampler_2, input.uv * terrain_uv.z);
+    float4 normal_3 = ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
+    uint flags = options.x;
+#else
     uint flags = options.x;
     float4 texel = float4(1.0, 1.0, 1.0, 1.0);
     float4 metallic_texel = float4(1.0, 1.0, 1.0, 1.0);
@@ -21074,24 +21093,15 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float4 normal_1 = float4(1.0, 1.0, 1.0, 1.0);
     float4 normal_2 = float4(1.0, 1.0, 1.0, 1.0);
     float4 normal_3 = float4(1.0, 1.0, 1.0, 1.0);
-#ifdef SLASH_GLSL
-    bool virtual_ground = false;
-#else
     bool virtual_ground = (options.w & kTerrainVirtual) != 0u;
-#endif
     if (terrain) {
-#ifdef SLASH_GLSL
-#define FIRST_UV (input.uv * terrain_uv.x)
-#else
         float2 first_uv = virtual_ground ? input.uv * terrain_uv.xy + terrain_uv.zw
                                          : input.uv * terrain_uv.x;
-#define FIRST_UV first_uv
-#endif
         texel = albedo_texture.Sample(albedo_sampler, input.uv);
         roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
-        emission_texel = emission_texture.Sample(emission_sampler, FIRST_UV);
+        emission_texel = emission_texture.Sample(emission_sampler, first_uv);
         if (virtual_ground) {
-            normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+            normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, first_uv);
         } else {
             uint terrain_flags = options.w;
             metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
@@ -21099,7 +21109,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
             ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
             ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv * terrain_uv.w);
             if ((terrain_flags & kTerrainNormals) != 0u) {
-                normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+                normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, first_uv);
             }
             if ((terrain_flags & (kTerrainNormals << 1u)) != 0u) {
                 normal_1 =
@@ -21114,7 +21124,6 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
                     ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
             }
         }
-#undef FIRST_UV
     } else {
         if ((flags & kAlbedoTexture) != 0u) {
             texel = albedo_texture.Sample(albedo_sampler, input.uv);
@@ -21132,6 +21141,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
             mapped_texel = normal_texture.Sample(normal_sampler, input.uv);
         }
     }
+#endif
 
     float4 color = albedo * texel;
     if ((flags & kVertexColorAlbedo) != 0u) {
@@ -21212,7 +21222,8 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         normal = -normal;
     }
     if ((flags & kNormalMap) != 0u) {
-        float3 mapped = mapped_texel.rgb;
+)hlsl",
+R"hlsl(        float3 mapped = mapped_texel.rgb;
         mapped.xy = mapped.xy * 2.0 - 1.0;
         mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
         normal = normalize(lerp(
@@ -21233,8 +21244,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float2 motion = previous_uv - position_uv;
     PrepassOutput output;
     output.normal_roughness = normal_roughness;
-)hlsl",
-R"hlsl(    output.motion = float4(motion.x, -motion.y, 0.0, 0.0);
+    output.motion = float4(motion.x, -motion.y, 0.0, 0.0);
     return output;
 #else
     return normal_roughness;

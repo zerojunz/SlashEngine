@@ -2231,16 +2231,16 @@ layout(std140) uniform Scene
     highp vec4 volumetric_fog;
     highp vec4 fog_volume;
     Light lights[64];
-} _988;
+} _911;
 
 uniform highp sampler2D albedo_texture;
+uniform highp sampler2D metallic_texture;
 uniform highp sampler2D roughness_texture;
 uniform highp sampler2D emission_texture;
-uniform highp sampler2D ground_normal_0;
-uniform highp sampler2D metallic_texture;
 uniform highp sampler2D normal_texture;
 uniform highp sampler2D ground_texture_2;
 uniform highp sampler2D ground_texture_3;
+uniform highp sampler2D ground_normal_0;
 uniform highp sampler2D ground_normal_1;
 uniform highp sampler2D ground_normal_2;
 uniform highp sampler2D ground_normal_3;
@@ -2255,269 +2255,162 @@ layout(location = 0) out highp vec4 _entryPointOutput;
 
 void main()
 {
-    bool _1181 = (_390.options.w & 1u) != 0u;
-    highp vec4 _1124 = vec4(1.0);
-    highp vec4 _2200;
-    highp vec4 _2217;
-    highp vec4 _2232;
-    highp vec4 _2247;
-    highp vec4 _2262;
-    highp vec4 _2277;
-    highp vec4 _2292;
-    highp vec4 _2307;
-    highp vec4 _2322;
-    highp vec4 _2337;
-    if (_1181)
-    {
-        highp vec4 _1189 = texture(albedo_texture, v_uv);
-        highp vec4 _1193 = texture(roughness_texture, v_uv);
-        _1124 = texture(emission_texture, v_uv * _390.terrain_uv.x);
-        highp vec4 _1216 = texture(metallic_texture, v_uv);
-        highp vec4 _1223 = texture(normal_texture, v_uv * _390.terrain_uv.y);
-        highp vec4 _1230 = texture(ground_texture_2, v_uv * _390.terrain_uv.z);
-        highp vec4 _1237 = texture(ground_texture_3, v_uv * _390.terrain_uv.w);
-        highp vec4 _2237;
-        if ((_390.options.w & 16u) != 0u)
-        {
-            _2237 = texture(ground_normal_0, v_uv * _390.terrain_uv.x);
-        }
-        else
-        {
-            _2237 = vec4(1.0);
-        }
-        highp vec4 _2251;
-        if ((_390.options.w & 32u) != 0u)
-        {
-            _2251 = texture(ground_normal_1, v_uv * _390.terrain_uv.y);
-        }
-        else
-        {
-            _2251 = vec4(1.0);
-        }
-        highp vec4 _2265;
-        if ((_390.options.w & 64u) != 0u)
-        {
-            _2265 = texture(ground_normal_2, v_uv * _390.terrain_uv.z);
-        }
-        else
-        {
-            _2265 = vec4(1.0);
-        }
-        highp vec4 _2279;
-        if ((_390.options.w & 128u) != 0u)
-        {
-            _2279 = texture(ground_normal_3, v_uv * _390.terrain_uv.w);
-        }
-        else
-        {
-            _2279 = vec4(1.0);
-        }
-        _2337 = _1216;
-        _2322 = _1237;
-        _2307 = _1230;
-        _2292 = _1223;
-        _2277 = _2279;
-        _2262 = _2265;
-        _2247 = _2251;
-        _2232 = _2237;
-        _2217 = _1193;
-        _2200 = _1189;
-    }
-    else
-    {
-        highp vec4 _2210;
-        if ((_390.options.x & 8192u) != 0u)
-        {
-            _2210 = texture(albedo_texture, v_uv);
-        }
-        else
-        {
-            _2210 = vec4(1.0);
-        }
-        highp vec4 _2346;
-        if ((_390.options.x & 16384u) != 0u)
-        {
-            _2346 = texture(metallic_texture, v_uv);
-        }
-        else
-        {
-            _2346 = vec4(1.0);
-        }
-        highp vec4 _2225;
-        if ((_390.options.x & 32768u) != 0u)
-        {
-            _2225 = texture(roughness_texture, v_uv);
-        }
-        else
-        {
-            _2225 = vec4(1.0);
-        }
-        if ((_390.options.x & 8u) != 0u)
-        {
-            _1124 = texture(emission_texture, v_uv);
-        }
-        highp vec4 _2298;
-        if ((_390.options.x & 16u) != 0u)
-        {
-            _2298 = texture(normal_texture, v_uv);
-        }
-        else
-        {
-            _2298 = vec4(1.0);
-        }
-        _2337 = _2346;
-        _2322 = vec4(1.0);
-        _2307 = vec4(1.0);
-        _2292 = _2298;
-        _2277 = vec4(1.0);
-        _2262 = vec4(1.0);
-        _2247 = vec4(1.0);
-        _2232 = vec4(1.0);
-        _2217 = _2225;
-        _2200 = _2210;
-    }
-    highp vec4 _1134 = _390.albedo * _2200;
+    bool _1107 = (_390.options.w & 1u) != 0u;
+    highp vec4 _1115 = texture(metallic_texture, v_uv);
+    highp vec4 _1119 = texture(roughness_texture, v_uv);
+    highp vec2 _1126 = v_uv * _390.terrain_uv.x;
+    bvec2 _1129 = bvec2(_1107);
+    highp vec4 _1131 = texture(emission_texture, vec2(_1129.x ? _1126.x : v_uv.x, _1129.y ? _1126.y : v_uv.y));
+    highp vec2 _1138 = v_uv * _390.terrain_uv.y;
+    bvec2 _1141 = bvec2(_1107);
+    highp vec4 _1143 = texture(normal_texture, vec2(_1141.x ? _1138.x : v_uv.x, _1141.y ? _1138.y : v_uv.y));
+    highp vec4 _1150 = texture(ground_texture_2, v_uv * _390.terrain_uv.z);
+    highp vec4 _1157 = texture(ground_texture_3, v_uv * _390.terrain_uv.w);
+    highp vec4 _1164 = texture(ground_normal_0, v_uv * _390.terrain_uv.x);
+    highp vec4 _1171 = texture(ground_normal_1, v_uv * _390.terrain_uv.y);
+    highp vec4 _1178 = texture(ground_normal_2, v_uv * _390.terrain_uv.z);
+    highp vec4 _1185 = texture(ground_normal_3, v_uv * _390.terrain_uv.w);
+    highp vec4 _1060 = _390.albedo * texture(albedo_texture, v_uv);
     if ((_390.options.x & 2u) != 0u)
     {
-        _1134 *= v_color;
+        _1060 *= v_color;
     }
     if ((_390.options.x & 4u) != 0u)
     {
-        highp float _1359 = uintBitsToFloat(_390.options.y);
-        highp float _2214;
+        highp float _1213 = uintBitsToFloat(_390.options.y);
+        highp float _2057;
         if ((_390.options.x & 1024u) != 0u)
         {
-            highp vec3 _1366 = dFdx(v_object);
-            highp vec3 _1369 = dFdy(v_object);
-            highp float _1723 = clamp(log2(1.0 / (_1359 * max(length(_1366), length(_1369)))), -64.0, 64.0);
-            highp float _1725 = floor(_1723);
-            highp float _1728 = _1723 - _1725;
-            uvec3 _1800 = (uvec3(ivec3(clamp(floor(v_object * exp2(_1725)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
-            _1800.x += (_1800.y * _1800.z);
-            _1800.y += (_1800.z * _1800.x);
-            _1800.z += (_1800.x * _1800.y);
-            _1800 ^= (_1800 >> uvec3(16u));
-            _1800.x += (_1800.y * _1800.z);
-            _1800.y += (_1800.z * _1800.x);
-            _1800.z += (_1800.x * _1800.y);
-            uvec3 _1875 = (uvec3(ivec3(clamp(floor(v_object * exp2((_1728 > 0.0) ? (_1725 + 1.0) : _1725)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
-            _1875.x += (_1875.y * _1875.z);
-            _1875.y += (_1875.z * _1875.x);
-            _1875.z += (_1875.x * _1875.y);
-            _1875 ^= (_1875 >> uvec3(16u));
-            _1875.x += (_1875.y * _1875.z);
-            _1875.y += (_1875.z * _1875.x);
-            _1875.z += (_1875.x * _1875.y);
-            highp float _1754 = ((1.0 - _1728) * (float(_1800.x >> 8u) * 5.9604644775390625e-08)) + (_1728 * (float(_1875.x >> 8u) * 5.9604644775390625e-08));
-            highp float _1758 = min(_1728, 1.0 - _1728);
-            highp float _2211;
-            if (_1754 < (1.0 - _1758))
+            highp vec3 _1220 = dFdx(v_object);
+            highp vec3 _1223 = dFdy(v_object);
+            highp float _1577 = clamp(log2(1.0 / (_1213 * max(length(_1220), length(_1223)))), -64.0, 64.0);
+            highp float _1579 = floor(_1577);
+            highp float _1582 = _1577 - _1579;
+            uvec3 _1654 = (uvec3(ivec3(clamp(floor(v_object * exp2(_1579)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
+            _1654.x += (_1654.y * _1654.z);
+            _1654.y += (_1654.z * _1654.x);
+            _1654.z += (_1654.x * _1654.y);
+            _1654 ^= (_1654 >> uvec3(16u));
+            _1654.x += (_1654.y * _1654.z);
+            _1654.y += (_1654.z * _1654.x);
+            _1654.z += (_1654.x * _1654.y);
+            uvec3 _1729 = (uvec3(ivec3(clamp(floor(v_object * exp2((_1582 > 0.0) ? (_1579 + 1.0) : _1579)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
+            _1729.x += (_1729.y * _1729.z);
+            _1729.y += (_1729.z * _1729.x);
+            _1729.z += (_1729.x * _1729.y);
+            _1729 ^= (_1729 >> uvec3(16u));
+            _1729.x += (_1729.y * _1729.z);
+            _1729.y += (_1729.z * _1729.x);
+            _1729.z += (_1729.x * _1729.y);
+            highp float _1608 = ((1.0 - _1582) * (float(_1654.x >> 8u) * 5.9604644775390625e-08)) + (_1582 * (float(_1729.x >> 8u) * 5.9604644775390625e-08));
+            highp float _1612 = min(_1582, 1.0 - _1582);
+            highp float _2054;
+            if (_1608 < (1.0 - _1612))
             {
-                _2211 = (_1754 < _1758) ? ((_1754 * _1754) / ((2.0 * _1758) * (1.0 - _1758))) : ((_1754 - (0.5 * _1758)) / (1.0 - _1758));
+                _2054 = (_1608 < _1612) ? ((_1608 * _1608) / ((2.0 * _1612) * (1.0 - _1612))) : ((_1608 - (0.5 * _1612)) / (1.0 - _1612));
             }
             else
             {
-                _2211 = 1.0 - (((1.0 - _1754) * (1.0 - _1754)) / ((2.0 * _1758) * (1.0 - _1758)));
+                _2054 = 1.0 - (((1.0 - _1608) * (1.0 - _1608)) / ((2.0 * _1612) * (1.0 - _1612)));
             }
-            _2214 = clamp(_2211, 9.9999997473787516355514526367188e-06, 1.0);
+            _2057 = clamp(_2054, 9.9999997473787516355514526367188e-06, 1.0);
         }
         else
         {
-            _2214 = _1359;
+            _2057 = _1213;
         }
-        if ((((_390.options.x & 64u) != 0u) ? _1134.w : 1.0) < _2214)
+        if ((((_390.options.x & 64u) != 0u) ? _1060.w : 1.0) < _2057)
         {
             discard;
         }
     }
-    highp vec3 _1141 = vec3(0.0);
-    highp vec3 _1142 = vec3(0.0);
-    highp float _2362;
-    if (_1181)
+    highp vec3 _1067 = vec3(0.0);
+    highp vec3 _1068 = vec3(0.0);
+    highp float _2065;
+    if (_1107)
     {
-        highp vec4 _1151[4] = vec4[](_2232, _2247, _2262, _2277);
-        highp vec4 _2148 = _1124;
-        highp vec4 _2149 = _2292;
-        highp vec4 _2150 = _2307;
-        highp vec4 _2151 = _2322;
-        highp vec4 _1998 = (vec4(_2148.w, _2149.w, _2150.w, _2151.w) + _2337) * smoothstep(vec4(0.0), vec4(0.0500000007450580596923828125), _2337);
-        highp vec4 _1988 = _1998;
-        highp vec4 _1989 = _1998 + vec4(0.20000000298023223876953125);
-        _1989.x -= max(_1988.y, max(_1988.z, _1988.w));
-        _1989.y -= max(_1988.x, max(_1988.z, _1988.w));
-        _1989.z -= max(_1988.y, max(_1988.x, _1988.w));
-        _1989.w -= max(_1988.y, max(_1988.z, _1988.x));
-        highp vec4 _2054 = clamp(_1989, vec4(0.0), vec4(1.0));
-        bvec4 _1448 = bvec4((_390.options.w & 2u) != 0u);
-        highp vec4 _1154 = vec4(_1448.x ? _2054.x : _2337.x, _1448.y ? _2054.y : _2337.y, _1448.z ? _2054.z : _2337.z, _1448.w ? _2054.w : _2337.w);
-        highp float _1461 = max(((_1154.x + _1154.y) + _1154.z) + _1154.w, 9.9999999747524270787835121154785e-07);
-        bvec4 _1475 = bvec4((_390.options.w & 16u) != 0u);
-        highp vec4 _1476 = vec4(_1475.x ? _1151[0u].x : vec4(0.5, 0.5, 1.0, 1.0).x, _1475.y ? _1151[0u].y : vec4(0.5, 0.5, 1.0, 1.0).y, _1475.z ? _1151[0u].z : vec4(0.5, 0.5, 1.0, 1.0).z, _1475.w ? _1151[0u].w : vec4(0.5, 0.5, 1.0, 1.0).w);
-        highp vec4 _1161 = _1476;
-        highp float _1481 = _1154.x / _1461;
-        highp float _1512 = _1161.w;
-        highp vec3 _2067 = (_1476.xzy * 2.0) - vec3(1.0);
-        _2067.z = -_2067.z;
-        _1142 += (_2067 * _1481);
-        bvec4 _2382 = bvec4((_390.options.w & 32u) != 0u);
-        highp vec4 _2383 = vec4(_2382.x ? _1151[1u].x : vec4(0.5, 0.5, 1.0, 1.0).x, _2382.y ? _1151[1u].y : vec4(0.5, 0.5, 1.0, 1.0).y, _2382.z ? _1151[1u].z : vec4(0.5, 0.5, 1.0, 1.0).z, _2382.w ? _1151[1u].w : vec4(0.5, 0.5, 1.0, 1.0).w);
-        _1161 = _2383;
-        highp float _2386 = _1154.y / _1461;
-        highp float _2388 = _1161.w;
-        _2067 = (_2383.xzy * 2.0) - vec3(1.0);
-        _2067.z = -_2067.z;
-        _1142 += (_2067 * _2386);
-        bvec4 _2416 = bvec4((_390.options.w & 64u) != 0u);
-        highp vec4 _2417 = vec4(_2416.x ? _1151[2u].x : vec4(0.5, 0.5, 1.0, 1.0).x, _2416.y ? _1151[2u].y : vec4(0.5, 0.5, 1.0, 1.0).y, _2416.z ? _1151[2u].z : vec4(0.5, 0.5, 1.0, 1.0).z, _2416.w ? _1151[2u].w : vec4(0.5, 0.5, 1.0, 1.0).w);
-        _1161 = _2417;
-        highp float _2420 = _1154.z / _1461;
-        highp float _2422 = _1161.w;
-        _2067 = (_2417.xzy * 2.0) - vec3(1.0);
-        _2067.z = -_2067.z;
-        _1142 += (_2067 * _2420);
-        bvec4 _2450 = bvec4((_390.options.w & 128u) != 0u);
-        highp vec4 _2451 = vec4(_2450.x ? _1151[3u].x : vec4(0.5, 0.5, 1.0, 1.0).x, _2450.y ? _1151[3u].y : vec4(0.5, 0.5, 1.0, 1.0).y, _2450.z ? _1151[3u].z : vec4(0.5, 0.5, 1.0, 1.0).z, _2450.w ? _1151[3u].w : vec4(0.5, 0.5, 1.0, 1.0).w);
-        _1161 = _2451;
-        highp float _2454 = _1154.w / _1461;
-        _2067 = (_2451.xzy * 2.0) - vec3(1.0);
-        _2067.z = -_2067.z;
-        _1142 += (_2067 * _2454);
-        _1141 = normalize((_2217.xyz * 2.0) - vec3(1.0));
-        _2362 = _390.surface.y * ((((_1512 * _1481) + (_2388 * _2386)) + (_2422 * _2420)) + (_1161.w * _2454));
+        highp vec4 _1077[4] = vec4[](_1164, _1171, _1178, _1185);
+        highp vec4 _2002 = _1131;
+        highp vec4 _2003 = _1143;
+        highp vec4 _2004 = _1150;
+        highp vec4 _2005 = _1157;
+        highp vec4 _1852 = (vec4(_2002.w, _2003.w, _2004.w, _2005.w) + _1115) * smoothstep(vec4(0.0), vec4(0.0500000007450580596923828125), _1115);
+        highp vec4 _1842 = _1852;
+        highp vec4 _1843 = _1852 + vec4(0.20000000298023223876953125);
+        _1843.x -= max(_1842.y, max(_1842.z, _1842.w));
+        _1843.y -= max(_1842.x, max(_1842.z, _1842.w));
+        _1843.z -= max(_1842.y, max(_1842.x, _1842.w));
+        _1843.w -= max(_1842.y, max(_1842.z, _1842.x));
+        highp vec4 _1908 = clamp(_1843, vec4(0.0), vec4(1.0));
+        bvec4 _1302 = bvec4((_390.options.w & 2u) != 0u);
+        highp vec4 _1080 = vec4(_1302.x ? _1908.x : _1115.x, _1302.y ? _1908.y : _1115.y, _1302.z ? _1908.z : _1115.z, _1302.w ? _1908.w : _1115.w);
+        highp float _1315 = max(((_1080.x + _1080.y) + _1080.z) + _1080.w, 9.9999999747524270787835121154785e-07);
+        bvec4 _1329 = bvec4((_390.options.w & 16u) != 0u);
+        highp vec4 _1330 = vec4(_1329.x ? _1077[0u].x : vec4(0.5, 0.5, 1.0, 1.0).x, _1329.y ? _1077[0u].y : vec4(0.5, 0.5, 1.0, 1.0).y, _1329.z ? _1077[0u].z : vec4(0.5, 0.5, 1.0, 1.0).z, _1329.w ? _1077[0u].w : vec4(0.5, 0.5, 1.0, 1.0).w);
+        highp vec4 _1087 = _1330;
+        highp float _1335 = _1080.x / _1315;
+        highp float _1366 = _1087.w;
+        highp vec3 _1921 = (_1330.xzy * 2.0) - vec3(1.0);
+        _1921.z = -_1921.z;
+        _1068 += (_1921 * _1335);
+        bvec4 _2086 = bvec4((_390.options.w & 32u) != 0u);
+        highp vec4 _2087 = vec4(_2086.x ? _1077[1u].x : vec4(0.5, 0.5, 1.0, 1.0).x, _2086.y ? _1077[1u].y : vec4(0.5, 0.5, 1.0, 1.0).y, _2086.z ? _1077[1u].z : vec4(0.5, 0.5, 1.0, 1.0).z, _2086.w ? _1077[1u].w : vec4(0.5, 0.5, 1.0, 1.0).w);
+        _1087 = _2087;
+        highp float _2090 = _1080.y / _1315;
+        highp float _2092 = _1087.w;
+        _1921 = (_2087.xzy * 2.0) - vec3(1.0);
+        _1921.z = -_1921.z;
+        _1068 += (_1921 * _2090);
+        bvec4 _2120 = bvec4((_390.options.w & 64u) != 0u);
+        highp vec4 _2121 = vec4(_2120.x ? _1077[2u].x : vec4(0.5, 0.5, 1.0, 1.0).x, _2120.y ? _1077[2u].y : vec4(0.5, 0.5, 1.0, 1.0).y, _2120.z ? _1077[2u].z : vec4(0.5, 0.5, 1.0, 1.0).z, _2120.w ? _1077[2u].w : vec4(0.5, 0.5, 1.0, 1.0).w);
+        _1087 = _2121;
+        highp float _2124 = _1080.z / _1315;
+        highp float _2126 = _1087.w;
+        _1921 = (_2121.xzy * 2.0) - vec3(1.0);
+        _1921.z = -_1921.z;
+        _1068 += (_1921 * _2124);
+        bvec4 _2154 = bvec4((_390.options.w & 128u) != 0u);
+        highp vec4 _2155 = vec4(_2154.x ? _1077[3u].x : vec4(0.5, 0.5, 1.0, 1.0).x, _2154.y ? _1077[3u].y : vec4(0.5, 0.5, 1.0, 1.0).y, _2154.z ? _1077[3u].z : vec4(0.5, 0.5, 1.0, 1.0).z, _2154.w ? _1077[3u].w : vec4(0.5, 0.5, 1.0, 1.0).w);
+        _1087 = _2155;
+        highp float _2158 = _1080.w / _1315;
+        _1921 = (_2155.xzy * 2.0) - vec3(1.0);
+        _1921.z = -_1921.z;
+        _1068 += (_1921 * _2158);
+        _1067 = normalize((_1119.xyz * 2.0) - vec3(1.0));
+        _2065 = _390.surface.y * ((((_1366 * _1335) + (_2092 * _2090)) + (_2126 * _2124)) + (_1087.w * _2158));
     }
     else
     {
-        _2362 = _390.surface.y * dot(_2217, _390.roughness_channel);
+        _2065 = _390.surface.y * dot(_1119, _390.roughness_channel);
     }
-    highp vec3 _1172 = normalize(vec3(_1141.x + _1142.x, _1141.y, _1141.z + _1142.z));
-    highp vec3 _2147 = normalize(((v_tangent * _1172.x) + (v_normal * _1172.y)) - (v_binormal * _1172.z));
-    bvec3 _1608 = bvec3(_1181);
-    highp vec3 _1609 = vec3(_1608.x ? _2147.x : v_normal.x, _1608.y ? _2147.y : v_normal.y, _1608.z ? _2147.z : v_normal.z);
-    highp vec3 _2353;
+    highp vec3 _1098 = normalize(vec3(_1067.x + _1068.x, _1067.y, _1067.z + _1068.z));
+    highp vec3 _2001 = normalize(((v_tangent * _1098.x) + (v_normal * _1098.y)) - (v_binormal * _1098.z));
+    bvec3 _1462 = bvec3(_1107);
+    highp vec3 _1463 = vec3(_1462.x ? _2001.x : v_normal.x, _1462.y ? _2001.y : v_normal.y, _1462.z ? _2001.z : v_normal.z);
+    highp vec3 _2060;
     if (((_390.options.x & 32u) != 0u) && (!gl_FrontFacing))
     {
-        _2353 = -_1609;
+        _2060 = -_1463;
     }
     else
     {
-        _2353 = _1609;
+        _2060 = _1463;
     }
-    highp vec3 _2358;
+    highp vec3 _2061;
     if ((_390.options.x & 16u) != 0u)
     {
-        highp vec3 _1173 = _2292.xyz;
-        highp vec2 _1630 = (_2292.xy * 2.0) - vec2(1.0);
-        _1173.x = _1630.x;
-        _1173.y = _1630.y;
-        _1173.z = sqrt(max(0.0, 1.0 - dot(_1173.xy, _1173.xy)));
-        _2358 = normalize(mix(_2353, ((v_tangent * _1173.x) + (v_binormal * _1173.y)) + (_2353 * _1173.z), vec3(_390.surface.w)));
+        highp vec3 _1099 = _1143.xyz;
+        highp vec2 _1484 = (_1143.xy * 2.0) - vec2(1.0);
+        _1099.x = _1484.x;
+        _1099.y = _1484.y;
+        _1099.z = sqrt(max(0.0, 1.0 - dot(_1099.xy, _1099.xy)));
+        _2061 = normalize(mix(_2060, ((v_tangent * _1099.x) + (v_binormal * _1099.y)) + (_2060 * _1099.z), vec3(_390.surface.w)));
     }
     else
     {
-        _2358 = normalize(_2353);
+        _2061 = normalize(_2060);
     }
-)glsl",
-R"glsl(    _entryPointOutput = vec4((normalize(vec3(dot(_988.view_rows[0].xyz, _2358), dot(_988.view_rows[1].xyz, _2358), dot(_988.view_rows[2].xyz, _2358))) * 0.5) + vec3(0.5), _2362 * 0.4980392158031463623046875);
+    _entryPointOutput = vec4((normalize(vec3(dot(_911.view_rows[0].xyz, _2061), dot(_911.view_rows[1].xyz, _2061), dot(_911.view_rows[2].xyz, _2061))) * 0.5) + vec3(0.5), _2065 * 0.4980392158031463623046875);
 }
 
 )glsl"};
@@ -4836,6 +4729,25 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     game_specular = game.material.z;
 #else
     bool terrain = (options.w & kTerrain) != 0u;
+#ifdef SLASH_GLSL
+    bool virtual_ground = false;
+#define FIRST_UV (input.uv * terrain_uv.x)
+    float4 texel = albedo_texture.Sample(albedo_sampler, input.uv);
+    float4 metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
+    float4 roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
+    float4 emission_texel =
+        emission_texture.Sample(emission_sampler, terrain ? FIRST_UV : input.uv);
+    float4 mapped_texel =
+        normal_texture.Sample(normal_sampler, terrain ? input.uv * terrain_uv.y : input.uv);
+    float4 ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
+    float4 ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv * terrain_uv.w);
+    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+#undef FIRST_UV
+    float4 normal_1 = ground_normal_1.Sample(ground_normal_sampler_1, input.uv * terrain_uv.y);
+    float4 normal_2 = ground_normal_2.Sample(ground_normal_sampler_2, input.uv * terrain_uv.z);
+    float4 normal_3 = ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
+    uint flags = options.x;
+#else
     uint flags = options.x;
     float4 texel = float4(1.0, 1.0, 1.0, 1.0);
     float4 metallic_texel = float4(1.0, 1.0, 1.0, 1.0);
@@ -4848,24 +4760,15 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float4 normal_1 = float4(1.0, 1.0, 1.0, 1.0);
     float4 normal_2 = float4(1.0, 1.0, 1.0, 1.0);
     float4 normal_3 = float4(1.0, 1.0, 1.0, 1.0);
-#ifdef SLASH_GLSL
-    bool virtual_ground = false;
-#else
     bool virtual_ground = (options.w & kTerrainVirtual) != 0u;
-#endif
     if (terrain) {
-#ifdef SLASH_GLSL
-#define FIRST_UV (input.uv * terrain_uv.x)
-#else
         float2 first_uv = virtual_ground ? input.uv * terrain_uv.xy + terrain_uv.zw
                                          : input.uv * terrain_uv.x;
-#define FIRST_UV first_uv
-#endif
         texel = albedo_texture.Sample(albedo_sampler, input.uv);
         roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
-        emission_texel = emission_texture.Sample(emission_sampler, FIRST_UV);
+        emission_texel = emission_texture.Sample(emission_sampler, first_uv);
         if (virtual_ground) {
-            normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+            normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, first_uv);
         } else {
             uint terrain_flags = options.w;
             metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
@@ -4873,7 +4776,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
             ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
             ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv * terrain_uv.w);
             if ((terrain_flags & kTerrainNormals) != 0u) {
-                normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+                normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, first_uv);
             }
             if ((terrain_flags & (kTerrainNormals << 1u)) != 0u) {
                 normal_1 =
@@ -4888,7 +4791,6 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
                     ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
             }
         }
-#undef FIRST_UV
     } else {
         if ((flags & kAlbedoTexture) != 0u) {
             texel = albedo_texture.Sample(albedo_sampler, input.uv);
@@ -4906,6 +4808,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
             mapped_texel = normal_texture.Sample(normal_sampler, input.uv);
         }
     }
+#endif
 
     float4 color = albedo * texel;
     if ((flags & kVertexColorAlbedo) != 0u) {
@@ -4996,7 +4899,8 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         normal = normalize(normal);
     }
 #endif
-#ifdef NORMAL_ROUGHNESS
+)hlsl",
+R"hlsl(#ifdef NORMAL_ROUGHNESS
     float3 view_normal =
         normalize(float3(dot(view_rows[0].xyz, normal), dot(view_rows[1].xyz, normal),
                          dot(view_rows[2].xyz, normal)));
@@ -5021,8 +4925,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
 #else
     if ((flags & kUnshaded) == 0u) {
         if ((flags & kEmissionTextureSrgb) != 0u) {
-)hlsl",
-R"hlsl(            emitted = srgb_to_linear(emission.rgb);
+            emitted = srgb_to_linear(emission.rgb);
             if ((flags & kEmissionTexture) != 0u) {
                 emitted += emission_texel.rgb;
             }
