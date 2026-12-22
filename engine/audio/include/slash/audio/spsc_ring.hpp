@@ -218,6 +218,35 @@ public:
         return count;
     }
 
+    std::size_t pop_up_to(std::span<T> items, std::size_t max_cursor) {
+        if (capacity_ == 0 || items.empty()) {
+            return 0;
+        }
+        const std::size_t tail = tail_.load(std::memory_order_relaxed);
+        const std::size_t head = head_.load(std::memory_order_acquire);
+        const std::size_t avail_head = head - tail;
+        const std::size_t avail_cap = max_cursor - tail;
+        if (avail_cap > capacity_) {
+            return 0;
+        }
+        const std::size_t avail = std::min(avail_head, avail_cap);
+        const std::size_t count = std::min(items.size(), avail);
+        if (count == 0) {
+            return 0;
+        }
+        const std::size_t first_pos = tail & mask_;
+        const std::size_t first = std::min(count, capacity_ - first_pos);
+        auto in = std::span<const T>(buffer_);
+        std::copy_n(in.subspan(first_pos).begin(), static_cast<std::ptrdiff_t>(first),
+                    items.begin());
+        if (count > first) {
+            std::copy_n(in.begin(), static_cast<std::ptrdiff_t>(count - first),
+                        items.subspan(first).begin());
+        }
+        tail_.store(tail + count, std::memory_order_release);
+        return count;
+    }
+
     void reset_quiescent() noexcept {
         head_.store(0, std::memory_order_relaxed);
         tail_.store(0, std::memory_order_relaxed);

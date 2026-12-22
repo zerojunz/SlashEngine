@@ -222,6 +222,7 @@ struct State {
     bool channel_disable_dirty = false;
     bool history_dirty = false;
     bool default_layout_dirty = false;
+    std::uint64_t server_replace_gen = 0;
     std::optional<float> applied_output_latency;
     struct PendingBusRestore {
         struct PendingFloat {
@@ -413,6 +414,7 @@ struct State {
         }
         if (replace_server) {
             server = std::make_unique<Server>(std::max(settings.mix_rate, 8000), speakers());
+            ++server_replace_gen;
             for (auto& [key, player] : players) {
                 player.voices.clear();
                 player.pre_ended.clear();
@@ -1764,17 +1766,28 @@ void run(State& state, world::World& world, double tick_seconds) {
             follow_clip<world::SoundPlayer3D>(state, world, player);
         }
     }
+    const std::uint64_t start_gen = state.server_replace_gen;
     for (auto& [key, player] : state.players) {
+        if (state.server_replace_gen != start_gen) {
+            break;
+        }
         drain_player_clips(*state.server, player);
-        for (auto& [voice_id, change] : player.pending_changes) {
+        auto batch = std::move(player.pending_changes);
+        player.pending_changes.clear();
+        for (auto& [voice_id, change] : batch) {
             static_cast<void>(voice_id);
             player.clip = change.clip;
             emit_clip_change(world, player, std::move(change));
+            if (state.server_replace_gen != start_gen) {
+                break;
+            }
         }
-        player.pending_changes.clear();
     }
 
     for (auto& [key, player] : state.players) {
+        if (state.server_replace_gen != start_gen) {
+            break;
+        }
         const auto ended = std::erase_if(player.voices, [&](Server::PlaybackId id) {
             const Server::VoiceState vs = state.server->voice_state(id);
             const bool done =
@@ -1808,12 +1821,21 @@ void run(State& state, world::World& world, double tick_seconds) {
         json::Value data;
         data["component"] = player.kind;
         world.emit("finished", player.id, std::move(data));
+        if (state.server_replace_gen != start_gen) {
+            break;
+        }
     }
     for (auto& [key, player] : state.players) {
+        if (state.server_replace_gen != start_gen) {
+            break;
+        }
         if (player.voices.empty() && !player.clip.empty()) {
             ClipChange stopped;
             stopped.from = std::exchange(player.clip, {});
             emit_clip_change(world, player, std::move(stopped));
+            if (state.server_replace_gen != start_gen) {
+                break;
+            }
         }
     }
 

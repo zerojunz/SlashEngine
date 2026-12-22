@@ -665,19 +665,18 @@ public:
                 clear_resample_state();
             } else if (range.action == PrimeAction::PrimeRange) {
                 std::size_t tail = rings_[pinned_slot_].read_cursor();
+                while (tail < range.begin) {
+                    const std::size_t chunk = std::min<std::size_t>(kPrimeCap, range.begin - tail);
+                    const std::size_t got =
+                        rings_[pinned_slot_].pop(std::span<Frame>(discard_buf_.data(), chunk));
+                    if (got == 0) {
+                        break;
+                    }
+                    tail += got;
+                }
                 if (range.begin == range.end) {
                     clear_resample_state();
                 } else if (tail < range.end) {
-                    while (tail < range.begin) {
-                        const std::size_t chunk =
-                            std::min<std::size_t>(kPrimeCap, range.begin - tail);
-                        const std::size_t got =
-                            rings_[pinned_slot_].pop(std::span<Frame>(discard_buf_.data(), chunk));
-                        if (got == 0) {
-                            break;
-                        }
-                        tail += got;
-                    }
                     const std::size_t clamped_begin = std::max(tail, range.begin);
                     if (range.end <= clamped_begin) {
                         clear_resample_state();
@@ -767,22 +766,36 @@ public:
 protected:
     int mix_internal(Frame* buffer, int frames) override {
         SpscRing<Frame>& ring = rings_[pinned_slot_];
+        const std::size_t head_snap = ring.write_cursor();
 #ifdef SLASH_AUDIO_TEST_HOOKS
         if (g_generator_mix_hook != nullptr) {
             g_generator_mix_hook(g_generator_mix_ctx, ring.available_read());
         }
 #endif
-        std::size_t want =
+        const std::size_t want =
             priming_ ? std::min<std::size_t>(static_cast<std::size_t>(frames), prime_limit_)
                      : static_cast<std::size_t>(frames);
+        std::size_t max_cursor = head_snap;
         if (!priming_) {
             const std::size_t tail = ring.read_cursor();
-            const std::size_t pe = prime_end_[pinned_slot_].load(std::memory_order_acquire);
-            if (pe > tail && pe - tail < want) {
-                want = pe - tail;
+            const std::size_t avail_head = head_snap - tail;
+            std::size_t limit_frames = avail_head <= ring.capacity() ? avail_head : 0;
+            const std::uint64_t cur_ctrl = control_.load(std::memory_order_acquire);
+            const std::size_t end_cap = prime_end_[pinned_slot_].load(std::memory_order_acquire);
+            const std::uint64_t cur_start_ep = (cur_ctrl >> kStartEpochShift) & kStartEpochMask;
+            if (cur_start_ep != applied_start_epoch_) {
+                const std::size_t avail_end = end_cap - tail;
+                const std::size_t end_frames = avail_end <= ring.capacity() ? avail_end : 0;
+                limit_frames = std::min(limit_frames, end_frames);
             }
+            max_cursor = tail + limit_frames;
         }
-        const std::size_t got = ring.pop(std::span<Frame>(buffer, want));
+#ifdef SLASH_AUDIO_TEST_HOOKS
+        if (g_generator_stage_hook != nullptr) {
+            g_generator_stage_hook(g_generator_stage_ctx, 8);
+        }
+#endif
+        const std::size_t got = ring.pop_up_to(std::span<Frame>(buffer, want), max_cursor);
         if (priming_) {
             if (got < static_cast<std::size_t>(frames)) {
                 std::fill(buffer + static_cast<std::ptrdiff_t>(got), buffer + frames, Frame{});

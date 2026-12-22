@@ -95,6 +95,8 @@ thread_local void (*g_interactive_query_hook)(void*) = nullptr;
 thread_local void* g_interactive_query_ctx = nullptr;
 #endif
 
+constexpr std::uint64_t kClaimedMask = std::uint64_t{0xFFFFU} << 16U;
+
 [[nodiscard]] constexpr std::uint64_t
 pack_switch_state(std::uint32_t version, std::uint16_t claimed, std::uint16_t pending) noexcept {
     return (static_cast<std::uint64_t>(version) << 32U) |
@@ -662,15 +664,7 @@ public:
         playback_current_ = -1;
         queued_ = -1;
         claiming_switch_ = false;
-        std::uint64_t s = switch_state_.load(std::memory_order_seq_cst);
-        while (switch_claimed(s) != 0U) {
-            const std::uint64_t next =
-                pack_switch_state(next_switch_version(s), 0U, switch_pending(s));
-            if (switch_state_.compare_exchange_weak(s, next, std::memory_order_seq_cst,
-                                                    std::memory_order_seq_cst)) {
-                break;
-            }
-        }
+        switch_state_.fetch_and(~kClaimedMask, std::memory_order_seq_cst);
         publish_query_state();
     }
 
@@ -684,7 +678,6 @@ public:
     }
 
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
-        constexpr int kMaxClearAttempts = 8;
         const std::uint64_t s_hint = switch_state_.load(std::memory_order_acquire);
         if (switch_claimed(s_hint) != 0U || switch_pending(s_hint) != 0U) {
 #ifdef SLASH_AUDIO_TEST_HOOKS
@@ -694,18 +687,8 @@ public:
 #endif
             std::uint64_t s = switch_state_.load(std::memory_order_seq_cst);
             if (switch_claimed(s) != 0U) {
-                for (int attempt = 0; attempt < kMaxClearAttempts; ++attempt) {
-                    if (switch_claimed(s) == 0U) {
-                        break;
-                    }
-                    const std::uint64_t cleared =
-                        pack_switch_state(next_switch_version(s), 0U, switch_pending(s));
-                    if (switch_state_.compare_exchange_strong(s, cleared, std::memory_order_seq_cst,
-                                                              std::memory_order_seq_cst)) {
-                        s = cleared;
-                        break;
-                    }
-                }
+                s = switch_state_.fetch_and(~kClaimedMask, std::memory_order_seq_cst) &
+                    ~kClaimedMask;
             }
             const std::uint16_t pending = switch_pending(s);
             if (switch_claimed(s) == 0U && pending != 0U) {
@@ -747,19 +730,7 @@ public:
 #endif
                     claiming_switch_ = false;
                     publish_query_state();
-                    std::uint64_t cs = claimed_state;
-                    for (int attempt = 0; attempt < kMaxClearAttempts; ++attempt) {
-                        if (switch_claimed(cs) == 0U) {
-                            break;
-                        }
-                        const std::uint64_t cleared =
-                            pack_switch_state(next_switch_version(cs), 0U, switch_pending(cs));
-                        if (switch_state_.compare_exchange_strong(cs, cleared,
-                                                                  std::memory_order_seq_cst,
-                                                                  std::memory_order_seq_cst)) {
-                            break;
-                        }
-                    }
+                    switch_state_.fetch_and(~kClaimedMask, std::memory_order_seq_cst);
                 }
             }
         }
