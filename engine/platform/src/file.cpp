@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <limits>
 #include <system_error>
 
 #if defined(_WIN32)
@@ -137,9 +138,12 @@ ReadStream::~ReadStream() {
 }
 
 ReadStream::ReadStream(ReadStream&& other) noexcept
-    : stream_(other.stream_), size_(other.size_), owned_(std::move(other.owned_)) {
+    : stream_(other.stream_), size_(other.size_), pos_(other.pos_), eof_(other.eof_),
+      owned_(std::move(other.owned_)) {
     other.stream_ = nullptr;
     other.size_ = -1;
+    other.pos_ = 0;
+    other.eof_ = false;
 }
 
 ReadStream& ReadStream::operator=(ReadStream&& other) noexcept {
@@ -147,9 +151,13 @@ ReadStream& ReadStream::operator=(ReadStream&& other) noexcept {
         close();
         stream_ = other.stream_;
         size_ = other.size_;
+        pos_ = other.pos_;
+        eof_ = other.eof_;
         owned_ = std::move(other.owned_);
         other.stream_ = nullptr;
         other.size_ = -1;
+        other.pos_ = 0;
+        other.eof_ = false;
     }
     return *this;
 }
@@ -190,45 +198,64 @@ std::size_t ReadStream::read(std::span<std::byte> out) {
     while (done < out.size()) {
         const std::size_t got = SDL_ReadIO(io, out.data() + done, out.size() - done);
         if (got == 0) {
+            if (SDL_GetIOStatus(io) == SDL_IO_STATUS_EOF ||
+                (size_ >= 0 && pos_ + static_cast<std::int64_t>(done) >= size_)) {
+                eof_ = true;
+            }
             break;
         }
         done += got;
     }
+    pos_ += static_cast<std::int64_t>(done);
     return done;
 }
 
 bool ReadStream::seek(std::int64_t offset, SeekOrigin origin) {
-    if (stream_ == nullptr) {
+    if (stream_ == nullptr || size_ < 0) {
         return false;
     }
-    SDL_IOWhence whence = SDL_IO_SEEK_SET;
+    std::int64_t base = 0;
     switch (origin) {
     case SeekOrigin::Start:
-        whence = SDL_IO_SEEK_SET;
+        base = 0;
         break;
     case SeekOrigin::Current:
-        whence = SDL_IO_SEEK_CUR;
+        base = pos_;
         break;
     case SeekOrigin::End:
-        whence = SDL_IO_SEEK_END;
+        base = size_;
         break;
     }
-    return SDL_SeekIO(static_cast<SDL_IOStream*>(stream_), static_cast<Sint64>(offset), whence) >=
-           0;
+    constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+    constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+    if ((offset > 0 && base > kMax - offset) || (offset < 0 && base < kMin - offset)) {
+        return false;
+    }
+    const std::int64_t target = base + offset;
+    if (target < 0 || target > size_) {
+        return false;
+    }
+    if (SDL_SeekIO(static_cast<SDL_IOStream*>(stream_), static_cast<Sint64>(target),
+                   SDL_IO_SEEK_SET) < 0) {
+        return false;
+    }
+    pos_ = target;
+    eof_ = false;
+    return true;
 }
 
 std::int64_t ReadStream::tell() const {
     if (stream_ == nullptr) {
         return -1;
     }
-    return static_cast<std::int64_t>(SDL_TellIO(static_cast<SDL_IOStream*>(stream_)));
+    return pos_;
 }
 
 bool ReadStream::eof() const {
     if (stream_ == nullptr) {
         return true;
     }
-    return SDL_GetIOStatus(static_cast<SDL_IOStream*>(stream_)) == SDL_IO_STATUS_EOF;
+    return eof_;
 }
 
 bool ReadStream::ok() const {
@@ -244,6 +271,8 @@ void ReadStream::close() noexcept {
         stream_ = nullptr;
     }
     size_ = -1;
+    pos_ = 0;
+    eof_ = false;
     owned_.reset();
 }
 

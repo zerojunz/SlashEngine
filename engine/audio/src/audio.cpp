@@ -24,6 +24,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -46,6 +47,7 @@ struct PlayerState {
     std::string id;
     entt::entity entity = entt::null;
     std::string stream_path;
+    std::vector<std::uint64_t> stream_versions;
     std::string error;
     std::vector<Server::PlaybackId> voices;
     std::vector<Server::PlaybackId> pre_ended;
@@ -294,6 +296,13 @@ struct State {
             }
             part.items.push_back({"video sound", bytes, videos.size()});
             part.bytes += bytes;
+        }
+        if (server != nullptr) {
+            const std::uint64_t ring_bytes = server->streaming_buffer_bytes();
+            if (ring_bytes > 0) {
+                part.items.push_back({"stream buffers", ring_bytes, server->playback_count()});
+                part.bytes += ring_bytes;
+            }
         }
         part.counts = {{"buses", history.size()},
                        {"players", players.size()},
@@ -1231,6 +1240,11 @@ bool start_voice(State& state, PlayerState& player, const T& component, std::str
     if (id == 0) {
         return false;
     }
+    if (const auto loaded = state.streams.find(component.stream); loaded != state.streams.end()) {
+        player.stream_versions = loaded->second.versions;
+    } else {
+        player.stream_versions.clear();
+    }
     state.server->retain_clip_changes(id);
     if (stream->is_monophonic()) {
         stop_all(*state.server, player);
@@ -1341,6 +1355,49 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                 play_now = true;
             } else {
                 stop_all(*state.server, player);
+            }
+        } else if (component.playing && !component.stream.empty() && !player.voices.empty()) {
+            const auto cached = state.streams.find(player.stream_path);
+            const bool cache_stale = cached != state.streams.end() && cached->second.stale();
+            const bool version_drift =
+                cached != state.streams.end() && cached->second.versions != player.stream_versions;
+            if (cache_stale || version_drift) {
+                std::string reload_error;
+                bool reloaded_ok = true;
+                if (cache_stale) {
+                    auto loaded = load_stream(*state.assets, player.stream_path);
+                    if (!loaded) {
+                        reload_error = loaded.error().message;
+                        reloaded_ok = false;
+                    } else {
+                        state.streams[player.stream_path] = std::move(loaded).value();
+                    }
+                }
+                if (reloaded_ok) {
+                    const auto next_it = state.streams.find(player.stream_path);
+                    const double cur_pos = state.server->position(player.voices.back());
+                    const double next_len =
+                        next_it != state.streams.end() && next_it->second.stream != nullptr
+                            ? next_it->second.stream->length()
+                            : 0.0;
+                    const double start_at =
+                        next_len > 0.0 && cur_pos >= 0.0 && cur_pos < next_len ? cur_pos : 0.0;
+                    auto old_voices = player.voices;
+                    if (start_voice(state, player, component, key, start_at)) {
+                        const Server::PlaybackId kept = player.voices.back();
+                        for (const Server::PlaybackId old_id : old_voices) {
+                            if (old_id != kept) {
+                                discard_voice(*state.server, player, old_id);
+                                std::erase(player.voices, old_id);
+                            }
+                        }
+                        player.error.clear();
+                    }
+                } else if (reload_error != player.error && !reload_error.empty()) {
+                    player.error = reload_error;
+                    log::warn("an audio player's stream failed to reload",
+                              {{"player", std::string(key)}, {"error", reload_error}});
+                }
             }
         }
         player.each_voice([&](Server::PlaybackId id) {
@@ -2015,17 +2072,24 @@ void add_asset_types(asset::Assets& assets) {
         if (!opened) {
             return opened.error();
         }
-        const std::int64_t size = opened.value()->size();
         const auto read_all = [&](platform::ReadStream& stream) -> Result<std::string> {
+            const std::int64_t size = stream.size();
             if (size < 0 || !stream.seek(0, platform::ReadStream::SeekOrigin::Start)) {
                 return make_error(ErrorCode::PlatformFailure,
                                   "could not read \"" + std::string(file) + "\"");
             }
-            std::string bytes(static_cast<std::size_t>(size), '\0');
+            const auto u64_size = static_cast<std::uint64_t>(size);
+            if (u64_size > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()) ||
+                u64_size > static_cast<std::uint64_t>(std::string().max_size())) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "file too large to load into memory: \"" + std::string(file) +
+                                      "\"");
+            }
+            const auto want = static_cast<std::size_t>(u64_size);
+            std::string bytes(want, '\0');
             const std::size_t got = stream.read(
                 std::span<std::byte>(reinterpret_cast<std::byte*>(bytes.data()), bytes.size()));
-            bytes.resize(got);
-            if (!stream.ok()) {
+            if (got != want || !stream.ok()) {
                 return make_error(ErrorCode::PlatformFailure,
                                   "could not read \"" + std::string(file) + "\"");
             }
@@ -2038,18 +2102,20 @@ void add_asset_types(asset::Assets& assets) {
             }
             return decode_sound(bytes.value(), file);
         }
+        const std::int64_t probe_size = opened.value()->size();
         auto probed = probe_sound_stream(std::move(opened).value(), file);
         if (!probed) {
             return probed.error();
         }
         const bool over_bytes =
-            static_cast<std::uint64_t>(std::max<std::int64_t>(size, 0)) > kAutoStreamBytes;
+            static_cast<std::uint64_t>(std::max<std::int64_t>(probe_size, 0)) > kAutoStreamBytes;
         const bool over_duration =
             probed.value().mix_rate > 0 &&
             probed.value().frames >
                 static_cast<std::int64_t>(probed.value().mix_rate) * kAutoStreamSeconds;
         if (mode == "stream" || over_bytes || over_duration) {
             std::string file_copy(file);
+            probed.value().opener_bytes = file_copy.capacity() + sizeof(std::string);
             probed.value().open_stream = [open, file_copy = std::move(file_copy)]() {
                 return open(file_copy);
             };
@@ -2069,7 +2135,7 @@ void add_asset_types(asset::Assets& assets) {
                                   load_stream_sound, [](const Sound& sound) {
                                       return sizeof(Sound) +
                                              (sound.samples.capacity() * sizeof(float)) +
-                                             sound.data.capacity();
+                                             sound.data.capacity() + sound.opener_bytes;
                                   });
     assets.add_type<StreamFile>("audio_stream", {std::string(kStreamSuffix)},
                                 [](std::string_view text, std::string_view /*path*/) {

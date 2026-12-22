@@ -192,6 +192,32 @@ public:
           fade_time_(fade_time), mix_rate_(mix_rate), random_(random == 0 ? 0x9E3779B9U : random),
           playbacks_(instantiate_all(streams_, mix_rate, random_)), play_order_(streams_.size()) {}
 
+    void attach(Server& server) override {
+        for (const auto& playback : playbacks_) {
+            if (playback != nullptr) {
+                playback->attach(server);
+            }
+        }
+    }
+
+    void set_stream_async(bool enabled) override {
+        for (const auto& playback : playbacks_) {
+            if (playback != nullptr) {
+                playback->set_stream_async(enabled);
+            }
+        }
+    }
+
+    [[nodiscard]] std::size_t buffer_bytes() const override {
+        std::size_t total = 0;
+        for (const auto& playback : playbacks_) {
+            if (playback != nullptr) {
+                total += playback->buffer_bytes();
+            }
+        }
+        return total;
+    }
+
     void start(double from_seconds) override {
         if (active_.load(std::memory_order_acquire)) {
             stop();
@@ -348,7 +374,7 @@ private:
         }
         if (restart) {
             Playback& next = *playbacks_[static_cast<std::size_t>(idx)];
-            next.start(0);
+            next.start_rt(0);
             static_cast<void>(next.mix(mix_buffer_.data() + i, 1.0F, to_mix - i));
         }
         if (prev != idx) {
@@ -430,6 +456,32 @@ public:
             volumes_db_[i].store(volumes_db[i], std::memory_order_relaxed);
             gains_.push_back(db_to_linear(volumes_db[i]));
         }
+    }
+
+    void attach(Server& server) override {
+        for (const auto& playback : playbacks_) {
+            if (playback != nullptr) {
+                playback->attach(server);
+            }
+        }
+    }
+
+    void set_stream_async(bool enabled) override {
+        for (const auto& playback : playbacks_) {
+            if (playback != nullptr) {
+                playback->set_stream_async(enabled);
+            }
+        }
+    }
+
+    [[nodiscard]] std::size_t buffer_bytes() const override {
+        std::size_t total = 0;
+        for (const auto& playback : playbacks_) {
+            if (playback != nullptr) {
+                total += playback->buffer_bytes();
+            }
+        }
+        return total;
     }
 
     void start(double from_seconds) override {
@@ -636,6 +688,32 @@ public:
         }
     }
 
+    void attach(Server& server) override {
+        for (State& each : states_) {
+            if (each.playback != nullptr) {
+                each.playback->attach(server);
+            }
+        }
+    }
+
+    void set_stream_async(bool enabled) override {
+        for (State& each : states_) {
+            if (each.playback != nullptr) {
+                each.playback->set_stream_async(enabled);
+            }
+        }
+    }
+
+    [[nodiscard]] std::size_t buffer_bytes() const override {
+        std::size_t total = 0;
+        for (const State& each : states_) {
+            if (each.playback != nullptr) {
+                total += each.playback->buffer_bytes();
+            }
+        }
+        return total;
+    }
+
     void start(double /*from_seconds*/) override {
         if (active_.load(std::memory_order_acquire)) {
             stop();
@@ -721,7 +799,7 @@ public:
                     }
 #endif
                     if (target >= 0 && target != heading()) {
-                        queue(target, false);
+                        queue(target, false, true);
                     }
 #ifdef SLASH_AUDIO_TEST_HOOKS
                     if (g_interactive_post_queue_hook != nullptr) {
@@ -921,7 +999,7 @@ private:
                            std::memory_order_seq_cst);
     }
 
-    void queue(int to_clip, bool is_auto_advance) {
+    void queue(int to_clip, bool is_auto_advance, bool from_rt = false) {
         if (to_clip < 0 || to_clip >= clip_count()) {
             return;
         }
@@ -934,7 +1012,11 @@ private:
             start_state.fade_speed = 0;
             start_state.first_mix = true;
             start_state.pending = Pending{.asked = mixed_frames_};
-            start_state.playback->start(0);
+            if (from_rt) {
+                start_state.playback->start_rt(0);
+            } else {
+                start_state.playback->start(0);
+            }
             playback_current_ = to_clip;
             publish_query_state();
             const StreamFile::Clip& clip = clip_at(to_clip);
@@ -1052,7 +1134,11 @@ private:
             from_state.fade_speed = -fade_speed;
         }
 
-        to_state.playback->start(dst_seek_to);
+        if (from_rt) {
+            to_state.playback->start_rt(dst_seek_to);
+        } else {
+            to_state.playback->start(dst_seek_to);
+        }
         to_state.active = true;
         to_state.fade_volume = 0.0;
         to_state.first_mix = true;
@@ -1080,7 +1166,11 @@ private:
         if (use_filler && transition.filler_clip < clip_count() &&
             playback_current_ != transition.filler_clip && to_clip != transition.filler_clip) {
             State& filler_state = state(transition.filler_clip);
-            filler_state.playback->start(0);
+            if (from_rt) {
+                filler_state.playback->start_rt(0);
+            } else {
+                filler_state.playback->start(0);
+            }
             filler_state.active = true;
             filler_state.fade_volume = 1.0;
             filler_state.fade_speed = 0.0;
@@ -1212,7 +1302,7 @@ private:
             each.active = false;
         }
         if (queue_next != -1) {
-            queue(queue_next, true);
+            queue(queue_next, true, true);
         }
     }
 

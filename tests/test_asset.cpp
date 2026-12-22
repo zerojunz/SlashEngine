@@ -331,6 +331,7 @@ TEST_CASE("folder_source open validates paths and streams files without escapes"
     std::array<std::byte, 6> buf{};
     CHECK(ok.value()->read(buf) == 6);
     CHECK(std::string_view(reinterpret_cast<const char*>(buf.data()), 6) == "abcdef");
+    ok.value()->close();
 
     CHECK_FALSE(source.open("../secret.bin").ok());
     CHECK_FALSE(source.open("./clip.bin").ok());
@@ -343,6 +344,7 @@ TEST_CASE("folder_source open validates paths and streams files without escapes"
     auto opened = assets.open_stream("clip.bin::stream");
     REQUIRE(opened.ok());
     CHECK(opened.value()->size() == 6);
+    opened.value()->close();
     CHECK_FALSE(assets.open_stream("../secret.bin").ok());
 
     std::filesystem::remove_all(root);

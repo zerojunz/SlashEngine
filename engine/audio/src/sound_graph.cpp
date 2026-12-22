@@ -522,6 +522,32 @@ public:
         }
     }
 
+    void attach(Server& server) override {
+        for (NodeState& state : states_) {
+            if (state.playback != nullptr) {
+                state.playback->attach(server);
+            }
+        }
+    }
+
+    void set_stream_async(bool enabled) override {
+        for (NodeState& state : states_) {
+            if (state.playback != nullptr) {
+                state.playback->set_stream_async(enabled);
+            }
+        }
+    }
+
+    [[nodiscard]] std::size_t buffer_bytes() const override {
+        std::size_t total = 0;
+        for (const NodeState& state : states_) {
+            if (state.playback != nullptr) {
+                total += state.playback->buffer_bytes();
+            }
+        }
+        return total;
+    }
+
     void start(double from_seconds) override {
         const double start_time = std::max(from_seconds, 0.0);
         time_.store(start_time, std::memory_order_relaxed);

@@ -1691,6 +1691,7 @@ bool Server::set_real_time_impl(bool enabled) {
                     .id = node->id, .playback = node->playback.get(), .node = node};
             }
             node->pitch_mailbox.store(node->pitch_scale, std::memory_order_relaxed);
+            node->playback->set_stream_async(true);
             impl_->update_voice_status(*node);
         }
         if (impl_->active_layout != nullptr) {
@@ -1726,6 +1727,7 @@ bool Server::set_real_time_impl(bool enabled) {
             impl_->retire_node_main(node);
             continue;
         }
+        node->playback->set_stream_async(false);
         ++it;
     }
     impl_->main_layout = impl_->active_layout;
@@ -1831,6 +1833,27 @@ std::size_t Server::retired_layout_count() const noexcept {
 
 std::size_t Server::in_flight_layout_count() const noexcept {
     return impl_->in_flight_layouts;
+}
+
+std::size_t Server::streaming_buffer_bytes() const noexcept {
+    if (impl_ == nullptr) {
+        return 0;
+    }
+    std::size_t total = 0;
+    if (real_time()) {
+        for (const auto& shadow : impl_->voice_shadows) {
+            if (shadow.id != 0 && shadow.playback != nullptr) {
+                total += shadow.playback->buffer_bytes();
+            }
+        }
+        return total;
+    }
+    for (const Impl::Node* node : impl_->playbacks) {
+        if (node != nullptr && node->playback != nullptr) {
+            total += node->playback->buffer_bytes();
+        }
+    }
+    return total;
 }
 
 bool Server::set_speaker_mode(SpeakerMode speakers) {
@@ -2945,6 +2968,11 @@ struct ServerTestHooksAccess {
     static std::size_t pending_clip_order_size(const Server& server) noexcept {
         return server.impl_->pending_clip_order.size();
     }
+    static void set_stream_pool_running(Server& server, bool value) noexcept {
+        if (server.impl_ != nullptr && server.impl_->stream_pool != nullptr) {
+            server.impl_->stream_pool->set_running_flag(value);
+        }
+    }
 };
 namespace detail {
 void set_server_before_mix_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
@@ -2977,6 +3005,9 @@ void set_server_history_read_hook_for_testing(void (*fn)(void*), void* ctx) noex
 }
 void set_server_next_id_for_testing(Server& server, std::uint32_t next_id) noexcept {
     ServerTestHooksAccess::set_next_id(server, next_id);
+}
+void set_stream_pool_running_for_testing(Server& server, bool value) noexcept {
+    ServerTestHooksAccess::set_stream_pool_running(server, value);
 }
 std::size_t server_pending_clip_order_size_for_testing(const Server& server) noexcept {
     return ServerTestHooksAccess::pending_clip_order_size(server);

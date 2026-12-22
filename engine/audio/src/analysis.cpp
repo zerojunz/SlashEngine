@@ -823,6 +823,10 @@ Result<std::vector<Frame>> decode_frames(const Sound& sound) {
                                     integer_pcm)) {
             return make_error(ErrorCode::InvalidArgument, "the sound could not be decoded");
         }
+        if (channels != sound.channels || rate != sound.mix_rate) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "the sound changed format while reopening");
+        }
         const bool stream_stereo = channels == 2;
         constexpr ma_uint64 kChunk = 4096;
         constexpr float kIntegerScale = 1.0F / 2147483648.0F;
@@ -830,8 +834,12 @@ Result<std::vector<Frame>> decode_frames(const Sound& sound) {
         std::vector<float> chunk(kChunk * 2);
         std::vector<std::int32_t> ints(kChunk * 2);
         for (;;) {
-            const ma_uint64 read = decoder.read_frames(
-                integer_pcm ? static_cast<void*>(ints.data()) : chunk.data(), kChunk);
+            ma_uint64 read = 0;
+            const ma_result res = decoder.read_frames_checked(
+                integer_pcm ? static_cast<void*>(ints.data()) : chunk.data(), kChunk, read);
+            if (res != MA_SUCCESS && res != MA_AT_END) {
+                return make_error(ErrorCode::PlatformFailure, "the sound stream failed to decode");
+            }
             for (ma_uint64 i = 0; i < read; ++i) {
                 const auto at = static_cast<std::size_t>(stream_stereo ? i * 2 : i);
                 if (integer_pcm) {
@@ -843,9 +851,13 @@ Result<std::vector<Frame>> decode_frames(const Sound& sound) {
                     frames.push_back({chunk[at], stream_stereo ? chunk[at + 1] : chunk[at]});
                 }
             }
-            if (read < kChunk) {
+            if (res == MA_AT_END || read < kChunk) {
                 break;
             }
+        }
+        if (sound.format == Sound::Format::Wav &&
+            static_cast<std::int64_t>(frames.size()) < sound.frames) {
+            return make_error(ErrorCode::PlatformFailure, "the sound stream ended early");
         }
         return frames;
     }

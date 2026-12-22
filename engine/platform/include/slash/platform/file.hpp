@@ -50,6 +50,8 @@ private:
 
     void* stream_ = nullptr;
     std::int64_t size_ = -1;
+    std::int64_t pos_ = 0;
+    bool eof_ = false;
     std::unique_ptr<std::string> owned_;
 };
 

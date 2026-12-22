@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -543,6 +544,41 @@ TEST_CASE("ReadStream reads, seeks, moves, and reports missing files cleanly") {
     std::array<std::byte, 6> mbuf{};
     CHECK(mem.value().read(mbuf) == 6);
     CHECK(std::string_view(reinterpret_cast<const char*>(mbuf.data()), 6) == "hello!");
+    CHECK_FALSE(mem.value().eof());
+    std::array<std::byte, 1> one{};
+    CHECK(mem.value().read(one) == 0);
+    CHECK(mem.value().eof());
+    CHECK(mem.value().read(std::span<std::byte>{}) == 0);
+    CHECK(mem.value().eof());
+    CHECK(mem.value().seek(0, ReadStream::SeekOrigin::Start));
+    CHECK_FALSE(mem.value().eof());
+    CHECK(mem.value().tell() == 0);
+    CHECK_FALSE(mem.value().seek(-1, ReadStream::SeekOrigin::Start));
+    CHECK(mem.value().tell() == 0);
+    CHECK_FALSE(mem.value().seek(1, ReadStream::SeekOrigin::End));
+    CHECK(mem.value().tell() == 0);
+    CHECK_FALSE(
+        mem.value().seek(std::numeric_limits<std::int64_t>::max(), ReadStream::SeekOrigin::End));
+    CHECK(mem.value().seek(0, ReadStream::SeekOrigin::End));
+    CHECK(mem.value().tell() == 6);
+    CHECK(mem.value().read(std::span<std::byte>{}) == 0);
+    CHECK_FALSE(mem.value().eof());
+
+    CHECK(assigned.seek(0, ReadStream::SeekOrigin::End));
+    CHECK(assigned.tell() == 16);
+    CHECK_FALSE(assigned.eof());
+    CHECK(assigned.read(one) == 0);
+    CHECK(assigned.eof());
+    CHECK(assigned.read(std::span<std::byte>{}) == 0);
+    CHECK(assigned.eof());
+    CHECK(assigned.seek(0, ReadStream::SeekOrigin::Start));
+    CHECK_FALSE(assigned.eof());
+    CHECK_FALSE(assigned.seek(-1, ReadStream::SeekOrigin::Start));
+    CHECK(assigned.tell() == 0);
+    CHECK_FALSE(assigned.seek(1, ReadStream::SeekOrigin::End));
+    CHECK(assigned.tell() == 0);
+    CHECK_FALSE(
+        assigned.seek(std::numeric_limits<std::int64_t>::max(), ReadStream::SeekOrigin::End));
 
     assigned.close();
     CHECK_FALSE(assigned.is_open());

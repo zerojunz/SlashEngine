@@ -224,6 +224,12 @@ asset::FileSource with_texture_forms(const asset::FileSource& files,
             const std::string form = form_of(path);
             return files.stamp(form.empty() ? path : form);
         },
+        .open = files.open ? asset::StreamOpener([files, form_of](std::string_view path) {
+            const std::string form = form_of(path);
+            return files.open(form.empty() ? path : form);
+        })
+                           : nullptr,
+        .source_bytes = files.source_bytes,
     };
 }
 

@@ -59,6 +59,7 @@ struct Sound {
     std::vector<float> samples;
     std::string data;
     std::function<Result<std::unique_ptr<platform::ReadStream>>()> open_stream;
+    std::size_t opener_bytes = 0;
 
     [[nodiscard]] double length() const {
         return mix_rate > 0 ? static_cast<double>(frames) / mix_rate : 0.0;
@@ -217,7 +218,9 @@ public:
     Playback& operator=(Playback&&) = delete;
 
     virtual void attach(Server& /*server*/) {}
+    virtual void set_stream_async(bool /*enabled*/) {}
     virtual void start(double from_seconds) = 0;
+    virtual void start_rt(double from_seconds) { start(from_seconds); }
     virtual void stop() = 0;
     [[nodiscard]] virtual bool is_playing() const = 0;
     [[nodiscard]] virtual double position() const = 0;
@@ -234,6 +237,7 @@ public:
     [[nodiscard]] virtual std::uint64_t reset_epoch() const { return 0; }
     [[nodiscard]] virtual std::uint64_t produced_epoch() const { return reset_epoch(); }
     [[nodiscard]] virtual bool try_retire_on_short_mix() { return true; }
+    [[nodiscard]] virtual std::size_t buffer_bytes() const { return 0; }
 };
 
 class GeneratorPlayback {
@@ -364,6 +368,7 @@ public:
     [[nodiscard]] std::size_t retired_voice_count() const noexcept;
     [[nodiscard]] std::size_t retired_layout_count() const noexcept;
     [[nodiscard]] std::size_t in_flight_layout_count() const noexcept;
+    [[nodiscard]] std::size_t streaming_buffer_bytes() const noexcept;
 
     [[nodiscard]] int mix_rate() const noexcept { return mix_rate_; }
     [[nodiscard]] SpeakerMode speaker_mode() const noexcept {

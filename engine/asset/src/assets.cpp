@@ -22,6 +22,7 @@ FileSource folder_source(std::string folder) {
     if (!folder.empty() && folder.back() != '/' && folder.back() != '\\') {
         folder += '/';
     }
+    const std::size_t folder_bytes = folder.capacity() + sizeof(std::string);
     return {
         .read =
             [folder](std::string_view path) {
@@ -47,6 +48,7 @@ FileSource folder_source(std::string folder) {
             }
             return std::make_unique<platform::ReadStream>(std::move(stream).value());
         },
+        .source_bytes = folder_bytes,
     };
 }
 
@@ -122,6 +124,9 @@ Result<detail::Loaded> Assets::run_loader(const Type& type, std::string_view tex
 Result<detail::Loaded> Assets::run_stream_loader(const Type& type, std::string_view path) {
     loading_.emplace_back(path);
     auto loaded = type.load_stream(path, source_.open);
+    if (loaded) {
+        loaded.value().bytes += source_.source_bytes;
+    }
     loading_.pop_back();
     return loaded;
 }

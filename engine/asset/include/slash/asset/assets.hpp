@@ -51,6 +51,7 @@ struct FileSource {
     std::function<Result<std::string>(std::string_view path)> read;
     std::function<std::optional<FileStamp>(std::string_view path)> stamp;
     StreamOpener open = nullptr;
+    std::size_t source_bytes = 0;
 };
 
 [[nodiscard]] FileSource folder_source(std::string folder);
