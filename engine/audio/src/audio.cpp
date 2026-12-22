@@ -53,7 +53,10 @@ struct PlayerState {
     std::vector<Server::PlaybackId> pre_ended;
     std::vector<std::pair<Server::PlaybackId, ClipChange>> pending_changes;
     struct PendingReload {
-        Server::PlaybackId id = 0;
+        std::string originating_path;
+        std::uint64_t server_gen = 0;
+        Server::PlaybackId prior_voice_id = 0;
+        Server::PlaybackId candidate_id = 0;
         std::optional<LoadedStream> loaded;
         std::vector<std::uint64_t> versions;
     };
@@ -435,6 +438,7 @@ struct State {
                 player.voices.clear();
                 player.pre_ended.clear();
                 player.pending_changes.clear();
+                player.pending_reload.reset();
                 player.track_voice.reset();
             }
             track_streams.clear();
@@ -562,15 +566,24 @@ void discard_voice(Server& server, PlayerState& player, Server::PlaybackId id) {
     std::erase(player.pre_ended, id);
 }
 
-void stop_all(Server& server, PlayerState& player) {
-    if (player.pending_reload) {
-        server.stop(player.pending_reload->id);
-        server.discard_clip_changes(player.pending_reload->id);
-        player.pending_reload.reset();
+void clear_pending_reload(State& state, PlayerState& player) {
+    if (!player.pending_reload) {
+        return;
     }
+    const PlayerState::PendingReload pending = std::move(*player.pending_reload);
+    player.pending_reload.reset();
+    if (pending.server_gen == state.server_replace_gen && pending.candidate_id != 0 &&
+        state.server != nullptr) {
+        state.server->stop(pending.candidate_id);
+        state.server->discard_clip_changes(pending.candidate_id);
+    }
+}
+
+void stop_all(State& state, PlayerState& player) {
+    clear_pending_reload(state, player);
     for (const Server::PlaybackId id : player.voices) {
-        server.stop(id);
-        server.discard_clip_changes(id);
+        state.server->stop(id);
+        state.server->discard_clip_changes(id);
     }
     player.voices.clear();
     player.pending_changes.clear();
@@ -1258,8 +1271,9 @@ bool start_voice(State& state, PlayerState& player, const T& component, std::str
         player.stream_versions.clear();
     }
     state.server->retain_clip_changes(id);
+    clear_pending_reload(state, player);
     if (stream->is_monophonic()) {
-        stop_all(*state.server, player);
+        stop_all(state, player);
     }
     if (player.highshelf != 0.0F) {
         state.server->set_highshelf(id, player.highshelf, player.cutoff_hz);
@@ -1319,6 +1333,15 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
             asked != requests.end() &&
             std::ranges::any_of(asked->second, [](const Request& r) { return r.track == 0; });
 
+        if (player.pending_reload &&
+            (player.pending_reload->server_gen != state.server_replace_gen ||
+             player.pending_reload->originating_path != player.stream_path ||
+             player.pending_reload->originating_path != component.stream || !component.playing ||
+             player.voices.empty() ||
+             std::ranges::find(player.voices, player.pending_reload->prior_voice_id) ==
+                 player.voices.end())) {
+            clear_pending_reload(state, player);
+        }
         bool play_now = false;
         bool stream_swap_pending = false;
         if (!player.known) {
@@ -1340,6 +1363,7 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                     player.error.clear();
                     auto old_voices = player.voices;
                     if (start_voice(state, player, component, key, 0.0)) {
+                        clear_pending_reload(state, player);
                         for (const Server::PlaybackId old_id : old_voices) {
                             if (old_id != player.voices.back()) {
                                 discard_voice(*state.server, player, old_id);
@@ -1351,13 +1375,13 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                     }
                     play_now = false;
                 } else {
-                    stop_all(*state.server, player);
+                    stop_all(state, player);
                     player.stream_path = component.stream;
                     player.error.clear();
                     play_now = component.playing;
                 }
             } else {
-                stop_all(*state.server, player);
+                stop_all(state, player);
                 player.stream_path = component.stream;
                 player.error.clear();
                 play_now = component.playing;
@@ -1366,7 +1390,7 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
             if (component.playing) {
                 play_now = true;
             } else {
-                stop_all(*state.server, player);
+                stop_all(state, player);
             }
         } else if (component.playing && !component.stream.empty() && !player.voices.empty()) {
             auto commit_reload = [&](Server::PlaybackId candidate_id,
@@ -1403,15 +1427,32 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                 }
             };
             if (player.pending_reload) {
-                Playback* pending_pb = state.server->playback(player.pending_reload->id);
-                if (pending_pb == nullptr || pending_pb->is_failed()) {
-                    const Server::PlaybackId failed_id = player.pending_reload->id;
-                    player.pending_reload.reset();
-                    reject_reload(failed_id);
-                } else if (pending_pb->is_ready()) {
-                    PlayerState::PendingReload ready = std::move(*player.pending_reload);
-                    player.pending_reload.reset();
-                    commit_reload(ready.id, std::move(ready.loaded), std::move(ready.versions));
+                const auto cached_now = state.streams.find(player.stream_path);
+                const bool loaded_stale = player.pending_reload->loaded.has_value() &&
+                                          player.pending_reload->loaded->stale();
+                const bool cached_moved =
+                    !player.pending_reload->loaded.has_value() &&
+                    (cached_now == state.streams.end() || cached_now->second.stale() ||
+                     cached_now->second.versions != player.pending_reload->versions);
+                if (player.pending_reload->server_gen != state.server_replace_gen ||
+                    player.pending_reload->originating_path != player.stream_path ||
+                    std::ranges::find(player.voices, player.pending_reload->prior_voice_id) ==
+                        player.voices.end() ||
+                    loaded_stale || cached_moved) {
+                    clear_pending_reload(state, player);
+                } else {
+                    Playback* pending_pb =
+                        state.server->playback(player.pending_reload->candidate_id);
+                    if (pending_pb == nullptr || pending_pb->is_failed()) {
+                        const Server::PlaybackId failed_id = player.pending_reload->candidate_id;
+                        player.pending_reload.reset();
+                        reject_reload(failed_id);
+                    } else if (pending_pb->is_ready()) {
+                        PlayerState::PendingReload ready = std::move(*player.pending_reload);
+                        player.pending_reload.reset();
+                        commit_reload(ready.candidate_id, std::move(ready.loaded),
+                                      std::move(ready.versions));
+                    }
                 }
             }
             const auto cached = state.streams.find(player.stream_path);
@@ -1439,7 +1480,8 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                     candidate_versions = cached->second.versions;
                 }
                 if (reloaded_ok && candidate_stream != nullptr) {
-                    const double cur_pos = state.server->position(player.voices.back());
+                    const Server::PlaybackId prior_id = player.voices.back();
+                    const double cur_pos = state.server->position(prior_id);
                     const double next_len = candidate_stream->length();
                     const double start_at =
                         next_len > 0.0 && cur_pos >= 0.0 && cur_pos < next_len ? cur_pos : 0.0;
@@ -1460,7 +1502,10 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                                       std::move(candidate_versions));
                     } else {
                         player.pending_reload = PlayerState::PendingReload{
-                            .id = candidate_id,
+                            .originating_path = player.stream_path,
+                            .server_gen = state.server_replace_gen,
+                            .prior_voice_id = prior_id,
+                            .candidate_id = candidate_id,
                             .loaded = std::move(candidate_loaded),
                             .versions = std::move(candidate_versions),
                         };
@@ -1500,7 +1545,7 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
             auto old_voices = player.voices;
             auto commit_stream_swap = [&](double from_seconds) -> bool {
                 if (component.stream.empty()) {
-                    stop_all(*state.server, player);
+                    stop_all(state, player);
                     player.stream_path = component.stream;
                     player.error.clear();
                     old_voices.clear();
@@ -1543,7 +1588,7 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                         start_voice(state, player, component, key, request.from_seconds);
                     }
                 } else {
-                    stop_all(*state.server, player);
+                    stop_all(state, player);
                     if (stream_swap_pending) {
                         player.stream_path = component.stream;
                         player.error.clear();
@@ -1793,6 +1838,13 @@ void run(State& state, world::World& world, double tick_seconds) {
             }
             return done;
         });
+        if (player.pending_reload &&
+            (player.pending_reload->server_gen != state.server_replace_gen ||
+             player.voices.empty() ||
+             std::ranges::find(player.voices, player.pending_reload->prior_voice_id) ==
+                 player.voices.end())) {
+            clear_pending_reload(state, player);
+        }
     };
     if (state.server->real_time()) {
         state.server->pump_events();
@@ -1850,7 +1902,7 @@ void run(State& state, world::World& world, double tick_seconds) {
 #endif
     std::erase_if(state.players, [&](auto& entry) {
         if (!entry.second.seen) {
-            stop_all(*state.server, entry.second);
+            stop_all(state, entry.second);
             if (entry.second.track_voice) {
                 state.server->stop(*entry.second.track_voice);
                 state.server->discard_clip_changes(*entry.second.track_voice);
@@ -1938,6 +1990,13 @@ void run(State& state, world::World& world, double tick_seconds) {
         const std::size_t total_ended = ended + pre_count;
         if (total_ended == 0) {
             continue;
+        }
+        if (player.pending_reload &&
+            (player.pending_reload->server_gen != state.server_replace_gen ||
+             player.voices.empty() ||
+             std::ranges::find(player.voices, player.pending_reload->prior_voice_id) ==
+                 player.voices.end())) {
+            clear_pending_reload(state, player);
         }
         if (player.voices.empty()) {
             player.playing = false;

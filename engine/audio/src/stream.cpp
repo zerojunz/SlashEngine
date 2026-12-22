@@ -35,6 +35,8 @@ thread_local void (*g_stream_rt_op_hook)(void*, detail::StreamRtOp) = nullptr;
 thread_local void* g_stream_rt_op_ctx = nullptr;
 thread_local void (*g_stream_after_req_gen_hook)(void*, std::uint64_t) = nullptr;
 thread_local void* g_stream_after_req_gen_ctx = nullptr;
+thread_local void (*g_stream_before_fill_hook)(void*) = nullptr;
+thread_local void* g_stream_before_fill_ctx = nullptr;
 #endif
 
 float next_random(std::uint32_t& state) {
@@ -141,7 +143,7 @@ protected:
                                      kInternalLen);
     }
 
-    void reset_resample_offset() noexcept { mix_offset_ = 0; }
+    void clear_resample_int_offset() noexcept { mix_offset_ &= kFpMask; }
     void reset_resample_end() { internal_end_ = -1; }
 
     void clear_resample_state() noexcept {
@@ -1102,6 +1104,7 @@ public:
                     const std::size_t consumed = current_resample_index();
                     const std::size_t cur_y1 =
                         kResampleHistory + consumed - static_cast<std::size_t>(kCubicDelay);
+                    const std::size_t cur_y0 = cur_y1 - 1;
                     const auto cursor_ge = [](std::size_t a, std::size_t b) noexcept {
                         return static_cast<std::ptrdiff_t>(a - b) >= 0;
                     };
@@ -1113,7 +1116,7 @@ public:
                     };
                     bool any_unrendered = false;
                     if (staged_slot_ == pinned_slot_) {
-                        for (std::size_t idx = cur_y1; idx < kResampleTotalSlots; ++idx) {
+                        for (std::size_t idx = cur_y0; idx < kResampleTotalSlots; ++idx) {
                             if (slot_valid_[idx] && in_range(slot_pos_[idx])) {
                                 any_unrendered = true;
                                 break;
@@ -1154,7 +1157,7 @@ public:
                             block_filled_ = block_filled_ > shift
                                                 ? std::max(kResampleHistory, block_filled_ - shift)
                                                 : kResampleHistory;
-                            reset_resample_offset();
+                            clear_resample_int_offset();
                         }
                         if (block_filled_ < kResampleTotalSlots && cursor_lt(tail, range.end)) {
                             const std::size_t room = kResampleTotalSlots - block_filled_;
@@ -2584,6 +2587,15 @@ void set_stream_after_req_gen_hook_for_testing(void (*fn)(void*, std::uint64_t),
 void notify_stream_after_req_gen_for_testing(std::uint64_t gen) noexcept {
     if (g_stream_after_req_gen_hook != nullptr) {
         g_stream_after_req_gen_hook(g_stream_after_req_gen_ctx, gen);
+    }
+}
+void set_stream_before_fill_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
+    g_stream_before_fill_hook = fn;
+    g_stream_before_fill_ctx = ctx;
+}
+void notify_stream_before_fill_for_testing() noexcept {
+    if (g_stream_before_fill_hook != nullptr) {
+        g_stream_before_fill_hook(g_stream_before_fill_ctx);
     }
 }
 }

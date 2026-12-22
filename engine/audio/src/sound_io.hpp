@@ -558,19 +558,35 @@ public:
             return StartSyncResult::DeferredAsync;
         }
         Slot& slot = *active_seek_slot_;
+        if (loop_seeking_ && !seeking_) {
+            loop_seeking_ = false;
+            decoder_eof_ = false;
+            frames_decoded_ = static_cast<std::uint64_t>(seek_target_);
+        }
+        std::size_t pre_written = slot.ring.available_read();
         if (!slot.eof.load(std::memory_order_relaxed) && !loop_seeking_) {
-            fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false, true);
+            pre_written += fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false, true);
         }
         if (io_error_) {
             publish_error_locked(gen);
             return StartSyncResult::Error;
         }
-        if (req_seek_gen_.load(std::memory_order_acquire) == gen &&
-            !closed_.load(std::memory_order_acquire)) {
-            const std::uint64_t next_pub =
-                (gen << 2U) | static_cast<std::uint64_t>(active_seek_idx_);
-            published_.store(next_pub, std::memory_order_seq_cst);
+        if (closed_.load(std::memory_order_acquire)) {
+            publish_error_locked(gen);
+            return StartSyncResult::Error;
         }
+        if (req_seek_gen_.load(std::memory_order_acquire) != gen) {
+            return StartSyncResult::DeferredAsync;
+        }
+        if (loop_seeking_ && pre_written == 0U) {
+            return StartSyncResult::DeferredAsync;
+        }
+        if (pre_written == 0U) {
+            publish_error_locked(gen);
+            return StartSyncResult::Error;
+        }
+        const std::uint64_t next_pub = (gen << 2U) | static_cast<std::uint64_t>(active_seek_idx_);
+        published_.store(next_pub, std::memory_order_seq_cst);
         active_seek_slot_ = nullptr;
         out_start_frame = target;
         return StartSyncResult::Ready;
@@ -634,10 +650,34 @@ public:
             return false;
         }
         Slot& slot = *active_seek_slot_;
-        if (!slot.eof.load(std::memory_order_relaxed)) {
-            fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false, false);
+        if (loop_seeking_ && !seeking_) {
+            loop_seeking_ = false;
+            decoder_eof_ = false;
+            frames_decoded_ = static_cast<std::uint64_t>(seek_target_);
+        }
+        std::size_t pre_written = slot.ring.available_read();
+        if (!slot.eof.load(std::memory_order_relaxed) && !loop_seeking_) {
+            pre_written += fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false, false);
         }
         if (io_error_) {
+            publish_error_locked(gen);
+            return false;
+        }
+        if (loop_seeking_ && pre_written == 0U) {
+            if (!finish_loop_seek_sync_locked(slot)) {
+                publish_error_locked(gen);
+                return false;
+            }
+            if (!slot.eof.load(std::memory_order_relaxed)) {
+                pre_written +=
+                    fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false, false);
+            }
+            if (io_error_) {
+                publish_error_locked(gen);
+                return false;
+            }
+        }
+        if (pre_written == 0U) {
             publish_error_locked(gen);
             return false;
         }
@@ -678,19 +718,45 @@ public:
         }
         if (active_seek_slot_ != nullptr) {
             Slot& slot = *active_seek_slot_;
-            if (!slot.eof.load(std::memory_order_relaxed)) {
-                fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false, false);
+            if (loop_seeking_ && !seeking_) {
+                loop_seeking_ = false;
+                decoder_eof_ = false;
+                frames_decoded_ = static_cast<std::uint64_t>(seek_target_);
+            }
+            std::size_t pre_written = slot.ring.available_read();
+            if (!slot.eof.load(std::memory_order_relaxed) && !loop_seeking_) {
+                pre_written +=
+                    fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false, false);
             }
             if (io_error_) {
                 publish_error_locked(applied_req_gen_);
                 return false;
             }
-            if (req_seek_gen_.load(std::memory_order_acquire) == applied_req_gen_ &&
-                !closed_.load(std::memory_order_acquire)) {
-                const std::uint64_t next_pub =
-                    (applied_req_gen_ << 2U) | static_cast<std::uint64_t>(active_seek_idx_);
-                published_.store(next_pub, std::memory_order_seq_cst);
+            if (loop_seeking_ && pre_written == 0U) {
+                if (!finish_loop_seek_sync_locked(slot)) {
+                    publish_error_locked(applied_req_gen_);
+                    return false;
+                }
+                if (!slot.eof.load(std::memory_order_relaxed)) {
+                    pre_written +=
+                        fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false, false);
+                }
+                if (io_error_) {
+                    publish_error_locked(applied_req_gen_);
+                    return false;
+                }
             }
+            if (req_seek_gen_.load(std::memory_order_acquire) != applied_req_gen_ ||
+                closed_.load(std::memory_order_acquire)) {
+                return false;
+            }
+            if (pre_written == 0U) {
+                publish_error_locked(applied_req_gen_);
+                return false;
+            }
+            const std::uint64_t next_pub =
+                (applied_req_gen_ << 2U) | static_cast<std::uint64_t>(active_seek_idx_);
+            published_.store(next_pub, std::memory_order_seq_cst);
             active_seek_slot_ = nullptr;
             return true;
         }
@@ -751,20 +817,58 @@ public:
         }
         if (active_seek_slot_ != nullptr) {
             Slot& slot = *active_seek_slot_;
+            if (loop_seeking_ && !seeking_) {
+                loop_seeking_ = false;
+                decoder_eof_ = false;
+                frames_decoded_ = static_cast<std::uint64_t>(seek_target_);
+            }
+            std::size_t pre_written = slot.ring.available_read();
             if (!slot.eof.load(std::memory_order_relaxed) && !loop_seeking_) {
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                if (try_lock) {
+                    notify_stream_before_fill_for_testing();
+                }
+#endif
                 const std::size_t pre_budget = try_lock ? kMaxPumpFrames : kPrebufferFrames;
-                fill_slot_locked(slot, kPrebufferFrames, pre_budget, try_lock, try_lock);
+                pre_written +=
+                    fill_slot_locked(slot, kPrebufferFrames, pre_budget, try_lock, try_lock);
             }
             if (io_error_) {
                 publish_error_locked(applied_req_gen_);
                 return false;
             }
             const std::uint64_t cur_req = req_seek_gen_.load(std::memory_order_acquire);
-            if (cur_req == applied_req_gen_ && !closed_.load(std::memory_order_acquire)) {
-                const std::uint64_t next_pub =
-                    (applied_req_gen_ << 2U) | static_cast<std::uint64_t>(active_seek_idx_);
-                published_.store(next_pub, std::memory_order_seq_cst);
+            if (cur_req != applied_req_gen_ || closed_.load(std::memory_order_acquire)) {
+                return false;
             }
+            if (loop_seeking_ && pre_written == 0U) {
+                if (try_lock) {
+                    return true;
+                }
+                if (!finish_loop_seek_sync_locked(slot)) {
+                    publish_error_locked(applied_req_gen_);
+                    return false;
+                }
+                if (!slot.eof.load(std::memory_order_relaxed)) {
+                    pre_written +=
+                        fill_slot_locked(slot, kPrebufferFrames, kPrebufferFrames, false, false);
+                }
+                if (io_error_) {
+                    publish_error_locked(applied_req_gen_);
+                    return false;
+                }
+            }
+            if (pre_written == 0U && !slot.eof.load(std::memory_order_relaxed) && !decoder_eof_ &&
+                !loop_seeking_) {
+                return true;
+            }
+            if (pre_written == 0U && !loop_seeking_) {
+                publish_error_locked(applied_req_gen_);
+                return false;
+            }
+            const std::uint64_t next_pub =
+                (applied_req_gen_ << 2U) | static_cast<std::uint64_t>(active_seek_idx_);
+            published_.store(next_pub, std::memory_order_seq_cst);
             active_seek_slot_ = nullptr;
             return (loop_seeking_ || !decoder_eof_) &&
                    slot.ring.available_read() < kHighWaterFrames;
@@ -1088,17 +1192,14 @@ private:
             skipped += static_cast<std::size_t>(got);
             if (got < step) {
                 decoder_eof_ = true;
+                io_error_ = true;
                 seeking_ = false;
+                loop_seeking_ = false;
                 has_incomplete_seek_.store(false, std::memory_order_release);
                 if (active_seek_slot_ != nullptr) {
                     active_seek_slot_->eof.store(true, std::memory_order_release);
                 }
-                if (loop_seeking_) {
-                    io_error_ = true;
-                    loop_seeking_ = false;
-                    return false;
-                }
-                return true;
+                return false;
             }
         }
         if (decoder_pos_ >= seek_target_) {
@@ -1438,11 +1539,12 @@ private:
                                          std::size_t max_frames, bool yield_to_waiters,
                                          bool defer_loop_seek) {
         const bool use_loop = settings_.loop;
-        const bool beat_loop = use_loop && beat_length_frames_ > 0;
         const auto loop_offset_frame = static_cast<ma_uint64>(
             std::max(0.0, settings_.loop_offset) * static_cast<double>(sound_->mix_rate));
         const ma_uint64 safe_loop_frame =
             settings_.loop_offset >= sound_->length() ? 0 : loop_offset_frame;
+        const bool beat_loop = use_loop && beat_length_frames_ > 0 &&
+                               static_cast<std::int64_t>(safe_loop_frame) < beat_length_frames_;
         int zero_retries = 0;
         std::size_t total_pushed = 0;
         while (!decoder_eof_ && total_pushed < max_frames &&

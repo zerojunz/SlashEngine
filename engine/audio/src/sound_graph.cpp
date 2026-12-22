@@ -582,6 +582,30 @@ public:
     [[nodiscard]] bool is_playing() const override {
         return playing_.load(std::memory_order_acquire);
     }
+    [[nodiscard]] bool is_ready() const override {
+        if (!playing_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        for (std::size_t i = 0; i < states_.size() && i < graph_->nodes.size(); ++i) {
+            if (graph_->nodes[i].type == GraphNodeType::Wave &&
+                (states_[i].playback == nullptr || !states_[i].playback->is_ready())) {
+                return false;
+            }
+        }
+        return true;
+    }
+    [[nodiscard]] bool is_failed() const override {
+        if (!playing_.load(std::memory_order_acquire)) {
+            return true;
+        }
+        for (std::size_t i = 0; i < states_.size() && i < graph_->nodes.size(); ++i) {
+            if (graph_->nodes[i].type == GraphNodeType::Wave &&
+                (states_[i].playback == nullptr || states_[i].playback->is_failed())) {
+                return true;
+            }
+        }
+        return false;
+    }
     [[nodiscard]] double position() const override { return time_.load(std::memory_order_relaxed); }
 
     void set_parameter(std::string_view name, const json::Value& value) override {
@@ -821,7 +845,8 @@ private:
             }
             case GraphNodeType::Wave: {
                 std::fill_n(out.begin(), count, 0.0F);
-                if (state.playback == nullptr || !state.playback->is_playing()) {
+                if (state.playback == nullptr ||
+                    (!state.playback->is_playing() && !state.playback->is_ready())) {
                     break;
                 }
                 const float pitch = std::max(pin(0, 0), 0.0F) * rate_scale;
