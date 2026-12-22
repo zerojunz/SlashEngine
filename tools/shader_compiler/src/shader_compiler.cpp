@@ -1036,10 +1036,7 @@ std::vector<std::uint32_t> to_spirv(const Parts& parts, const render::ShaderSour
         return optimized(std::move(spirv));
     }
     std::vector<std::uint32_t> result = optimized(spirv);
-    if (!render::ShaderVm::load(result).ok()) {
-        return spirv;
-    }
-    return result;
+    return detail::select_cpu_module(std::move(spirv), std::move(result));
 }
 
 std::string to_msl(const std::vector<std::uint32_t>& spirv) {
@@ -1405,6 +1402,18 @@ Result<render::CompiledShader> compile_source(const render::ShaderSource& source
         return checked.error();
     }
     return out;
+}
+
+}
+
+namespace detail {
+
+std::vector<std::uint32_t> select_cpu_module(std::vector<std::uint32_t> original,
+                                             std::vector<std::uint32_t> candidate) {
+    if (candidate.empty() || !render::ShaderVm::load(candidate).ok()) {
+        return original;
+    }
+    return candidate;
 }
 
 }

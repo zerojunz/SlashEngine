@@ -1004,6 +1004,7 @@ TEST_CASE("virtual terrain matches software output and reacts to virtual normal 
         const render::Image actual_tilted = draw_virtual_terrain(*device, true, false);
         const render::Image actual_alt_splat = draw_virtual_terrain(*device, false, true);
         CHECK(count_diff(actual, expected, 3) <= 40);
+        CHECK(count_diff(actual_tilted, expected_tilted, 3) <= 40);
         CHECK(count_diff(actual, actual_alt_splat, 0) == 0);
         CHECK(count_diff(actual, actual_tilted, 4) > 50);
     }

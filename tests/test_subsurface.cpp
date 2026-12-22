@@ -755,3 +755,127 @@ TEST_CASE("overlapping subsurface meshes do not bleed across silhouettes") {
         CHECK(count <= 20);
     }
 }
+
+namespace {
+
+Image draw_flat_pattern(RenderDevice& device, render::SubsurfaceQuality quality, bool skin) {
+    constexpr std::uint32_t kSize = 64;
+    std::vector<std::uint8_t> texels(std::size_t{kSize} * kSize * 4U, 0);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            const std::size_t at = ((std::size_t{y} * kSize) + x) * 4U;
+            const bool v_stripe = (x >= 10U && x <= 13U) || (x >= 50U && x <= 53U);
+            const bool h_stripe = (y >= 10U && y <= 13U) || (y >= 50U && y <= 53U);
+            const bool mid_cross = (x >= 30U && x <= 33U) || (y >= 30U && y <= 33U);
+            const auto r = static_cast<std::uint8_t>(
+                v_stripe ? 255 : (mid_cross ? 220 : (16 + ((x * 2) % 48))));
+            const auto g = static_cast<std::uint8_t>(
+                h_stripe ? 255 : (mid_cross ? 180 : (16 + ((y * 2) % 48))));
+            const auto b =
+                static_cast<std::uint8_t>((v_stripe && h_stripe) ? 255 : (h_stripe ? 200 : 24));
+            texels[at] = r;
+            texels[at + 1U] = g;
+            texels[at + 2U] = b;
+            texels[at + 3U] = 255;
+        }
+    }
+    auto albedo = device.create_texture(
+        {.width = kSize, .height = kSize, .filter = render::Filter::Nearest}, texels);
+    REQUIRE(albedo.ok());
+    auto target = device.create_texture({.width = kSize, .height = kSize, .render_target = true});
+    REQUIRE(target.ok());
+    auto plane = device.create_mesh(cube(), {});
+    REQUIRE(plane.ok());
+
+    render::Scene3D scene;
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.camera = render::look_at({0.0F, 0.0F, 2.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::orthogonal(2.0F, 1.0F, 0.1F, 10.0F);
+    scene.ambient = {0.05F, 0.05F, 0.05F};
+    scene.lights = {{.type = render::LightType::Directional,
+                     .color = {1.0F, 1.0F, 1.0F},
+                     .energy = 1.5F,
+                     .direction = {0.0F, 0.0F, -1.0F}}};
+    scene.subsurface = {.quality = quality, .scale = 0.45F, .depth_scale = 0.0F};
+    REQUIRE(
+        device.begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+    constexpr Mat4 kWall{4, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0.2F, 0, 0, 0, 0, 1};
+    Material3D mat;
+    mat.albedo_texture = {.texture = albedo.value()};
+    mat.roughness = 0.9F;
+    mat.subsurface = 1.0F;
+    mat.subsurface_skin = skin;
+    REQUIRE(device.draw_mesh(plane.value(), kWall, mat).ok());
+    REQUIRE(device.end_frame().ok());
+    auto image = device.read_texture(target.value());
+    REQUIRE(image.ok());
+    device.destroy_mesh(plane.value());
+    device.destroy_texture(target.value());
+    device.destroy_texture(albedo.value());
+    return image.value();
+}
+
+}
+
+TEST_CASE("medium and high subsurface outer taps match software on both axes and signs") {
+    constexpr std::uint32_t kSize = 64;
+    const std::vector<float> flat_depth(std::size_t{kSize} * kSize, 0.5F);
+    for (const bool vertical : {false, true}) {
+        for (const float strength : {1.0F, -1.0F}) {
+            std::vector<float> pattern(std::size_t{kSize} * kSize * 4U, 0.0F);
+            for (std::uint32_t y = 0; y < kSize; ++y) {
+                for (std::uint32_t x = 0; x < kSize; ++x) {
+                    const std::size_t at = ((std::size_t{y} * kSize) + x) * 4U;
+                    const std::uint32_t axis = vertical ? y : x;
+                    if (axis == 12U || axis == 51U) {
+                        pattern[at] = 10.0F;
+                        pattern[at + 1U] = 6.0F;
+                        pattern[at + 2U] = 4.0F;
+                    }
+                    pattern[at + 3U] = strength;
+                }
+            }
+            const auto low = detail::run_subsurface_pass(uniforms(kSize, kSize, vertical, 0.45F, 6),
+                                                         pattern, flat_depth, pattern);
+            const auto med = detail::run_subsurface_pass(uniforms(kSize, kSize, vertical, 0.45F, 9),
+                                                         pattern, flat_depth, pattern);
+            const auto high = detail::run_subsurface_pass(
+                uniforms(kSize, kSize, vertical, 0.45F, 13), pattern, flat_depth, pattern);
+            const std::size_t probe = ((std::size_t{32} * kSize) + 32U) * 4U;
+            CAPTURE(vertical);
+            CAPTURE(strength);
+            CHECK(std::isfinite(med[probe]));
+            CHECK(std::isfinite(high[probe]));
+            CHECK(med[probe] != doctest::Approx(low[probe]).epsilon(1e-4));
+            CHECK(high[probe] != doctest::Approx(med[probe]).epsilon(1e-4));
+        }
+    }
+
+    const auto software = render::create_software_device();
+    for (const bool skin : {false, true}) {
+        CAPTURE(skin);
+        const Image sw_low = draw_flat_pattern(*software, render::SubsurfaceQuality::Low, skin);
+        const Image sw_med = draw_flat_pattern(*software, render::SubsurfaceQuality::Medium, skin);
+        const Image sw_high = draw_flat_pattern(*software, render::SubsurfaceQuality::High, skin);
+        CHECK(differing(sw_med, sw_low, 0).first > 20);
+        CHECK(differing(sw_high, sw_med, 0).first > 20);
+
+        for (auto& device : slash::test::hardware_devices()) {
+            CAPTURE(render::backend_name(device->backend()));
+            if (device->backend() == render::Backend::OpenGl ||
+                device->backend() == render::Backend::OpenGlEs) {
+                continue;
+            }
+            const Image gpu_med =
+                draw_flat_pattern(*device, render::SubsurfaceQuality::Medium, skin);
+            const Image gpu_high =
+                draw_flat_pattern(*device, render::SubsurfaceQuality::High, skin);
+            const auto [med_count, med_worst] = differing(gpu_med, sw_med, 2);
+            CAPTURE(med_worst);
+            CHECK(med_count <= 20);
+            const auto [high_count, high_worst] = differing(gpu_high, sw_high, 2);
+            CAPTURE(high_worst);
+            CHECK(high_count <= 20);
+        }
+    }
+}

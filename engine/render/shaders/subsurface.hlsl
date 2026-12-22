@@ -58,14 +58,20 @@ static const float3 kSkin25[13] = {
     float3(0.000973794, 1.11862e-005, 9.43437e-007)};
 
 float kernel_offset(uint samples, uint i) {
-    return samples == 13u ? kKernel25[i].y : (samples == 9u ? kKernel17[i].y : kKernel11[i].y);
+    uint i25 = min(i, 12u);
+    uint i17 = min(i, 8u);
+    uint i11 = min(i, 5u);
+    return samples == 13u ? kKernel25[i25].y : (samples == 9u ? kKernel17[i17].y : kKernel11[i11].y);
 }
 float3 kernel_weight(uint samples, uint i, bool skin) {
+    uint i25 = min(i, 12u);
+    uint i17 = min(i, 8u);
+    uint i11 = min(i, 5u);
     if (skin) {
-        return samples == 13u ? kSkin25[i] : (samples == 9u ? kSkin17[i] : kSkin11[i]);
+        return samples == 13u ? kSkin25[i25] : (samples == 9u ? kSkin17[i17] : kSkin11[i11]);
     }
-    return (float3)(samples == 13u ? kKernel25[i].x
-                                   : (samples == 9u ? kKernel17[i].x : kKernel11[i].x));
+    return (float3)(samples == 13u ? kKernel25[i25].x
+                                   : (samples == 9u ? kKernel17[i17].x : kKernel11[i11].x));
 }
 
 float4 load_source(int2 texel) {

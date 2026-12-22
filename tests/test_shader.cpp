@@ -699,11 +699,12 @@ void fragment() {
                        false);
 
     const render::ShaderSource graph_source{.path = "shaders/opt_graph.hlsl",
-                                            .code = R"(#include "texture_graph_common.hlsl"
+                                            .code = R"(#define FNL_STATIC_TABLES
+#include "texture_graph_common.hlsl"
 #define TG(name) tg_ ## name
-#define TG_OP 0
-#define TG_OP_VALUE 0u
-#define TG_PARAM(tg_i) 0.5
+#define TG_OP 5
+#define TG_OP_VALUE 5u
+#define TG_PARAM(tg_i) ((tg_i) < 2u ? 4.0 : 0.0)
 #define TG_WIDTH 8
 #define TG_HEIGHT 8
 #define TG_TILING true
@@ -715,32 +716,37 @@ void fragment() {
 #include "texture_graph_ops.hlsl"
 void fragment() {
     float dead_v = (UV.x * 7.0 + 3.0) * (UV.y + 2.0);
-    float3 c = float3(0.2 + 0.3, 0.4, 0.1);
+    float4 c = tg_run_pixel((int)floor(UV.x * 8.0), (int)floor(UV.y * 8.0));
     if (false) {
-        c = float3(dead_v, dead_v, dead_v);
+        c = float4(dead_v, dead_v, dead_v, 1.0);
     }
-    COLOR = float4(c, 1.0);
+    COLOR = c;
 }
 )",
                                             .type = render::ShaderType::Canvas,
                                             .params = {}};
     const auto graph_unopt = shader_compiler::compile_with(graph_source, {.optimize = false});
-    CHECK_FALSE(graph_unopt.ok());
     const auto graph_opt = shader_compiler::compile_with(graph_source, {.optimize = true});
     const auto graph_default = shader_compiler::compile(graph_source);
+    REQUIRE_MESSAGE(graph_unopt.ok(), (graph_unopt.ok() ? "" : graph_unopt.error().message));
     REQUIRE_MESSAGE(graph_opt.ok(), (graph_opt.ok() ? "" : graph_opt.error().message));
     REQUIRE_MESSAGE(graph_default.ok(), (graph_default.ok() ? "" : graph_default.error().message));
     CHECK(graph_opt.value() == graph_default.value());
     CHECK(shader_compiler::validate_spirv(graph_opt.value().spirv_vertex).empty());
     CHECK(shader_compiler::validate_spirv(graph_opt.value().spirv_fragment).empty());
     CHECK(shader_compiler::validate_spirv(graph_opt.value().cpu_fragment).empty());
+    CHECK(graph_opt.value().spirv_fragment.size() < graph_unopt.value().spirv_fragment.size());
+    CHECK(graph_opt.value().cpu_fragment.size() < graph_unopt.value().cpu_fragment.size());
+    CHECK(render::ShaderVm::load(graph_unopt.value().cpu_fragment).ok());
     CHECK(render::ShaderVm::load(graph_opt.value().cpu_fragment).ok());
     CHECK_FALSE(graph_opt.value().msl_fragment.empty());
     CHECK(graph_opt.value().glsl_fragment.starts_with("#version 300 es"));
     CHECK_FALSE(graph_opt.value().wgsl_fragment.empty());
-    MESSAGE("shaders/opt_graph.hlsl frag words (opt): "
+    MESSAGE("shaders/opt_graph.hlsl frag words: "
+            << graph_unopt.value().spirv_fragment.size() << " -> "
             << graph_opt.value().spirv_fragment.size()
-            << " (cpu: " << graph_opt.value().cpu_fragment.size() << ")");
+            << " (cpu: " << graph_unopt.value().cpu_fragment.size() << " -> "
+            << graph_opt.value().cpu_fragment.size() << ")");
 
     const auto draw_canvas = [](const render::CompiledShader& shader) {
         auto device = render::create_software_device();
@@ -775,7 +781,41 @@ void fragment() {
     CHECK(std::abs(static_cast<int>(actual_img.pixels[1]) - 50) <= 1);
     CHECK(std::abs(static_cast<int>(actual_img.pixels[2]) - 25) <= 1);
 
+    const render::Image graph_expected_img = draw_canvas(graph_unopt.value());
+    const render::Image graph_actual_img = draw_canvas(graph_opt.value());
+    CHECK(graph_actual_img.pixels == graph_expected_img.pixels);
+    CHECK(graph_actual_img.pixels[0] == 0);
+    CHECK(graph_actual_img.pixels[2U * 4U] == 255);
+
     const std::vector<std::uint32_t> broken{0xDEADBEEFU, 1U, 2U};
     CHECK(shader_compiler::optimize_spirv(broken) == broken);
     CHECK(shader_compiler::optimize_spirv({}).empty());
+
+    const auto& loadable = canvas_unopt.cpu_fragment;
+    CHECK(shader_compiler::detail::select_cpu_module(loadable, {}) == loadable);
+    CHECK(shader_compiler::detail::select_cpu_module(loadable, broken) == loadable);
+    CHECK(shader_compiler::detail::select_cpu_module(loadable, canvas_opt.cpu_fragment) ==
+          canvas_opt.cpu_fragment);
+    CHECK(shader_compiler::detail::select_cpu_module(broken, {}) == broken);
+
+    const render::ShaderSource rejected_cpu{
+        .path = "shaders/opt_rejected_cpu.hlsl",
+        .code = R"(TextureCube<float4> bad_cube : register(t4, space2);
+SamplerState bad_cube_sampler : register(s4, space2);
+void fragment() {
+    COLOR = bad_cube.Sample(bad_cube_sampler, float3(UV, 1.0));
+}
+)",
+        .type = render::ShaderType::Canvas,
+        .params = {}};
+    for (const bool optimize : {false, true}) {
+        CAPTURE(optimize);
+        const auto rejected = shader_compiler::compile_with(rejected_cpu, {.optimize = optimize});
+        CHECK_FALSE(rejected.ok());
+        if (!rejected.ok()) {
+            CAPTURE(rejected.error().message);
+            CHECK(rejected.error().message.find("the CPU can't run it") != std::string::npos);
+            CHECK(rejected.error().message.find("isn't a plain Texture2D") != std::string::npos);
+        }
+    }
 }
