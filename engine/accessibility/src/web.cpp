@@ -72,13 +72,29 @@ EM_JS(int, slash_a11y_start, (), {
     const onKey = (event) => {
         const token = keyToken(event);
         const type = event.type;
-        if (type === "keyup" && swallowedKeys.delete(token)) {
-            event.stopPropagation();
+        if (type === "keyup") {
+            if (token && swallowedKeys.delete(token)) {
+                event.stopPropagation();
+            }
             return;
         }
-        if (type === "keypress" && swallowedKeys.has(token)) {
-            event.stopPropagation();
+        if (type === "keypress") {
+            if (token && swallowedKeys.has(token)) {
+                event.stopPropagation();
+            }
             return;
+        }
+        if (type !== "keydown") {
+            return;
+        }
+        if (event.repeat) {
+            if (token && swallowedKeys.has(token)) {
+                event.stopPropagation();
+            }
+            return;
+        }
+        if (token) {
+            swallowedKeys.delete(token);
         }
         if (!isTriggerArmed() || event.ctrlKey || event.altKey || event.metaKey) {
             return;
@@ -88,7 +104,7 @@ EM_JS(int, slash_a11y_start, (), {
         const swallow = (event.target === trigger && (tab || activateKey)) ||
                         (tab && isPageTarget(event.target));
         if (swallow) {
-            if (type === "keydown" && token) {
+            if (token) {
                 swallowedKeys.add(token);
             }
             event.stopPropagation();
