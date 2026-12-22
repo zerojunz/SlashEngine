@@ -152,15 +152,8 @@ bool ui_hw_scissor_allowed(const FrameContents* contents,
            std::ranges::all_of(control_matrices, matrix_axis_aligned);
 }
 
-std::uint32_t resolve_target_extent(std::uint32_t explicit_px, std::uint32_t target_dim,
-                                    float logical) {
-    if (explicit_px > 0) {
-        return explicit_px;
-    }
-    if (target_dim > 0) {
-        return target_dim;
-    }
-    return logical > 0.0F ? static_cast<std::uint32_t>(logical) : 0U;
+std::uint32_t resolve_target_extent(std::uint32_t explicit_px, std::uint32_t target_dim) {
+    return explicit_px > 0 ? explicit_px : target_dim;
 }
 
 render::Mat4 matrix(const world::Affine2D& t) {
@@ -1205,9 +1198,23 @@ CanvasRenderer::texture(const std::string& path, render::Filter filter, bool mip
                 return image.error();
             }
             entry.image = std::move(image).value();
+            entry.assets_revision = assets_->revision();
         }
         entry.path = path;
         it = textures_.emplace(key, std::move(entry)).first;
+    } else if (it->second.builtin == nullptr && it->second.assets_revision != assets_->revision()) {
+        auto image = assets_->load<render::Image>(path);
+        if (!image) {
+            if (path.starts_with(asset::kMadePrefix)) {
+                return image.error();
+            }
+        } else {
+            if (image.value().identity() != it->second.image.identity()) {
+                it->second.version = 0;
+            }
+            it->second.image = std::move(image).value();
+            it->second.assets_revision = assets_->revision();
+        }
     }
     Texture& entry = it->second;
     if (entry.id != render::TextureId::None && entry.version == entry.image_version()) {
@@ -3402,10 +3409,9 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         const auto target_px = options.target != render::TextureId::None
                                    ? device_->texture_size(options.target)
                                    : std::pair<std::uint32_t, std::uint32_t>{0, 0};
-        const std::uint32_t scissor_w =
-            resolve_target_extent(options.pixel_width, target_px.first, options.width);
+        const std::uint32_t scissor_w = resolve_target_extent(options.pixel_width, target_px.first);
         const std::uint32_t scissor_h =
-            resolve_target_extent(options.pixel_height, target_px.second, options.height);
+            resolve_target_extent(options.pixel_height, target_px.second);
         const bool target_known = scissor_w > 0 && scissor_h > 0;
         const bool hw_scissor =
             target_known && ui_hw_scissor_allowed(contents, layout.canvases, control_matrices);
@@ -3606,10 +3612,18 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
     const auto target_px = options.target != render::TextureId::None
                                ? device_->texture_size(options.target)
                                : std::pair<std::uint32_t, std::uint32_t>{0, 0};
-    const std::uint32_t output_width =
-        resolve_target_extent(options.pixel_width, target_px.first, options.width);
-    const std::uint32_t output_height =
-        resolve_target_extent(options.pixel_height, target_px.second, options.height);
+    const std::uint32_t physical_width =
+        resolve_target_extent(options.pixel_width, target_px.first);
+    const std::uint32_t physical_height =
+        resolve_target_extent(options.pixel_height, target_px.second);
+    const auto resolve_output = [](std::uint32_t physical, float logical) {
+        if (physical > 0) {
+            return physical;
+        }
+        return logical > 0.0F ? static_cast<std::uint32_t>(logical) : 0U;
+    };
+    const std::uint32_t output_width = resolve_output(physical_width, options.width);
+    const std::uint32_t output_height = resolve_output(physical_height, options.height);
     const std::optional<render::Fsr2Scaling>* fsr2_scaling =
         submission.scene ? &submission.scene->scene.fsr2 : nullptr;
     const bool fsr2 = fsr2_scaling != nullptr && fsr2_scaling->has_value();
@@ -3644,10 +3658,9 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
                             .output_width = output_width,
                             .output_height = output_height}};
     }
-    const float view_width =
-        options.width > 0.0F ? options.width : static_cast<float>(output_width);
-    const float view_height =
-        options.height > 0.0F ? options.height : static_cast<float>(output_height);
+    const bool has_logical_view = options.width > 0.0F && options.height > 0.0F;
+    const float view_width = has_logical_view ? options.width : static_cast<float>(output_width);
+    const float view_height = has_logical_view ? options.height : static_cast<float>(output_height);
 
     render::Frame frame;
     frame.target = options.target;
@@ -3666,7 +3679,7 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
     const auto draw_scene = [&]() -> Result<void> {
         return submission.scene ? scene3d_.draw() : Result<void>{};
     };
-    if (options.width > 0.0F && options.height > 0.0F) {
+    if (has_logical_view) {
         frame.view = render::pixel_projection(options.width, options.height);
     }
     const auto draw_control = [&](const ui::DrawCall& call,

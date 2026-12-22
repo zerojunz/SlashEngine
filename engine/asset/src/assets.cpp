@@ -194,7 +194,7 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
                           quoted(path) + " is a " + type->name + " asset, not the type asked for");
     }
     if (const auto it = loaded_.find(loaded_key(path, type->name)); it != loaded_.end()) {
-        if (auto record = it->second.lock(); record != nullptr) {
+        if (auto record = it->second.record.lock(); record != nullptr) {
             return record;
         }
     }
@@ -225,7 +225,7 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
         .stamp = stamp,
         .bytes = loaded.value().bytes,
     });
-    loaded_[loaded_key(path, type->name)] = record;
+    loaded_[loaded_key(path, type->name)] = LoadedEntry{.record = record};
     return record;
 }
 
@@ -294,8 +294,12 @@ std::vector<Assets::Change> Assets::poll() {
                            stamp ? std::string() : std::string("the file is missing")});
     }
     for (auto it = loaded_.begin(); it != loaded_.end();) {
-        const std::shared_ptr<detail::Record> record = it->second.lock();
+        LoadedEntry& entry = it->second;
+        const std::shared_ptr<detail::Record> record = entry.record.lock();
         if (record == nullptr) {
+            if (entry.retained_after_error) {
+                bumped = true;
+            }
             it = loaded_.erase(it);
             continue;
         }
@@ -311,16 +315,21 @@ std::vector<Assets::Change> Assets::poll() {
         Change change{record->path, record->type, record->version, {}};
         if (!stamp) {
             change.error = "the file is missing";
+            entry.retained_after_error = true;
         } else if (auto text = source_.read(file); !text) {
             change.error = text.error().message;
+            entry.retained_after_error = true;
         } else if (const Type* type = type_named(record->type); type == nullptr) {
             change.error = "no asset type " + record->type + " loads it any more";
+            entry.retained_after_error = true;
         } else if (auto loaded = run_loader(*type, text.value(), record->path); !loaded) {
             change.error = loaded.error().message;
+            entry.retained_after_error = true;
         } else {
             record->value = std::move(loaded.value().value);
             record->bytes = loaded.value().bytes;
             change.version = ++record->version;
+            entry.retained_after_error = false;
         }
         changes.push_back(std::move(change));
     }
@@ -333,8 +342,8 @@ std::vector<Assets::Change> Assets::poll() {
 
 void Assets::mark_changed(std::string_view path) {
     bool hit = false;
-    for (const auto& [key, weak] : loaded_) {
-        const std::shared_ptr<detail::Record> record = weak.lock();
+    for (const auto& [key, entry] : loaded_) {
+        const std::shared_ptr<detail::Record> record = entry.record.lock();
         if (record != nullptr && (record->path == path || file_of(record->path) == path)) {
             record->changed = true;
             hit = true;
@@ -354,8 +363,8 @@ void Assets::mark_changed(std::string_view path) {
 
 std::vector<Assets::Info> Assets::list() const {
     std::vector<Info> infos;
-    for (const auto& [key, weak] : loaded_) {
-        if (const std::shared_ptr<detail::Record> record = weak.lock(); record != nullptr) {
+    for (const auto& [key, entry] : loaded_) {
+        if (const std::shared_ptr<detail::Record> record = entry.record.lock(); record != nullptr) {
             infos.push_back({record->path, record->type,
                              static_cast<std::size_t>(record.use_count() - 1), record->version,
                              record->bytes});

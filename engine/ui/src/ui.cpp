@@ -49,32 +49,6 @@ struct SettingsKey {
     bool operator==(const SettingsKey&) const = default;
 };
 
-struct PseudoKey {
-    bool use_pseudolocalization = false;
-    bool replace_with_accents = true;
-    bool double_vowels = false;
-    bool fake_bidi = false;
-    bool override = false;
-    double expansion_ratio = 0.0;
-    std::string prefix;
-    std::string suffix;
-    bool skip_placeholders = true;
-    bool operator==(const PseudoKey&) const = default;
-};
-
-struct L10nKey {
-    std::uint64_t revision = 0;
-    std::string locale;
-    std::string system_locale;
-    std::vector<std::string> translations;
-    std::string fallback;
-    std::string test;
-    PseudoKey pseudo;
-    l10n::RootDirection root_direction = l10n::RootDirection::ApplicationLocale;
-    bool force_rtl = false;
-    bool operator==(const L10nKey&) const = default;
-};
-
 struct CanvasKey {
     entt::entity layer = entt::null;
     int order = 0;
@@ -113,7 +87,7 @@ struct LayoutKey {
     Vec2 viewport;
     SettingsKey settings;
     std::map<std::string, Vec2, std::less<>> targets;
-    L10nKey l10n;
+    std::uint64_t l10n_revision = 0;
     std::uint64_t assets_revision = 0;
     std::vector<CanvasKey> canvases;
     GuiLayoutKey gui;
@@ -211,28 +185,6 @@ bool targets_match(const world::World& world,
     return targets->sizes == cached;
 }
 
-bool l10n_matches(const world::World& world, const L10nKey& cached) {
-    if (l10n::revision(world) != cached.revision) {
-        return false;
-    }
-    const l10n::Settings ls = l10n::settings(world);
-    return l10n::locale(world) == cached.locale &&
-           l10n::system_locale(world) == cached.system_locale &&
-           ls.translations == cached.translations && ls.fallback == cached.fallback &&
-           ls.test == cached.test &&
-           ls.pseudolocalization.use_pseudolocalization == cached.pseudo.use_pseudolocalization &&
-           ls.pseudolocalization.replace_with_accents == cached.pseudo.replace_with_accents &&
-           ls.pseudolocalization.double_vowels == cached.pseudo.double_vowels &&
-           ls.pseudolocalization.fake_bidi == cached.pseudo.fake_bidi &&
-           ls.pseudolocalization.override == cached.pseudo.override &&
-           ls.pseudolocalization.expansion_ratio == cached.pseudo.expansion_ratio &&
-           ls.pseudolocalization.prefix == cached.pseudo.prefix &&
-           ls.pseudolocalization.suffix == cached.pseudo.suffix &&
-           ls.pseudolocalization.skip_placeholders == cached.pseudo.skip_placeholders &&
-           ls.root_node_layout_direction == cached.root_direction &&
-           ls.force_right_to_left_layout_direction == cached.force_rtl;
-}
-
 bool tag_matches(bool present, entt::entity entity, const std::vector<entt::entity>& cached,
                  std::size_t& cursor) {
     if (!present) {
@@ -253,7 +205,7 @@ bool matches_layout_key(const world::World& world, const text::Fonts& fonts,
         fonts.system_fallback() != cached.fonts_system_fallback || viewport != cached.viewport ||
         !settings_match(settings, cached.settings) ||
         fonts.assets().revision() != cached.assets_revision ||
-        !targets_match(world, cached.targets) || !l10n_matches(world, cached.l10n)) {
+        !targets_match(world, cached.targets) || l10n::revision(world) != cached.l10n_revision) {
         return false;
     }
     const bool shift =
@@ -457,29 +409,7 @@ LayoutKey make_layout_key(const world::World& world, const text::Fonts& fonts,
     if (const auto* targets = world.ecs().ctx().find<TargetSizes>(); targets != nullptr) {
         key.targets = targets->sizes;
     }
-    const l10n::Settings ls = l10n::settings(world);
-    key.l10n = {
-        .revision = l10n::revision(world),
-        .locale = l10n::locale(world),
-        .system_locale = l10n::system_locale(world),
-        .translations = ls.translations,
-        .fallback = ls.fallback,
-        .test = ls.test,
-        .pseudo =
-            {
-                .use_pseudolocalization = ls.pseudolocalization.use_pseudolocalization,
-                .replace_with_accents = ls.pseudolocalization.replace_with_accents,
-                .double_vowels = ls.pseudolocalization.double_vowels,
-                .fake_bidi = ls.pseudolocalization.fake_bidi,
-                .override = ls.pseudolocalization.override,
-                .expansion_ratio = ls.pseudolocalization.expansion_ratio,
-                .prefix = ls.pseudolocalization.prefix,
-                .suffix = ls.pseudolocalization.suffix,
-                .skip_placeholders = ls.pseudolocalization.skip_placeholders,
-            },
-        .root_direction = ls.root_node_layout_direction,
-        .force_rtl = ls.force_right_to_left_layout_direction,
-    };
+    key.l10n_revision = l10n::revision(world);
     key.assets_revision = fonts.assets().revision();
     const world::Tree2D tree(world);
     const world::Canvases canvases = world::canvases(world, tree, viewport);

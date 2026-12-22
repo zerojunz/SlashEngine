@@ -87,6 +87,7 @@ public:
 
     [[nodiscard]] const std::string& path() const { return record_->path; }
     [[nodiscard]] std::uint64_t version() const { return record_->version; }
+    [[nodiscard]] const void* identity() const noexcept { return record_.get(); }
     [[nodiscard]] explicit operator bool() const noexcept { return record_ != nullptr; }
 
 private:
@@ -189,9 +190,14 @@ private:
         entt::id_type id = 0;
     };
 
+    struct LoadedEntry {
+        std::weak_ptr<detail::Record> record;
+        bool retained_after_error = false;
+    };
+
     FileSource source_;
     std::vector<Type> types_;
-    std::map<std::string, std::weak_ptr<detail::Record>, std::less<>> loaded_;
+    std::map<std::string, LoadedEntry, std::less<>> loaded_;
     std::map<std::string, Watched, std::less<>> watched_;
     std::map<std::string, Made, std::less<>> made_;
     std::map<std::string, std::optional<FileStamp>, std::less<>> seen_stamps_;

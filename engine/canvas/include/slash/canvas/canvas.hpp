@@ -197,6 +197,7 @@ private:
         const render::Image* builtin = nullptr;
         std::string path;
         std::uint64_t video_version = 0;
+        std::uint64_t assets_revision = 0;
         render::TextureId id = render::TextureId::None;
         std::uint64_t version = 0;
         std::uint32_t width = 0;

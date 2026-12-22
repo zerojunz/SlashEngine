@@ -43,6 +43,9 @@ struct State {
     mutable std::vector<Source> sources;
     std::vector<FileProblem> load_problems;
     mutable std::map<std::string, std::vector<int>, std::less<>> scores;
+    const asset::Assets* assets = nullptr;
+    mutable std::uint64_t last_assets_revision = 0;
+    mutable std::uint64_t source_scans = 0;
     mutable std::uint64_t revision = 1;
 };
 
@@ -56,9 +59,17 @@ State* state_of(world::World& world) {
     return found != nullptr ? found->get() : nullptr;
 }
 
-void refresh(const State& state) {
+void refresh(const State& state, bool force = false) {
+    if (!force && state.assets != nullptr) {
+        const std::uint64_t current = state.assets->revision();
+        if (current == state.last_assets_revision) {
+            return;
+        }
+        state.last_assets_revision = current;
+    }
     bool changed = false;
     for (Source& source : state.sources) {
+        ++state.source_scans;
         const std::uint64_t version = source.file ? source.file.version() : source.text.version();
         if (version == source.version) {
             continue;
@@ -293,7 +304,9 @@ void load_sources(State& state, asset::Assets& assets) {
         }
         state.sources.push_back(std::move(source));
     }
-    refresh(state);
+    state.assets = &assets;
+    state.last_assets_revision = assets.revision();
+    refresh(state, true);
 }
 
 }
@@ -457,12 +470,11 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     load_sources(*state, assets);
     {
         const std::scoped_lock lock(state->mutex);
+        if (test_changed) {
+            const std::string test = standardize_locale(settings.test);
+            state->locale = !test.empty() ? test : state->system;
+        }
         ++state->revision;
-    }
-    if (test_changed) {
-        const std::string test = standardize_locale(settings.test);
-        const std::scoped_lock lock(state->mutex);
-        state->locale = !test.empty() ? test : state->system;
     }
 }
 
@@ -592,6 +604,15 @@ std::uint64_t revision(const world::World& world) {
     const std::scoped_lock lock(state->mutex);
     refresh(*state);
     return state->revision;
+}
+
+std::uint64_t source_scans(const world::World& world) {
+    const State* state = state_of(world);
+    if (state == nullptr) {
+        return 0;
+    }
+    const std::scoped_lock lock(state->mutex);
+    return state->source_scans;
 }
 
 std::vector<FileProblem> problems(const world::World& world) {
