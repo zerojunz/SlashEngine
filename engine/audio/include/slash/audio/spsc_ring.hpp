@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <vector>
@@ -11,19 +14,31 @@ namespace slash::audio {
 
 namespace detail {
 
-[[nodiscard]] constexpr std::size_t next_power_of_two(std::size_t value) noexcept {
+[[nodiscard]] constexpr std::optional<std::size_t>
+try_next_power_of_two(std::size_t value,
+                      std::size_t max_value = std::numeric_limits<std::size_t>::max()) noexcept {
     if (value == 0) {
-        return 0;
+        return std::size_t{0};
+    }
+    if (value > max_value) {
+        return std::nullopt;
     }
     std::size_t power = 1;
     while (power < value) {
+        if (power > (std::numeric_limits<std::size_t>::max() >> 1U)) {
+            return std::nullopt;
+        }
         const std::size_t next = power << 1U;
-        if (next == 0) {
-            return power;
+        if (next > max_value) {
+            return std::nullopt;
         }
         power = next;
     }
     return power;
+}
+
+[[nodiscard]] constexpr std::size_t next_power_of_two(std::size_t value) noexcept {
+    return try_next_power_of_two(value).value_or(0);
 }
 
 }
@@ -37,10 +52,20 @@ template <typename T>
 class SpscRing {
 public:
     explicit SpscRing(std::size_t min_capacity)
-        : capacity_(detail::next_power_of_two(min_capacity)),
-          mask_(capacity_ > 0 ? capacity_ - 1 : 0), buffer_(capacity_) {
+        : capacity_(checked_capacity(min_capacity)), mask_(capacity_ > 0 ? capacity_ - 1 : 0),
+          buffer_(capacity_) {
+        static_assert(!std::is_same_v<std::remove_cv_t<T>, bool>);
         static_assert(std::is_default_constructible_v<T>);
-        static_assert(std::is_copy_assignable_v<T>);
+        static_assert(std::is_trivially_copyable_v<T>);
+        static_assert(std::atomic<std::size_t>::is_always_lock_free);
+        static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    }
+
+    static constexpr std::size_t max_capacity() noexcept {
+        const std::size_t limit =
+            (std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1));
+        const std::size_t vec_max = std::vector<T>().max_size();
+        return std::min(limit, vec_max);
     }
 
     ~SpscRing() = default;
@@ -148,6 +173,10 @@ public:
     }
 
 private:
+    static std::size_t checked_capacity(std::size_t min_capacity) noexcept {
+        return detail::try_next_power_of_two(min_capacity, max_capacity()).value_or(0);
+    }
+
     alignas(64) std::atomic<std::size_t> head_{0};
     std::size_t capacity_ = 0;
     std::size_t mask_ = 0;

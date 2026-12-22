@@ -10,6 +10,7 @@
 #include <cmath>
 #include <miniaudio.h>
 #include <optional>
+#include <thread>
 #include <utility>
 
 namespace slash::audio {
@@ -27,7 +28,7 @@ class Resampled : public Playback {
 public:
     explicit Resampled(int mix_rate) : mix_rate_(mix_rate) {}
 
-    int mix(Frame* buffer, float rate_scale, int frames) final {
+    int mix(Frame* buffer, float rate_scale, int frames) override {
         const auto target_rate = static_cast<float>(mix_rate_);
         const auto mix_increment = static_cast<std::uint64_t>(
             ((stream_rate() * rate_scale) / static_cast<double>(target_rate)) *
@@ -78,7 +79,10 @@ protected:
         }
         static_cast<void>(mix_internal(internal_.data() + kCubicHistory, kInternalLen));
         mix_offset_ = 0;
+        internal_end_ = -1;
     }
+
+    void reset_resample_end() { internal_end_ = -1; }
 
     virtual int mix_internal(Frame* buffer, int frames) = 0;
     [[nodiscard]] virtual float stream_rate() const = 0;
@@ -367,15 +371,22 @@ private:
 class GeneratorPlaybackImpl final : public Resampled, public GeneratorPlayback {
 public:
     GeneratorPlaybackImpl(float rate, std::size_t size, int mix_rate)
-        : Resampled(mix_rate), ring_(size), rate_(rate) {}
+        : Resampled(mix_rate), ring_(size), rate_(rate) {
+        static_assert(std::atomic<std::size_t>::is_always_lock_free);
+        static_assert(std::atomic<double>::is_always_lock_free);
+    }
 
     void start(double /*from_seconds*/) override {
+        acquire_clearing();
         if (mixed_.load(std::memory_order_relaxed) == 0.0) {
             begin_resample();
+        } else {
+            reset_resample_end();
         }
         skips_.store(0, std::memory_order_relaxed);
         active_.store(true, std::memory_order_release);
         mixed_.store(0.0, std::memory_order_relaxed);
+        state_.store(kIdle, std::memory_order_release);
     }
     void stop() override { active_.store(false, std::memory_order_release); }
     [[nodiscard]] bool is_playing() const override {
@@ -386,6 +397,21 @@ public:
     }
     [[nodiscard]] GeneratorPlayback* generator() override { return this; }
     [[nodiscard]] const GeneratorPlayback* generator() const override { return this; }
+
+    int mix(Frame* buffer, float rate_scale, int frames) override {
+        std::uint8_t expected = kIdle;
+        if (!state_.compare_exchange_strong(expected, kMixing, std::memory_order_acq_rel,
+                                            std::memory_order_acquire)) {
+            if (!active_.load(std::memory_order_acquire)) {
+                return 0;
+            }
+            std::fill_n(buffer, frames, Frame{});
+            return frames;
+        }
+        const int mixed = Resampled::mix(buffer, rate_scale, frames);
+        state_.store(kIdle, std::memory_order_release);
+        return mixed;
+    }
 
     bool push_frame(Frame frame) override {
         if (space_left() < 1) {
@@ -408,9 +434,13 @@ public:
         if (active_.load(std::memory_order_acquire)) {
             return;
         }
-        read_.store(0, std::memory_order_release);
-        write_.store(0, std::memory_order_release);
-        mixed_.store(0.0, std::memory_order_relaxed);
+        acquire_clearing();
+        if (!active_.load(std::memory_order_acquire)) {
+            read_.store(0, std::memory_order_release);
+            write_.store(0, std::memory_order_release);
+            mixed_.store(0.0, std::memory_order_relaxed);
+        }
+        state_.store(kIdle, std::memory_order_release);
     }
 
 protected:
@@ -440,6 +470,19 @@ protected:
     [[nodiscard]] float stream_rate() const override { return rate_; }
 
 private:
+    static constexpr std::uint8_t kIdle = 0;
+    static constexpr std::uint8_t kMixing = 1;
+    static constexpr std::uint8_t kClearing = 2;
+
+    void acquire_clearing() {
+        std::uint8_t expected = kIdle;
+        while (!state_.compare_exchange_weak(expected, kClearing, std::memory_order_acq_rel,
+                                             std::memory_order_acquire)) {
+            expected = kIdle;
+            std::this_thread::yield();
+        }
+    }
+
     [[nodiscard]] int space_left() const {
         return static_cast<int>(ring_.size()) - data_left() - 1;
     }
@@ -464,6 +507,7 @@ private:
     float rate_;
     std::atomic<int> skips_{0};
     std::atomic<bool> active_{false};
+    std::atomic<std::uint8_t> state_{kIdle};
 };
 
 class MicrophonePlayback final : public Resampled {
@@ -483,6 +527,7 @@ public:
         }
         active_ = true;
         cursor_.reset();
+        generation_.reset();
         begin_resample();
     }
     void stop() override { release(); }
@@ -495,7 +540,15 @@ protected:
         if (!active_) {
             return 0;
         }
-        const std::uint64_t recorded = server_->input_recorded();
+        const Server::InputSnapshot snap = server_->input_snapshot();
+        if (!snap.active) {
+            return frames;
+        }
+        if (!generation_ || *generation_ != snap.generation) {
+            generation_ = snap.generation;
+            cursor_.reset();
+        }
+        const std::uint64_t recorded = snap.recorded;
         const auto length = static_cast<std::uint64_t>(server_->input_buffer_length_frames());
         const auto delay = std::min<std::uint64_t>(
             static_cast<std::uint64_t>(50 * server_->mix_rate() / 1000), length / 2);
@@ -509,7 +562,11 @@ protected:
             cursor_ = recorded - delay;
         }
         for (int i = 0; i < frames && *cursor_ < recorded; ++i) {
-            buffer[i] = server_->input_frame((*cursor_)++);
+            Frame sample{};
+            if (server_->try_read_input_frame(*generation_, *cursor_, sample)) {
+                buffer[i] = sample;
+            }
+            ++(*cursor_);
         }
         return frames;
     }
@@ -525,6 +582,7 @@ private:
 
     Server* server_ = nullptr;
     std::optional<std::uint64_t> cursor_;
+    std::optional<std::uint64_t> generation_;
     float rate_;
     bool active_ = false;
 };

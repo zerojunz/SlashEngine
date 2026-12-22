@@ -2,10 +2,11 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/audio.hpp"
-#include "slash/audio/spsc_ring.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -70,6 +71,117 @@ struct InteractiveChangeEvent {
     double waited = 0.0;
 };
 
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+
+template <std::size_t Capacity>
+class LatestEventRing {
+public:
+    static_assert((Capacity & (Capacity - 1)) == 0 && Capacity > 0);
+
+    void push(std::uint64_t word0, std::uint64_t word1 = 0) noexcept {
+        const std::uint64_t seq = write_seq_.load(std::memory_order_relaxed) + 1;
+        Slot& slot = slots_[(seq - 1) & kMask];
+        slot.seq.store((seq << 1U) | 1U, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        slot.word0.store(word0, std::memory_order_relaxed);
+        slot.word1.store(word1, std::memory_order_relaxed);
+        slot.seq.store(seq << 1U, std::memory_order_release);
+        write_seq_.store(seq, std::memory_order_release);
+    }
+
+    template <typename Fn>
+    void drain(Fn&& fn) noexcept(noexcept(fn(std::uint64_t{}, std::uint64_t{}))) {
+        const std::uint64_t latest = write_seq_.load(std::memory_order_acquire);
+        std::uint64_t start = read_seq_ + 1;
+        if (latest > Capacity) {
+            start = std::max(start, latest - Capacity + 1);
+        }
+        for (std::uint64_t s = start; s <= latest; ++s) {
+            const Slot& slot = slots_[(s - 1) & kMask];
+            const std::uint64_t s1 = slot.seq.load(std::memory_order_acquire);
+            if (s1 != (s << 1U)) {
+                const std::uint64_t now = write_seq_.load(std::memory_order_acquire);
+                if (now > Capacity && s < now - Capacity + 1) {
+                    s = now - Capacity;
+                }
+                continue;
+            }
+            const std::uint64_t w0 = slot.word0.load(std::memory_order_relaxed);
+            const std::uint64_t w1 = slot.word1.load(std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const std::uint64_t s2 = slot.seq.load(std::memory_order_relaxed);
+            if (s2 != s1) {
+                continue;
+            }
+            fn(w0, w1);
+        }
+        read_seq_ = latest;
+    }
+
+private:
+    static constexpr std::size_t kMask = Capacity - 1;
+
+    struct Slot {
+        std::atomic<std::uint64_t> seq{0};
+        std::atomic<std::uint64_t> word0{0};
+        std::atomic<std::uint64_t> word1{0};
+    };
+
+    std::array<Slot, Capacity> slots_{};
+    std::atomic<std::uint64_t> write_seq_{0};
+    std::uint64_t read_seq_ = 0;
+};
+
+[[nodiscard]] constexpr std::uint64_t pack_playlist_event(int index, int from) noexcept {
+    const auto enc_idx = static_cast<std::uint32_t>(index + 1);
+    const auto enc_from = static_cast<std::uint32_t>(from + 1);
+    return (static_cast<std::uint64_t>(enc_idx) << 32U) | static_cast<std::uint64_t>(enc_from);
+}
+
+[[nodiscard]] constexpr PlaylistChangeEvent unpack_playlist_event(std::uint64_t word0) noexcept {
+    return {
+        .index = static_cast<int>(static_cast<std::uint32_t>(word0 >> 32U)) - 1,
+        .from = static_cast<int>(static_cast<std::uint32_t>(word0 & 0xFFFFFFFFU)) - 1,
+    };
+}
+
+[[nodiscard]] inline std::uint64_t
+pack_interactive_word0(const InteractiveChangeEvent& e) noexcept {
+    const auto clip = static_cast<std::uint64_t>(static_cast<std::uint16_t>(e.clip + 1));
+    const auto from = static_cast<std::uint64_t>(static_cast<std::uint16_t>(e.from + 1));
+    const auto tr =
+        static_cast<std::uint64_t>(static_cast<std::uint32_t>(e.transition + 1) & 0x00FFFFFFU);
+    const std::uint64_t filler = e.filler ? std::uint64_t{1} : std::uint64_t{0};
+    const std::uint64_t automatic = e.automatic ? std::uint64_t{1} : std::uint64_t{0};
+    return (clip << 48U) | (from << 32U) | (tr << 8U) | (filler << 1U) | automatic;
+}
+
+[[nodiscard]] inline InteractiveChangeEvent unpack_interactive_event(std::uint64_t word0,
+                                                                     std::uint64_t word1) noexcept {
+    return {
+        .clip = static_cast<int>((word0 >> 48U) & 0xFFFFU) - 1,
+        .from = static_cast<int>((word0 >> 32U) & 0xFFFFU) - 1,
+        .transition = static_cast<int>((word0 >> 8U) & 0x00FFFFFFU) - 1,
+        .filler = ((word0 >> 1U) & 1U) != 0U,
+        .automatic = (word0 & 1U) != 0U,
+        .waited = std::bit_cast<double>(word1),
+    };
+}
+
+[[nodiscard]] constexpr std::uint64_t pack_query_state(int current, int queued) noexcept {
+    const auto c = static_cast<std::uint32_t>(current);
+    const auto q = static_cast<std::uint32_t>(queued);
+    return (static_cast<std::uint64_t>(q) << 32U) | static_cast<std::uint64_t>(c);
+}
+
+[[nodiscard]] constexpr int unpack_query_current(std::uint64_t packed) noexcept {
+    return static_cast<int>(static_cast<std::uint32_t>(packed & 0xFFFFFFFFU));
+}
+
+[[nodiscard]] constexpr int unpack_query_queued(std::uint64_t packed) noexcept {
+    return static_cast<int>(static_cast<std::uint32_t>(packed >> 32U));
+}
+
 class PlaylistPlayback final : public Playback {
 public:
     PlaylistPlayback(std::vector<std::shared_ptr<const Stream>> streams,
@@ -129,17 +241,17 @@ public:
     [[nodiscard]] int loop_count() const override { return loops_; }
 
     void take_clip_changes(std::vector<ClipChange>& changes) override {
-        PlaylistChangeEvent event{};
         const auto name = [&](int i) {
             return i >= 0 && static_cast<std::size_t>(i) < names_.size()
                        ? names_[static_cast<std::size_t>(i)]
                        : std::string();
         };
-        while (changes_.try_pop(event)) {
+        changes_.drain([&](std::uint64_t word0, std::uint64_t /*word1*/) {
+            const PlaylistChangeEvent event = unpack_playlist_event(word0);
             changes.push_back({.clip = name(event.index),
                                .from = name(event.from),
                                .automatic = event.from >= 0});
-        }
+        });
     }
 
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
@@ -184,9 +296,7 @@ private:
     static constexpr int kMixBufferSize = 128;
     static constexpr std::size_t kMaxChanges = 64;
 
-    void record(int index, int from) {
-        static_cast<void>(changes_.try_push({.index = index, .from = from}));
-    }
+    void record(int index, int from) { changes_.push(pack_playlist_event(index, from)); }
 
     Playback& current() {
         return *playbacks_[static_cast<std::size_t>(
@@ -260,7 +370,7 @@ private:
     double offset_ = 0.0;
     int loops_ = 0;
     bool active_ = false;
-    SpscRing<PlaylistChangeEvent> changes_{kMaxChanges};
+    LatestEventRing<kMaxChanges> changes_;
 };
 
 class PlaylistStream final : public Stream {
@@ -514,22 +624,22 @@ public:
     }
 
     void start(double /*from_seconds*/) override {
-        if (active_) {
+        if (active_.load(std::memory_order_acquire)) {
             stop();
         }
         const int current = stream_->initial_clip;
         if (current < 0 || current >= clip_count()) {
             return;
         }
-        active_ = true;
+        active_.store(true, std::memory_order_release);
         queue(current, false);
     }
 
     void stop() override {
-        if (!active_) {
+        if (!active_.load(std::memory_order_acquire)) {
             return;
         }
-        active_ = false;
+        active_.store(false, std::memory_order_release);
         for (State& state : states_) {
             state.playback->stop();
             state.reset_fade();
@@ -540,22 +650,24 @@ public:
         }
         playback_current_ = -1;
         queued_ = -1;
+        publish_query_state();
     }
 
-    [[nodiscard]] bool is_playing() const override { return active_; }
+    [[nodiscard]] bool is_playing() const override {
+        return active_.load(std::memory_order_acquire);
+    }
 
     [[nodiscard]] double position() const override {
-        return playback_current_ >= 0 ? state(playback_current_).playback->position() : 0.0;
+        const int cur = unpack_query_current(query_state_.load(std::memory_order_acquire));
+        return cur >= 0 && cur < clip_count() ? state(cur).playback->position() : 0.0;
     }
 
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
-        if (switch_request_ != -1) {
-            if (switch_request_ != heading()) {
-                queue(switch_request_, false);
-            }
-            switch_request_ = -1;
+        const int req = switch_request_.exchange(-1, std::memory_order_acq_rel);
+        if (req != -1 && req != heading()) {
+            queue(req, false);
         }
-        if (!active_) {
+        if (!active_.load(std::memory_order_acquire)) {
             return 0;
         }
         int done = 0;
@@ -574,12 +686,13 @@ public:
         }
         const std::string& clip = value.as_string();
         if (clip.empty()) {
-            switch_request_ = -1;
+            switch_request_.store(-1, std::memory_order_release);
             return;
         }
+        const int target_heading = atomic_heading();
         for (int i = 0; i < clip_count(); ++i) {
             if (stream_->clips[static_cast<std::size_t>(i)].name == clip) {
-                switch_request_ = i == heading() ? -1 : i;
+                switch_request_.store(i == target_heading ? -1 : i, std::memory_order_release);
                 return;
             }
         }
@@ -589,30 +702,34 @@ public:
         if (name != "switch_to_clip") {
             return {};
         }
-        const int clip = switch_request_ != -1 ? switch_request_ : heading();
-        return clip >= 0 ? json::Value(stream_->clips[static_cast<std::size_t>(clip)].name)
-                         : json::Value("");
+        const int req = switch_request_.load(std::memory_order_acquire);
+        const int clip = req != -1 ? req : atomic_heading();
+        return clip >= 0 && clip < clip_count()
+                   ? json::Value(stream_->clips[static_cast<std::size_t>(clip)].name)
+                   : json::Value("");
     }
 
     [[nodiscard]] std::string_view clip() const override {
-        return playback_current_ >= 0
-                   ? std::string_view(
-                         stream_->clips[static_cast<std::size_t>(playback_current_)].name)
+        const int cur = unpack_query_current(query_state_.load(std::memory_order_acquire));
+        return cur >= 0 && cur < clip_count()
+                   ? std::string_view(stream_->clips[static_cast<std::size_t>(cur)].name)
                    : std::string_view{};
     }
 
     void take_clip_changes(std::vector<ClipChange>& changes) override {
-        InteractiveChangeEvent event{};
-        while (changes_.try_pop(event)) {
+        changes_.drain([&](std::uint64_t word0, std::uint64_t word1) {
+            const InteractiveChangeEvent event = unpack_interactive_event(word0, word1);
             changes.push_back({
-                .clip = event.clip >= 0 ? clip_at(event.clip).name : std::string(),
-                .from = event.from >= 0 ? clip_at(event.from).name : std::string(),
+                .clip = event.clip >= 0 && event.clip < clip_count() ? clip_at(event.clip).name
+                                                                     : std::string(),
+                .from = event.from >= 0 && event.from < clip_count() ? clip_at(event.from).name
+                                                                     : std::string(),
                 .transition = event.transition,
                 .filler = event.filler,
                 .automatic = event.automatic,
                 .waited = event.waited,
             });
-        }
+        });
     }
 
 private:
@@ -655,6 +772,14 @@ private:
         return stream_->clips[static_cast<std::size_t>(index)];
     }
     [[nodiscard]] int heading() const { return queued_ != -1 ? queued_ : playback_current_; }
+    [[nodiscard]] int atomic_heading() const noexcept {
+        const std::uint64_t q = query_state_.load(std::memory_order_acquire);
+        const int queued = unpack_query_queued(q);
+        return queued != -1 ? queued : unpack_query_current(q);
+    }
+    void publish_query_state() noexcept {
+        query_state_.store(pack_query_state(playback_current_, queued_), std::memory_order_release);
+    }
 
     void queue(int to_clip, bool is_auto_advance) {
         if (to_clip < 0 || to_clip >= clip_count()) {
@@ -671,6 +796,7 @@ private:
             start_state.pending = Pending{.asked = mixed_frames_};
             start_state.playback->start(0);
             playback_current_ = to_clip;
+            publish_query_state();
             const StreamFile::Clip& clip = clip_at(to_clip);
             if (clip.auto_advance == AutoAdvance::Enabled && clip.next_clip >= 0 &&
                 clip.next_clip < clip_count() && clip.next_clip != to_clip) {
@@ -678,6 +804,7 @@ private:
             }
             return;
         }
+        publish_query_state();
 
         for (int i = 0; i < clip_count(); ++i) {
             if (i == playback_current_ || i == to_clip) {
@@ -847,14 +974,15 @@ private:
     }
 
     void record(int clip, const Pending& pending, std::int64_t frame) {
-        static_cast<void>(changes_.try_push({
+        const InteractiveChangeEvent event{
             .clip = clip,
             .from = pending.from,
             .transition = pending.transition,
             .filler = pending.filler,
             .automatic = pending.automatic,
             .waited = static_cast<double>(frame - pending.asked) / mix_rate_,
-        }));
+        };
+        changes_.push(pack_interactive_word0(event), std::bit_cast<std::uint64_t>(event.waited));
     }
 
     void mix_internal(int frames) {
@@ -868,9 +996,10 @@ private:
             any_active = state(i).active || any_active;
         }
         if (!any_active) {
-            active_ = false;
+            active_.store(false, std::memory_order_release);
             playback_current_ = -1;
             queued_ = -1;
+            publish_query_state();
         }
         mixed_frames_ += frames;
     }
@@ -893,6 +1022,7 @@ private:
                 if (queued_ == index) {
                     queued_ = -1;
                 }
+                publish_query_state();
                 each.first_mix = false;
                 if (each.pending) {
                     record(index, *each.pending, mixed_frames_ + from_frame);
@@ -953,11 +1083,12 @@ private:
     std::array<Frame, kBufferSize> temp_buffer_{};
     int playback_current_ = -1;
     int queued_ = -1;
-    bool active_ = false;
+    std::atomic<std::uint64_t> query_state_{pack_query_state(-1, -1)};
+    std::atomic<bool> active_{false};
     int return_memory_ = -1;
-    int switch_request_ = -1;
+    std::atomic<int> switch_request_{-1};
     std::int64_t mixed_frames_ = 0;
-    SpscRing<InteractiveChangeEvent> changes_{kMaxChanges};
+    LatestEventRing<kMaxChanges> changes_;
 };
 
 class InteractiveStream final : public Stream {

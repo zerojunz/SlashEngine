@@ -330,12 +330,13 @@ public:
                                                   int channel = 0);
     [[nodiscard]] Frame bus_peak_db(int bus, int channel = 0) const;
 
-    PlaybackId start(std::unique_ptr<Playback> playback, std::string bus, const Volumes& volume,
-                     double from_seconds, float pitch_scale, bool paused = false);
+    PlaybackId start(std::unique_ptr<Playback> playback, const std::string& bus,
+                     const Volumes& volume, double from_seconds, float pitch_scale,
+                     bool paused = false);
     void set_channel_disable(float threshold_db, double seconds);
     void stop(PlaybackId id);
     void set_paused(PlaybackId id, bool paused);
-    void set_bus_exclusive(PlaybackId id, std::string bus, const Volumes& volume);
+    void set_bus_exclusive(PlaybackId id, const std::string& bus, const Volumes& volume);
     void set_bus_volumes(PlaybackId id, std::vector<BusVolume> buses);
     void set_highshelf(PlaybackId id, float linear_gain, float cutoff_hz);
     void set_pitch_scale(PlaybackId id, float pitch_scale);
@@ -347,10 +348,18 @@ public:
     [[nodiscard]] std::size_t playback_count() const;
 
     void mix(std::span<Frame> out);
+    void mix_realtime(std::span<Frame> out);
     [[nodiscard]] std::uint64_t mixed_frames() const noexcept { return mixed_frames_; }
+    [[nodiscard]] std::uint64_t bus_name_lookups() const noexcept;
 
     using BusListener = std::function<void(int bus, int channel, std::span<const Frame> frames)>;
     void set_bus_listener(BusListener listener) { bus_listener_ = std::move(listener); }
+
+    struct InputSnapshot {
+        std::uint64_t generation = 0;
+        std::uint64_t recorded = 0;
+        bool active = false;
+    };
 
     void set_input_enabled(bool enabled);
     [[nodiscard]] bool input_enabled() const noexcept {
@@ -364,21 +373,28 @@ public:
     [[nodiscard]] std::vector<Frame> input_frames(int frames);
     bool acquire_input();
     void release_input();
-    [[nodiscard]] std::uint64_t input_recorded() const noexcept {
-        return input_.recorded.load(std::memory_order_acquire);
-    }
+    [[nodiscard]] std::uint64_t input_recorded() const noexcept;
+    [[nodiscard]] InputSnapshot input_snapshot() const noexcept;
+    [[nodiscard]] bool try_read_input_frame(std::uint64_t generation, std::uint64_t index,
+                                            Frame& out) const noexcept;
     [[nodiscard]] Frame input_frame(std::uint64_t index) const;
 
 private:
-    struct Input {
-        std::vector<Frame> buffer;
-        std::atomic<std::uint64_t> recorded{0};
-        std::atomic<std::uint64_t> read{0};
-        std::atomic<int> users{0};
-        std::atomic<bool> enabled{false};
-        std::atomic<bool> game{false};
+    struct InputSlot {
+        std::atomic<std::uint64_t> tag{0};
+        std::atomic<std::uint64_t> bits{0};
     };
-    void begin_input();
+
+    struct Input {
+        std::unique_ptr<InputSlot[]> slots;
+        std::size_t capacity = 0;
+        std::atomic<std::uint64_t> state{0};
+        std::atomic<std::uint64_t> head{0};
+        std::atomic<std::uint64_t> read{0};
+        std::atomic<bool> enabled{false};
+    };
+
+    void mix_internal(std::span<Frame> out, bool drain_records);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

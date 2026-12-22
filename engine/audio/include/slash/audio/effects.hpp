@@ -28,6 +28,15 @@ public:
 
     [[nodiscard]] virtual int mix_rate() const = 0;
     [[nodiscard]] virtual Frame* bus_buffer(std::string_view bus, int channel) = 0;
+    [[nodiscard]] virtual Frame* bus_buffer(int bus_index, int channel) {
+        (void)bus_index;
+        (void)channel;
+        return nullptr;
+    }
+    [[nodiscard]] virtual int bus_index(std::string_view bus) const {
+        (void)bus;
+        return -1;
+    }
 };
 
 class EffectInstance {
@@ -41,6 +50,7 @@ public:
 
     virtual void process(const Frame* src, Frame* dst, int frames) = 0;
     [[nodiscard]] virtual bool process_silence() const { return false; }
+    virtual void resolve_buses(const MixContext& /*context*/) {}
 };
 
 class SpectrumAnalyzerInstance final : public EffectInstance {
@@ -107,29 +117,42 @@ public:
     enum class Format : std::uint8_t { Bits8, Bits16 };
     static constexpr std::size_t kRingFrames = 262144;
 
-    RecordInstance(Format format, int mix_rate) : format_(format), mix_rate_(mix_rate) {}
+    RecordInstance(Format format, int mix_rate) : format_(format), mix_rate_(mix_rate) {
+        static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    }
 
     void process(const Frame* src, Frame* dst, int frames) override;
     [[nodiscard]] bool process_silence() const override { return true; }
 
     void set_recording_active(bool record);
     [[nodiscard]] bool is_recording_active() const noexcept {
-        return recording_.load(std::memory_order_acquire);
+        return (generation_.load(std::memory_order_acquire) & 1U) != 0U;
     }
     [[nodiscard]] Format format() const noexcept { return format_; }
     void drain() const;
-    [[nodiscard]] std::uint64_t dropped_frames() const noexcept {
-        return dropped_frames_.load(std::memory_order_relaxed);
+    [[nodiscard]] std::size_t ring_available_read() const noexcept {
+        return ring_.available_read();
     }
+    [[nodiscard]] std::uint64_t dropped_frames() const noexcept;
     [[nodiscard]] std::span<const Frame> frames() const;
     [[nodiscard]] Sound recording() const;
 
 private:
+    struct Packet {
+        std::uint64_t generation = 0;
+        Frame frame{};
+    };
+
+    void record_drops(std::uint64_t generation, std::uint64_t count);
+
     Format format_;
     int mix_rate_;
-    std::atomic<bool> recording_{false};
-    std::atomic<std::uint64_t> dropped_frames_{0};
-    mutable SpscRing<Frame> ring_{kRingFrames};
+    std::atomic<std::uint64_t> generation_{0};
+    std::atomic<std::uint64_t> dropped_{0};
+    mutable std::uint64_t take_generation_ = 0;
+    mutable std::uint64_t take_dropped_ = 0;
+    mutable bool sealed_ = true;
+    mutable SpscRing<Packet> ring_{kRingFrames};
     mutable std::vector<Frame> frames_;
 };
 
