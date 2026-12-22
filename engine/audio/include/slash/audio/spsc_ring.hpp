@@ -16,6 +16,8 @@ namespace slash::audio {
 
 struct Frame;
 enum class SpeakerMode : std::uint8_t;
+class Server;
+class SdlOutput;
 
 namespace detail {
 
@@ -85,6 +87,14 @@ public:
     SpscRing& operator=(SpscRing&&) = delete;
 
     [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
+
+    [[nodiscard]] std::size_t write_cursor() const noexcept {
+        return head_.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] std::size_t read_cursor() const noexcept {
+        return tail_.load(std::memory_order_acquire);
+    }
 
     [[nodiscard]] std::size_t available_read() const noexcept {
         const std::size_t tail = tail_.load(std::memory_order_acquire);
@@ -357,6 +367,14 @@ void set_server_input_release_hook_for_testing(void (*fn)(void*), void* ctx) noe
 void convert_speaker_frames_for_testing(std::span<const Frame> src, SpeakerMode src_mode,
                                         std::span<Frame> dst, SpeakerMode dst_mode,
                                         std::size_t frames) noexcept;
+[[nodiscard]] int sdl_hint_sample_frames_for_testing(int mix_rate, float output_latency_ms,
+                                                     bool emscripten) noexcept;
+void set_sdl_fail_resume_for_testing(bool fail) noexcept;
+void set_sdl_fail_put_for_testing(bool fail) noexcept;
+void set_server_next_id_for_testing(Server& server, std::uint32_t next_id) noexcept;
+[[nodiscard]] std::size_t server_pending_clip_order_size_for_testing(const Server& server) noexcept;
+void invoke_sdl_audio_callback_for_testing(SdlOutput& output, SDL_AudioStream* stream,
+                                           int additional_amount) noexcept;
 }
 #endif
 

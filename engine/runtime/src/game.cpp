@@ -359,8 +359,8 @@ Game::Game(Project project, platform::Platform platform, const std::string& data
     platform_.set_event_handler([this](const SDL_Event& event) { handle_event(event); });
     if (!platform_.headless()) {
         auto attach_output = [this](audio::Server& srv) {
-            auto output = audio::SdlOutput::open(srv, project_.audio.output_latency,
-                                                 project_.audio.speaker_mode);
+            const audio::Settings current = audio::settings(world_);
+            auto output = audio::SdlOutput::open(srv, current.output_latency, current.speaker_mode);
             if (output) {
                 audio_output_ = std::move(output).value();
                 audio::set_sink(world_, nullptr, audio_output_->speaker_mode());

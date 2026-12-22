@@ -11,8 +11,8 @@
 #include <array>
 #include <bit>
 #include <cmath>
-#include <deque>
 #include <limits>
+#include <list>
 #include <mutex>
 #include <optional>
 #include <type_traits>
@@ -319,10 +319,123 @@ struct Server::Impl final : MixContext {
     struct Channel {
         std::vector<Frame> buffer = std::vector<Frame>(kBufferSize);
         std::vector<std::unique_ptr<EffectInstance>> effect_instances;
-        std::unique_ptr<SpscRing<Frame>> history_ring;
         bool used = false;
         bool active = false;
         std::uint64_t last_mix_with_audio = 0;
+    };
+
+    struct BusHistoryRing {
+        struct SlotMeta {
+            std::atomic<std::uint64_t> version{0};
+            std::atomic<std::uint64_t> seq{0};
+        };
+
+        std::size_t capacity = 0;
+        std::size_t mask = 0;
+        int channels = 0;
+        std::vector<Frame> data;
+        std::unique_ptr<SlotMeta[]> meta;
+        std::atomic<std::uint64_t> write_seq{0};
+        std::uint64_t read_seq = 0;
+
+        BusHistoryRing(std::size_t min_blocks, int ch_count)
+            : capacity(detail::next_power_of_two(std::max<std::size_t>(min_blocks, 8))),
+              mask(capacity > 0 ? capacity - 1 : 0), channels(std::max(ch_count, 0)) {
+            if (capacity > 0 && channels > 0) {
+                data.resize(capacity * static_cast<std::size_t>(channels) *
+                            static_cast<std::size_t>(kBufferSize));
+                meta = std::make_unique<SlotMeta[]>(capacity);
+            }
+        }
+
+        void reset_quiescent() noexcept {
+            write_seq.store(0, std::memory_order_relaxed);
+            read_seq = 0;
+            for (std::size_t i = 0; i < capacity; ++i) {
+                meta[i].version.store(0, std::memory_order_relaxed);
+                meta[i].seq.store(0, std::memory_order_relaxed);
+            }
+        }
+
+        void push_block(const std::vector<Channel>& chs) noexcept {
+            if (capacity == 0 || channels == 0) {
+                return;
+            }
+            const std::uint64_t seq = write_seq.load(std::memory_order_relaxed) + 1U;
+            const std::size_t idx = static_cast<std::size_t>(seq) & mask;
+            SlotMeta& slot = meta[idx];
+            const std::uint64_t v = slot.version.load(std::memory_order_relaxed);
+            slot.version.store(v + 1U, std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_release);
+            const auto stride = static_cast<std::size_t>(kBufferSize);
+            Frame* base = data.data() + (idx * static_cast<std::size_t>(channels) * stride);
+            for (int k = 0; k < channels; ++k) {
+                Frame* dst = base + (static_cast<std::size_t>(k) * stride);
+                if (static_cast<std::size_t>(k) < chs.size() &&
+                    chs[static_cast<std::size_t>(k)].active) {
+                    const auto& src = chs[static_cast<std::size_t>(k)].buffer;
+                    std::copy_n(src.data(), stride, dst);
+                } else {
+                    std::fill_n(dst, stride, Frame{});
+                }
+            }
+            slot.seq.store(seq, std::memory_order_relaxed);
+            slot.version.store(next_even_seq(v), std::memory_order_release);
+            write_seq.store(seq, std::memory_order_release);
+        }
+
+        Server::HistoryBlockResult pop_block(std::span<Frame> out) noexcept {
+            Server::HistoryBlockResult res{};
+            res.channels = channels;
+            if (capacity == 0 || channels == 0) {
+                return res;
+            }
+            const auto stride = static_cast<std::size_t>(kBufferSize);
+            const std::size_t total = static_cast<std::size_t>(channels) * stride;
+            if (out.size() < total) {
+                return res;
+            }
+            bool saw_gap = false;
+            for (int attempt = 0; attempt < 8; ++attempt) {
+                const std::uint64_t latest = write_seq.load(std::memory_order_acquire);
+                if (latest == read_seq) {
+                    res.gap = saw_gap;
+                    return res;
+                }
+                const std::uint64_t diff = latest - read_seq;
+                std::uint64_t seq = read_seq + 1U;
+                if (diff > capacity) {
+                    seq = latest - static_cast<std::uint64_t>(capacity) + 1U;
+                    saw_gap = true;
+                }
+                const std::size_t idx = static_cast<std::size_t>(seq) & mask;
+                const SlotMeta& slot = meta[idx];
+                const std::uint64_t v1 = slot.version.load(std::memory_order_acquire);
+                if (v1 == 0U || (v1 & 1U) != 0U) {
+                    continue;
+                }
+                const std::uint64_t got_seq = slot.seq.load(std::memory_order_relaxed);
+                if (got_seq != seq) {
+                    saw_gap = true;
+                    read_seq = latest >= capacity ? (latest - capacity) : 0U;
+                    continue;
+                }
+                const Frame* base = data.data() + (idx * total);
+                std::copy_n(base, total, out.data());
+                std::atomic_thread_fence(std::memory_order_acquire);
+                if (slot.version.load(std::memory_order_relaxed) != v1 ||
+                    slot.seq.load(std::memory_order_relaxed) != seq) {
+                    saw_gap = true;
+                    continue;
+                }
+                read_seq = seq;
+                res.frames = stride;
+                res.gap = saw_gap;
+                return res;
+            }
+            res.gap = saw_gap;
+            return res;
+        }
     };
 
     struct Bus {
@@ -337,6 +450,7 @@ struct Server::Impl final : MixContext {
         int send_index = -1;
         std::vector<Effect> effects;
         std::vector<Channel> channels;
+        std::unique_ptr<BusHistoryRing> history_ring;
         std::array<std::atomic<std::uint64_t>, kMaxChannels> peak_bits{};
 
         Bus() {
@@ -460,8 +574,6 @@ struct Server::Impl final : MixContext {
 
     struct Command {
         CommandKind kind = CommandKind::SetBusVolumeDb;
-        PlaybackId id = 0;
-        std::uint16_t slot = 0;
         bool flag = false;
         int index = 0;
         int sub_index = 0;
@@ -477,9 +589,13 @@ struct Server::Impl final : MixContext {
 
     struct Event {
         EventKind kind = EventKind::RetireVoice;
-        PlaybackId id = 0;
-        std::uint16_t slot = 0;
         void* ptr = nullptr;
+    };
+
+    struct PendingClipEntry {
+        std::vector<ClipChange> changes;
+        std::list<PlaybackId>::iterator order_it;
+        bool sync_owned = false;
     };
 
     struct Node {
@@ -718,7 +834,7 @@ struct Server::Impl final : MixContext {
         }
     }
 
-    void collect_clip_changes(Node& node) {
+    void collect_clip_changes(Node& node, bool sync_owned) {
         if (node.playback == nullptr) {
             return;
         }
@@ -727,26 +843,61 @@ struct Server::Impl final : MixContext {
         if (buf.empty()) {
             return;
         }
-        auto& dst = pending_clip_changes[node.id];
-        if (dst.empty()) {
+        auto found = pending_clip_changes.find(node.id);
+        if (found == pending_clip_changes.end()) {
             pending_clip_order.push_back(node.id);
+            const auto order_it = std::prev(pending_clip_order.end());
+            auto [inserted, ok] = pending_clip_changes.emplace(
+                node.id,
+                PendingClipEntry{.changes = {}, .order_it = order_it, .sync_owned = sync_owned});
+            static_cast<void>(ok);
+            found = inserted;
+            if (!sync_owned) {
+                ++rt_pending_clip_count;
+            }
+        } else if (sync_owned && !found->second.sync_owned) {
+            found->second.sync_owned = true;
+            if (rt_pending_clip_count > 0) {
+                --rt_pending_clip_count;
+            }
         }
         for (ClipChange& change : buf) {
-            dst.push_back(std::move(change));
+            found->second.changes.push_back(std::move(change));
         }
-        while (pending_clip_changes.size() > kMaxPendingClipChangeVoices &&
-               !pending_clip_order.empty()) {
-            const PlaybackId oldest = pending_clip_order.front();
-            pending_clip_order.pop_front();
-            pending_clip_changes.erase(oldest);
+        while (rt_pending_clip_count > kMaxPendingClipChangeVoices && !pending_clip_order.empty()) {
+            bool evicted = false;
+            for (auto it = pending_clip_order.begin(); it != pending_clip_order.end(); ++it) {
+                const auto entry = pending_clip_changes.find(*it);
+                if (entry == pending_clip_changes.end()) {
+                    pending_clip_order.erase(it);
+                    evicted = true;
+                    break;
+                }
+                if (entry->second.sync_owned) {
+                    continue;
+                }
+                pending_clip_order.erase(it);
+                pending_clip_changes.erase(entry);
+                --rt_pending_clip_count;
+                evicted = true;
+                break;
+            }
+            if (!evicted) {
+                break;
+            }
         }
     }
 
-    void retire_node_main(Node* node) {
+    void retire_node_main(Node* node, bool sync_owned = false) {
         if (node == nullptr) {
             return;
         }
-        collect_clip_changes(*node);
+        collect_clip_changes(*node, sync_owned);
+        if (node->slot < Server::kMaxVoices) {
+            voice_status[node->slot].state.store(
+                static_cast<std::uint8_t>(Server::VoiceState::Finished), std::memory_order_release);
+            voice_status[node->slot].position.store(0.0, std::memory_order_relaxed);
+        }
         release_slot(node->slot);
         retired_voices.fetch_add(1, std::memory_order_relaxed);
         delete node;
@@ -880,13 +1031,10 @@ struct Server::Impl final : MixContext {
             } else {
                 if (node->slot < Server::kMaxVoices) {
                     voice_status[node->slot].state.store(
-                        static_cast<std::uint8_t>(Server::VoiceState::Finished),
+                        static_cast<std::uint8_t>(Server::VoiceState::Retiring),
                         std::memory_order_release);
                 }
-                emit_voice_event({.kind = EventKind::RetireVoice,
-                                  .id = node->id,
-                                  .slot = node->slot,
-                                  .ptr = node});
+                emit_voice_event({.kind = EventKind::RetireVoice, .ptr = node});
             }
             return;
         }
@@ -1180,17 +1328,15 @@ struct Server::Impl final : MixContext {
                 active_voice_count.store(playbacks.size(), std::memory_order_release);
                 if (dead->slot < Server::kMaxVoices) {
                     voice_status[dead->slot].state.store(
-                        static_cast<std::uint8_t>(Server::VoiceState::Finished),
+                        static_cast<std::uint8_t>(real_time_mode ? Server::VoiceState::Retiring
+                                                                 : Server::VoiceState::Finished),
                         std::memory_order_release);
                     voice_status[dead->slot].position.store(0.0, std::memory_order_relaxed);
                 }
                 if (real_time_mode) {
-                    emit_voice_event({.kind = EventKind::RetireVoice,
-                                      .id = dead->id,
-                                      .slot = dead->slot,
-                                      .ptr = dead});
+                    emit_voice_event({.kind = EventKind::RetireVoice, .ptr = dead});
                 } else {
-                    retire_node_main(dead);
+                    retire_node_main(dead, true);
                 }
                 continue;
             }
@@ -1245,9 +1391,6 @@ struct Server::Impl final : MixContext {
                 if (!channel.active) {
                     bus.peak_bits[static_cast<std::size_t>(k)].store(
                         pack_frame({kMinPeakDb, kMinPeakDb}), std::memory_order_relaxed);
-                    if (real_time_mode && channel.history_ring != nullptr) {
-                        static_cast<void>(channel.history_ring->push(zero_buffer));
-                    }
                     if (!real_time_mode && listener) {
                         listener(i, k, {});
                     }
@@ -1268,17 +1411,11 @@ struct Server::Impl final : MixContext {
                         channel.last_mix_with_audio = mix_frames;
                     } else if (mix_frames - channel.last_mix_with_audio > channel_disable_frames) {
                         channel.active = false;
-                        if (real_time_mode && channel.history_ring != nullptr) {
-                            static_cast<void>(channel.history_ring->push(zero_buffer));
-                        }
                         if (!real_time_mode && listener) {
                             listener(i, k, {});
                         }
                         continue;
                     }
-                }
-                if (real_time_mode && channel.history_ring != nullptr) {
-                    static_cast<void>(channel.history_ring->push(channel.buffer));
                 }
                 if (!real_time_mode && listener) {
                     listener(i, k, channel.buffer);
@@ -1290,6 +1427,9 @@ struct Server::Impl final : MixContext {
                     }
                 }
             }
+            if (real_time_mode && bus.history_ring != nullptr) {
+                bus.history_ring->push_block(bus.channels);
+            }
         }
         mix_frames += kBufferSize;
         to_mix = kBufferSize;
@@ -1299,17 +1439,17 @@ struct Server::Impl final : MixContext {
         bus.effects.clear();
         bus.channels.clear();
         bus.channels.resize(static_cast<std::size_t>(ch_count));
-        const auto ring_cap =
+        const auto ring_blocks =
             history_seconds > 0.0
-                ? std::max<std::size_t>(static_cast<std::size_t>(history_seconds * rate_) +
-                                            static_cast<std::size_t>(kBufferSize),
-                                        static_cast<std::size_t>(kBufferSize) * 8)
+                ? std::max<std::size_t>(
+                      static_cast<std::size_t>(std::ceil((history_seconds * rate_) / kBufferSize)) +
+                          2U,
+                      8U)
                 : std::size_t{0};
-        for (int k = 0; k < ch_count; ++k) {
-            if (ring_cap > 0) {
-                bus.channels[static_cast<std::size_t>(k)].history_ring =
-                    std::make_unique<SpscRing<Frame>>(ring_cap);
-            }
+        if (ring_blocks > 0) {
+            bus.history_ring = std::make_unique<BusHistoryRing>(ring_blocks, ch_count);
+        } else {
+            bus.history_ring.reset();
         }
         for (const EffectSlot& slot : settings.effects) {
             bus.effects.push_back({slot.type, slot.enabled});
@@ -1425,7 +1565,6 @@ struct Server::Impl final : MixContext {
 
     int rate_;
     int channels;
-    int main_channels = 1;
     SpeakerMode main_speakers = SpeakerMode::Stereo;
     double history_seconds = 0.0;
     LayoutState* active_layout = nullptr;
@@ -1438,12 +1577,12 @@ struct Server::Impl final : MixContext {
     std::vector<std::uint16_t> free_slots;
     std::array<VoiceShadow, Server::kMaxVoices> voice_shadows{};
     std::array<VoiceStatus, Server::kMaxVoices> voice_status{};
-    std::unordered_map<PlaybackId, std::vector<ClipChange>> pending_clip_changes;
-    std::deque<PlaybackId> pending_clip_order;
+    std::unordered_map<PlaybackId, PendingClipEntry> pending_clip_changes;
+    std::list<PlaybackId> pending_clip_order;
+    std::size_t rt_pending_clip_count = 0;
     SpscRing<Command> command_queue{kCommandQueueSize};
     SpscRing<Event> event_queue{kEventQueueSize};
     std::vector<Frame> mix_buffer = std::vector<Frame>(kBufferSize + kLookahead);
-    std::array<Frame, kBufferSize> zero_buffer{};
     std::array<std::vector<Frame>, kMaxChannels> temp_buffer{
         std::vector<Frame>(kBufferSize), std::vector<Frame>(kBufferSize),
         std::vector<Frame>(kBufferSize), std::vector<Frame>(kBufferSize)};
@@ -1462,7 +1601,6 @@ struct Server::Impl final : MixContext {
 Server::Server(int mix_rate, SpeakerMode speakers)
     : impl_(std::make_unique<Impl>(mix_rate, audio::channel_count(speakers))), mix_rate_(mix_rate),
       speakers_(speakers) {
-    impl_->main_channels = audio::channel_count(speakers);
     impl_->main_speakers = speakers;
     const int buf_len = input_buffer_length_frames();
     if (buf_len > 0) {
@@ -1495,20 +1633,20 @@ bool Server::set_real_time_impl(bool enabled) {
                 impl_->voice_shadows[slot] = {
                     .id = node->id, .playback = node->playback.get(), .node = node};
             }
+            node->pitch_mailbox.store(node->pitch_scale, std::memory_order_relaxed);
             impl_->update_voice_status(*node);
         }
         if (impl_->active_layout != nullptr) {
             for (const auto& bus : impl_->active_layout->buses) {
-                for (Impl::Channel& channel : bus->channels) {
-                    if (channel.history_ring != nullptr) {
-                        channel.history_ring->reset_quiescent();
-                    }
+                if (bus->history_ring != nullptr) {
+                    bus->history_ring->reset_quiescent();
                 }
             }
         }
         real_time_.store(true, std::memory_order_release);
         return true;
     }
+    impl_->to_mix = 0;
     impl_->drain_commands(std::numeric_limits<std::size_t>::max(), true);
     for (const Impl::Event& ev : impl_->pending_retire_voices) {
         impl_->retire_node_main(static_cast<Impl::Node*>(ev.ptr));
@@ -1537,40 +1675,53 @@ bool Server::set_real_time_impl(bool enabled) {
 }
 
 bool Server::set_real_time(bool enabled) {
-    if (rt_bound_.load(std::memory_order_acquire)) {
+    if (rt_consumer_token_.load(std::memory_order_acquire) != 0) {
         return false;
     }
     return set_real_time_impl(enabled);
 }
 
-bool Server::try_bind_consumer() {
-    bool expected = false;
-    if (!rt_bound_.compare_exchange_strong(expected, true, std::memory_order_acq_rel,
-                                           std::memory_order_acquire)) {
+std::uint64_t Server::bind_consumer() {
+    if (real_time_.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    std::uint64_t token = next_consumer_token_.fetch_add(1U, std::memory_order_relaxed);
+    if (token == 0U) {
+        token = next_consumer_token_.fetch_add(1U, std::memory_order_relaxed);
+    }
+    std::uint64_t expected = 0U;
+    if (!rt_consumer_token_.compare_exchange_strong(expected, token, std::memory_order_acq_rel,
+                                                    std::memory_order_acquire)) {
+        return 0;
+    }
+    if (real_time_.load(std::memory_order_acquire) || !set_real_time_impl(true)) {
+        rt_consumer_token_.store(0U, std::memory_order_release);
+        return 0;
+    }
+    return token;
+}
+
+bool Server::unbind_consumer(std::uint64_t token) {
+    if (token == 0U || rt_consumer_token_.load(std::memory_order_acquire) != token) {
         return false;
     }
-    if (!set_real_time_impl(true)) {
-        rt_bound_.store(false, std::memory_order_release);
-        return false;
-    }
+    static_cast<void>(set_real_time_impl(false));
+    rt_consumer_token_.store(0U, std::memory_order_release);
     return true;
 }
 
-void Server::unbind_consumer() {
-    if (!rt_bound_.load(std::memory_order_acquire)) {
-        return;
-    }
-    static_cast<void>(set_real_time_impl(false));
-    rt_bound_.store(false, std::memory_order_release);
-}
-
-void Server::set_history_seconds(double seconds) {
+bool Server::set_history_seconds(double seconds) {
     const double clamped = std::max(seconds, 0.0);
     if (clamped == impl_->history_seconds) {
-        return;
+        return true;
     }
+    const double prev = impl_->history_seconds;
     impl_->history_seconds = clamped;
-    static_cast<void>(set_layout(layout_));
+    if (!set_layout(layout_)) {
+        impl_->history_seconds = prev;
+        return false;
+    }
+    return true;
 }
 
 void Server::pump_events() {
@@ -1592,17 +1743,13 @@ void Server::pump_events() {
     }
 }
 
-std::size_t Server::drain_bus_history(int bus, int channel, std::span<Frame> out) {
+Server::HistoryBlockResult Server::drain_bus_history_block(int bus, std::span<Frame> out) {
     if (impl_->main_layout == nullptr || bus < 0 ||
         static_cast<std::size_t>(bus) >= impl_->main_layout->buses.size()) {
-        return 0;
+        return {};
     }
-    auto& channels = impl_->main_layout->buses[static_cast<std::size_t>(bus)]->channels;
-    if (channel < 0 || static_cast<std::size_t>(channel) >= channels.size()) {
-        return 0;
-    }
-    auto& ring = channels[static_cast<std::size_t>(channel)].history_ring;
-    return ring != nullptr ? ring->pop(out) : 0;
+    auto& ring = impl_->main_layout->buses[static_cast<std::size_t>(bus)]->history_ring;
+    return ring != nullptr ? ring->pop_block(out) : HistoryBlockResult{};
 }
 
 std::size_t Server::retired_voice_count() const noexcept {
@@ -1634,13 +1781,11 @@ bool Server::set_speaker_mode(SpeakerMode speakers) {
         }
         ++impl_->in_flight_layouts;
         impl_->main_layout = raw;
-        impl_->main_channels = new_channels;
         impl_->main_speakers = speakers;
         speakers_.store(speakers, std::memory_order_release);
         return true;
     }
     speakers_.store(speakers, std::memory_order_release);
-    impl_->main_channels = new_channels;
     impl_->main_speakers = speakers;
     impl_->channels = new_channels;
     std::unique_ptr<Impl::LayoutState> next = impl_->build_layout(layout_, speakers);
@@ -1655,9 +1800,7 @@ bool Server::set_speaker_mode(SpeakerMode speakers) {
 }
 
 Server::~Server() {
-    if (rt_bound_.load(std::memory_order_acquire)) {
-        rt_bound_.store(false, std::memory_order_release);
-    }
+    rt_consumer_token_.store(0U, std::memory_order_release);
     impl_.reset();
 }
 
@@ -1837,8 +1980,20 @@ Server::PlaybackId Server::start(std::unique_ptr<Playback> playback, const std::
             return 0;
         }
     }
+    PlaybackId id = 0;
+    for (;;) {
+        id = impl_->next_id++;
+        if (id == 0U) {
+            continue;
+        }
+        const bool in_use =
+            rt ? impl_->find_shadow_slot(id) != Impl::kInvalidSlot : impl_->find(id) != nullptr;
+        if (!in_use) {
+            break;
+        }
+    }
     auto node = std::make_unique<Impl::Node>();
-    node->id = impl_->next_id++;
+    node->id = id;
     node->slot = slot;
     node->state = paused ? Impl::State::Paused : Impl::State::Playing;
     node->playback = std::move(playback);
@@ -1850,7 +2005,6 @@ Server::PlaybackId Server::start(std::unique_ptr<Playback> playback, const std::
     node->buses.items[0] = {impl_->intern_bus_name(bus), bidx, volume};
     node->pitch_scale = pitch_scale;
     node->pitch_mailbox.store(pitch_scale, std::memory_order_relaxed);
-    const PlaybackId id = node->id;
     if (rt) {
         Impl::Node* raw = node.release();
         impl_->voice_shadows[slot] = {.id = id, .playback = raw->playback.get(), .node = raw};
@@ -1859,8 +2013,7 @@ Server::PlaybackId Server::start(std::unique_ptr<Playback> playback, const std::
             std::memory_order_release);
         impl_->voice_status[slot].position.store(raw->playback->position(),
                                                  std::memory_order_relaxed);
-        if (!impl_->command_queue.try_push(
-                {.kind = Impl::CommandKind::AddVoice, .id = id, .slot = slot, .ptr = raw})) {
+        if (!impl_->command_queue.try_push({.kind = Impl::CommandKind::AddVoice, .ptr = raw})) {
             impl_->release_slot(slot);
             delete raw;
             return 0;
@@ -1997,6 +2150,7 @@ void Server::set_pitch_scale(PlaybackId id, float pitch_scale) {
     }
     if (Impl::Node* node = impl_->find(id); node != nullptr) {
         node->pitch_scale = pitch_scale;
+        node->pitch_mailbox.store(pitch_scale, std::memory_order_relaxed);
     }
 }
 
@@ -2036,9 +2190,13 @@ double Server::position(PlaybackId id) const {
 void Server::take_clip_changes(PlaybackId id, std::vector<ClipChange>& changes) {
     const auto found = impl_->pending_clip_changes.find(id);
     if (found != impl_->pending_clip_changes.end()) {
-        for (ClipChange& change : found->second) {
+        for (ClipChange& change : found->second.changes) {
             changes.push_back(std::move(change));
         }
+        if (!found->second.sync_owned && impl_->rt_pending_clip_count > 0) {
+            --impl_->rt_pending_clip_count;
+        }
+        impl_->pending_clip_order.erase(found->second.order_it);
         impl_->pending_clip_changes.erase(found);
     }
     if (Playback* pb = playback(id); pb != nullptr) {
@@ -2054,7 +2212,8 @@ Playback* Server::playback(PlaybackId id) {
         }
         const auto st = static_cast<VoiceState>(
             impl_->voice_status[slot].state.load(std::memory_order_acquire));
-        if (st == VoiceState::Inactive || st == VoiceState::Finished) {
+        if (st == VoiceState::Inactive || st == VoiceState::Retiring ||
+            st == VoiceState::Finished) {
             return nullptr;
         }
         return impl_->voice_shadows[slot].playback;
@@ -2071,7 +2230,8 @@ const Playback* Server::playback(PlaybackId id) const {
         }
         const auto st = static_cast<VoiceState>(
             impl_->voice_status[slot].state.load(std::memory_order_acquire));
-        if (st == VoiceState::Inactive || st == VoiceState::Finished) {
+        if (st == VoiceState::Inactive || st == VoiceState::Retiring ||
+            st == VoiceState::Finished) {
             return nullptr;
         }
         return impl_->voice_shadows[slot].playback;
@@ -2502,17 +2662,17 @@ void Server::mix(std::span<Frame> out) {
 }
 
 void Server::mix_realtime(std::span<Frame> out) {
-    if (!real_time()) {
+    if (!real_time() || rt_consumer_token_.load(std::memory_order_acquire) != 0U) {
         std::ranges::fill(out, Frame{});
         return;
     }
     mix_internal(out, false, true);
 }
 
-Server::MixResult Server::mix_realtime_chunk(std::span<Frame> out) {
+Server::MixResult Server::mix_realtime_chunk_impl(std::span<Frame> out, int max_frames) {
     const SpeakerMode fallback_mode =
         impl_->active_layout != nullptr ? impl_->active_layout->speakers : SpeakerMode::Stereo;
-    if (!real_time()) {
+    if (!real_time() || max_frames == 0) {
         return {.frames = 0, .speakers = fallback_mode};
     }
     if (impl_->to_mix == 0) {
@@ -2525,8 +2685,10 @@ Server::MixResult Server::mix_realtime_chunk(std::span<Frame> out) {
     if (cs == 0 || out.size() < cs) {
         return {.frames = 0, .speakers = active_speakers};
     }
-    const std::size_t max_frames = out.size() / cs;
-    const auto to_copy = std::min<std::size_t>(static_cast<std::size_t>(impl_->to_mix), max_frames);
+    const std::size_t buf_cap = out.size() / cs;
+    const std::size_t req_cap =
+        max_frames > 0 ? std::min(buf_cap, static_cast<std::size_t>(max_frames)) : buf_cap;
+    const auto to_copy = std::min<std::size_t>(static_cast<std::size_t>(impl_->to_mix), req_cap);
     const Impl::Bus& master = *impl_->active_layout->buses.front();
     const std::size_t from = kBufferSize - static_cast<std::size_t>(impl_->to_mix);
     for (std::size_t k = 0; k < cs; ++k) {
@@ -2546,10 +2708,26 @@ Server::MixResult Server::mix_realtime_chunk(std::span<Frame> out) {
     return {.frames = to_copy, .speakers = active_speakers};
 }
 
-void Server::mix_internal(std::span<Frame> out, bool drain_records, bool real_time_mode) {
-    if (real_time_mode) {
-        impl_->drain_commands(kMaxCommandsPerStep, impl_->to_mix == 0);
+Server::MixResult Server::mix_realtime_chunk(std::span<Frame> out, int max_frames) {
+    if (rt_consumer_token_.load(std::memory_order_acquire) != 0U) {
+        const SpeakerMode fallback_mode =
+            impl_->active_layout != nullptr ? impl_->active_layout->speakers : SpeakerMode::Stereo;
+        return {.frames = 0, .speakers = fallback_mode};
     }
+    return mix_realtime_chunk_impl(out, max_frames);
+}
+
+Server::MixResult Server::mix_realtime_chunk(std::uint64_t token, std::span<Frame> out,
+                                             int max_frames) {
+    if (token == 0U || rt_consumer_token_.load(std::memory_order_acquire) != token) {
+        const SpeakerMode fallback_mode =
+            impl_->active_layout != nullptr ? impl_->active_layout->speakers : SpeakerMode::Stereo;
+        return {.frames = 0, .speakers = fallback_mode};
+    }
+    return mix_realtime_chunk_impl(out, max_frames);
+}
+
+void Server::mix_internal(std::span<Frame> out, bool drain_records, bool real_time_mode) {
     const auto cs = static_cast<std::size_t>(impl_->channels);
     const std::size_t frames = out.size() / cs;
     std::size_t done = 0;
@@ -2594,6 +2772,14 @@ void Server::mix_internal(std::span<Frame> out, bool drain_records, bool real_ti
 }
 
 #ifdef SLASH_AUDIO_TEST_HOOKS
+struct ServerTestHooksAccess {
+    static void set_next_id(Server& server, Server::PlaybackId next_id) noexcept {
+        server.impl_->next_id = next_id;
+    }
+    static std::size_t pending_clip_order_size(const Server& server) noexcept {
+        return server.impl_->pending_clip_order.size();
+    }
+};
 namespace detail {
 void set_server_before_mix_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_server_before_mix_hook = fn;
@@ -2618,6 +2804,12 @@ void set_server_layout_destroy_hook_for_testing(void (*fn)(void*), void* ctx) no
 void set_server_input_release_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_server_input_release_hook = fn;
     g_server_input_release_ctx = ctx;
+}
+void set_server_next_id_for_testing(Server& server, std::uint32_t next_id) noexcept {
+    ServerTestHooksAccess::set_next_id(server, next_id);
+}
+std::size_t server_pending_clip_order_size_for_testing(const Server& server) noexcept {
+    return ServerTestHooksAccess::pending_clip_order_size(server);
 }
 }
 #endif

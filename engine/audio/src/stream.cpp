@@ -445,15 +445,28 @@ public:
                 return;
             }
             const bool was_active = (cur & kActiveBit) != 0U;
-            const std::size_t prime =
-                was_active ? std::min<std::size_t>(kPrimeCap, rings_[slot_of(cur)].available_read())
-                           : std::size_t{0};
+            const std::uint8_t slot = slot_of(cur);
+            if (was_active && !staged_refill_active_[slot].load(std::memory_order_acquire)) {
+                const SpscRing<Frame>& ring = rings_[slot];
+                const std::size_t head = ring.write_cursor();
+                const std::size_t tail = ring.read_cursor();
+                std::size_t p = prime_cursor_[slot].load(std::memory_order_acquire);
+                const std::size_t base = p > tail ? p : tail;
+                const std::size_t unprimed = head > base ? head - base : 0;
+                const std::size_t add = std::min<std::size_t>(kPrimeCap, unprimed);
+                if (add > 0) {
+                    const std::size_t desired = base + add;
+                    while (p < desired &&
+                           !prime_cursor_[slot].compare_exchange_weak(
+                               p, desired, std::memory_order_release, std::memory_order_acquire)) {
+                    }
+                }
+            }
             const std::uint64_t clear_ep = cur >> kClearEpochShift;
             const std::uint64_t start_ep = next_start_epoch(cur);
             const std::uint64_t keep_flags = cur & (kSlotBit | kServerOwnedBit);
-            const std::uint64_t next =
-                (clear_ep << kClearEpochShift) | (start_ep << kStartEpochShift) |
-                (static_cast<std::uint64_t>(prime) << kPrimeFramesShift) | keep_flags | kActiveBit;
+            const std::uint64_t next = (clear_ep << kClearEpochShift) |
+                                       (start_ep << kStartEpochShift) | keep_flags | kActiveBit;
 #ifdef SLASH_AUDIO_TEST_HOOKS
             if (g_generator_start_hook != nullptr) {
                 g_generator_start_hook(g_generator_start_ctx);
@@ -564,16 +577,29 @@ public:
         }
         if (start_ep != applied_start_epoch_) {
             if (!has_staged_refill_) {
-                const std::size_t prime = prime_frames_of(cur);
-                if (prime > 0) {
+                const std::size_t target_prime =
+                    prime_cursor_[pinned_slot_].load(std::memory_order_acquire);
+                std::size_t tail = rings_[pinned_slot_].read_cursor();
+                bool primed_any = false;
+                while (tail < target_prime) {
+                    const std::size_t chunk = std::min<std::size_t>(kPrimeCap, target_prime - tail);
                     priming_ = true;
-                    prime_limit_ = prime;
+                    prime_limit_ = chunk;
                     begin_resample();
                     prime_limit_ = 0;
                     priming_ = false;
-                    consumed_prime_epoch_.store(start_ep, std::memory_order_release);
-                } else {
+                    primed_any = true;
+                    const std::size_t next_tail = rings_[pinned_slot_].read_cursor();
+                    if (next_tail <= tail) {
+                        break;
+                    }
+                    tail = next_tail;
+                }
+                if (!primed_any) {
                     clear_resample_state();
+                } else {
+                    has_staged_refill_ = true;
+                    staged_refill_active_[pinned_slot_].store(true, std::memory_order_release);
                 }
             }
             applied_start_epoch_ = start_ep;
@@ -629,6 +655,8 @@ public:
                                            ? static_cast<std::uint8_t>(slot_of(in_flight) ^ 1U)
                                            : static_cast<std::uint8_t>(slot_of(cur) ^ 1U);
         rings_[next_slot].reset_quiescent();
+        prime_cursor_[next_slot].store(0, std::memory_order_relaxed);
+        staged_refill_active_[next_slot].store(false, std::memory_order_relaxed);
         producer_slot_.store(next_slot, std::memory_order_release);
         for (;;) {
             if ((cur & kActiveBit) != 0U || (cur & kServerRetiredMask) == kServerRetiredMask) {
@@ -660,15 +688,13 @@ protected:
                      : static_cast<std::size_t>(frames);
         const std::size_t got = ring.pop(std::span<Frame>(buffer, want));
         if (priming_) {
-            if (got > 0) {
-                has_staged_refill_ = true;
-            }
             if (got < static_cast<std::size_t>(frames)) {
                 std::fill(buffer + static_cast<std::ptrdiff_t>(got), buffer + frames, Frame{});
             }
             return frames;
         }
         has_staged_refill_ = true;
+        staged_refill_active_[pinned_slot_].store(true, std::memory_order_release);
         if (got < static_cast<std::size_t>(frames)) {
             std::fill(buffer + static_cast<std::ptrdiff_t>(got), buffer + frames, Frame{});
             if (control_.load(std::memory_order_relaxed) == pinned_control_) {
@@ -735,9 +761,6 @@ private:
     static constexpr std::uint64_t kSlotBit = std::uint64_t{1} << 1U;
     static constexpr std::uint64_t kRetiredBit = std::uint64_t{1} << 2U;
     static constexpr std::uint64_t kServerOwnedBit = std::uint64_t{1} << 3U;
-    static constexpr unsigned kPrimeFramesShift = 4U;
-    static constexpr unsigned kPrimeFramesBits = 8U;
-    static constexpr std::uint64_t kPrimeFramesMask = (std::uint64_t{1} << kPrimeFramesBits) - 1U;
     static constexpr std::uint64_t kServerRetiredMask = kServerOwnedBit | kRetiredBit;
     static constexpr unsigned kStartEpochShift = 12U;
     static constexpr unsigned kStartEpochBits = 20U;
@@ -753,10 +776,6 @@ private:
 
     [[nodiscard]] static constexpr std::uint8_t slot_of(std::uint64_t control) noexcept {
         return (control & kSlotBit) != 0U ? std::uint8_t{1} : std::uint8_t{0};
-    }
-
-    [[nodiscard]] static constexpr std::size_t prime_frames_of(std::uint64_t control) noexcept {
-        return static_cast<std::size_t>((control >> kPrimeFramesShift) & kPrimeFramesMask);
     }
 
     [[nodiscard]] static constexpr std::uint64_t pos_epoch_of(std::uint64_t control) noexcept {
@@ -787,20 +806,23 @@ private:
     }
 
     [[nodiscard]] int space_left() const {
-        const std::uint64_t cur = control_.load(std::memory_order_acquire);
-        std::size_t used = producer_ring().available_read();
-        const std::size_t prime = prime_frames_of(cur);
-        const std::uint64_t start_ep = skips_epoch_of(cur);
-        if (prime > 0 && consumed_prime_epoch_.load(std::memory_order_acquire) != start_ep) {
-            used = used > prime ? used - prime : 0;
-        }
-        return used >= max_frames_ ? 0 : static_cast<int>(max_frames_ - used);
+        const std::uint8_t slot = producer_slot_.load(std::memory_order_acquire);
+        const SpscRing<Frame>& ring = rings_[slot];
+        const std::size_t head = ring.write_cursor();
+        const std::size_t tail = ring.read_cursor();
+        const std::size_t prime_cur = prime_cursor_[slot].load(std::memory_order_acquire);
+        const std::size_t effective_tail = prime_cur > tail ? prime_cur : tail;
+        const std::size_t used = head > effective_tail ? head - effective_tail : 0;
+        const std::size_t logical_free = used >= max_frames_ ? 0 : (max_frames_ - used);
+        const std::size_t phys_free = ring.available_write();
+        return static_cast<int>(std::min(logical_free, phys_free));
     }
 
     std::size_t max_frames_ = 0;
     std::array<SpscRing<Frame>, 2> rings_;
+    std::array<std::atomic<std::size_t>, 2> prime_cursor_{};
+    std::array<std::atomic<bool>, 2> staged_refill_active_{};
     std::atomic<std::uint64_t> control_{0};
-    std::atomic<std::uint64_t> consumed_prime_epoch_{0};
     std::atomic<std::uint64_t> mixer_guard_{0};
     std::atomic<std::uint8_t> producer_slot_{0};
     std::atomic<std::uint64_t> pos_seq_{0};
@@ -1008,25 +1030,7 @@ public:
             return;
         }
         active_.store(false, std::memory_order_release);
-        PolyCommand cmd;
-        while (cmd_queue_.try_pop(cmd)) {
-            delete cmd.child;
-        }
-        for (std::size_t i = 0; i < polyphony_; ++i) {
-            delete rt_slots_[i].child;
-            rt_slots_[i] = {};
-            main_slots_[i] = {};
-            shared_slots_[i].published.store(0, std::memory_order_release);
-            shared_slots_[i].stop_id.store(0, std::memory_order_release);
-        }
-        for (PolyChild* child : pending_retire_) {
-            delete child;
-        }
-        pending_retire_.clear();
-        PolyChild* retired = nullptr;
-        while (retire_queue_.try_pop(retired)) {
-            delete retired;
-        }
+        reset_epoch_.fetch_add(1U, std::memory_order_acq_rel);
     }
 
     [[nodiscard]] bool is_playing() const override {
@@ -1038,9 +1042,18 @@ public:
 
     int mix(Frame* buffer, float rate_scale, int frames) override {
         flush_pending_retire();
+        const std::uint64_t cur_epoch = reset_epoch_.load(std::memory_order_acquire);
+        if (cur_epoch != applied_reset_epoch_) {
+            for (std::size_t si = 0; si < polyphony_; ++si) {
+                if (rt_slots_[si].child != nullptr || rt_slots_[si].active) {
+                    retire_rt_slot(si);
+                }
+            }
+            applied_reset_epoch_ = cur_epoch;
+        }
         PolyCommand cmd;
         while (cmd_queue_.try_pop(cmd)) {
-            if (cmd.child == nullptr || cmd.slot >= polyphony_) {
+            if (cmd.child == nullptr || cmd.slot >= polyphony_ || cmd.epoch < cur_epoch) {
                 if (cmd.child != nullptr) {
                     emit_retire(cmd.child);
                 }
@@ -1118,6 +1131,7 @@ public:
         if (stream == nullptr) {
             return kInvalidId;
         }
+        const std::uint64_t cur_epoch = reset_epoch_.load(std::memory_order_acquire);
         for (std::size_t i = 0; i < polyphony_; ++i) {
             MainSlot& slot = main_slots_[i];
             if (slot.in_use) {
@@ -1136,10 +1150,12 @@ public:
             shared_slots_[i].volume_db.store(volume_db, std::memory_order_relaxed);
             shared_slots_[i].pitch_scale.store(pitch_scale, std::memory_order_relaxed);
             shared_slots_[i].stop_id.store(0, std::memory_order_release);
+            shared_slots_[i].epoch.store(cur_epoch, std::memory_order_release);
             shared_slots_[i].published.store(pack_status(id, true), std::memory_order_release);
             PolyChild* raw = child.release();
             if (!cmd_queue_.try_push({.slot = static_cast<std::uint32_t>(i),
                                       .id = id,
+                                      .epoch = cur_epoch,
                                       .play_offset = from_seconds,
                                       .child = raw})) {
                 shared_slots_[i].published.store(0, std::memory_order_release);
@@ -1147,6 +1163,7 @@ public:
                 return kInvalidId;
             }
             slot.id = id;
+            slot.epoch = cur_epoch;
             slot.in_use = true;
             return (static_cast<StreamId>(i) << kIndexShift) | static_cast<StreamId>(id);
         }
@@ -1168,7 +1185,7 @@ public:
     }
 
     [[nodiscard]] bool is_stream_playing(StreamId id) const override {
-        if (id < 0) {
+        if (id < 0 || !active_.load(std::memory_order_acquire)) {
             return false;
         }
         const auto bits = static_cast<std::uint64_t>(id);
@@ -1176,9 +1193,11 @@ public:
         if (index >= polyphony_) {
             return false;
         }
-        const std::uint64_t pub = shared_slots_[static_cast<std::size_t>(index)].published.load(
-            std::memory_order_acquire);
-        return unpack_active(pub) &&
+        const auto& shared = shared_slots_[static_cast<std::size_t>(index)];
+        const std::uint64_t pub = shared.published.load(std::memory_order_acquire);
+        const std::uint64_t pub_ep = shared.epoch.load(std::memory_order_acquire);
+        const std::uint64_t cur_ep = reset_epoch_.load(std::memory_order_acquire);
+        return pub_ep == cur_ep && unpack_active(pub) &&
                unpack_id(pub) == static_cast<std::uint32_t>(bits & 0xFFFFFFFFU);
     }
 
@@ -1190,9 +1209,15 @@ public:
     }
 
     [[nodiscard]] int streams_playing() const override {
+        if (!active_.load(std::memory_order_acquire)) {
+            return 0;
+        }
+        const std::uint64_t cur_ep = reset_epoch_.load(std::memory_order_acquire);
         int count = 0;
         for (std::size_t i = 0; i < polyphony_; ++i) {
-            if (unpack_active(shared_slots_[i].published.load(std::memory_order_acquire))) {
+            const std::uint64_t pub = shared_slots_[i].published.load(std::memory_order_acquire);
+            const std::uint64_t pub_ep = shared_slots_[i].epoch.load(std::memory_order_acquire);
+            if (pub_ep == cur_ep && unpack_active(pub)) {
                 ++count;
             }
         }
@@ -1215,12 +1240,14 @@ private:
     struct PolyCommand {
         std::uint32_t slot = 0;
         std::uint32_t id = 0;
+        std::uint64_t epoch = 0;
         double play_offset = 0.0;
         PolyChild* child = nullptr;
     };
 
     struct MainSlot {
         std::uint32_t id = 0;
+        std::uint64_t epoch = 0;
         bool in_use = false;
     };
 
@@ -1234,6 +1261,7 @@ private:
 
     struct SharedSlot {
         std::atomic<std::uint64_t> published{0};
+        std::atomic<std::uint64_t> epoch{0};
         std::atomic<std::uint32_t> stop_id{0};
         std::atomic<float> volume_db{0.0F};
         std::atomic<float> pitch_scale{1.0F};
@@ -1276,7 +1304,10 @@ private:
         slot.active = false;
         slot.pending_play = false;
         slot.id = 0;
-        shared_slots_[index].published.store(pack_status(id, false), std::memory_order_release);
+        std::uint64_t expected = pack_status(id, true);
+        static_cast<void>(shared_slots_[index].published.compare_exchange_strong(
+            expected, pack_status(id, false), std::memory_order_release,
+            std::memory_order_relaxed));
         if (dead != nullptr) {
             emit_retire(dead);
         }
@@ -1289,13 +1320,14 @@ private:
                 main_slots_[dead->slot].id == dead->id) {
                 main_slots_[dead->slot].in_use = false;
                 main_slots_[dead->slot].id = 0;
+                main_slots_[dead->slot].epoch = 0;
             }
             delete dead;
         }
     }
 
     [[nodiscard]] std::optional<std::size_t> main_slot_of(StreamId id) const {
-        if (id < 0) {
+        if (id < 0 || !active_.load(std::memory_order_acquire)) {
             return std::nullopt;
         }
         const auto bits = static_cast<std::uint64_t>(id);
@@ -1305,6 +1337,7 @@ private:
         }
         const auto idx = static_cast<std::size_t>(index);
         if (!main_slots_[idx].in_use ||
+            main_slots_[idx].epoch != reset_epoch_.load(std::memory_order_acquire) ||
             main_slots_[idx].id != static_cast<std::uint32_t>(bits & 0xFFFFFFFFU)) {
             return std::nullopt;
         }
@@ -1322,6 +1355,8 @@ private:
     int mix_rate_;
     std::uint32_t random_;
     std::uint32_t id_counter_ = 1;
+    std::uint64_t applied_reset_epoch_ = 0;
+    std::atomic<std::uint64_t> reset_epoch_{0};
     std::atomic<bool> active_{false};
 };
 

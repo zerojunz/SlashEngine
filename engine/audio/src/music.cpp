@@ -181,7 +181,7 @@ public:
           playbacks_(instantiate_all(streams_, mix_rate, random_)), play_order_(streams_.size()) {}
 
     void start(double from_seconds) override {
-        if (active_) {
+        if (active_.load(std::memory_order_acquire)) {
             stop();
         }
         from_seconds = std::max(0.0, from_seconds);
@@ -212,22 +212,26 @@ public:
         }
         current().start(play_ofs);
         fade_index_ = -1;
-        loops_ = 0;
-        offset_ = from_seconds;
-        active_ = true;
+        loops_.store(0, std::memory_order_relaxed);
+        offset_.store(from_seconds, std::memory_order_relaxed);
+        active_.store(true, std::memory_order_release);
         record(play_order_[static_cast<std::size_t>(play_index_)], -1);
     }
 
     void stop() override {
-        active_ = false;
+        active_.store(false, std::memory_order_release);
         for (const auto& playback : playbacks_) {
             playback->stop();
         }
     }
 
-    [[nodiscard]] bool is_playing() const override { return active_; }
-    [[nodiscard]] double position() const override { return offset_; }
-    [[nodiscard]] int loop_count() const override { return loops_; }
+    [[nodiscard]] bool is_playing() const override {
+        return active_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] double position() const override {
+        return offset_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] int loop_count() const override { return loops_.load(std::memory_order_relaxed); }
 
     void take_clip_changes(std::vector<ClipChange>& changes) override {
         const auto name = [&](int i) {
@@ -244,7 +248,7 @@ public:
     }
 
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
-        if (!active_) {
+        if (!active_.load(std::memory_order_acquire)) {
             return 0;
         }
         const double time_dec = 1.0 / mix_rate_;
@@ -257,7 +261,8 @@ public:
                 static_cast<void>(playbacks_[static_cast<std::size_t>(fade_index_)]->mix(
                     fade_buffer_.data(), 1.0F, to_mix));
             }
-            offset_ += time_dec * to_mix;
+            offset_.store(offset_.load(std::memory_order_relaxed) + time_dec * to_mix,
+                          std::memory_order_relaxed);
             for (int i = 0; i < to_mix; ++i) {
                 Frame out = mix_buffer_[static_cast<std::size_t>(i)];
                 stream_todo_ -= time_dec;
@@ -309,13 +314,13 @@ private:
         ++play_index_;
         if (play_index_ >= static_cast<int>(streams_.size())) {
             if (!loop_) {
-                active_ = false;
+                active_.store(false, std::memory_order_release);
                 return false;
             }
             update_order();
             play_index_ = 0;
-            ++loops_;
-            offset_ = (1.0 / mix_rate_) * (to_mix - i);
+            loops_.store(loops_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+            offset_.store((1.0 / mix_rate_) * (to_mix - i), std::memory_order_relaxed);
         }
         const int idx = play_order_[static_cast<std::size_t>(play_index_)];
         bool restart = true;
@@ -356,9 +361,9 @@ private:
     int fade_index_ = -1;
     double fade_volume_ = 1.0;
     double stream_todo_ = 0.0;
-    double offset_ = 0.0;
-    int loops_ = 0;
-    bool active_ = false;
+    std::atomic<double> offset_{0.0};
+    std::atomic<int> loops_{0};
+    std::atomic<bool> active_{false};
     LatestEventRing<kMaxChanges> changes_;
 };
 
@@ -647,7 +652,7 @@ public:
         playback_current_ = -1;
         queued_ = -1;
         claiming_switch_ = false;
-        claimed_clip_ = -1;
+        claimed_clip_.store(-1, std::memory_order_seq_cst);
         publish_query_state();
     }
 
@@ -664,32 +669,27 @@ public:
         std::uint64_t mail = switch_mailbox_.load(std::memory_order_acquire);
         if (mail != 0U && (mail & kMailClaimedBit) == 0U) {
             claiming_switch_ = true;
-            claimed_clip_ = -1;
+            claimed_clip_.store(-1, std::memory_order_seq_cst);
             publish_query_state();
 #ifdef SLASH_AUDIO_TEST_HOOKS
             if (g_interactive_before_exchange_hook != nullptr) {
                 g_interactive_before_exchange_hook(g_interactive_before_exchange_ctx);
             }
 #endif
-            bool claimed = false;
             mail = switch_mailbox_.load(std::memory_order_seq_cst);
-            while (mail != 0U && (mail & kMailClaimedBit) == 0U) {
-                if (switch_mailbox_.compare_exchange_weak(mail, mail | kMailClaimedBit,
-                                                          std::memory_order_seq_cst,
-                                                          std::memory_order_seq_cst)) {
-                    claimed = true;
-                    break;
-                }
-            }
+            const bool claimed = mail != 0U && (mail & kMailClaimedBit) == 0U &&
+                                 switch_mailbox_.compare_exchange_strong(
+                                     mail, mail | kMailClaimedBit, std::memory_order_seq_cst,
+                                     std::memory_order_seq_cst);
             if (claimed) {
                 const std::uint64_t claimed_word = mail | kMailClaimedBit;
                 const int req = mail_clip_index(mail);
+                claimed_clip_.store(req, std::memory_order_seq_cst);
 #ifdef SLASH_AUDIO_TEST_HOOKS
                 if (g_interactive_before_publish_claim_hook != nullptr) {
                     g_interactive_before_publish_claim_hook(g_interactive_before_publish_claim_ctx);
                 }
 #endif
-                claimed_clip_ = req;
                 publish_query_state();
 #ifdef SLASH_AUDIO_TEST_HOOKS
                 if (g_interactive_exchange_hook != nullptr) {
@@ -698,13 +698,21 @@ public:
 #endif
                 if (req >= 0 && req != heading()) {
                     queue(req, false);
+                } else {
+                    claimed_clip_.store(-1, std::memory_order_seq_cst);
                 }
                 std::uint64_t expected = claimed_word;
                 static_cast<void>(switch_mailbox_.compare_exchange_strong(
                     expected, 0U, std::memory_order_seq_cst, std::memory_order_seq_cst));
+                const std::uint64_t succ =
+                    successor_mailbox_.exchange(0U, std::memory_order_seq_cst);
+                if (succ != 0U) {
+                    std::uint64_t zero = 0U;
+                    static_cast<void>(switch_mailbox_.compare_exchange_strong(
+                        zero, succ, std::memory_order_seq_cst, std::memory_order_seq_cst));
+                }
             }
             claiming_switch_ = false;
-            claimed_clip_ = -1;
             publish_query_state();
         }
         if (!active_.load(std::memory_order_acquire)) {
@@ -726,6 +734,7 @@ public:
         }
         const std::string& clip = value.as_string();
         if (clip.empty()) {
+            successor_mailbox_.store(0U, std::memory_order_seq_cst);
             std::uint64_t mail = switch_mailbox_.load(std::memory_order_acquire);
             if (mail != 0U && (mail & kMailClaimedBit) == 0U) {
                 static_cast<void>(switch_mailbox_.compare_exchange_strong(
@@ -748,6 +757,25 @@ public:
                         g_interactive_ctrl_hook(g_interactive_ctrl_ctx);
                     }
 #endif
+                    if ((mail & kMailClaimedBit) != 0U) {
+                        const std::uint32_t ver = next_req_version();
+                        const std::uint64_t next_word =
+                            pack_switch_mail(ver, static_cast<std::uint32_t>(i + 2));
+                        successor_mailbox_.store(next_word, std::memory_order_seq_cst);
+                        const std::uint64_t recheck =
+                            switch_mailbox_.load(std::memory_order_seq_cst);
+                        if ((recheck & kMailClaimedBit) == 0U) {
+                            const std::uint64_t succ =
+                                successor_mailbox_.exchange(0U, std::memory_order_seq_cst);
+                            if (succ != 0U) {
+                                std::uint64_t zero = 0U;
+                                static_cast<void>(switch_mailbox_.compare_exchange_strong(
+                                    zero, succ, std::memory_order_seq_cst,
+                                    std::memory_order_seq_cst));
+                            }
+                        }
+                        return;
+                    }
                     if (unpack_query_in_flight(qs)) {
                         const std::uint32_t ver = next_req_version();
                         switch_mailbox_.store(
@@ -756,14 +784,8 @@ public:
                         return;
                     }
                     if (i == query_heading(qs)) {
+                        successor_mailbox_.store(0U, std::memory_order_seq_cst);
                         if (mail == 0U) {
-                            return;
-                        }
-                        if ((mail & kMailClaimedBit) != 0U) {
-                            const std::uint32_t ver = next_req_version();
-                            switch_mailbox_.store(
-                                pack_switch_mail(ver, static_cast<std::uint32_t>(i + 2)),
-                                std::memory_order_seq_cst);
                             return;
                         }
                         if (switch_mailbox_.compare_exchange_strong(
@@ -772,6 +794,7 @@ public:
                         }
                         continue;
                     }
+                    successor_mailbox_.store(0U, std::memory_order_seq_cst);
                     const std::uint32_t ver = next_req_version();
                     switch_mailbox_.store(pack_switch_mail(ver, static_cast<std::uint32_t>(i + 2)),
                                           std::memory_order_seq_cst);
@@ -785,8 +808,18 @@ public:
         if (name != "switch_to_clip") {
             return {};
         }
+        const std::uint64_t succ = successor_mailbox_.load(std::memory_order_seq_cst);
+        if (succ != 0U) {
+            const std::uint32_t code = mail_code(succ);
+            if (code == 1U) {
+                return {""};
+            }
+            const auto idx = static_cast<int>(code - 2U);
+            return idx >= 0 && idx < clip_count()
+                       ? json::Value(stream_->clips[static_cast<std::size_t>(idx)].name)
+                       : json::Value("");
+        }
         const std::uint64_t mail = switch_mailbox_.load(std::memory_order_seq_cst);
-        const std::uint64_t qs = query_state_.load(std::memory_order_seq_cst);
         if (mail != 0U) {
             const std::uint32_t code = mail_code(mail);
             if (code == 1U) {
@@ -797,9 +830,14 @@ public:
                        ? json::Value(stream_->clips[static_cast<std::size_t>(idx)].name)
                        : json::Value("");
         }
-        const int claimed = unpack_query_claimed_clip(qs);
+        const int claimed = claimed_clip_.load(std::memory_order_seq_cst);
         if (claimed >= 0 && claimed < clip_count()) {
             return {stream_->clips[static_cast<std::size_t>(claimed)].name};
+        }
+        const std::uint64_t qs = query_state_.load(std::memory_order_seq_cst);
+        const int qs_claimed = unpack_query_claimed_clip(qs);
+        if (qs_claimed >= 0 && qs_claimed < clip_count()) {
+            return {stream_->clips[static_cast<std::size_t>(qs_claimed)].name};
         }
         const int clip = query_heading(qs);
         return clip >= 0 && clip < clip_count()
@@ -871,9 +909,9 @@ private:
     }
     [[nodiscard]] int heading() const { return queued_ != -1 ? queued_ : playback_current_; }
     void publish_query_state() noexcept {
-        query_state_.store(
-            pack_query_state(playback_current_, queued_, claiming_switch_, claimed_clip_),
-            std::memory_order_seq_cst);
+        query_state_.store(pack_query_state(playback_current_, queued_, claiming_switch_,
+                                            claimed_clip_.load(std::memory_order_relaxed)),
+                           std::memory_order_seq_cst);
     }
     [[nodiscard]] std::uint32_t next_req_version() noexcept {
         std::uint32_t ver =
@@ -889,7 +927,6 @@ private:
             return;
         }
         queued_ = to_clip;
-        claimed_clip_ = -1;
         if (playback_current_ == -1) {
             State& start_state = state(to_clip);
             start_state.active = true;
@@ -901,6 +938,7 @@ private:
             start_state.playback->start(0);
             playback_current_ = to_clip;
             publish_query_state();
+            claimed_clip_.store(-1, std::memory_order_seq_cst);
             const StreamFile::Clip& clip = clip_at(to_clip);
             if (clip.auto_advance == AutoAdvance::Enabled && clip.next_clip >= 0 &&
                 clip.next_clip < clip_count() && clip.next_clip != to_clip) {
@@ -909,6 +947,7 @@ private:
             return;
         }
         publish_query_state();
+        claimed_clip_.store(-1, std::memory_order_seq_cst);
 
         for (int i = 0; i < clip_count(); ++i) {
             if (i == playback_current_ || i == to_clip) {
@@ -1188,12 +1227,13 @@ private:
     int playback_current_ = -1;
     int queued_ = -1;
     bool claiming_switch_ = false;
-    int claimed_clip_ = -1;
+    std::atomic<std::int32_t> claimed_clip_{-1};
     std::atomic<std::uint64_t> query_state_{pack_query_state(-1, -1)};
     std::atomic<bool> active_{false};
     int return_memory_ = -1;
     std::atomic<std::uint32_t> req_version_{0};
     std::atomic<std::uint64_t> switch_mailbox_{0};
+    std::atomic<std::uint64_t> successor_mailbox_{0};
     std::int64_t mixed_frames_ = 0;
     LatestEventRing<kMaxChanges> changes_;
 };

@@ -315,11 +315,17 @@ public:
     static constexpr std::size_t kMaxInFlightLayouts = 64;
     static constexpr std::size_t kMaxCommandsPerStep = 256;
 
-    enum class VoiceState : std::uint8_t { Inactive, Active, Paused, Stopping, Finished };
+    enum class VoiceState : std::uint8_t { Inactive, Active, Paused, Stopping, Retiring, Finished };
 
     struct MixResult {
         std::size_t frames = 0;
         SpeakerMode speakers = SpeakerMode::Stereo;
+    };
+
+    struct HistoryBlockResult {
+        std::size_t frames = 0;
+        int channels = 0;
+        bool gap = false;
     };
 
     explicit Server(int mix_rate, SpeakerMode speakers = SpeakerMode::Stereo);
@@ -333,14 +339,14 @@ public:
     [[nodiscard]] bool real_time() const noexcept {
         return real_time_.load(std::memory_order_acquire);
     }
-    bool try_bind_consumer();
-    void unbind_consumer();
+    [[nodiscard]] std::uint64_t bind_consumer();
+    bool unbind_consumer(std::uint64_t token);
     [[nodiscard]] bool consumer_bound() const noexcept {
-        return rt_bound_.load(std::memory_order_acquire);
+        return rt_consumer_token_.load(std::memory_order_acquire) != 0;
     }
-    void set_history_seconds(double seconds);
+    bool set_history_seconds(double seconds);
     void pump_events();
-    [[nodiscard]] std::size_t drain_bus_history(int bus, int channel, std::span<Frame> out);
+    [[nodiscard]] HistoryBlockResult drain_bus_history_block(int bus, std::span<Frame> out);
     [[nodiscard]] std::size_t retired_voice_count() const noexcept;
     [[nodiscard]] std::size_t retired_layout_count() const noexcept;
     [[nodiscard]] std::size_t in_flight_layout_count() const noexcept;
@@ -387,7 +393,9 @@ public:
 
     void mix(std::span<Frame> out);
     void mix_realtime(std::span<Frame> out);
-    [[nodiscard]] MixResult mix_realtime_chunk(std::span<Frame> out);
+    [[nodiscard]] MixResult mix_realtime_chunk(std::span<Frame> out, int max_frames = -1);
+    [[nodiscard]] MixResult mix_realtime_chunk(std::uint64_t token, std::span<Frame> out,
+                                               int max_frames = -1);
     [[nodiscard]] std::uint64_t mixed_frames() const noexcept {
         return mixed_frames_.load(std::memory_order_relaxed);
     }
@@ -424,6 +432,7 @@ public:
 
 private:
     friend struct AudioRtTestAccess;
+    friend struct ServerTestHooksAccess;
 
     struct InputSlot {
         std::atomic<std::uint64_t> tag{0};
@@ -451,6 +460,7 @@ private:
     };
 
     bool set_real_time_impl(bool enabled);
+    [[nodiscard]] MixResult mix_realtime_chunk_impl(std::span<Frame> out, int max_frames);
     void mix_internal(std::span<Frame> out, bool drain_records, bool real_time_mode);
 
     struct Impl;
@@ -458,7 +468,8 @@ private:
     int mix_rate_;
     std::atomic<SpeakerMode> speakers_;
     std::atomic<bool> real_time_{false};
-    std::atomic<bool> rt_bound_{false};
+    std::atomic<std::uint64_t> rt_consumer_token_{0};
+    std::atomic<std::uint64_t> next_consumer_token_{1};
     BusLayout layout_;
     std::atomic<std::uint64_t> mixed_frames_{0};
     BusListener bus_listener_;
@@ -646,9 +657,13 @@ private:
     SdlOutput() = default;
     static void audio_callback(void* userdata, SDL_AudioStream* stream, int additional_amount,
                                int total_amount);
+#ifdef SLASH_AUDIO_TEST_HOOKS
+    friend struct SdlTestHooksAccess;
+#endif
 
     void* stream_ = nullptr;
     Server* server_ = nullptr;
+    std::uint64_t consumer_token_ = 0;
     int latency_frames_ = 0;
     SpeakerMode device_speakers_ = SpeakerMode::Stereo;
     SpeakerMode stream_speakers_ = SpeakerMode::Stereo;

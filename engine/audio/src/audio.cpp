@@ -216,6 +216,16 @@ struct State {
     double carry = 0.0;
     std::vector<Frame> out;
     mutable std::vector<std::vector<History>> history;
+    bool speaker_dirty = false;
+    bool channel_disable_dirty = false;
+    bool history_dirty = false;
+    bool default_layout_dirty = false;
+    std::optional<float> applied_output_latency;
+    struct PendingBusRestore {
+        int bus = 0;
+        BusSettings settings;
+    };
+    std::vector<PendingBusRestore> pending_bus_restore;
 
     InputDevice* input_device = nullptr;
     bool device_tried = false;
@@ -281,12 +291,82 @@ struct State {
         }
     }
 
+    [[nodiscard]] bool has_pending_settings() const noexcept {
+        return speaker_dirty || channel_disable_dirty || history_dirty || default_layout_dirty ||
+               !pending_bus_restore.empty();
+    }
+
+    void retry_pending_settings() {
+        if (!server) {
+            return;
+        }
+        if (speaker_dirty) {
+            if (server->set_speaker_mode(speakers())) {
+                speaker_dirty = false;
+                reset_history();
+            }
+        }
+        if (channel_disable_dirty) {
+            if (server->set_channel_disable(settings.channel_disable_threshold_db,
+                                            settings.channel_disable_time)) {
+                channel_disable_dirty = false;
+            }
+        }
+        if (history_dirty) {
+            if (server->set_history_seconds(settings.history_seconds)) {
+                history_dirty = false;
+                reset_history();
+            }
+        }
+        if (default_layout_dirty && settings.bus_layout.empty()) {
+            if (server->set_layout(default_bus_layout())) {
+                default_layout_dirty = false;
+                reset_history();
+            }
+        }
+        if (!pending_bus_restore.empty()) {
+            const std::vector<BusSettings>& now = server->layout().buses;
+            std::erase_if(pending_bus_restore, [&](const PendingBusRestore& item) {
+                if (item.bus < 0 || static_cast<std::size_t>(item.bus) >= now.size()) {
+                    return true;
+                }
+                const auto bi = static_cast<std::size_t>(item.bus);
+                bool ok = true;
+                if (now[bi].volume_db != item.settings.volume_db) {
+                    ok = server->set_bus_volume_db(item.bus, item.settings.volume_db) && ok;
+                }
+                if (now[bi].mute != item.settings.mute) {
+                    ok = server->set_bus_mute(item.bus, item.settings.mute) && ok;
+                }
+                if (now[bi].solo != item.settings.solo) {
+                    ok = server->set_bus_solo(item.bus, item.settings.solo) && ok;
+                }
+                if (now[bi].bypass_effects != item.settings.bypass_effects) {
+                    ok = server->set_bus_bypass_effects(item.bus, item.settings.bypass_effects) &&
+                         ok;
+                }
+                for (std::size_t e = 0;
+                     e < now[bi].effects.size() && e < item.settings.effects.size(); ++e) {
+                    if (now[bi].effects[e].enabled != item.settings.effects[e].enabled) {
+                        ok = server->set_bus_effect_enabled(item.bus, static_cast<int>(e),
+                                                            item.settings.effects[e].enabled) &&
+                             ok;
+                    }
+                }
+                return ok;
+            });
+        }
+    }
+
     void apply_settings() {
         const bool replace_server = !server || server->mix_rate() != settings.mix_rate;
+        const bool reopen_output =
+            replace_server || (applied_output_latency.has_value() &&
+                               *applied_output_latency != settings.output_latency);
+        if (reopen_output && server && output_binding.before_replace) {
+            output_binding.before_replace();
+        }
         if (replace_server) {
-            if (server && output_binding.before_replace) {
-                output_binding.before_replace();
-            }
             server = std::make_unique<Server>(std::max(settings.mix_rate, 8000), speakers());
             for (auto& [key, player] : players) {
                 player.voices.clear();
@@ -297,18 +377,21 @@ struct State {
                 video.playback.reset();
             }
             carry = 0.0;
+            pending_bus_restore.clear();
         }
-        static_cast<void>(server->set_speaker_mode(speakers()));
+        speaker_dirty = !server->set_speaker_mode(speakers());
         layout = {};
         layout_version = 0;
         layout_error.clear();
         server->set_input_enabled(settings.enable_input);
-        static_cast<void>(server->set_channel_disable(settings.channel_disable_threshold_db,
-                                                      settings.channel_disable_time));
-        server->set_history_seconds(settings.history_seconds);
-        static_cast<void>(server->set_layout(default_bus_layout()));
+        channel_disable_dirty = !server->set_channel_disable(settings.channel_disable_threshold_db,
+                                                             settings.channel_disable_time);
+        history_dirty = !server->set_history_seconds(settings.history_seconds);
+        default_layout_dirty = !server->set_layout(default_bus_layout());
         refresh_layout();
-        reset_history();
+        if (!speaker_dirty && !history_dirty && !default_layout_dirty) {
+            reset_history();
+        }
         server->set_bus_listener(
             settings.history_seconds > 0
                 ? Server::BusListener([this](int bus, int channel, std::span<const Frame> frames) {
@@ -321,7 +404,8 @@ struct State {
                       }
                   })
                 : Server::BusListener{});
-        if (replace_server && output_binding.after_replace) {
+        applied_output_latency = settings.output_latency;
+        if (reopen_output && output_binding.after_replace) {
             output_binding.after_replace(*server);
         }
     }
@@ -330,16 +414,26 @@ struct State {
         if (settings.history_seconds <= 0.0 || !server || !server->real_time()) {
             return;
         }
-        std::array<Frame, Server::kMixStep> chunk{};
+        std::array<Frame, static_cast<std::size_t>(kMaxChannels) * Server::kMixStep> block{};
         for (std::size_t b = 0; b < history.size(); ++b) {
-            for (std::size_t ch = 0; ch < history[b].size(); ++ch) {
-                for (;;) {
-                    const std::size_t got =
-                        server->drain_bus_history(static_cast<int>(b), static_cast<int>(ch), chunk);
-                    if (got == 0) {
-                        break;
+            for (;;) {
+                const Server::HistoryBlockResult res =
+                    server->drain_bus_history_block(static_cast<int>(b), block);
+                if (res.gap) {
+                    for (History& ch : history[b]) {
+                        ch.next = 0;
+                        ch.filled = 0;
                     }
-                    history[b][ch].push(std::span<const Frame>(chunk.data(), got), 0);
+                }
+                if (res.frames == 0 || res.channels <= 0) {
+                    break;
+                }
+                const auto ch_count = std::min<std::size_t>(static_cast<std::size_t>(res.channels),
+                                                            history[b].size());
+                for (std::size_t ch = 0; ch < ch_count; ++ch) {
+                    const Frame* src =
+                        block.data() + (ch * static_cast<std::size_t>(Server::kMixStep));
+                    history[b][ch].push(std::span<const Frame>(src, res.frames), 0);
                 }
             }
         }
@@ -438,11 +532,9 @@ PolyphonicPlayback* track_voice(State& state, PlayerState& player, const T& comp
         if (voice != nullptr && (voice->polyphony() == polyphony || voice->streams_playing() > 0)) {
             return voice;
         }
-        if (voice != nullptr) {
-            state.server->stop(*player.track_voice);
-        }
-        player.track_voice.reset();
     }
+    const bool had_old_track = player.track_voice.has_value();
+    const Server::PlaybackId old_track_id = player.track_voice.value_or(0);
     if (player.track_stream == nullptr || player.track_polyphony != polyphony) {
         StreamFile settings;
         settings.kind = StreamFile::Kind::Polyphonic;
@@ -455,7 +547,15 @@ PolyphonicPlayback* track_voice(State& state, PlayerState& player, const T& comp
     const Server::PlaybackId id = state.server->start(
         std::move(playback), player.bus, player.volume, 0.0, player.pitch, component.stream_paused);
     if (id == 0) {
+        if (had_old_track) {
+            if (Playback* old_pb = state.server->playback(old_track_id); old_pb != nullptr) {
+                return old_pb->polyphonic();
+            }
+        }
         return nullptr;
+    }
+    if (had_old_track) {
+        state.server->stop(old_track_id);
     }
     state.server->set_bus_volumes(id, player.mix);
     if (player.highshelf != 0.0F) {
@@ -1029,11 +1129,11 @@ void place(State& state, world::World& world, const Hearing& hearing,
 }
 
 template <typename T>
-void start_voice(State& state, PlayerState& player, const T& component, std::string_view key,
+bool start_voice(State& state, PlayerState& player, const T& component, std::string_view key,
                  double from_seconds) {
     if (component.stream.empty()) {
         player.error.clear();
-        return;
+        return false;
     }
     std::string error;
     const std::shared_ptr<const Stream> stream = state.stream_for(component.stream, error);
@@ -1043,10 +1143,7 @@ void start_voice(State& state, PlayerState& player, const T& component, std::str
     }
     player.error = error;
     if (stream == nullptr) {
-        return;
-    }
-    if (stream->is_monophonic()) {
-        stop_all(*state.server, player);
+        return false;
     }
     auto playback = stream->instantiate(state.server->mix_rate(), seed_of(key, ++player.plays));
     for (const auto& [name, value] : component.parameters) {
@@ -1056,7 +1153,10 @@ void start_voice(State& state, PlayerState& player, const T& component, std::str
         state.server->start(std::move(playback), player.bus, player.volume,
                             std::max(from_seconds, 0.0), player.pitch, component.stream_paused);
     if (id == 0) {
-        return;
+        return false;
+    }
+    if (stream->is_monophonic()) {
+        stop_all(*state.server, player);
     }
     if (player.highshelf != 0.0F) {
         state.server->set_highshelf(id, player.highshelf, player.cutoff_hz);
@@ -1066,6 +1166,7 @@ void start_voice(State& state, PlayerState& player, const T& component, std::str
         state.server->stop(player.voices.front());
         player.voices.erase(player.voices.begin());
     }
+    return true;
 }
 
 template <typename T>
@@ -1117,10 +1218,38 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
             player.paused = component.stream_paused;
             play_now = component.autoplay || component.playing;
         } else if (component.stream != player.stream_path) {
-            stop_all(*state.server, player);
-            player.stream_path = component.stream;
-            player.error.clear();
-            play_now = component.playing;
+            if (component.playing && !component.stream.empty() && !player.voices.empty()) {
+                std::string next_error;
+                const std::shared_ptr<const Stream> next_stream =
+                    state.stream_for(component.stream, next_error);
+                if (next_stream != nullptr) {
+                    const std::string prev_stream = player.stream_path;
+                    player.stream_path = component.stream;
+                    player.error.clear();
+                    auto old_voices = player.voices;
+                    if (start_voice(state, player, component, key, 0.0)) {
+                        for (const Server::PlaybackId old_id : old_voices) {
+                            if (old_id != player.voices.back()) {
+                                state.server->stop(old_id);
+                                std::erase(player.voices, old_id);
+                            }
+                        }
+                    } else {
+                        player.stream_path = prev_stream;
+                    }
+                    play_now = false;
+                } else {
+                    stop_all(*state.server, player);
+                    player.stream_path = component.stream;
+                    player.error.clear();
+                    play_now = component.playing;
+                }
+            } else {
+                stop_all(*state.server, player);
+                player.stream_path = component.stream;
+                player.error.clear();
+                play_now = component.playing;
+            }
         } else if (component.playing != player.playing) {
             if (component.playing) {
                 play_now = true;
@@ -1354,14 +1483,16 @@ void play_videos(State& state, world::World& world) {
             !video.playback || server.playback(*video.playback) == nullptr ||
             std::abs(server.position(*video.playback) - component.stream_position) > kVideoResync;
         if (restart) {
-            stop_video(server, video);
             if (component.stream_position < video.sound->length()) {
                 const Server::PlaybackId started =
                     server.start(video.playable->instantiate(server.mix_rate(), 0), component.bus,
                                  volume, std::max(component.stream_position, 0.0), pitch, paused);
                 if (started != 0) {
+                    stop_video(server, video);
                     video.playback = started;
                 }
+            } else {
+                stop_video(server, video);
             }
         } else {
             if (component.bus != video.bus || component.volume_db != video.volume_db) {
@@ -1393,6 +1524,7 @@ void run(State& state, world::World& world, double tick_seconds) {
         state.server->pump_events();
         state.drain_history();
     }
+    state.retry_pending_settings();
     state.refresh_layout();
 
     std::map<std::string, std::vector<Request>> requests;
@@ -1498,7 +1630,7 @@ void run(State& state, world::World& world, double tick_seconds) {
         const auto ended = std::erase_if(player.voices, [&](Server::PlaybackId id) {
             const Server::VoiceState vs = state.server->voice_state(id);
             return vs != Server::VoiceState::Active && vs != Server::VoiceState::Paused &&
-                   vs != Server::VoiceState::Stopping;
+                   vs != Server::VoiceState::Stopping && vs != Server::VoiceState::Retiring;
         });
         if (ended == 0) {
             continue;
@@ -1748,7 +1880,8 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
 }
 
 void set_settings(world::World& world, const Settings& settings) {
-    if (State* state = state_of(world); state != nullptr && !(state->settings == settings)) {
+    if (State* state = state_of(world);
+        state != nullptr && (!(state->settings == settings) || state->has_pending_settings())) {
         state->settings = settings;
         state->apply_settings();
     }
@@ -1774,14 +1907,16 @@ void set_sink(world::World& world, Sink sink, SpeakerMode speakers) {
         state->sink = std::move(sink);
         state->device_speakers = speakers;
         const bool mode_changed = state->server->speaker_mode() != state->speakers();
+        bool mode_accepted = !mode_changed;
         if (mode_changed) {
-            static_cast<void>(state->server->set_speaker_mode(state->speakers()));
+            mode_accepted = state->server->set_speaker_mode(state->speakers());
+            state->speaker_dirty = !mode_accepted;
         }
         const bool shape_mismatch = state->history.size() != state->server->layout().buses.size() ||
                                     (!state->history.empty() &&
                                      state->history.front().size() !=
                                          static_cast<std::size_t>(state->server->channel_count()));
-        if (mode_changed || shape_mismatch) {
+        if ((mode_changed && mode_accepted) || shape_mismatch) {
             state->reset_history();
         }
     }
@@ -2107,25 +2242,32 @@ void restore(world::World& world, const Snapshot& snapshot) {
     if (now.size() != snapshot.buses.size()) {
         return;
     }
+    state->pending_bus_restore.clear();
     for (std::size_t i = 0; i < now.size(); ++i) {
         const BusSettings& was = snapshot.buses[i];
         const auto bus = static_cast<int>(i);
+        bool ok = true;
         if (now[i].volume_db != was.volume_db) {
-            server.set_bus_volume_db(bus, was.volume_db);
+            ok = server.set_bus_volume_db(bus, was.volume_db) && ok;
         }
         if (now[i].mute != was.mute) {
-            server.set_bus_mute(bus, was.mute);
+            ok = server.set_bus_mute(bus, was.mute) && ok;
         }
         if (now[i].solo != was.solo) {
-            server.set_bus_solo(bus, was.solo);
+            ok = server.set_bus_solo(bus, was.solo) && ok;
         }
         if (now[i].bypass_effects != was.bypass_effects) {
-            server.set_bus_bypass_effects(bus, was.bypass_effects);
+            ok = server.set_bus_bypass_effects(bus, was.bypass_effects) && ok;
         }
         for (std::size_t e = 0; e < now[i].effects.size() && e < was.effects.size(); ++e) {
             if (now[i].effects[e].enabled != was.effects[e].enabled) {
-                server.set_bus_effect_enabled(bus, static_cast<int>(e), was.effects[e].enabled);
+                ok = server.set_bus_effect_enabled(bus, static_cast<int>(e),
+                                                   was.effects[e].enabled) &&
+                     ok;
             }
+        }
+        if (!ok) {
+            state->pending_bus_restore.push_back({.bus = bus, .settings = was});
         }
     }
 }
