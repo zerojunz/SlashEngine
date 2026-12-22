@@ -211,10 +211,11 @@ struct State {
     std::map<std::int64_t, TrackStream> track_streams;
     std::int64_t next_track = 1;
     Sink sink;
+    OutputBinding output_binding;
     SpeakerMode device_speakers = SpeakerMode::Stereo;
     double carry = 0.0;
     std::vector<Frame> out;
-    std::vector<std::vector<History>> history;
+    mutable std::vector<std::vector<History>> history;
 
     InputDevice* input_device = nullptr;
     bool device_tried = false;
@@ -281,7 +282,11 @@ struct State {
     }
 
     void apply_settings() {
-        if (!server || server->mix_rate() != settings.mix_rate) {
+        const bool replace_server = !server || server->mix_rate() != settings.mix_rate;
+        if (replace_server) {
+            if (server && output_binding.before_replace) {
+                output_binding.before_replace();
+            }
             server = std::make_unique<Server>(std::max(settings.mix_rate, 8000), speakers());
             for (auto& [key, player] : players) {
                 player.voices.clear();
@@ -293,15 +298,15 @@ struct State {
             }
             carry = 0.0;
         }
-        server->set_speaker_mode(speakers());
+        static_cast<void>(server->set_speaker_mode(speakers()));
         layout = {};
         layout_version = 0;
         layout_error.clear();
         server->set_input_enabled(settings.enable_input);
-        server->set_channel_disable(settings.channel_disable_threshold_db,
-                                    settings.channel_disable_time);
+        static_cast<void>(server->set_channel_disable(settings.channel_disable_threshold_db,
+                                                      settings.channel_disable_time));
         server->set_history_seconds(settings.history_seconds);
-        server->set_layout(default_bus_layout());
+        static_cast<void>(server->set_layout(default_bus_layout()));
         refresh_layout();
         reset_history();
         server->set_bus_listener(
@@ -316,9 +321,12 @@ struct State {
                       }
                   })
                 : Server::BusListener{});
+        if (replace_server && output_binding.after_replace) {
+            output_binding.after_replace(*server);
+        }
     }
 
-    void drain_history() {
+    void drain_history() const {
         if (settings.history_seconds <= 0.0 || !server || !server->real_time()) {
             return;
         }
@@ -355,9 +363,10 @@ struct State {
             layout_error.clear();
         }
         if (layout.version() != layout_version) {
-            server->set_layout(*layout);
-            layout_version = layout.version();
-            reset_history();
+            if (server->set_layout(*layout)) {
+                layout_version = layout.version();
+                reset_history();
+            }
         }
     }
 
@@ -445,6 +454,9 @@ PolyphonicPlayback* track_voice(State& state, PlayerState& player, const T& comp
         player.track_stream->instantiate(state.server->mix_rate(), seed_of(key, ++player.plays));
     const Server::PlaybackId id = state.server->start(
         std::move(playback), player.bus, player.volume, 0.0, player.pitch, component.stream_paused);
+    if (id == 0) {
+        return nullptr;
+    }
     state.server->set_bus_volumes(id, player.mix);
     if (player.highshelf != 0.0F) {
         state.server->set_highshelf(id, player.highshelf, player.cutoff_hz);
@@ -1043,6 +1055,9 @@ void start_voice(State& state, PlayerState& player, const T& component, std::str
     const Server::PlaybackId id =
         state.server->start(std::move(playback), player.bus, player.volume,
                             std::max(from_seconds, 0.0), player.pitch, component.stream_paused);
+    if (id == 0) {
+        return;
+    }
     if (player.highshelf != 0.0F) {
         state.server->set_highshelf(id, player.highshelf, player.cutoff_hz);
     }
@@ -1341,9 +1356,12 @@ void play_videos(State& state, world::World& world) {
         if (restart) {
             stop_video(server, video);
             if (component.stream_position < video.sound->length()) {
-                video.playback =
+                const Server::PlaybackId started =
                     server.start(video.playable->instantiate(server.mix_rate(), 0), component.bus,
                                  volume, std::max(component.stream_position, 0.0), pitch, paused);
+                if (started != 0) {
+                    video.playback = started;
+                }
             }
         } else {
             if (component.bus != video.bus || component.volume_db != video.volume_db) {
@@ -1467,9 +1485,7 @@ void run(State& state, world::World& world, double tick_seconds) {
     std::vector<ClipChange> changes;
     for (auto& [key, player] : state.players) {
         for (const Server::PlaybackId id : player.voices) {
-            if (Playback* playback = state.server->playback(id); playback != nullptr) {
-                playback->take_clip_changes(changes);
-            }
+            state.server->take_clip_changes(id, changes);
         }
         for (ClipChange& change : changes) {
             player.clip = change.clip;
@@ -1480,7 +1496,9 @@ void run(State& state, world::World& world, double tick_seconds) {
 
     for (auto& [key, player] : state.players) {
         const auto ended = std::erase_if(player.voices, [&](Server::PlaybackId id) {
-            return !state.server->is_active(id) && !state.server->is_paused(id);
+            const Server::VoiceState vs = state.server->voice_state(id);
+            return vs != Server::VoiceState::Active && vs != Server::VoiceState::Paused &&
+                   vs != Server::VoiceState::Stopping;
         });
         if (ended == 0) {
             continue;
@@ -1700,6 +1718,9 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     state->apply_settings();
     world.ecs().ctx().emplace<Handle>(state);
     world.add_reset([state](world::World& /*world*/) {
+        if (state->server && state->output_binding.before_replace) {
+            state->output_binding.before_replace();
+        }
         state->server.reset();
         state->players.clear();
         state->videos.clear();
@@ -1752,10 +1773,23 @@ void set_sink(world::World& world, Sink sink, SpeakerMode speakers) {
     if (State* state = state_of(world); state != nullptr) {
         state->sink = std::move(sink);
         state->device_speakers = speakers;
-        if (state->server->speaker_mode() != state->speakers()) {
-            state->server->set_speaker_mode(state->speakers());
+        const bool mode_changed = state->server->speaker_mode() != state->speakers();
+        if (mode_changed) {
+            static_cast<void>(state->server->set_speaker_mode(state->speakers()));
+        }
+        const bool shape_mismatch = state->history.size() != state->server->layout().buses.size() ||
+                                    (!state->history.empty() &&
+                                     state->history.front().size() !=
+                                         static_cast<std::size_t>(state->server->channel_count()));
+        if (mode_changed || shape_mismatch) {
             state->reset_history();
         }
+    }
+}
+
+void set_output_binding(world::World& world, OutputBinding binding) {
+    if (State* state = state_of(world); state != nullptr) {
+        state->output_binding = std::move(binding);
     }
 }
 
@@ -2214,6 +2248,7 @@ Result<Capture> capture(const world::World& world, std::string_view bus, double 
         }
         return make_error(ErrorCode::NotFound, std::move(message));
     }
+    state->drain_history();
     const std::vector<History>& history = state->history[static_cast<std::size_t>(index)];
     const auto wanted =
         static_cast<std::size_t>(std::llround(std::max(seconds, 0.0) * state->server->mix_rate()));

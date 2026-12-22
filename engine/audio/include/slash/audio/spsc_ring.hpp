@@ -14,6 +14,9 @@
 
 namespace slash::audio {
 
+struct Frame;
+enum class SpeakerMode : std::uint8_t;
+
 namespace detail {
 
 [[nodiscard]] constexpr std::optional<std::size_t>
@@ -123,6 +126,19 @@ public:
         }
         item = buffer_[tail & mask_];
         tail_.store(tail + 1, std::memory_order_release);
+        return true;
+    }
+
+    bool try_peek(T& item) const {
+        if (capacity_ == 0) {
+            return false;
+        }
+        const std::size_t tail = tail_.load(std::memory_order_relaxed);
+        const std::size_t head = head_.load(std::memory_order_acquire);
+        if (head == tail) {
+            return false;
+        }
+        item = buffer_[tail & mask_];
         return true;
     }
 
@@ -336,6 +352,11 @@ void set_server_before_mix_hook_for_testing(void (*fn)(void*), void* ctx) noexce
 void set_server_before_retire_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_server_after_retire_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_server_input_active_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void set_server_layout_destroy_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void set_server_input_release_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void convert_speaker_frames_for_testing(std::span<const Frame> src, SpeakerMode src_mode,
+                                        std::span<Frame> dst, SpeakerMode dst_mode,
+                                        std::size_t frames) noexcept;
 }
 #endif
 

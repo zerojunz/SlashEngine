@@ -311,6 +311,16 @@ class Server {
 public:
     using PlaybackId = std::uint32_t;
     static constexpr int kMixStep = 512;
+    static constexpr std::size_t kMaxVoices = 1024;
+    static constexpr std::size_t kMaxInFlightLayouts = 64;
+    static constexpr std::size_t kMaxCommandsPerStep = 256;
+
+    enum class VoiceState : std::uint8_t { Inactive, Active, Paused, Stopping, Finished };
+
+    struct MixResult {
+        std::size_t frames = 0;
+        SpeakerMode speakers = SpeakerMode::Stereo;
+    };
 
     explicit Server(int mix_rate, SpeakerMode speakers = SpeakerMode::Stereo);
     ~Server();
@@ -319,14 +329,21 @@ public:
     Server(Server&&) = delete;
     Server& operator=(Server&&) = delete;
 
-    void set_real_time(bool enabled);
+    bool set_real_time(bool enabled);
     [[nodiscard]] bool real_time() const noexcept {
         return real_time_.load(std::memory_order_acquire);
+    }
+    bool try_bind_consumer();
+    void unbind_consumer();
+    [[nodiscard]] bool consumer_bound() const noexcept {
+        return rt_bound_.load(std::memory_order_acquire);
     }
     void set_history_seconds(double seconds);
     void pump_events();
     [[nodiscard]] std::size_t drain_bus_history(int bus, int channel, std::span<Frame> out);
     [[nodiscard]] std::size_t retired_voice_count() const noexcept;
+    [[nodiscard]] std::size_t retired_layout_count() const noexcept;
+    [[nodiscard]] std::size_t in_flight_layout_count() const noexcept;
 
     [[nodiscard]] int mix_rate() const noexcept { return mix_rate_; }
     [[nodiscard]] SpeakerMode speaker_mode() const noexcept {
@@ -335,16 +352,16 @@ public:
     [[nodiscard]] int channel_count() const noexcept {
         return audio::channel_count(speaker_mode());
     }
-    void set_speaker_mode(SpeakerMode speakers);
+    bool set_speaker_mode(SpeakerMode speakers);
 
-    void set_layout(const BusLayout& layout);
+    bool set_layout(const BusLayout& layout);
     [[nodiscard]] const BusLayout& layout() const noexcept { return layout_; }
     [[nodiscard]] int bus_index(std::string_view name) const;
-    void set_bus_volume_db(int bus, float volume_db);
-    void set_bus_mute(int bus, bool mute);
-    void set_bus_solo(int bus, bool solo);
-    void set_bus_bypass_effects(int bus, bool bypass);
-    void set_bus_effect_enabled(int bus, int effect, bool enabled);
+    bool set_bus_volume_db(int bus, float volume_db);
+    bool set_bus_mute(int bus, bool mute);
+    bool set_bus_solo(int bus, bool solo);
+    bool set_bus_bypass_effects(int bus, bool bypass);
+    bool set_bus_effect_enabled(int bus, int effect, bool enabled);
     [[nodiscard]] EffectInstance* effect_instance(int bus, int effect, std::string_view type,
                                                   int channel = 0);
     [[nodiscard]] Frame bus_peak_db(int bus, int channel = 0) const;
@@ -352,22 +369,25 @@ public:
     PlaybackId start(std::unique_ptr<Playback> playback, const std::string& bus,
                      const Volumes& volume, double from_seconds, float pitch_scale,
                      bool paused = false);
-    void set_channel_disable(float threshold_db, double seconds);
-    void stop(PlaybackId id);
-    void set_paused(PlaybackId id, bool paused);
+    bool set_channel_disable(float threshold_db, double seconds);
+    bool stop(PlaybackId id);
+    bool set_paused(PlaybackId id, bool paused);
     void set_bus_exclusive(PlaybackId id, const std::string& bus, const Volumes& volume);
     void set_bus_volumes(PlaybackId id, std::vector<BusVolume> buses);
     void set_highshelf(PlaybackId id, float linear_gain, float cutoff_hz);
     void set_pitch_scale(PlaybackId id, float pitch_scale);
+    [[nodiscard]] VoiceState voice_state(PlaybackId id) const;
     [[nodiscard]] bool is_active(PlaybackId id) const;
     [[nodiscard]] bool is_paused(PlaybackId id) const;
     [[nodiscard]] double position(PlaybackId id) const;
+    void take_clip_changes(PlaybackId id, std::vector<ClipChange>& changes);
     [[nodiscard]] Playback* playback(PlaybackId id);
     [[nodiscard]] const Playback* playback(PlaybackId id) const;
     [[nodiscard]] std::size_t playback_count() const;
 
     void mix(std::span<Frame> out);
     void mix_realtime(std::span<Frame> out);
+    [[nodiscard]] MixResult mix_realtime_chunk(std::span<Frame> out);
     [[nodiscard]] std::uint64_t mixed_frames() const noexcept {
         return mixed_frames_.load(std::memory_order_relaxed);
     }
@@ -430,6 +450,7 @@ private:
         std::mutex lifecycle_mutex_;
     };
 
+    bool set_real_time_impl(bool enabled);
     void mix_internal(std::span<Frame> out, bool drain_records, bool real_time_mode);
 
     struct Impl;
@@ -437,6 +458,7 @@ private:
     int mix_rate_;
     std::atomic<SpeakerMode> speakers_;
     std::atomic<bool> real_time_{false};
+    std::atomic<bool> rt_bound_{false};
     BusLayout layout_;
     std::atomic<std::uint64_t> mixed_frames_{0};
     BusListener bus_listener_;
@@ -474,6 +496,12 @@ void set_settings(world::World& world, const Settings& settings);
 
 using Sink = std::function<void(std::span<const Frame> frames, SpeakerMode speakers)>;
 void set_sink(world::World& world, Sink sink, SpeakerMode speakers = SpeakerMode::Stereo);
+
+struct OutputBinding {
+    std::function<void()> before_replace;
+    std::function<void(Server&)> after_replace;
+};
+void set_output_binding(world::World& world, OutputBinding binding);
 
 class InputDevice {
 public:
@@ -599,6 +627,11 @@ public:
     open(Server& server, float output_latency_ms,
          std::optional<SpeakerMode> forced_speakers = std::nullopt);
     [[nodiscard]] SpeakerMode speaker_mode() const noexcept { return device_speakers_; }
+    [[nodiscard]] int latency_frames() const noexcept { return latency_frames_; }
+    [[nodiscard]] std::uint64_t put_failures() const noexcept {
+        return put_failures_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] bool is_open() const noexcept { return stream_ != nullptr; }
     ~SdlOutput();
     SdlOutput(const SdlOutput&) = delete;
     SdlOutput& operator=(const SdlOutput&) = delete;
@@ -619,8 +652,11 @@ private:
     int latency_frames_ = 0;
     SpeakerMode device_speakers_ = SpeakerMode::Stereo;
     SpeakerMode stream_speakers_ = SpeakerMode::Stereo;
+    bool pull_mode_ = false;
+    std::atomic<std::uint64_t> put_failures_{0};
     std::vector<Frame> pull_chunk_;
-    std::vector<Frame> expanded_;
+    std::vector<Frame> pull_expanded_;
+    std::vector<Frame> push_expanded_;
 };
 
 struct Capture {

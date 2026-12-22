@@ -87,9 +87,12 @@ thread_local void (*g_interactive_between_loads_hook)(void*) = nullptr;
 thread_local void* g_interactive_between_loads_ctx = nullptr;
 #endif
 
+constexpr std::uint64_t kMailClaimedBit = std::uint64_t{1} << 63U;
+
 [[nodiscard]] constexpr std::uint64_t pack_switch_mail(std::uint32_t version,
                                                        std::uint32_t code) noexcept {
-    return (static_cast<std::uint64_t>(version) << 32U) | static_cast<std::uint64_t>(code);
+    return ((static_cast<std::uint64_t>(version) & 0x7FFFFFFFU) << 32U) |
+           static_cast<std::uint64_t>(code);
 }
 
 [[nodiscard]] constexpr std::uint32_t mail_code(std::uint64_t mail) noexcept {
@@ -404,30 +407,34 @@ class SynchronizedPlayback final : public Playback {
 public:
     SynchronizedPlayback(const std::vector<std::shared_ptr<const Stream>>& streams,
                          const std::vector<float>& volumes_db, int mix_rate, std::uint32_t random)
-        : playbacks_(instantiate_all(streams, mix_rate, random)), volumes_db_(volumes_db) {
-        for (const float db : volumes_db_) {
-            gains_.push_back(db_to_linear(db));
+        : playbacks_(instantiate_all(streams, mix_rate, random)), volume_count_(volumes_db.size()),
+          volumes_db_(std::make_unique<std::atomic<float>[]>(volumes_db.size())) {
+        for (std::size_t i = 0; i < volume_count_; ++i) {
+            volumes_db_[i].store(volumes_db[i], std::memory_order_relaxed);
+            gains_.push_back(db_to_linear(volumes_db[i]));
         }
     }
 
     void start(double from_seconds) override {
-        if (active_) {
+        if (active_.load(std::memory_order_acquire)) {
             stop();
         }
         for (const auto& playback : playbacks_) {
             playback->start(from_seconds);
-            active_ = true;
+            active_.store(true, std::memory_order_release);
         }
     }
 
     void stop() override {
-        active_ = false;
+        active_.store(false, std::memory_order_release);
         for (const auto& playback : playbacks_) {
             playback->stop();
         }
     }
 
-    [[nodiscard]] bool is_playing() const override { return active_; }
+    [[nodiscard]] bool is_playing() const override {
+        return active_.load(std::memory_order_acquire);
+    }
 
     [[nodiscard]] double position() const override {
         double max_pos = 0.0;
@@ -452,7 +459,7 @@ public:
     }
 
     int mix(Frame* buffer, float rate_scale, int frames) override {
-        if (!active_) {
+        if (!active_.load(std::memory_order_acquire)) {
             return 0;
         }
         bool any_active = false;
@@ -463,7 +470,7 @@ public:
             std::fill(out, out + to_mix, Frame{});
             for (std::size_t i = 0; i < playbacks_.size(); ++i) {
                 const float from = gains_[i];
-                const float to = db_to_linear(volumes_db_[i]);
+                const float to = db_to_linear(volumes_db_[i].load(std::memory_order_relaxed));
                 gains_[i] = to;
                 if (!playbacks_[i]->is_playing()) {
                     continue;
@@ -479,7 +486,7 @@ public:
             done += to_mix;
         }
         if (!any_active) {
-            active_ = false;
+            active_.store(false, std::memory_order_release);
         }
         return frames;
     }
@@ -487,13 +494,15 @@ public:
     void set_parameter(std::string_view name, const json::Value& value) override {
         const std::optional<std::size_t> index = stream_index(name);
         if (index.has_value() && value.is_number()) {
-            volumes_db_[*index] = static_cast<float>(value.as_double());
+            volumes_db_[*index].store(static_cast<float>(value.as_double()),
+                                      std::memory_order_relaxed);
         }
     }
 
     [[nodiscard]] json::Value parameter(std::string_view name) const override {
         const std::optional<std::size_t> index = stream_index(name);
-        return index.has_value() ? json::Value(static_cast<double>(volumes_db_[*index]))
+        return index.has_value() ? json::Value(static_cast<double>(
+                                       volumes_db_[*index].load(std::memory_order_relaxed)))
                                  : json::Value();
     }
 
@@ -516,17 +525,18 @@ private:
             }
             index = index * 10 + static_cast<std::size_t>(c - '0');
         }
-        if (index >= volumes_db_.size()) {
+        if (index >= volume_count_) {
             return std::nullopt;
         }
         return index;
     }
 
     std::vector<std::unique_ptr<Playback>> playbacks_;
-    std::vector<float> volumes_db_;
+    std::size_t volume_count_ = 0;
+    std::unique_ptr<std::atomic<float>[]> volumes_db_;
     std::vector<float> gains_;
     std::array<Frame, kMixBufferSize> mix_buffer_{};
-    bool active_ = false;
+    std::atomic<bool> active_{false};
 };
 
 class SynchronizedStream final : public Stream {
@@ -651,8 +661,8 @@ public:
     }
 
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
-        const std::uint64_t mail_hint = switch_mailbox_.load(std::memory_order_acquire);
-        if (mail_hint != 0U) {
+        std::uint64_t mail = switch_mailbox_.load(std::memory_order_acquire);
+        if (mail != 0U && (mail & kMailClaimedBit) == 0U) {
             claiming_switch_ = true;
             claimed_clip_ = -1;
             publish_query_state();
@@ -661,8 +671,18 @@ public:
                 g_interactive_before_exchange_hook(g_interactive_before_exchange_ctx);
             }
 #endif
-            const std::uint64_t mail = switch_mailbox_.exchange(0U, std::memory_order_seq_cst);
-            if (mail != 0U) {
+            bool claimed = false;
+            mail = switch_mailbox_.load(std::memory_order_seq_cst);
+            while (mail != 0U && (mail & kMailClaimedBit) == 0U) {
+                if (switch_mailbox_.compare_exchange_weak(mail, mail | kMailClaimedBit,
+                                                          std::memory_order_seq_cst,
+                                                          std::memory_order_seq_cst)) {
+                    claimed = true;
+                    break;
+                }
+            }
+            if (claimed) {
+                const std::uint64_t claimed_word = mail | kMailClaimedBit;
                 const int req = mail_clip_index(mail);
 #ifdef SLASH_AUDIO_TEST_HOOKS
                 if (g_interactive_before_publish_claim_hook != nullptr) {
@@ -679,6 +699,9 @@ public:
                 if (req >= 0 && req != heading()) {
                     queue(req, false);
                 }
+                std::uint64_t expected = claimed_word;
+                static_cast<void>(switch_mailbox_.compare_exchange_strong(
+                    expected, 0U, std::memory_order_seq_cst, std::memory_order_seq_cst));
             }
             claiming_switch_ = false;
             claimed_clip_ = -1;
@@ -704,7 +727,7 @@ public:
         const std::string& clip = value.as_string();
         if (clip.empty()) {
             std::uint64_t mail = switch_mailbox_.load(std::memory_order_acquire);
-            if (mail != 0U) {
+            if (mail != 0U && (mail & kMailClaimedBit) == 0U) {
                 static_cast<void>(switch_mailbox_.compare_exchange_strong(
                     mail, 0U, std::memory_order_seq_cst, std::memory_order_acquire));
             }
@@ -734,6 +757,13 @@ public:
                     }
                     if (i == query_heading(qs)) {
                         if (mail == 0U) {
+                            return;
+                        }
+                        if ((mail & kMailClaimedBit) != 0U) {
+                            const std::uint32_t ver = next_req_version();
+                            switch_mailbox_.store(
+                                pack_switch_mail(ver, static_cast<std::uint32_t>(i + 2)),
+                                std::memory_order_seq_cst);
                             return;
                         }
                         if (switch_mailbox_.compare_exchange_strong(
@@ -846,9 +876,10 @@ private:
             std::memory_order_seq_cst);
     }
     [[nodiscard]] std::uint32_t next_req_version() noexcept {
-        std::uint32_t ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;
+        std::uint32_t ver =
+            (req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U) & 0x7FFFFFFFU;
         if (ver == 0U) {
-            ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;
+            ver = (req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U) & 0x7FFFFFFFU;
         }
         return ver;
     }

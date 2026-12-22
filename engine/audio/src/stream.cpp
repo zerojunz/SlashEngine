@@ -132,16 +132,23 @@ public:
     void start(double from_seconds) override {
         seek(from_seconds);
         sign_ = 1;
-        active_ = true;
+        active_.store(true, std::memory_order_release);
         begin_resample();
     }
-    void stop() override { active_ = false; }
-    [[nodiscard]] bool is_playing() const override { return active_; }
+    void stop() override { active_.store(false, std::memory_order_release); }
+    [[nodiscard]] bool is_playing() const override {
+        return active_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] double position() const override {
-        return static_cast<double>(offset_) / sound_->mix_rate;
+        return published_position_.load(std::memory_order_relaxed);
     }
 
 private:
+    void publish_position() noexcept {
+        published_position_.store(static_cast<double>(offset_) / sound_->mix_rate,
+                                  std::memory_order_relaxed);
+    }
+
     void seek(double seconds) {
         const double max = sound_->length();
         if (seconds < 0) {
@@ -150,6 +157,7 @@ private:
             seconds = max - 0.001;
         }
         offset_ = static_cast<std::int64_t>(seconds * sound_->mix_rate);
+        publish_position();
     }
 
     void decode(Frame* dst, std::int8_t increment, std::int32_t amount) {
@@ -170,7 +178,7 @@ private:
     }
 
     int mix_internal(Frame* buffer, int frames) override {
-        if (sound_->samples.empty() || !active_) {
+        if (sound_->samples.empty() || !active_.load(std::memory_order_acquire)) {
             std::fill(buffer, buffer + frames, Frame{});
             return 0;
         }
@@ -197,7 +205,7 @@ private:
                         offset_ = loop_end - (loop_begin - offset_);
                     }
                 } else if (offset_ < 0) {
-                    active_ = false;
+                    active_.store(false, std::memory_order_release);
                     break;
                 }
             } else {
@@ -210,7 +218,7 @@ private:
                         offset_ = loop_begin + (offset_ - loop_end);
                     }
                 } else if (offset_ >= len) {
-                    active_ = false;
+                    active_.store(false, std::memory_order_release);
                     break;
                 }
             }
@@ -218,13 +226,14 @@ private:
             const std::int64_t aux = (limit - offset_) / increment + 1;
             const auto target = static_cast<std::int32_t>(std::min<std::int64_t>(aux, todo));
             if (target <= 0) {
-                active_ = false;
+                active_.store(false, std::memory_order_release);
                 break;
             }
             todo -= target;
             decode(dst, increment, target);
             dst += target;
         }
+        publish_position();
         if (todo > 0) {
             std::fill(buffer + (frames - todo), buffer + frames, Frame{});
             return frames - todo;
@@ -241,8 +250,9 @@ private:
     std::int64_t loop_begin_;
     std::int64_t loop_end_;
     std::int64_t offset_ = 0;
+    std::atomic<double> published_position_{0.0};
     int sign_ = 1;
-    bool active_ = false;
+    std::atomic<bool> active_{false};
 };
 
 class DecoderPlayback final : public Resampled {
@@ -267,28 +277,36 @@ public:
     DecoderPlayback& operator=(DecoderPlayback&&) = delete;
 
     void start(double from_seconds) override {
-        active_ = ready_;
-        seek(from_seconds);
-        loops_ = 0;
+        active_.store(ready_, std::memory_order_release);
+        static_cast<void>(seek(from_seconds));
+        loops_.store(0, std::memory_order_relaxed);
         begin_resample();
     }
-    void stop() override { active_ = false; }
-    [[nodiscard]] bool is_playing() const override { return active_; }
-    [[nodiscard]] double position() const override {
-        return static_cast<double>(frames_mixed_) / sound_->mix_rate;
+    void stop() override { active_.store(false, std::memory_order_release); }
+    [[nodiscard]] bool is_playing() const override {
+        return active_.load(std::memory_order_acquire);
     }
-    [[nodiscard]] int loop_count() const override { return loops_; }
+    [[nodiscard]] double position() const override {
+        return published_position_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] int loop_count() const override { return loops_.load(std::memory_order_relaxed); }
 
 private:
-    void seek(double seconds) {
-        if (!active_) {
-            return;
+    void publish_position() noexcept {
+        published_position_.store(static_cast<double>(frames_mixed_) / sound_->mix_rate,
+                                  std::memory_order_relaxed);
+    }
+
+    bool seek(double seconds) {
+        if (!active_.load(std::memory_order_acquire)) {
+            return false;
         }
         if (seconds >= sound_->length()) {
             seconds = 0;
         }
         frames_mixed_ = static_cast<std::uint32_t>(sound_->mix_rate * seconds);
-        ma_decoder_seek_to_pcm_frame(&decoder_, frames_mixed_);
+        publish_position();
+        return ma_decoder_seek_to_pcm_frame(&decoder_, frames_mixed_) == MA_SUCCESS;
     }
 
     int read(Frame* out, int count) {
@@ -313,7 +331,7 @@ private:
     }
 
     int mix_internal(Frame* buffer, int frames) override {
-        if (!active_) {
+        if (!active_.load(std::memory_order_acquire)) {
             return 0;
         }
         int todo = frames;
@@ -325,7 +343,8 @@ private:
             beat_length_frames = static_cast<int>(static_cast<double>(settings_.beat_count) *
                                                   sound_->mix_rate * 60.0 / settings_.bpm);
         }
-        while (todo > 0 && active_) {
+        int zero_progress_retries = 0;
+        while (todo > 0 && active_.load(std::memory_order_acquire)) {
             int want = todo;
             if (beat_loop) {
                 want = std::clamp(beat_length_frames - static_cast<int>(frames_mixed_), 1, todo);
@@ -344,23 +363,30 @@ private:
             }
             todo -= got;
             frames_mixed_ += static_cast<std::uint32_t>(got);
+            publish_position();
             if (got > 0) {
+                zero_progress_retries = 0;
                 if (beat_loop && static_cast<int>(frames_mixed_) >= beat_length_frames) {
                     const int faded = read(loop_fade_.data(), kFadeSize);
                     std::fill(loop_fade_.begin() + faded, loop_fade_.end(), Frame{});
                     loop_fade_remaining_ = 0;
-                    seek(settings_.loop_offset);
-                    ++loops_;
+                    if (!seek(settings_.loop_offset)) {
+                        frames_mixed_this_step = frames - todo;
+                        std::fill(buffer + (frames - todo), buffer + frames, Frame{});
+                        active_.store(false, std::memory_order_release);
+                        break;
+                    }
+                    loops_.fetch_add(1, std::memory_order_relaxed);
                 }
                 continue;
             }
-            if (use_loop) {
-                seek(settings_.loop_offset);
-                ++loops_;
+            if (use_loop && ++zero_progress_retries <= kMaxZeroProgressRetries &&
+                seek(settings_.loop_offset)) {
+                loops_.fetch_add(1, std::memory_order_relaxed);
             } else {
                 frames_mixed_this_step = frames - todo;
                 std::fill(buffer + (frames - todo), buffer + frames, Frame{});
-                active_ = false;
+                active_.store(false, std::memory_order_release);
                 todo = 0;
             }
         }
@@ -373,6 +399,7 @@ private:
 
     static constexpr int kChunk = 512;
     static constexpr int kFadeSize = 256;
+    static constexpr int kMaxZeroProgressRetries = 2;
 
     std::shared_ptr<const Sound> sound_;
     StreamFile settings_;
@@ -380,9 +407,10 @@ private:
     std::array<Frame, kFadeSize> loop_fade_{};
     int loop_fade_remaining_ = kFadeSize;
     std::uint32_t frames_mixed_ = 0;
-    int loops_ = 0;
+    std::atomic<double> published_position_{0.0};
+    std::atomic<int> loops_{0};
     bool ready_ = false;
-    bool active_ = false;
+    std::atomic<bool> active_{false};
 };
 
 #ifdef _MSC_VER
@@ -392,8 +420,15 @@ private:
 class GeneratorPlaybackImpl final : public Resampled, public GeneratorPlayback {
 public:
     GeneratorPlaybackImpl(float rate, std::size_t size, int mix_rate)
-        : Resampled(mix_rate), rings_{SpscRing<Frame>(size), SpscRing<Frame>(size)},
-          max_frames_(rings_[0].capacity() > 0 ? rings_[0].capacity() - 1 : 0), rate_(rate) {
+        : Resampled(mix_rate), max_frames_(logical_capacity(size)),
+          rings_{SpscRing<Frame>(max_frames_ + kPrimeCap + 1),
+                 SpscRing<Frame>(max_frames_ + kPrimeCap + 1)},
+          rate_(rate) {
+        if (rings_[0].capacity() <= kPrimeCap + 1) {
+            max_frames_ = 0;
+        } else {
+            max_frames_ = std::min(max_frames_, rings_[0].capacity() - kPrimeCap - 1);
+        }
         static_assert(std::atomic<std::size_t>::is_always_lock_free);
         static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
         static_assert(std::atomic<std::uint8_t>::is_always_lock_free);
@@ -410,14 +445,15 @@ public:
                 return;
             }
             const bool was_active = (cur & kActiveBit) != 0U;
-            const bool has_buffered = was_active && rings_[slot_of(cur)].available_read() > 0;
+            const std::size_t prime =
+                was_active ? std::min<std::size_t>(kPrimeCap, rings_[slot_of(cur)].available_read())
+                           : std::size_t{0};
             const std::uint64_t clear_ep = cur >> kClearEpochShift;
             const std::uint64_t start_ep = next_start_epoch(cur);
             const std::uint64_t keep_flags = cur & (kSlotBit | kServerOwnedBit);
-            const std::uint64_t restart_flag = has_buffered ? kActiveRestartBit : std::uint64_t{0};
-            const std::uint64_t next = (clear_ep << kClearEpochShift) |
-                                       (start_ep << kStartEpochShift) | restart_flag | keep_flags |
-                                       kActiveBit;
+            const std::uint64_t next =
+                (clear_ep << kClearEpochShift) | (start_ep << kStartEpochShift) |
+                (static_cast<std::uint64_t>(prime) << kPrimeFramesShift) | keep_flags | kActiveBit;
 #ifdef SLASH_AUDIO_TEST_HOOKS
             if (g_generator_start_hook != nullptr) {
                 g_generator_start_hook(g_generator_start_ctx);
@@ -528,10 +564,14 @@ public:
         }
         if (start_ep != applied_start_epoch_) {
             if (!has_staged_refill_) {
-                if ((cur & kActiveRestartBit) != 0U) {
+                const std::size_t prime = prime_frames_of(cur);
+                if (prime > 0) {
                     priming_ = true;
+                    prime_limit_ = prime;
                     begin_resample();
+                    prime_limit_ = 0;
                     priming_ = false;
+                    consumed_prime_epoch_.store(start_ep, std::memory_order_release);
                 } else {
                     clear_resample_state();
                 }
@@ -615,8 +655,10 @@ protected:
             g_generator_mix_hook(g_generator_mix_ctx, ring.available_read());
         }
 #endif
-        const std::size_t got =
-            ring.pop(std::span<Frame>(buffer, static_cast<std::size_t>(frames)));
+        const std::size_t want =
+            priming_ ? std::min<std::size_t>(static_cast<std::size_t>(frames), prime_limit_)
+                     : static_cast<std::size_t>(frames);
+        const std::size_t got = ring.pop(std::span<Frame>(buffer, want));
         if (priming_) {
             if (got > 0) {
                 has_staged_refill_ = true;
@@ -688,21 +730,33 @@ protected:
     [[nodiscard]] float stream_rate() const override { return rate_; }
 
 private:
+    static constexpr std::size_t kPrimeCap = 128;
     static constexpr std::uint64_t kActiveBit = std::uint64_t{1} << 0U;
     static constexpr std::uint64_t kSlotBit = std::uint64_t{1} << 1U;
     static constexpr std::uint64_t kRetiredBit = std::uint64_t{1} << 2U;
     static constexpr std::uint64_t kServerOwnedBit = std::uint64_t{1} << 3U;
-    static constexpr std::uint64_t kActiveRestartBit = std::uint64_t{1} << 4U;
+    static constexpr unsigned kPrimeFramesShift = 4U;
+    static constexpr unsigned kPrimeFramesBits = 8U;
+    static constexpr std::uint64_t kPrimeFramesMask = (std::uint64_t{1} << kPrimeFramesBits) - 1U;
     static constexpr std::uint64_t kServerRetiredMask = kServerOwnedBit | kRetiredBit;
-    static constexpr unsigned kStartEpochShift = 5U;
-    static constexpr unsigned kStartEpochBits = 27U;
+    static constexpr unsigned kStartEpochShift = 12U;
+    static constexpr unsigned kStartEpochBits = 20U;
     static constexpr std::uint64_t kStartEpochMask = (std::uint64_t{1} << kStartEpochBits) - 1U;
     static constexpr unsigned kClearEpochShift = 32U;
     static constexpr std::uint64_t kClearEpochMask = (std::uint64_t{1} << 32U) - 1U;
     static constexpr int kStoppedMixLimit = 128;
 
+    [[nodiscard]] static std::size_t logical_capacity(std::size_t requested) noexcept {
+        const std::size_t pow2 = detail::next_power_of_two(requested);
+        return pow2 > 0 ? pow2 - 1 : 0;
+    }
+
     [[nodiscard]] static constexpr std::uint8_t slot_of(std::uint64_t control) noexcept {
         return (control & kSlotBit) != 0U ? std::uint8_t{1} : std::uint8_t{0};
+    }
+
+    [[nodiscard]] static constexpr std::size_t prime_frames_of(std::uint64_t control) noexcept {
+        return static_cast<std::size_t>((control >> kPrimeFramesShift) & kPrimeFramesMask);
     }
 
     [[nodiscard]] static constexpr std::uint64_t pos_epoch_of(std::uint64_t control) noexcept {
@@ -733,13 +787,20 @@ private:
     }
 
     [[nodiscard]] int space_left() const {
-        const std::size_t used = producer_ring().available_read();
+        const std::uint64_t cur = control_.load(std::memory_order_acquire);
+        std::size_t used = producer_ring().available_read();
+        const std::size_t prime = prime_frames_of(cur);
+        const std::uint64_t start_ep = skips_epoch_of(cur);
+        if (prime > 0 && consumed_prime_epoch_.load(std::memory_order_acquire) != start_ep) {
+            used = used > prime ? used - prime : 0;
+        }
         return used >= max_frames_ ? 0 : static_cast<int>(max_frames_ - used);
     }
 
-    std::array<SpscRing<Frame>, 2> rings_;
     std::size_t max_frames_ = 0;
+    std::array<SpscRing<Frame>, 2> rings_;
     std::atomic<std::uint64_t> control_{0};
+    std::atomic<std::uint64_t> consumed_prime_epoch_{0};
     std::atomic<std::uint64_t> mixer_guard_{0};
     std::atomic<std::uint8_t> producer_slot_{0};
     std::atomic<std::uint64_t> pos_seq_{0};
@@ -758,6 +819,7 @@ private:
     std::uint8_t pinned_slot_ = 0;
     bool has_staged_refill_ = false;
     bool priming_ = false;
+    std::size_t prime_limit_ = 0;
     float rate_;
 };
 #ifdef _MSC_VER
@@ -901,52 +963,123 @@ private:
 class PolyphonicPlaybackImpl final : public Playback, public PolyphonicPlayback {
 public:
     PolyphonicPlaybackImpl(int polyphony, int mix_rate, std::uint32_t random)
-        : slots_(static_cast<std::size_t>(polyphony)), mix_rate_(mix_rate), random_(random) {}
+        : polyphony_(static_cast<std::size_t>(std::max(polyphony, 1))), main_slots_(polyphony_),
+          rt_slots_(polyphony_), shared_slots_(std::make_unique<SharedSlot[]>(polyphony_)),
+          cmd_queue_(std::max<std::size_t>(polyphony_ * 4, 64)),
+          retire_queue_(std::max<std::size_t>(polyphony_ * 4, 64)), mix_rate_(mix_rate),
+          random_(random) {
+        pending_retire_.reserve(polyphony_);
+    }
+
+    ~PolyphonicPlaybackImpl() override {
+        PolyCommand cmd;
+        while (cmd_queue_.try_pop(cmd)) {
+            delete cmd.child;
+        }
+        for (RtSlot& slot : rt_slots_) {
+            delete slot.child;
+            slot.child = nullptr;
+            slot.active = false;
+        }
+        for (PolyChild* child : pending_retire_) {
+            delete child;
+        }
+        pending_retire_.clear();
+        PolyChild* retired = nullptr;
+        while (retire_queue_.try_pop(retired)) {
+            delete retired;
+        }
+    }
+
+    PolyphonicPlaybackImpl(const PolyphonicPlaybackImpl&) = delete;
+    PolyphonicPlaybackImpl& operator=(const PolyphonicPlaybackImpl&) = delete;
+    PolyphonicPlaybackImpl(PolyphonicPlaybackImpl&&) = delete;
+    PolyphonicPlaybackImpl& operator=(PolyphonicPlaybackImpl&&) = delete;
 
     void start(double /*from_seconds*/) override {
-        if (active_) {
+        if (active_.load(std::memory_order_acquire)) {
             stop();
         }
-        active_ = true;
+        active_.store(true, std::memory_order_release);
     }
+
     void stop() override {
-        if (!active_) {
+        if (!active_.load(std::memory_order_acquire)) {
             return;
         }
-        for (Slot& slot : slots_) {
-            slot.active = false;
-            slot.finish_request = false;
-            slot.playback.reset();
-            slot.stream.reset();
+        active_.store(false, std::memory_order_release);
+        PolyCommand cmd;
+        while (cmd_queue_.try_pop(cmd)) {
+            delete cmd.child;
         }
-        active_ = false;
+        for (std::size_t i = 0; i < polyphony_; ++i) {
+            delete rt_slots_[i].child;
+            rt_slots_[i] = {};
+            main_slots_[i] = {};
+            shared_slots_[i].published.store(0, std::memory_order_release);
+            shared_slots_[i].stop_id.store(0, std::memory_order_release);
+        }
+        for (PolyChild* child : pending_retire_) {
+            delete child;
+        }
+        pending_retire_.clear();
+        PolyChild* retired = nullptr;
+        while (retire_queue_.try_pop(retired)) {
+            delete retired;
+        }
     }
-    [[nodiscard]] bool is_playing() const override { return active_; }
+
+    [[nodiscard]] bool is_playing() const override {
+        return active_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] double position() const override { return 0.0; }
     [[nodiscard]] PolyphonicPlayback* polyphonic() override { return this; }
     [[nodiscard]] const PolyphonicPlayback* polyphonic() const override { return this; }
 
     int mix(Frame* buffer, float rate_scale, int frames) override {
-        if (!active_) {
+        flush_pending_retire();
+        PolyCommand cmd;
+        while (cmd_queue_.try_pop(cmd)) {
+            if (cmd.child == nullptr || cmd.slot >= polyphony_) {
+                if (cmd.child != nullptr) {
+                    emit_retire(cmd.child);
+                }
+                continue;
+            }
+            RtSlot& slot = rt_slots_[cmd.slot];
+            if (slot.child != nullptr) {
+                emit_retire(slot.child);
+            }
+            slot.child = cmd.child;
+            slot.play_offset = cmd.play_offset;
+            slot.id = cmd.id;
+            slot.pending_play = true;
+            slot.active = true;
+        }
+        if (!active_.load(std::memory_order_acquire)) {
             return 0;
         }
         std::fill(buffer, buffer + frames, Frame{});
-        for (Slot& slot : slots_) {
-            if (!slot.active) {
+        for (std::size_t si = 0; si < polyphony_; ++si) {
+            RtSlot& slot = rt_slots_[si];
+            if (!slot.active || slot.child == nullptr) {
                 continue;
             }
-            const float volume_db = slot.volume_db;
+            const SharedSlot& shared = shared_slots_[si];
+            const float volume_db = shared.volume_db.load(std::memory_order_relaxed);
+            const float pitch_scale = shared.pitch_scale.load(std::memory_order_relaxed);
+            const bool finish_request = shared.stop_id.load(std::memory_order_acquire) == slot.id;
             const float prev_volume = db_to_linear(volume_db);
             float next_volume = prev_volume;
-            if (slot.finish_request) {
+            if (finish_request) {
                 if (slot.pending_play) {
-                    slot.active = false;
+                    retire_rt_slot(si);
                     continue;
                 }
                 next_volume = 0.0F;
             }
             if (slot.pending_play) {
-                slot.playback->start(slot.play_offset);
+                slot.child->playback->start(slot.play_offset);
                 slot.pending_play = false;
             }
             const float volume_inc = (next_volume - prev_volume) / static_cast<float>(frames);
@@ -957,7 +1090,7 @@ public:
             while (todo > 0) {
                 const int to_mix = std::min(todo, kInternalLen);
                 const int mixed =
-                    slot.playback->mix(internal_.data(), rate_scale * slot.pitch_scale, to_mix);
+                    slot.child->playback->mix(internal_.data(), rate_scale * pitch_scale, to_mix);
                 for (int i = 0; i < to_mix; ++i) {
                     const Frame& frame = internal_[static_cast<std::size_t>(i)];
                     buffer[offset + i].left += frame.left * volume;
@@ -965,15 +1098,15 @@ public:
                     volume += volume_inc;
                 }
                 if (mixed < to_mix) {
-                    slot.active = false;
+                    retire_rt_slot(si);
                     stream_done = true;
                     break;
                 }
                 todo -= to_mix;
                 offset += to_mix;
             }
-            if (!stream_done && slot.finish_request) {
-                slot.active = false;
+            if (!stream_done && finish_request) {
+                retire_rt_slot(si);
             }
         }
         return frames;
@@ -981,88 +1114,215 @@ public:
 
     StreamId play_stream(std::shared_ptr<const Stream> stream, double from_seconds, float volume_db,
                          float pitch_scale) override {
+        pump_retired();
         if (stream == nullptr) {
             return kInvalidId;
         }
-        for (std::size_t i = 0; i < slots_.size(); ++i) {
-            Slot& slot = slots_[i];
-            if (slot.active) {
+        for (std::size_t i = 0; i < polyphony_; ++i) {
+            MainSlot& slot = main_slots_[i];
+            if (slot.in_use) {
                 continue;
             }
             static_cast<void>(next_random(random_));
-            slot.playback = stream->instantiate(mix_rate_, random_);
-            slot.stream = std::move(stream);
-            slot.play_offset = from_seconds;
-            slot.volume_db = volume_db;
-            slot.pitch_scale = pitch_scale;
-            slot.id = id_counter_++;
-            slot.finish_request = false;
-            slot.pending_play = true;
-            slot.active = true;
-            return (static_cast<StreamId>(i) << kIndexShift) | static_cast<StreamId>(slot.id);
+            std::uint32_t id = id_counter_++;
+            if (id == 0U) {
+                id = id_counter_++;
+            }
+            auto child = std::make_unique<PolyChild>();
+            child->playback = stream->instantiate(mix_rate_, random_);
+            child->stream = std::move(stream);
+            child->slot = static_cast<std::uint32_t>(i);
+            child->id = id;
+            shared_slots_[i].volume_db.store(volume_db, std::memory_order_relaxed);
+            shared_slots_[i].pitch_scale.store(pitch_scale, std::memory_order_relaxed);
+            shared_slots_[i].stop_id.store(0, std::memory_order_release);
+            shared_slots_[i].published.store(pack_status(id, true), std::memory_order_release);
+            PolyChild* raw = child.release();
+            if (!cmd_queue_.try_push({.slot = static_cast<std::uint32_t>(i),
+                                      .id = id,
+                                      .play_offset = from_seconds,
+                                      .child = raw})) {
+                shared_slots_[i].published.store(0, std::memory_order_release);
+                delete raw;
+                return kInvalidId;
+            }
+            slot.id = id;
+            slot.in_use = true;
+            return (static_cast<StreamId>(i) << kIndexShift) | static_cast<StreamId>(id);
         }
         return kInvalidId;
     }
+
     void set_stream_volume(StreamId id, float volume_db) override {
-        if (Slot* slot = find(id)) {
-            slot->volume_db = volume_db;
+        pump_retired();
+        if (const std::optional<std::size_t> index = main_slot_of(id)) {
+            shared_slots_[*index].volume_db.store(volume_db, std::memory_order_relaxed);
         }
     }
+
     void set_stream_pitch_scale(StreamId id, float pitch_scale) override {
-        if (Slot* slot = find(id)) {
-            slot->pitch_scale = pitch_scale;
+        pump_retired();
+        if (const std::optional<std::size_t> index = main_slot_of(id)) {
+            shared_slots_[*index].pitch_scale.store(pitch_scale, std::memory_order_relaxed);
         }
     }
+
     [[nodiscard]] bool is_stream_playing(StreamId id) const override {
-        return slot_of(id).has_value();
+        if (id < 0) {
+            return false;
+        }
+        const auto bits = static_cast<std::uint64_t>(id);
+        const std::uint64_t index = bits >> kIndexShift;
+        if (index >= polyphony_) {
+            return false;
+        }
+        const std::uint64_t pub = shared_slots_[static_cast<std::size_t>(index)].published.load(
+            std::memory_order_acquire);
+        return unpack_active(pub) &&
+               unpack_id(pub) == static_cast<std::uint32_t>(bits & 0xFFFFFFFFU);
     }
+
     void stop_stream(StreamId id) override {
-        if (Slot* slot = find(id)) {
-            slot->finish_request = true;
+        pump_retired();
+        if (const std::optional<std::size_t> index = main_slot_of(id)) {
+            shared_slots_[*index].stop_id.store(main_slots_[*index].id, std::memory_order_release);
         }
     }
+
     [[nodiscard]] int streams_playing() const override {
-        return static_cast<int>(
-            std::ranges::count_if(slots_, [](const Slot& slot) { return slot.active; }));
+        int count = 0;
+        for (std::size_t i = 0; i < polyphony_; ++i) {
+            if (unpack_active(shared_slots_[i].published.load(std::memory_order_acquire))) {
+                ++count;
+            }
+        }
+        return count;
     }
-    [[nodiscard]] int polyphony() const override { return static_cast<int>(slots_.size()); }
+
+    [[nodiscard]] int polyphony() const override { return static_cast<int>(polyphony_); }
 
 private:
     static constexpr int kInternalLen = 128;
     static constexpr unsigned kIndexShift = 32;
 
-    struct Slot {
+    struct PolyChild {
         std::shared_ptr<const Stream> stream;
         std::unique_ptr<Playback> playback;
-        double play_offset = 0.0;
-        float pitch_scale = 1.0F;
-        float volume_db = 0.0F;
+        std::uint32_t slot = 0;
         std::uint32_t id = 0;
-        bool active = false;
-        bool pending_play = false;
-        bool finish_request = false;
     };
 
-    [[nodiscard]] std::optional<std::size_t> slot_of(StreamId id) const {
-        const auto bits = static_cast<std::uint64_t>(id);
-        const std::uint64_t index = bits >> kIndexShift;
-        if (id < 0 || index >= slots_.size() || !slots_[index].active ||
-            slots_[index].id != (bits & 0xFFFFFFFFU)) {
-            return std::nullopt;
-        }
-        return static_cast<std::size_t>(index);
-    }
-    Slot* find(StreamId id) {
-        const std::optional<std::size_t> index = slot_of(id);
-        return index.has_value() ? &slots_[*index] : nullptr;
+    struct PolyCommand {
+        std::uint32_t slot = 0;
+        std::uint32_t id = 0;
+        double play_offset = 0.0;
+        PolyChild* child = nullptr;
+    };
+
+    struct MainSlot {
+        std::uint32_t id = 0;
+        bool in_use = false;
+    };
+
+    struct RtSlot {
+        PolyChild* child = nullptr;
+        double play_offset = 0.0;
+        std::uint32_t id = 0;
+        bool pending_play = false;
+        bool active = false;
+    };
+
+    struct SharedSlot {
+        std::atomic<std::uint64_t> published{0};
+        std::atomic<std::uint32_t> stop_id{0};
+        std::atomic<float> volume_db{0.0F};
+        std::atomic<float> pitch_scale{1.0F};
+    };
+
+    [[nodiscard]] static constexpr std::uint64_t pack_status(std::uint32_t id,
+                                                             bool active) noexcept {
+        return (static_cast<std::uint64_t>(id) << 1U) |
+               (active ? std::uint64_t{1} : std::uint64_t{0});
     }
 
-    std::vector<Slot> slots_;
+    [[nodiscard]] static constexpr std::uint32_t unpack_id(std::uint64_t packed) noexcept {
+        return static_cast<std::uint32_t>(packed >> 1U);
+    }
+
+    [[nodiscard]] static constexpr bool unpack_active(std::uint64_t packed) noexcept {
+        return (packed & 1U) != 0U;
+    }
+
+    void emit_retire(PolyChild* child) noexcept {
+        if (!retire_queue_.try_push(child) && pending_retire_.size() < pending_retire_.capacity()) {
+            pending_retire_.push_back(child);
+        }
+    }
+
+    void flush_pending_retire() noexcept {
+        while (!pending_retire_.empty()) {
+            if (!retire_queue_.try_push(pending_retire_.back())) {
+                return;
+            }
+            pending_retire_.pop_back();
+        }
+    }
+
+    void retire_rt_slot(std::size_t index) noexcept {
+        RtSlot& slot = rt_slots_[index];
+        PolyChild* dead = slot.child;
+        const std::uint32_t id = slot.id;
+        slot.child = nullptr;
+        slot.active = false;
+        slot.pending_play = false;
+        slot.id = 0;
+        shared_slots_[index].published.store(pack_status(id, false), std::memory_order_release);
+        if (dead != nullptr) {
+            emit_retire(dead);
+        }
+    }
+
+    void pump_retired() {
+        PolyChild* dead = nullptr;
+        while (retire_queue_.try_pop(dead)) {
+            if (dead != nullptr && dead->slot < polyphony_ &&
+                main_slots_[dead->slot].id == dead->id) {
+                main_slots_[dead->slot].in_use = false;
+                main_slots_[dead->slot].id = 0;
+            }
+            delete dead;
+        }
+    }
+
+    [[nodiscard]] std::optional<std::size_t> main_slot_of(StreamId id) const {
+        if (id < 0) {
+            return std::nullopt;
+        }
+        const auto bits = static_cast<std::uint64_t>(id);
+        const std::uint64_t index = bits >> kIndexShift;
+        if (index >= polyphony_) {
+            return std::nullopt;
+        }
+        const auto idx = static_cast<std::size_t>(index);
+        if (!main_slots_[idx].in_use ||
+            main_slots_[idx].id != static_cast<std::uint32_t>(bits & 0xFFFFFFFFU)) {
+            return std::nullopt;
+        }
+        return idx;
+    }
+
+    std::size_t polyphony_;
+    std::vector<MainSlot> main_slots_;
+    std::vector<RtSlot> rt_slots_;
+    std::unique_ptr<SharedSlot[]> shared_slots_;
+    SpscRing<PolyCommand> cmd_queue_;
+    SpscRing<PolyChild*> retire_queue_;
+    std::vector<PolyChild*> pending_retire_;
     std::array<Frame, kInternalLen> internal_{};
     int mix_rate_;
     std::uint32_t random_;
     std::uint32_t id_counter_ = 1;
-    bool active_ = false;
+    std::atomic<bool> active_{false};
 };
 
 class RandomizerPlayback final : public Playback {
