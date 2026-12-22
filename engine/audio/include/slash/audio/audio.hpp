@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -217,7 +218,7 @@ public:
     [[nodiscard]] virtual PolyphonicPlayback* polyphonic() { return nullptr; }
     [[nodiscard]] virtual const PolyphonicPlayback* polyphonic() const { return nullptr; }
     [[nodiscard]] virtual std::uint64_t reset_epoch() const { return 0; }
-    [[nodiscard]] virtual bool keep_alive_on_short_mix() const { return false; }
+    [[nodiscard]] virtual bool try_retire_on_short_mix() { return true; }
 };
 
 class GeneratorPlayback {
@@ -408,6 +409,7 @@ private:
         std::atomic<std::uint64_t> read_epoch{0};
         std::atomic<std::uint64_t> read_cursor{0};
         std::atomic<std::uint64_t> read_min_seq{0};
+        std::mutex lifecycle_mutex_;
     };
 
     void mix_internal(std::span<Frame> out, bool drain_records);

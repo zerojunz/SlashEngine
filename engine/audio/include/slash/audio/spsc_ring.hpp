@@ -327,6 +327,7 @@ void set_interactive_exchange_hook_for_testing(void (*fn)(void*), void* ctx) noe
 void set_generator_mix_hook_for_testing(void (*fn)(void*, std::size_t), void* ctx) noexcept;
 void set_generator_stage_hook_for_testing(void (*fn)(void*, int), void* ctx) noexcept;
 void set_microphone_refill_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void set_server_before_retire_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 }
 #endif
 

@@ -13,12 +13,18 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <mutex>
 #include <optional>
 #include <utility>
 
 namespace slash::audio {
 
 namespace {
+
+#ifdef SLASH_AUDIO_TEST_HOOKS
+thread_local void (*g_server_before_retire_hook)(void*) = nullptr;
+thread_local void* g_server_before_retire_ctx = nullptr;
+#endif
 
 constexpr int kBufferSize = Server::kMixStep;
 constexpr int kLookahead = 64;
@@ -516,9 +522,15 @@ struct Server::Impl final : MixContext {
             const std::uint64_t exit_reset_epoch = node.playback->reset_epoch();
             const bool superseded = exit_reset_epoch != entry_reset_epoch;
             if (mixed != kBufferSize) {
-                if (node.playback->keep_alive_on_short_mix()) {
+#ifdef SLASH_AUDIO_TEST_HOOKS
+                if (g_server_before_retire_hook != nullptr) {
+                    g_server_before_retire_hook(g_server_before_retire_ctx);
+                }
+#endif
+                if (!node.playback->try_retire_on_short_mix()) {
+                    std::fill_n(buf, kLookahead, Frame{});
                     node.lookahead.fill({});
-                    node.last_reset_epoch = exit_reset_epoch;
+                    node.last_reset_epoch = node.playback->reset_epoch();
                 } else {
                     constexpr float kFadeoutBase = 0.94F;
                     float fadeout = 1;
@@ -529,6 +541,7 @@ struct Server::Impl final : MixContext {
                     node.state = State::AwaitingDeletion;
                 }
             } else if (superseded) {
+                std::fill_n(buf, kLookahead, Frame{});
                 node.lookahead.fill({});
                 node.last_reset_epoch = exit_reset_epoch;
             } else {
@@ -1013,47 +1026,35 @@ bool Server::input_enabled() const noexcept {
 }
 
 void Server::set_input_enabled(bool enabled) {
-    std::uint64_t st = input_.state.load(std::memory_order_acquire);
-    for (;;) {
-        const bool was_enabled = input_state_enabled(st);
-        const bool was_game = (st & kInputGameBit) != 0U;
-        const std::uint64_t users = input_users(st);
-        const std::uint64_t old_gen = input_gen(st);
-        std::uint64_t gen = old_gen;
-        if (enabled) {
-            if (was_enabled) {
-                return;
-            }
-            gen = next_input_gen(gen);
-            if (gen < old_gen) {
-                advance_seq_cutoff(input_.head_min_seq,
-                                   input_.head_seq.load(std::memory_order_acquire));
-                advance_seq_cutoff(input_.read_min_seq,
-                                   input_.read_seq.load(std::memory_order_acquire));
-            }
-            const std::uint64_t next = pack_input_state(gen, users, false, true);
-            if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
-                                                   std::memory_order_acquire)) {
-                return;
-            }
-            continue;
-        }
-        if (!was_enabled && !was_game) {
+    std::lock_guard<std::mutex> const lock(input_.lifecycle_mutex_);
+    const std::uint64_t st = input_.state.load(std::memory_order_relaxed);
+    const bool was_enabled = input_state_enabled(st);
+    const bool was_game = (st & kInputGameBit) != 0U;
+    const std::uint64_t users = input_users(st);
+    const std::uint64_t old_gen = input_gen(st);
+    if (enabled) {
+        if (was_enabled) {
             return;
         }
-        gen = next_input_gen(gen);
+        const std::uint64_t gen = next_input_gen(old_gen);
         if (gen < old_gen) {
             advance_seq_cutoff(input_.head_min_seq,
                                input_.head_seq.load(std::memory_order_acquire));
             advance_seq_cutoff(input_.read_min_seq,
                                input_.read_seq.load(std::memory_order_acquire));
         }
-        const std::uint64_t next = pack_input_state(gen, users, false, false);
-        if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
-                                               std::memory_order_acquire)) {
-            return;
-        }
+        input_.state.store(pack_input_state(gen, users, false, true), std::memory_order_release);
+        return;
     }
+    if (!was_enabled && !was_game) {
+        return;
+    }
+    const std::uint64_t gen = next_input_gen(old_gen);
+    if (gen < old_gen) {
+        advance_seq_cutoff(input_.head_min_seq, input_.head_seq.load(std::memory_order_acquire));
+        advance_seq_cutoff(input_.read_min_seq, input_.read_seq.load(std::memory_order_acquire));
+    }
+    input_.state.store(pack_input_state(gen, users, false, false), std::memory_order_release);
 }
 
 bool Server::input_active() const noexcept {
@@ -1063,14 +1064,63 @@ bool Server::input_active() const noexcept {
 
 bool Server::set_input_active(bool active) {
     if (active) {
-        std::uint64_t st = input_.state.load(std::memory_order_acquire);
-        for (;;) {
+        bool disabled = false;
+        {
+            std::lock_guard<std::mutex> const lock(input_.lifecycle_mutex_);
+            const std::uint64_t st = input_.state.load(std::memory_order_relaxed);
             if (!input_state_enabled(st)) {
-                log::warn("microphone input is off; turn on audio.input_enabled in project.json");
-                return false;
-            }
-            if ((st & kInputGameBit) != 0U) {
+                disabled = true;
+            } else {
+                if ((st & kInputGameBit) != 0U) {
+                    return true;
+                }
+                const bool was_active = input_state_active(st);
+                const std::uint64_t old_gen = input_gen(st);
+                const std::uint64_t gen = was_active ? old_gen : next_input_gen(old_gen);
+                if (gen < old_gen) {
+                    advance_seq_cutoff(input_.head_min_seq,
+                                       input_.head_seq.load(std::memory_order_acquire));
+                    advance_seq_cutoff(input_.read_min_seq,
+                                       input_.read_seq.load(std::memory_order_acquire));
+                }
+                input_.state.store(pack_input_state(gen, input_users(st), true, true),
+                                   std::memory_order_release);
                 return true;
+            }
+        }
+        if (disabled) {
+            log::warn("microphone input is off; turn on audio.input_enabled in project.json");
+        }
+        return false;
+    }
+    std::lock_guard<std::mutex> const lock(input_.lifecycle_mutex_);
+    const std::uint64_t st = input_.state.load(std::memory_order_relaxed);
+    if ((st & kInputGameBit) == 0U) {
+        return true;
+    }
+    const std::uint64_t users = input_users(st);
+    const bool enabled = input_state_enabled(st);
+    const std::uint64_t old_gen = input_gen(st);
+    const std::uint64_t gen = enabled ? old_gen : next_input_gen(old_gen);
+    if (gen < old_gen) {
+        advance_seq_cutoff(input_.head_min_seq, input_.head_seq.load(std::memory_order_acquire));
+        advance_seq_cutoff(input_.read_min_seq, input_.read_seq.load(std::memory_order_acquire));
+    }
+    input_.state.store(pack_input_state(gen, users, false, enabled), std::memory_order_release);
+    return true;
+}
+
+bool Server::acquire_input() {
+    bool disabled = false;
+    {
+        std::lock_guard<std::mutex> const lock(input_.lifecycle_mutex_);
+        const std::uint64_t st = input_.state.load(std::memory_order_relaxed);
+        if (!input_state_enabled(st)) {
+            disabled = true;
+        } else {
+            const std::uint64_t users = input_users(st);
+            if (users >= kInputUsersMax) {
+                return false;
             }
             const bool was_active = input_state_active(st);
             const std::uint64_t old_gen = input_gen(st);
@@ -1081,88 +1131,34 @@ bool Server::set_input_active(bool active) {
                 advance_seq_cutoff(input_.read_min_seq,
                                    input_.read_seq.load(std::memory_order_acquire));
             }
-            const std::uint64_t next = pack_input_state(gen, input_users(st), true, true);
-            if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
-                                                   std::memory_order_acquire)) {
-                return true;
-            }
-        }
-    }
-    std::uint64_t st = input_.state.load(std::memory_order_acquire);
-    for (;;) {
-        if ((st & kInputGameBit) == 0U) {
-            return true;
-        }
-        const std::uint64_t users = input_users(st);
-        const bool enabled = input_state_enabled(st);
-        const std::uint64_t old_gen = input_gen(st);
-        const std::uint64_t gen = enabled ? old_gen : next_input_gen(old_gen);
-        if (gen < old_gen) {
-            advance_seq_cutoff(input_.head_min_seq,
-                               input_.head_seq.load(std::memory_order_acquire));
-            advance_seq_cutoff(input_.read_min_seq,
-                               input_.read_seq.load(std::memory_order_acquire));
-        }
-        const std::uint64_t next = pack_input_state(gen, users, false, enabled);
-        if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
-                                               std::memory_order_acquire)) {
+            const bool game = (st & kInputGameBit) != 0U;
+            input_.state.store(pack_input_state(gen, users + 1U, game, true),
+                               std::memory_order_release);
             return true;
         }
     }
-}
-
-bool Server::acquire_input() {
-    std::uint64_t st = input_.state.load(std::memory_order_acquire);
-    for (;;) {
-        if (!input_state_enabled(st)) {
-            log::warn("microphone input is off; turn on audio.input_enabled in project.json");
-            return false;
-        }
-        const std::uint64_t users = input_users(st);
-        if (users >= kInputUsersMax) {
-            return false;
-        }
-        const bool was_active = input_state_active(st);
-        const std::uint64_t old_gen = input_gen(st);
-        const std::uint64_t gen = was_active ? old_gen : next_input_gen(old_gen);
-        if (gen < old_gen) {
-            advance_seq_cutoff(input_.head_min_seq,
-                               input_.head_seq.load(std::memory_order_acquire));
-            advance_seq_cutoff(input_.read_min_seq,
-                               input_.read_seq.load(std::memory_order_acquire));
-        }
-        const bool game = (st & kInputGameBit) != 0U;
-        const std::uint64_t next = pack_input_state(gen, users + 1U, game, true);
-        if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
-                                               std::memory_order_acquire)) {
-            return true;
-        }
+    if (disabled) {
+        log::warn("microphone input is off; turn on audio.input_enabled in project.json");
     }
+    return false;
 }
 
 void Server::release_input() {
-    std::uint64_t st = input_.state.load(std::memory_order_acquire);
-    for (;;) {
-        const std::uint64_t users = input_users(st);
-        if (users == 0U) {
-            return;
-        }
-        const bool game = (st & kInputGameBit) != 0U;
-        const bool enabled = input_state_enabled(st);
-        const std::uint64_t old_gen = input_gen(st);
-        const std::uint64_t gen = enabled ? old_gen : next_input_gen(old_gen);
-        if (gen < old_gen) {
-            advance_seq_cutoff(input_.head_min_seq,
-                               input_.head_seq.load(std::memory_order_acquire));
-            advance_seq_cutoff(input_.read_min_seq,
-                               input_.read_seq.load(std::memory_order_acquire));
-        }
-        const std::uint64_t next = pack_input_state(gen, users - 1U, game, enabled);
-        if (input_.state.compare_exchange_weak(st, next, std::memory_order_acq_rel,
-                                               std::memory_order_acquire)) {
-            return;
-        }
+    std::lock_guard<std::mutex> const lock(input_.lifecycle_mutex_);
+    const std::uint64_t st = input_.state.load(std::memory_order_relaxed);
+    const std::uint64_t users = input_users(st);
+    if (users == 0U) {
+        return;
     }
+    const bool game = (st & kInputGameBit) != 0U;
+    const bool enabled = input_state_enabled(st);
+    const std::uint64_t old_gen = input_gen(st);
+    const std::uint64_t gen = enabled ? old_gen : next_input_gen(old_gen);
+    if (gen < old_gen) {
+        advance_seq_cutoff(input_.head_min_seq, input_.head_seq.load(std::memory_order_acquire));
+        advance_seq_cutoff(input_.read_min_seq, input_.read_seq.load(std::memory_order_acquire));
+    }
+    input_.state.store(pack_input_state(gen, users - 1U, game, enabled), std::memory_order_release);
 }
 
 void Server::push_input(std::span<const Frame> frames) {
@@ -1437,5 +1433,14 @@ void Server::mix_internal(std::span<Frame> out, bool drain_records) {
     }
     mixed_frames_ += frames;
 }
+
+#ifdef SLASH_AUDIO_TEST_HOOKS
+namespace detail {
+void set_server_before_retire_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
+    g_server_before_retire_hook = fn;
+    g_server_before_retire_ctx = ctx;
+}
+}
+#endif
 
 }

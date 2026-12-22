@@ -79,9 +79,17 @@ thread_local void (*g_interactive_exchange_hook)(void*) = nullptr;
 thread_local void* g_interactive_exchange_ctx = nullptr;
 #endif
 
-[[nodiscard]] constexpr std::uint64_t pack_switch_mail(std::uint32_t version,
+constexpr std::uint64_t kMailClaimedBit = std::uint64_t{1} << 32U;
+constexpr std::uint32_t kMailVersionMask = (std::uint32_t{1} << 31U) - 1U;
+
+[[nodiscard]] constexpr std::uint64_t pack_switch_mail(std::uint32_t version, bool claimed,
                                                        std::uint32_t code) noexcept {
-    return (static_cast<std::uint64_t>(version) << 32U) | static_cast<std::uint64_t>(code);
+    return (static_cast<std::uint64_t>(version & kMailVersionMask) << 33U) |
+           (claimed ? kMailClaimedBit : std::uint64_t{0}) | static_cast<std::uint64_t>(code);
+}
+
+[[nodiscard]] constexpr bool mail_is_claimed(std::uint64_t mail) noexcept {
+    return (mail & kMailClaimedBit) != 0U;
 }
 
 [[nodiscard]] constexpr std::uint32_t mail_code(std::uint64_t mail) noexcept {
@@ -619,24 +627,32 @@ public:
     }
 
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
-        const std::uint64_t mail = switch_mailbox_.load(std::memory_order_acquire);
-        if (mail != 0U) {
+        std::uint64_t mail = switch_mailbox_.load(std::memory_order_acquire);
+        while (mail != 0U) {
+            if (mail_is_claimed(mail)) {
+                break;
+            }
+            const std::uint64_t claimed_mail = mail | kMailClaimedBit;
+            if (switch_mailbox_.compare_exchange_weak(mail, claimed_mail, std::memory_order_acq_rel,
+                                                      std::memory_order_acquire)) {
 #ifdef SLASH_AUDIO_TEST_HOOKS
-            if (g_interactive_exchange_hook != nullptr) {
-                g_interactive_exchange_hook(g_interactive_exchange_ctx);
-            }
-#endif
-            const std::uint32_t code = mail_code(mail);
-            if (code >= 2U) {
-                const auto req = static_cast<int>(code - 2U);
-                if (req != heading()) {
-                    queue(req, false);
+                if (g_interactive_exchange_hook != nullptr) {
+                    g_interactive_exchange_hook(g_interactive_exchange_ctx);
                 }
+#endif
+                const std::uint32_t code = mail_code(claimed_mail);
+                if (code >= 2U) {
+                    const auto req = static_cast<int>(code - 2U);
+                    if (req != heading()) {
+                        queue(req, false);
+                    }
+                }
+                publish_query_state();
+                std::uint64_t expected = claimed_mail;
+                static_cast<void>(switch_mailbox_.compare_exchange_strong(
+                    expected, 0, std::memory_order_acq_rel, std::memory_order_acquire));
+                break;
             }
-            publish_query_state();
-            std::uint64_t expected = mail;
-            static_cast<void>(switch_mailbox_.compare_exchange_strong(
-                expected, 0, std::memory_order_acq_rel, std::memory_order_acquire));
         }
         if (!active_.load(std::memory_order_acquire)) {
             return 0;
@@ -657,21 +673,36 @@ public:
         }
         const std::string& clip = value.as_string();
         if (clip.empty()) {
-            switch_mailbox_.store(0, std::memory_order_release);
+            std::uint64_t mail = switch_mailbox_.load(std::memory_order_acquire);
+            while (mail != 0U && !mail_is_claimed(mail)) {
+                if (switch_mailbox_.compare_exchange_weak(mail, 0, std::memory_order_acq_rel,
+                                                          std::memory_order_acquire)) {
+                    return;
+                }
+            }
             return;
         }
         for (int i = 0; i < clip_count(); ++i) {
             if (stream_->clips[static_cast<std::size_t>(i)].name == clip) {
-                if (switch_mailbox_.load(std::memory_order_acquire) == 0U &&
-                    i == atomic_heading()) {
-                    return;
+                if (i == atomic_heading()) {
+                    std::uint64_t mail = switch_mailbox_.load(std::memory_order_acquire);
+                    for (;;) {
+                        if (mail == 0U) {
+                            return;
+                        }
+                        if (mail_is_claimed(mail)) {
+                            break;
+                        }
+                        if (switch_mailbox_.compare_exchange_weak(
+                                mail, 0, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                            return;
+                        }
+                    }
                 }
-                std::uint32_t ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;
-                if (ver == 0U) {
-                    ver = req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U;
-                }
-                switch_mailbox_.store(pack_switch_mail(ver, static_cast<std::uint32_t>(i + 2)),
-                                      std::memory_order_release);
+                const std::uint32_t ver = next_req_version();
+                switch_mailbox_.store(
+                    pack_switch_mail(ver, false, static_cast<std::uint32_t>(i + 2)),
+                    std::memory_order_release);
                 return;
             }
         }
@@ -768,6 +799,14 @@ private:
     }
     void publish_query_state() noexcept {
         query_state_.store(pack_query_state(playback_current_, queued_), std::memory_order_release);
+    }
+    [[nodiscard]] std::uint32_t next_req_version() noexcept {
+        std::uint32_t ver =
+            (req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U) & kMailVersionMask;
+        if (ver == 0U) {
+            ver = (req_version_.fetch_add(1U, std::memory_order_relaxed) + 1U) & kMailVersionMask;
+        }
+        return ver;
     }
 
     void queue(int to_clip, bool is_auto_advance) {
