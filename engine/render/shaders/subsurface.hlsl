@@ -77,41 +77,51 @@ float load_depth(int2 texel) {
 }
 
 float linear_view_z(float depth) {
-    float denom = projection.x - depth * projection.y;
-    if (abs(denom) < 1e-6) {
+    if (!(depth > 0.0)) {
         return -1e6;
     }
-    return (depth * projection.w - projection.z) / denom;
+    float denom = projection.x - depth * projection.y;
+    if (!(abs(denom) > 1e-20)) {
+        return -1e6;
+    }
+    float z = (depth * projection.w - projection.z) / denom;
+    return abs(z) < 1e20 ? z : -1e6;
 }
 
-float4 source_linear(float2 uv) {
-    float2 position = uv * float2(size.xy) - 0.5;
-    float2 base = floor(position);
-    float2 f = position - base;
-    int2 texel = int2(base);
-    float4 top = lerp(load_source(texel), load_source(texel + int2(1, 0)), f.x);
-    float4 bottom = lerp(load_source(texel + int2(0, 1)), load_source(texel + int2(1, 1)), f.x);
-    return lerp(top, bottom, f.y);
+bool depth_rejected(float center_z, float sample_z) {
+    float threshold = max(0.02, min(abs(center_z), abs(sample_z)) * 0.08);
+    return abs(sample_z - center_z) > threshold;
 }
 
-void filter(inout float3 color, inout float3 divisor, float2 uv, float2 step, bool skin,
-            float center_view_z, float threshold) {
+void filter(inout float3 color, inout float3 divisor, int2 pixel, float step, bool skin,
+            float center_view_z) {
     uint samples = (uint)params.w;
     bool vertical = size.z != 0u;
-    int2 axis = vertical ? int2(0, 1) : int2(1, 0);
+    int size_axis = vertical ? (int)size.y : (int)size.x;
+    int center_axis = vertical ? pixel.y : pixel.x;
     [loop] for (uint i = 1u; i < samples; ++i) {
-        float2 sample_uv = uv + kernel_offset(samples, i) * step;
-        float2 pos = sample_uv * float2(size.xy) - 0.5;
-        float2 base = floor(pos);
-        float f = vertical ? (pos.y - base.y) : (pos.x - base.x);
-        int2 t0 = int2(base);
-        if (f < 1.0 - 1e-4 && abs(linear_view_z(load_depth(t0)) - center_view_z) > threshold) {
+        float coord = (float)center_axis + kernel_offset(samples, i) * step * (float)size_axis;
+        float base_f = floor(coord);
+        float f = coord - base_f;
+        if (f < 1e-4) {
+            f = 0.0;
+        } else if (f > 1.0 - 1e-4) {
+            base_f += 1.0;
+            f = 0.0;
+        }
+        int p0 = (int)base_f;
+        int2 t0 = vertical ? int2(pixel.x, p0) : int2(p0, pixel.y);
+        if (depth_rejected(center_view_z, linear_view_z(load_depth(t0)))) {
             break;
         }
-        if (f > 1e-4 && abs(linear_view_z(load_depth(t0 + axis)) - center_view_z) > threshold) {
-            break;
+        float4 sampled = load_source(t0);
+        if (f > 0.0) {
+            int2 t1 = vertical ? int2(pixel.x, p0 + 1) : int2(p0 + 1, pixel.y);
+            if (depth_rejected(center_view_z, linear_view_z(load_depth(t1)))) {
+                break;
+            }
+            sampled = lerp(sampled, load_source(t1), f);
         }
-        float4 sampled = source_linear(sample_uv);
         if (abs(sampled.a) < 0.001) {
             break;
         }
@@ -123,21 +133,18 @@ void filter(inout float3 color, inout float3 divisor, float2 uv, float2 step, bo
 
 float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     int2 pixel = int2(position.xy);
-    float2 uv = (float2(pixel) + 0.5) / float2(size.xy);
     float4 base = load_source(pixel);
     float strength = abs(base.a);
     if (strength > 0.0) {
-        float2 dir = size.z != 0u ? float2(0.0, 1.0) : float2(1.0, 0.0);
         float view_z = linear_view_z(depth_buffer.Load(int3(pixel, 0)).r);
         float depth_scale = size.w != 0u ? params.x : params.x / -view_z;
         float scale = lerp(params.y, depth_scale, params.z);
-        float threshold = max(0.02, abs(view_z) * 0.15);
-        float2 step = scale * dir * strength / 3.0;
+        float step = scale * strength / 3.0;
         bool skin = base.a < 0.0;
         float3 divisor = kernel_weight((uint)params.w, 0u, skin);
         float3 color = base.rgb * divisor;
-        filter(color, divisor, uv, step, skin, view_z, threshold);
-        filter(color, divisor, uv, -step, skin, view_z, threshold);
+        filter(color, divisor, pixel, step, skin, view_z);
+        filter(color, divisor, pixel, -step, skin, view_z);
         base.rgb = color / divisor;
     }
     if (size.z == 0u) {

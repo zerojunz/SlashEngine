@@ -1279,3 +1279,167 @@ TEST_CASE("terrain sRGB albedo layer filters in linear light without double-gamm
         CHECK(std::abs(static_cast<int>(pixel(srgb_solid, 4, 4)[0]) - 188) <= 3);
     }
 }
+
+TEST_CASE("mesh texture fetch gating flags track bound slots across material types") {
+    using render::detail::kMeshAlbedoTexture;
+    using render::detail::kMeshEmissionTexture;
+    using render::detail::kMeshMetallicTexture;
+    using render::detail::kMeshNormalMap;
+    using render::detail::kMeshRoughnessTexture;
+    using render::detail::kMeshTextures;
+    using render::detail::mesh_surface_uniforms;
+    using render::detail::mesh_texture_needed;
+    using render::detail::MeshSurfaceUniforms;
+
+    const auto count_needed = [](const MeshSurfaceUniforms& s) {
+        std::size_t count = 0;
+        for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
+            count += mesh_texture_needed(s, slot) ? 1U : 0U;
+        }
+        return count;
+    };
+
+    const Material3D untextured;
+    const MeshSurfaceUniforms s_none = mesh_surface_uniforms(untextured, 1);
+    CHECK(count_needed(s_none) == 0U);
+
+    Material3D albedo_only;
+    albedo_only.albedo_texture.texture = TextureId{1};
+    const MeshSurfaceUniforms s_albedo = mesh_surface_uniforms(albedo_only, 1);
+    CHECK((s_albedo.options[0] & kMeshAlbedoTexture) != 0U);
+    CHECK(count_needed(s_albedo) == 1U);
+    CHECK(mesh_texture_needed(s_albedo, 0));
+
+    Material3D pbr;
+    pbr.albedo_texture.texture = TextureId{1};
+    pbr.metallic_texture.texture = TextureId{2};
+    pbr.roughness_texture.texture = TextureId{3};
+    pbr.emission_texture.texture = TextureId{4};
+    pbr.normal_texture.texture = TextureId{5};
+    pbr.voxel_gi.atlas = TextureId{6};
+    pbr.voxel_gi.count = 1;
+    pbr.voxel_gi.probes[0].levels = 1;
+    pbr.voxel_gi.probes[0].size = {4, 4, 4};
+    const MeshSurfaceUniforms s_pbr = mesh_surface_uniforms(pbr, 1);
+    CHECK((s_pbr.options[0] & kMeshAlbedoTexture) != 0U);
+    CHECK((s_pbr.options[0] & kMeshMetallicTexture) != 0U);
+    CHECK((s_pbr.options[0] & kMeshRoughnessTexture) != 0U);
+    CHECK((s_pbr.options[0] & kMeshEmissionTexture) != 0U);
+    CHECK((s_pbr.options[0] & kMeshNormalMap) != 0U);
+    CHECK(count_needed(s_pbr) == 5U);
+    CHECK_FALSE(mesh_texture_needed(s_pbr, 5));
+    CHECK_FALSE(mesh_texture_needed(s_pbr, 10));
+
+    Material3D lightmapped;
+    lightmapped.albedo_texture.texture = TextureId{1};
+    lightmapped.lightmap.texture = TextureId{7};
+    const MeshSurfaceUniforms s_lm = mesh_surface_uniforms(lightmapped, 1);
+    CHECK(count_needed(s_lm) == 1U);
+    CHECK_FALSE(mesh_texture_needed(s_lm, 10));
+
+    Material3D terrain;
+    terrain.albedo_texture.texture = TextureId{1};
+    terrain.terrain.enabled = true;
+    terrain.terrain.layers[0].normal_roughness.texture = TextureId{2};
+    terrain.terrain.layers[2].normal_roughness.texture = TextureId{3};
+    const MeshSurfaceUniforms s_terrain = mesh_surface_uniforms(terrain, 1);
+    CHECK((s_terrain.options[0] &
+           (kMeshAlbedoTexture | kMeshMetallicTexture | kMeshRoughnessTexture)) == 0U);
+    CHECK(count_needed(s_terrain) == 9U);
+    CHECK(mesh_texture_needed(s_terrain, 7));
+    CHECK_FALSE(mesh_texture_needed(s_terrain, 8));
+    CHECK(mesh_texture_needed(s_terrain, 9));
+    CHECK_FALSE(mesh_texture_needed(s_terrain, 10));
+
+    Material3D virtual_terrain;
+    virtual_terrain.terrain.enabled = true;
+    virtual_terrain.terrain.virtual_ground.texture = TextureId{8};
+    const MeshSurfaceUniforms s_virtual = mesh_surface_uniforms(virtual_terrain, 1);
+    CHECK(count_needed(s_virtual) == 4U);
+    CHECK(mesh_texture_needed(s_virtual, 0));
+    CHECK(mesh_texture_needed(s_virtual, 2));
+    CHECK(mesh_texture_needed(s_virtual, 3));
+    CHECK(mesh_texture_needed(s_virtual, 7));
+    CHECK_FALSE(mesh_texture_needed(s_virtual, 1));
+    CHECK_FALSE(mesh_texture_needed(s_virtual, 4));
+}
+
+TEST_CASE("gated mesh texture fetches match between GPU and software with sRGB intact") {
+    constexpr std::uint32_t kSize = 16;
+    const auto solid = [](std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a = 255) {
+        std::vector<std::uint8_t> out;
+        out.reserve(4U * 4U * 4U);
+        for (int i = 0; i < 16; ++i) {
+            out.insert(out.end(), {r, g, b, a});
+        }
+        return out;
+    };
+    const auto draw_case = [&](RenderDevice& device, int mode) {
+        auto target =
+            device.create_texture({.width = kSize, .height = kSize, .render_target = true});
+        REQUIRE(target.ok());
+        auto mesh = device.create_mesh(quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 2.0F), {});
+        REQUIRE(mesh.ok());
+        std::vector<TextureId> created;
+        const auto make_tex = [&](const std::vector<std::uint8_t>& px, bool srgb) {
+            auto tex = device.create_texture({.width = 4, .height = 4, .srgb = srgb}, px);
+            REQUIRE(tex.ok());
+            created.push_back(tex.value());
+            return tex.value();
+        };
+        Material3D mat;
+        mat.albedo = {1.0F, 1.0F, 1.0F, 1.0F};
+        mat.metallic = 0.8F;
+        mat.roughness = 0.6F;
+        if (mode == 1) {
+            mat.albedo_texture.texture = make_tex(solid(128, 64, 192), true);
+            mat.unshaded = true;
+        } else if (mode == 2) {
+            mat.albedo_texture.texture = make_tex(solid(200, 150, 100), true);
+            mat.metallic_texture.texture = make_tex(solid(128, 128, 128), false);
+            mat.roughness_texture.texture = make_tex(solid(180, 180, 180), false);
+            mat.emission_texture.texture = make_tex(solid(64, 32, 16), true);
+            mat.emission_energy = 1.0F;
+            mat.normal_texture.texture = make_tex(solid(128, 160, 255), false);
+        }
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.camera = render::look_at({0.0F, 0.0F, 3.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(50.0F, 1.0F, 0.1F, 10.0F);
+        scene.ambient = {0.2F, 0.2F, 0.2F};
+        scene.lights = {{.type = render::LightType::Directional,
+                         .color = {1.0F, 1.0F, 1.0F},
+                         .direction = {0.0F, 0.0F, -1.0F}}};
+        REQUIRE(device.begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        REQUIRE(device.draw_mesh(mesh.value(), placed(0.0F, 0.0F, 0.0F, 0.0F), mat).ok());
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_mesh(mesh.value());
+        for (const TextureId id : created) {
+            device.destroy_texture(id);
+        }
+        device.destroy_texture(target.value());
+        return std::move(image).value();
+    };
+    const auto software = render::create_software_device();
+    for (const int mode : {0, 1, 2}) {
+        CAPTURE(mode);
+        const Image expected = draw_case(*software, mode);
+        if (mode == 1) {
+            const auto center = pixel(expected, kSize / 2, kSize / 2);
+            CHECK(std::abs(static_cast<int>(center[0]) - 128) <= 3);
+            CHECK(std::abs(static_cast<int>(center[1]) - 64) <= 3);
+            CHECK(std::abs(static_cast<int>(center[2]) - 192) <= 3);
+        }
+        for (auto& device : slash::test::hardware_devices()) {
+            CAPTURE(render::backend_name(device->backend()));
+            const Image actual = draw_case(*device, mode);
+            const auto a = pixel(actual, kSize / 2, kSize / 2);
+            const auto b = pixel(expected, kSize / 2, kSize / 2);
+            for (std::size_t c = 0; c < 4; ++c) {
+                CHECK(std::abs(static_cast<int>(a.at(c)) - static_cast<int>(b.at(c))) <= 3);
+            }
+        }
+    }
+}

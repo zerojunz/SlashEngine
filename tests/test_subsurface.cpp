@@ -457,12 +457,19 @@ TEST_CASE("the subsurface blur rejects samples across depth discontinuities") {
     const Mat4 persp = render::perspective(50.0F, 1.0F, 0.1F, 20.0F);
     const Mat4 ortho = render::orthogonal(4.0F, 1.0F, 0.1F, 20.0F);
 
-    const auto make_uni = [](const Mat4& m, std::uint32_t w, std::uint32_t h, bool down) {
+    const auto make_uni_scaled = [](const Mat4& m, std::uint32_t w, std::uint32_t h, bool down,
+                                    float scale, float depth_scale = 0.0F) {
         detail::SubsurfaceUniforms out;
         out.size = {w, h, down ? 1U : 0U, m[11] == 0.0F ? 1U : 0U};
-        out.params = {0.0F, 0.25F, 0.0F, 13.0F};
+        const float x = m[0] - m[8] + m[12];
+        const float denom = m[3] - m[11] + m[15];
+        const float unit_size = denom != 0.0F ? x / denom : 0.0F;
+        out.params = {unit_size, scale, depth_scale, 13.0F};
         out.projection = {m[10], m[11], m[14], m[15]};
         return out;
+    };
+    const auto make_uni = [&](const Mat4& m, std::uint32_t w, std::uint32_t h, bool down) {
+        return make_uni_scaled(m, w, h, down, 0.25F, 0.0F);
     };
 
     std::vector<float> source(std::size_t{kWidth} * 4, 0.0F);
@@ -522,6 +529,137 @@ TEST_CASE("the subsurface blur rejects samples across depth discontinuities") {
         detail::run_subsurface_pass(make_uni(ortho, kWidth, 1, false), source, edge_depth, source);
     for (const float v : ortho_edge) {
         CHECK(std::isfinite(v));
+    }
+
+    const auto check_inactive_axis = [&](bool transpose) {
+        const std::uint32_t w = transpose ? 11U : 32U;
+        const std::uint32_t h = transpose ? 32U : 11U;
+        std::vector<float> img(std::size_t{w} * h * 4U, 0.0F);
+        std::vector<float> d(std::size_t{w} * h, reversed_depth(persp, -10.0F));
+        for (std::uint32_t y = 0; y < h; ++y) {
+            for (std::uint32_t x = 0; x < w; ++x) {
+                const std::size_t idx = (std::size_t{y} * w) + x;
+                img[(idx * 4U) + 3U] = 1.0F;
+                const bool on_bright_row = transpose ? (x == 6U && y < 16U) : (y == 6U && x < 16U);
+                if (on_bright_row) {
+                    img[(idx * 4U)] = 10.0F;
+                    img[(idx * 4U) + 1U] = 10.0F;
+                    img[(idx * 4U) + 2U] = 10.0F;
+                    d[idx] = reversed_depth(persp, -2.0F);
+                }
+            }
+        }
+        const std::vector<float> out =
+            detail::run_subsurface_pass(make_uni(persp, w, h, transpose), img, d, img);
+        const std::size_t edge_dark = transpose ? ((16U * w) + 6U) : ((6U * w) + 16U);
+        const std::size_t adj_dark = transpose ? ((16U * w) + 5U) : ((5U * w) + 16U);
+        const std::size_t edge_bright = transpose ? ((15U * w) + 6U) : ((6U * w) + 15U);
+        CHECK(out[edge_dark * 4U] == doctest::Approx(0.0F).epsilon(1e-5));
+        CHECK(out[adj_dark * 4U] == doctest::Approx(0.0F).epsilon(1e-5));
+        if (!transpose) {
+            CHECK(out[edge_bright * 4U] == doctest::Approx(10.0F).epsilon(1e-4));
+        }
+    };
+    check_inactive_axis(false);
+    check_inactive_axis(true);
+
+    {
+        const float tiny_scale = 0.00005F / static_cast<float>(kWidth);
+        for (const float far_z : {-2.0F, -10.0F}) {
+            std::vector<float> hdr_src(std::size_t{kWidth} * 4U, 0.0F);
+            std::vector<float> hdr_depth(kWidth, reversed_depth(persp, -2.0F));
+            for (std::uint32_t x = 0; x < kWidth; ++x) {
+                hdr_src[(x * 4U) + 3U] = 1.0F;
+                if (x == 15U) {
+                    hdr_src[(x * 4U)] = 65504.0F;
+                    hdr_depth[x] = reversed_depth(persp, far_z);
+                }
+            }
+            const std::vector<float> hdr_out = detail::run_subsurface_pass(
+                make_uni_scaled(persp, kWidth, 1, false, tiny_scale), hdr_src, hdr_depth, hdr_src);
+            CHECK(hdr_out[16U * 4U] == 0.0F);
+            CHECK(hdr_out[14U * 4U] == 0.0F);
+        }
+    }
+
+    const auto check_symmetric_step = [&](const Mat4& proj, float z_near, float z_far, float scale,
+                                          float strength, float depth_scale) {
+        for (const bool flip : {false, true}) {
+            std::vector<float> s(std::size_t{kWidth} * 4U, 0.0F);
+            std::vector<float> d(kWidth, 0.0F);
+            for (std::uint32_t x = 0; x < kWidth; ++x) {
+                const bool left = x < 16U;
+                const bool bright = flip ? !left : left;
+                const float z = left ? z_near : z_far;
+                if (bright) {
+                    s[x * 4U] = 10.0F;
+                    s[(x * 4U) + 1U] = 10.0F;
+                    s[(x * 4U) + 2U] = 10.0F;
+                }
+                s[(x * 4U) + 3U] = strength;
+                d[x] = reversed_depth(proj, z);
+            }
+            const std::vector<float> out = detail::run_subsurface_pass(
+                make_uni_scaled(proj, kWidth, 1, false, scale, depth_scale), s, d, s);
+            CAPTURE(z_near);
+            CAPTURE(z_far);
+            CAPTURE(scale);
+            CAPTURE(strength);
+            CAPTURE(flip);
+            if (!flip) {
+                CHECK(out[15U * 4U] == doctest::Approx(10.0F).epsilon(1e-4));
+                CHECK(out[16U * 4U] == doctest::Approx(0.0F).epsilon(1e-4));
+            } else {
+                CHECK(out[15U * 4U] == doctest::Approx(0.0F).epsilon(1e-4));
+                CHECK(out[16U * 4U] == doctest::Approx(10.0F).epsilon(1e-4));
+            }
+        }
+    };
+
+    for (const float scale : {0.05F, 0.25F, 0.8F}) {
+        for (const float strength : {0.5F, 1.0F}) {
+            check_symmetric_step(persp, -2.0F, -2.32F, scale, strength, 0.0F);
+            check_symmetric_step(persp, -2.0F, -2.2F, scale, strength, 0.0F);
+        }
+    }
+
+    const Mat4 wide_persp = render::perspective(50.0F, 1.0F, 0.001F, 4000.0F);
+    check_symmetric_step(wide_persp, -1500.0F, -3000.0F, 0.25F, 1.0F, 0.5F);
+    {
+        std::vector<float> s = row(kWidth, {0.0F, 0.0F, 0.0F, 1.0F});
+        std::ranges::fill(std::span(s).subspan(16U * 4U, 3U), 1.0F);
+        const std::vector<float> d(kWidth, reversed_depth(wide_persp, -1500.0F));
+        const std::vector<float> out = detail::run_subsurface_pass(
+            make_uni_scaled(wide_persp, kWidth, 1, false, 0.25F, 0.5F), s, d, s);
+        CHECK(out[15U * 4U] > 0.01F);
+        CHECK(out[17U * 4U] > 0.01F);
+    }
+
+    const Mat4 wide_ortho = render::orthogonal(2000000.0F, 1.0F, -1000000.0F, 1000000.0F);
+    check_symmetric_step(wide_ortho, -2.0F, -10.0F, 0.25F, 1.0F, 0.5F);
+    {
+        std::vector<float> s = row(kWidth, {0.0F, 0.0F, 0.0F, 1.0F});
+        std::ranges::fill(std::span(s).subspan(16U * 4U, 3U), 1.0F);
+        const std::vector<float> d(kWidth, reversed_depth(wide_ortho, -2.0F));
+        const std::vector<float> out = detail::run_subsurface_pass(
+            make_uni_scaled(wide_ortho, kWidth, 1, false, 0.25F, 0.5F), s, d, s);
+        CHECK(out[15U * 4U] > 0.01F);
+        CHECK(out[17U * 4U] > 0.01F);
+    }
+
+    {
+        std::vector<float> s(std::size_t{kWidth} * 4U, 0.0F);
+        std::vector<float> d(kWidth, 0.0F);
+        for (std::uint32_t x = 0; x < kWidth; ++x) {
+            if (x < 16U) {
+                s[x * 4U] = 10.0F;
+                d[x] = reversed_depth(persp, -2.0F);
+            }
+            s[(x * 4U) + 3U] = 1.0F;
+        }
+        const std::vector<float> out =
+            detail::run_subsurface_pass(make_uni(persp, kWidth, 1, false), s, d, s);
+        CHECK(out[16U * 4U] == doctest::Approx(0.0F).epsilon(1e-4));
     }
 }
 

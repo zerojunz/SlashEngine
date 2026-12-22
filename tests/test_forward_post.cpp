@@ -1374,4 +1374,57 @@ TEST_CASE("GPUs match software separable glow across even and odd frame sizes") 
     const Image exp_sw = draw_size(*software, exposed, kBright, clear, 32, 32);
     const Image exp_gpu = draw_size(*gpu, exposed, kBright, clear, 32, 32);
     CHECK(difference(exp_gpu, exp_sw) <= 3);
+
+    const auto draw_patch = [&](RenderDevice& device, const PostProcess& p) {
+        constexpr std::uint32_t kW = 37;
+        constexpr std::uint32_t kH = 23;
+        auto target = device.create_texture({.width = kW, .height = kH, .render_target = true});
+        REQUIRE(target.ok());
+        const auto corner = [](float x, float y) {
+            return Vertex3D{.position = {x, y, 0.0F},
+                            .normal = {0.0F, 0.0F, 1.0F},
+                            .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                            .uv = {0.5F, 0.5F}};
+        };
+        const std::vector<Vertex3D> verts{corner(-0.75F, 0.55F), corner(-0.25F, 0.55F),
+                                          corner(-0.25F, 0.1F),  corner(-0.75F, 0.55F),
+                                          corner(-0.25F, 0.1F),  corner(-0.75F, 0.1F)};
+        auto mesh = device.create_mesh(verts, {});
+        REQUIRE(mesh.ok());
+        render::Scene3D scene;
+        scene.method = RenderMethod::ForwardPlus;
+        scene.camera = render::look_at({0.0F, 0.0F, 5.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::orthogonal(2.0F, static_cast<float>(kW) / kH, 0.1F, 10.0F);
+        scene.post = p;
+        REQUIRE(device
+                    .begin_frame({.target = target.value(),
+                                  .clear = {0.05F, 0.08F, 0.12F, 1.0F},
+                                  .scene = scene})
+                    .ok());
+        constexpr std::array<float, 16> kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        const Material3D patch{.albedo = {0.0F, 0.0F, 0.0F, 1.0F},
+                               .emission = {0.9F, 0.75F, 0.6F},
+                               .emission_energy = 0.85F};
+        REQUIRE(device.draw_mesh(mesh.value(), kIdentity, patch).ok());
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_mesh(mesh.value());
+        device.destroy_texture(target.value());
+        return image.value();
+    };
+    const Image patch_off_sw = draw_patch(*software, no_glow);
+    const Image patch_on_sw = draw_patch(*software, post);
+    const Image patch_off_gpu = draw_patch(*gpu, no_glow);
+    const Image patch_on_gpu = draw_patch(*gpu, post);
+    CHECK(difference(patch_off_gpu, patch_off_sw) <= 3);
+    CHECK(difference(patch_on_gpu, patch_on_sw) <= 3);
+    const auto interior_sw = pixel(patch_on_sw, 11, 7);
+    const auto interior_gpu = pixel(patch_on_gpu, 11, 7);
+    CHECK(interior_sw[0] < 250);
+    CHECK(interior_gpu[0] < 250);
+    CHECK(interior_sw[1] < 250);
+    CHECK(interior_gpu[1] < 250);
+    CHECK(pixel(patch_on_gpu, 18, 7)[0] > pixel(patch_off_gpu, 18, 7)[0]);
+    CHECK(pixel(patch_on_gpu, 18, 7)[1] > pixel(patch_off_gpu, 18, 7)[1]);
 }

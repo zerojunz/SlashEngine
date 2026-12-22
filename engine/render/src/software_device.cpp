@@ -3597,24 +3597,29 @@ private:
                                 .binormal = take3(9),
                                 .color = {varying[14], varying[15], varying[16], varying[17]},
                                 .front = front};
-        for (std::size_t slot = 0; slot < detail::kMeshTextures; ++slot) {
-            const std::array<float, 2> uv =
-                detail::mesh_texture_uv(shader.surface, slot, {varying[12], varying[13]});
-            std::array<float, 2> uv_scale{1.0F, 1.0F};
-            if (slot >= 3 && (shader.surface.options[3] & detail::kMeshTerrain) != 0) {
-                if ((shader.surface.options[3] & detail::kMeshTerrainVirtual) != 0) {
-                    if (slot == 3 || slot == 7) {
-                        uv_scale = {shader.surface.terrain_uv[0], shader.surface.terrain_uv[1]};
-                    }
-                } else {
-                    const float tiles = shader.surface.terrain_uv.at((slot - 3) % 4);
-                    uv_scale = {tiles, tiles};
+        if (shader.game == nullptr) {
+            for (std::size_t slot = 0; slot < detail::kMeshTextures; ++slot) {
+                if (!detail::mesh_texture_needed(shader.surface, slot)) {
+                    continue;
                 }
+                const std::array<float, 2> uv =
+                    detail::mesh_texture_uv(shader.surface, slot, {varying[12], varying[13]});
+                std::array<float, 2> uv_scale{1.0F, 1.0F};
+                if (slot >= 3 && (shader.surface.options[3] & detail::kMeshTerrain) != 0) {
+                    if ((shader.surface.options[3] & detail::kMeshTerrainVirtual) != 0) {
+                        if (slot == 3 || slot == 7) {
+                            uv_scale = {shader.surface.terrain_uv[0], shader.surface.terrain_uv[1]};
+                        }
+                    } else {
+                        const float tiles = shader.surface.terrain_uv.at((slot - 3) % 4);
+                        uv_scale = {tiles, tiles};
+                    }
+                }
+                pixel.texels.at(slot) = shader.slots.at(slot).sample(
+                    uv[0], uv[1], fragment.uv_deriv[0] * uv_scale[0],
+                    fragment.uv_deriv[1] * uv_scale[1], fragment.uv_deriv[2] * uv_scale[0],
+                    fragment.uv_deriv[3] * uv_scale[1]);
             }
-            pixel.texels.at(slot) = shader.slots.at(slot).sample(
-                uv[0], uv[1], fragment.uv_deriv[0] * uv_scale[0],
-                fragment.uv_deriv[1] * uv_scale[1], fragment.uv_deriv[2] * uv_scale[0],
-                fragment.uv_deriv[3] * uv_scale[1]);
         }
         if (shader.lightmap != nullptr) {
             pixel.lightmap = detail::lightmap_light(shader.surface, *shader.lightmap,
