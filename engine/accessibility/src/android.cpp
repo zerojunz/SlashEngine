@@ -88,35 +88,7 @@ public:
         if (apply_ == nullptr || take_ == nullptr || active_ == nullptr) {
             return;
         }
-        if (auto* queued = static_cast<jstring>(jni->CallStaticObjectMethod(bridge_, take_));
-            !failed(jni, "take") && queued != nullptr) {
-            std::string text;
-            if (const jchar* chars = jni->GetStringChars(queued, nullptr); chars != nullptr) {
-                const std::u16string units(chars, chars + jni->GetStringLength(queued));
-                text = detail::utf16_to_utf8(units);
-                jni->ReleaseStringChars(queued, chars);
-            }
-            jni->DeleteLocalRef(queued);
-            if (auto parsed = json::parse(text); parsed) {
-                for (const Request& request : android_requests(parsed.value(), sent_)) {
-                    if (const Result<void> done = perform(world, request); !done) {
-                        log::warn("a screen reader's request failed",
-                                  {{"action", request.action}, {"error", done.error().message}});
-                    }
-                }
-            }
-        }
-        const jboolean asked = jni->CallStaticBooleanMethod(bridge_, active_);
-        const bool reading = !failed(jni, "active") && asked == JNI_TRUE;
-        if (ui::Settings settings = ui::settings(world); settings.screen_reader_active != reading) {
-            settings.screen_reader_active = reading;
-            ui::set_settings(world, settings);
-        }
-        reading_ = reading;
-        Snapshot now = snapshot(world, name_);
-        const json::Value changes = android_changes(sent_, now);
-        const Vec2 viewport = ui::settings(world).viewport;
-        if (changes.size() > 0 || viewport != viewport_) {
+        const auto send = [&](const json::Value& changes, Vec2 viewport) {
             const std::string text = json::write(changes, json::Style::Compact);
             const std::u16string units = detail::utf8_to_utf16(text);
             const std::vector<jchar> chars(units.begin(), units.end());
@@ -125,14 +97,54 @@ public:
                                       static_cast<jdouble>(viewport.y));
             (void)failed(jni, "apply");
             jni->DeleteLocalRef(java_text);
-            viewport_ = viewport;
-        }
-        sent_ = std::move(now);
+        };
+        const auto drain = [&] {
+            if (auto* queued = static_cast<jstring>(jni->CallStaticObjectMethod(bridge_, take_));
+                !failed(jni, "take") && queued != nullptr) {
+                std::string text;
+                if (const jchar* chars = jni->GetStringChars(queued, nullptr); chars != nullptr) {
+                    const std::u16string units(chars, chars + jni->GetStringLength(queued));
+                    text = detail::utf16_to_utf8(units);
+                    jni->ReleaseStringChars(queued, chars);
+                }
+                jni->DeleteLocalRef(queued);
+                if (auto parsed = json::parse(text); parsed) {
+                    for (const Request& request : android_requests(parsed.value(), state_.sent)) {
+                        if (const Result<void> done = perform(world, request); !done) {
+                            log::warn(
+                                "a screen reader's request failed",
+                                {{"action", request.action}, {"error", done.error().message}});
+                        }
+                    }
+                }
+            }
+        };
+        const auto is_active = [&] {
+            const jboolean asked = jni->CallStaticBooleanMethod(bridge_, active_);
+            const bool reading = !failed(jni, "active") && asked == JNI_TRUE;
+            detail::sync_screen_reader_active(world, reading);
+            return reading;
+        };
+        const auto make_snapshot = [&] { return snapshot(world, name_); };
+        const auto apply = [&](const Snapshot& before, const Snapshot& now) {
+            const json::Value changes = android_changes(before, now);
+            const Vec2 viewport = ui::settings(world).viewport;
+            if (changes.size() > 0 || viewport != state_.viewport) {
+                send(changes, viewport);
+                state_.viewport = viewport;
+            }
+        };
+        const auto clear = [&](const Snapshot& before) {
+            if (!before.nodes.empty()) {
+                send(android_changes(before, {}), state_.viewport);
+            }
+        };
+        (void)detail::update_guarded(state_, drain, is_active, make_snapshot, apply, clear);
     }
 
     void handle_event(const SDL_Event& /*event*/) override {}
 
-    [[nodiscard]] bool active() const override { return reading_; }
+    [[nodiscard]] bool active() const override { return state_.reading; }
 
 private:
     jclass bridge_;
@@ -141,9 +153,7 @@ private:
     jmethodID take_ = nullptr;
     jmethodID active_ = nullptr;
     jmethodID stop_ = nullptr;
-    Snapshot sent_;
-    Vec2 viewport_{0.0F, 0.0F};
-    bool reading_ = false;
+    detail::GuardState state_;
 };
 
 }

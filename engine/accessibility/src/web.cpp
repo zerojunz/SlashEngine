@@ -2,6 +2,8 @@
 
 #include "slash/accessibility/web.hpp"
 
+#include "changes.hpp"
+
 #include "slash/core/log.hpp"
 #include "slash/ui/ui.hpp"
 
@@ -25,9 +27,34 @@ EM_JS(int, slash_a11y_start, (), {
     root.id = "slash-accessibility";
     root.style.cssText = "position:absolute;overflow:hidden;pointer-events:none;" +
                          "color:transparent;background:transparent;margin:0;padding:0;";
+    const trigger = document.createElement("button");
+    trigger.id = "slash-a11y-activate";
+    trigger.type = "button";
+    trigger.tabIndex = 0;
+    trigger.setAttribute("aria-label", "Enable screen reader support");
+    trigger.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;" +
+                            "clip:rect(0 0 0 0);clip-path:inset(50%);border:0;padding:0;" +
+                            "margin:0;pointer-events:none;opacity:0;";
+    root.appendChild(trigger);
     canvas.insertAdjacentElement("afterend", root);
-    const state = {root, canvas, elements: new Map(), queue: [], viewport: [1, 1], focusing: false};
+    const state = {root, canvas, trigger, elements: new Map(), queue: [], viewport: [1, 1],
+                   focusing: false, active: false};
+    const activate = () => {
+        state.active = true;
+    };
+    trigger.addEventListener("focus", activate);
+    trigger.addEventListener("click", (event) => {
+        event.preventDefault();
+        activate();
+    });
+    root.addEventListener("focusin", () => {
+        if (!state.focusing) {
+            activate();
+        }
+    });
+    root.addEventListener("click", activate);
     const request = (event, action) => {
+        state.active = true;
         const actions = (event.currentTarget.dataset.actions || "").split(" ");
         if (actions.includes(action)) {
             state.queue.push({node: event.currentTarget.dataset.node, action});
@@ -114,6 +141,8 @@ EM_JS(void, slash_a11y_apply, (const char* text, double width, double height), {
     }
     if (top) {
         top.slashBounds = [0, 0, width, height];
+        state.trigger.hidden = true;
+        state.trigger.tabIndex = -1;
     }
     const canvas = state.canvas;
     state.root.style.left = canvas.offsetLeft + "px";
@@ -141,6 +170,28 @@ EM_JS(void, slash_a11y_apply, (const char* text, double width, double height), {
             element.focus({preventScroll: true});
             state.focusing = false;
         }
+    }
+});
+
+EM_JS(int, slash_a11y_active, (), {
+    const state = Module["slashAccessibility"];
+    return state && state.active ? 1 : 0;
+});
+
+EM_JS(void, slash_a11y_reset, (int allow_activate), {
+    const state = Module["slashAccessibility"];
+    if (!state) {
+        return;
+    }
+    for (const element of state.elements.values()) {
+        element.remove();
+    }
+    state.elements.clear();
+    const keep = allow_activate !== 0;
+    state.trigger.hidden = !keep;
+    state.trigger.tabIndex = keep ? 0 : -1;
+    if (!keep) {
+        state.active = false;
     }
 });
 
@@ -179,33 +230,50 @@ public:
     ~WebBackend() override { slash_a11y_stop(); }
 
     void update(world::World& world) override {
-        if (char* queued = slash_a11y_take(); queued != nullptr) {
-            auto parsed = json::parse(queued);
-            std::free(queued); // NOLINT(cppcoreguidelines-no-malloc)
-            if (parsed) {
-                for (const Request& request : dom_requests(parsed.value())) {
-                    active_ = true;
-                    if (const Result<void> done = perform(world, request); !done) {
-                        log::warn("a screen reader's request failed",
-                                  {{"action", request.action}, {"error", done.error().message}});
+        const auto drain = [&] {
+            if (char* queued = slash_a11y_take(); queued != nullptr) {
+                auto parsed = json::parse(queued);
+                std::free(queued); // NOLINT(cppcoreguidelines-no-malloc)
+                if (parsed) {
+                    for (const Request& request : dom_requests(parsed.value())) {
+                        activated_ = true;
+                        if (const Result<void> done = perform(world, request); !done) {
+                            log::warn(
+                                "a screen reader's request failed",
+                                {{"action", request.action}, {"error", done.error().message}});
+                        }
                     }
                 }
             }
-        }
-        if (ui::Settings settings = ui::settings(world); settings.screen_reader_active != active_) {
-            settings.screen_reader_active = active_;
-            ui::set_settings(world, settings);
-        }
-        Snapshot now = snapshot(world, name_);
-        const json::Value changes = dom_changes(sent_, now);
-        const Vec2 viewport = ui::settings(world).viewport;
-        if (changes.size() > 0 || moved_ || viewport != viewport_) {
-            const std::string text = json::write(changes, json::Style::Compact);
-            slash_a11y_apply(text.c_str(), viewport.x, viewport.y);
-            moved_ = false;
-            viewport_ = viewport;
-        }
-        sent_ = std::move(now);
+            if (slash_a11y_active() != 0) {
+                activated_ = true;
+            }
+            detail::sync_screen_reader_active(world, activated_);
+        };
+        const auto is_active = [&] {
+            return detail::web_should_read(ui::settings(world), activated_);
+        };
+        const auto make_snapshot = [&] { return snapshot(world, name_); };
+        const auto apply = [&](const Snapshot& before, const Snapshot& now) {
+            const json::Value changes = dom_changes(before, now);
+            const Vec2 viewport = ui::settings(world).viewport;
+            if (changes.size() > 0 || moved_ || viewport != state_.viewport) {
+                const std::string text = json::write(changes, json::Style::Compact);
+                slash_a11y_apply(text.c_str(), viewport.x, viewport.y);
+                moved_ = false;
+                state_.viewport = viewport;
+            }
+        };
+        const auto clear = [&](const Snapshot& /*before*/) {
+            const bool allow_activate = ui::settings(world).accessibility_support != "disabled";
+            if (!allow_activate) {
+                activated_ = false;
+                detail::sync_screen_reader_active(world, false);
+            }
+            slash_a11y_reset(allow_activate ? 1 : 0);
+            moved_ = true;
+        };
+        (void)detail::update_guarded(state_, drain, is_active, make_snapshot, apply, clear);
     }
 
     void handle_event(const SDL_Event& event) override {
@@ -216,14 +284,13 @@ public:
         }
     }
 
-    [[nodiscard]] bool active() const override { return active_; }
+    [[nodiscard]] bool active() const override { return activated_; }
 
 private:
     std::string name_;
-    Snapshot sent_;
-    Vec2 viewport_{0.0F, 0.0F};
+    detail::GuardState state_;
     bool moved_ = true;
-    bool active_ = false;
+    bool activated_ = false;
 };
 
 }

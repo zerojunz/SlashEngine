@@ -1,4 +1,6 @@
 
+#include "changes.hpp"
+
 #include "slash/accessibility/mobile.hpp"
 #include "slash/core/log.hpp"
 #include "slash/ui/ui.hpp"
@@ -19,11 +21,11 @@ namespace slash::accessibility {
 namespace {
 
 struct Gestures {
-    Snapshot sent;
+    detail::GuardState state;
     std::vector<Request> queued;
 
     bool ask(std::uint64_t node, std::string_view gesture) {
-        std::optional<Request> request = ios_request(sent, node, gesture);
+        std::optional<Request> request = ios_request(state.sent, node, gesture);
         if (!request) {
             return false;
         }
@@ -138,58 +140,63 @@ public:
     IosBackend& operator=(const IosBackend&) = delete;
     IosBackend(IosBackend&&) = delete;
     IosBackend& operator=(IosBackend&&) = delete;
-    ~IosBackend() override {
-        view_.accessibilityElements = nil;
-        for (SlashAccessibilityElement* element in elements_.allValues) {
-            element.gestures = nullptr;
-        }
-    }
+    ~IosBackend() override { clear_elements(); }
 
     void update(world::World& world) override {
-        for (const Request& request : std::exchange(gestures_.queued, {})) {
-            if (const Result<void> done = perform(world, request); !done) {
-                log::warn("a screen reader's request failed",
-                          {{"action", request.action}, {"error", done.error().message}});
+        const auto drain = [&] {
+            for (const Request& request : std::exchange(gestures_.queued, {})) {
+                if (const Result<void> done = perform(world, request); !done) {
+                    log::warn("a screen reader's request failed",
+                              {{"action", request.action}, {"error", done.error().message}});
+                }
             }
-        }
-        const bool reading = UIAccessibilityIsVoiceOverRunning();
-        if (ui::Settings settings = ui::settings(world); settings.screen_reader_active != reading) {
-            settings.screen_reader_active = reading;
-            ui::set_settings(world, settings);
-        }
-        reading_ = reading;
-        Snapshot now = snapshot(world, name_);
-        const Vec2 viewport = ui::settings(world).viewport;
-        const std::vector<std::size_t> changed_nodes = changed(gestures_.sent, now);
-        const bool first = gestures_.sent.nodes.empty();
-        const bool focus_moved = gestures_.sent.focus != now.focus;
-        if (!changed_nodes.empty() || viewport != viewport_ || gone(now)) {
-            apply(now, changed_nodes, viewport, first);
-        }
-        viewport_ = viewport;
-        gestures_.sent = std::move(now);
-        if (!reading) {
-            return;
-        }
-        if (first) {
-            UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
-        } else if (focus_moved) {
-            SlashAccessibilityElement* focused = elements_[@(gestures_.sent.focus)];
-            UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, focused);
-        }
+        };
+        const auto is_active = [&] {
+            const bool reading = UIAccessibilityIsVoiceOverRunning();
+            detail::sync_screen_reader_active(world, reading);
+            return reading;
+        };
+        const auto make_snapshot = [&] { return snapshot(world, name_); };
+        const auto apply_update = [&](const Snapshot& before, const Snapshot& now) {
+            const Vec2 viewport = ui::settings(world).viewport;
+            const std::vector<std::size_t> changed_nodes = changed(before, now);
+            const bool first = before.nodes.empty();
+            const bool focus_moved = before.focus != now.focus;
+            if (!changed_nodes.empty() || viewport != gestures_.state.viewport || gone(now)) {
+                apply(now, changed_nodes, viewport, first);
+            }
+            gestures_.state.viewport = viewport;
+            if (first) {
+                UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
+            } else if (focus_moved) {
+                SlashAccessibilityElement* focused = elements_[@(now.focus)];
+                UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, focused);
+            }
+        };
+        const auto clear = [&](const Snapshot& /*before*/) { clear_elements(); };
+        (void)detail::update_guarded(gestures_.state, drain, is_active, make_snapshot, apply_update,
+                                     clear);
     }
 
     void handle_event(const SDL_Event& /*event*/) override {}
 
-    [[nodiscard]] bool active() const override { return reading_; }
+    [[nodiscard]] bool active() const override { return gestures_.state.reading; }
 
 private:
+    void clear_elements() {
+        for (SlashAccessibilityElement* element in elements_.allValues) {
+            element.gestures = nullptr;
+        }
+        [elements_ removeAllObjects];
+        view_.accessibilityElements = nil;
+    }
+
     bool gone(const Snapshot& now) const {
         std::unordered_map<std::uint64_t, bool> kept;
         for (const auto& [id, node] : now.nodes) {
             kept.emplace(id, true);
         }
-        for (const auto& [id, node] : gestures_.sent.nodes) {
+        for (const auto& [id, node] : gestures_.state.sent.nodes) {
             if (!kept.contains(id)) {
                 return true;
             }
@@ -274,7 +281,7 @@ private:
         }
         elements_ = kept;
         view_.accessibilityElements = ordered;
-        if (reading_ && !first) {
+        if (gestures_.state.reading && !first) {
             UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
             for (const std::string& said : announcements) {
                 UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,
@@ -287,8 +294,6 @@ private:
     std::string name_;
     NSMutableDictionary<NSNumber*, SlashAccessibilityElement*>* elements_;
     Gestures gestures_;
-    Vec2 viewport_{0.0F, 0.0F};
-    bool reading_ = false;
 };
 
 }

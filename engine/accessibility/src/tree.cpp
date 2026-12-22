@@ -75,6 +75,7 @@ Snapshot snapshot(const ui::AccessTree& tree, std::string_view name, double scal
         node.color = element.color;
         const auto& [x, y, w, h] = element.rect;
         node.bounds = std::array<double, 4>{x * scale, y * scale, (x + w) * scale, (y + h) * scale};
+        node.selection = element.selection;
         node.selected = element.selected;
         node.flags.assign(element.flags.begin(), element.flags.end());
         if (!element.menu && element.item < 0) {

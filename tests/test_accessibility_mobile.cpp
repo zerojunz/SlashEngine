@@ -312,3 +312,83 @@ TEST_CASE("Text crosses JNI as UTF-16 and comes back as the same UTF-8") {
     REQUIRE(requests.size() == 1);
     CHECK(requests[0].data == json::Value(emoji));
 }
+
+TEST_CASE("Mobile accessibility guard skips snapshots while idle and clears on deactivation") {
+    Session s;
+    make_settings(s);
+    accessibility::detail::GuardState state;
+    bool reading = false;
+    int drains = 0;
+    int snapshots = 0;
+    int applies = 0;
+    int clears = 0;
+    json::Value cleared_diff;
+
+    const auto tick = [&] {
+        return accessibility::detail::update_guarded(
+            state, [&] { ++drains; },
+            [&] {
+                accessibility::detail::sync_screen_reader_active(s.world(), reading);
+                return reading;
+            },
+            [&] {
+                ++snapshots;
+                return accessibility::snapshot(s.world(), "Settings");
+            },
+            [&](const accessibility::Snapshot& before, const accessibility::Snapshot& now) {
+                ++applies;
+                const json::Value diff = accessibility::android_changes(before, now);
+                CHECK(diff.size() > 0);
+                state.viewport = ui::settings(s.world()).viewport;
+            },
+            [&](const accessibility::Snapshot& before) {
+                ++clears;
+                cleared_diff = accessibility::android_changes(before, {});
+            });
+    };
+
+    CHECK_FALSE(tick());
+    CHECK_FALSE(tick());
+    CHECK(drains == 2);
+    CHECK(snapshots == 0);
+    CHECK(applies == 0);
+    CHECK(clears == 0);
+    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+    CHECK(state.sent.nodes.empty());
+
+    reading = true;
+    CHECK(tick());
+    CHECK(snapshots == 1);
+    CHECK(applies == 1);
+    CHECK(clears == 0);
+    CHECK(ui::settings(s.world()).screen_reader_active);
+    CHECK_FALSE(state.sent.nodes.empty());
+    CHECK(state.viewport == ui::settings(s.world()).viewport);
+
+    s.ok("ui.accessibility_action", R"({"id": "news", "action": "focus"})");
+    CHECK(tick());
+    CHECK(snapshots == 2);
+    CHECK(applies == 2);
+    CHECK(clears == 0);
+    CHECK(state.sent.focus == s.id("news"));
+
+    reading = false;
+    CHECK_FALSE(tick());
+    CHECK(drains == 5);
+    CHECK(snapshots == 2);
+    CHECK(applies == 2);
+    CHECK(clears == 1);
+    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+    CHECK(state.sent.nodes.empty());
+    CHECK(state.viewport == slash::Vec2{0.0F, 0.0F});
+    const json::Value* removed = cleared_diff.find("remove");
+    REQUIRE(removed != nullptr);
+    CHECK(removed->size() > 0);
+    REQUIRE(cleared_diff.find("focus") != nullptr);
+    CHECK(cleared_diff.find("focus")->as_string() == "1");
+
+    CHECK_FALSE(tick());
+    CHECK(drains == 6);
+    CHECK(snapshots == 2);
+    CHECK(clears == 1);
+}

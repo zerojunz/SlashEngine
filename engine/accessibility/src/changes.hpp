@@ -2,6 +2,7 @@
 
 #include "slash/accessibility/accessibility.hpp"
 #include "slash/core/json.hpp"
+#include "slash/ui/ui.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -171,6 +172,45 @@ json::Value changes(const Snapshot& before, const Snapshot& now, Fields fields) 
         out.emplace("focus", id_text(now.focus));
     }
     return {std::move(out)};
+}
+
+struct GuardState {
+    Snapshot sent;
+    Vec2 viewport{0.0F, 0.0F};
+    bool reading = false;
+};
+
+inline void sync_screen_reader_active(world::World& world, bool active) {
+    if (ui::Settings settings = ui::settings(world); settings.screen_reader_active != active) {
+        settings.screen_reader_active = active;
+        ui::set_settings(world, settings);
+    }
+}
+
+inline bool web_should_read(const ui::Settings& settings, bool activated) {
+    return settings.accessibility_support == "always" ||
+           (settings.accessibility_support == "auto" && activated);
+}
+
+template <class DrainFn, class ActiveFn, class SnapshotFn, class ApplyFn, class ClearFn>
+bool update_guarded(GuardState& state, DrainFn&& drain, ActiveFn&& active_fn,
+                    SnapshotFn&& snapshot_fn, ApplyFn&& apply_fn, ClearFn&& clear_fn) {
+    std::forward<DrainFn>(drain)();
+    const bool reading = static_cast<bool>(std::forward<ActiveFn>(active_fn)());
+    if (!reading) {
+        if (state.reading || !state.sent.nodes.empty()) {
+            std::forward<ClearFn>(clear_fn)(state.sent);
+            state.sent = {};
+            state.viewport = {0.0F, 0.0F};
+        }
+        state.reading = false;
+        return false;
+    }
+    state.reading = true;
+    Snapshot now = std::forward<SnapshotFn>(snapshot_fn)();
+    std::forward<ApplyFn>(apply_fn)(state.sent, now);
+    state.sent = std::move(now);
+    return true;
 }
 
 }

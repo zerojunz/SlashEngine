@@ -1,3 +1,5 @@
+#include "../engine/accessibility/src/changes.hpp"
+
 #include "slash/accessibility/accessibility.hpp"
 #include "slash/accessibility/web.hpp"
 #include "slash/command/builtin.hpp"
@@ -230,4 +232,88 @@ TEST_CASE("Clicks and focus the page queued run on the controls they name") {
         after.nodes, [&](const auto& node) { return node.first == s.id("news"); });
     REQUIRE(news != after.nodes.end());
     CHECK(news->second.checked == false);
+}
+
+TEST_CASE("Web accessibility guard skips idle snapshots and supports bootstrap and always mode") {
+    Session s;
+    make_form(s);
+    accessibility::detail::GuardState state;
+    bool activated = false;
+    bool trigger_fired = false;
+    int snapshots = 0;
+    int applies = 0;
+    int clears = 0;
+
+    const auto set_support = [&](std::string_view mode) {
+        ui::Settings settings = ui::settings(s.world());
+        settings.accessibility_support = std::string(mode);
+        ui::set_settings(s.world(), settings);
+    };
+
+    const auto tick = [&] {
+        return accessibility::detail::update_guarded(
+            state,
+            [&] {
+                if (trigger_fired) {
+                    activated = true;
+                    trigger_fired = false;
+                }
+                accessibility::detail::sync_screen_reader_active(s.world(), activated);
+            },
+            [&] {
+                return accessibility::detail::web_should_read(ui::settings(s.world()), activated);
+            },
+            [&] {
+                ++snapshots;
+                return accessibility::snapshot(s.world(), "Sign up");
+            },
+            [&](const accessibility::Snapshot& before, const accessibility::Snapshot& now) {
+                ++applies;
+                const json::Value diff = accessibility::dom_changes(before, now);
+                CHECK(diff.size() > 0);
+                state.viewport = ui::settings(s.world()).viewport;
+            },
+            [&](const accessibility::Snapshot& /*before*/) { ++clears; });
+    };
+
+    CHECK_FALSE(tick());
+    CHECK_FALSE(tick());
+    CHECK(snapshots == 0);
+    CHECK(applies == 0);
+    CHECK(clears == 0);
+    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+
+    set_support("always");
+    CHECK(tick());
+    CHECK(snapshots == 1);
+    CHECK(applies == 1);
+    CHECK(clears == 0);
+    CHECK_FALSE(ui::settings(s.world()).screen_reader_active);
+    CHECK_FALSE(state.sent.nodes.empty());
+
+    set_support("auto");
+    CHECK_FALSE(tick());
+    CHECK(snapshots == 1);
+    CHECK(applies == 1);
+    CHECK(clears == 1);
+    CHECK(state.sent.nodes.empty());
+    CHECK(state.viewport == slash::Vec2{0.0F, 0.0F});
+
+    CHECK_FALSE(tick());
+    CHECK(snapshots == 1);
+    CHECK(clears == 1);
+
+    trigger_fired = true;
+    CHECK(tick());
+    CHECK(snapshots == 2);
+    CHECK(applies == 2);
+    CHECK(clears == 1);
+    CHECK(ui::settings(s.world()).screen_reader_active);
+    CHECK_FALSE(state.sent.nodes.empty());
+
+    set_support("disabled");
+    CHECK_FALSE(tick());
+    CHECK(snapshots == 2);
+    CHECK(clears == 2);
+    CHECK(state.sent.nodes.empty());
 }
