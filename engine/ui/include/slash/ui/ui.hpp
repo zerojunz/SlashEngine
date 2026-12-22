@@ -43,6 +43,7 @@ struct Settings {
     double button_shortcut_feedback_highlight_time = 0.2;
     std::string accessibility_support = "auto";
     bool screen_reader_active = false;
+    bool operator==(const Settings&) const = default;
 };
 
 void read_settings(const json::Value& gui, Settings& settings);

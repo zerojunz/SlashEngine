@@ -5032,6 +5032,7 @@ void install_gui(world::World& world) {
             fresh.clipboard = std::move(state->clipboard);
             *state = std::move(fresh);
         }
+        invalidate_layout(in_world);
     });
     world.add_system(
         "gui", run,
@@ -5588,6 +5589,7 @@ GuiLayoutKey gui_layout_key(const world::World& world) {
     };
     out.key_focus = state->key_focus;
     out.mouse_over = state->mouse_over;
+    out.mouse_over_hierarchy = state->mouse_over_hierarchy;
     out.hide_focus = state->hide_focus;
     out.focus_by_arrow = state->focus_by_arrow;
     for (const auto& [id, button] : state->buttons) {
@@ -5616,6 +5618,8 @@ GuiLayoutKey gui_layout_key(const world::World& world) {
                                       .show_keyboard = edit.show_keyboard,
                                       .input_direction = edit.input_direction,
                                       .draw_caret = edit.draw_caret,
+                                      .clear_press_attempt = edit.clear_press_attempt,
+                                      .clear_pressing_inside = edit.clear_pressing_inside,
                                       .drag_caret_force_displayed = edit.drag_caret_force_displayed,
                                       .known_text = edit.known_text,
                                       .known = edit.known});
@@ -5627,6 +5631,7 @@ GuiLayoutKey gui_layout_key(const world::World& world) {
                                       .ime_selection_start = edit.ime_selection_start,
                                       .ime_selection_length = edit.ime_selection_length,
                                       .input_direction = edit.input_direction,
+                                      .mouse = edit.mouse,
                                       .dragging_selection = edit.dragging_selection,
                                       .overtype_mode = edit.overtype_mode,
                                       .draw_caret = edit.draw_caret,
@@ -5676,6 +5681,158 @@ GuiLayoutKey gui_layout_key(const world::World& world) {
                 .dragging = state->drag.dragging,
                 .data = state->drag.data};
     return out;
+}
+
+bool gui_layout_matches(const world::World& world, const GuiLayoutKey& cached) {
+    const GuiState* state = state_of(world);
+    if (state == nullptr) {
+        return cached.key_focus.empty() && cached.mouse_over.empty() &&
+               cached.mouse_over_hierarchy.empty() && !cached.hide_focus &&
+               !cached.focus_by_arrow && cached.buttons.empty() && cached.edits.empty() &&
+               cached.text_edits.empty() && cached.sliders.empty() && cached.scroll_bars.empty() &&
+               cached.scrolls.empty() && cached.text_edit_bars.empty() && cached.popups.empty() &&
+               cached.tooltip == GuiLayoutKey::TooltipKey{} &&
+               cached.drag == GuiLayoutKey::DragKey{};
+    }
+    const auto bar_matches = [](const BarStatus& live, const GuiLayoutKey::BarKey& key) {
+        return live.highlight == key.highlight && live.decrement_pressed == key.decrement_pressed &&
+               live.increment_pressed == key.increment_pressed && live.dragging == key.dragging;
+    };
+    const auto caret_matches = [](const TextEditState::Caret& live,
+                                  const GuiLayoutKey::CaretKey& key) {
+        return live.selection.active == key.sel_active &&
+               live.selection.origin_line == key.sel_origin_line &&
+               live.selection.origin_column == key.sel_origin_column &&
+               live.selection.origin_last_fit_x == key.sel_origin_last_fit_x &&
+               live.selection.word_begin_column == key.sel_word_begin &&
+               live.selection.word_end_column == key.sel_word_end &&
+               live.last_fit_x == key.last_fit_x && live.line == key.line &&
+               live.column == key.column;
+    };
+    const auto maps_match = [](const auto& live_map, const auto& key_map, const auto& eq) {
+        if (live_map.size() != key_map.size()) {
+            return false;
+        }
+        auto it = live_map.begin();
+        auto kt = key_map.begin();
+        for (; it != live_map.end(); ++it, ++kt) {
+            if (it->first != kt->first || !eq(it->second, kt->second)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (state->key_focus != cached.key_focus || state->mouse_over != cached.mouse_over ||
+        state->mouse_over_hierarchy != cached.mouse_over_hierarchy ||
+        state->hide_focus != cached.hide_focus || state->focus_by_arrow != cached.focus_by_arrow) {
+        return false;
+    }
+    if (!maps_match(state->buttons, cached.buttons,
+                    [](const ButtonStatus& live, const GuiLayoutKey::ButtonKey& key) {
+                        return live.hovering == key.hovering &&
+                               live.press_attempt == key.press_attempt &&
+                               live.pressing_inside == key.pressing_inside &&
+                               live.pressed_down_with_focus == key.pressed_down_with_focus &&
+                               live.disabled == key.disabled &&
+                               live.touch_index == key.touch_index &&
+                               (live.feedback > 0.0) == key.feedback;
+                    })) {
+        return false;
+    }
+    if (!maps_match(state->edits, cached.edits,
+                    [](const EditState& live, const GuiLayoutKey::EditKey& key) {
+                        return live.editing == key.editing &&
+                               live.selection.begin == key.sel_begin &&
+                               live.selection.end == key.sel_end &&
+                               live.selection.start_column == key.sel_start &&
+                               live.selection.enabled == key.sel_enabled &&
+                               live.selection.creating == key.sel_creating &&
+                               live.selection.double_click == key.sel_double_click &&
+                               live.scroll_offset == key.scroll_offset &&
+                               live.ime_text == key.ime_text &&
+                               live.ime_selection_start == key.ime_selection_start &&
+                               live.ime_selection_length == key.ime_selection_length &&
+                               live.show_keyboard == key.show_keyboard &&
+                               live.input_direction == key.input_direction &&
+                               live.draw_caret == key.draw_caret &&
+                               live.clear_press_attempt == key.clear_press_attempt &&
+                               live.clear_pressing_inside == key.clear_pressing_inside &&
+                               live.drag_caret_force_displayed == key.drag_caret_force_displayed &&
+                               live.known_text == key.known_text && live.known == key.known;
+                    })) {
+        return false;
+    }
+    if (!maps_match(state->text_edits, cached.text_edits,
+                    [&](const TextEditState& live, const GuiLayoutKey::TextEditKey& key) {
+                        if (!caret_matches(live.caret, key.caret) ||
+                            live.drag_caret.has_value() != key.drag_caret.has_value()) {
+                            return false;
+                        }
+                        if (live.drag_caret && !caret_matches(*live.drag_caret, *key.drag_caret)) {
+                            return false;
+                        }
+                        return live.ime_text == key.ime_text &&
+                               live.ime_selection_start == key.ime_selection_start &&
+                               live.ime_selection_length == key.ime_selection_length &&
+                               live.input_direction == key.input_direction &&
+                               live.mouse == key.mouse &&
+                               live.dragging_selection == key.dragging_selection &&
+                               live.overtype_mode == key.overtype_mode &&
+                               live.draw_caret == key.draw_caret &&
+                               live.show_keyboard == key.show_keyboard &&
+                               live.drag_caret_force_displayed == key.drag_caret_force_displayed &&
+                               live.known == key.known && live.known_text == key.known_text &&
+                               live.version == key.version;
+                    })) {
+        return false;
+    }
+    if (!maps_match(state->sliders, cached.sliders,
+                    [](const SliderStatus& live, const std::pair<bool, double>& key) {
+                        return live.active == key.first && live.uvalue == key.second;
+                    })) {
+        return false;
+    }
+    if (!maps_match(state->scroll_bars, cached.scroll_bars,
+                    [&](const ScrollBarStatus& live, const GuiLayoutKey::BarKey& key) {
+                        return bar_matches(live.bar, key);
+                    })) {
+        return false;
+    }
+    if (!maps_match(state->scrolls, cached.scrolls,
+                    [&](const ScrollStatus& live, const GuiLayoutKey::ScrollKey& key) {
+                        return bar_matches(live.h, key.h) && bar_matches(live.v, key.v) &&
+                               live.value == key.value;
+                    })) {
+        return false;
+    }
+    if (!maps_match(state->text_edit_bars, cached.text_edit_bars,
+                    [&](const TextEditBars& live,
+                        const std::pair<GuiLayoutKey::BarKey, GuiLayoutKey::BarKey>& key) {
+                        return bar_matches(live.h, key.first) && bar_matches(live.v, key.second);
+                    })) {
+        return false;
+    }
+    if (state->popups.size() != cached.popups.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < state->popups.size(); ++i) {
+        const PopupStatus& live = state->popups[i];
+        const GuiLayoutKey::PopupKey& key = cached.popups[i];
+        if (live.owner != key.owner || live.focused != key.focused || live.scroll != key.scroll ||
+            live.scroll_to != key.scroll_to || live.closing != key.closing) {
+            return false;
+        }
+    }
+    const TooltipStatus& lt = state->tooltip;
+    const GuiLayoutKey::TooltipKey& kt = cached.tooltip;
+    if (lt.control != kt.control || lt.owner != kt.owner || lt.text != kt.text ||
+        lt.pos != kt.pos || lt.timing != kt.timing || lt.popup != kt.popup) {
+        return false;
+    }
+    const DragStatus& ld = state->drag;
+    const GuiLayoutKey::DragKey& kd = cached.drag;
+    return ld.from == kd.from && ld.preview == kd.preview && ld.preview_text == kd.preview_text &&
+           ld.over == kd.over && ld.at == kd.at && ld.dragging == kd.dragging && ld.data == kd.data;
 }
 
 void check_buttons(const world::World& world, std::vector<Problem>& problems) {

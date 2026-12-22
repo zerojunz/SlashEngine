@@ -112,6 +112,8 @@ struct GuiLayoutKey {
         bool show_keyboard = false;
         text::Direction input_direction = text::Direction::Ltr;
         bool draw_caret = true;
+        bool clear_press_attempt = false;
+        bool clear_pressing_inside = false;
         bool drag_caret_force_displayed = false;
         std::string known_text;
         bool known = false;
@@ -136,6 +138,7 @@ struct GuiLayoutKey {
         int ime_selection_start = 0;
         int ime_selection_length = 0;
         text::Direction input_direction = text::Direction::Ltr;
+        Vec2 mouse;
         bool dragging_selection = false;
         bool overtype_mode = false;
         bool draw_caret = true;
@@ -175,6 +178,7 @@ struct GuiLayoutKey {
     };
     std::string key_focus;
     std::string mouse_over;
+    std::vector<std::string> mouse_over_hierarchy;
     bool hide_focus = false;
     bool focus_by_arrow = false;
     std::map<std::string, ButtonKey, std::less<>> buttons;
@@ -192,6 +196,7 @@ struct GuiLayoutKey {
 };
 
 [[nodiscard]] GuiLayoutKey gui_layout_key(const world::World& world);
+[[nodiscard]] bool gui_layout_matches(const world::World& world, const GuiLayoutKey& cached);
 void invalidate_layout(const world::World& world);
 
 }

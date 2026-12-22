@@ -239,7 +239,9 @@ public:
 
     void set_max_pages(std::size_t max_pages);
     [[nodiscard]] std::size_t max_pages() const;
+    [[nodiscard]] std::uint64_t id() const noexcept;
     [[nodiscard]] std::uint64_t generation() const;
+    [[nodiscard]] std::uint64_t shaping_generation() const;
     [[nodiscard]] std::size_t face_count() const;
 
     [[nodiscard]] Result<FontMetrics> metrics(std::string_view font, int size);

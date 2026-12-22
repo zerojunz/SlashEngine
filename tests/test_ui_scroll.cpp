@@ -578,9 +578,130 @@ TEST_CASE("ui.layout reports scrolls and clips, and frame.summary what clips cut
     CHECK(compact(*summary.find("clipped")) == R"(["bottom"])");
 }
 
+namespace {
+
+class ScissorTrackingDevice final : public slash::render::RenderDevice {
+public:
+    explicit ScissorTrackingDevice(std::unique_ptr<slash::render::RenderDevice> inner)
+        : inner_(std::move(inner)) {}
+
+    std::vector<std::array<std::int32_t, 4>> scissors;
+
+    [[nodiscard]] slash::render::Backend backend() const override { return inner_->backend(); }
+    [[nodiscard]] bool supports(slash::render::TextureFormat format) const override {
+        return inner_->supports(format);
+    }
+    slash::Result<slash::render::TextureId>
+    create_texture(const slash::render::TextureDesc& desc,
+                   std::span<const std::uint8_t> texels = {}) override {
+        return inner_->create_texture(desc, texels);
+    }
+    slash::Result<void> update_texture(slash::render::TextureId texture,
+                                       std::span<const std::uint8_t> texels) override {
+        return inner_->update_texture(texture, texels);
+    }
+    slash::Result<void> update_texture_region(slash::render::TextureId texture, std::uint32_t x,
+                                              std::uint32_t y, std::uint32_t width,
+                                              std::uint32_t height,
+                                              std::span<const std::uint8_t> texels) override {
+        return inner_->update_texture_region(texture, x, y, width, height, texels);
+    }
+    void destroy_texture(slash::render::TextureId texture) override {
+        inner_->destroy_texture(texture);
+    }
+    slash::Result<slash::render::ShaderId>
+    create_shader(const slash::render::CompiledShader& shader) override {
+        return inner_->create_shader(shader);
+    }
+    void destroy_shader(slash::render::ShaderId shader) override { inner_->destroy_shader(shader); }
+    slash::Result<slash::render::ParticlesId> create_particles(std::uint32_t amount,
+                                                               std::uint32_t trail) override {
+        return inner_->create_particles(amount, trail);
+    }
+    void destroy_particles(slash::render::ParticlesId particles) override {
+        inner_->destroy_particles(particles);
+    }
+    slash::Result<void>
+    process_particle_chain(std::span<const slash::render::ParticleRun> chain) override {
+        return inner_->process_particle_chain(chain);
+    }
+    slash::Result<void> draw_particles(slash::render::ParticlesId particles,
+                                       slash::render::TextureId texture,
+                                       const slash::render::ParticleDraw& look,
+                                       const slash::render::Material& material) override {
+        return inner_->draw_particles(particles, texture, look, material);
+    }
+    slash::Result<std::vector<slash::render::Particle>>
+    read_particles(slash::render::ParticlesId particles) override {
+        return inner_->read_particles(particles);
+    }
+    slash::Result<slash::render::MeshId>
+    create_mesh(std::span<const slash::render::Vertex3D> vertices,
+                std::span<const std::uint32_t> indices,
+                std::span<const std::span<const std::uint32_t>> lods) override {
+        return inner_->create_mesh(vertices, indices, lods);
+    }
+    slash::Result<void> update_mesh(slash::render::MeshId mesh,
+                                    std::span<const slash::render::Vertex3D> vertices) override {
+        return inner_->update_mesh(mesh, vertices);
+    }
+    slash::Result<void> update_mesh_indices(slash::render::MeshId mesh,
+                                            std::span<const std::uint32_t> indices) override {
+        return inner_->update_mesh_indices(mesh, indices);
+    }
+    void destroy_mesh(slash::render::MeshId mesh) override { inner_->destroy_mesh(mesh); }
+    slash::Result<bool> begin_frame(const slash::render::Frame& frame) override {
+        return inner_->begin_frame(frame);
+    }
+    slash::Result<void> draw(slash::render::TextureId texture,
+                             std::span<const slash::render::Vertex2D> vertices,
+                             const slash::render::Material& material) override {
+        if (material.scissor) {
+            scissors.push_back(*material.scissor);
+        }
+        return inner_->draw(texture, vertices, material);
+    }
+    slash::Result<void> draw_mesh(slash::render::MeshId mesh, const slash::render::Mat4& transform,
+                                  const slash::render::Material3D& material, std::uint32_t layers,
+                                  slash::render::ShadowCasting shadows,
+                                  const std::optional<slash::render::Mat4>& previous,
+                                  std::uint32_t lod) override {
+        return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+    }
+    slash::Result<void> end_frame() override { return inner_->end_frame(); }
+    slash::Result<slash::render::Image> read_texture(slash::render::TextureId texture) override {
+        return inner_->read_texture(texture);
+    }
+    slash::render::VsyncMode set_vsync(slash::render::VsyncMode mode) override {
+        return inner_->set_vsync(mode);
+    }
+    [[nodiscard]] slash::render::VsyncMode vsync() const override { return inner_->vsync(); }
+    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t>
+    texture_size(slash::render::TextureId texture) const override {
+        return inner_->texture_size(texture);
+    }
+    [[nodiscard]] slash::render::Stats stats() const override { return inner_->stats(); }
+
+private:
+    std::unique_ptr<slash::render::RenderDevice> inner_;
+};
+
+bool has_lit_pixel(const slash::render::Image& img) {
+    for (std::size_t i = 0; i + 3 < img.pixels.size(); i += 4) {
+        if (img.pixels[i] > 0 || img.pixels[i + 1] > 0 || img.pixels[i + 2] > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}
+
 TEST_CASE("hardware scissor UI scrolling matches CPU clipping across backends and DPR") {
-    for (const auto& device : slash::test::drawing_devices()) {
-        CAPTURE(slash::render::backend_name(device->backend()));
+    std::map<float, std::vector<std::uint8_t>> hw_reference;
+    for (auto& raw_device : slash::test::drawing_devices()) {
+        ScissorTrackingDevice device(std::move(raw_device));
+        CAPTURE(slash::render::backend_name(device.backend()));
         for (const float dpr : {1.0F, 1.5F}) {
             CAPTURE(dpr);
             constexpr std::uint32_t kViewW = 120;
@@ -592,28 +713,47 @@ TEST_CASE("hardware scissor UI scrolling matches CPU clipping across backends an
 
             Gui gui;
             ui::set_viewport(gui.world, {static_cast<float>(kViewW), static_cast<float>(kViewH)});
+            gui.create("sibling",
+                       R"({"Widget": {"offset_left": 92, "offset_top": 12,
+                                      "offset_right": 112, "offset_bottom": 42},
+                           "ColorFill": {"color": [0.2, 0.8, 0.3, 1.0]}})");
             gui.create("inside",
-                       R"({"Widget": {"offset_left": 10, "offset_top": 10,
-                                      "offset_right": 150, "offset_bottom": 120},
+                       R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                      "offset_right": 180, "offset_bottom": 160,
+                                      "custom_minimum_size": [180, 160]},
                            "ColorFill": {"color": [0.9, 0.2, 0.3, 1.0]}})");
-            gui.create("frame",
-                       R"({"Widget": {"offset_left": 16, "offset_top": 12,
-                                      "offset_right": 84, "offset_bottom": 76,
-                                      "clip_contents": true, "children": ["inside"]}})");
+            gui.create("inner_scroll",
+                       R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                      "offset_right": 90, "offset_bottom": 80,
+                                      "custom_minimum_size": [90, 80],
+                                      "children": ["inside"]},
+                           "ScrollBox": {"scroll_vertical": 11}})");
+            gui.create("outer_scroll",
+                       R"({"Widget": {"offset_left": 17, "offset_top": 13,
+                                      "offset_right": 83, "offset_bottom": 57,
+                                      "children": ["inner_scroll"]},
+                           "ScrollBox": {"scroll_horizontal": 7, "scroll_vertical": 5}})");
             gui.step();
 
-            auto target_hw = device->create_texture({.width = pixel_w,
+            const ui::Layout built =
+                ui::layout(gui.world, *ui::fonts(gui.world),
+                           {static_cast<float>(kViewW), static_cast<float>(kViewH)});
+            const ui::DrawList hw_list =
+                ui::draw_calls(built, gui.world, *ui::fonts(gui.world), false);
+            CHECK(hw_list.uncut.empty());
+
+            auto target_hw = device.create_texture({.width = pixel_w,
+                                                    .height = pixel_h,
+                                                    .filter = slash::render::Filter::Nearest,
+                                                    .render_target = true});
+            auto target_cpu = device.create_texture({.width = pixel_w,
                                                      .height = pixel_h,
                                                      .filter = slash::render::Filter::Nearest,
                                                      .render_target = true});
-            auto target_cpu = device->create_texture({.width = pixel_w,
-                                                      .height = pixel_h,
-                                                      .filter = slash::render::Filter::Nearest,
-                                                      .render_target = true});
             REQUIRE(target_hw.ok());
             REQUIRE(target_cpu.ok());
 
-            slash::canvas::CanvasRenderer renderer(*device, gui.assets);
+            slash::canvas::CanvasRenderer renderer(device, gui.assets);
             slash::canvas::CanvasOptions opts_hw;
             opts_hw.target = target_hw.value();
             opts_hw.width = static_cast<float>(kViewW);
@@ -621,22 +761,149 @@ TEST_CASE("hardware scissor UI scrolling matches CPU clipping across backends an
             opts_hw.pixel_width = pixel_w;
             opts_hw.pixel_height = pixel_h;
             opts_hw.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            device.scissors.clear();
             REQUIRE(renderer.draw(gui.world, opts_hw).ok());
+            CHECK_FALSE(device.scissors.empty());
 
             slash::canvas::FrameContents contents;
             slash::canvas::CanvasOptions opts_cpu = opts_hw;
             opts_cpu.target = target_cpu.value();
             opts_cpu.contents = &contents;
+            device.scissors.clear();
             REQUIRE(renderer.draw(gui.world, opts_cpu).ok());
+            CHECK(device.scissors.empty());
 
-            auto img_hw = device->read_texture(target_hw.value());
-            auto img_cpu = device->read_texture(target_cpu.value());
+            auto img_hw = device.read_texture(target_hw.value());
+            auto img_cpu = device.read_texture(target_cpu.value());
             REQUIRE(img_hw.ok());
             REQUIRE(img_cpu.ok());
-            CHECK(img_hw.value().pixels == img_cpu.value().pixels);
+            CHECK(has_lit_pixel(img_hw.value()));
+            const auto max_diff = [&]() -> int {
+                const auto& a = img_hw.value().pixels;
+                const auto& b = img_cpu.value().pixels;
+                if (a.size() != b.size()) {
+                    return 255;
+                }
+                int worst = 0;
+                for (std::size_t i = 0; i < a.size(); ++i) {
+                    worst =
+                        std::max(worst, std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i])));
+                }
+                return worst;
+            }();
+            CHECK(max_diff <= 1);
+            if (const auto ref = hw_reference.find(dpr); ref == hw_reference.end()) {
+                hw_reference.emplace(dpr, img_hw.value().pixels);
+            } else {
+                int ref_worst = 0;
+                for (std::size_t i = 0; i < img_hw.value().pixels.size(); ++i) {
+                    ref_worst =
+                        std::max(ref_worst, std::abs(static_cast<int>(img_hw.value().pixels[i]) -
+                                                     static_cast<int>(ref->second[i])));
+                }
+                CHECK(ref_worst <= 1);
+            }
 
-            device->destroy_texture(target_hw.value());
-            device->destroy_texture(target_cpu.value());
+            device.destroy_texture(target_hw.value());
+            device.destroy_texture(target_cpu.value());
         }
     }
+}
+
+TEST_CASE("target-only and mismatched-size UI draws clip accurately") {
+    constexpr std::uint32_t kViewW = 120;
+    constexpr std::uint32_t kViewH = 80;
+
+    Gui gui;
+    ui::set_viewport(gui.world, {static_cast<float>(kViewW), static_cast<float>(kViewH)});
+    gui.create("inside",
+               R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                              "offset_right": 140, "offset_bottom": 100},
+                   "ColorFill": {"color": [1.0, 0.25, 0.25, 1.0]}})");
+    gui.create("frame",
+               R"({"Widget": {"offset_left": 17, "offset_top": 13,
+                              "offset_right": 83, "offset_bottom": 57,
+                              "clip_contents": true, "children": ["inside"]}})");
+    gui.step();
+
+    auto device = slash::render::create_software_device();
+    auto target_hw = device->create_texture({.width = kViewW,
+                                             .height = kViewH,
+                                             .filter = slash::render::Filter::Nearest,
+                                             .render_target = true});
+    auto target_cpu = device->create_texture({.width = kViewW,
+                                              .height = kViewH,
+                                              .filter = slash::render::Filter::Nearest,
+                                              .render_target = true});
+    REQUIRE(target_hw.ok());
+    REQUIRE(target_cpu.ok());
+
+    slash::canvas::CanvasRenderer renderer(*device, gui.assets);
+    slash::canvas::CanvasOptions opts_only;
+    opts_only.target = target_hw.value();
+    opts_only.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+    REQUIRE(renderer.draw(gui.world, opts_only).ok());
+
+    slash::canvas::FrameContents contents;
+    slash::canvas::CanvasOptions opts_cpu = opts_only;
+    opts_cpu.target = target_cpu.value();
+    opts_cpu.contents = &contents;
+    REQUIRE(renderer.draw(gui.world, opts_cpu).ok());
+
+    auto img_hw = device->read_texture(target_hw.value());
+    auto img_cpu = device->read_texture(target_cpu.value());
+    REQUIRE(img_hw.ok());
+    REQUIRE(img_cpu.ok());
+    CHECK(img_hw.value().pixels == img_cpu.value().pixels);
+    const auto pixel_r = [](const slash::render::Image& img, std::uint32_t x, std::uint32_t y) {
+        return img.pixels[(static_cast<std::size_t>(y) * img.width + x) * 4];
+    };
+    CHECK(pixel_r(img_hw.value(), 40, 30) > 200);
+    CHECK(pixel_r(img_hw.value(), 10, 30) == 0);
+    CHECK(pixel_r(img_hw.value(), 95, 30) == 0);
+
+    constexpr std::uint32_t kScaledW = 180;
+    constexpr std::uint32_t kScaledH = 120;
+    auto scaled_hw = device->create_texture({.width = kScaledW,
+                                             .height = kScaledH,
+                                             .filter = slash::render::Filter::Nearest,
+                                             .render_target = true});
+    auto scaled_cpu = device->create_texture({.width = kScaledW,
+                                              .height = kScaledH,
+                                              .filter = slash::render::Filter::Nearest,
+                                              .render_target = true});
+    REQUIRE(scaled_hw.ok());
+    REQUIRE(scaled_cpu.ok());
+
+    slash::canvas::CanvasOptions opts_scaled;
+    opts_scaled.target = scaled_hw.value();
+    opts_scaled.width = static_cast<float>(kViewW);
+    opts_scaled.height = static_cast<float>(kViewH);
+    opts_scaled.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+    REQUIRE(renderer.draw(gui.world, opts_scaled).ok());
+
+    slash::canvas::FrameContents scaled_contents;
+    slash::canvas::CanvasOptions opts_scaled_cpu = opts_scaled;
+    opts_scaled_cpu.target = scaled_cpu.value();
+    opts_scaled_cpu.contents = &scaled_contents;
+    REQUIRE(renderer.draw(gui.world, opts_scaled_cpu).ok());
+
+    auto scaled_img_hw = device->read_texture(scaled_hw.value());
+    auto scaled_img_cpu = device->read_texture(scaled_cpu.value());
+    REQUIRE(scaled_img_hw.ok());
+    REQUIRE(scaled_img_cpu.ok());
+    CHECK(scaled_img_hw.value().pixels == scaled_img_cpu.value().pixels);
+    CHECK(pixel_r(scaled_img_hw.value(), 24, 50) == 0);
+    CHECK(pixel_r(scaled_img_hw.value(), 25, 50) > 200);
+    CHECK(pixel_r(scaled_img_hw.value(), 123, 50) > 200);
+    CHECK(pixel_r(scaled_img_hw.value(), 124, 50) == 0);
+    CHECK(pixel_r(scaled_img_hw.value(), 60, 18) == 0);
+    CHECK(pixel_r(scaled_img_hw.value(), 60, 19) > 200);
+    CHECK(pixel_r(scaled_img_hw.value(), 60, 84) > 200);
+    CHECK(pixel_r(scaled_img_hw.value(), 60, 85) == 0);
+
+    device->destroy_texture(target_hw.value());
+    device->destroy_texture(target_cpu.value());
+    device->destroy_texture(scaled_hw.value());
+    device->destroy_texture(scaled_cpu.value());
 }

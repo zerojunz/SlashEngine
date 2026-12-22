@@ -542,6 +542,41 @@ public:
             !made) {
             return made;
         }
+        if (texture != TextureId::None && !textures_.contains(texture)) {
+            return detail::unknown_texture(texture);
+        }
+        if (texture != TextureId::None && texture == frame_.target) {
+            return detail::target_in_use(texture);
+        }
+        if (auto checked = detail::check_material(
+                material, frame_.target, [&](TextureId id) { return usable(id); },
+                [&](ShaderId id) {
+                    const auto found = shaders_.find(id);
+                    return found != shaders_.end() && found->second->type == ShaderType::Canvas;
+                });
+            !checked) {
+            return checked;
+        }
+        if (auto checked = check_vertices(particle_vertices_, vertices_.size()); !checked) {
+            return checked;
+        }
+        if (auto checked = detail::check_lighting_textures(
+                frame_.lighting, [&](TextureId id) { return usable(id); });
+            !checked) {
+            return checked;
+        }
+        if (particle_vertices_.empty()) {
+            return {};
+        }
+        if (material.scissor) {
+            if (const Texture* target = find(frame_.target); target != nullptr) {
+                const auto clamped = detail::clamp_scissor(*material.scissor, target->desc.width,
+                                                           target->desc.height);
+                if (clamped[2] <= 0 || clamped[3] <= 0) {
+                    return {};
+                }
+            }
+        }
         break_batch_ = true;
         auto drawn = draw(texture, particle_vertices_, material);
         break_batch_ = true;
@@ -1121,6 +1156,15 @@ public:
         return vsync_;
     }
     [[nodiscard]] VsyncMode vsync() const override { return vsync_; }
+
+    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t>
+    texture_size(TextureId texture) const override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return {0, 0};
+        }
+        return {it->second.desc.width, it->second.desc.height};
+    }
 
     [[nodiscard]] Stats stats() const override {
         Stats stats = stats_;

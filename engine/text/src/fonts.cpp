@@ -433,7 +433,9 @@ struct Fonts::Impl {
     std::vector<std::uint8_t> page_needs_compact;
     std::size_t frame_pin_depth = 0;
     std::size_t max_pages = Fonts::kDefaultMaxAtlasPages;
+    std::uint64_t id = 0;
     std::uint64_t generation = 1;
+    std::uint64_t shaping_generation = 1;
     std::uint64_t use_tick = 0;
     std::map<std::tuple<std::uint32_t, std::uint32_t, int, int>, std::optional<GlyphImage>> glyphs;
     std::size_t glyph_images = 0;
@@ -446,6 +448,8 @@ struct Fonts::Impl {
         system_lookups;
 
     Impl() {
+        static std::atomic<std::uint64_t> next_id{1};
+        id = next_id.fetch_add(1, std::memory_order_relaxed);
         FT_Init_FreeType(&library);
         FT_Stroker_New(library, &stroker);
         buffer = hb_buffer_create();
@@ -814,6 +818,8 @@ struct Fonts::Impl {
             const std::uint32_t slot = found->second.face;
             faces[slot] = std::move(rebuilt).value();
             purge_face(slot);
+            shaped.clear();
+            ++shaping_generation;
             source.face = slot;
             found->second = std::move(source);
             return slot;
@@ -1678,6 +1684,7 @@ void Fonts::set_system_fallback(bool on) {
     if (impl_->system_fallback != on) {
         impl_->system_fallback = on;
         impl_->shaped.clear();
+        ++impl_->shaping_generation;
     }
 }
 
@@ -1946,8 +1953,16 @@ std::size_t Fonts::max_pages() const {
     return impl_->max_pages;
 }
 
+std::uint64_t Fonts::id() const noexcept {
+    return impl_->id;
+}
+
 std::uint64_t Fonts::generation() const {
     return impl_->generation;
+}
+
+std::uint64_t Fonts::shaping_generation() const {
+    return impl_->shaping_generation;
 }
 
 std::size_t Fonts::face_count() const {

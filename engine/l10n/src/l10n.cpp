@@ -43,6 +43,7 @@ struct State {
     mutable std::vector<Source> sources;
     std::vector<FileProblem> load_problems;
     mutable std::map<std::string, std::vector<int>, std::less<>> scores;
+    mutable std::uint64_t revision = 1;
 };
 
 const State* state_of(const world::World& world) {
@@ -79,6 +80,7 @@ void refresh(const State& state) {
     }
     if (changed) {
         state.scores.clear();
+        ++state.revision;
     }
 }
 
@@ -453,6 +455,10 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
         state->system = std::move(system);
     }
     load_sources(*state, assets);
+    {
+        const std::scoped_lock lock(state->mutex);
+        ++state->revision;
+    }
     if (test_changed) {
         const std::string test = standardize_locale(settings.test);
         const std::scoped_lock lock(state->mutex);
@@ -491,6 +497,7 @@ void set_locale(world::World& world, std::string_view locale) {
             return;
         }
         state->locale = standard;
+        ++state->revision;
     }
     json::Value data;
     data["locale"] = standard;
@@ -575,6 +582,16 @@ std::vector<Translation> translations(const world::World& world) {
         out.insert(out.end(), source.translations.begin(), source.translations.end());
     }
     return out;
+}
+
+std::uint64_t revision(const world::World& world) {
+    const State* state = state_of(world);
+    if (state == nullptr) {
+        return 0;
+    }
+    const std::scoped_lock lock(state->mutex);
+    refresh(*state);
+    return state->revision;
 }
 
 std::vector<FileProblem> problems(const world::World& world) {

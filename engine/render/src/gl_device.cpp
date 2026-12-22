@@ -852,6 +852,37 @@ public:
             !made) {
             return made;
         }
+        if (texture != TextureId::None) {
+            if (!textures_.contains(texture)) {
+                return unknown_texture(texture);
+            }
+            if (texture == frame_.target) {
+                return target_in_use(texture);
+            }
+        }
+        if (auto checked = check_material(
+                material, frame_.target, [&](TextureId id) { return textures_.contains(id); },
+                [&](ShaderId id) { return game_programs_.contains(id); });
+            !checked) {
+            return checked;
+        }
+        if (auto checked = check_vertices(particle_vertices_, vertices_.size()); !checked) {
+            return checked;
+        }
+        if (auto checked = check_lighting_textures(
+                frame_.lighting, [&](TextureId id) { return textures_.contains(id); });
+            !checked) {
+            return checked;
+        }
+        if (particle_vertices_.empty() || frame_width_ == 0) {
+            return {};
+        }
+        if (material.scissor) {
+            const auto clamped = clamp_scissor(*material.scissor, frame_width_, frame_height_);
+            if (clamped[2] <= 0 || clamped[3] <= 0) {
+                return {};
+            }
+        }
         break_batch_ = true;
         auto drawn = draw(texture, particle_vertices_, material);
         break_batch_ = true;
@@ -1423,6 +1454,15 @@ public:
         return vsync_;
     }
     [[nodiscard]] VsyncMode vsync() const override { return vsync_; }
+
+    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t>
+    texture_size(TextureId texture) const override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return {0, 0};
+        }
+        return {it->second.desc.width, it->second.desc.height};
+    }
 
     [[nodiscard]] Stats stats() const override {
         Stats stats = stats_;

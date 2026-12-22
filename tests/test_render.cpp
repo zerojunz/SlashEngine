@@ -1822,6 +1822,7 @@ TEST_CASE("hardware scissor validates, culls, batches, clamps, and matches acros
         CHECK_FALSE(null_dev.value()->draw(TextureId::None, full_quad, bad_h).ok());
 
         const std::uint64_t draws_before = null_dev.value()->stats().draws;
+        const std::uint64_t tris_before = null_dev.value()->stats().triangles;
         slash::render::Material empty_s;
         empty_s.scissor = std::array<std::int32_t, 4>{80, 10, 16, 16};
         REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, empty_s).ok());
@@ -1829,18 +1830,70 @@ TEST_CASE("hardware scissor validates, culls, batches, clamps, and matches acros
         zero_s.scissor = std::array<std::int32_t, 4>{4, 4, 0, 10};
         REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, zero_s).ok());
         CHECK(null_dev.value()->stats().draws == draws_before);
+        CHECK(null_dev.value()->stats().triangles == tris_before);
 
+        slash::render::Material extrema_lo;
+        extrema_lo.scissor = std::array<std::int32_t, 4>{
+            std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::min(),
+            std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::max()};
+        REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, extrema_lo).ok());
+        slash::render::Material extrema_hi;
+        extrema_hi.scissor = std::array<std::int32_t, 4>{
+            std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::max(),
+            std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::max()};
+        REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, extrema_hi).ok());
+        CHECK(null_dev.value()->stats().draws == draws_before);
+        CHECK(null_dev.value()->stats().triangles == tris_before);
+
+        auto particles = null_dev.value()->create_particles(4);
+        REQUIRE(particles.ok());
         slash::render::Material s1;
         s1.scissor = std::array<std::int32_t, 4>{2, 3, 10, 8};
         REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, s1).ok());
+        REQUIRE(
+            null_dev.value()->draw_particles(particles.value(), TextureId::None, {}, empty_s).ok());
         REQUIRE(null_dev.value()->draw(TextureId::None, green_quad, s1).ok());
         CHECK(null_dev.value()->stats().draws == draws_before + 1);
+        CHECK(null_dev.value()->stats().triangles == tris_before + 4);
         slash::render::Material s2;
         s2.scissor = std::array<std::int32_t, 4>{40, 30, 12, 10};
         REQUIRE(null_dev.value()->draw(TextureId::None, blue_quad, s2).ok());
         CHECK(null_dev.value()->stats().draws == draws_before + 2);
+        CHECK(null_dev.value()->stats().triangles == tris_before + 6);
+        null_dev.value()->destroy_particles(particles.value());
         REQUIRE(null_dev.value()->end_frame().ok());
         null_dev.value()->destroy_texture(target.value());
+    }
+
+    {
+        auto sw = slash::render::create_software_device();
+        auto target = sw->create_texture(
+            {.width = kW, .height = kH, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        auto particles = sw->create_particles(4);
+        REQUIRE(particles.ok());
+        REQUIRE(sw->begin_frame(
+                      {.target = target.value(),
+                       .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                       .view = pixel_projection(static_cast<float>(kW), static_cast<float>(kH))})
+                    .value());
+        const std::uint64_t draws_before = sw->stats().draws;
+        const std::uint64_t tris_before = sw->stats().triangles;
+        slash::render::Material s1;
+        s1.scissor = std::array<std::int32_t, 4>{2, 3, 10, 8};
+        slash::render::Material empty_s;
+        empty_s.scissor = std::array<std::int32_t, 4>{80, 10, 16, 16};
+        slash::render::Material bad_s;
+        bad_s.scissor = std::array<std::int32_t, 4>{0, 0, -1, 10};
+        CHECK_FALSE(sw->draw_particles(particles.value(), TextureId::None, {}, bad_s).ok());
+        REQUIRE(sw->draw(TextureId::None, full_quad, s1).ok());
+        REQUIRE(sw->draw_particles(particles.value(), TextureId::None, {}, empty_s).ok());
+        REQUIRE(sw->draw(TextureId::None, green_quad, s1).ok());
+        CHECK(sw->stats().draws == draws_before + 1);
+        CHECK(sw->stats().triangles == tris_before + 4);
+        REQUIRE(sw->end_frame().ok());
+        sw->destroy_particles(particles.value());
+        sw->destroy_texture(target.value());
     }
 
     std::optional<Image> reference;

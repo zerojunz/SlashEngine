@@ -155,6 +155,7 @@ public:
         std::size_t bytes = 0;
     };
     [[nodiscard]] std::vector<Info> list() const;
+    [[nodiscard]] std::uint64_t revision() const noexcept { return revision_; }
 
 private:
     struct Type {
@@ -193,7 +194,9 @@ private:
     std::map<std::string, std::weak_ptr<detail::Record>, std::less<>> loaded_;
     std::map<std::string, Watched, std::less<>> watched_;
     std::map<std::string, Made, std::less<>> made_;
+    std::map<std::string, std::optional<FileStamp>, std::less<>> seen_stamps_;
     std::vector<std::string> loading_;
+    std::uint64_t revision_ = 1;
 };
 
 void attach(entt::registry& registry, Assets& assets);

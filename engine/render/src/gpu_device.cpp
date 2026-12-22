@@ -1407,6 +1407,12 @@ public:
         if (frame_commands_ == nullptr) {
             return {};
         }
+        if (material.scissor) {
+            const auto clamped = clamp_scissor(*material.scissor, frame_width_, frame_height_);
+            if (clamped[2] <= 0 || clamped[3] <= 0) {
+                return {};
+            }
+        }
         if (auto pipeline = compute_pipeline(ComputeKind::Draw); !pipeline) {
             return pipeline.error();
         }
@@ -3017,6 +3023,15 @@ public:
         return vsync_;
     }
     [[nodiscard]] VsyncMode vsync() const override { return vsync_; }
+
+    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t>
+    texture_size(TextureId texture) const override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return {0, 0};
+        }
+        return {it->second.desc.width, it->second.desc.height};
+    }
 
     [[nodiscard]] Stats stats() const override {
         Stats stats = stats_;

@@ -4,6 +4,8 @@
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/core/json.hpp"
+#include "slash/input/input.hpp"
+#include "slash/l10n/l10n.hpp"
 #include "slash/platform/process.hpp"
 #include "slash/render/device.hpp"
 #include "slash/render/frame_generator.hpp"
@@ -33,7 +35,9 @@
 
 namespace asset = slash::asset;
 namespace canvas = slash::canvas;
+namespace input = slash::input;
 namespace json = slash::json;
+namespace l10n = slash::l10n;
 namespace render = slash::render;
 namespace text = slash::text;
 namespace ui = slash::ui;
@@ -44,6 +48,12 @@ namespace {
 
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
+    std::map<std::string, std::int64_t, std::less<>> stamps;
+
+    void put(std::string path, std::string content) {
+        stamps[path] = stamps[path] + 1;
+        files[std::move(path)] = std::move(content);
+    }
 
     asset::FileSource source() {
         return {
@@ -59,7 +69,9 @@ struct MemoryFiles {
                 if (it == files.end()) {
                     return std::nullopt;
                 }
-                return asset::FileStamp{.modified = 1, .size = it->second.size()};
+                const auto st = stamps.find(path);
+                const std::int64_t mtime = st != stamps.end() ? st->second : 1;
+                return asset::FileStamp{.modified = mtime, .size = it->second.size()};
             },
         };
     }
@@ -752,6 +764,9 @@ public:
         return inner_->generate_frames(target, into, generator);
     }
     [[nodiscard]] render::VsyncMode vsync() const override { return inner_->vsync(); }
+    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> texture_size(Id texture) const override {
+        return inner_->texture_size(texture);
+    }
     [[nodiscard]] render::Stats stats() const override { return inner_->stats(); }
 
 private:
@@ -1847,17 +1862,24 @@ TEST_CASE("shared UI layout cache skips idle rebuilds and invalidates on live mu
     constexpr std::uint32_t kHeight = 64;
 
     Scene scene;
+    scene.files.put("themes/a.theme.json",
+                    R"({"format": 1, "types": {"Label": {"font_sizes": {"font_size": 12}}}})");
+    scene.files.put("themes/b.theme.json",
+                    R"({"format": 1, "types": {"Label": {"font_sizes": {"font_size": 24}}}})");
     ui::set_viewport(scene.world, {static_cast<float>(kWidth), static_cast<float>(kHeight)});
     const entt::entity label_entity =
         scene.create("label", R"({"Widget": {"offset_left": 4, "offset_top": 4, "offset_right": 120,
                                 "offset_bottom": 40,
-                                "theme_override_font_sizes": {"font_size": 20},
                                 "theme_override_colors": {"font_color": [1, 1, 1, 1]}},
                     "Label": {"text": "One"}})");
     const entt::entity field_entity = scene.create(
         "field", R"({"Widget": {"offset_left": 4, "offset_top": 42, "offset_right": 120,
                                 "offset_bottom": 60},
                     "TextField": {"text": "hi"}})");
+    const entt::entity scroll_entity =
+        scene.create("scroll", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                  "offset_right": 50, "offset_bottom": 50},
+                      "ScrollBox": {}})");
     REQUIRE(ui::grab_focus(scene.world, field_entity));
 
     auto device = render::create_software_device();
@@ -1885,6 +1907,9 @@ TEST_CASE("shared UI layout cache skips idle rebuilds and invalidates on live mu
     REQUIRE(first_pixels.ok());
 
     for (int i = 0; i < 3; ++i) {
+        ui::set_viewport(scene.world, {static_cast<float>(kWidth), static_cast<float>(kHeight)});
+        ui::set_settings(scene.world, ui::settings(scene.world));
+        ui::set_target_size(scene.world, "absent", {0.0F, 0.0F});
         scene.world.step(1.0 / 60.0);
         (void)ui::text_input(scene.world);
         (void)slash::accessibility::snapshot(scene.world, "app");
@@ -1902,36 +1927,335 @@ TEST_CASE("shared UI layout cache skips idle rebuilds and invalidates on live mu
     CHECK(mutated_pixels.value().pixels != first_pixels.value().pixels);
 
     const std::uint64_t after_label = ui::layout_rebuilds(scene.world);
+    auto target_wide = device->create_texture(
+        {.width = 160, .height = 80, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target_wide.ok());
+    options.target = target_wide.value();
+    options.width = 160.0F;
+    options.height = 80.0F;
     ui::set_viewport(scene.world, {160.0F, 80.0F});
     REQUIRE(renderer.draw(scene.world, options).ok());
     CHECK(ui::layout_rebuilds(scene.world) == after_label + 1);
+    const auto wide_cached =
+        ui::cached_layout(scene.world, *ui::fonts(scene.world), {160.0F, 80.0F});
+    CHECK(wide_cached->viewport == Vec2{160.0F, 80.0F});
 
     const std::uint64_t after_vp = ui::layout_rebuilds(scene.world);
-    ui::Settings changed = ui::settings(scene.world);
-    changed.theme = "themes/other.theme.json";
-    ui::set_settings(scene.world, changed);
+    ui::Settings theme_a = ui::settings(scene.world);
+    theme_a.theme = "themes/a.theme.json";
+    ui::set_settings(scene.world, theme_a);
     REQUIRE(renderer.draw(scene.world, options).ok());
     CHECK(ui::layout_rebuilds(scene.world) == after_vp + 1);
+    const auto pixels_a = device->read_texture(target_wide.value());
+    REQUIRE(pixels_a.ok());
+
+    ui::Settings theme_b = theme_a;
+    theme_b.theme = "themes/b.theme.json";
+    ui::set_settings(scene.world, theme_b);
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    CHECK(ui::layout_rebuilds(scene.world) == after_vp + 2);
+    const auto pixels_b = device->read_texture(target_wide.value());
+    REQUIRE(pixels_b.ok());
+    CHECK(pixels_b.value().pixels != pixels_a.value().pixels);
 
     const entt::entity menu = scene.create("menu", R"({"Widget": {"offset_left": 0, "offset_top": 0,
                                             "offset_right": 40, "offset_bottom": 20},
                                 "MenuButton": {"text": "M", "items": [{"text": "Item"}]}})");
-    const std::uint64_t after_menu = ui::layout_rebuilds(scene.world);
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    const auto closed_pixels = device->read_texture(target_wide.value());
+    REQUIRE(closed_pixels.ok());
+    const std::uint64_t after_menu_warm = ui::layout_rebuilds(scene.world);
     REQUIRE(ui::open_popup(scene.world, menu));
     REQUIRE(renderer.draw(scene.world, options).ok());
-    CHECK(ui::layout_rebuilds(scene.world) == after_menu + 1);
+    CHECK(ui::layout_rebuilds(scene.world) == after_menu_warm + 1);
+    const auto open_pixels = device->read_texture(target_wide.value());
+    REQUIRE(open_pixels.ok());
+    CHECK(open_pixels.value().pixels != closed_pixels.value().pixels);
+    const auto open_layout =
+        ui::cached_layout(scene.world, *ui::fonts(scene.world), {160.0F, 80.0F});
+    CHECK_FALSE(open_layout->popups.empty());
 
-    const entt::entity scroll =
-        scene.create("scroll", R"({"Widget": {"offset_left": 0, "offset_top": 0,
-                                  "offset_right": 50, "offset_bottom": 50},
-                      "ScrollBox": {}})");
-    const std::uint64_t after_scroll_create = ui::layout_rebuilds(scene.world);
+    REQUIRE(ui::close_popup(scene.world, menu));
     REQUIRE(renderer.draw(scene.world, options).ok());
-    CHECK(ui::layout_rebuilds(scene.world) == after_scroll_create + 1);
+    CHECK(ui::layout_rebuilds(scene.world) == after_menu_warm + 2);
+
     const std::uint64_t before_scroll_move = ui::layout_rebuilds(scene.world);
-    scene.world.ecs().get<world::ScrollBox>(scroll).scroll_vertical = 12;
+    scene.world.ecs().get<world::ScrollBox>(scroll_entity).scroll_vertical = 12;
     REQUIRE(renderer.draw(scene.world, options).ok());
     CHECK(ui::layout_rebuilds(scene.world) == before_scroll_move + 1);
 
+    device->destroy_texture(target_wide.value());
+    device->destroy_texture(target.value());
+}
+
+TEST_CASE("UI layout cache tracks omitted GUI inputs and resets cleanly") {
+    auto push_json = [](world::World& w, std::string_view event_json) {
+        auto parsed = input::parse_event(parse(event_json), input::Use::Event);
+        REQUIRE_MESSAGE(parsed.ok(), parsed.error().message);
+        input::push(w, std::move(parsed).value());
+    };
+    auto check_matches_fresh = [](world::World& w) {
+        auto boxes_equal = [](const std::vector<ui::Box>& a, const std::vector<ui::Box>& b) {
+            if (a.size() != b.size()) {
+                return false;
+            }
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                if (!(a[i].style == b[i].style) || !(a[i].position == b[i].position) ||
+                    !(a[i].size == b[i].size) || !(a[i].texture_size == b[i].texture_size)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        auto* f = ui::fonts(w);
+        const Vec2 vp = ui::settings(w).viewport;
+        const auto cached = ui::cached_layout(w, *f, vp);
+        const ui::Layout fresh = ui::layout(w, *f, vp);
+        CHECK(cached->labels.size() == fresh.labels.size());
+        CHECK(cached->overlays.size() == fresh.overlays.size());
+        CHECK(cached->boxes.size() == fresh.boxes.size());
+        for (const auto& [entity, cached_boxes] : cached->boxes) {
+            REQUIRE(fresh.boxes.contains(entity));
+            CHECK(boxes_equal(cached_boxes, fresh.boxes.at(entity)));
+        }
+        for (const auto& [entity, cached_over] : cached->overlays) {
+            REQUIRE(fresh.overlays.contains(entity));
+            CHECK(boxes_equal(cached_over, fresh.overlays.at(entity)));
+        }
+    };
+
+    Scene scene;
+    input::install(scene.world, input::Map::with_defaults(), {});
+    ui::set_viewport(scene.world, {240.0F, 160.0F});
+    const entt::entity editor =
+        scene.create("editor", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                              "offset_right": 180, "offset_bottom": 80},
+                                   "TextArea": {"text": "line0\nline1\nline2",
+                                                "gutters": [{"name": "bp", "type": "icon",
+                                                             "width": 16}]},
+                                   "CodeEditor": {"breakpointed_lines": [0]}})");
+    const entt::entity edit =
+        scene.create("edit", R"({"Widget": {"offset_left": 0, "offset_top": 90,
+                               "offset_right": 180, "offset_bottom": 120},
+                    "TextField": {"text": "clearme", "clear_button_enabled": true}})");
+    scene.create("slider", R"({"Widget": {"offset_left": 10, "offset_top": 4,
+                                          "offset_right": 120, "offset_bottom": 24},
+                               "Slider": {"value": 50}})");
+    scene.create("slider_parent",
+                 R"({"Widget": {"offset_left": 0, "offset_top": 125,
+                                "offset_right": 200, "offset_bottom": 155,
+                                "children": ["slider"]}})");
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+
+    push_json(scene.world, R"({"type": "mouse_motion", "position": [8, 8]})");
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+    const std::uint64_t before_row = ui::layout_rebuilds(scene.world);
+    push_json(scene.world, R"({"type": "mouse_motion", "position": [8, 28]})");
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+    CHECK(ui::layout_rebuilds(scene.world) > before_row);
+
+    const std::uint64_t before_shift = ui::layout_rebuilds(scene.world);
+    push_json(scene.world, R"({"type": "key", "key": "Shift", "pressed": true})");
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+    CHECK(ui::layout_rebuilds(scene.world) > before_shift);
+    push_json(scene.world, R"({"type": "key", "key": "Shift", "pressed": false})");
+    scene.world.step(1.0 / 60.0);
+
+    REQUIRE(ui::grab_focus(scene.world, edit));
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+    push_json(scene.world,
+              R"({"type": "mouse_button", "button": "left", "pressed": true,
+                  "position": [170, 105]})");
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+    push_json(scene.world, R"({"type": "mouse_motion", "position": [20, 105]})");
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+    push_json(scene.world,
+              R"({"type": "mouse_button", "button": "left", "pressed": false,
+                  "position": [20, 105]})");
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+
+    push_json(scene.world, R"({"type": "mouse_motion", "position": [50, 140]})");
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+    push_json(scene.world, R"({"type": "mouse_motion", "position": [230, 158]})");
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+    push_json(scene.world, R"({"type": "mouse_motion", "position": [235, 158]})");
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+
+    (void)editor;
+    scene.world.reset_state();
+    scene.world.step(1.0 / 60.0);
+    check_matches_fresh(scene.world);
+}
+
+TEST_CASE("UI layout cache tracks expired themes, missing files, recreated made pics, and l10n") {
+    Scene scene;
+    scene.files.put("themes/live.theme.json",
+                    R"({"format": 1, "types": {"Label": {"font_sizes": {"font_size": 12}}}})");
+    scene.files.put("l10n/strings.csv", "keys,en\nGREET,Hello\n");
+    l10n::install(scene.world, scene.assets, {.translations = {"l10n/strings.csv"}}, "en");
+    ui::set_settings(scene.world,
+                     {.viewport = {240.0F, 120.0F}, .theme = "themes/live.theme.json"});
+
+    const entt::entity label =
+        scene.create("label", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                "offset_right": 200, "offset_bottom": 40},
+                    "Label": {"text": "GREET"}})");
+    scene.create("missing_pic",
+                 R"({"Widget": {"offset_left": 0, "offset_top": 40,
+                                "offset_right": 60, "offset_bottom": 80},
+                     "Picture": {"texture": "images/late.png"}})");
+    scene.create("made_pic",
+                 R"({"Widget": {"offset_left": 64, "offset_top": 40,
+                                "offset_right": 160, "offset_bottom": 100},
+                     "Picture": {"texture": "made:badge"}})");
+
+    render::Image img_small{
+        .width = 8, .height = 8, .pixels = std::vector<std::uint8_t>(8 * 8 * 4, 255)};
+    REQUIRE(scene.assets.put<render::Image>("made:badge", img_small).ok());
+
+    auto* f = ui::fonts(scene.world);
+    const auto first = ui::cached_layout(scene.world, *f, {240.0F, 120.0F});
+    const std::uint64_t r1 = ui::layout_rebuilds(scene.world);
+    CHECK(r1 == 1);
+    const auto first_h = first->labels.at(label).text.metrics.height();
+
+    scene.files.put("themes/live.theme.json",
+                    R"({"format": 1, "types": {"Label": {"font_sizes": {"font_size": 28}}}})");
+    (void)scene.assets.poll();
+    const auto after_theme = ui::cached_layout(scene.world, *f, {240.0F, 120.0F});
+    CHECK(ui::layout_rebuilds(scene.world) == r1 + 1);
+    CHECK(after_theme->labels.at(label).text.metrics.height() > first_h);
+
+    const std::uint64_t r2 = ui::layout_rebuilds(scene.world);
+    const auto png_bytes = render::encode_png(img_small);
+    REQUIRE(png_bytes.ok());
+    scene.files.put("images/late.png",
+                    std::string(reinterpret_cast<const char*>(png_bytes.value().data()),
+                                png_bytes.value().size()));
+    (void)scene.assets.poll();
+    const auto after_missing = ui::cached_layout(scene.world, *f, {240.0F, 120.0F});
+    CHECK(ui::layout_rebuilds(scene.world) == r2 + 1);
+    const ui::Layout fresh_missing = ui::layout(scene.world, *f, {240.0F, 120.0F});
+    CHECK(after_missing->problems.size() == fresh_missing.problems.size());
+
+    const std::uint64_t r3 = ui::layout_rebuilds(scene.world);
+    REQUIRE(scene.assets.drop("made:badge"));
+    render::Image img_big{
+        .width = 24, .height = 16, .pixels = std::vector<std::uint8_t>(24 * 16 * 4, 180)};
+    REQUIRE(scene.assets.put<render::Image>("made:badge", img_big).ok());
+    (void)ui::cached_layout(scene.world, *f, {240.0F, 120.0F});
+    CHECK(ui::layout_rebuilds(scene.world) == r3 + 1);
+
+    const std::uint64_t r4 = ui::layout_rebuilds(scene.world);
+    scene.files.put("l10n/strings.csv", "keys,en\nGREET,Greetings!\n");
+    (void)scene.assets.poll();
+    l10n::install(scene.world, scene.assets, {.translations = {"l10n/strings.csv"}}, "en");
+    const auto after_l10n = ui::cached_layout(scene.world, *f, {240.0F, 120.0F});
+    CHECK(ui::layout_rebuilds(scene.world) == r4 + 1);
+    CHECK(after_l10n->labels.at(label).source == "Greetings!");
+}
+
+TEST_CASE("UI layout cache tracks system fallback without rebuilding on atlas eviction") {
+    Scene scene;
+    ui::set_viewport(scene.world, {240.0F, 100.0F});
+    scene.create("label", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                         "offset_right": 200, "offset_bottom": 40},
+                              "Label": {"text": "Static"}})");
+    auto* f = ui::fonts(scene.world);
+    (void)ui::cached_layout(scene.world, *f, {240.0F, 100.0F});
+    const std::uint64_t r1 = ui::layout_rebuilds(scene.world);
+
+    f->set_system_fallback(!f->system_fallback());
+    (void)ui::cached_layout(scene.world, *f, {240.0F, 100.0F});
+    CHECK(ui::layout_rebuilds(scene.world) == r1 + 1);
+
+    const std::uint64_t r2 = ui::layout_rebuilds(scene.world);
+    f->set_max_pages(1);
+    (void)ui::cached_layout(scene.world, *f, {240.0F, 100.0F});
+    CHECK(ui::layout_rebuilds(scene.world) == r2);
+}
+
+TEST_CASE("UI layout cache handles deep ScreenLayer chains, overlay worlds, and non-control "
+          "children") {
+    Scene scene;
+    ui::set_viewport(scene.world, {200.0F, 120.0F});
+    std::string prev = "root";
+    scene.create(prev, R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                      "offset_right": 100, "offset_bottom": 40}})");
+    for (int i = 0; i < 64; ++i) {
+        const std::string name = "w" + std::to_string(i);
+        scene.create(name, R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                          "offset_right": 50, "offset_bottom": 20}})");
+        scene.world.ecs()
+            .get<world::Widget>(scene.world.find(prev))
+            .children.push_back(scene.world.find(name));
+        prev = name;
+    }
+    scene.create("layer", R"({"ScreenLayer": {"layer": 1, "children": ["root"]}})");
+    auto* f = ui::fonts(scene.world);
+    (void)ui::cached_layout(scene.world, *f, {200.0F, 120.0F});
+    const std::uint64_t r1 = ui::layout_rebuilds(scene.world);
+    (void)ui::cached_layout(scene.world, *f, {200.0F, 120.0F});
+    CHECK(ui::layout_rebuilds(scene.world) == r1);
+
+    const entt::entity non_ctrl = scene.create("prop", R"({})");
+    const entt::entity holder =
+        scene.create("holder", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                              "offset_right": 40, "offset_bottom": 20,
+                                              "children": ["prop"]}})");
+    const auto with_prop = ui::cached_layout(scene.world, *f, {200.0F, 120.0F});
+    const ui::Layout fresh_with_prop = ui::layout(scene.world, *f, {200.0F, 120.0F});
+    REQUIRE(with_prop->problems.size() == fresh_with_prop.problems.size());
+    CHECK_FALSE(with_prop->problems.empty());
+
+    scene.world.destroy(non_ctrl);
+    const auto after_destroy = ui::cached_layout(scene.world, *f, {200.0F, 120.0F});
+    const ui::Layout fresh_after_destroy = ui::layout(scene.world, *f, {200.0F, 120.0F});
+    REQUIRE(after_destroy->problems.size() == fresh_after_destroy.problems.size());
+    CHECK(after_destroy->problems.at(0).message == fresh_after_destroy.problems.at(0).message);
+    (void)holder;
+
+    world::World overlay(scene.components);
+    ui::install(overlay, scene.assets, {.viewport = {200.0F, 120.0F}});
+    const entt::entity ov_label = overlay.create("ov_label").value();
+    {
+        std::string path;
+        REQUIRE(scene.components.find("Widget")
+                    ->assign(overlay, ov_label, parse(R"({"offset_left": 0, "offset_top": 0,
+                                       "offset_right": 100, "offset_bottom": 30})"),
+                             path)
+                    .ok());
+        REQUIRE(scene.components.find("Label")
+                    ->assign(overlay, ov_label, parse(R"({"text": "Overlay"})"), path)
+                    .ok());
+    }
+    auto device = render::create_software_device();
+    auto target = device->create_texture(
+        {.width = 200, .height = 120, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    canvas::CanvasOptions opts;
+    opts.target = target.value();
+    opts.width = 200.0F;
+    opts.height = 120.0F;
+    opts.overlay = &overlay;
+    REQUIRE(renderer.draw(scene.world, opts).ok());
+    CHECK(ui::layout_rebuilds(overlay) == 1);
+    REQUIRE(renderer.draw(scene.world, opts).ok());
+    CHECK(ui::layout_rebuilds(overlay) == 1);
+    overlay.ecs().get<world::Label>(ov_label).text = "Changed";
+    REQUIRE(renderer.draw(scene.world, opts).ok());
+    CHECK(ui::layout_rebuilds(overlay) == 2);
     device->destroy_texture(target.value());
 }

@@ -590,6 +590,10 @@ public:
     [[nodiscard]] virtual VsyncMode vsync() const = 0;
 
     [[nodiscard]] virtual Stats stats() const = 0;
+    [[nodiscard]] virtual std::pair<std::uint32_t, std::uint32_t>
+    texture_size(TextureId /*texture*/) const {
+        return {0, 0};
+    }
 
     [[nodiscard]] virtual std::vector<PipelineKey> pipelines() const { return {}; }
     virtual Result<WarmUp> warm_up(std::span<const PipelineKey> /*keys*/) { return WarmUp{}; }

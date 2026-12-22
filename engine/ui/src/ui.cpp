@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -62,9 +63,9 @@ struct PseudoKey {
 };
 
 struct L10nKey {
+    std::uint64_t revision = 0;
     std::string locale;
     std::string system_locale;
-    std::vector<std::string> loaded_locales;
     std::vector<std::string> translations;
     std::string fallback;
     std::string test;
@@ -84,11 +85,13 @@ struct CanvasKey {
     bool operator==(const CanvasKey&) const = default;
 };
 
-struct AssetVersionKey {
-    std::string path;
-    std::string type;
-    std::uint64_t version = 0;
-    bool operator==(const AssetVersionKey&) const = default;
+struct NonControlChildKey {
+    entt::entity parent = entt::null;
+    std::size_t index = 0;
+    entt::entity child = entt::null;
+    bool valid = false;
+    std::string id;
+    bool operator==(const NonControlChildKey&) const = default;
 };
 
 struct ControlMetaKey {
@@ -103,16 +106,19 @@ template <typename Component>
 using ComponentList = std::vector<std::pair<entt::entity, Component>>;
 
 struct LayoutKey {
-    std::uintptr_t fonts_ptr = 0;
-    std::uint64_t fonts_generation = 0;
+    std::uint64_t fonts_id = 0;
+    std::uint64_t fonts_shaping_generation = 0;
+    bool fonts_system_fallback = true;
+    bool shift_pressed = false;
     Vec2 viewport;
     SettingsKey settings;
     std::map<std::string, Vec2, std::less<>> targets;
     L10nKey l10n;
-    std::vector<AssetVersionKey> assets;
+    std::uint64_t assets_revision = 0;
     std::vector<CanvasKey> canvases;
     GuiLayoutKey gui;
     std::vector<ControlMetaKey> controls;
+    std::vector<NonControlChildKey> non_control_children;
     std::vector<entt::entity> panels;
     std::vector<entt::entity> margin_boxes;
     std::vector<entt::entity> panel_boxes;
@@ -151,6 +157,10 @@ struct State {
     std::optional<LayoutKey> cached_key;
     std::shared_ptr<const Layout> cached_layout;
     std::uint64_t layout_rebuilds = 0;
+    std::vector<entt::entity> scratch_entities;
+    std::vector<entt::entity> scratch_popups;
+    std::unordered_map<entt::entity, std::size_t> scratch_canvas_memo;
+    std::vector<entt::entity> scratch_canvas_trail;
 };
 
 template <typename Component>
@@ -161,11 +171,274 @@ void capture_component(const world::World& world, entt::entity entity,
     }
 }
 
+template <typename Component>
+bool component_matches(const world::World& world, entt::entity entity,
+                       const ComponentList<Component>& cached, std::size_t& cursor) {
+    const auto* live = world.ecs().try_get<Component>(entity);
+    if (live == nullptr) {
+        return cursor >= cached.size() || cached[cursor].first != entity;
+    }
+    if (cursor >= cached.size() || cached[cursor].first != entity ||
+        !(*live == cached[cursor].second)) {
+        return false;
+    }
+    ++cursor;
+    return true;
+}
+
+bool settings_match(const Settings& settings, const SettingsKey& cached) {
+    return settings.viewport == cached.viewport && settings.theme == cached.theme &&
+           settings.allow_system_fallback == cached.allow_system_fallback &&
+           settings.tooltip_delay_sec == cached.tooltip_delay_sec &&
+           settings.tooltip_position_offset == cached.tooltip_position_offset &&
+           settings.drag_threshold == cached.drag_threshold &&
+           settings.text_edit_idle_detect_sec == cached.text_edit_idle_detect_sec &&
+           settings.text_edit_undo_stack_max_size == cached.text_edit_undo_stack_max_size &&
+           settings.incremental_search_max_interval_msec ==
+               cached.incremental_search_max_interval_msec &&
+           settings.button_shortcut_feedback_highlight_time ==
+               cached.button_shortcut_feedback_highlight_time &&
+           settings.accessibility_support == cached.accessibility_support &&
+           settings.screen_reader_active == cached.screen_reader_active;
+}
+
+bool targets_match(const world::World& world,
+                   const std::map<std::string, Vec2, std::less<>>& cached) {
+    const auto* targets = world.ecs().ctx().find<TargetSizes>();
+    if (targets == nullptr) {
+        return cached.empty();
+    }
+    return targets->sizes == cached;
+}
+
+bool l10n_matches(const world::World& world, const L10nKey& cached) {
+    if (l10n::revision(world) != cached.revision) {
+        return false;
+    }
+    const l10n::Settings ls = l10n::settings(world);
+    return l10n::locale(world) == cached.locale &&
+           l10n::system_locale(world) == cached.system_locale &&
+           ls.translations == cached.translations && ls.fallback == cached.fallback &&
+           ls.test == cached.test &&
+           ls.pseudolocalization.use_pseudolocalization == cached.pseudo.use_pseudolocalization &&
+           ls.pseudolocalization.replace_with_accents == cached.pseudo.replace_with_accents &&
+           ls.pseudolocalization.double_vowels == cached.pseudo.double_vowels &&
+           ls.pseudolocalization.fake_bidi == cached.pseudo.fake_bidi &&
+           ls.pseudolocalization.override == cached.pseudo.override &&
+           ls.pseudolocalization.expansion_ratio == cached.pseudo.expansion_ratio &&
+           ls.pseudolocalization.prefix == cached.pseudo.prefix &&
+           ls.pseudolocalization.suffix == cached.pseudo.suffix &&
+           ls.pseudolocalization.skip_placeholders == cached.pseudo.skip_placeholders &&
+           ls.root_node_layout_direction == cached.root_direction &&
+           ls.force_right_to_left_layout_direction == cached.force_rtl;
+}
+
+bool tag_matches(bool present, entt::entity entity, const std::vector<entt::entity>& cached,
+                 std::size_t& cursor) {
+    if (!present) {
+        return cursor >= cached.size() || cached[cursor] != entity;
+    }
+    if (cursor >= cached.size() || cached[cursor] != entity) {
+        return false;
+    }
+    ++cursor;
+    return true;
+}
+
+bool matches_layout_key(const world::World& world, const text::Fonts& fonts,
+                        const Settings& settings, Vec2 viewport, const LayoutKey& cached,
+                        State& state) {
+    if (fonts.id() != cached.fonts_id ||
+        fonts.shaping_generation() != cached.fonts_shaping_generation ||
+        fonts.system_fallback() != cached.fonts_system_fallback || viewport != cached.viewport ||
+        !settings_match(settings, cached.settings) ||
+        fonts.assets().revision() != cached.assets_revision ||
+        !targets_match(world, cached.targets) || !l10n_matches(world, cached.l10n)) {
+        return false;
+    }
+    const bool shift =
+        !cached.code_editors.empty() && input::is_key_pressed(world, input::Key::Shift);
+    if (shift != cached.shift_pressed) {
+        return false;
+    }
+    if (!gui_layout_matches(world, cached.gui)) {
+        return false;
+    }
+    const world::Tree2D tree(world);
+    const world::Canvases canvases = world::canvases(world, tree, viewport);
+    const auto& all_canvases = canvases.all();
+    if (all_canvases.size() != cached.canvases.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < all_canvases.size(); ++i) {
+        const world::Canvas& live = all_canvases[i];
+        const CanvasKey& key = cached.canvases[i];
+        if (live.layer != key.layer || live.order != key.order || live.visible != key.visible ||
+            live.transform.x != key.x || live.transform.y != key.y ||
+            live.transform.origin != key.origin) {
+            return false;
+        }
+    }
+    auto& entities = state.scratch_entities;
+    entities.clear();
+    for (const auto [entity] : world.ecs().storage<entt::entity>()->each()) {
+        if (is_control(world, entity)) {
+            entities.push_back(entity);
+        }
+    }
+    if (entities.size() != cached.controls.size()) {
+        return false;
+    }
+    std::ranges::sort(entities, [](entt::entity a, entt::entity b) {
+        return entt::to_entity(a) < entt::to_entity(b);
+    });
+    auto& memo = state.scratch_canvas_memo;
+    auto& trail = state.scratch_canvas_trail;
+    memo.clear();
+    std::size_t panel_i = 0;
+    std::size_t margin_i = 0;
+    std::size_t panel_box_i = 0;
+    std::size_t non_ctrl_i = 0;
+    std::size_t c_widget = 0;
+    std::size_t c_label = 0;
+    std::size_t c_fill = 0;
+    std::size_t c_pic = 0;
+    std::size_t c_nine = 0;
+    std::size_t c_video = 0;
+    std::size_t c_prog = 0;
+    std::size_t c_slider = 0;
+    std::size_t c_sbar = 0;
+    std::size_t c_btn = 0;
+    std::size_t c_chk = 0;
+    std::size_t c_tog = 0;
+    std::size_t c_drop = 0;
+    std::size_t c_menu = 0;
+    std::size_t c_ibtn = 0;
+    std::size_t c_tfield = 0;
+    std::size_t c_tarea = 0;
+    std::size_t c_code = 0;
+    std::size_t c_syn = 0;
+    std::size_t c_stack = 0;
+    std::size_t c_grid = 0;
+    std::size_t c_center = 0;
+    std::size_t c_flow = 0;
+    std::size_t c_scroll = 0;
+    for (std::size_t i = 0; i < entities.size(); ++i) {
+        const entt::entity entity = entities[i];
+        const ControlMetaKey& meta = cached.controls[i];
+        if (entity != meta.entity) {
+            return false;
+        }
+        const std::string_view id = world.id_of(entity);
+        if (id != meta.id) {
+            return false;
+        }
+        if (canvases.of_cached(entity, memo, trail) != meta.canvas) {
+            return false;
+        }
+        const bool has_video = world.ecs().all_of<world::Video>(entity);
+        const bool video_shown = has_video && video::shown(world, id).image != nullptr;
+        if (video_shown != meta.video_shown) {
+            return false;
+        }
+        if (!tag_matches(world.ecs().all_of<world::Panel>(entity), entity, cached.panels,
+                         panel_i) ||
+            !tag_matches(world.ecs().all_of<world::MarginBox>(entity), entity, cached.margin_boxes,
+                         margin_i) ||
+            !tag_matches(world.ecs().all_of<world::PanelBox>(entity), entity, cached.panel_boxes,
+                         panel_box_i)) {
+            return false;
+        }
+        if (!component_matches(world, entity, cached.widgets, c_widget) ||
+            !component_matches(world, entity, cached.labels, c_label) ||
+            !component_matches(world, entity, cached.color_fills, c_fill) ||
+            !component_matches(world, entity, cached.pictures, c_pic) ||
+            !component_matches(world, entity, cached.nine_slices, c_nine) ||
+            !component_matches(world, entity, cached.videos, c_video) ||
+            !component_matches(world, entity, cached.progress_bars, c_prog) ||
+            !component_matches(world, entity, cached.sliders, c_slider) ||
+            !component_matches(world, entity, cached.scroll_bars, c_sbar) ||
+            !component_matches(world, entity, cached.buttons, c_btn) ||
+            !component_matches(world, entity, cached.check_boxes, c_chk) ||
+            !component_matches(world, entity, cached.toggle_switches, c_tog) ||
+            !component_matches(world, entity, cached.dropdowns, c_drop) ||
+            !component_matches(world, entity, cached.menu_buttons, c_menu) ||
+            !component_matches(world, entity, cached.image_buttons, c_ibtn) ||
+            !component_matches(world, entity, cached.text_fields, c_tfield) ||
+            !component_matches(world, entity, cached.text_areas, c_tarea) ||
+            !component_matches(world, entity, cached.code_editors, c_code) ||
+            !component_matches(world, entity, cached.syntax_colors, c_syn) ||
+            !component_matches(world, entity, cached.stack_boxes, c_stack) ||
+            !component_matches(world, entity, cached.grid_boxes, c_grid) ||
+            !component_matches(world, entity, cached.center_boxes, c_center) ||
+            !component_matches(world, entity, cached.flow_boxes, c_flow) ||
+            !component_matches(world, entity, cached.scroll_boxes, c_scroll)) {
+            return false;
+        }
+        if (const auto* widget = world.ecs().try_get<world::Widget>(entity); widget != nullptr) {
+            for (std::size_t ci = 0; ci < widget->children.size(); ++ci) {
+                const entt::entity child = widget->children[ci];
+                if (child == entt::null || is_control(world, child)) {
+                    continue;
+                }
+                if (non_ctrl_i >= cached.non_control_children.size()) {
+                    return false;
+                }
+                const NonControlChildKey& nc = cached.non_control_children[non_ctrl_i++];
+                const bool valid = world.valid(child);
+                const std::string_view child_id = valid ? world.id_of(child) : std::string_view{};
+                if (nc.parent != entity || nc.index != ci || nc.child != child ||
+                    nc.valid != valid || nc.id != child_id) {
+                    return false;
+                }
+            }
+        }
+    }
+    if (panel_i != cached.panels.size() || margin_i != cached.margin_boxes.size() ||
+        panel_box_i != cached.panel_boxes.size() ||
+        non_ctrl_i != cached.non_control_children.size() || c_widget != cached.widgets.size() ||
+        c_label != cached.labels.size() || c_fill != cached.color_fills.size() ||
+        c_pic != cached.pictures.size() || c_nine != cached.nine_slices.size() ||
+        c_video != cached.videos.size() || c_prog != cached.progress_bars.size() ||
+        c_slider != cached.sliders.size() || c_sbar != cached.scroll_bars.size() ||
+        c_btn != cached.buttons.size() || c_chk != cached.check_boxes.size() ||
+        c_tog != cached.toggle_switches.size() || c_drop != cached.dropdowns.size() ||
+        c_menu != cached.menu_buttons.size() || c_ibtn != cached.image_buttons.size() ||
+        c_tfield != cached.text_fields.size() || c_tarea != cached.text_areas.size() ||
+        c_code != cached.code_editors.size() || c_syn != cached.syntax_colors.size() ||
+        c_stack != cached.stack_boxes.size() || c_grid != cached.grid_boxes.size() ||
+        c_center != cached.center_boxes.size() || c_flow != cached.flow_boxes.size() ||
+        c_scroll != cached.scroll_boxes.size()) {
+        return false;
+    }
+    auto& popups = state.scratch_popups;
+    popups.clear();
+    for (const auto [entity, popup] : world.ecs().view<world::PopupList>().each()) {
+        (void)popup;
+        popups.push_back(entity);
+    }
+    if (popups.size() != cached.popup_lists.size()) {
+        return false;
+    }
+    std::ranges::sort(popups, [](entt::entity a, entt::entity b) {
+        return entt::to_entity(a) < entt::to_entity(b);
+    });
+    for (std::size_t i = 0; i < popups.size(); ++i) {
+        const entt::entity entity = popups[i];
+        if (entity != cached.popup_lists[i].first ||
+            !(world.ecs().get<world::PopupList>(entity) == cached.popup_lists[i].second)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 LayoutKey make_layout_key(const world::World& world, const text::Fonts& fonts,
-                          const Settings& settings, Vec2 viewport) {
+                          const Settings& settings, Vec2 viewport, State& state) {
     LayoutKey key;
-    key.fonts_ptr = reinterpret_cast<std::uintptr_t>(&fonts);
-    key.fonts_generation = fonts.generation();
+    key.fonts_id = fonts.id();
+    key.fonts_shaping_generation = fonts.shaping_generation();
+    key.fonts_system_fallback = fonts.system_fallback();
     key.viewport = viewport;
     key.settings = {
         .viewport = settings.viewport,
@@ -186,9 +459,9 @@ LayoutKey make_layout_key(const world::World& world, const text::Fonts& fonts,
     }
     const l10n::Settings ls = l10n::settings(world);
     key.l10n = {
+        .revision = l10n::revision(world),
         .locale = l10n::locale(world),
         .system_locale = l10n::system_locale(world),
-        .loaded_locales = l10n::loaded_locales(world),
         .translations = ls.translations,
         .fallback = ls.fallback,
         .test = ls.test,
@@ -207,9 +480,7 @@ LayoutKey make_layout_key(const world::World& world, const text::Fonts& fonts,
         .root_direction = ls.root_node_layout_direction,
         .force_rtl = ls.force_right_to_left_layout_direction,
     };
-    for (const asset::Assets::Info& info : fonts.assets().list()) {
-        key.assets.push_back({.path = info.path, .type = info.type, .version = info.version});
-    }
+    key.assets_revision = fonts.assets().revision();
     const world::Tree2D tree(world);
     const world::Canvases canvases = world::canvases(world, tree, viewport);
     key.canvases.reserve(canvases.all().size());
@@ -222,7 +493,8 @@ LayoutKey make_layout_key(const world::World& world, const text::Fonts& fonts,
                                 .origin = canvas.transform.origin});
     }
     key.gui = gui_layout_key(world);
-    std::vector<entt::entity> entities;
+    auto& entities = state.scratch_entities;
+    entities.clear();
     for (const auto [entity] : world.ecs().storage<entt::entity>()->each()) {
         if (is_control(world, entity)) {
             entities.push_back(entity);
@@ -231,6 +503,9 @@ LayoutKey make_layout_key(const world::World& world, const text::Fonts& fonts,
     std::ranges::sort(entities, [](entt::entity a, entt::entity b) {
         return entt::to_entity(a) < entt::to_entity(b);
     });
+    auto& memo = state.scratch_canvas_memo;
+    auto& trail = state.scratch_canvas_trail;
+    memo.clear();
     key.controls.reserve(entities.size());
     for (const entt::entity entity : entities) {
         const std::string id(world.id_of(entity));
@@ -238,7 +513,7 @@ LayoutKey make_layout_key(const world::World& world, const text::Fonts& fonts,
         key.controls.push_back(
             {.entity = entity,
              .id = id,
-             .canvas = canvases.of(entity),
+             .canvas = canvases.of_cached(entity, memo, trail),
              .video_shown = has_video && video::shown(world, id).image != nullptr});
         if (world.ecs().all_of<world::Panel>(entity)) {
             key.panels.push_back(entity);
@@ -273,7 +548,24 @@ LayoutKey make_layout_key(const world::World& world, const text::Fonts& fonts,
         capture_component(world, entity, key.center_boxes);
         capture_component(world, entity, key.flow_boxes);
         capture_component(world, entity, key.scroll_boxes);
+        if (const auto* widget = world.ecs().try_get<world::Widget>(entity); widget != nullptr) {
+            for (std::size_t ci = 0; ci < widget->children.size(); ++ci) {
+                const entt::entity child = widget->children[ci];
+                if (child == entt::null || is_control(world, child)) {
+                    continue;
+                }
+                const bool valid = world.valid(child);
+                key.non_control_children.push_back(
+                    {.parent = entity,
+                     .index = ci,
+                     .child = child,
+                     .valid = valid,
+                     .id = valid ? std::string(world.id_of(child)) : std::string{}});
+            }
+        }
     }
+    key.shift_pressed =
+        !key.code_editors.empty() && input::is_key_pressed(world, input::Key::Shift);
     for (const auto [entity, popup] : world.ecs().view<world::PopupList>().each()) {
         key.popup_lists.emplace_back(entity, popup);
     }
@@ -455,6 +747,10 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
 
 void set_settings(world::World& world, const Settings& settings) {
     if (auto* found = world.ecs().ctx().find<std::shared_ptr<State>>(); found != nullptr) {
+        if ((*found)->settings == settings &&
+            (*found)->fonts->system_fallback() == settings.allow_system_fallback) {
+            return;
+        }
         (*found)->settings = settings;
         (*found)->fonts->set_system_fallback(settings.allow_system_fallback);
         (*found)->cached_key.reset();
@@ -464,6 +760,9 @@ void set_settings(world::World& world, const Settings& settings) {
 
 void set_viewport(world::World& world, Vec2 viewport) {
     if (auto* found = world.ecs().ctx().find<std::shared_ptr<State>>(); found != nullptr) {
+        if ((*found)->settings.viewport == viewport) {
+            return;
+        }
         (*found)->settings.viewport = viewport;
         (*found)->cached_key.reset();
         (*found)->cached_layout.reset();
@@ -471,17 +770,24 @@ void set_viewport(world::World& world, Vec2 viewport) {
 }
 
 void set_target_size(world::World& world, std::string_view name, Vec2 size) {
-    auto& targets = world.ecs().ctx().contains<TargetSizes>()
-                        ? world.ecs().ctx().get<TargetSizes>()
-                        : world.ecs().ctx().emplace<TargetSizes>();
+    auto* existing = world.ecs().ctx().find<TargetSizes>();
     if (size.x <= 0.0F || size.y <= 0.0F) {
-        if (const auto found = targets.sizes.find(name); found != targets.sizes.end()) {
-            targets.sizes.erase(found);
+        if (existing == nullptr) {
+            return;
         }
+        const auto found = existing->sizes.find(name);
+        if (found == existing->sizes.end()) {
+            return;
+        }
+        existing->sizes.erase(found);
         invalidate_layout(world);
         return;
     }
+    auto& targets = existing != nullptr ? *existing : world.ecs().ctx().emplace<TargetSizes>();
     if (const auto found = targets.sizes.find(name); found != targets.sizes.end()) {
+        if (found->second == size) {
+            return;
+        }
         found->second = size;
     } else {
         targets.sizes.emplace(std::string(name), size);
@@ -499,20 +805,16 @@ void invalidate_layout(const world::World& world) {
 std::shared_ptr<const Layout> cached_layout(const world::World& world, text::Fonts& fonts,
                                             Vec2 viewport) {
     State* state = mutable_state_of(world);
-    if (state == nullptr || state->fonts.get() != &fonts) {
+    if (state == nullptr) {
         return std::make_shared<const Layout>(layout(world, fonts, viewport));
     }
-    LayoutKey key = make_layout_key(world, fonts, state->settings, viewport);
-    if (state->cached_layout != nullptr && state->cached_key && *state->cached_key == key) {
+    if (state->cached_layout != nullptr && state->cached_key &&
+        matches_layout_key(world, fonts, state->settings, viewport, *state->cached_key, *state)) {
         return state->cached_layout;
     }
+    LayoutKey key = make_layout_key(world, fonts, state->settings, viewport, *state);
     Layout built = layout(world, fonts, viewport);
     ++state->layout_rebuilds;
-    key.fonts_generation = fonts.generation();
-    key.assets.clear();
-    for (const asset::Assets::Info& info : fonts.assets().list()) {
-        key.assets.push_back({.path = info.path, .type = info.type, .version = info.version});
-    }
     state->cached_key = std::move(key);
     state->cached_layout = std::make_shared<const Layout>(std::move(built));
     return state->cached_layout;

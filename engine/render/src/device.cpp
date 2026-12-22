@@ -853,6 +853,15 @@ public:
         if (auto checked = check_draw(texture, {}, material); !checked) {
             return checked;
         }
+        if (material.scissor) {
+            if (const auto target = textures_.find(target_); target != textures_.end()) {
+                const auto clamped = detail::clamp_scissor(
+                    *material.scissor, target->second.desc.width, target->second.desc.height);
+                if (clamped[2] <= 0 || clamped[3] <= 0) {
+                    return {};
+                }
+            }
+        }
         ++stats_.draws;
         last_texture_.reset();
         const std::size_t vertices =
@@ -1148,6 +1157,15 @@ public:
         return vsync_;
     }
     [[nodiscard]] VsyncMode vsync() const override { return vsync_; }
+
+    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t>
+    texture_size(TextureId texture) const override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return {0, 0};
+        }
+        return {it->second.desc.width, it->second.desc.height};
+    }
 
     [[nodiscard]] Stats stats() const override {
         Stats stats = stats_;

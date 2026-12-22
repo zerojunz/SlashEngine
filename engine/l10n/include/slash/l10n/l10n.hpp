@@ -71,6 +71,7 @@ void set_locale(world::World& world, std::string_view locale);
 
 [[nodiscard]] std::vector<std::string> loaded_locales(const world::World& world);
 [[nodiscard]] std::vector<Translation> translations(const world::World& world);
+[[nodiscard]] std::uint64_t revision(const world::World& world);
 
 struct FileProblem {
     std::string file;

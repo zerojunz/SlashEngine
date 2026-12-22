@@ -152,6 +152,17 @@ bool ui_hw_scissor_allowed(const FrameContents* contents,
            std::ranges::all_of(control_matrices, matrix_axis_aligned);
 }
 
+std::uint32_t resolve_target_extent(std::uint32_t explicit_px, std::uint32_t target_dim,
+                                    float logical) {
+    if (explicit_px > 0) {
+        return explicit_px;
+    }
+    if (target_dim > 0) {
+        return target_dim;
+    }
+    return logical > 0.0F ? static_cast<std::uint32_t>(logical) : 0U;
+}
+
 render::Mat4 matrix(const world::Affine2D& t) {
     return render::Mat4{static_cast<float>(t.x.x),
                         static_cast<float>(t.x.y),
@@ -3388,14 +3399,23 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                 }
             }
         }
-        const bool hw_scissor = ui_hw_scissor_allowed(contents, layout.canvases, control_matrices);
+        const auto target_px = options.target != render::TextureId::None
+                                   ? device_->texture_size(options.target)
+                                   : std::pair<std::uint32_t, std::uint32_t>{0, 0};
+        const std::uint32_t scissor_w =
+            resolve_target_extent(options.pixel_width, target_px.first, options.width);
+        const std::uint32_t scissor_h =
+            resolve_target_extent(options.pixel_height, target_px.second, options.height);
+        const bool target_known = scissor_w > 0 && scissor_h > 0;
+        const bool hw_scissor =
+            target_known && ui_hw_scissor_allowed(contents, layout.canvases, control_matrices);
         const ui::DrawList controls = ui::draw_calls(layout, world, *fonts, !hw_scissor);
         ui::DrawList overlay;
         if (options.overlay != nullptr) {
             const std::shared_ptr<const ui::Layout> overlay_layout =
                 ui::cached_layout(*options.overlay, *fonts, viewport);
-            const bool overlay_hw_scissor =
-                contents == nullptr && canvases_axis_aligned(overlay_layout->canvases);
+            const bool overlay_hw_scissor = target_known && contents == nullptr &&
+                                            canvases_axis_aligned(overlay_layout->canvases);
             overlay =
                 ui::draw_calls(*overlay_layout, *options.overlay, *fonts, !overlay_hw_scissor);
         }
@@ -3583,11 +3603,13 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
     const ui::DrawList& controls = submission.controls;
     const ui::DrawList& overlay = submission.overlay;
     const std::span<const ParticleJob> particle_jobs = submission.particle_jobs;
+    const auto target_px = options.target != render::TextureId::None
+                               ? device_->texture_size(options.target)
+                               : std::pair<std::uint32_t, std::uint32_t>{0, 0};
     const std::uint32_t output_width =
-        options.pixel_width > 0 ? options.pixel_width : static_cast<std::uint32_t>(options.width);
-    const std::uint32_t output_height = options.pixel_height > 0
-                                            ? options.pixel_height
-                                            : static_cast<std::uint32_t>(options.height);
+        resolve_target_extent(options.pixel_width, target_px.first, options.width);
+    const std::uint32_t output_height =
+        resolve_target_extent(options.pixel_height, target_px.second, options.height);
     const std::optional<render::Fsr2Scaling>* fsr2_scaling =
         submission.scene ? &submission.scene->scene.fsr2 : nullptr;
     const bool fsr2 = fsr2_scaling != nullptr && fsr2_scaling->has_value();
@@ -3674,22 +3696,27 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
                 y0 = std::min(ay, by);
                 y1 = std::max(ay, by);
             }
-            const float sx = view_width > 0.0F ? static_cast<float>(target_w) / view_width : 1.0F;
-            const float sy = view_height > 0.0F ? static_cast<float>(target_h) / view_height : 1.0F;
-            const auto px0 = static_cast<std::int64_t>(std::lround(x0 * sx));
-            const auto py0 = static_cast<std::int64_t>(std::lround(y0 * sy));
-            const auto px1 = static_cast<std::int64_t>(std::lround(x1 * sx));
-            const auto py1 = static_cast<std::int64_t>(std::lround(y1 * sy));
-            const std::int64_t cx0 = std::clamp<std::int64_t>(px0, 0, target_w);
-            const std::int64_t cy0 = std::clamp<std::int64_t>(py0, 0, target_h);
-            const std::int64_t cx1 = std::clamp<std::int64_t>(px1, 0, target_w);
-            const std::int64_t cy1 = std::clamp<std::int64_t>(py1, 0, target_h);
+            const auto pixel_edge = [](float logical, std::uint32_t target,
+                                       float view) -> std::int32_t {
+                const double scaled = (static_cast<double>(logical) * static_cast<double>(target)) /
+                                      static_cast<double>(view);
+                const double shifted = std::ceil(scaled - 0.5);
+                if (!(shifted > 0.0)) {
+                    return 0;
+                }
+                if (shifted >= static_cast<double>(target)) {
+                    return static_cast<std::int32_t>(target);
+                }
+                return static_cast<std::int32_t>(shifted);
+            };
+            const std::int32_t cx0 = view_width > 0.0F ? pixel_edge(x0, target_w, view_width) : 0;
+            const std::int32_t cy0 = view_height > 0.0F ? pixel_edge(y0, target_h, view_height) : 0;
+            const std::int32_t cx1 = view_width > 0.0F ? pixel_edge(x1, target_w, view_width) : 0;
+            const std::int32_t cy1 = view_height > 0.0F ? pixel_edge(y1, target_h, view_height) : 0;
             if (cx1 <= cx0 || cy1 <= cy0) {
                 return {};
             }
-            material.scissor = std::array<std::int32_t, 4>{
-                static_cast<std::int32_t>(cx0), static_cast<std::int32_t>(cy0),
-                static_cast<std::int32_t>(cx1 - cx0), static_cast<std::int32_t>(cy1 - cy0)};
+            material.scissor = std::array<std::int32_t, 4>{cx0, cy0, cx1 - cx0, cy1 - cy0};
         }
         if (call.source == ui::DrawCall::Source::Atlas) {
             const text::AtlasPage& source = submission.fonts.pages().at(call.page);

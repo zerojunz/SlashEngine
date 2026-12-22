@@ -128,6 +128,37 @@ std::size_t Canvases::of(entt::entity entity) const {
     return world_;
 }
 
+std::size_t Canvases::of_cached(entt::entity entity,
+                                std::unordered_map<entt::entity, std::size_t>& memo,
+                                std::vector<entt::entity>& trail) const {
+    if (held_.empty()) {
+        return world_;
+    }
+    if (const auto cached = memo.find(entity); cached != memo.end()) {
+        return cached->second;
+    }
+    trail.clear();
+    std::size_t result = world_;
+    entt::entity at = entity;
+    for (std::size_t steps = 0; steps <= parents_.size() && at != entt::null; ++steps) {
+        if (const auto cached = memo.find(at); cached != memo.end()) {
+            result = cached->second;
+            break;
+        }
+        if (const auto found = held_.find(at); found != held_.end()) {
+            result = found->second;
+            break;
+        }
+        trail.push_back(at);
+        const auto parent = parents_.find(at);
+        at = parent != parents_.end() ? parent->second : entt::entity{entt::null};
+    }
+    for (const entt::entity visited : trail) {
+        memo.insert_or_assign(visited, result);
+    }
+    return result;
+}
+
 Canvases canvases(const World& world, const Tree2D& tree, Vec2 screen_size) {
     return {world, tree, camera_view(world, tree, screen_size), screen_size};
 }
