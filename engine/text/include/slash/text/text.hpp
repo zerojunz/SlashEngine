@@ -172,6 +172,7 @@ struct AtlasPage {
     std::vector<std::uint8_t> pixels;
     std::uint64_t version = 0;
     std::uint64_t epoch = 1;
+    std::uint64_t incarnation = 0;
     std::uint64_t last_used = 0;
     bool msdf = false;
     std::vector<DirtyRect> dirty;
@@ -194,12 +195,42 @@ class Fonts {
 public:
     static constexpr std::size_t kDefaultMaxAtlasPages = 16;
 
+    class FramePin {
+    public:
+        explicit FramePin(Fonts& fonts) noexcept : fonts_(&fonts) { fonts_->begin_frame(); }
+        ~FramePin() noexcept {
+            if (fonts_ != nullptr) {
+                fonts_->end_frame();
+            }
+        }
+        FramePin(const FramePin&) = delete;
+        FramePin& operator=(const FramePin&) = delete;
+        FramePin(FramePin&& other) noexcept : fonts_(other.fonts_) { other.fonts_ = nullptr; }
+        FramePin& operator=(FramePin&& other) noexcept {
+            if (this != &other) {
+                if (fonts_ != nullptr) {
+                    fonts_->end_frame();
+                }
+                fonts_ = other.fonts_;
+                other.fonts_ = nullptr;
+            }
+            return *this;
+        }
+
+    private:
+        Fonts* fonts_ = nullptr;
+    };
+
     explicit Fonts(asset::Assets& assets);
     ~Fonts();
     Fonts(const Fonts&) = delete;
     Fonts& operator=(const Fonts&) = delete;
     Fonts(Fonts&&) = delete;
     Fonts& operator=(Fonts&&) = delete;
+
+    void begin_frame() noexcept;
+    void end_frame() noexcept;
+    [[nodiscard]] FramePin pin_frame() noexcept { return FramePin(*this); }
 
     [[nodiscard]] Result<TextLayout> layout(std::string_view text, const LayoutOptions& options);
 
@@ -223,6 +254,7 @@ public:
     [[nodiscard]] const std::vector<AtlasPage>& pages() const;
     [[nodiscard]] asset::Assets& assets() const;
     [[nodiscard]] std::size_t glyph_count() const;
+    [[nodiscard]] std::size_t failed_glyph_count() const;
 
 private:
     struct Impl;

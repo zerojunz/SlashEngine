@@ -463,6 +463,7 @@ struct DrawCall {
     std::string texture;
     std::string filter = "inherit";
     std::uint32_t page = 0;
+    std::uint64_t incarnation = 0;
     render::DistanceField field;
     std::vector<render::Vertex2D> vertices;
     std::size_t canvas = 0;

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -53,10 +54,16 @@ constexpr std::uint32_t kPageSize = 1024;
 constexpr std::size_t kShapeCacheSize = 1024;
 constexpr std::size_t kMaxDirtyRects = 256;
 constexpr std::size_t kMaxCoalescedRects = 4;
+constexpr std::size_t kMaxFailedGlyphs = 1024;
 constexpr std::uint64_t kCoalescePaddingArea = 256;
 constexpr double kUnitsPerPixel = 64.0;
 constexpr int kMaxFallbackDepth = 64;
 constexpr std::size_t kMaxSystemFaces = 4;
+
+std::uint64_t next_incarnation() noexcept {
+    static std::atomic<std::uint64_t> counter{1};
+    return counter.fetch_add(1, std::memory_order_relaxed);
+}
 
 std::uint64_t rect_area(const DirtyRect& rect) noexcept {
     return std::uint64_t{rect.width} * rect.height;
@@ -103,6 +110,7 @@ void reset_page(AtlasPage& page, std::uint32_t width, std::uint32_t height, bool
     page.pixels.assign(static_cast<std::size_t>(width) * height * bpp, 0);
     page.version = 0;
     ++page.epoch;
+    page.incarnation = next_incarnation();
     page.last_used = used_tick;
     page.dirty.clear();
     page.dirty_base = 0;
@@ -418,11 +426,16 @@ struct Fonts::Impl {
     std::vector<std::vector<Shelf>> shelves;
     std::vector<std::uint32_t> page_bottoms;
     std::vector<std::size_t> page_glyph_counts;
+    std::vector<std::uint64_t> page_live_area;
+    std::vector<std::uint64_t> page_allocated_area;
+    std::vector<std::uint8_t> page_pinned;
+    std::size_t frame_pin_depth = 0;
     std::size_t max_pages = Fonts::kDefaultMaxAtlasPages;
     std::uint64_t generation = 1;
     std::uint64_t use_tick = 0;
     std::map<std::tuple<std::uint32_t, std::uint32_t, int, int>, std::optional<GlyphImage>> glyphs;
     std::size_t glyph_images = 0;
+    std::size_t failed_glyphs = 0;
     std::map<ShapeKey, Shaped> shaped;
     bool system_fallback = true;
     std::map<std::string, std::shared_ptr<const FontData>, std::less<>> system_files;
@@ -476,17 +489,132 @@ struct Fonts::Impl {
         return to_u32(faces.size() - 1);
     }
 
+    [[nodiscard]] bool is_pinned(std::uint32_t p) const noexcept {
+        return frame_pin_depth > 0 && p < page_pinned.size() && page_pinned[p] != 0;
+    }
+
+    void pin_page(std::uint32_t p) noexcept {
+        if (frame_pin_depth > 0 && p < page_pinned.size()) {
+            page_pinned[p] = 1;
+        }
+    }
+
+    void clear_pages() {
+        glyphs.clear();
+        glyph_images = 0;
+        failed_glyphs = 0;
+        pages.clear();
+        shelves.clear();
+        page_bottoms.clear();
+        page_glyph_counts.clear();
+        page_live_area.clear();
+        page_allocated_area.clear();
+        page_pinned.clear();
+        ++generation;
+    }
+
+    void compact_page(std::uint32_t p) {
+        if (p >= pages.size() || is_pinned(p)) {
+            return;
+        }
+        AtlasPage& page = pages[p];
+        struct EntryRef {
+            GlyphImage* image = nullptr;
+            std::uint32_t new_x = 0;
+            std::uint32_t new_y = 0;
+        };
+        std::vector<EntryRef> live;
+        live.reserve(page_glyph_counts[p]);
+        for (auto& [key, entry] : glyphs) {
+            if (entry.has_value() && entry->page == p) {
+                live.push_back({.image = &(*entry)});
+            }
+        }
+        std::ranges::sort(live, [](const EntryRef& a, const EntryRef& b) {
+            if (a.image->height != b.image->height) {
+                return a.image->height > b.image->height;
+            }
+            return a.image->width > b.image->width;
+        });
+        std::vector<Shelf> new_shelves;
+        std::uint32_t new_bottom = 0;
+        for (EntryRef& ref : live) {
+            const std::uint32_t w = ref.image->width;
+            const std::uint32_t h = ref.image->height;
+            if (w > page.width) {
+                return;
+            }
+            bool placed = false;
+            for (Shelf& shelf : new_shelves) {
+                if (shelf.height >= h && shelf.height <= h + (h / 2) + 2 &&
+                    shelf.x + w <= page.width) {
+                    ref.new_x = shelf.x;
+                    ref.new_y = shelf.y;
+                    shelf.x += w;
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) {
+                if (new_bottom + h > page.height) {
+                    return;
+                }
+                ref.new_x = 0;
+                ref.new_y = new_bottom;
+                new_shelves.push_back({.y = new_bottom, .height = h, .x = w});
+                new_bottom += h;
+            }
+        }
+        const std::size_t bpp = page.bytes_per_texel();
+        std::vector<std::uint8_t> new_pixels(
+            static_cast<std::size_t>(page.width) * page.height * bpp, 0);
+        for (const EntryRef& ref : live) {
+            const GlyphImage& image = *ref.image;
+            const std::size_t row_bytes = static_cast<std::size_t>(image.width) * bpp;
+            for (std::uint32_t row = 0; row < image.height; ++row) {
+                const std::size_t src =
+                    ((static_cast<std::size_t>(image.y + row) * page.width) + image.x) * bpp;
+                const std::size_t dst =
+                    ((static_cast<std::size_t>(ref.new_y + row) * page.width) + ref.new_x) * bpp;
+                std::copy_n(page.pixels.data() + src, row_bytes, new_pixels.data() + dst);
+            }
+        }
+        for (const EntryRef& ref : live) {
+            ref.image->x = ref.new_x;
+            ref.image->y = ref.new_y;
+        }
+        page.pixels = std::move(new_pixels);
+        page.version = 0;
+        ++page.epoch;
+        page.incarnation = next_incarnation();
+        page.dirty.clear();
+        page.dirty_base = 0;
+        record_dirty(page, 0, 0, page.width, page.height);
+        shelves[p] = std::move(new_shelves);
+        page_bottoms[p] = new_bottom;
+        page_allocated_area[p] = page_live_area[p];
+    }
+
     void purge_face(std::uint32_t face_id) {
+        std::vector<bool> touched(pages.size(), false);
         for (auto it = glyphs.begin(); it != glyphs.end();) {
             if (std::get<0>(it->first) == face_id) {
                 if (const std::optional<GlyphImage>& entry = it->second; entry.has_value()) {
                     const std::uint32_t p = entry->page;
+                    const std::uint64_t area = std::uint64_t{entry->width} * entry->height;
                     if (p < page_glyph_counts.size() && page_glyph_counts[p] > 0) {
                         --page_glyph_counts[p];
+                        touched[p] = true;
+                    }
+                    if (p < page_live_area.size()) {
+                        page_live_area[p] =
+                            page_live_area[p] >= area ? page_live_area[p] - area : 0;
                     }
                     if (glyph_images > 0) {
                         --glyph_images;
                     }
+                } else if (failed_glyphs > 0) {
+                    --failed_glyphs;
                 }
                 it = glyphs.erase(it);
             } else {
@@ -502,16 +630,25 @@ struct Fonts::Impl {
             }
         }
         for (std::uint32_t p = 0; p < pages.size(); ++p) {
+            if (is_pinned(p)) {
+                continue;
+            }
             if (page_glyph_counts[p] == 0 && (pages[p].version != 0 || !shelves[p].empty())) {
                 reset_page(pages[p], pages[p].width, pages[p].height, pages[p].msdf, use_tick);
                 shelves[p].clear();
                 page_bottoms[p] = 0;
-                ++generation;
+                page_live_area[p] = 0;
+                page_allocated_area[p] = 0;
+            } else if (touched[p] && page_allocated_area[p] > page_live_area[p] &&
+                       (page_bottoms[p] >= pages[p].height / 2 ||
+                        page_allocated_area[p] - page_live_area[p] >= page_live_area[p])) {
+                compact_page(p);
             }
         }
+        ++generation;
     }
 
-    void evict_page(std::uint32_t victim) {
+    void evict_page_without_gen(std::uint32_t victim) {
         for (auto it = glyphs.begin(); it != glyphs.end();) {
             const std::optional<GlyphImage>& entry = it->second;
             if (entry.has_value() && entry->page == victim) {
@@ -524,9 +661,45 @@ struct Fonts::Impl {
             }
         }
         page_glyph_counts[victim] = 0;
+        page_live_area[victim] = 0;
+        page_allocated_area[victim] = 0;
         shelves[victim].clear();
         page_bottoms[victim] = 0;
+    }
+
+    void evict_page(std::uint32_t victim) {
+        evict_page_without_gen(victim);
         ++generation;
+    }
+
+    void trim_overflow_pages() {
+        bool trimmed = false;
+        while (pages.size() > max_pages) {
+            std::uint32_t victim = 0;
+            for (std::uint32_t p = 1; p < pages.size(); ++p) {
+                if (pages[p].last_used < pages[victim].last_used) {
+                    victim = p;
+                }
+            }
+            evict_page_without_gen(victim);
+            for (auto& [key, entry] : glyphs) {
+                if (entry.has_value() && entry->page > victim) {
+                    --entry->page;
+                }
+            }
+            const auto off = static_cast<std::ptrdiff_t>(victim);
+            pages.erase(pages.begin() + off);
+            shelves.erase(shelves.begin() + off);
+            page_bottoms.erase(page_bottoms.begin() + off);
+            page_glyph_counts.erase(page_glyph_counts.begin() + off);
+            page_live_area.erase(page_live_area.begin() + off);
+            page_allocated_area.erase(page_allocated_area.begin() + off);
+            page_pinned.erase(page_pinned.begin() + off);
+            trimmed = true;
+        }
+        if (trimmed) {
+            ++generation;
+        }
     }
 
     Result<std::uint32_t> face_for(std::string_view path) {
@@ -1120,6 +1293,7 @@ struct Fonts::Impl {
     std::pair<std::uint32_t, Shelf> allocate(std::uint32_t w, std::uint32_t h, bool msdf) {
         const std::uint32_t needed_w = std::max(kPageSize, ((w + 255U) / 256U) * 256U);
         const std::uint32_t needed_h = std::max(kPageSize, ((h + 255U) / 256U) * 256U);
+        const std::uint64_t area = std::uint64_t{w} * h;
         for (std::uint32_t p = 0; p < pages.size(); ++p) {
             AtlasPage& page = pages[p];
             if (page.msdf != msdf || w > page.width) {
@@ -1131,6 +1305,8 @@ struct Fonts::Impl {
                     const Shelf at{.y = shelf.y, .height = h, .x = shelf.x};
                     shelf.x += w;
                     page.last_used = ++use_tick;
+                    page_allocated_area[p] += area;
+                    pin_page(p);
                     return {p, at};
                 }
             }
@@ -1139,11 +1315,13 @@ struct Fonts::Impl {
                 shelves[p].push_back({.y = page_bottoms[p], .height = h, .x = w});
                 page_bottoms[p] += h;
                 page.last_used = ++use_tick;
+                page_allocated_area[p] += area;
+                pin_page(p);
                 return {p, at};
             }
         }
         for (std::uint32_t p = 0; p < pages.size(); ++p) {
-            if (page_glyph_counts[p] == 0) {
+            if (page_glyph_counts[p] == 0 && !is_pinned(p)) {
                 AtlasPage& page = pages[p];
                 if (page.msdf != msdf || page.width < needed_w || page.height < needed_h) {
                     reset_page(page, needed_w, needed_h, msdf, ++use_tick);
@@ -1152,21 +1330,34 @@ struct Fonts::Impl {
                 }
                 shelves[p] = {{.y = 0, .height = h, .x = w}};
                 page_bottoms[p] = h;
+                page_live_area[p] = 0;
+                page_allocated_area[p] = area;
+                pin_page(p);
                 return {p, Shelf{.y = 0, .height = h, .x = 0}};
             }
         }
         if (pages.size() >= max_pages && !pages.empty()) {
             std::uint32_t victim = 0;
-            for (std::uint32_t p = 1; p < pages.size(); ++p) {
-                if (pages[p].last_used < pages[victim].last_used) {
+            bool found_victim = false;
+            for (std::uint32_t p = 0; p < pages.size(); ++p) {
+                if (is_pinned(p)) {
+                    continue;
+                }
+                if (!found_victim || pages[p].last_used < pages[victim].last_used) {
                     victim = p;
+                    found_victim = true;
                 }
             }
-            evict_page(victim);
-            reset_page(pages[victim], needed_w, needed_h, msdf, ++use_tick);
-            shelves[victim] = {{.y = 0, .height = h, .x = w}};
-            page_bottoms[victim] = h;
-            return {victim, Shelf{.y = 0, .height = h, .x = 0}};
+            if (found_victim) {
+                evict_page(victim);
+                reset_page(pages[victim], needed_w, needed_h, msdf, ++use_tick);
+                shelves[victim] = {{.y = 0, .height = h, .x = w}};
+                page_bottoms[victim] = h;
+                page_live_area[victim] = 0;
+                page_allocated_area[victim] = area;
+                pin_page(victim);
+                return {victim, Shelf{.y = 0, .height = h, .x = 0}};
+            }
         }
         AtlasPage page;
         const std::size_t bpp = msdf ? 4U : 1U;
@@ -1174,12 +1365,16 @@ struct Fonts::Impl {
         page.height = needed_h;
         page.pixels.assign(static_cast<std::size_t>(page.width) * page.height * bpp, 0);
         page.epoch = 1;
+        page.incarnation = next_incarnation();
         page.last_used = ++use_tick;
         page.msdf = msdf;
         pages.push_back(std::move(page));
         shelves.push_back({{.y = 0, .height = h, .x = w}});
         page_bottoms.push_back(h);
         page_glyph_counts.push_back(0);
+        page_live_area.push_back(0);
+        page_allocated_area.push_back(area);
+        page_pinned.push_back(frame_pin_depth > 0 ? 1 : 0);
         return {to_u32(pages.size() - 1), Shelf{.y = 0, .height = h, .x = 0}};
     }
 
@@ -1336,6 +1531,21 @@ Fonts::Fonts(asset::Assets& assets) : impl_(std::make_unique<Impl>()) {
 }
 
 Fonts::~Fonts() = default;
+
+void Fonts::begin_frame() noexcept {
+    ++impl_->frame_pin_depth;
+}
+
+void Fonts::end_frame() noexcept {
+    if (impl_->frame_pin_depth == 0) {
+        return;
+    }
+    --impl_->frame_pin_depth;
+    if (impl_->frame_pin_depth == 0) {
+        std::ranges::fill(impl_->page_pinned, std::uint8_t{0});
+        impl_->trim_overflow_pages();
+    }
+}
 
 Result<TextLayout> Fonts::layout(std::string_view text, const LayoutOptions& options) {
     if (options.font_size < 1 || options.font_size > kMaxFontSize) {
@@ -1561,11 +1771,26 @@ std::optional<GlyphImage> Fonts::glyph(std::uint32_t face_id, std::uint32_t inde
         if (image) {
             ++impl_->glyph_images;
             ++impl_->page_glyph_counts[image->page];
+            impl_->page_live_area[image->page] += std::uint64_t{image->width} * image->height;
             impl_->pages[image->page].last_used = ++impl_->use_tick;
+            impl_->pin_page(image->page);
+        } else {
+            if (impl_->failed_glyphs >= kMaxFailedGlyphs) {
+                for (auto it = impl_->glyphs.begin(); it != impl_->glyphs.end();) {
+                    if (!it->second.has_value()) {
+                        it = impl_->glyphs.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                impl_->failed_glyphs = 0;
+            }
+            ++impl_->failed_glyphs;
         }
         found = impl_->glyphs.emplace(key, image).first;
     } else if (const std::optional<GlyphImage>& cached = found->second; cached.has_value()) {
         impl_->pages[cached->page].last_used = ++impl_->use_tick;
+        impl_->pin_page(cached->page);
     }
     std::optional<GlyphImage> image = found->second;
     if (image && msdf) {
@@ -1650,14 +1875,8 @@ std::vector<DirtyRect> AtlasPage::dirty_regions_since(std::uint64_t uploaded_ver
 
 void Fonts::set_max_pages(std::size_t max_pages) {
     impl_->max_pages = std::max<std::size_t>(1, max_pages);
-    if (impl_->pages.size() > impl_->max_pages) {
-        impl_->glyphs.clear();
-        impl_->glyph_images = 0;
-        impl_->pages.clear();
-        impl_->shelves.clear();
-        impl_->page_bottoms.clear();
-        impl_->page_glyph_counts.clear();
-        ++impl_->generation;
+    if (impl_->frame_pin_depth == 0 && impl_->pages.size() > impl_->max_pages) {
+        impl_->clear_pages();
     }
 }
 
@@ -1683,6 +1902,10 @@ asset::Assets& Fonts::assets() const {
 
 std::size_t Fonts::glyph_count() const {
     return impl_->glyph_images;
+}
+
+std::size_t Fonts::failed_glyph_count() const {
+    return impl_->failed_glyphs;
 }
 
 Result<void> check_font_data(std::string_view bytes) {

@@ -108,6 +108,7 @@ struct FrameContents {
     ui::Layout layout;
     world::CameraView camera;
     std::vector<world::Canvas> canvases;
+    std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> atlas_snapshots;
 };
 
 struct CanvasOptions {
@@ -297,6 +298,7 @@ private:
     render::Lighting lighting(const world::World& world, const TransformOf& transform_of,
                               const world::Canvases& canvases, double time);
     Result<render::TextureId> atlas_page(const text::Fonts& fonts, std::uint32_t page);
+    void reconcile_atlas_textures(const text::Fonts* fonts);
     const LayerCells& cells(entt::entity entity, const world::TileLayer2D& layer,
                             const TileSet& set, std::uint64_t set_version);
     void warn_once(const std::string& key, std::string_view message, std::string_view what,
@@ -393,6 +395,7 @@ private:
         render::TextureId id = render::TextureId::None;
         std::uint64_t version = 0;
         std::uint64_t epoch = 0;
+        std::uint64_t incarnation = 0;
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         bool msdf = false;

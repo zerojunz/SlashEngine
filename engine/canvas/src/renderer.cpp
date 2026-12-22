@@ -46,6 +46,62 @@
 namespace slash::canvas {
 namespace {
 
+const std::uint8_t*
+atlas_piece_pixels(const text::AtlasPage& page, bool snapshot_atlas, FrameContents& contents,
+                   std::unordered_map<std::uint64_t, std::size_t>& snapshot_index) {
+    if (!snapshot_atlas) {
+        return page.pixels.data();
+    }
+    auto [it, inserted] =
+        snapshot_index.try_emplace(page.incarnation, contents.atlas_snapshots.size());
+    if (inserted) {
+        contents.atlas_snapshots.push_back(
+            std::make_shared<std::vector<std::uint8_t>>(page.pixels));
+    }
+    return contents.atlas_snapshots[it->second]->data();
+}
+
+FrameItem& find_or_add_item(FrameContents& contents, FrameItem::Kind kind, entt::entity entity,
+                            std::size_t canvas) {
+    if (contents.items.empty() || contents.items.back().entity != entity ||
+        contents.items.back().kind != kind) {
+        contents.items.push_back({.kind = kind,
+                                  .entity = entity,
+                                  .count = 0,
+                                  .canvas = canvas,
+                                  .pieces = {},
+                                  .uncut = {}});
+    }
+    return contents.items.back();
+}
+
+FrameItem& find_or_add_control_item(FrameContents& contents,
+                                    std::unordered_map<entt::entity, std::size_t>& control_items,
+                                    std::unordered_map<entt::entity, std::size_t>& popup_items,
+                                    std::unordered_map<entt::entity, std::size_t>& tooltip_items,
+                                    entt::entity entity, bool popup, bool tooltip,
+                                    std::size_t canvas) {
+    FrameItem::Kind kind = FrameItem::Kind::Widget;
+    auto* kept = &control_items;
+    if (tooltip) {
+        kind = FrameItem::Kind::Tooltip;
+        kept = &tooltip_items;
+    } else if (popup) {
+        kind = FrameItem::Kind::Popup;
+        kept = &popup_items;
+    }
+    const auto [found, made] = kept->try_emplace(entity, contents.items.size());
+    if (made) {
+        contents.items.push_back({.kind = kind,
+                                  .entity = entity,
+                                  .count = 0,
+                                  .canvas = canvas,
+                                  .pieces = {},
+                                  .uncut = {}});
+    }
+    return contents.items[found->second];
+}
+
 std::uint8_t to_byte(float channel) {
     return static_cast<std::uint8_t>(std::lround(std::clamp(channel, 0.0F, 1.0F) * 255.0F));
 }
@@ -1280,6 +1336,52 @@ Result<render::Material> CanvasRenderer::material(const world::Sprite2D& sprite,
     return out;
 }
 
+void CanvasRenderer::reconcile_atlas_textures(const text::Fonts* fonts) {
+    if (fonts == nullptr) {
+        for (const AtlasTexture& entry : pages_) {
+            if (entry.id != render::TextureId::None) {
+                device_->destroy_texture(entry.id);
+            }
+        }
+        pages_.clear();
+        pages_of_ = nullptr;
+        return;
+    }
+    if (pages_of_ != fonts) {
+        for (const AtlasTexture& entry : pages_) {
+            if (entry.id != render::TextureId::None) {
+                device_->destroy_texture(entry.id);
+            }
+        }
+        pages_.clear();
+        pages_of_ = fonts;
+        return;
+    }
+    const auto& all_pages = fonts->pages();
+    while (pages_.size() > all_pages.size()) {
+        if (pages_.back().id != render::TextureId::None) {
+            device_->destroy_texture(pages_.back().id);
+        }
+        pages_.pop_back();
+    }
+    for (std::size_t i = 0; i < pages_.size(); ++i) {
+        AtlasTexture& entry = pages_[i];
+        if (entry.id == render::TextureId::None) {
+            continue;
+        }
+        const text::AtlasPage& source = all_pages[i];
+        if (source.version == 0 || entry.incarnation != source.incarnation ||
+            entry.width != source.width || entry.height != source.height ||
+            entry.msdf != source.msdf) {
+            device_->destroy_texture(entry.id);
+            entry = {};
+        }
+    }
+    while (!pages_.empty() && pages_.back().id == render::TextureId::None) {
+        pages_.pop_back();
+    }
+}
+
 Result<render::TextureId> CanvasRenderer::atlas_page(const text::Fonts& fonts, std::uint32_t page) {
     if (pages_of_ != &fonts) {
         for (const AtlasTexture& entry : pages_) {
@@ -1303,7 +1405,7 @@ Result<render::TextureId> CanvasRenderer::atlas_page(const text::Fonts& fonts, s
     }
     AtlasTexture& entry = pages_[page];
     if (entry.id != render::TextureId::None &&
-        (entry.epoch != source.epoch || entry.width != source.width ||
+        (entry.incarnation != source.incarnation || entry.width != source.width ||
          entry.height != source.height || entry.msdf != source.msdf)) {
         device_->destroy_texture(entry.id);
         entry = {};
@@ -1323,6 +1425,7 @@ Result<render::TextureId> CanvasRenderer::atlas_page(const text::Fonts& fonts, s
         entry = {.id = created.value(),
                  .version = source.version,
                  .epoch = source.epoch,
+                 .incarnation = source.incarnation,
                  .width = source.width,
                  .height = source.height,
                  .msdf = source.msdf};
@@ -3255,209 +3358,197 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         }
         fonts = fonts_.get();
     }
-    ui::Layout layout = ui::layout(world, *fonts, viewport);
-    const ui::DrawList controls = ui::draw_calls(layout, world, *fonts);
-    ui::DrawList overlay;
-    if (options.overlay != nullptr) {
-        overlay = ui::draw_calls(ui::layout(*options.overlay, *fonts, viewport), *options.overlay,
-                                 *fonts);
-    }
-    std::vector<std::optional<render::Mat4>> control_matrices(canvas_list.size() + 1);
-    if (options.interpolation < 1.0 && layout.canvases.size() == canvas_list.size()) {
-        for (std::size_t c = 0; c < canvas_list.size(); ++c) {
-            if (c != world_canvas && canvas_list[c].transform != layout.canvases[c].transform) {
-                control_matrices[c] =
-                    matrix(canvas_list[c].transform * layout.canvases[c].transform.inverse());
+    Result<void> result;
+    {
+        const text::Fonts::FramePin pin = fonts->pin_frame();
+        ui::Layout layout = ui::layout(world, *fonts, viewport);
+        const ui::DrawList controls = ui::draw_calls(layout, world, *fonts);
+        ui::DrawList overlay;
+        if (options.overlay != nullptr) {
+            overlay = ui::draw_calls(ui::layout(*options.overlay, *fonts, viewport),
+                                     *options.overlay, *fonts);
+        }
+        std::vector<std::optional<render::Mat4>> control_matrices(canvas_list.size() + 1);
+        if (options.interpolation < 1.0 && layout.canvases.size() == canvas_list.size()) {
+            for (std::size_t c = 0; c < canvas_list.size(); ++c) {
+                if (c != world_canvas && canvas_list[c].transform != layout.canvases[c].transform) {
+                    control_matrices[c] =
+                        matrix(canvas_list[c].transform * layout.canvases[c].transform.inverse());
+                }
             }
         }
-    }
-    const std::vector<std::optional<render::TextureId>> control_textures =
-        list_textures(controls, options.texture_filter);
-    const std::vector<std::optional<render::TextureId>> overlay_textures =
-        list_textures(overlay, options.texture_filter);
+        const std::vector<std::optional<render::TextureId>> control_textures =
+            list_textures(controls, options.texture_filter);
+        const std::vector<std::optional<render::TextureId>> overlay_textures =
+            list_textures(overlay, options.texture_filter);
 
-    if (contents != nullptr) {
-        const auto add = [&](FrameItem::Kind kind, entt::entity entity,
-                             std::size_t canvas) -> FrameItem& {
-            if (contents->items.empty() || contents->items.back().entity != entity ||
-                contents->items.back().kind != kind) {
-                contents->items.push_back({.kind = kind,
-                                           .entity = entity,
-                                           .count = 0,
-                                           .canvas = canvas,
-                                           .pieces = {},
-                                           .uncut = {}});
-            }
-            return contents->items.back();
-        };
-        std::size_t order = 0;
-        std::unordered_map<entt::entity, std::size_t> control_items;
-        std::unordered_map<entt::entity, std::size_t> popup_items;
-        std::unordered_map<entt::entity, std::size_t> tooltip_items;
-        const auto control_item = [&](entt::entity entity, bool popup, bool tooltip,
-                                      std::size_t canvas) -> FrameItem& {
-            FrameItem::Kind kind = FrameItem::Kind::Widget;
-            auto* kept = &control_items;
-            if (tooltip) {
-                kind = FrameItem::Kind::Tooltip;
-                kept = &tooltip_items;
-            } else if (popup) {
-                kind = FrameItem::Kind::Popup;
-                kept = &popup_items;
-            }
-            const auto [found, made] = kept->try_emplace(entity, contents->items.size());
-            if (made) {
-                contents->items.push_back({.kind = kind,
-                                           .entity = entity,
-                                           .count = 0,
-                                           .canvas = canvas,
-                                           .pieces = {},
-                                           .uncut = {}});
-            }
-            return contents->items[found->second];
-        };
-        const auto control_piece = [&](const ui::DrawCall& call, auto first,
-                                       auto last) -> std::optional<FramePiece> {
-            FramePiece piece{.pixels = nullptr,
-                             .width = 0,
-                             .height = 0,
-                             .field = call.field,
-                             .vertices = {first, last},
-                             .order = order,
-                             .texture = {}};
-            if (call.source == ui::DrawCall::Source::Atlas) {
-                const text::AtlasPage& page = fonts->pages().at(call.page);
-                piece.pixels = page.pixels.data();
-                piece.width = page.width;
-                piece.height = page.height;
-                piece.coverage = !page.msdf;
-            } else if (call.source == ui::DrawCall::Source::Texture) {
-                auto made =
-                    texture(call.texture, resolve_filter(call.filter, options.texture_filter));
-                if (!made) {
-                    return std::nullopt;
+        if (contents != nullptr) {
+            const bool snapshot_atlas = fonts->pages().size() > fonts->max_pages();
+            std::unordered_map<std::uint64_t, std::size_t> snapshot_index;
+            const auto add = [&](FrameItem::Kind kind, entt::entity entity,
+                                 std::size_t canvas) -> FrameItem& {
+                return find_or_add_item(*contents, kind, entity, canvas);
+            };
+            std::size_t order = 0;
+            std::unordered_map<entt::entity, std::size_t> control_items;
+            std::unordered_map<entt::entity, std::size_t> popup_items;
+            std::unordered_map<entt::entity, std::size_t> tooltip_items;
+            const auto control_item = [&](entt::entity entity, bool popup, bool tooltip,
+                                          std::size_t canvas) -> FrameItem& {
+                return find_or_add_control_item(*contents, control_items, popup_items,
+                                                tooltip_items, entity, popup, tooltip, canvas);
+            };
+            const auto control_piece = [&](const ui::DrawCall& call, auto first,
+                                           auto last) -> std::optional<FramePiece> {
+                FramePiece piece{.pixels = nullptr,
+                                 .width = 0,
+                                 .height = 0,
+                                 .field = call.field,
+                                 .vertices = {first, last},
+                                 .order = order,
+                                 .texture = {}};
+                if (call.source == ui::DrawCall::Source::Atlas) {
+                    const text::AtlasPage& page = fonts->pages().at(call.page);
+                    piece.pixels =
+                        atlas_piece_pixels(page, snapshot_atlas, *contents, snapshot_index);
+                    piece.width = page.width;
+                    piece.height = page.height;
+                    piece.coverage = !page.msdf;
+                } else if (call.source == ui::DrawCall::Source::Texture) {
+                    auto made =
+                        texture(call.texture, resolve_filter(call.filter, options.texture_filter));
+                    if (!made) {
+                        return std::nullopt;
+                    }
+                    const render::Image& image = made.value()->pixels();
+                    piece.pixels = image.pixels.empty() ? nullptr : image.pixels.data();
+                    piece.width = image.width;
+                    piece.height = image.height;
+                    if (made.value()->builtin == nullptr) {
+                        piece.texture = made.value()->path;
+                    }
                 }
-                const render::Image& image = made.value()->pixels();
-                piece.pixels = image.pixels.empty() ? nullptr : image.pixels.data();
-                piece.width = image.width;
-                piece.height = image.height;
-                if (made.value()->builtin == nullptr) {
-                    piece.texture = made.value()->path;
+                return piece;
+            };
+            std::size_t next_item = 0;
+            std::size_t next_span = 0;
+            for (std::size_t c = 0; c <= canvas_list.size(); ++c) {
+                for (; next_item < items.size() && items[next_item].canvas == c; ++next_item) {
+                    const Item& item = items[next_item];
+                    FrameItem& out = add(item.kind, item.entity, c);
+                    out.count += item.drawn;
+                    const auto from = vertices.begin() + static_cast<std::ptrdiff_t>(item.first);
+                    FramePiece& piece = out.pieces.emplace_back(FramePiece{
+                        .pixels = (item.image != nullptr && !item.image->pixels.empty())
+                                      ? item.image->pixels.data()
+                                      : nullptr,
+                        .width = item.image != nullptr ? item.image->width : 0,
+                        .height = item.image != nullptr ? item.image->height : 0,
+                        .field = {},
+                        .vertices = {from, from + static_cast<std::ptrdiff_t>(item.count)},
+                        .order = order++,
+                        .texture = item.path});
+                    if (matrices[c]) {
+                        for (render::Vertex2D& vertex : piece.vertices) {
+                            const Vec2 placed =
+                                canvas_list[c].transform.apply({vertex.x, vertex.y});
+                            vertex.x = placed.x;
+                            vertex.y = placed.y;
+                        }
+                    }
                 }
-            }
-            return piece;
-        };
-        std::size_t next_item = 0;
-        std::size_t next_span = 0;
-        for (std::size_t c = 0; c <= canvas_list.size(); ++c) {
-            for (; next_item < items.size() && items[next_item].canvas == c; ++next_item) {
-                const Item& item = items[next_item];
-                FrameItem& out = add(item.kind, item.entity, c);
-                out.count += item.drawn;
-                const auto from = vertices.begin() + static_cast<std::ptrdiff_t>(item.first);
-                FramePiece& piece = out.pieces.emplace_back(
-                    FramePiece{.pixels = (item.image != nullptr && !item.image->pixels.empty())
-                                             ? item.image->pixels.data()
-                                             : nullptr,
-                               .width = item.image != nullptr ? item.image->width : 0,
-                               .height = item.image != nullptr ? item.image->height : 0,
-                               .field = {},
-                               .vertices = {from, from + static_cast<std::ptrdiff_t>(item.count)},
-                               .order = order++,
-                               .texture = item.path});
-                if (matrices[c]) {
-                    for (render::Vertex2D& vertex : piece.vertices) {
-                        const Vec2 placed = canvas_list[c].transform.apply({vertex.x, vertex.y});
-                        vertex.x = placed.x;
-                        vertex.y = placed.y;
+                for (; next_span < controls.spans.size() &&
+                       controls.calls[controls.spans[next_span].call].canvas <= c;
+                     ++next_span) {
+                    const ui::DrawSpan& span = controls.spans[next_span];
+                    const ui::DrawCall& call = controls.calls[span.call];
+                    if (!control_textures[span.call]) {
+                        continue;
+                    }
+                    const auto from =
+                        call.vertices.begin() + static_cast<std::ptrdiff_t>(span.first);
+                    if (auto piece = control_piece(call, from,
+                                                   from + static_cast<std::ptrdiff_t>(span.count));
+                        piece) {
+                        ++order;
+                        control_item(span.entity, span.popup, span.tooltip, call.canvas)
+                            .pieces.push_back(std::move(*piece));
                     }
                 }
             }
-            for (; next_span < controls.spans.size() &&
-                   controls.calls[controls.spans[next_span].call].canvas <= c;
-                 ++next_span) {
-                const ui::DrawSpan& span = controls.spans[next_span];
-                const ui::DrawCall& call = controls.calls[span.call];
-                if (!control_textures[span.call]) {
-                    continue;
-                }
-                const auto from = call.vertices.begin() + static_cast<std::ptrdiff_t>(span.first);
-                if (auto piece =
-                        control_piece(call, from, from + static_cast<std::ptrdiff_t>(span.count));
+            for (const ui::UncutDraw& uncut : controls.uncut) {
+                if (auto piece = control_piece(uncut.call, uncut.call.vertices.begin(),
+                                               uncut.call.vertices.end());
                     piece) {
-                    ++order;
-                    control_item(span.entity, span.popup, span.tooltip, call.canvas)
-                        .pieces.push_back(std::move(*piece));
+                    control_item(uncut.entity, uncut.popup, false, uncut.call.canvas)
+                        .uncut.push_back(std::move(*piece));
                 }
             }
+            contents->layout = std::move(layout);
+            contents->camera = view;
+            contents->canvases = canvas_list;
         }
-        for (const ui::UncutDraw& uncut : controls.uncut) {
-            if (auto piece = control_piece(uncut.call, uncut.call.vertices.begin(),
-                                           uncut.call.vertices.end());
-                piece) {
-                control_item(uncut.entity, uncut.popup, false, uncut.call.canvas)
-                    .uncut.push_back(std::move(*piece));
-            }
-        }
-        contents->layout = std::move(layout);
-        contents->camera = view;
-        contents->canvases = canvas_list;
-    }
 
-    const auto shadows = static_cast<std::size_t>(std::ranges::count_if(
-        lights.lights, [](const render::Light& l) { return l.shadow_row >= 0; }));
-    if (options.target == render::TextureId::None && device_->backend() == render::Backend::Null) {
-        if (auto ran = run_particle_jobs(particle_jobs); !ran) {
-            return ran.error();
+        const auto shadows = static_cast<std::size_t>(std::ranges::count_if(
+            lights.lights, [](const render::Light& l) { return l.shadow_row >= 0; }));
+        if (options.target == render::TextureId::None &&
+            device_->backend() == render::Backend::Null) {
+            if (auto ran = run_particle_jobs(particle_jobs); !ran) {
+                result = ran.error();
+            } else {
+                sprites_drawn_ = sprites;
+                tiles_drawn_ = tiles;
+                particles_drawn_ = particles;
+                lights_drawn_ = lights.lights.size();
+                shadows_drawn_ = shadows;
+                controls_drawn_ = controls.controls;
+                glyphs_drawn_ = controls.glyphs;
+                boxes_drawn_ = controls.boxes;
+                shapes_drawn_ = shapes.shapes;
+                meshes_drawn_ = scene3d_.meshes();
+                lods_drawn_ = scene3d_.lods_drawn();
+                clusters_drawn_ = scene3d_.clusters_drawn();
+                meshes_occluded_ = scene3d_.occluded();
+                meshes_out_of_range_ = scene3d_.out_of_range();
+                virtual_tiles_ = scene3d_.virtual_tiles();
+                lights_3d_drawn_ = scene ? scene3d_.lights() : 0;
+            }
+        } else {
+            const Vec2f view_size{
+                options.width > 0.0F ? options.width : static_cast<float>(options.pixel_width),
+                options.height > 0.0F ? options.height : static_cast<float>(options.pixel_height)};
+            const std::vector<Distortion> bending = distortions(world, view_size, !options.view3d);
+            const std::vector<render::Vertex2D> bent =
+                distortion_mesh(bending, view_size, options.time);
+            result = submit({.options = options,
+                             .lighting = lights,
+                             .scaling = settings(world).scaling,
+                             .items = items,
+                             .vertices = vertices,
+                             .shapes = shapes,
+                             .camera = camera,
+                             .world_canvas = world_canvas,
+                             .canvases = canvas_list.size(),
+                             .controls = controls,
+                             .overlay = overlay,
+                             .control_textures = control_textures,
+                             .overlay_textures = overlay_textures,
+                             .control_matrices = control_matrices,
+                             .particle_jobs = particle_jobs,
+                             .reflections = reflections,
+                             .fonts = *fonts,
+                             .scene = scene,
+                             .sprites = sprites,
+                             .tiles = tiles,
+                             .particles = particles,
+                             .shadows = shadows,
+                             .generate = generate,
+                             .distortion = bent,
+                             .distortions = bending.size()});
         }
-        sprites_drawn_ = sprites;
-        tiles_drawn_ = tiles;
-        particles_drawn_ = particles;
-        lights_drawn_ = lights.lights.size();
-        shadows_drawn_ = shadows;
-        controls_drawn_ = controls.controls;
-        glyphs_drawn_ = controls.glyphs;
-        boxes_drawn_ = controls.boxes;
-        shapes_drawn_ = shapes.shapes;
-        meshes_drawn_ = scene3d_.meshes();
-        lods_drawn_ = scene3d_.lods_drawn();
-        clusters_drawn_ = scene3d_.clusters_drawn();
-        meshes_occluded_ = scene3d_.occluded();
-        meshes_out_of_range_ = scene3d_.out_of_range();
-        virtual_tiles_ = scene3d_.virtual_tiles();
-        lights_3d_drawn_ = scene ? scene3d_.lights() : 0;
-        return {};
     }
-    const Vec2f view_size{
-        options.width > 0.0F ? options.width : static_cast<float>(options.pixel_width),
-        options.height > 0.0F ? options.height : static_cast<float>(options.pixel_height)};
-    const std::vector<Distortion> bending = distortions(world, view_size, !options.view3d);
-    const std::vector<render::Vertex2D> bent = distortion_mesh(bending, view_size, options.time);
-    return submit({.options = options,
-                   .lighting = lights,
-                   .scaling = settings(world).scaling,
-                   .items = items,
-                   .vertices = vertices,
-                   .shapes = shapes,
-                   .camera = camera,
-                   .world_canvas = world_canvas,
-                   .canvases = canvas_list.size(),
-                   .controls = controls,
-                   .overlay = overlay,
-                   .control_textures = control_textures,
-                   .overlay_textures = overlay_textures,
-                   .control_matrices = control_matrices,
-                   .particle_jobs = particle_jobs,
-                   .reflections = reflections,
-                   .fonts = *fonts,
-                   .scene = scene,
-                   .sprites = sprites,
-                   .tiles = tiles,
-                   .particles = particles,
-                   .shadows = shadows,
-                   .generate = generate,
-                   .distortion = bent,
-                   .distortions = bending.size()});
+    reconcile_atlas_textures(fonts);
+    return result;
 }
 
 Result<void> CanvasRenderer::submit(const Submission& submission) {
@@ -3547,12 +3638,15 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         material.field = call.field;
         material.transform = transform;
         if (call.source == ui::DrawCall::Source::Atlas) {
+            const text::AtlasPage& source = submission.fonts.pages().at(call.page);
+            if (call.incarnation != 0 && source.incarnation != call.incarnation) {
+                return make_error(ErrorCode::Conflict, "atlas page changed during frame");
+            }
             auto page = atlas_page(submission.fonts, call.page);
             if (!page) {
                 return page.error();
             }
             texture = page.value();
-            const text::AtlasPage& source = submission.fonts.pages().at(call.page);
             material.coverage = !source.msdf && call.field.pixel_range == 0.0F;
         }
         return device_->draw(texture, call.vertices, material);

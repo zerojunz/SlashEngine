@@ -5,7 +5,9 @@
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
 #include "slash/render/material.hpp"
+#ifndef __EMSCRIPTEN__
 #include "slash/shader_compiler/shader_compiler.hpp"
+#endif
 
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_video.h>
@@ -222,6 +224,7 @@ void check_refusals(RenderDevice& device) {
           "a material program has at most 32 constants, not 33");
     too_many_constants.program.constants.assign(32, {});
     CHECK(device.draw(TextureId::None, rect(0, 0, 1, 1), too_many_constants).ok());
+#ifndef __EMSCRIPTEN__
     const auto compiled_canvas = slash::shader_compiler::compile({
         .path = "coverage_check.hlsl",
         .code = "float4 fragment() { return float4(1.0, 1.0, 1.0, 1.0); }",
@@ -237,6 +240,7 @@ void check_refusals(RenderDevice& device) {
     CHECK(error_of(device.draw(TextureId::None, rect(0, 0, 1, 1), shader_coverage)) ==
           "a material with a shader can't use coverage sampling");
     device.destroy_shader(shader_id.value());
+#endif
     CHECK(device.end_frame().ok());
 
     CHECK(error_of(device.update_texture(plain.value(), short_pixels)) ==
@@ -1544,26 +1548,39 @@ TEST_CASE("minified mipmapped R8 coverage matches RGBA8 and region updates keep 
     std::vector<std::uint8_t> normal_chain;
     fill_rgba(normal_chain, 8, 8, {128, 128, 255, 255});
     fill_rgba(normal_chain, 4, 4, {128, 128, 255, 255});
-    fill_rgba(normal_chain, 2, 2, {255, 128, 128, 255});
-    fill_rgba(normal_chain, 1, 1, {128, 128, 255, 255});
+    fill_rgba(normal_chain, 2, 2, {192, 128, 210, 255});
+    fill_rgba(normal_chain, 1, 1, {64, 128, 210, 255});
 
     std::vector<std::uint8_t> spec_chain;
-    fill_rgba(spec_chain, 8, 8, {255, 255, 255, 255});
+    fill_rgba(spec_chain, 8, 8, {0, 0, 0, 255});
     fill_rgba(spec_chain, 4, 4, {128, 128, 128, 255});
-    fill_rgba(spec_chain, 2, 2, {0, 0, 0, 255});
-    fill_rgba(spec_chain, 1, 1, {64, 64, 64, 255});
+    fill_rgba(spec_chain, 2, 2, {180, 100, 60, 255});
+    fill_rgba(spec_chain, 1, 1, {0, 255, 0, 255});
 
     std::vector<std::uint8_t> lit_r8_chain;
-    fill_r8(lit_r8_chain, 8, 8, 255);
-    fill_r8(lit_r8_chain, 4, 4, 255);
-    fill_r8(lit_r8_chain, 2, 2, 255);
-    fill_r8(lit_r8_chain, 1, 1, 255);
+    fill_r8(lit_r8_chain, 8, 8, 64);
+    fill_r8(lit_r8_chain, 4, 4, 128);
+    fill_r8(lit_r8_chain, 2, 2, 192);
+    fill_r8(lit_r8_chain, 1, 1, 32);
 
     std::vector<std::uint8_t> lit_rgba_chain;
-    fill_rgba(lit_rgba_chain, 8, 8, {255, 255, 255, 255});
-    fill_rgba(lit_rgba_chain, 4, 4, {255, 255, 255, 255});
-    fill_rgba(lit_rgba_chain, 2, 2, {255, 255, 255, 255});
-    fill_rgba(lit_rgba_chain, 1, 1, {255, 255, 255, 255});
+    fill_rgba(lit_rgba_chain, 8, 8, {255, 255, 255, 64});
+    fill_rgba(lit_rgba_chain, 4, 4, {255, 255, 255, 128});
+    fill_rgba(lit_rgba_chain, 2, 2, {255, 255, 255, 192});
+    fill_rgba(lit_rgba_chain, 1, 1, {255, 255, 255, 32});
+
+    std::vector<std::uint8_t> ref_base_mip2;
+    fill_rgba(ref_base_mip2, 2, 2, {255, 255, 255, 192});
+    std::vector<std::uint8_t> ref_base_mip0;
+    fill_rgba(ref_base_mip0, 2, 2, {255, 255, 255, 64});
+    std::vector<std::uint8_t> ref_normal_mip2;
+    fill_rgba(ref_normal_mip2, 2, 2, {192, 128, 210, 255});
+    std::vector<std::uint8_t> ref_normal_mip0;
+    fill_rgba(ref_normal_mip0, 2, 2, {128, 128, 255, 255});
+    std::vector<std::uint8_t> ref_spec_mip2;
+    fill_rgba(ref_spec_mip2, 2, 2, {180, 100, 60, 255});
+    std::vector<std::uint8_t> ref_spec_mip0;
+    fill_rgba(ref_spec_mip0, 2, 2, {0, 0, 0, 255});
 
     for (const auto& device : drawing_devices()) {
         CAPTURE(slash::render::backend_name(device->backend()));
@@ -1634,15 +1651,39 @@ TEST_CASE("minified mipmapped R8 coverage matches RGBA8 and region updates keep 
                                             .format = TextureFormat::Rgba8,
                                             .mip_levels = 4},
                                            spec_chain);
+        auto base_mip2 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_base_mip2);
+        auto base_mip0 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_base_mip0);
+        auto normal_mip2 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_normal_mip2);
+        auto normal_mip0 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_normal_mip0);
+        auto spec_mip2 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_spec_mip2);
+        auto spec_mip0 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_spec_mip0);
         REQUIRE(lit_r8.ok());
         REQUIRE(lit_rgba.ok());
         REQUIRE(normal.ok());
         REQUIRE(spec.ok());
+        REQUIRE(base_mip2.ok());
+        REQUIRE(base_mip0.ok());
+        REQUIRE(normal_mip2.ok());
+        REQUIRE(normal_mip0.ok());
+        REQUIRE(spec_mip2.ok());
+        REQUIRE(spec_mip0.ok());
 
         slash::render::Light light;
         light.position = {4.0F, 1.0F};
         light.height = 1.0F;
-        light.color = {1.0F, 1.0F, 1.0F, 1.0F};
+        light.color = {0.7F, 0.7F, 0.7F, 1.0F};
         light.blend = BlendMode::Add;
         Frame lit_frame = frame2;
         lit_frame.lighting.lights = {light};
@@ -1653,30 +1694,59 @@ TEST_CASE("minified mipmapped R8 coverage matches RGBA8 and region updates keep 
         lit_cov.shading.ambient = {0.1F, 0.1F, 0.1F, 1.0F};
         lit_cov.shading.normal_map = normal.value();
         lit_cov.shading.specular_map = spec.value();
-        lit_cov.shading.specular = {1.0F, 1.0F, 1.0F, 16.0F};
+        lit_cov.shading.specular = {1.0F, 1.0F, 1.0F, 0.25F};
 
-        REQUIRE(device->begin_frame(lit_frame).ok());
-        REQUIRE(device->draw(lit_r8.value(), quad2, lit_cov).ok());
-        REQUIRE(device->end_frame().ok());
-        auto lit_cov_img = device->read_texture(target2.value());
-        REQUIRE(lit_cov_img.ok());
+        const auto draw_lit = [&](TextureId tex, const Material& mat) -> Image {
+            REQUIRE(device->begin_frame(lit_frame).ok());
+            REQUIRE(device->draw(tex, quad2, mat).ok());
+            REQUIRE(device->end_frame().ok());
+            auto out = device->read_texture(target2.value());
+            REQUIRE(out.ok());
+            return std::move(out).value();
+        };
+        const auto max_diff = [](const Image& a, const Image& b) -> int {
+            int worst = 0;
+            for (std::size_t i = 0; i < a.pixels.size(); ++i) {
+                worst = std::max(worst, std::abs(int{a.pixels[i]} - int{b.pixels[i]}));
+            }
+            return worst;
+        };
+
+        const Image lit_cov_img = draw_lit(lit_r8.value(), lit_cov);
 
         Material lit_ref = lit_cov;
         lit_ref.coverage = false;
-        REQUIRE(device->begin_frame(lit_frame).ok());
-        REQUIRE(device->draw(lit_rgba.value(), quad2, lit_ref).ok());
-        REQUIRE(device->end_frame().ok());
-        auto lit_ref_img = device->read_texture(target2.value());
-        REQUIRE(lit_ref_img.ok());
+        lit_ref.shading.normal_map = normal_mip2.value();
+        lit_ref.shading.specular_map = spec_mip2.value();
+        const Image lit_ref_img = draw_lit(base_mip2.value(), lit_ref);
 
         for (std::uint32_t y = 0; y < 2; ++y) {
             for (std::uint32_t x = 0; x < 2; ++x) {
                 const std::size_t at = ((std::size_t{y} * 2) + x) * 4;
-                const Rgba want{lit_ref_img.value().pixels[at], lit_ref_img.value().pixels[at + 1],
-                                lit_ref_img.value().pixels[at + 2],
-                                lit_ref_img.value().pixels[at + 3]};
-                CHECK(pixel_is(lit_cov_img.value(), x, y, want).empty());
+                const Rgba want{lit_ref_img.pixels[at], lit_ref_img.pixels[at + 1],
+                                lit_ref_img.pixels[at + 2], lit_ref_img.pixels[at + 3]};
+                CHECK(pixel_is(lit_cov_img, x, y, want).empty());
             }
+        }
+
+        const Image diff_base = draw_lit(base_mip0.value(), lit_ref);
+        CHECK(max_diff(lit_ref_img, diff_base) > 4);
+
+        Material lit_normal_mip0 = lit_ref;
+        lit_normal_mip0.shading.normal_map = normal_mip0.value();
+        const Image diff_normal = draw_lit(base_mip2.value(), lit_normal_mip0);
+        CHECK(max_diff(lit_ref_img, diff_normal) > 4);
+
+        Material lit_spec_mip0 = lit_ref;
+        lit_spec_mip0.shading.specular_map = spec_mip0.value();
+        const Image diff_spec = draw_lit(base_mip2.value(), lit_spec_mip0);
+        CHECK(max_diff(lit_ref_img, diff_spec) > 4);
+
+        if (device->backend() != slash::render::Backend::Software) {
+            Material lit_mipped_level0 = lit_cov;
+            lit_mipped_level0.coverage = false;
+            const Image mipped_level0_img = draw_lit(lit_rgba.value(), lit_mipped_level0);
+            CHECK(max_diff(lit_cov_img, mipped_level0_img) > 4);
         }
 
         auto mipped = device->create_texture({.width = 8,
@@ -1703,6 +1773,12 @@ TEST_CASE("minified mipmapped R8 coverage matches RGBA8 and region updates keep 
         CHECK(pixel_is(level2, 0, 0, {64, 0, 0, 255}).empty());
 
         device->destroy_texture(mipped.value());
+        device->destroy_texture(spec_mip0.value());
+        device->destroy_texture(spec_mip2.value());
+        device->destroy_texture(normal_mip0.value());
+        device->destroy_texture(normal_mip2.value());
+        device->destroy_texture(base_mip0.value());
+        device->destroy_texture(base_mip2.value());
         device->destroy_texture(spec.value());
         device->destroy_texture(normal.value());
         device->destroy_texture(lit_rgba.value());

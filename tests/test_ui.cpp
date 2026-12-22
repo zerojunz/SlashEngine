@@ -15,6 +15,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -626,6 +628,9 @@ public:
     std::size_t live_textures = 0;
     std::size_t created_textures = 0;
     std::size_t destroyed_textures = 0;
+    std::set<Id> live_ids;
+    std::set<Id> atlas_live_ids;
+    std::set<Id> destroyed_ids;
     std::size_t full_updates = 0;
     std::size_t region_updates = 0;
     std::uint64_t full_update_bytes = 0;
@@ -637,6 +642,7 @@ public:
         region_updates = 0;
         full_update_bytes = 0;
         region_update_bytes = 0;
+        destroyed_ids.clear();
     }
 
     [[nodiscard]] render::Backend backend() const override { return inner_->backend(); }
@@ -649,7 +655,9 @@ public:
         if (made) {
             ++live_textures;
             ++created_textures;
+            live_ids.insert(made.value());
             if (!desc.render_target) {
+                atlas_live_ids.insert(made.value());
                 last_atlas_format = desc.format;
             }
         }
@@ -670,6 +678,11 @@ public:
     void destroy_texture(Id texture) override {
         if (texture != Id::None && live_textures > 0) {
             --live_textures;
+        }
+        live_ids.erase(texture);
+        atlas_live_ids.erase(texture);
+        if (texture != Id::None) {
+            destroyed_ids.insert(texture);
         }
         ++destroyed_textures;
         inner_->destroy_texture(texture);
@@ -748,7 +761,10 @@ TEST_CASE("CanvasRenderer uploads R8 glyph sub-rects, reports 4x savings, and fr
     std::map<std::string, std::int64_t, std::less<>> edits;
     const std::string font_bytes = default_font_bytes();
     files.files["fonts/live.ttf"] = font_bytes;
+    files.files["fonts/live.font.json"] =
+        R"({"format": 1, "font": "fonts/live.ttf", "multichannel_signed_distance_field": false})";
     edits["fonts/live.ttf"] = 1;
+    edits["fonts/live.font.json"] = 1;
     asset::FileSource source = files.source();
     source.stamp = [&files, &edits](std::string_view path) -> std::optional<asset::FileStamp> {
         const auto it = files.files.find(path);
@@ -769,7 +785,7 @@ TEST_CASE("CanvasRenderer uploads R8 glyph sub-rects, reports 4x savings, and fr
     const entt::entity label_entity = scene_world.create("label").value();
     const json::Value values = parse(R"({"Widget": {"offset_left": 4, "offset_top": 4,
                                                     "offset_right": 92, "offset_bottom": 44,
-                                                    "theme_override_fonts": {"font": "fonts/live.ttf"},
+                                                    "theme_override_fonts": {"font": "fonts/live.font.json"},
                                                     "theme_override_font_sizes": {"font_size": 24},
                                                     "theme_override_colors": {"font_color": [1, 1, 1, 1]}},
                                          "Label": {"text": "A"}})");
@@ -796,7 +812,6 @@ TEST_CASE("CanvasRenderer uploads R8 glyph sub-rects, reports 4x savings, and fr
 
     REQUIRE(renderer.draw(scene_world, options).ok());
     CHECK(device.last_atlas_format == render::TextureFormat::R8);
-    const std::size_t live_after_first = device.live_textures;
 
     const std::vector<world::MemoryPart> mem = scene_world.memory();
     const auto text_part =
@@ -828,14 +843,455 @@ TEST_CASE("CanvasRenderer uploads R8 glyph sub-rects, reports 4x savings, and fr
     }
     CHECK(worst <= 1);
 
-    for (int i = 0; i < 20; ++i) {
-        ++edits["fonts/live.ttf"];
+    for (int i = 0; i < 6; ++i) {
+        const bool use_msdf = (i % 2) == 0;
+        files.files["fonts/live.font.json"] =
+            use_msdf
+                ? R"({"format": 1, "font": "fonts/live.ttf", "multichannel_signed_distance_field": true})"
+                : R"({"format": 1, "font": "fonts/live.ttf", "multichannel_signed_distance_field": false})";
+        ++edits["fonts/live.font.json"];
+        label.text = "AB";
+        const std::set<render::TextureId> prev_atlas = device.atlas_live_ids;
+        device.reset_counters();
         CHECK_FALSE(assets.poll().empty());
         REQUIRE(renderer.draw(scene_world, options).ok());
+        for (const render::TextureId old_id : prev_atlas) {
+            CHECK(device.destroyed_ids.contains(old_id));
+        }
+        CHECK(device.last_atlas_format ==
+              (use_msdf ? render::TextureFormat::Rgba8 : render::TextureFormat::R8));
     }
-    CHECK(device.live_textures == live_after_first);
+    CHECK(device.atlas_live_ids.size() == 1);
+
+    const std::set<render::TextureId> before_fail_ids = device.atlas_live_ids;
+    files.files["fonts/live.ttf"] = "corrupt";
+    ++edits["fonts/live.ttf"];
+    CHECK_FALSE(assets.poll().empty());
+    REQUIRE(renderer.draw(scene_world, options).ok());
+    files.files["fonts/live.ttf"] = font_bytes;
+    files.files["fonts/live.font.json"] =
+        R"({"format": 1, "font": "fonts/live.ttf", "multichannel_signed_distance_field": false})";
+    ++edits["fonts/live.ttf"];
+    ++edits["fonts/live.font.json"];
+    device.reset_counters();
+    CHECK_FALSE(assets.poll().empty());
+    REQUIRE(renderer.draw(scene_world, options).ok());
+    CHECK(device.atlas_live_ids.size() == 1);
+    for (const render::TextureId old_id : before_fail_ids) {
+        if (!device.atlas_live_ids.contains(old_id)) {
+            CHECK(device.destroyed_ids.contains(old_id));
+        }
+    }
 
     device.destroy_texture(target.value());
+}
+
+TEST_CASE("capped atlas renders match uncapped frames for mixed formats, overlays, and large "
+          "glyphs") {
+    constexpr std::uint32_t kWidth = 256;
+    constexpr std::uint32_t kHeight = 160;
+
+    const auto make_env = [&](std::size_t max_pages, bool main_msdf, bool overlay_msdf,
+                              int font_size, std::string_view main_text,
+                              std::string_view overlay_text, bool clip_main) {
+        struct Env {
+            std::unique_ptr<MemoryFiles> files;
+            std::unique_ptr<asset::Assets> assets;
+            std::unique_ptr<world::ComponentRegistry> components;
+            std::unique_ptr<world::World> scene_world;
+            std::unique_ptr<world::World> overlay_world;
+        };
+        auto env = std::make_unique<Env>();
+        env->files = std::make_unique<MemoryFiles>();
+        env->files->files["fonts/base.ttf"] = default_font_bytes();
+        env->files->files["fonts/r8.font.json"] =
+            R"({"format": 1, "font": "fonts/base.ttf", "multichannel_signed_distance_field": false})";
+        env->files->files["fonts/msdf.font.json"] =
+            R"({"format": 1, "font": "fonts/base.ttf", "multichannel_signed_distance_field": true})";
+        env->assets = std::make_unique<asset::Assets>(env->files->source());
+        text::add_asset_types(*env->assets);
+        env->components = std::make_unique<world::ComponentRegistry>();
+        world::register_builtin_components(*env->components);
+        env->scene_world = std::make_unique<world::World>(*env->components);
+        ui::install(*env->scene_world, *env->assets,
+                    {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+        ui::fonts(*env->scene_world)->set_max_pages(max_pages);
+
+        const auto add_label = [&](world::World& w, std::string_view font_path,
+                                   std::string_view text_value, float top, float bottom,
+                                   bool clip) {
+            const entt::entity e = w.create("label").value();
+            json::Value values = parse(
+                std::string(R"({"Widget": {"offset_left": 4, "offset_top": )") +
+                std::to_string(top) + R"(, "offset_right": 250, "offset_bottom": )" +
+                std::to_string(bottom) + R"(, "clip_contents": )" + (clip ? "true" : "false") +
+                R"(, "theme_override_fonts": {"font": ")" + std::string(font_path) +
+                R"("}, "theme_override_font_sizes": {"font_size": )" + std::to_string(font_size) +
+                R"(}, "theme_override_colors": {"font_color": [1, 1, 1, 1]}}, "Label": {"text": ")" +
+                std::string(text_value) + R"("}})");
+            for (const auto& [name, fields] : values.as_object()) {
+                std::string path;
+                auto assigned = env->components->find(name)->assign(w, e, fields, path);
+                REQUIRE_MESSAGE(assigned.ok(), assigned.error().message);
+            }
+        };
+
+        add_label(*env->scene_world, main_msdf ? "fonts/msdf.font.json" : "fonts/r8.font.json",
+                  main_text, 4.0F, clip_main ? 40.0F : 120.0F, clip_main);
+
+        if (!overlay_text.empty()) {
+            env->overlay_world = std::make_unique<world::World>(*env->components);
+            ui::install(*env->overlay_world, *env->assets,
+                        {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+            add_label(*env->overlay_world,
+                      overlay_msdf ? "fonts/msdf.font.json" : "fonts/r8.font.json", overlay_text,
+                      80.0F, 150.0F, false);
+        }
+        return env;
+    };
+
+    const auto compare_case = [&](bool main_msdf, bool overlay_msdf, int font_size,
+                                  std::string_view main_text, std::string_view overlay_text,
+                                  bool clip_main) {
+        auto capped_env =
+            make_env(1, main_msdf, overlay_msdf, font_size, main_text, overlay_text, clip_main);
+        auto uncapped_env =
+            make_env(16, main_msdf, overlay_msdf, font_size, main_text, overlay_text, clip_main);
+
+        TrackingDevice capped_dev(render::create_software_device());
+        TrackingDevice uncapped_dev(render::create_software_device());
+        auto capped_target = capped_dev.create_texture({.width = kWidth,
+                                                        .height = kHeight,
+                                                        .filter = render::Filter::Nearest,
+                                                        .render_target = true});
+        auto uncapped_target = uncapped_dev.create_texture({.width = kWidth,
+                                                            .height = kHeight,
+                                                            .filter = render::Filter::Nearest,
+                                                            .render_target = true});
+        REQUIRE(capped_target.ok());
+        REQUIRE(uncapped_target.ok());
+
+        canvas::CanvasRenderer capped_renderer(capped_dev, *capped_env->assets);
+        canvas::CanvasRenderer uncapped_renderer(uncapped_dev, *uncapped_env->assets);
+
+        canvas::FrameContents capped_contents;
+        canvas::CanvasOptions capped_opts;
+        capped_opts.target = capped_target.value();
+        capped_opts.width = kWidth;
+        capped_opts.height = kHeight;
+        capped_opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+        capped_opts.overlay = capped_env->overlay_world.get();
+        capped_opts.contents = &capped_contents;
+        REQUIRE(capped_renderer.draw(*capped_env->scene_world, capped_opts).ok());
+
+        canvas::FrameContents uncapped_contents;
+        canvas::CanvasOptions uncapped_opts = capped_opts;
+        uncapped_opts.target = uncapped_target.value();
+        uncapped_opts.overlay = uncapped_env->overlay_world.get();
+        uncapped_opts.contents = &uncapped_contents;
+        REQUIRE(uncapped_renderer.draw(*uncapped_env->scene_world, uncapped_opts).ok());
+
+        auto capped_img = capped_dev.read_texture(capped_target.value());
+        auto uncapped_img = uncapped_dev.read_texture(uncapped_target.value());
+        REQUIRE(capped_img.ok());
+        REQUIRE(uncapped_img.ok());
+        CHECK(capped_img.value().pixels == uncapped_img.value().pixels);
+        CHECK(ui::fonts(*capped_env->scene_world)->pages().size() <= 1);
+        CHECK(capped_dev.atlas_live_ids.size() <= 1);
+        if (clip_main) {
+            CHECK_FALSE(capped_contents.items.empty());
+            CHECK_FALSE(capped_contents.atlas_snapshots.empty());
+            const auto summary_capped =
+                canvas::summarize(*capped_env->scene_world, *capped_env->assets);
+            const auto summary_uncapped =
+                canvas::summarize(*uncapped_env->scene_world, *uncapped_env->assets);
+            REQUIRE(summary_capped.ok());
+            REQUIRE(summary_uncapped.ok());
+            CHECK(summary_capped.value().shown.size() == summary_uncapped.value().shown.size());
+            CHECK(summary_capped.value().clipped.size() == summary_uncapped.value().clipped.size());
+            CHECK(summary_capped.value().contents.items.size() ==
+                  summary_uncapped.value().contents.items.size());
+            REQUIRE_FALSE(summary_capped.value().contents.atlas_snapshots.empty());
+        }
+        capped_dev.destroy_texture(capped_target.value());
+        uncapped_dev.destroy_texture(uncapped_target.value());
+    };
+
+    compare_case(false, true, 32, "AB", "CD", false);
+    compare_case(true, false, 32, "AB", "CD", false);
+    compare_case(false, false, 900, "WM", "", true);
+}
+
+TEST_CASE("reducing max_pages refreshes GPU textures across single and lagging renderers") {
+    constexpr std::uint32_t kWidth = 96;
+    constexpr std::uint32_t kHeight = 48;
+
+    MemoryFiles files;
+    files.files["fonts/base.ttf"] = default_font_bytes();
+    files.files["fonts/r8.font.json"] =
+        R"({"format": 1, "font": "fonts/base.ttf", "multichannel_signed_distance_field": false})";
+    files.files["fonts/msdf.font.json"] =
+        R"({"format": 1, "font": "fonts/base.ttf", "multichannel_signed_distance_field": true})";
+    asset::Assets assets(files.source());
+    text::add_asset_types(assets);
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    world::World scene_world(components);
+    ui::install(scene_world, assets,
+                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+    text::Fonts& scene_fonts = *ui::fonts(scene_world);
+    scene_fonts.set_max_pages(2);
+
+    const entt::entity e1 = scene_world.create("r8").value();
+    const json::Value v1 = parse(R"({"Widget": {"offset_left": 4, "offset_top": 4,
+                                                "offset_right": 92, "offset_bottom": 44,
+                                                "theme_override_fonts": {"font": "fonts/r8.font.json"},
+                                                "theme_override_font_sizes": {"font_size": 24},
+                                                "theme_override_colors": {"font_color": [1, 1, 1, 1]}},
+                                     "Label": {"text": "A"}})");
+    for (const auto& [name, fields] : v1.as_object()) {
+        std::string path;
+        REQUIRE(components.find(name)->assign(scene_world, e1, fields, path).ok());
+    }
+    const entt::entity e2 = scene_world.create("msdf").value();
+    const json::Value v2 = parse(R"({"Widget": {"offset_left": 4, "offset_top": 4,
+                                                "offset_right": 92, "offset_bottom": 44,
+                                                "theme_override_fonts": {"font": "fonts/msdf.font.json"},
+                                                "theme_override_font_sizes": {"font_size": 24},
+                                                "theme_override_colors": {"font_color": [1, 1, 1, 1]}},
+                                     "Label": {"text": "B"}})");
+    for (const auto& [name, fields] : v2.as_object()) {
+        std::string path;
+        REQUIRE(components.find(name)->assign(scene_world, e2, fields, path).ok());
+    }
+
+    TrackingDevice dev_a(render::create_software_device());
+    TrackingDevice dev_b(render::create_software_device());
+    auto target_a = dev_a.create_texture({.width = kWidth,
+                                          .height = kHeight,
+                                          .filter = render::Filter::Nearest,
+                                          .render_target = true});
+    auto target_b = dev_b.create_texture({.width = kWidth,
+                                          .height = kHeight,
+                                          .filter = render::Filter::Nearest,
+                                          .render_target = true});
+    REQUIRE(target_a.ok());
+    REQUIRE(target_b.ok());
+
+    canvas::CanvasRenderer renderer_a(dev_a, assets);
+    canvas::CanvasRenderer renderer_b(dev_b, assets);
+    canvas::CanvasOptions opts_a{.target = target_a.value(),
+                                 .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                 .width = kWidth,
+                                 .height = kHeight};
+    canvas::CanvasOptions opts_b{.target = target_b.value(),
+                                 .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                 .width = kWidth,
+                                 .height = kHeight};
+
+    REQUIRE(renderer_a.draw(scene_world, opts_a).ok());
+    REQUIRE(renderer_b.draw(scene_world, opts_b).ok());
+    CHECK(dev_a.atlas_live_ids.size() == 2);
+    CHECK(dev_b.atlas_live_ids.size() == 2);
+
+    scene_world.ecs().get<world::Widget>(e2).visible = false;
+    scene_world.ecs().get<world::Label>(e1).text = "Z";
+
+    for (const std::size_t new_cap : {std::size_t{1}, std::size_t{0}}) {
+        scene_fonts.set_max_pages(new_cap);
+        REQUIRE(renderer_a.draw(scene_world, opts_a).ok());
+        TrackingDevice fresh_dev(render::create_software_device());
+        auto fresh_target = fresh_dev.create_texture({.width = kWidth,
+                                                      .height = kHeight,
+                                                      .filter = render::Filter::Nearest,
+                                                      .render_target = true});
+        REQUIRE(fresh_target.ok());
+        canvas::CanvasRenderer fresh_renderer(fresh_dev, assets);
+        canvas::CanvasOptions fresh_opts = opts_a;
+        fresh_opts.target = fresh_target.value();
+        REQUIRE(fresh_renderer.draw(scene_world, fresh_opts).ok());
+
+        auto img_a = dev_a.read_texture(target_a.value());
+        auto img_fresh = fresh_dev.read_texture(fresh_target.value());
+        REQUIRE(img_a.ok());
+        REQUIRE(img_fresh.ok());
+        CHECK(img_a.value().pixels == img_fresh.value().pixels);
+
+        REQUIRE(renderer_b.draw(scene_world, opts_b).ok());
+        auto img_b = dev_b.read_texture(target_b.value());
+        REQUIRE(img_b.ok());
+        CHECK(img_b.value().pixels == img_fresh.value().pixels);
+        fresh_dev.destroy_texture(fresh_target.value());
+    }
+
+    dev_a.destroy_texture(target_a.value());
+    dev_b.destroy_texture(target_b.value());
+}
+
+TEST_CASE("reconcile_atlas_textures destroys unused, reset, owner-switched, and final GPU IDs") {
+    constexpr std::uint32_t kWidth = 96;
+    constexpr std::uint32_t kHeight = 48;
+
+    MemoryFiles files;
+    files.files["fonts/base.ttf"] = default_font_bytes();
+    files.files["fonts/r8.font.json"] =
+        R"({"format": 1, "font": "fonts/base.ttf", "multichannel_signed_distance_field": false})";
+    files.files["fonts/msdf.font.json"] =
+        R"({"format": 1, "font": "fonts/base.ttf", "multichannel_signed_distance_field": true})";
+    asset::Assets assets(files.source());
+    text::add_asset_types(assets);
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    world::World text_world(components);
+    world::World empty_world(components);
+    ui::install(text_world, assets,
+                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+    ui::install(empty_world, assets,
+                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+
+    const entt::entity e1 = text_world.create("r8").value();
+    const entt::entity e2 = text_world.create("msdf").value();
+    const json::Value v1 = parse(R"({"Widget": {"offset_left": 4, "offset_top": 4,
+                                                "offset_right": 92, "offset_bottom": 44,
+                                                "theme_override_fonts": {"font": "fonts/r8.font.json"},
+                                                "theme_override_font_sizes": {"font_size": 24},
+                                                "theme_override_colors": {"font_color": [1, 1, 1, 1]}},
+                                     "Label": {"text": "A"}})");
+    for (const auto& [name, fields] : v1.as_object()) {
+        std::string path;
+        REQUIRE(components.find(name)->assign(text_world, e1, fields, path).ok());
+    }
+    const json::Value v2 = parse(R"({"Widget": {"offset_left": 4, "offset_top": 4,
+                                                "offset_right": 92, "offset_bottom": 44,
+                                                "theme_override_fonts": {"font": "fonts/msdf.font.json"},
+                                                "theme_override_font_sizes": {"font_size": 24},
+                                                "theme_override_colors": {"font_color": [1, 1, 1, 1]}},
+                                     "Label": {"text": "B"}})");
+    for (const auto& [name, fields] : v2.as_object()) {
+        std::string path;
+        REQUIRE(components.find(name)->assign(text_world, e2, fields, path).ok());
+    }
+
+    TrackingDevice dev(render::create_software_device());
+    auto target = dev.create_texture({.width = kWidth,
+                                      .height = kHeight,
+                                      .filter = render::Filter::Nearest,
+                                      .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasOptions opts{.target = target.value(),
+                               .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                               .width = kWidth,
+                               .height = kHeight};
+
+    std::set<render::TextureId> final_ids;
+    {
+        canvas::CanvasRenderer renderer(dev, assets);
+        REQUIRE(renderer.draw(text_world, opts).ok());
+        const std::set<render::TextureId> both_ids = dev.atlas_live_ids;
+        CHECK(both_ids.size() == 2);
+
+        text_world.ecs().get<world::Widget>(e2).visible = false;
+        ui::fonts(text_world)->set_max_pages(1);
+        dev.reset_counters();
+        REQUIRE(renderer.draw(text_world, opts).ok());
+        CHECK(dev.atlas_live_ids.size() == 1);
+        for (const render::TextureId old_id : both_ids) {
+            CHECK(dev.destroyed_ids.contains(old_id));
+        }
+
+        dev.reset_counters();
+        REQUIRE(renderer.draw(empty_world, opts).ok());
+        CHECK(dev.atlas_live_ids.empty());
+
+        REQUIRE(renderer.draw(text_world, opts).ok());
+        final_ids = dev.atlas_live_ids;
+        CHECK(final_ids.size() == 1);
+        dev.reset_counters();
+    }
+    CHECK(dev.atlas_live_ids.empty());
+    for (const render::TextureId id : final_ids) {
+        CHECK(dev.destroyed_ids.contains(id));
+    }
+    dev.destroy_texture(target.value());
+}
+
+TEST_CASE("MSDF atlas incremental region uploads and lagging second renderer match pixels") {
+    constexpr std::uint32_t kWidth = 96;
+    constexpr std::uint32_t kHeight = 48;
+
+    MemoryFiles files;
+    files.files["fonts/base.ttf"] = default_font_bytes();
+    files.files["fonts/msdf.font.json"] =
+        R"({"format": 1, "font": "fonts/base.ttf", "multichannel_signed_distance_field": true})";
+    asset::Assets assets(files.source());
+    text::add_asset_types(assets);
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    world::World scene_world(components);
+    ui::install(scene_world, assets,
+                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+
+    const entt::entity e = scene_world.create("msdf").value();
+    const json::Value v = parse(R"({"Widget": {"offset_left": 4, "offset_top": 4,
+                                               "offset_right": 92, "offset_bottom": 44,
+                                               "theme_override_fonts": {"font": "fonts/msdf.font.json"},
+                                               "theme_override_font_sizes": {"font_size": 24},
+                                               "theme_override_colors": {"font_color": [1, 1, 1, 1]}},
+                                    "Label": {"text": "A"}})");
+    for (const auto& [name, fields] : v.as_object()) {
+        std::string path;
+        REQUIRE(components.find(name)->assign(scene_world, e, fields, path).ok());
+    }
+    auto& label = scene_world.ecs().get<world::Label>(e);
+
+    TrackingDevice dev_a(render::create_software_device());
+    TrackingDevice dev_b(render::create_software_device());
+    auto target_a = dev_a.create_texture({.width = kWidth,
+                                          .height = kHeight,
+                                          .filter = render::Filter::Nearest,
+                                          .render_target = true});
+    auto target_b = dev_b.create_texture({.width = kWidth,
+                                          .height = kHeight,
+                                          .filter = render::Filter::Nearest,
+                                          .render_target = true});
+    REQUIRE(target_a.ok());
+    REQUIRE(target_b.ok());
+
+    canvas::CanvasRenderer renderer_a(dev_a, assets);
+    canvas::CanvasRenderer renderer_b(dev_b, assets);
+    canvas::CanvasOptions opts_a{.target = target_a.value(),
+                                 .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                 .width = kWidth,
+                                 .height = kHeight};
+    canvas::CanvasOptions opts_b{.target = target_b.value(),
+                                 .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                 .width = kWidth,
+                                 .height = kHeight};
+
+    REQUIRE(renderer_a.draw(scene_world, opts_a).ok());
+    REQUIRE(renderer_b.draw(scene_world, opts_b).ok());
+    CHECK(dev_a.last_atlas_format == render::TextureFormat::Rgba8);
+
+    dev_a.reset_counters();
+    label.text = "AB";
+    REQUIRE(renderer_a.draw(scene_world, opts_a).ok());
+    CHECK(dev_a.full_updates == 0);
+    CHECK(dev_a.region_updates >= 1);
+
+    label.text = "ABC";
+    REQUIRE(renderer_a.draw(scene_world, opts_a).ok());
+    dev_b.reset_counters();
+    REQUIRE(renderer_b.draw(scene_world, opts_b).ok());
+    CHECK(dev_b.region_updates >= 1);
+
+    auto img_a = dev_a.read_texture(target_a.value());
+    auto img_b = dev_b.read_texture(target_b.value());
+    REQUIRE(img_a.ok());
+    REQUIRE(img_b.ok());
+    CHECK(img_a.value().pixels == img_b.value().pixels);
+
+    dev_a.destroy_texture(target_a.value());
+    dev_b.destroy_texture(target_b.value());
 }
 
 TEST_CASE("dirty glyph sub-rect uploads render identically across drawing devices") {

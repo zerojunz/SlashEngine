@@ -88,7 +88,8 @@ private:
             DrawCall& last = list_.calls.back();
             if (last.source == source.source && last.texture == source.texture &&
                 last.filter == source.filter && last.page == source.page &&
-                last.field == source.field && last.canvas == canvas_) {
+                last.incarnation == source.incarnation && last.field == source.field &&
+                last.canvas == canvas_) {
                 return last;
             }
         }
@@ -97,6 +98,7 @@ private:
         call.texture = source.texture;
         call.filter = source.filter;
         call.page = source.page;
+        call.incarnation = source.incarnation;
         call.field = source.field;
         call.canvas = canvas_;
         return call;
@@ -636,7 +638,6 @@ void draw_label_pass(Drawer& drawer, DrawList& list, text::Fonts& fonts, const L
     }
     color = times(color, tint);
     const Vec4 selected = times(label.selected_color, tint);
-    const auto& pages = fonts.pages();
     const bool snap = placed.transform.translation_only();
     std::vector<float> spaces;
     for (std::size_t l = label.first; l < label.last; ++l) {
@@ -670,7 +671,7 @@ void draw_label_pass(Drawer& drawer, DrawList& list, text::Fonts& fonts, const L
                 at = at + Vec2{std::floor(screen.x + 0.5F) - screen.x,
                                std::floor(screen.y + 0.5F) - screen.y};
             }
-            const text::AtlasPage& page = pages[image->page];
+            const text::AtlasPage& page = fonts.pages()[image->page];
             const auto pw = static_cast<float>(page.width);
             const auto ph = static_cast<float>(page.height);
             const Rect rect{
@@ -686,6 +687,7 @@ void draw_label_pass(Drawer& drawer, DrawList& list, text::Fonts& fonts, const L
             DrawCall source;
             source.source = DrawCall::Source::Atlas;
             source.page = image->page;
+            source.incarnation = page.incarnation;
             if (info.msdf) {
                 source.field = {.pixel_range = static_cast<float>(info.msdf_pixel_range),
                                 .outline = static_cast<float>(outline) / 4.0F / image->scale};
