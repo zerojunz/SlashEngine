@@ -272,6 +272,8 @@ constexpr SDL_GPUTextureFormat gpu_format(TextureFormat format, bool srgb = fals
                     : SDL_GPU_TEXTUREFORMAT_ASTC_4x4_UNORM;
     case TextureFormat::Rgba16F:
         return SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    case TextureFormat::R8:
+        return SDL_GPU_TEXTUREFORMAT_R8_UNORM;
     case TextureFormat::Rgba8:
         return srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : kTextureFormat;
     }
@@ -946,11 +948,13 @@ public:
         if (auto made = make_shaders(ShaderKind::Sprite); !made) {
             return made;
         }
-        for (const TextureFormat format : {TextureFormat::Bc7, TextureFormat::Astc4x4}) {
+        for (const TextureFormat format :
+             {TextureFormat::Bc7, TextureFormat::Astc4x4, TextureFormat::R8}) {
             sampled_.at(static_cast<std::size_t>(format)) =
                 SDL_GPUTextureSupportsFormat(device_, gpu_format(format, false),
                                              SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER);
             sampled_srgb_.at(static_cast<std::size_t>(format)) =
+                is_srgb_compatible(format) &&
                 SDL_GPUTextureSupportsFormat(device_, gpu_format(format, true),
                                              SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER);
         }
@@ -1039,6 +1043,32 @@ public:
             radiance_.key.reset();
         }
         return upload_texels(it->second.gpu, desc, stored, texels);
+    }
+
+    Result<void> update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y,
+                                       std::uint32_t width, std::uint32_t height,
+                                       std::span<const std::uint8_t> texels) override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return unknown_texture(texture);
+        }
+        const TextureDesc& desc = it->second.desc;
+        if (auto checked = check_texture_region(desc, x, y, width, height, texels); !checked) {
+            return checked;
+        }
+        std::vector<std::uint8_t> decoded;
+        if (it->second.stored != desc.format) {
+            auto pixels = decode_mip_texels(desc.format, width, height, texels, desc.srgb);
+            if (!pixels) {
+                return pixels.error();
+            }
+            decoded = std::move(pixels.value());
+            texels = decoded;
+        }
+        if (radiance_.key && radiance_.key->texture == texture) {
+            radiance_.key.reset();
+        }
+        return upload_region(it->second.gpu, x, y, width, height, texels);
     }
 
     void destroy_texture(TextureId texture) override {
@@ -9514,6 +9544,46 @@ private:
         return {};
     }
 
+    Result<void> upload_region(SDL_GPUTexture* texture, std::uint32_t x, std::uint32_t y,
+                               std::uint32_t width, std::uint32_t height,
+                               std::span<const std::uint8_t> texels) {
+        const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                                      static_cast<std::uint32_t>(texels.size()));
+        if (transfer.get() == nullptr) {
+            return sdl_error("making room to upload the texture region failed");
+        }
+        void* mapped = SDL_MapGPUTransferBuffer(device_, transfer.get(), false);
+        if (mapped == nullptr) {
+            return sdl_error("uploading the texture region failed");
+        }
+        std::memcpy(mapped, texels.data(), texels.size());
+        SDL_UnmapGPUTransferBuffer(device_, transfer.get());
+        SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
+        if (commands == nullptr) {
+            return sdl_error("uploading the texture region failed");
+        }
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+        SDL_GPUTextureTransferInfo source{};
+        source.transfer_buffer = transfer.get();
+        source.offset = 0;
+        source.pixels_per_row = width;
+        source.rows_per_layer = height;
+        SDL_GPUTextureRegion region{};
+        region.texture = texture;
+        region.mip_level = 0;
+        region.x = x;
+        region.y = y;
+        region.w = width;
+        region.h = height;
+        region.d = 1;
+        SDL_UploadToGPUTexture(copy, &source, &region, false);
+        SDL_EndGPUCopyPass(copy);
+        if (!SDL_SubmitGPUCommandBuffer(commands)) {
+            return sdl_error("uploading the texture region failed");
+        }
+        return {};
+    }
+
     Result<void> clear(SDL_GPUTexture* texture) {
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {
@@ -9773,8 +9843,8 @@ private:
         return surface;
     }
 
-    std::array<bool, 4> sampled_{true, false, false, true};
-    std::array<bool, 4> sampled_srgb_{true, false, false, false};
+    std::array<bool, 5> sampled_{true, false, false, true, false};
+    std::array<bool, 5> sampled_srgb_{true, false, false, false, false};
     SDL_GPUBuffer* vertex_buffer_ = nullptr;
     SDL_GPUTransferBuffer* vertex_transfer_ = nullptr;
     std::uint32_t vertex_capacity_ = 0;

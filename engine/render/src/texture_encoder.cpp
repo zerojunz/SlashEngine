@@ -150,6 +150,13 @@ Result<std::vector<std::uint8_t>> encode_mip_texels(TextureFormat format, std::u
         }
         return halves;
     }
+    case TextureFormat::R8: {
+        std::vector<std::uint8_t> red(std::size_t{width} * height);
+        for (std::size_t i = 0; i < red.size(); ++i) {
+            red[i] = rgba[i * 4];
+        }
+        return red;
+    }
     }
     return std::vector<std::uint8_t>(rgba.begin(), rgba.end());
 }

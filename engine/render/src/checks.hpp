@@ -19,6 +19,10 @@ inline constexpr std::size_t kMaxFrameVertices = std::size_t{1} << 22;
 [[nodiscard]] Result<void> check_texture_desc(const TextureDesc& desc);
 [[nodiscard]] Result<void> check_pixels(const TextureDesc& desc,
                                         std::span<const std::uint8_t> texels, bool allow_empty);
+[[nodiscard]] Result<void> check_texture_region(const TextureDesc& desc, std::uint32_t x,
+                                                std::uint32_t y, std::uint32_t width,
+                                                std::uint32_t height,
+                                                std::span<const std::uint8_t> texels);
 [[nodiscard]] Result<void> check_vertices(std::span<const Vertex2D> vertices, std::size_t in_frame);
 [[nodiscard]] Error unknown_texture(TextureId texture);
 [[nodiscard]] Error unknown_shader(ShaderId shader);
@@ -71,11 +75,19 @@ template <typename Known, typename KnownShader>
         return make_error(ErrorCode::InvalidArgument,
                           "a material with a program can't draw a distance field too");
     }
+    if (material.coverage && field.pixel_range > 0.0F) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a coverage material can't draw a distance field too");
+    }
+    if (material.coverage && !material.program.code.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a material with a program can't use coverage sampling");
+    }
     if (material.shader != ShaderId::None) {
         if (!known_shader(material.shader)) {
             return unknown_shader(material.shader);
         }
-        if (!material.program.code.empty() || field.pixel_range > 0.0F) {
+        if (!material.program.code.empty() || field.pixel_range > 0.0F || material.coverage) {
             return make_error(ErrorCode::InvalidArgument,
                               "a material with a shader has no program or distance field");
         }

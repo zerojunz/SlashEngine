@@ -100,6 +100,7 @@ constexpr GLenum kUnsignedInt = 0x1405;
 constexpr GLenum kFloat = 0x1406;
 constexpr GLenum kDepth = 0x1801;
 constexpr GLenum kDepthComponent = 0x1902;
+constexpr GLenum kRed = 0x1903;
 constexpr GLenum kRgba = 0x1908;
 constexpr GLenum kRenderer = 0x1F01;
 constexpr GLenum kVersion = 0x1F02;
@@ -113,6 +114,7 @@ constexpr GLenum kTextureWrapT = 0x2803;
 constexpr GLenum kRepeat = 0x2901;
 constexpr GLbitfield kColorBufferBit = 0x4000;
 constexpr GLenum kRgba8 = 0x8058;
+constexpr GLenum kR8 = 0x8229;
 constexpr GLenum kSrgb8Alpha8 = 0x8C43;
 constexpr GLenum kRgba16F = 0x881A;
 constexpr GLenum kRgb10A2 = 0x8059;
@@ -683,6 +685,10 @@ public:
         }
         make_current();
         gl_.bind_texture(gl::kTexture2D, it->second.gl);
+        const bool packed_r8 = it->second.stored == TextureFormat::R8;
+        if (packed_r8) {
+            gl_.pixel_storei(gl::kUnpackAlignment, 1);
+        }
         const std::uint32_t levels = effective_mip_levels(desc);
         std::size_t offset = 0;
         for (std::uint32_t level = 0; level < levels; ++level) {
@@ -697,12 +703,54 @@ public:
                     texels.data() + offset);
             } else {
                 gl_.tex_sub_image_2d(gl::kTexture2D, static_cast<GLint>(level), 0, 0, width, height,
-                                     gl::kRgba, texel_type(it->second.stored),
+                                     pixel_format(it->second.stored), texel_type(it->second.stored),
                                      texels.data() + offset);
             }
             offset += level_bytes;
         }
+        if (packed_r8) {
+            gl_.pixel_storei(gl::kUnpackAlignment, 4);
+        }
         return check_errors("updating a texture");
+    }
+
+    Result<void> update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y,
+                                       std::uint32_t width, std::uint32_t height,
+                                       std::span<const std::uint8_t> texels) override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return unknown_texture(texture);
+        }
+        const TextureDesc& desc = it->second.desc;
+        if (auto checked = check_texture_region(desc, x, y, width, height, texels); !checked) {
+            return checked;
+        }
+        std::vector<std::uint8_t> decoded;
+        if (it->second.stored != desc.format) {
+            auto pixels = decode_mip_texels(desc.format, width, height, texels, desc.srgb);
+            if (!pixels) {
+                return pixels.error();
+            }
+            decoded = std::move(pixels.value());
+            texels = decoded;
+        }
+        if (radiance_.key && radiance_.key->texture == texture) {
+            radiance_.key.reset();
+        }
+        make_current();
+        gl_.bind_texture(gl::kTexture2D, it->second.gl);
+        const bool packed_r8 = it->second.stored == TextureFormat::R8;
+        if (packed_r8) {
+            gl_.pixel_storei(gl::kUnpackAlignment, 1);
+        }
+        gl_.tex_sub_image_2d(gl::kTexture2D, 0, static_cast<GLint>(x), static_cast<GLint>(y),
+                             static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+                             pixel_format(it->second.stored), texel_type(it->second.stored),
+                             texels.data());
+        if (packed_r8) {
+            gl_.pixel_storei(gl::kUnpackAlignment, 4);
+        }
+        return check_errors("updating a texture region");
     }
 
     void destroy_texture(TextureId texture) override {
@@ -1393,6 +1441,10 @@ private:
         return format == TextureFormat::Rgba16F ? gl::kHalfFloat : gl::kUnsignedByte;
     }
 
+    static GLenum pixel_format(TextureFormat format) {
+        return format == TextureFormat::R8 ? gl::kRed : gl::kRgba;
+    }
+
     static GLenum gl_format(TextureFormat format, bool srgb = false) {
         if (format == TextureFormat::Bc7) {
             return srgb ? gl::kCompressedSrgbAlphaBptcUnorm : gl::kCompressedRgbaBptcUnorm;
@@ -1677,6 +1729,12 @@ private:
         GLenum internal = desc.srgb ? gl::kSrgb8Alpha8 : gl::kRgba8;
         if (desc.format == TextureFormat::Rgba16F) {
             internal = gl::kRgba16F;
+        } else if (desc.format == TextureFormat::R8) {
+            internal = gl::kR8;
+        }
+        const bool packed_r8 = desc.format == TextureFormat::R8;
+        if (packed_r8) {
+            gl_.pixel_storei(gl::kUnpackAlignment, 1);
         }
         std::size_t offset = 0;
         for (std::uint32_t level = 0; level < levels; ++level) {
@@ -1690,10 +1748,14 @@ private:
                     width, height, 0, static_cast<GLsizei>(level_bytes), texels.data() + offset);
             } else {
                 gl_.tex_image_2d(gl::kTexture2D, static_cast<GLint>(level),
-                                 static_cast<GLint>(internal), width, height, 0, gl::kRgba,
-                                 texel_type(desc.format), texels.data() + offset);
+                                 static_cast<GLint>(internal), width, height, 0,
+                                 pixel_format(desc.format), texel_type(desc.format),
+                                 texels.data() + offset);
             }
             offset += level_bytes;
+        }
+        if (packed_r8) {
+            gl_.pixel_storei(gl::kUnpackAlignment, 4);
         }
         if (auto checked = check_errors("creating a " + std::to_string(desc.width) + "x" +
                                         std::to_string(desc.height) + " texture");
@@ -2738,7 +2800,7 @@ private:
     std::string version_;
     GLint max_texture_size_ = 0;
     float max_anisotropy_ = 1.0F;
-    std::array<bool, 4> sampled_{true, false, false, true};
+    std::array<bool, 5> sampled_{true, false, false, true, true};
     GLint uniform_alignment_ = 256;
     std::array<GLuint, 2> programs_{};
     mutable std::map<SamplerKey, GLuint> samplers_;

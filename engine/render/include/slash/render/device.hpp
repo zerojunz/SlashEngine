@@ -81,6 +81,7 @@ enum class TextureFormat : std::uint8_t {
     Bc7,
     Astc4x4,
     Rgba16F,
+    R8,
 };
 
 [[nodiscard]] std::string_view texture_format_name(TextureFormat format);
@@ -169,6 +170,9 @@ mip_size(std::uint32_t width, std::uint32_t height, std::uint32_t level) noexcep
     if (format == TextureFormat::Rgba16F) {
         return texels * 8U;
     }
+    if (format == TextureFormat::R8) {
+        return texels;
+    }
     return texels * 4U;
 }
 
@@ -233,6 +237,7 @@ struct Material {
     std::array<MaterialTexture, kMaterialTextureSlots - 1> textures{};
     Shading shading;
     DistanceField field;
+    bool coverage = false;
     std::optional<Mat4> transform;
     ShaderId shader = ShaderId::None;
 
@@ -470,6 +475,9 @@ public:
     create_texture(const TextureDesc& desc, std::span<const std::uint8_t> texels = {}) = 0;
     [[nodiscard]] virtual Result<void> update_texture(TextureId texture,
                                                       std::span<const std::uint8_t> texels) = 0;
+    [[nodiscard]] virtual Result<void>
+    update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y, std::uint32_t width,
+                          std::uint32_t height, std::span<const std::uint8_t> texels) = 0;
     virtual void destroy_texture(TextureId texture) = 0;
 
     [[nodiscard]] virtual Result<ShaderId> create_shader(const CompiledShader& shader) = 0;

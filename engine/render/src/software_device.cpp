@@ -53,6 +53,7 @@ namespace {
 
 using detail::check_pixels;
 using detail::check_texture_desc;
+using detail::check_texture_region;
 using detail::check_vertices;
 
 constexpr std::int64_t kSubpixel = 256;
@@ -299,7 +300,8 @@ public:
     [[nodiscard]] Backend backend() const override { return Backend::Software; }
 
     [[nodiscard]] bool supports(TextureFormat format) const override {
-        return format == TextureFormat::Rgba8 || format == TextureFormat::Rgba16F;
+        return format == TextureFormat::Rgba8 || format == TextureFormat::Rgba16F ||
+               format == TextureFormat::R8;
     }
 
     Result<TextureId> create_texture(const TextureDesc& desc,
@@ -351,6 +353,49 @@ public:
         return {};
     }
 
+    Result<void> update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y,
+                                       std::uint32_t width, std::uint32_t height,
+                                       std::span<const std::uint8_t> texels) override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return detail::unknown_texture(texture);
+        }
+        const TextureDesc& desc = it->second.desc;
+        if (auto checked = check_texture_region(desc, x, y, width, height, texels); !checked) {
+            return checked;
+        }
+        auto decoded = decode_mip_texels(desc.format, width, height, texels, desc.srgb);
+        if (!decoded) {
+            return decoded.error();
+        }
+        std::vector<std::uint8_t>& dst = it->second.mips.at(0).pixels;
+        const std::vector<std::uint8_t>& src = decoded.value();
+        const std::size_t dst_stride = std::size_t{desc.width} * 4;
+        const std::size_t src_stride = std::size_t{width} * 4;
+        for (std::uint32_t row = 0; row < height; ++row) {
+            std::memcpy(dst.data() + ((std::size_t{y} + row) * dst_stride) + (std::size_t{x} * 4),
+                        src.data() + (std::size_t{row} * src_stride), src_stride);
+        }
+        if (desc.format == TextureFormat::Rgba16F) {
+            detail::FloatImage& floats = it->second.floats;
+            for (std::uint32_t row = 0; row < height; ++row) {
+                const std::size_t dst_base =
+                    (((std::size_t{y} + row) * floats.width) + std::size_t{x}) * 4;
+                const std::size_t src_base = std::size_t{row} * width * 8;
+                for (std::size_t i = 0; i < std::size_t{width} * 4; ++i) {
+                    const std::size_t at = src_base + (i * 2);
+                    floats.rgba[dst_base + i] = half_to_float(
+                        static_cast<std::uint16_t>(texels[at] | (texels[at + 1] << 8U)));
+                }
+            }
+        }
+        it->second.written = ++writes_;
+        if (radiance_key_ && radiance_key_->texture == texture) {
+            radiance_key_.reset();
+        }
+        return {};
+    }
+
     static Result<std::vector<Image>> decode_mips(const TextureDesc& desc,
                                                   std::span<const std::uint8_t> texels) {
         const std::uint32_t levels = effective_mip_levels(desc);
@@ -359,10 +404,14 @@ public:
         if (texels.empty()) {
             for (std::uint32_t level = 0; level < levels; ++level) {
                 const auto [w, h] = mip_size(desc.width, desc.height, level);
-                mips.push_back(Image{.width = w,
-                                     .height = h,
-                                     .pixels = std::vector<std::uint8_t>(std::size_t{w} * h * 4),
-                                     .srgb = desc.srgb});
+                std::vector<std::uint8_t> pixels(std::size_t{w} * h * 4);
+                if (desc.format == TextureFormat::R8) {
+                    for (std::size_t i = 0; i < std::size_t{w} * h; ++i) {
+                        pixels[(i * 4) + 3] = 255;
+                    }
+                }
+                mips.push_back(
+                    Image{.width = w, .height = h, .pixels = std::move(pixels), .srgb = desc.srgb});
             }
             return mips;
         }
@@ -1068,8 +1117,12 @@ public:
         Stats stats = stats_;
         stats.textures = static_cast<std::uint32_t>(textures_.size());
         for (const auto& [id, texture] : textures_) {
-            for (const Image& mip : texture.mips) {
-                stats.texture_bytes += mip.pixels.size();
+            if (texture.desc.format == TextureFormat::R8) {
+                stats.texture_bytes += texture_bytes(texture.desc);
+            } else {
+                for (const Image& mip : texture.mips) {
+                    stats.texture_bytes += mip.pixels.size();
+                }
             }
         }
         return stats;
@@ -1653,6 +1706,9 @@ private:
                 const float scale = 0.5F * ((shader.texel[0] * across) + (shader.texel[1] * down));
                 color = {vertex_color[0], vertex_color[1], vertex_color[2],
                          vertex_color[3] * distance_field_coverage(sampled, material.field, scale)};
+            } else if (material.coverage) {
+                color = {vertex_color[0], vertex_color[1], vertex_color[2],
+                         vertex_color[3] * sampled[0]};
             } else {
                 for (std::size_t i = 0; i < 4; ++i) {
                     color.at(i) = sampled.at(i) * vertex_color.at(i);

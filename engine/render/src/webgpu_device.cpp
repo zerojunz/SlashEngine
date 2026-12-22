@@ -280,6 +280,8 @@ constexpr WGPUTextureFormat gpu_format(TextureFormat format, bool srgb = false) 
         return srgb ? WGPUTextureFormat_ASTC4x4UnormSrgb : WGPUTextureFormat_ASTC4x4Unorm;
     case TextureFormat::Rgba16F:
         return WGPUTextureFormat_RGBA16Float;
+    case TextureFormat::R8:
+        return WGPUTextureFormat_R8Unorm;
     case TextureFormat::Rgba8:
         return srgb ? WGPUTextureFormat_RGBA8UnormSrgb : kTextureFormat;
     }
@@ -941,6 +943,42 @@ public:
             radiance_.key.reset();
         }
         return upload_texels(it->second.gpu.texture, desc, it->second.stored, texels);
+    }
+
+    Result<void> update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y,
+                                       std::uint32_t width, std::uint32_t height,
+                                       std::span<const std::uint8_t> texels) override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return unknown_texture(texture);
+        }
+        const TextureDesc& desc = it->second.desc;
+        if (auto checked = check_texture_region(desc, x, y, width, height, texels); !checked) {
+            return checked;
+        }
+        std::vector<std::uint8_t> decoded;
+        TextureFormat upload_format = it->second.stored;
+        if (upload_format != desc.format) {
+            auto pixels = decode_mip_texels(desc.format, width, height, texels, desc.srgb);
+            if (!pixels) {
+                return pixels.error();
+            }
+            decoded = std::move(pixels.value());
+            texels = decoded;
+        }
+        if (radiance_.key && radiance_.key->texture == texture) {
+            radiance_.key.reset();
+        }
+        WGPUTexelCopyTextureInfo destination = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        destination.texture = it->second.gpu.texture;
+        destination.mipLevel = 0;
+        destination.origin = {.x = x, .y = y, .z = 0};
+        WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        layout.bytesPerRow = static_cast<std::uint32_t>(texture_mip_bytes(upload_format, width, 1));
+        layout.rowsPerImage = height;
+        const WGPUExtent3D extent{.width = width, .height = height, .depthOrArrayLayers = 1};
+        wgpuQueueWriteTexture(queue_, &destination, texels.data(), texels.size(), &layout, &extent);
+        return {};
     }
 
     void destroy_texture(TextureId texture) override {
@@ -8794,7 +8832,7 @@ private:
         return surface;
     }
 
-    std::array<bool, 4> sampled_{true, false, false, true};
+    std::array<bool, 5> sampled_{true, false, false, true, true};
     std::array<WGPUShaderModule, kMeshBlendFragmentModule + 1> modules_{};
     std::vector<Pipeline> pipelines_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;

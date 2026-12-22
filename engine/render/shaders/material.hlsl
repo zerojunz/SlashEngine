@@ -92,6 +92,8 @@ float4 fs_main(VertexOutput input) : SV_Target0 {
         if (field.x > 0.0) {
             float coverage = field_coverage(sampled, pixel.uv_dx, pixel.uv_dy);
             registers[0] = float4(input.color.rgb, input.color.a * coverage);
+        } else if (field.z > 0.0) {
+            registers[0] = float4(input.color.rgb, input.color.a * sampled.r);
         } else {
             registers[0] = sampled * input.color;
         }
