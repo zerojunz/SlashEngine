@@ -793,6 +793,9 @@ public:
         if (cluster_indices_stage_ != nullptr) {
             SDL_ReleaseGPUBuffer(device_, cluster_indices_stage_);
         }
+        if (cluster_hzb_dummy_ != nullptr) {
+            SDL_ReleaseGPUBuffer(device_, cluster_hzb_dummy_);
+        }
         for (auto& [id, cluster_mesh] : cluster_meshes_) {
             release_cluster_mesh(cluster_mesh);
         }
@@ -5190,7 +5193,7 @@ private:
         if (cluster_cull_pipeline_ == nullptr && !cluster_cull_pipeline_failed_) {
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
-            info.num_readonly_storage_buffers = 3;
+            info.num_readonly_storage_buffers = 4;
             info.num_readwrite_storage_buffers = 2;
             info.num_uniform_buffers = 1;
             info.threadcount_x = detail::kClusterCullThreads;
@@ -5291,10 +5294,22 @@ private:
             cluster_indices_stage_ = next;
             cluster_indices_stage_capacity_ = capacity;
         }
+        if (cluster_hzb_dummy_ == nullptr) {
+            const float zero = 0.0F;
+            auto dummy = make_graph_buffer(std::as_bytes(std::span<const float>(&zero, 1)),
+                                           SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
+                                           "cluster HZB placeholder");
+            if (!dummy) {
+                log::error("allocating cluster HZB placeholder failed",
+                           {{"error", dummy.error().message}});
+                return dummy.error();
+            }
+            cluster_hzb_dummy_ = dummy.value();
+        }
         for (std::size_t j = 0; j < cluster_jobs_.size(); ++j) {
             const ClusterCullJob& job = cluster_jobs_[j];
-            const std::array<SDL_GPUBuffer*, 3> readonly{job.groups_buf, job.clusters_buf,
-                                                         job.source_indices_buf};
+            const std::array<SDL_GPUBuffer*, 4> readonly{
+                job.groups_buf, job.clusters_buf, job.source_indices_buf, cluster_hzb_dummy_};
             for (std::uint32_t phase = 0; phase < 4; ++phase) {
                 const bool first = j == 0 && phase == 0;
                 const std::array<SDL_GPUStorageBufferReadWriteBinding, 2> rw{{
@@ -5312,7 +5327,7 @@ private:
                 SDL_GPUComputePass* pass =
                     SDL_BeginGPUComputePass(commands, nullptr, 0, rw.data(), 2);
                 SDL_BindGPUComputePipeline(pass, cluster_cull_pipeline_);
-                SDL_BindGPUComputeStorageBuffers(pass, 0, readonly.data(), 3);
+                SDL_BindGPUComputeStorageBuffers(pass, 0, readonly.data(), 4);
                 detail::ClusterCullUniforms u = job.uniforms;
                 u.counts[2] = phase;
                 SDL_PushGPUComputeUniformData(commands, 0, &u,
@@ -10672,6 +10687,7 @@ private:
     StorageBuffer cluster_scratch_;
     StorageBuffer cluster_indices_;
     SDL_GPUBuffer* cluster_indices_stage_ = nullptr;
+    SDL_GPUBuffer* cluster_hzb_dummy_ = nullptr;
     std::uint32_t cluster_indices_stage_capacity_ = 0;
     SDL_GPUComputePipeline* skin_pipeline_ = nullptr;
     std::array<SDL_GPUShader*, 2> fog_sky_shaders_{};

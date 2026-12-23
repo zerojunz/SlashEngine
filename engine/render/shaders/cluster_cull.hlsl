@@ -3,13 +3,15 @@
 #define GROUPS register(t1)
 #define CLUSTERS register(t2)
 #define SRC_INDICES register(t3)
-#define SCRATCH register(u4)
-#define OUT_INDICES register(u5)
+#define HZB register(t4)
+#define SCRATCH register(u5)
+#define OUT_INDICES register(u6)
 #else
 #define UNIFORMS register(b0, space2)
 #define GROUPS register(t0, space0)
 #define CLUSTERS register(t1, space0)
 #define SRC_INDICES register(t2, space0)
+#define HZB register(t3, space0)
 #define SCRATCH register(u0, space1)
 #define OUT_INDICES register(u1, space1)
 #endif
@@ -27,11 +29,15 @@ cbuffer ClusterParams : UNIFORMS {
     uint4 plane_info;
     float4 view_extra;
     PackedPlane planes[6];
+    float4 hzb_mvp[4];
+    uint4 hzb_dims;
+    uint4 hzb_offsets[4];
 };
 
 StructuredBuffer<uint> groups : GROUPS;
 StructuredBuffer<uint> clusters : CLUSTERS;
 StructuredBuffer<uint> src_indices : SRC_INDICES;
+StructuredBuffer<float> hzb : HZB;
 RWStructuredBuffer<uint> scratch : SCRATCH;
 RWStructuredBuffer<uint> out_indices : OUT_INDICES;
 
@@ -42,6 +48,7 @@ static const uint kInvalidOffset = 0xFFFFFFFFu;
 static const float kRootError = 3.4e38;
 static const float kMaxQFloat = 536870912.0;
 static const uint kMaxQ = 536870912u;
+static const uint kHzbMaxLevels = 16u;
 
 groupshared uint gs_cut[64];
 groupshared uint gs_vis[64];
@@ -107,6 +114,113 @@ float ftz_f32(float v) {
 int quant_i32(float v, float q) {
     float s = clamp(v * q, -134217728.0, 134217728.0);
     return int(s);
+}
+
+uint hzb_level_offset(uint level) {
+    return hzb_offsets[level >> 2u][level & 3u];
+}
+
+bool hzb_aabb_occluded(float3 low, float3 high) {
+    uint w = hzb_dims.x;
+    uint h = hzb_dims.y;
+    uint levels = min(hzb_dims.z, kHzbMaxLevels);
+    if (w == 0u || h == 0u || levels == 0u) {
+        return false;
+    }
+    if (low.x > high.x || low.y > high.y || low.z > high.z) {
+        return false;
+    }
+    float min_u = 1.0;
+    float max_u = 0.0;
+    float min_v = 1.0;
+    float max_v = 0.0;
+    float z_max = 0.0;
+    bool first = true;
+    [unroll] for (uint corner = 0u; corner < 8u; ++corner) {
+        float x = (corner & 1u) != 0u ? high.x : low.x;
+        float y = (corner & 2u) != 0u ? high.y : low.y;
+        float z = (corner & 4u) != 0u ? high.z : low.z;
+        float cx = hzb_mvp[0].x * x + hzb_mvp[1].x * y + hzb_mvp[2].x * z + hzb_mvp[3].x;
+        float cy = hzb_mvp[0].y * x + hzb_mvp[1].y * y + hzb_mvp[2].y * z + hzb_mvp[3].y;
+        float cz = hzb_mvp[0].z * x + hzb_mvp[1].z * y + hzb_mvp[2].z * z + hzb_mvp[3].z;
+        float cw = hzb_mvp[0].w * x + hzb_mvp[1].w * y + hzb_mvp[2].w * z + hzb_mvp[3].w;
+        if (!is_finite_f32(cx) || !is_finite_f32(cy) || !is_finite_f32(cz) ||
+            !is_finite_f32(cw) || !(cw > 0.0)) {
+            return false;
+        }
+        float inv_w = 1.0 / cw;
+        float ndc_x = cx * inv_w;
+        float ndc_y = cy * inv_w;
+        float ndc_z = cz * inv_w;
+        if (!is_finite_f32(ndc_x) || !is_finite_f32(ndc_y) || !is_finite_f32(ndc_z) ||
+            ndc_z >= 1.0) {
+            return false;
+        }
+        float u = ndc_x * 0.5 + 0.5;
+        float v = 0.5 - ndc_y * 0.5;
+        if (first) {
+            min_u = u;
+            max_u = u;
+            min_v = v;
+            max_v = v;
+            z_max = ndc_z;
+            first = false;
+        } else {
+            min_u = min(min_u, u);
+            max_u = max(max_u, u);
+            min_v = min(min_v, v);
+            max_v = max(max_v, v);
+            z_max = max(z_max, ndc_z);
+        }
+    }
+    if (max_u < 0.0 || min_u > 1.0 || max_v < 0.0 || min_v > 1.0) {
+        return false;
+    }
+    if (z_max <= 0.0) {
+        return false;
+    }
+    float fw = float(w);
+    float fh = float(h);
+    uint ix0 = uint(clamp(floor(min_u * fw), 0.0, fw - 1.0));
+    uint ix1 = uint(clamp(floor(max_u * fw), 0.0, fw - 1.0));
+    uint iy0 = uint(clamp(floor(min_v * fh), 0.0, fh - 1.0));
+    uint iy1 = uint(clamp(floor(max_v * fh), 0.0, fh - 1.0));
+    uint tx0 = ix0;
+    uint tx1 = ix1;
+    uint ty0 = iy0;
+    uint ty1 = iy1;
+    uint mip_w = w;
+    uint mip_h = h;
+    uint level = 0u;
+    for (uint step = 0u; step < kHzbMaxLevels; ++step) {
+        if (level + 1u >= levels || ((tx1 - tx0) <= 1u && (ty1 - ty0) <= 1u)) {
+            break;
+        }
+        level += 1u;
+        mip_w = max(1u, mip_w >> 1u);
+        mip_h = max(1u, mip_h >> 1u);
+        tx0 = min(tx0 >> 1u, mip_w - 1u);
+        tx1 = min(tx1 >> 1u, mip_w - 1u);
+        ty0 = min(ty0 >> 1u, mip_h - 1u);
+        ty1 = min(ty1 >> 1u, mip_h - 1u);
+    }
+    uint base = hzb_level_offset(level);
+    float hzb_min = hzb[base + ty0 * mip_w + tx0];
+    hzb_min = min(hzb_min, hzb[base + ty0 * mip_w + tx1]);
+    hzb_min = min(hzb_min, hzb[base + ty1 * mip_w + tx0]);
+    hzb_min = min(hzb_min, hzb[base + ty1 * mip_w + tx1]);
+    return z_max < hzb_min;
+}
+
+bool cluster_hzb_occluded(uint c) {
+    uint at = c * kClusterWords;
+    float cx = asfloat(clusters[at + 2u]);
+    float cy = asfloat(clusters[at + 3u]);
+    float cz = asfloat(clusters[at + 4u]);
+    float radius = max(asfloat(clusters[at + 5u]), 0.0);
+    float3 center = float3(cx, cy, cz);
+    float3 r = float3(radius, radius, radius);
+    return hzb_aabb_occluded(center - r, center + r);
 }
 
 bool group_fine(uint g) {
@@ -288,14 +402,86 @@ bool cluster_culled(uint c, bool cull_back_faces) {
     bool cull_back_faces = (bases.z & 2u) != 0u;
     bool write_cut = (bases.z & 4u) != 0u;
     uint scratch_base = bases.w;
+    uint vis2_index_base = plane_info.z;
+    uint hzb_mode = hzb_dims.w;
 
     uint cut_args_at = scratch_base;
     uint vis_args_at = scratch_base + kArgsWords;
-    uint group_fine_at = scratch_base + 2u * kArgsWords;
+    uint vis2_args_at = scratch_base + 2u * kArgsWords;
+    uint group_fine_at = scratch_base + 3u * kArgsWords;
     uint cut_counts_at = group_fine_at + group_count;
     uint vis_counts_at = cut_counts_at + cluster_count;
     uint cut_offsets_at = vis_counts_at + cluster_count;
     uint vis_offsets_at = cut_offsets_at + cluster_count;
+    uint pass2_flags_at = vis_offsets_at + cluster_count;
+
+    if (hzb_mode == 2u) {
+        if (phase == 1u) {
+            uint c = id.x;
+            if (c < cluster_count) {
+                uint count = 0u;
+                if (scratch[pass2_flags_at + c] != 0u) {
+                    if (!cluster_hzb_occluded(c)) {
+                        count = clusters[c * kClusterWords + 1u];
+                    }
+                }
+                scratch[vis_counts_at + c] = count;
+            }
+        } else if (phase == 2u) {
+            uint tid = tid3.x;
+            uint vis_carry = 0u;
+            for (uint chunk = 0u; chunk < cluster_count; chunk += 64u) {
+                uint c = chunk + tid;
+                bool in_chunk = c < cluster_count;
+                uint safe_c = min(c, cluster_count - 1u);
+                uint vc = 0u;
+                if (in_chunk) {
+                    vc = scratch[vis_counts_at + safe_c];
+                }
+                gs_vis[tid] = vc;
+                GroupMemoryBarrierWithGroupSync();
+                [unroll] for (uint off = 1u; off < 64u; off <<= 1u) {
+                    uint src = tid - min(tid, off);
+                    uint pv = 0u;
+                    if (tid >= off) {
+                        pv = gs_vis[src];
+                    }
+                    GroupMemoryBarrierWithGroupSync();
+                    gs_vis[tid] += pv;
+                    GroupMemoryBarrierWithGroupSync();
+                }
+                if (in_chunk) {
+                    scratch[vis_offsets_at + safe_c] =
+                        vc > 0u ? (vis_carry + gs_vis[tid] - vc) : kInvalidOffset;
+                }
+                vis_carry += gs_vis[63];
+                GroupMemoryBarrierWithGroupSync();
+            }
+            if (tid == 0u) {
+                uint drawn_vis2 = min(vis_carry, capacity);
+                scratch[vis2_args_at + 0u] = drawn_vis2;
+                scratch[vis2_args_at + 1u] = drawn_vis2 > 0u ? 1u : 0u;
+                scratch[vis2_args_at + 2u] = vis2_index_base;
+                scratch[vis2_args_at + 3u] = 0u;
+                scratch[vis2_args_at + 4u] = 0u;
+            }
+        } else if (phase == 3u) {
+            uint c = id.x;
+            if (c < cluster_count) {
+                uint at = c * kClusterWords;
+                uint first = clusters[at + 0u];
+                uint count = clusters[at + 1u];
+                uint voff = scratch[vis_offsets_at + c];
+                if (voff != kInvalidOffset && voff < capacity) {
+                    uint limit = min(count, capacity - voff);
+                    for (uint k = 0u; k < limit; ++k) {
+                        out_indices[vis2_index_base + voff + k] = src_indices[first + k];
+                    }
+                }
+            }
+        }
+        return;
+    }
 
     if (phase == 2u) {
         uint tid = tid3.x;
@@ -350,6 +536,11 @@ bool cluster_culled(uint c, bool cull_back_faces) {
             scratch[vis_args_at + 2u] = vis_index_base;
             scratch[vis_args_at + 3u] = 0u;
             scratch[vis_args_at + 4u] = 0u;
+            scratch[vis2_args_at + 0u] = 0u;
+            scratch[vis2_args_at + 1u] = 0u;
+            scratch[vis2_args_at + 2u] = vis2_index_base;
+            scratch[vis2_args_at + 3u] = 0u;
+            scratch[vis2_args_at + 4u] = 0u;
         }
     } else if (phase == 0u) {
         if (id.x < group_count) {
@@ -375,8 +566,14 @@ bool cluster_culled(uint c, bool cull_back_faces) {
             if (in_cut && enable_culling) {
                 visible = !cluster_culled(c, cull_back_faces);
             }
+            uint pass2_flag = 0u;
+            if (visible && hzb_mode == 1u && cluster_hzb_occluded(c)) {
+                visible = false;
+                pass2_flag = 1u;
+            }
             scratch[cut_counts_at + c] = in_cut ? index_count : 0u;
             scratch[vis_counts_at + c] = visible ? index_count : 0u;
+            scratch[pass2_flags_at + c] = pass2_flag;
         }
     } else if (phase == 3u) {
         uint c = id.x;

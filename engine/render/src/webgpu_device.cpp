@@ -684,6 +684,7 @@ public:
             }
         }
         destroy_buffer(skin_poses_buffer_);
+        destroy_buffer(cluster_hzb_dummy_);
         for (auto& [id, mesh] : cluster_meshes_) {
             release_cluster_mesh(mesh);
         }
@@ -1668,9 +1669,21 @@ public:
                              static_cast<std::size_t>(clusters_bytes));
         wgpuQueueWriteBuffer(queue_, mesh.source_indices_buf, 0, src_indices.data(),
                              static_cast<std::size_t>(src_indices_bytes));
+        if (cluster_hzb_dummy_ == nullptr) {
+            const float zero = 0.0F;
+            cluster_hzb_dummy_ =
+                create_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, sizeof(float));
+            if (cluster_hzb_dummy_ == nullptr) {
+                release_cluster_mesh(mesh);
+                return make_error(ErrorCode::PlatformFailure,
+                                  "making room for a cluster HZB placeholder failed");
+            }
+            wgpuQueueWriteBuffer(queue_, cluster_hzb_dummy_, 0, &zero, sizeof(float));
+        }
         const std::array entries{buffer_entry(0, mesh.groups_buf, groups_bytes),
                                  buffer_entry(1, mesh.clusters_buf, clusters_bytes),
-                                 buffer_entry(2, mesh.source_indices_buf, src_indices_bytes)};
+                                 buffer_entry(2, mesh.source_indices_buf, src_indices_bytes),
+                                 buffer_entry(3, cluster_hzb_dummy_, sizeof(float))};
         mesh.input_group = bind_group(cluster_cull_inputs_layout_, entries);
         mesh.fallback = std::make_shared<ClusterFallback>(ClusterFallback{
             .groups = std::move(groups),
@@ -4086,7 +4099,7 @@ private:
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(CullUniforms))};
         cull_uniforms_layout_ = layout(cull_entries);
         const std::array cluster_cull_inputs{storage_entry(0, true), storage_entry(1, true),
-                                             storage_entry(2, true)};
+                                             storage_entry(2, true), storage_entry(3, true)};
         cluster_cull_inputs_layout_ = layout(cluster_cull_inputs);
         const std::array cluster_cull_outputs{storage_entry(0, false), storage_entry(1, false)};
         cluster_cull_outputs_layout_ = layout(cluster_cull_outputs);
@@ -10141,6 +10154,7 @@ private:
     StorageBuffer cluster_scratch_;
     StorageBuffer cluster_indices_;
     StorageBuffer cluster_indices_stage_;
+    WGPUBuffer cluster_hzb_dummy_ = nullptr;
     WGPUBindGroup mesh_instances_group_ = nullptr;
     WGPUBuffer mesh_instances_group_instances_ = nullptr;
     WGPUBuffer mesh_instances_group_cull_ = nullptr;
