@@ -74,7 +74,14 @@ jobs:
 
       - name: Install tools (Windows)
         if: runner.os == 'Windows'
-        run: choco install ninja nasm -y --no-progress
+        shell: pwsh
+        run: |
+          choco install ninja nasm -y --no-progress
+          foreach ($dir in @("C:\Program Files\NASM", "C:\Program Files (x86)\NASM", "$env:LOCALAPPDATA\bin\NASM")) {
+            if (Test-Path $dir) {
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
 
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
@@ -373,7 +380,14 @@ jobs:
 
       - name: Install tools (Windows)
         if: runner.os == 'Windows'
-        run: choco install ninja nasm -y --no-progress
+        shell: pwsh
+        run: |
+          choco install ninja nasm -y --no-progress
+          foreach ($dir in @("C:\Program Files\NASM", "C:\Program Files (x86)\NASM", "$env:LOCALAPPDATA\bin\NASM")) {
+            if (Test-Path $dir) {
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
 
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'

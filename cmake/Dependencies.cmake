@@ -402,7 +402,13 @@ if(dav1d_ADDED)
     endif()
 
     if(_slash_dav1d_x86_64_candidate)
-        find_program(_SLASH_DAV1D_NASM nasm)
+        find_program(_SLASH_DAV1D_NASM nasm
+            HINTS
+                "$ENV{ProgramFiles}/NASM"
+                "$ENV{LOCALAPPDATA}/bin/NASM"
+            PATHS
+                "C:/Program Files/NASM"
+                "C:/Program Files (x86)/NASM")
         if(_SLASH_DAV1D_NASM)
             execute_process(COMMAND "${_SLASH_DAV1D_NASM}" -v
                 OUTPUT_VARIABLE _slash_dav1d_nasm_out
