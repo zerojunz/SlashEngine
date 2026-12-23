@@ -237,7 +237,13 @@ inline constexpr std::string_view kTexturePrefix = "video:";
 
 #ifdef SLASH_VIDEO_TEST_HOOKS
 namespace detail {
+struct WorkerInFlightHook {
+    void (*fn)(void*) = nullptr;
+    void* ctx = nullptr;
+};
 void set_worker_launch_fail_mask_for_testing(std::uint32_t mask) noexcept;
+[[nodiscard]] std::uint32_t worker_launch_fail_hits_for_testing() noexcept;
+void set_worker_in_flight_hook_for_testing(const WorkerInFlightHook* hook) noexcept;
 void set_after_send_packet_hook_for_testing(void (*fn)(void*, std::size_t), void* ctx) noexcept;
 }
 #endif

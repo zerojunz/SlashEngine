@@ -14,9 +14,11 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1035,6 +1037,7 @@ TEST_CASE("video: reset detaches queues, idle worlds start no workers, launch fa
             "Widget": {}, "Video": {"stream": "reset_0.ivf", "autoplay": true}}})");
         (void)engine.ok("step", R"({"tick_seconds": 0.016})");
         CHECK(video_count(engine, "workers") == 0);
+        CHECK((video::detail::worker_launch_fail_hits_for_testing() & 0x1U) != 0U);
         const video::Shown s = video::shown(engine.session->world(), "tv");
         REQUIRE(s.image != nullptr);
         CHECK(s.frame == 0);
@@ -1042,22 +1045,61 @@ TEST_CASE("video: reset detaches queues, idle worlds start no workers, launch fa
     }
 
     {
+        struct InFlightBarrier {
+            std::mutex mutex;
+            std::condition_variable cv;
+            bool released = false;
+
+            void wait() {
+                std::unique_lock<std::mutex> lock(mutex);
+                cv.wait_for(lock, std::chrono::seconds(2), [&] { return released; });
+            }
+
+            void release() {
+                {
+                    const std::lock_guard<std::mutex> lock(mutex);
+                    released = true;
+                }
+                cv.notify_all();
+            }
+        } barrier;
+        const video::detail::WorkerInFlightHook in_flight_hook{
+            .fn = [](void* ctx) { static_cast<InFlightBarrier*>(ctx)->wait(); },
+            .ctx = &barrier,
+        };
+        struct InFlightGuard {
+            ~InFlightGuard() noexcept {
+                video::detail::set_worker_in_flight_hook_for_testing(nullptr);
+            }
+        };
         const FailMaskGuard guard;
+        const InFlightGuard in_flight_guard;
         video::detail::set_worker_launch_fail_mask_for_testing(0x2U);
-        VideoEngine engine(root);
-        video::set_real_time(engine.session->world(), true);
-        (void)engine.ok("entity.create", R"({"id": "a", "components": {
-            "Widget": {}, "Video": {"stream": "reset_0.ivf", "autoplay": true}}})");
-        (void)engine.ok("entity.create", R"({"id": "b", "components": {
-            "Widget": {}, "Video": {"stream": "reset_1.ivf", "autoplay": true}}})");
-        (void)engine.ok("step", R"({"tick_seconds": 0.001})");
-        CHECK(video_count(engine, "workers") == 1);
-        const video::Shown sa = wait_frame(engine, "a", 0);
-        const video::Shown sb = wait_frame(engine, "b", 0);
-        REQUIRE(sa.image != nullptr);
-        REQUIRE(sb.image != nullptr);
-        CHECK(sa.image->pixels == ref_f0.pixels);
-        CHECK(sb.image->pixels == ref_f0.pixels);
+        video::detail::set_worker_in_flight_hook_for_testing(&in_flight_hook);
+        {
+            struct ReleaseGuard {
+                InFlightBarrier& barrier;
+                ~ReleaseGuard() noexcept { barrier.release(); }
+            };
+            VideoEngine engine(root);
+            const ReleaseGuard release_guard{barrier};
+            video::set_real_time(engine.session->world(), true);
+            (void)engine.ok("entity.create", R"({"id": "a", "components": {
+                "Widget": {}, "Video": {"stream": "reset_0.ivf", "autoplay": true}}})");
+            (void)engine.ok("entity.create", R"({"id": "b", "components": {
+                "Widget": {}, "Video": {"stream": "reset_1.ivf", "autoplay": true}}})");
+            (void)engine.ok("step", R"({"tick_seconds": 0.001})");
+            CHECK(video_count(engine, "workers") == 1);
+            CHECK((video::detail::worker_launch_fail_hits_for_testing() & 0x2U) != 0U);
+            barrier.release();
+            const video::Shown sa = wait_frame(engine, "a", 0);
+            const video::Shown sb = wait_frame(engine, "b", 0);
+            REQUIRE(sa.image != nullptr);
+            REQUIRE(sb.image != nullptr);
+            CHECK(sa.image->pixels == ref_f0.pixels);
+            CHECK(sb.image->pixels == ref_f0.pixels);
+            CHECK(video_count(engine, "workers") == 1);
+        }
     }
 
     {

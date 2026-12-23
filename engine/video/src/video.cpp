@@ -36,6 +36,8 @@ namespace {
 
 #ifdef SLASH_VIDEO_TEST_HOOKS
 std::atomic<std::uint32_t> g_worker_launch_fail_mask{0};
+std::atomic<std::uint32_t> g_worker_launch_fail_hits{0};
+std::atomic<const detail::WorkerInFlightHook*> g_worker_in_flight_hook{nullptr};
 #endif
 
 constexpr std::size_t kNoFrame = std::numeric_limits<std::size_t>::max();
@@ -417,6 +419,7 @@ private:
         const std::uint32_t mask = g_worker_launch_fail_mask.load(std::memory_order_relaxed);
         const std::uint32_t bit = std::uint32_t{1} << std::min<std::size_t>(index, 30);
         if ((mask & bit) != 0U) {
+            g_worker_launch_fail_hits.fetch_or(bit, std::memory_order_release);
             return false;
         }
 #endif
@@ -516,6 +519,13 @@ private:
             }
 
             std::string error;
+#ifdef SLASH_VIDEO_TEST_HOOKS
+            if (const detail::WorkerInFlightHook* hook =
+                    g_worker_in_flight_hook.load(std::memory_order_acquire);
+                hook != nullptr && hook->fn != nullptr) {
+                hook->fn(hook->ctx);
+            }
+#endif
             const DecodeCancel cancel{.generation = &q->cancel_gen, .expected = cancel_expected};
             bool cancelled = false;
             if (auto decoded = decoder.decode(*file, frame, scratch, cancel); !decoded) {
@@ -947,7 +957,16 @@ Playing playing(const world::World& world, std::string_view entity) {
 #ifdef SLASH_VIDEO_TEST_HOOKS
 namespace detail {
 void set_worker_launch_fail_mask_for_testing(std::uint32_t mask) noexcept {
+    g_worker_launch_fail_hits.store(0U, std::memory_order_release);
     g_worker_launch_fail_mask.store(mask, std::memory_order_relaxed);
+}
+
+std::uint32_t worker_launch_fail_hits_for_testing() noexcept {
+    return g_worker_launch_fail_hits.load(std::memory_order_acquire);
+}
+
+void set_worker_in_flight_hook_for_testing(const WorkerInFlightHook* hook) noexcept {
+    g_worker_in_flight_hook.store(hook, std::memory_order_release);
 }
 }
 #endif

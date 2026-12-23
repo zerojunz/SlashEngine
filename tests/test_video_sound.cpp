@@ -1020,6 +1020,7 @@ TEST_CASE("video: source swap and track change preserve seek position at voice c
         }
     };
 
+    constexpr double kPrimingSeconds = 128.0 / 48000.0;
     const auto run_case = [&](std::string_view update_json) {
         SoundEngine engine(root);
         audio::Server* srv = audio::server(engine.session->world());
@@ -1050,15 +1051,15 @@ TEST_CASE("video: source swap and track change preserve seek position at voice c
 
         (void)engine.ok("component.set", update_json);
         (void)engine.ok("step", R"({"tick_seconds": 0.02})");
-        CHECK(engine.position() == doctest::Approx(0.100).epsilon(0.002));
+        CHECK(engine.position() == doctest::Approx(0.100).epsilon(1e-4));
         CHECK(engine.sound().voices == 0);
 
         mix_blocks(*srv, token, 6);
         srv->pump_events();
         (void)engine.ok("step", R"({"tick_seconds": 0.02})");
-        CHECK(engine.position() == doctest::Approx(0.100).epsilon(0.002));
+        CHECK(engine.position() == doctest::Approx(0.100).epsilon(1e-4));
         CHECK(engine.sound().voices == 1);
-        CHECK(engine.sound().position == doctest::Approx(0.100).epsilon(0.008));
+        CHECK(engine.sound().position == doctest::Approx(0.100 + kPrimingSeconds).epsilon(1e-4));
 
         for (const auto id : fillers) {
             srv->stop(id);
@@ -1073,6 +1074,78 @@ TEST_CASE("video: source swap and track change preserve seek position at voice c
         R"({"id": "tv", "components": {"Video": {"stream": "b.mkv", "stream_position": 0.1}}})");
     run_case(
         R"({"id": "tv", "components": {"Video": {"audio_track": 1, "stream_position": 0.1}}})");
+
+    const auto run_two_tick_case = [&](std::string_view swap_json, double expected_pos) {
+        SoundEngine engine(root);
+        audio::Server* srv = audio::server(engine.session->world());
+        REQUIRE(srv != nullptr);
+        const std::uint64_t token = srv->bind_consumer();
+        REQUIRE(token != 0U);
+        video::set_real_time(engine.session->world(), true);
+
+        (void)engine.ok("entity.create", R"({"id": "tv", "components": {"Widget": {},
+            "Video": {"stream": "a.mkv", "autoplay": true}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        mix_blocks(*srv, token, 20);
+        srv->pump_events();
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+
+        const auto silent = make_silence();
+        const audio::Volumes zero{};
+        std::vector<audio::Server::PlaybackId> fillers;
+        for (std::size_t i = 0; i < audio::Server::kMaxVoices; ++i) {
+            const auto id =
+                srv->start(silent->instantiate(48000, 0), "Master", zero, 0.0, 1.0F, true);
+            if (id == 0U) {
+                break;
+            }
+            fillers.push_back(id);
+        }
+        REQUIRE(fillers.size() == audio::Server::kMaxVoices - 1);
+
+        (void)engine.ok("component.set",
+                        R"({"id": "tv", "components": {"Video": {"stream_position": 0.1}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.position() == doctest::Approx(0.100).epsilon(1e-4));
+
+        (void)engine.ok("component.set", swap_json);
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.position() == doctest::Approx(expected_pos).epsilon(1e-4));
+        CHECK(engine.sound().voices == 0);
+
+        srv->stop(fillers.back());
+        fillers.pop_back();
+        mix_blocks(*srv, token, 6);
+        srv->pump_events();
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.position() == doctest::Approx(expected_pos).epsilon(1e-4));
+        CHECK(engine.sound().voices == 1);
+        CHECK(engine.sound().position ==
+              doctest::Approx(expected_pos + kPrimingSeconds).epsilon(1e-4));
+
+        for (const auto id : fillers) {
+            srv->stop(id);
+        }
+        mix_blocks(*srv, token, 4);
+        srv->pump_events();
+        video::set_real_time(engine.session->world(), false);
+        REQUIRE(srv->unbind_consumer(token));
+    };
+
+    run_two_tick_case(R"({"id": "tv", "components": {"Video": {"stream": "b.mkv"}}})", 0.100);
+    run_two_tick_case(R"({"id": "tv", "components": {"Video": {"audio_track": 1}}})", 0.100);
+    run_two_tick_case(
+        R"({"id": "tv", "components": {"Video": {"stream": "b.mkv", "stream_position": 0.1}}})",
+        0.100);
+    run_two_tick_case(
+        R"({"id": "tv", "components": {"Video": {"audio_track": 1, "stream_position": 0.1}}})",
+        0.100);
+    run_two_tick_case(
+        R"({"id": "tv", "components": {"Video": {"stream": "b.mkv", "stream_position": 0.3}}})",
+        0.300);
+    run_two_tick_case(
+        R"({"id": "tv", "components": {"Video": {"audio_track": 1, "stream_position": 0.3}}})",
+        0.300);
 
     std::filesystem::remove_all(root);
 }

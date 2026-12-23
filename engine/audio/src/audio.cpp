@@ -1788,8 +1788,11 @@ void play_videos(State& state, world::World& world) {
             video.version = playing.version;
             video.track = track;
             if (server.real_time() && component.playing && playing.seek_serial != 0) {
-                video.pending_seek_serial = playing.seek_serial;
-                video.pending_seek_position = std::max(component.stream_position, 0.0);
+                if (video.pending_seek_serial != playing.seek_serial ||
+                    !video.pending_seek_position.has_value()) {
+                    video.pending_seek_serial = playing.seek_serial;
+                    video.pending_seek_position = std::max(component.stream_position, 0.0);
+                }
             } else {
                 video.seek_serial = playing.seek_serial;
                 video.pending_seek_serial = 0;
@@ -2439,17 +2442,17 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
                     .position = 0.0, .active = false, .paused = false, .live = true, .hold = false};
             }
             const VideoSound& video = found->second;
-            if (video.stream != query.stream || video.source_id != query.source_id ||
-                video.version != query.version || video.track != query.audio_track) {
-                return {
-                    .position = 0.0, .active = false, .paused = false, .live = true, .hold = false};
-            }
             if (video.pending_seek_serial != 0) {
                 return {.position = video.pending_seek_position.value_or(0.0),
                         .active = false,
                         .paused = false,
                         .live = true,
                         .hold = true};
+            }
+            if (video.stream != query.stream || video.source_id != query.source_id ||
+                video.version != query.version || video.track != query.audio_track) {
+                return {
+                    .position = 0.0, .active = false, .paused = false, .live = true, .hold = false};
             }
             if (video.seek_serial != query.seek_serial || !video.playback) {
                 return {
