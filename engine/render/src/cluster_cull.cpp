@@ -31,12 +31,12 @@ float float_of(std::uint32_t word) noexcept {
 }
 
 bool is_non_pos_or_subnormal(float value) noexcept {
-    const std::uint32_t bits = slash::bit_cast<std::uint32_t>(value);
+    const auto bits = slash::bit_cast<std::uint32_t>(value);
     return (bits & 0x7F800000U) == 0U || (bits & 0x80000000U) != 0U;
 }
 
 float ftz_f32(float value) noexcept {
-    const std::uint32_t bits = slash::bit_cast<std::uint32_t>(value);
+    const auto bits = slash::bit_cast<std::uint32_t>(value);
     return (bits & 0x7F800000U) == 0U ? 0.0F : value;
 }
 
@@ -160,8 +160,8 @@ make_cluster_fixed_params(const std::array<float, 3>& /*camera*/, float projecti
     const std::size_t count = std::min<std::size_t>(planes.size(), 6);
     if (count > 0 && scale > 0.0F && std::isfinite(scale)) {
         params.plane_qp = choose_plane_qp(planes.first(count), scale);
-        const double qp_d = static_cast<double>(params.plane_qp);
-        const double qs_d = static_cast<double>(params.quant_scale);
+        const auto qp_d = static_cast<double>(params.plane_qp);
+        const auto qs_d = static_cast<double>(params.quant_scale);
         const double inv_scale = 1.0 / static_cast<double>(scale);
         const double c_max_q =
             (max_extent > 0.0 && std::isfinite(max_extent))
@@ -411,13 +411,15 @@ Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc) {
     if (auto checked = check_mesh(desc.vertices, desc.indices, {}); !checked) {
         return checked;
     }
-    const auto max_u32 = static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max());
+    constexpr auto max_u32 = static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max());
+    static_assert(kMaxClusterCullGroups <= max_u32 / kClusterGroupWords);
+    static_assert(kMaxClusterCullClusters <= max_u32 / kClusterDescWords);
     const std::uint64_t group_count = desc.groups.size();
     const std::uint64_t cluster_count = desc.clusters.size();
-    if (group_count > kMaxClusterCullGroups || group_count > max_u32 / kClusterGroupWords) {
+    if (group_count > kMaxClusterCullGroups) {
         return make_error(ErrorCode::InvalidArgument, "a cluster mesh has too many groups");
     }
-    if (cluster_count > kMaxClusterCullClusters || cluster_count > max_u32 / kClusterDescWords) {
+    if (cluster_count > kMaxClusterCullClusters) {
         return make_error(ErrorCode::InvalidArgument, "a cluster mesh has too many clusters");
     }
     if (desc.vertices.size_bytes() > kMaxClusterImmutableBytes ||

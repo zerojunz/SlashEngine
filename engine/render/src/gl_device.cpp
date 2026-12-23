@@ -1051,7 +1051,7 @@ public:
             return {};
         }
         make_current();
-        if (auto ready = prepare_mesh_state(material); !ready) {
+        if (auto ready = prepare_mesh_state(*frame_.scene, material); !ready) {
             return ready;
         }
         struct StagedClusterDraw {
@@ -1665,14 +1665,14 @@ private:
         }
     }
 
-    Result<void> prepare_mesh_state(const Material3D& material) {
+    Result<void> prepare_mesh_state(const Scene3D& scene, const Material3D& material) {
         if (auto program = mesh_program(); !program) {
             return program.error();
         }
         if (auto depth = depth_buffer(frame_width_, frame_height_); !depth) {
             return depth.error();
         }
-        if (auto ready = prepare_shadows(*frame_.scene); !ready) {
+        if (auto ready = prepare_shadows(scene); !ready) {
             return ready;
         }
         if (alpha_hashed(material)) {
@@ -1689,7 +1689,7 @@ private:
                 hashed_shadow_program_ = program.value();
             }
         }
-        return prepare_radiance(*frame_.scene);
+        return prepare_radiance(scene);
     }
 
     struct GlMesh {

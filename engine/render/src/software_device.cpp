@@ -681,12 +681,13 @@ public:
         const bool any_culled = culled.clusters_culled > 0U;
         const auto push_draw = [&](std::uint32_t base, std::uint32_t count,
                                    ShadowCasting draw_shadows) {
-            const auto sub_id = static_cast<MeshId>(0x80000000U | next_frame_cluster_mesh_++);
+            const auto sub_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
             SoftwareMesh sub{
                 .vertices = {},
                 .shared_vertices = data.vertices,
                 .indices = {culled.out_indices.begin() + static_cast<std::ptrdiff_t>(base),
-                            culled.out_indices.begin() + static_cast<std::ptrdiff_t>(base + count)},
+                            culled.out_indices.begin() + static_cast<std::ptrdiff_t>(base) +
+                                static_cast<std::ptrdiff_t>(count)},
                 .ranges = {{.first = 0, .count = count}},
                 .bounds = data.bounds,
                 .previous = {},
@@ -781,7 +782,7 @@ public:
             batches_.clear();
             mesh_draws_.clear();
             frame_cluster_meshes_.clear();
-            next_frame_cluster_mesh_ = 0U;
+            next_frame_cluster_mesh_ = kFrameClusterMeshBase;
             return true;
         }
         const auto it = textures_.find(frame.target);
@@ -825,7 +826,7 @@ public:
         batches_.clear();
         mesh_draws_.clear();
         frame_cluster_meshes_.clear();
-        next_frame_cluster_mesh_ = 0U;
+        next_frame_cluster_mesh_ = kFrameClusterMeshBase;
         return true;
     }
 
@@ -922,10 +923,11 @@ public:
                 self->retired_shaders_.clear();
                 self->retired_meshes_.clear();
                 self->frame_cluster_meshes_.clear();
-                self->next_frame_cluster_mesh_ = 0U;
+                self->next_frame_cluster_mesh_ = kFrameClusterMeshBase;
                 self->mesh_draws_.clear();
             }
-        } cleanup{this};
+        };
+        const FrameCleanup cleanup{this};
         if (frame_.scene && frame_.scene->capture) {
             draw_capture(*frame_.scene, *frame_.scene->capture);
             return {};
@@ -3811,7 +3813,8 @@ private:
     std::unordered_map<MeshId, SoftwareMesh> meshes_;
     std::unordered_map<MeshId, SoftwareMesh> retired_meshes_;
     std::unordered_map<MeshId, SoftwareMesh> frame_cluster_meshes_;
-    std::uint32_t next_frame_cluster_mesh_ = 0;
+    static constexpr std::uint32_t kFrameClusterMeshBase = 0x80000000U;
+    std::uint32_t next_frame_cluster_mesh_ = kFrameClusterMeshBase;
     std::uint32_t next_mesh_ = 1;
     std::unordered_map<ClusterMeshId, SoftwareClusterMesh> cluster_meshes_;
     std::uint32_t next_cluster_mesh_ = 1;
