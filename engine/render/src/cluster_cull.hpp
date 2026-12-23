@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mesh_shading.hpp"
+
 #include "slash/core/result.hpp"
 #include "slash/render/cluster_cull.hpp"
 #include "slash/render/device.hpp"
@@ -89,10 +91,9 @@ static_assert(sizeof(ClusterCullUniforms) == 288);
 [[nodiscard]] Result<void> check_cluster_draw_view(const ClusterDrawView& view);
 [[nodiscard]] Error unknown_cluster_mesh(ClusterMeshId mesh);
 
-[[nodiscard]] float cluster_mesh_max_extent(const ClusterMeshDesc& desc) noexcept;
-[[nodiscard]] float cluster_draw_max_extent(float mesh_max_extent, const std::array<float, 3>& low,
-                                            const std::array<float, 3>& high,
-                                            const std::array<float, 3>& camera) noexcept;
+[[nodiscard]] Bounds resolve_cluster_mesh_bounds(const ClusterMeshDesc& desc) noexcept;
+[[nodiscard]] double cluster_mesh_max_extent(const ClusterMeshDesc& desc,
+                                             const Bounds& bounds) noexcept;
 
 [[nodiscard]] std::vector<std::uint32_t>
 pack_cluster_groups(std::span<const ClusterGroupDesc> groups);
@@ -103,7 +104,7 @@ pack_cluster_groups(std::span<const ClusterGroupDesc> groups);
 make_cluster_cull_uniforms(std::uint32_t group_count, std::uint32_t cluster_count,
                            std::uint32_t output_index_capacity, std::uint32_t cut_index_base,
                            std::uint32_t vis_index_base, std::uint32_t scratch_base, bool write_cut,
-                           float max_extent, const ClusterDrawView& view) noexcept;
+                           double max_extent, const ClusterDrawView& view) noexcept;
 
 struct ClusterCullOutput {
     std::vector<std::uint32_t> scratch;

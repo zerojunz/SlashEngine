@@ -19,6 +19,7 @@ struct ClusterU64 {
 struct PackedClusterPlane {
     std::array<std::int32_t, 3> normal_q{};
     ClusterU64 offset_q{};
+    ClusterU64 err_q{};
 };
 
 struct ClusterFixedParams {
@@ -88,19 +89,33 @@ struct ClusterFixedParams {
     return std::isfinite(clamped) ? static_cast<std::int32_t>(clamped) : 0;
 }
 
-[[nodiscard]] inline float choose_cluster_quant_scale(float max_extent) noexcept {
-    if (!(max_extent > 0.0F) || !std::isfinite(max_extent)) {
+[[nodiscard]] inline float choose_cluster_quant_scale(double max_extent) noexcept {
+    if (!(max_extent > 0.0) || !std::isfinite(max_extent)) {
         return 1.0F;
     }
     int exp = 0;
-    (void)std::frexp(static_cast<double>(max_extent), &exp);
-    const int shift = std::clamp(27 - exp, -60, 30);
+    (void)std::frexp(max_extent, &exp);
+    const int shift = std::clamp(27 - exp, -126, 30);
     return std::ldexp(1.0F, shift);
+}
+
+[[nodiscard]] inline double cluster_draw_max_extent(double mesh_max_extent,
+                                                    const std::array<float, 3>& camera) noexcept {
+    const double base =
+        (mesh_max_extent > 0.0 && std::isfinite(mesh_max_extent)) ? mesh_max_extent : 0.0;
+    double max_cam = 0.0;
+    for (const float c : camera) {
+        const double a = std::abs(static_cast<double>(c));
+        if (std::isfinite(a)) {
+            max_cam = std::max(max_cam, a);
+        }
+    }
+    return base + max_cam;
 }
 
 [[nodiscard]] ClusterFixedParams
 make_cluster_fixed_params(const std::array<float, 3>& camera, float projection, float height,
-                          float near_plane, float threshold, float scale, float max_extent,
+                          float near_plane, float threshold, float scale, double max_extent,
                           std::span<const std::array<float, 4>> planes = {}) noexcept;
 
 [[nodiscard]] bool cluster_group_fine(const std::array<float, 3>& center, float radius, float error,

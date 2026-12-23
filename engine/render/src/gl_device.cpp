@@ -949,6 +949,7 @@ public:
         if (auto checked = validate_cluster_mesh_desc(desc); !checked) {
             return checked.error();
         }
+        const Bounds bounds = resolve_cluster_mesh_bounds(desc);
         GlClusterMesh mesh{
             .vertices = 0,
             .indices = {desc.indices.begin(), desc.indices.end()},
@@ -956,8 +957,8 @@ public:
             .clusters = pack_cluster_descs(desc.clusters),
             .group_count = static_cast<std::uint32_t>(desc.groups.size()),
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
-            .bounds = {.low = desc.low, .high = desc.high},
-            .max_extent = cluster_mesh_max_extent(desc),
+            .bounds = bounds,
+            .max_extent = cluster_mesh_max_extent(desc, bounds),
         };
         make_current();
         gl_.gen_buffers(1, &mesh.vertices);
@@ -1028,8 +1029,7 @@ public:
         if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided) {
             effective.enable_culling = false;
         }
-        const float max_extent = cluster_draw_max_extent(data.max_extent, data.bounds.low,
-                                                         data.bounds.high, effective.camera);
+        const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
         const auto capacity = static_cast<std::uint32_t>(data.indices.size());
         const bool want_cut = shadows == ShadowCasting::On && effective.enable_culling;
         const std::uint32_t vis_base = want_cut ? capacity : 0U;
@@ -1038,21 +1038,36 @@ public:
                                        0U, want_cut, max_extent, effective);
         const ClusterCullOutput culled =
             cull_clusters(data.groups, data.clusters, data.indices, uniforms);
-        stats_.clusters_drawn += culled.clusters_drawn;
-        stats_.clusters_culled += culled.clusters_culled;
 
         const bool any_culled = culled.clusters_culled > 0U;
         const bool has_vis = culled.vis_args[0] > 0U;
         const bool has_cut = any_culled && shadows == ShadowCasting::On && culled.cut_args[0] > 0U;
         if (!has_vis && !has_cut) {
+            stats_.clusters_drawn += culled.clusters_drawn;
+            stats_.clusters_culled += culled.clusters_culled;
             return {};
         }
         make_current();
         if (auto ready = prepare_mesh_state(material); !ready) {
             return ready;
         }
-        const auto push_draw = [&](std::uint32_t base, std::uint32_t count,
-                                   ShadowCasting draw_shadows) -> Result<void> {
+        struct StagedClusterDraw {
+            GlClusterBatch owned;
+            MeshBatch batch;
+            ShadowCasting draw_shadows = ShadowCasting::Off;
+            std::uint32_t count = 0;
+        };
+        std::vector<StagedClusterDraw> staged;
+        staged.reserve(2);
+        const auto release_staged = [&] {
+            for (const StagedClusterDraw& s : staged) {
+                gl_.delete_vertex_arrays(1, &s.owned.vertex_array);
+                gl_.delete_buffers(1, &s.owned.indices);
+            }
+            staged.clear();
+        };
+        const auto stage_draw = [&](std::uint32_t base, std::uint32_t count,
+                                    ShadowCasting draw_shadows) -> Result<void> {
             GlClusterBatch owned;
             gl_.gen_vertex_arrays(1, &owned.vertex_array);
             gl_.gen_buffers(1, &owned.indices);
@@ -1067,6 +1082,7 @@ public:
             if (auto checked = check_errors("preparing a cluster draw"); !checked) {
                 gl_.delete_vertex_arrays(1, &owned.vertex_array);
                 gl_.delete_buffers(1, &owned.indices);
+                release_staged();
                 return checked;
             }
             MeshBatch batch{.vertex_array = owned.vertex_array,
@@ -1074,21 +1090,12 @@ public:
                             .range = {.first = 0, .count = count},
                             .units = {}};
             fill_mesh_batch(material, batch);
-            frame_cluster_batches_.push_back(owned);
-            mesh_draws_.push_back({.mesh = MeshId::None,
-                                   .transform = transform,
-                                   .material = material,
-                                   .layers = layers,
-                                   .shadows = draw_shadows,
-                                   .previous = previous.value_or(transform),
-                                   .lod = 0});
-            mesh_batches_.push_back(batch);
-            ++stats_.draws;
-            stats_.triangles += std::uint64_t{count / 3};
+            staged.push_back(
+                {.owned = owned, .batch = batch, .draw_shadows = draw_shadows, .count = count});
             return {};
         };
         if (has_vis) {
-            if (auto pushed = push_draw(
+            if (auto pushed = stage_draw(
                     vis_base, culled.vis_args[0],
                     (any_culled && shadows == ShadowCasting::On) ? ShadowCasting::Off : shadows);
                 !pushed) {
@@ -1096,11 +1103,26 @@ public:
             }
         }
         if (has_cut) {
-            if (auto pushed = push_draw(0U, culled.cut_args[0], ShadowCasting::ShadowsOnly);
+            if (auto pushed = stage_draw(0U, culled.cut_args[0], ShadowCasting::ShadowsOnly);
                 !pushed) {
                 return pushed;
             }
         }
+        for (const StagedClusterDraw& s : staged) {
+            frame_cluster_batches_.push_back(s.owned);
+            mesh_draws_.push_back({.mesh = MeshId::None,
+                                   .transform = transform,
+                                   .material = material,
+                                   .layers = layers,
+                                   .shadows = s.draw_shadows,
+                                   .previous = previous.value_or(transform),
+                                   .lod = 0});
+            mesh_batches_.push_back(s.batch);
+            ++stats_.draws;
+            stats_.triangles += std::uint64_t{s.count / 3};
+        }
+        stats_.clusters_drawn += culled.clusters_drawn;
+        stats_.clusters_culled += culled.clusters_culled;
         return {};
     }
 
@@ -1685,7 +1707,7 @@ private:
         std::uint32_t group_count = 0;
         std::uint32_t cluster_count = 0;
         Bounds bounds;
-        float max_extent = 0.0F;
+        double max_extent = 0.0;
     };
 
     struct GlClusterBatch {

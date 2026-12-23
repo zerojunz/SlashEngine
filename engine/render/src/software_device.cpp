@@ -111,7 +111,7 @@ struct SoftwareClusterMesh {
     std::uint32_t group_count = 0;
     std::uint32_t cluster_count = 0;
     detail::Bounds bounds;
-    float max_extent = 0.0F;
+    double max_extent = 0.0;
 };
 
 struct ClipVertex {
@@ -605,6 +605,7 @@ public:
         if (auto checked = detail::validate_cluster_mesh_desc(desc); !checked) {
             return checked.error();
         }
+        const detail::Bounds bounds = detail::resolve_cluster_mesh_bounds(desc);
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_[id] = SoftwareClusterMesh{
             .vertices =
@@ -614,22 +615,13 @@ public:
             .clusters = detail::pack_cluster_descs(desc.clusters),
             .group_count = static_cast<std::uint32_t>(desc.groups.size()),
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
-            .bounds = {.low = desc.low, .high = desc.high},
-            .max_extent = detail::cluster_mesh_max_extent(desc),
+            .bounds = bounds,
+            .max_extent = detail::cluster_mesh_max_extent(desc, bounds),
         };
         return id;
     }
 
-    void destroy_cluster_mesh(ClusterMeshId mesh) override {
-        const auto it = cluster_meshes_.find(mesh);
-        if (it == cluster_meshes_.end()) {
-            return;
-        }
-        if (in_frame_) {
-            retired_cluster_meshes_[mesh] = std::move(it->second);
-        }
-        cluster_meshes_.erase(it);
-    }
+    void destroy_cluster_mesh(ClusterMeshId mesh) override { cluster_meshes_.erase(mesh); }
 
     Result<void> draw_cluster_mesh(ClusterMeshId mesh, const Mat4& transform,
                                    const Material3D& material, const ClusterDrawView& view,
@@ -670,8 +662,7 @@ public:
         if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided) {
             effective.enable_culling = false;
         }
-        const float max_extent = detail::cluster_draw_max_extent(
-            data.max_extent, data.bounds.low, data.bounds.high, effective.camera);
+        const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
         const auto capacity = static_cast<std::uint32_t>(data.indices.size());
         const bool want_cut = shadows == ShadowCasting::On && effective.enable_culling;
         const std::uint32_t vis_base = want_cut ? capacity : 0U;
@@ -920,6 +911,17 @@ public:
             return detail::no_frame("end_frame");
         }
         in_frame_ = false;
+        struct FrameCleanup {
+            SoftwareDevice* self;
+            ~FrameCleanup() {
+                self->retired_.clear();
+                self->retired_shaders_.clear();
+                self->retired_meshes_.clear();
+                self->frame_cluster_meshes_.clear();
+                self->next_frame_cluster_mesh_ = 0U;
+                self->mesh_draws_.clear();
+            }
+        } cleanup{this};
         if (frame_.scene && frame_.scene->capture) {
             draw_capture(*frame_.scene, *frame_.scene->capture);
             return {};
@@ -1036,13 +1038,6 @@ public:
                 }
             }
         }
-        retired_.clear();
-        retired_shaders_.clear();
-        retired_meshes_.clear();
-        retired_cluster_meshes_.clear();
-        frame_cluster_meshes_.clear();
-        next_frame_cluster_mesh_ = 0U;
-        mesh_draws_.clear();
         return {};
     }
 
@@ -3815,7 +3810,6 @@ private:
     std::uint32_t next_frame_cluster_mesh_ = 0;
     std::uint32_t next_mesh_ = 1;
     std::unordered_map<ClusterMeshId, SoftwareClusterMesh> cluster_meshes_;
-    std::unordered_map<ClusterMeshId, SoftwareClusterMesh> retired_cluster_meshes_;
     std::uint32_t next_cluster_mesh_ = 1;
     std::vector<detail::MeshDraw> mesh_draws_;
     std::optional<detail::RadianceKey> radiance_key_;

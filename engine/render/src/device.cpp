@@ -915,6 +915,7 @@ public:
         if (auto checked = detail::validate_cluster_mesh_desc(desc); !checked) {
             return checked.error();
         }
+        const detail::Bounds bounds = detail::resolve_cluster_mesh_bounds(desc);
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_[id] = ClusterMeshData{
             .groups = detail::pack_cluster_groups(desc.groups),
@@ -922,9 +923,9 @@ public:
             .indices = {desc.indices.begin(), desc.indices.end()},
             .group_count = static_cast<std::uint32_t>(desc.groups.size()),
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
-            .low = desc.low,
-            .high = desc.high,
-            .max_extent = detail::cluster_mesh_max_extent(desc),
+            .low = bounds.low,
+            .high = bounds.high,
+            .max_extent = detail::cluster_mesh_max_extent(desc, bounds),
         };
         return id;
     }
@@ -970,8 +971,7 @@ public:
         if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided) {
             effective.enable_culling = false;
         }
-        const float max_extent =
-            detail::cluster_draw_max_extent(data.max_extent, data.low, data.high, effective.camera);
+        const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
         const detail::ClusterCullUniforms uniforms = detail::make_cluster_cull_uniforms(
             data.group_count, data.cluster_count, static_cast<std::uint32_t>(data.indices.size()),
             0U, 0U, 0U, false, max_extent, effective);
@@ -1229,7 +1229,7 @@ private:
         std::uint32_t cluster_count = 0;
         std::array<float, 3> low{};
         std::array<float, 3> high{};
-        float max_extent = 0.0F;
+        double max_extent = 0.0;
     };
     std::unordered_map<ClusterMeshId, ClusterMeshData> cluster_meshes_;
     std::uint32_t next_cluster_mesh_ = 1;

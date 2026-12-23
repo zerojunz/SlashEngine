@@ -16,6 +16,7 @@ namespace slash::render {
 
 namespace {
 
+constexpr float kMaxQuantCoord = 134217728.0F;
 constexpr float kMaxQFloat = 536870912.0F;
 constexpr std::uint32_t kMaxQ = 536870912U;
 constexpr float kRootError = 3.4e38F;
@@ -40,22 +41,28 @@ ClusterU64 i64_to_u64(std::int64_t value) noexcept {
 }
 
 std::uint32_t choose_plane_qp(std::span<const std::array<float, 4>> planes, float scale) noexcept {
-    float max_n = 0.0F;
+    double max_n = 0.0;
     const double inv_scale = scale > 0.0F ? 1.0 / static_cast<double>(scale) : 1.0;
     for (std::size_t p = 0; p < planes.size() && p < 6; ++p) {
+        double plane_max = 0.0;
+        bool valid = true;
         for (std::size_t i = 0; i < 3; ++i) {
-            const float n =
-                static_cast<float>(std::abs(static_cast<double>(planes[p][i]) * inv_scale));
-            if (std::isfinite(n)) {
-                max_n = std::max(max_n, n);
+            const double n = std::abs(static_cast<double>(planes[p][i]) * inv_scale);
+            if (!std::isfinite(n)) {
+                valid = false;
+                break;
             }
+            plane_max = std::max(plane_max, n);
+        }
+        if (valid && plane_max <= 16384.0) {
+            max_n = std::max(max_n, plane_max);
         }
     }
-    if (max_n <= 1.0F) {
+    if (max_n <= 1.0) {
         return 16384U;
     }
     int exp = 0;
-    (void)std::frexp(static_cast<double>(max_n), &exp);
+    (void)std::frexp(max_n, &exp);
     const int shift = std::clamp(14 - exp, 0, 14);
     return 1U << static_cast<std::uint32_t>(shift);
 }
@@ -117,6 +124,7 @@ bool cluster_culled_words(std::span<const std::uint32_t> clusters, std::uint32_t
             .normal_q = {u.planes.at(p).normal_q[0], u.planes.at(p).normal_q[1],
                          u.planes.at(p).normal_q[2]},
             .offset_q = {.lo = u.planes.at(p).offset_q[0], .hi = u.planes.at(p).offset_q[1]},
+            .err_q = {.lo = u.planes.at(p).offset_q[2], .hi = u.planes.at(p).offset_q[3]},
         };
     }
     return cluster_sphere_cone_culled(center, radius, apex, axis, cutoff,
@@ -128,7 +136,7 @@ bool cluster_culled_words(std::span<const std::uint32_t> clusters, std::uint32_t
 
 ClusterFixedParams
 make_cluster_fixed_params(const std::array<float, 3>& /*camera*/, float projection, float height,
-                          float near_plane, float threshold, float scale, float max_extent,
+                          float near_plane, float threshold, float scale, double max_extent,
                           std::span<const std::array<float, 4>> planes) noexcept {
     ClusterFixedParams params;
     params.k = (projection * 0.5F) * height;
@@ -139,28 +147,63 @@ make_cluster_fixed_params(const std::array<float, 3>& /*camera*/, float projecti
     params.quant_scale = choose_cluster_quant_scale(max_extent);
     params.error_to_dist_q = params.error_to_dist * params.quant_scale;
     const std::size_t count = std::min<std::size_t>(planes.size(), 6);
-    params.plane_count = static_cast<std::uint32_t>(count);
-    if (count > 0 && scale > 0.0F) {
+    if (count > 0 && scale > 0.0F && std::isfinite(scale)) {
         params.plane_qp = choose_plane_qp(planes.first(count), scale);
-        const auto qp_f = static_cast<float>(params.plane_qp);
         const double qp_d = static_cast<double>(params.plane_qp);
         const double qs_d = static_cast<double>(params.quant_scale);
         const double inv_scale = 1.0 / static_cast<double>(scale);
+        const double c_max_q =
+            (max_extent > 0.0 && std::isfinite(max_extent))
+                ? std::min(max_extent * qs_d, static_cast<double>(kMaxQuantCoord))
+                : static_cast<double>(kMaxQuantCoord);
+        std::uint32_t out_count = 0;
         for (std::size_t p = 0; p < count; ++p) {
             const std::array<float, 4>& plane = planes[p];
-            PackedClusterPlane& dst = params.planes.at(p);
+            if (!finite4(plane)) {
+                continue;
+            }
+            std::array<std::int32_t, 3> n_q{};
+            double delta_n_sum = 0.0;
+            double abs_n_sum = 0.0;
+            bool skip = false;
             for (std::size_t i = 0; i < 3; ++i) {
-                const auto scaled =
-                    static_cast<float>(static_cast<double>(plane.at(i)) * inv_scale);
-                const float qv = std::clamp(scaled * qp_f, -32768.0F, 32768.0F);
-                dst.normal_q.at(i) = std::isfinite(qv) ? static_cast<std::int32_t>(qv) : 0;
+                const double scaled = static_cast<double>(plane.at(i)) * inv_scale;
+                const double qv_d = scaled * qp_d;
+                const double qv_r = std::round(qv_d);
+                if (!std::isfinite(qv_r) || std::abs(qv_r) > 32767.0) {
+                    skip = true;
+                    break;
+                }
+                n_q.at(i) = static_cast<std::int32_t>(qv_r);
+                delta_n_sum += std::abs(qv_d - qv_r);
+                abs_n_sum += std::abs(qv_r);
+            }
+            if (skip) {
+                continue;
             }
             const double w_scaled = static_cast<double>(plane[3]) * inv_scale;
-            const double w_q =
-                std::clamp(w_scaled * qp_d * qs_d, -kMaxPlaneOffsetQ64, kMaxPlaneOffsetQ64);
-            const std::int64_t w_i64 = std::isfinite(w_q) ? static_cast<std::int64_t>(w_q) : 0;
-            dst.offset_q = i64_to_u64(w_i64);
+            if (!std::isfinite(w_scaled)) {
+                continue;
+            }
+            const double w_raw = w_scaled * qp_d * qs_d;
+            if (!std::isfinite(w_raw)) {
+                continue;
+            }
+            const double w_q = std::clamp(w_raw, -kMaxPlaneOffsetQ64, kMaxPlaneOffsetQ64);
+            const auto w_i64 = static_cast<std::int64_t>(w_q);
+            const double err_d = (delta_n_sum * c_max_q) + abs_n_sum + 1.0 + qp_d;
+            if (!std::isfinite(err_d) || err_d > kMaxPlaneOffsetQ64) {
+                continue;
+            }
+            const auto err_u64 = static_cast<std::uint64_t>(std::max(std::ceil(err_d), 0.0));
+            params.planes.at(out_count++) = {
+                .normal_q = n_q,
+                .offset_q = i64_to_u64(w_i64),
+                .err_q = {.lo = static_cast<std::uint32_t>(err_u64 & 0xFFFFFFFFULL),
+                          .hi = static_cast<std::uint32_t>(err_u64 >> 32U)},
+            };
         }
+        params.plane_count = out_count;
     }
     return params;
 }
@@ -212,22 +255,31 @@ bool cluster_sphere_cone_culled(const std::array<float, 3>& center, float radius
                                 const ClusterFixedParams& params, bool cull_back_faces) noexcept {
     if (params.plane_count > 0 && params.scale > 0.0F) {
         const float q = params.quant_scale;
-        const std::int32_t qcx = cluster_quant_i32(center[0], q);
-        const std::int32_t qcy = cluster_quant_i32(center[1], q);
-        const std::int32_t qcz = cluster_quant_i32(center[2], q);
+        const float sx = center[0] * q;
+        const float sy = center[1] * q;
+        const float sz = center[2] * q;
         const float rq_f = std::max(radius, 0.0F) * q;
-        const std::uint32_t rad_q =
-            !(rq_f <= kMaxQFloat) ? kMaxQ : static_cast<std::uint32_t>(rq_f);
-        const ClusterU64 neg_rad_q64 = cluster_u64_neg(cluster_u64_mul(rad_q, params.plane_qp));
-        const std::uint32_t count = std::min(params.plane_count, 6U);
-        for (std::uint32_t p = 0; p < count; ++p) {
-            const PackedClusterPlane& plane = params.planes.at(p);
-            const ClusterU64 dot_q64 = cluster_u64_add(
-                cluster_u64_add(cluster_i64_mul(plane.normal_q[0], qcx),
-                                cluster_i64_mul(plane.normal_q[1], qcy)),
-                cluster_u64_add(cluster_i64_mul(plane.normal_q[2], qcz), plane.offset_q));
-            if (cluster_i64_lt(dot_q64, neg_rad_q64)) {
-                return true;
+        const bool coords_ok = (std::abs(sx) <= kMaxQuantCoord) &&
+                               (std::abs(sy) <= kMaxQuantCoord) &&
+                               (std::abs(sz) <= kMaxQuantCoord) && (rq_f <= kMaxQFloat);
+        if (coords_ok) {
+            const auto qcx = static_cast<std::int32_t>(sx);
+            const auto qcy = static_cast<std::int32_t>(sy);
+            const auto qcz = static_cast<std::int32_t>(sz);
+            const auto rad_q = static_cast<std::uint32_t>(rq_f);
+            const ClusterU64 base_rad_q64 = cluster_u64_mul(rad_q, params.plane_qp);
+            const std::uint32_t count = std::min(params.plane_count, 6U);
+            for (std::uint32_t p = 0; p < count; ++p) {
+                const PackedClusterPlane& plane = params.planes.at(p);
+                const ClusterU64 dot_q64 = cluster_u64_add(
+                    cluster_u64_add(cluster_i64_mul(plane.normal_q[0], qcx),
+                                    cluster_i64_mul(plane.normal_q[1], qcy)),
+                    cluster_u64_add(cluster_i64_mul(plane.normal_q[2], qcz), plane.offset_q));
+                const ClusterU64 neg_thresh_q64 =
+                    cluster_u64_neg(cluster_u64_add(base_rad_q64, plane.err_q));
+                if (cluster_i64_lt(dot_q64, neg_thresh_q64)) {
+                    return true;
+                }
             }
         }
     }
@@ -246,32 +298,26 @@ bool cluster_sphere_cone_culled(const std::array<float, 3>& center, float radius
     const std::uint32_t ufz = cluster_abs_u32(fz);
     std::uint32_t m = std::max(ufx, std::max(ufy, ufz));
     std::uint32_t sh = 0;
-    if (m > 0x007FFFFFU) {
-        m >>= 8U;
-        sh += 8U;
-    }
-    if (m > 0x0007FFFFU) {
-        m >>= 4U;
-        sh += 4U;
-    }
-    if (m > 0x0001FFFFU) {
-        m >>= 2U;
-        sh += 2U;
-    }
-    if (m > 0x0000FFFFU) {
-        m >>= 1U;
-        sh += 1U;
-    }
-    if (m > 0x00007FFFU) {
-        m >>= 1U;
-        sh += 1U;
-    }
+    std::uint32_t s = (m >= 0x00400000U) ? 8U : 0U;
+    m >>= s;
+    sh += s;
+    s = (m >= 0x00040000U) ? 4U : 0U;
+    m >>= s;
+    sh += s;
+    s = (m >= 0x00010000U) ? 2U : 0U;
+    m >>= s;
+    sh += s;
+    s = (m >= 0x00008000U) ? 1U : 0U;
+    sh += s;
+    const std::uint32_t qfx = ufx >> sh;
+    const std::uint32_t qfy = ufy >> sh;
+    const std::uint32_t qfz = ufz >> sh;
     const std::int32_t sfx =
-        fx < 0 ? -static_cast<std::int32_t>(ufx >> sh) : static_cast<std::int32_t>(ufx >> sh);
+        fx < 0 ? -static_cast<std::int32_t>(qfx) : static_cast<std::int32_t>(qfx);
     const std::int32_t sfy =
-        fy < 0 ? -static_cast<std::int32_t>(ufy >> sh) : static_cast<std::int32_t>(ufy >> sh);
+        fy < 0 ? -static_cast<std::int32_t>(qfy) : static_cast<std::int32_t>(qfy);
     const std::int32_t sfz =
-        fz < 0 ? -static_cast<std::int32_t>(ufz >> sh) : static_cast<std::int32_t>(ufz >> sh);
+        fz < 0 ? -static_cast<std::int32_t>(qfz) : static_cast<std::int32_t>(qfz);
     const auto ax =
         static_cast<std::int32_t>(std::clamp(cone_axis[0] * 16384.0F, -16384.0F, 16384.0F));
     const auto ay =
@@ -280,9 +326,10 @@ bool cluster_sphere_cone_culled(const std::array<float, 3>& center, float radius
         static_cast<std::int32_t>(std::clamp(cone_axis[2] * 16384.0F, -16384.0F, 16384.0F));
     const auto cut_q =
         static_cast<std::int32_t>(std::clamp(cone_cutoff * 16384.0F, -16384.0F, 16384.0F));
-    const auto len_sq = static_cast<std::uint32_t>((sfx * sfx) + (sfy * sfy) + (sfz * sfz));
+    const std::uint32_t len_sq = (qfx * qfx) + (qfy * qfy) + (qfz * qfz);
     const std::int32_t d = (sfx * ax) + (sfy * ay) + (sfz * az);
-    const auto cut_sq = static_cast<std::uint32_t>(cut_q * cut_q);
+    const std::uint32_t ucut = cluster_abs_u32(cut_q);
+    const std::uint32_t cut_sq = ucut * ucut;
     const ClusterU64 rhs = cluster_u64_mul(cut_sq, len_sq);
     if (cut_q >= 0) {
         if (d < 0) {
@@ -322,8 +369,29 @@ Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc) {
     if (auto checked = check_mesh(desc.vertices, desc.indices, {}); !checked) {
         return checked;
     }
+    const auto max_u32 = static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max());
+    const std::uint64_t group_count = desc.groups.size();
+    const std::uint64_t cluster_count = desc.clusters.size();
+    if (group_count > max_u32 / kClusterGroupWords) {
+        return make_error(ErrorCode::InvalidArgument, "a cluster mesh has too many groups");
+    }
+    if (cluster_count > max_u32 / kClusterDescWords) {
+        return make_error(ErrorCode::InvalidArgument, "a cluster mesh has too many clusters");
+    }
+    const std::uint64_t scratch_words =
+        (2ULL * kClusterArgsWords) + group_count + (4ULL * cluster_count);
+    if (scratch_words > max_u32) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a cluster mesh's scratch buffer exceeds 32-bit indexing");
+    }
     if (!finite3(desc.low) || !finite3(desc.high)) {
         return make_error(ErrorCode::InvalidArgument, "a cluster mesh's bounds are finite");
+    }
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (desc.low.at(i) > desc.high.at(i)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a cluster mesh's bounds low must not exceed high");
+        }
     }
     for (std::size_t g = 0; g < desc.groups.size(); ++g) {
         const ClusterGroupDesc& group = desc.groups[g];
@@ -333,6 +401,9 @@ Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc) {
                               "cluster group " + std::to_string(g) + " has invalid bounds");
         }
     }
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
+    ranges.reserve(desc.clusters.size());
+    std::uint64_t total_indices = 0;
     for (std::size_t c = 0; c < desc.clusters.size(); ++c) {
         const ClusterDesc& cluster = desc.clusters[c];
         if (cluster.first_index > desc.indices.size() ||
@@ -357,6 +428,21 @@ Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc) {
             return make_error(ErrorCode::InvalidArgument,
                               "cluster " + std::to_string(c) + " has invalid bounds or cone");
         }
+        total_indices += cluster.index_count;
+        if (total_indices > desc.indices.size()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "cluster index counts exceed the mesh index buffer");
+        }
+        if (cluster.index_count > 0) {
+            const std::uint64_t start = cluster.first_index;
+            ranges.emplace_back(start, start + cluster.index_count);
+        }
+    }
+    std::ranges::sort(ranges);
+    for (std::size_t i = 1; i < ranges.size(); ++i) {
+        if (ranges[i].first < ranges[i - 1].second) {
+            return make_error(ErrorCode::InvalidArgument, "cluster index ranges must not overlap");
+        }
     }
     return {};
 }
@@ -379,39 +465,37 @@ Result<void> check_cluster_draw_view(const ClusterDrawView& view) {
     return {};
 }
 
-float cluster_mesh_max_extent(const ClusterMeshDesc& desc) noexcept {
-    float extent = 0.0F;
-    const auto grow = [&](const std::array<float, 3>& p, float pad = 0.0F) {
+Bounds resolve_cluster_mesh_bounds(const ClusterMeshDesc& desc) noexcept {
+    Bounds bounds = mesh_bounds(desc.vertices);
+    const std::array<float, 3> zero{};
+    if (desc.low != zero || desc.high != zero) {
         for (std::size_t i = 0; i < 3; ++i) {
-            const float v = std::abs(p.at(i)) + pad;
+            bounds.low.at(i) = std::min(bounds.low.at(i), desc.low.at(i));
+            bounds.high.at(i) = std::max(bounds.high.at(i), desc.high.at(i));
+        }
+    }
+    return bounds;
+}
+
+double cluster_mesh_max_extent(const ClusterMeshDesc& desc, const Bounds& bounds) noexcept {
+    double extent = 0.0;
+    const auto grow = [&](const std::array<float, 3>& p, float pad = 0.0F) {
+        const double pad_d = std::max(static_cast<double>(pad), 0.0);
+        for (std::size_t i = 0; i < 3; ++i) {
+            const double v = std::abs(static_cast<double>(p.at(i))) + pad_d;
             if (std::isfinite(v)) {
                 extent = std::max(extent, v);
             }
         }
     };
-    grow(desc.low);
-    grow(desc.high);
+    grow(bounds.low);
+    grow(bounds.high);
     for (const ClusterGroupDesc& group : desc.groups) {
-        grow(group.center, std::max(group.radius, 0.0F));
+        grow(group.center, group.radius);
     }
     for (const ClusterDesc& cluster : desc.clusters) {
-        grow(cluster.center, std::max(cluster.radius, 0.0F));
+        grow(cluster.center, cluster.radius);
         grow(cluster.cone_apex);
-    }
-    return extent;
-}
-
-float cluster_draw_max_extent(float mesh_max_extent, const std::array<float, 3>& low,
-                              const std::array<float, 3>& high,
-                              const std::array<float, 3>& camera) noexcept {
-    float extent = mesh_max_extent;
-    for (std::size_t i = 0; i < 3; ++i) {
-        extent = std::max(extent, std::abs(low.at(i)));
-        extent = std::max(extent, std::abs(high.at(i)));
-        extent = std::max(extent, std::abs(low.at(i) - camera.at(i)));
-        extent = std::max(extent, std::abs(high.at(i) - camera.at(i)));
-        extent = std::max(extent, std::abs(camera.at(i)));
-        extent = std::max(extent, mesh_max_extent + std::abs(camera.at(i)));
     }
     return extent;
 }
@@ -460,7 +544,7 @@ ClusterCullUniforms
 make_cluster_cull_uniforms(std::uint32_t group_count, std::uint32_t cluster_count,
                            std::uint32_t output_index_capacity, std::uint32_t cut_index_base,
                            std::uint32_t vis_index_base, std::uint32_t scratch_base, bool write_cut,
-                           float max_extent, const ClusterDrawView& view) noexcept {
+                           double max_extent, const ClusterDrawView& view) noexcept {
     const std::uint32_t active_planes = view.enable_culling ? std::min(view.plane_count, 6U) : 0U;
     const ClusterFixedParams params = make_cluster_fixed_params(
         view.camera, view.projection, view.height, view.near, view.threshold, view.scale,
@@ -487,7 +571,8 @@ make_cluster_cull_uniforms(std::uint32_t group_count, std::uint32_t cluster_coun
         out.planes.at(p) = {
             .normal_q = {params.planes.at(p).normal_q[0], params.planes.at(p).normal_q[1],
                          params.planes.at(p).normal_q[2], 0},
-            .offset_q = {params.planes.at(p).offset_q.lo, params.planes.at(p).offset_q.hi, 0U, 0U},
+            .offset_q = {params.planes.at(p).offset_q.lo, params.planes.at(p).offset_q.hi,
+                         params.planes.at(p).err_q.lo, params.planes.at(p).err_q.hi},
         };
     }
     return out;
@@ -553,19 +638,23 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
         }
     }
 
-    std::uint32_t cut_total = 0U;
-    std::uint32_t vis_total = 0U;
+    std::uint64_t cut_total = 0U;
+    std::uint64_t vis_total = 0U;
     for (std::uint32_t c = 0; c < cluster_count; ++c) {
         const std::uint32_t cc = result.scratch.at(cut_counts_at + c);
         const std::uint32_t vc = result.scratch.at(vis_counts_at + c);
-        result.scratch.at(cut_offsets_at + c) = cc > 0U ? cut_total : kClusterInvalidOffset;
-        result.scratch.at(vis_offsets_at + c) = vc > 0U ? vis_total : kClusterInvalidOffset;
+        result.scratch.at(cut_offsets_at + c) = (cc > 0U && cut_total < kClusterInvalidOffset)
+                                                    ? static_cast<std::uint32_t>(cut_total)
+                                                    : kClusterInvalidOffset;
+        result.scratch.at(vis_offsets_at + c) = (vc > 0U && vis_total < kClusterInvalidOffset)
+                                                    ? static_cast<std::uint32_t>(vis_total)
+                                                    : kClusterInvalidOffset;
         cut_total += cc;
         vis_total += vc;
     }
 
-    const std::uint32_t drawn_cut = std::min(cut_total, capacity);
-    const std::uint32_t drawn_vis = std::min(vis_total, capacity);
+    const auto drawn_cut = static_cast<std::uint32_t>(std::min<std::uint64_t>(cut_total, capacity));
+    const auto drawn_vis = static_cast<std::uint32_t>(std::min<std::uint64_t>(vis_total, capacity));
     result.cut_args = {drawn_cut, drawn_cut > 0U ? 1U : 0U, cut_index_base, 0U, 0U};
     result.vis_args = {drawn_vis, drawn_vis > 0U ? 1U : 0U, vis_index_base, 0U, 0U};
     for (std::uint32_t k = 0; k < kClusterArgsWords; ++k) {
@@ -584,22 +673,20 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
         const std::uint32_t count = clusters[at + 1];
         if (write_cut) {
             const std::uint32_t off = result.scratch.at(cut_offsets_at + c);
-            if (off != kClusterInvalidOffset) {
-                for (std::uint32_t k = 0; k < count; ++k) {
-                    if (off + k < capacity) {
-                        result.out_indices.at(static_cast<std::size_t>(cut_index_base) + off + k) =
-                            src_indices[static_cast<std::size_t>(first) + k];
-                    }
+            if (off != kClusterInvalidOffset && off < capacity) {
+                const std::uint32_t limit = std::min(count, capacity - off);
+                for (std::uint32_t k = 0; k < limit; ++k) {
+                    result.out_indices.at(static_cast<std::size_t>(cut_index_base) + off + k) =
+                        src_indices[static_cast<std::size_t>(first) + k];
                 }
             }
         }
         const std::uint32_t voff = result.scratch.at(vis_offsets_at + c);
-        if (voff != kClusterInvalidOffset) {
-            for (std::uint32_t k = 0; k < count; ++k) {
-                if (voff + k < capacity) {
-                    result.out_indices.at(static_cast<std::size_t>(vis_index_base) + voff + k) =
-                        src_indices[static_cast<std::size_t>(first) + k];
-                }
+        if (voff != kClusterInvalidOffset && voff < capacity) {
+            const std::uint32_t limit = std::min(count, capacity - voff);
+            for (std::uint32_t k = 0; k < limit; ++k) {
+                result.out_indices.at(static_cast<std::size_t>(vis_index_base) + voff + k) =
+                    src_indices[static_cast<std::size_t>(first) + k];
             }
         }
     }

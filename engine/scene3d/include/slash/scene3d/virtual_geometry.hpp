@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slash/core/math.hpp"
+#include "slash/render/cluster_cull.hpp"
 #include "slash/scene3d/model.hpp"
 
 #include <array>
@@ -70,6 +71,18 @@ struct ClusterCulling {
     std::vector<std::array<float, 4>> planes;
     bool back_faces = false;
 };
+
+struct ClusterCullParams {
+    std::array<float, 3> camera{};
+    std::vector<render::ClusterFixedParams> batches;
+    bool back_faces = false;
+};
+
+[[nodiscard]] ClusterCullParams prepare_cluster_culling(const ClusterHierarchy& hierarchy,
+                                                        const ClusterView& view,
+                                                        const ClusterCulling& culling);
+
+[[nodiscard]] bool cluster_culled(const Cluster& cluster, const ClusterCullParams& params);
 
 [[nodiscard]] bool cluster_culled(const Cluster& cluster, const ClusterView& view,
                                   const ClusterCulling& culling);

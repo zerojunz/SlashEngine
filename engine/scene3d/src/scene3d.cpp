@@ -5814,12 +5814,13 @@ void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_vi
                               (m[8] * ((m[1] * m[6]) - (m[5] * m[2])));
     culling.back_faces = draw.material.cull == render::CullMode::Back && determinant > 0.0F;
 
+    const ClusterCullParams cull_params = prepare_cluster_culling(hierarchy, cluster_view, culling);
     std::vector<std::uint32_t> seen;
     seen.reserve(cut.clusters.size());
     std::unordered_map<std::uint32_t, std::uint64_t> timeouts;
     for (const std::uint32_t c : cut.clusters) {
         const Cluster& cluster = hierarchy.clusters.at(c);
-        if (cluster_culled(cluster, cluster_view, culling)) {
+        if (cluster_culled(cluster, cull_params)) {
             continue;
         }
         if (!occlusion_buffer_.empty() && !cut.ignore_occlusion) {

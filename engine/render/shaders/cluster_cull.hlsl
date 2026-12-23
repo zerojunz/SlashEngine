@@ -150,19 +150,27 @@ bool cluster_culled(uint c, bool cull_back_faces) {
     uint plane_count = plane_info.x;
     if (plane_count > 0u && view_extra.y > 0.0) {
         float q = camera.w;
-        int qcx = quant_i32(cx, q);
-        int qcy = quant_i32(cy, q);
-        int qcz = quant_i32(cz, q);
+        float sx = cx * q;
+        float sy = cy * q;
+        float sz = cz * q;
         float rq_f = max(radius, 0.0) * q;
-        uint rad_q = !(rq_f <= kMaxQFloat) ? kMaxQ : uint(rq_f);
-        uint2 neg_rad_q64 = u64_neg(u64_mul(rad_q, plane_info.y));
-        for (uint p = 0u; p < plane_count && p < 6u; ++p) {
-            int4 n = planes[p].normal_q;
-            uint2 dot_q64 = u64_add(
-                u64_add(i64_mul(n.x, qcx), i64_mul(n.y, qcy)),
-                u64_add(i64_mul(n.z, qcz), planes[p].offset_q.xy));
-            if (i64_lt(dot_q64, neg_rad_q64)) {
-                return true;
+        bool coords_ok = (abs(sx) <= 134217728.0) && (abs(sy) <= 134217728.0) &&
+                         (abs(sz) <= 134217728.0) && (rq_f <= kMaxQFloat);
+        if (coords_ok) {
+            int qcx = int(sx);
+            int qcy = int(sy);
+            int qcz = int(sz);
+            uint rad_q = uint(rq_f);
+            uint2 base_rad_q64 = u64_mul(rad_q, plane_info.y);
+            for (uint p = 0u; p < plane_count && p < 6u; ++p) {
+                int4 n = planes[p].normal_q;
+                uint4 oq = planes[p].offset_q;
+                uint2 dot_q64 = u64_add(u64_add(i64_mul(n.x, qcx), i64_mul(n.y, qcy)),
+                                        u64_add(i64_mul(n.z, qcz), oq.xy));
+                uint2 neg_thresh_q64 = u64_neg(u64_add(base_rad_q64, oq.zw));
+                if (i64_lt(dot_q64, neg_thresh_q64)) {
+                    return true;
+                }
             }
         }
     }
@@ -188,36 +196,31 @@ bool cluster_culled(uint c, bool cull_back_faces) {
     uint ufz = abs_u32(fz);
     uint m = max(ufx, max(ufy, ufz));
     uint sh = 0u;
-    if (m > 0x007FFFFFu) {
-        m >>= 8u;
-        sh += 8u;
-    }
-    if (m > 0x0007FFFFu) {
-        m >>= 4u;
-        sh += 4u;
-    }
-    if (m > 0x0001FFFFu) {
-        m >>= 2u;
-        sh += 2u;
-    }
-    if (m > 0x0000FFFFu) {
-        m >>= 1u;
-        sh += 1u;
-    }
-    if (m > 0x00007FFFu) {
-        m >>= 1u;
-        sh += 1u;
-    }
-    int sfx = fx < 0 ? -int(ufx >> sh) : int(ufx >> sh);
-    int sfy = fy < 0 ? -int(ufy >> sh) : int(ufy >> sh);
-    int sfz = fz < 0 ? -int(ufz >> sh) : int(ufz >> sh);
+    uint s = (m >= 0x00400000u) ? 8u : 0u;
+    m >>= s;
+    sh += s;
+    s = (m >= 0x00040000u) ? 4u : 0u;
+    m >>= s;
+    sh += s;
+    s = (m >= 0x00010000u) ? 2u : 0u;
+    m >>= s;
+    sh += s;
+    s = (m >= 0x00008000u) ? 1u : 0u;
+    sh += s;
+    uint qfx = ufx >> sh;
+    uint qfy = ufy >> sh;
+    uint qfz = ufz >> sh;
+    int sfx = fx < 0 ? -int(qfx) : int(qfx);
+    int sfy = fy < 0 ? -int(qfy) : int(qfy);
+    int sfz = fz < 0 ? -int(qfz) : int(qfz);
     int ax = int(clamp(asfloat(clusters[at + 9u]) * 16384.0, -16384.0, 16384.0));
     int ay = int(clamp(asfloat(clusters[at + 10u]) * 16384.0, -16384.0, 16384.0));
     int az = int(clamp(asfloat(clusters[at + 11u]) * 16384.0, -16384.0, 16384.0));
     int cut_q = int(clamp(cutoff * 16384.0, -16384.0, 16384.0));
-    uint len_sq = uint(sfx * sfx + sfy * sfy + sfz * sfz);
+    uint len_sq = qfx * qfx + qfy * qfy + qfz * qfz;
     int d = sfx * ax + sfy * ay + sfz * az;
-    uint cut_sq = uint(cut_q * cut_q);
+    uint ucut = abs_u32(cut_q);
+    uint cut_sq = ucut * ucut;
     uint2 rhs = u64_mul(cut_sq, len_sq);
     if (cut_q >= 0) {
         if (d < 0) {
@@ -260,23 +263,34 @@ bool cluster_culled(uint c, bool cull_back_faces) {
         uint vis_carry = 0u;
         for (uint chunk = 0u; chunk < cluster_count; chunk += 64u) {
             uint c = chunk + tid;
-            uint cc = c < cluster_count ? scratch[cut_counts_at + c] : 0u;
-            uint vc = c < cluster_count ? scratch[vis_counts_at + c] : 0u;
+            bool in_chunk = c < cluster_count;
+            uint safe_c = min(c, cluster_count - 1u);
+            uint cc = 0u;
+            uint vc = 0u;
+            if (in_chunk) {
+                cc = scratch[cut_counts_at + safe_c];
+                vc = scratch[vis_counts_at + safe_c];
+            }
             gs_cut[tid] = cc;
             gs_vis[tid] = vc;
             GroupMemoryBarrierWithGroupSync();
             [unroll] for (uint off = 1u; off < 64u; off <<= 1u) {
-                uint pc = tid >= off ? gs_cut[tid - off] : 0u;
-                uint pv = tid >= off ? gs_vis[tid - off] : 0u;
+                uint src = tid - min(tid, off);
+                uint pc = 0u;
+                uint pv = 0u;
+                if (tid >= off) {
+                    pc = gs_cut[src];
+                    pv = gs_vis[src];
+                }
                 GroupMemoryBarrierWithGroupSync();
                 gs_cut[tid] += pc;
                 gs_vis[tid] += pv;
                 GroupMemoryBarrierWithGroupSync();
             }
-            if (c < cluster_count) {
-                scratch[cut_offsets_at + c] =
+            if (in_chunk) {
+                scratch[cut_offsets_at + safe_c] =
                     cc > 0u ? (cut_carry + gs_cut[tid] - cc) : kInvalidOffset;
-                scratch[vis_offsets_at + c] =
+                scratch[vis_offsets_at + safe_c] =
                     vc > 0u ? (vis_carry + gs_vis[tid] - vc) : kInvalidOffset;
             }
             cut_carry += gs_cut[63];
@@ -332,20 +346,18 @@ bool cluster_culled(uint c, bool cull_back_faces) {
             uint count = clusters[at + 1u];
             if (write_cut) {
                 uint off = scratch[cut_offsets_at + c];
-                if (off != kInvalidOffset) {
-                    for (uint k = 0u; k < count; ++k) {
-                        if (off + k < capacity) {
-                            out_indices[cut_index_base + off + k] = src_indices[first + k];
-                        }
+                if (off != kInvalidOffset && off < capacity) {
+                    uint limit = min(count, capacity - off);
+                    for (uint k = 0u; k < limit; ++k) {
+                        out_indices[cut_index_base + off + k] = src_indices[first + k];
                     }
                 }
             }
             uint voff = scratch[vis_offsets_at + c];
-            if (voff != kInvalidOffset) {
-                for (uint k = 0u; k < count; ++k) {
-                    if (voff + k < capacity) {
-                        out_indices[vis_index_base + voff + k] = src_indices[first + k];
-                    }
+            if (voff != kInvalidOffset && voff < capacity) {
+                uint limit = min(count, capacity - voff);
+                for (uint k = 0u; k < limit; ++k) {
+                    out_indices[vis_index_base + voff + k] = src_indices[first + k];
                 }
             }
         }

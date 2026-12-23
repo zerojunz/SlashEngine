@@ -202,61 +202,72 @@ float projected_error(const ClusterBounds& bounds, const ClusterView& view) {
            view.height;
 }
 
-float hierarchy_max_extent(const ClusterHierarchy& hierarchy, const ClusterView& view) {
-    float extent = 0.0F;
+double hierarchy_mesh_extent(const ClusterHierarchy& hierarchy) noexcept {
+    double extent = 0.0;
     const auto grow = [&](const Vec3f& p, float pad = 0.0F) {
-        const float px = std::abs(p.x) + pad;
-        const float py = std::abs(p.y) + pad;
-        const float pz = std::abs(p.z) + pad;
-        for (const float v : {px, py, pz}) {
-            if (std::isfinite(v)) {
-                extent = std::max(extent, v);
-            }
-        }
-        const float dx = std::abs(p.x - view.camera.x);
-        const float dy = std::abs(p.y - view.camera.y);
-        const float dz = std::abs(p.z - view.camera.z);
-        for (const float v : {dx, dy, dz}) {
+        const double pad_d = std::max(static_cast<double>(pad), 0.0);
+        for (const float c : {p.x, p.y, p.z}) {
+            const double v = std::abs(static_cast<double>(c)) + pad_d;
             if (std::isfinite(v)) {
                 extent = std::max(extent, v);
             }
         }
     };
     for (const ClusterGroup& group : hierarchy.groups) {
-        grow(group.simplified.center, std::max(group.simplified.radius, 0.0F));
+        grow(group.simplified.center, group.simplified.radius);
     }
     for (const Cluster& cluster : hierarchy.clusters) {
-        grow(cluster.bounds.center, std::max(cluster.bounds.radius, 0.0F));
+        grow(cluster.bounds.center, cluster.bounds.radius);
         grow(cluster.cone.apex);
     }
     return extent;
 }
 
-float cluster_max_extent(const Cluster& cluster, const ClusterView& view) {
-    float extent = 0.0F;
-    const float rad = std::max(cluster.bounds.radius, 0.0F);
+double cluster_mesh_extent(const Cluster& cluster) noexcept {
+    double extent = 0.0;
     const auto grow = [&](const Vec3f& p, float pad = 0.0F) {
-        const float px = std::abs(p.x) + pad;
-        const float py = std::abs(p.y) + pad;
-        const float pz = std::abs(p.z) + pad;
-        const float dx = std::abs(p.x - view.camera.x);
-        const float dy = std::abs(p.y - view.camera.y);
-        const float dz = std::abs(p.z - view.camera.z);
-        for (const float v : {px, py, pz, dx, dy, dz}) {
+        const double pad_d = std::max(static_cast<double>(pad), 0.0);
+        for (const float c : {p.x, p.y, p.z}) {
+            const double v = std::abs(static_cast<double>(c)) + pad_d;
             if (std::isfinite(v)) {
                 extent = std::max(extent, v);
             }
         }
     };
-    grow(cluster.bounds.center, rad);
+    grow(cluster.bounds.center, cluster.bounds.radius);
     grow(cluster.cone.apex);
     return extent;
+}
+
+ClusterCullParams prepare_culling_with_extent(double mesh_extent, const ClusterView& view,
+                                              const ClusterCulling& culling) {
+    ClusterCullParams out;
+    out.camera = {view.camera.x, view.camera.y, view.camera.z};
+    out.back_faces = culling.back_faces;
+    const double max_extent = render::cluster_draw_max_extent(mesh_extent, out.camera);
+    if (culling.planes.empty()) {
+        if (culling.back_faces) {
+            out.batches.push_back(render::make_cluster_fixed_params(
+                out.camera, view.projection, view.height, view.near, view.threshold, view.scale,
+                max_extent));
+        }
+        return out;
+    }
+    out.batches.reserve((culling.planes.size() + 5) / 6);
+    for (std::size_t first = 0; first < culling.planes.size(); first += 6) {
+        const std::size_t count = std::min<std::size_t>(6, culling.planes.size() - first);
+        out.batches.push_back(render::make_cluster_fixed_params(
+            out.camera, view.projection, view.height, view.near, view.threshold, view.scale,
+            max_extent, std::span(culling.planes).subspan(first, count)));
+    }
+    return out;
 }
 
 std::vector<std::uint32_t> select_clusters(const ClusterHierarchy& hierarchy,
                                            const ClusterView& view) {
     const std::array<float, 3> camera{view.camera.x, view.camera.y, view.camera.z};
-    const float max_extent = hierarchy_max_extent(hierarchy, view);
+    const double max_extent =
+        render::cluster_draw_max_extent(hierarchy_mesh_extent(hierarchy), camera);
     const render::ClusterFixedParams params = render::make_cluster_fixed_params(
         camera, view.projection, view.height, view.near, view.threshold, view.scale, max_extent);
     std::vector<bool> group_fine;
@@ -280,33 +291,32 @@ std::vector<std::uint32_t> select_clusters(const ClusterHierarchy& hierarchy,
     return chosen;
 }
 
-bool cluster_culled(const Cluster& cluster, const ClusterView& view,
-                    const ClusterCulling& culling) {
-    const std::array<float, 3> camera{view.camera.x, view.camera.y, view.camera.z};
-    const float max_extent = cluster_max_extent(cluster, view);
+ClusterCullParams prepare_cluster_culling(const ClusterHierarchy& hierarchy,
+                                          const ClusterView& view, const ClusterCulling& culling) {
+    return prepare_culling_with_extent(hierarchy_mesh_extent(hierarchy), view, culling);
+}
+
+bool cluster_culled(const Cluster& cluster, const ClusterCullParams& params) {
     const ClusterBounds& sphere = cluster.bounds;
     const ClusterCone& cone = cluster.cone;
-    for (std::size_t first = 0; first < culling.planes.size(); first += 6) {
-        const std::size_t count = std::min<std::size_t>(6, culling.planes.size() - first);
-        const render::ClusterFixedParams params = render::make_cluster_fixed_params(
-            camera, view.projection, view.height, view.near, view.threshold, view.scale, max_extent,
-            std::span(culling.planes).subspan(first, count));
-        if (render::cluster_sphere_cone_culled(
-                {sphere.center.x, sphere.center.y, sphere.center.z}, sphere.radius,
-                {cone.apex.x, cone.apex.y, cone.apex.z}, {cone.axis.x, cone.axis.y, cone.axis.z},
-                cone.cutoff, camera, params, false)) {
+    const std::array<float, 3> center{sphere.center.x, sphere.center.y, sphere.center.z};
+    const std::array<float, 3> apex{cone.apex.x, cone.apex.y, cone.apex.z};
+    const std::array<float, 3> axis{cone.axis.x, cone.axis.y, cone.axis.z};
+    for (std::size_t i = 0; i < params.batches.size(); ++i) {
+        const bool test_cone = params.back_faces && (i + 1 == params.batches.size());
+        if (render::cluster_sphere_cone_culled(center, sphere.radius, apex, axis, cone.cutoff,
+                                               params.camera, params.batches[i], test_cone)) {
             return true;
         }
     }
-    if (!culling.back_faces || cone.cutoff >= 1.0F) {
-        return false;
-    }
-    const render::ClusterFixedParams params = render::make_cluster_fixed_params(
-        camera, view.projection, view.height, view.near, view.threshold, view.scale, max_extent);
-    return render::cluster_sphere_cone_culled(
-        {sphere.center.x, sphere.center.y, sphere.center.z}, sphere.radius,
-        {cone.apex.x, cone.apex.y, cone.apex.z}, {cone.axis.x, cone.axis.y, cone.axis.z},
-        cone.cutoff, camera, params, true);
+    return false;
+}
+
+bool cluster_culled(const Cluster& cluster, const ClusterView& view,
+                    const ClusterCulling& culling) {
+    const ClusterCullParams params =
+        prepare_culling_with_extent(cluster_mesh_extent(cluster), view, culling);
+    return cluster_culled(cluster, params);
 }
 
 std::vector<std::uint32_t> cluster_indices(const ClusterHierarchy& hierarchy,
