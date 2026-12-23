@@ -28,7 +28,7 @@ jobs:
   build:
     name: Build and test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +51,15 @@ jobs:
       - name: Free disk space (Linux)
         if: runner.os == 'Linux' && github.event_name != 'pull_request'
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+
+      - name: Exclude build paths from Defender (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >-
+          try {
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP,
+          "$env:LOCALAPPDATA\ccache"
+          } catch {}
 
       - name: Cache fetched dependencies
         uses: actions/cache@v4
@@ -122,7 +131,7 @@ jobs:
   lint:
     name: Format and clang-tidy
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
