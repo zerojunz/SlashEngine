@@ -2750,6 +2750,149 @@ TEST_CASE("video: fast index with slow decoder preserves forward work without re
     run_schedule(0, 205, 5);
 }
 
+#ifdef SLASH_VIDEO_TEST_HOOKS
+TEST_CASE("video: repeating displayed frame preserves lookahead for next frame (C1)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    const auto f1 = video::encode_frame(video::to_yuv420(solid_img({0, 255, 0})));
+    REQUIRE(f0);
+    REQUIRE(f1);
+    const EbmlBytes tracks = ebml_av1_track(1, 32, 16);
+
+    std::vector<EbmlBytes> items;
+    items.reserve(161);
+    for (int i = 0; i < 160; ++i) {
+        const EbmlBytes& payload = (i % 2 == 0) ? f0.value() : f1.value();
+        items.push_back(ebml_block(1, static_cast<std::int16_t>(i * 100), 0x80, payload));
+        if (i == 0) {
+            items.push_back(ebml_elem(0xEC, EbmlBytes(1024, 0x00)));
+        }
+    }
+    const EbmlBytes mkv = ebml_cued_file(tracks, 16000.0, {{0, ebml_cluster(0, items)}});
+
+    struct LookaheadGate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        int jobs = 0;
+        bool release_job2 = false;
+        bool release_job3 = false;
+
+        void on_job() {
+            std::unique_lock<std::mutex> lock(mutex);
+            const int job = ++jobs;
+            cv.notify_all();
+            if (job == 2) {
+                cv.wait_for(lock, std::chrono::seconds(5), [&] { return release_job2; });
+            } else if (job == 3) {
+                cv.wait_for(lock, std::chrono::seconds(5), [&] { return release_job3; });
+            }
+        }
+
+        bool wait_for_job(int target) {
+            std::unique_lock<std::mutex> lock(mutex);
+            return cv.wait_for(lock, std::chrono::seconds(5), [&] { return jobs >= target; });
+        }
+
+        void release_two() {
+            {
+                const std::lock_guard<std::mutex> lock(mutex);
+                release_job2 = true;
+            }
+            cv.notify_all();
+        }
+
+        void release_all() {
+            {
+                const std::lock_guard<std::mutex> lock(mutex);
+                release_job2 = true;
+                release_job3 = true;
+            }
+            cv.notify_all();
+        }
+    } gate;
+
+    const video::detail::WorkerInFlightHook hook{
+        .fn = [](void* ctx) { static_cast<LookaheadGate*>(ctx)->on_job(); },
+        .ctx = &gate,
+    };
+    struct HookGuard {
+        LookaheadGate& gate;
+        ~HookGuard() noexcept {
+            gate.release_all();
+            video::detail::set_worker_in_flight_hook_for_testing(nullptr);
+        }
+    };
+    const HookGuard hook_guard{gate};
+    video::detail::set_worker_in_flight_hook_for_testing(&hook);
+
+    asset::FileSource custom_src;
+    custom_src.open =
+        [mkv](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
+        if (path == "lookahead.mkv") {
+            return make_counting_stream(mkv, nullptr);
+        }
+        return make_error(ErrorCode::NotFound, "missing");
+    };
+    custom_src.read = [](std::string_view) -> Result<std::string> {
+        return make_error(ErrorCode::NotFound, "stream only");
+    };
+    custom_src.stamp = [](std::string_view) -> std::optional<asset::FileStamp> {
+        return std::nullopt;
+    };
+
+    world::ComponentRegistry registry;
+    world::register_builtin_components(registry);
+    asset::Assets assets(std::move(custom_src));
+    world::World world(registry);
+    video::install(world, assets);
+    video::set_real_time(world, true);
+
+    const auto e = world.create("tv");
+    REQUIRE(e);
+    auto& v = world.ecs().emplace<world::Video>(e.value());
+    v.stream = "lookahead.mkv";
+    v.autoplay = true;
+    v.loop = false;
+
+    const auto first_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < first_deadline) {
+        world.step(0.0);
+        if (video::shown(world, "tv").image != nullptr) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const video::Shown initial = video::shown(world, "tv");
+    REQUIRE(initial.image != nullptr);
+    CHECK(initial.frame == 0);
+    CHECK(initial.version == 1);
+
+    const auto playing_info = video::playing(world, "tv");
+    REQUIRE(playing_info.file != nullptr);
+    (void)playing_info.file->frame_at(15.9);
+
+    REQUIRE(gate.wait_for_job(2));
+
+    world.step(0.020);
+    CHECK(playing_info.file->try_frame_at_cached(0.020) == std::optional<std::size_t>{0});
+    const video::Shown mid = video::shown(world, "tv");
+    CHECK(mid.frame == 0);
+    CHECK(mid.version == 1);
+
+    gate.release_two();
+    REQUIRE(gate.wait_for_job(3));
+
+    world.step(0.090);
+    CHECK(playing_info.file->try_frame_at_cached(0.110) == std::optional<std::size_t>{1});
+    const video::Shown next = video::shown(world, "tv");
+    CHECK(next.image != nullptr);
+    CHECK(next.frame == 1);
+    CHECK(next.version > initial.version);
+
+    gate.release_all();
+    video::set_real_time(world, false);
+}
+#endif
+
 TEST_CASE("video: concurrent scanner wakes waiters on batch publish and prompt cancel (C1)") {
     const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
     REQUIRE(f0);

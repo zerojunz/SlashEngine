@@ -269,8 +269,7 @@ struct PlayerQueue {
                     target_frame = target;
                     wake = true;
                 }
-            } else if (target != target_frame || was_time_job ||
-                       (count == 0 && decode_cursor != target)) {
+            } else if (target != target_frame || was_time_job) {
                 ++seek_gen;
                 cancel_gen.fetch_add(1, std::memory_order_release);
                 target_frame = target;
