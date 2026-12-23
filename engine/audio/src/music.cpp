@@ -358,6 +358,7 @@ public:
         const double fade_dec = fade_time_ > 0.0F ? (1.0 / fade_time_) / mix_rate_ : 1.0;
         bool waiting_this_call = false;
         int call_rendered = frames;
+        int call_finite_end = -1;
         int done = 0;
         while (done < frames) {
             const int to_mix = std::min(frames - done, kMixBufferSize);
@@ -384,6 +385,7 @@ public:
                     }
                     buffer[done + i] = out;
                 }
+                call_finite_end = -1;
                 done += to_mix;
                 continue;
             }
@@ -492,11 +494,25 @@ public:
                 std::fill(buffer + done + rendered, buffer + frames, Frame{});
                 return done + rendered;
             }
+            if (!waiting && !child_waited && !loop_ &&
+                play_index_ + 1 >= static_cast<int>(streams_.size()) && cur_has_finite_end) {
+                const int cur_idx = play_order_[static_cast<std::size_t>(play_index_)];
+                const Stream& cur_stream = *streams_[static_cast<std::size_t>(cur_idx)];
+                const bool beat_capped = cur_stream.bpm() > 0.0 && cur_stream.beat_count() > 0;
+                if (!cur_stream.has_loop() && !beat_capped) {
+                    call_finite_end = done + cur_valid_end;
+                } else {
+                    call_finite_end = -1;
+                }
+            } else {
+                call_finite_end = -1;
+            }
             done += to_mix;
         }
         last_rendered_frames_.store(waiting_this_call ? call_rendered : -1,
                                     std::memory_order_relaxed);
-        last_valid_frames_.store(-1, std::memory_order_relaxed);
+        last_valid_frames_.store(waiting_this_call ? -1 : call_finite_end,
+                                 std::memory_order_relaxed);
         return frames;
     }
 

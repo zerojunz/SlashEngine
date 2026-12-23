@@ -13677,3 +13677,309 @@ TEST_CASE("Fix wave 6: I14 intra-block transition, exact block fill, and sync wr
         CHECK(saw_sync_marker);
     }
 }
+
+TEST_CASE("Fix wave 7: R5-1 pause and stop during draining_tail") {
+    constexpr int kTestRate = 48000;
+    constexpr std::size_t kWavFrames = 460;
+    audio::Volumes unity{};
+    unity[0] = {1.0F, 1.0F};
+
+    struct BeforeMixGuard {
+        ~BeforeMixGuard() noexcept {
+            audio::detail::set_server_before_mix_hook_for_testing(nullptr, nullptr);
+        }
+    };
+
+    auto make_marker_wav = [&]() {
+        auto snd = std::make_shared<audio::Sound>();
+        snd->format = audio::Sound::Format::Wav;
+        snd->mix_rate = kTestRate;
+        snd->channels = 2;
+        snd->frames = static_cast<std::int64_t>(kWavFrames);
+        snd->samples.assign(kWavFrames * 2ULL, 0.0F);
+        snd->samples[(kWavFrames - 1) * 2] = 0.75F;
+        snd->samples[(kWavFrames - 1) * 2 + 1] = -0.75F;
+        return snd;
+    };
+
+    auto make_const_wav = [&]() {
+        auto snd = std::make_shared<audio::Sound>();
+        snd->format = audio::Sound::Format::Wav;
+        snd->mix_rate = kTestRate;
+        snd->channels = 2;
+        snd->frames = static_cast<std::int64_t>(kWavFrames);
+        snd->samples.resize(kWavFrames * 2ULL);
+        for (std::size_t i = 0; i < kWavFrames; ++i) {
+            snd->samples[i * 2] = 0.75F;
+            snd->samples[i * 2 + 1] = -0.75F;
+        }
+        return snd;
+    };
+
+    std::vector<Frame> const_frames(kWavFrames, Frame{0.75F, -0.75F});
+    const std::string const_wav_bytes = audio::encode_wav(const_frames, kTestRate, 16, 1);
+    auto streamed_const_snd = std::make_shared<audio::Sound>();
+    streamed_const_snd->format = audio::Sound::Format::Wav;
+    streamed_const_snd->mix_rate = kTestRate;
+    streamed_const_snd->channels = 2;
+    streamed_const_snd->frames = static_cast<std::int64_t>(kWavFrames);
+    streamed_const_snd->streamed = true;
+    streamed_const_snd->open_stream =
+        [const_wav_bytes]() -> slash::Result<std::unique_ptr<slash::platform::ReadStream>> {
+        auto m = slash::platform::ReadStream::open_memory(const_wav_bytes);
+        if (!m) {
+            return m.error();
+        }
+        return std::make_unique<slash::platform::ReadStream>(std::move(m).value());
+    };
+
+    auto run_step = [](audio::Server& srv, std::uint64_t tok, std::span<Frame> buf) {
+        if (tok != 0) {
+            static_cast<void>(srv.mix_realtime_chunk(tok, buf));
+            srv.pump_events();
+        } else {
+            srv.mix(buf);
+        }
+    };
+
+    for (const bool rt_mode : {false, true}) {
+        CAPTURE(rt_mode);
+        audio::Server srv(kTestRate, audio::SpeakerMode::Stereo);
+        const std::uint64_t tok = rt_mode ? srv.bind_consumer() : 0;
+        if (rt_mode) {
+            REQUIRE(tok != 0);
+        }
+
+        std::atomic<int> mix_calls{0};
+        BeforeMixGuard const bm_guard;
+        audio::detail::set_server_before_mix_hook_for_testing(
+            [](void* ctx) {
+                static_cast<std::atomic<int>*>(ctx)->fetch_add(1, std::memory_order_relaxed);
+            },
+            &mix_calls);
+
+        const auto id = srv.start(audio::sound_stream(make_marker_wav())->instantiate(kTestRate, 1),
+                                  "Master", unity, 0.0, 1.0F);
+        REQUIRE(id != 0);
+
+        std::vector<Frame> block(512);
+        run_step(srv, tok, block);
+        CHECK(mix_calls.load(std::memory_order_relaxed) == 1);
+        CHECK(srv.is_active(id));
+
+        REQUIRE(srv.set_paused(id, true));
+        run_step(srv, tok, block);
+        CHECK(mix_calls.load(std::memory_order_relaxed) == 1);
+        CHECK(block[13].left == doctest::Approx(0.73096F).epsilon(1e-4));
+        CHECK(block[13].right == doctest::Approx(-0.73096F).epsilon(1e-4));
+        CHECK(block[14].left == 0.0F);
+        CHECK_FALSE(srv.is_active(id));
+        CHECK_FALSE(srv.is_paused(id));
+        CHECK(srv.voice_state(id) == audio::Server::VoiceState::Inactive);
+        CHECK(srv.playback_count() == 0);
+
+        for (int extra = 0; extra < 4; ++extra) {
+            run_step(srv, tok, block);
+            CHECK(block[0].left == 0.0F);
+        }
+        CHECK(mix_calls.load(std::memory_order_relaxed) == 1);
+        CHECK(srv.playback_count() == 0);
+
+        if (rt_mode) {
+            REQUIRE(srv.unbind_consumer(tok));
+        }
+    }
+
+    const auto const_mem_snd = make_const_wav();
+    audio::StreamFile rand_sf;
+    rand_sf.kind = audio::StreamFile::Kind::Randomizer;
+    rand_sf.playback_mode = audio::PlaybackMode::Sequential;
+    rand_sf.random_pitch = 1.0F;
+    rand_sf.random_volume_offset_db = 0.0F;
+
+    for (const bool rt_mode : {false, true}) {
+        for (const int variant : {0, 1, 2}) {
+            CAPTURE(rt_mode);
+            CAPTURE(variant);
+            audio::Server srv(kTestRate, audio::SpeakerMode::Stereo);
+            const std::uint64_t tok = rt_mode ? srv.bind_consumer() : 0;
+            if (rt_mode) {
+                REQUIRE(tok != 0);
+            }
+
+            std::atomic<int> mix_calls{0};
+            BeforeMixGuard const bm_guard;
+            audio::detail::set_server_before_mix_hook_for_testing(
+                [](void* ctx) {
+                    static_cast<std::atomic<int>*>(ctx)->fetch_add(1, std::memory_order_relaxed);
+                },
+                &mix_calls);
+
+            std::unique_ptr<audio::Playback> pb;
+            if (variant == 0) {
+                pb = audio::sound_stream(const_mem_snd)->instantiate(kTestRate, 2);
+            } else if (variant == 1) {
+                pb = audio::sound_stream(streamed_const_snd)->instantiate(kTestRate, 3);
+            } else {
+                pb = audio::randomizer_stream({{audio::sound_stream(const_mem_snd), 1.0F}}, rand_sf)
+                         ->instantiate(kTestRate, 4);
+            }
+
+            const auto id = srv.start(std::move(pb), "Master", unity, 0.0, 1.0F);
+            REQUIRE(id != 0);
+
+            std::vector<Frame> block(512);
+            run_step(srv, tok, block);
+            CHECK(mix_calls.load(std::memory_order_relaxed) == 1);
+            CHECK(block[66].left == doctest::Approx(0.75F).epsilon(1e-3));
+            CHECK(srv.is_active(id));
+
+            REQUIRE(srv.stop(id));
+            run_step(srv, tok, block);
+            CHECK(mix_calls.load(std::memory_order_relaxed) == 1);
+            CHECK(block[0].left == doctest::Approx(0.75F).epsilon(1e-3));
+            CHECK(block[13].left == doctest::Approx(0.73096F).epsilon(1e-3));
+            CHECK(block[13].right == doctest::Approx(-0.73096F).epsilon(1e-3));
+            CHECK(block[14].left == 0.0F);
+            CHECK_FALSE(srv.is_active(id));
+            CHECK(srv.voice_state(id) == audio::Server::VoiceState::Inactive);
+            CHECK(srv.playback_count() == 0);
+
+            run_step(srv, tok, block);
+            CHECK(mix_calls.load(std::memory_order_relaxed) == 1);
+            CHECK(block[0].left == 0.0F);
+
+            if (rt_mode) {
+                REQUIRE(srv.unbind_consumer(tok));
+            }
+        }
+    }
+}
+
+TEST_CASE("Fix wave 7: I14 nested playlist full-pull finite metadata") {
+    constexpr int kTestRate = 48000;
+
+    auto make_end_marker_wav = [&](std::size_t len) {
+        auto snd = std::make_shared<audio::Sound>();
+        snd->format = audio::Sound::Format::Wav;
+        snd->mix_rate = kTestRate;
+        snd->channels = 2;
+        snd->frames = static_cast<std::int64_t>(len);
+        snd->samples.assign(len * 2ULL, 0.0F);
+        snd->samples[(len - 1) * 2] = 0.75F;
+        snd->samples[(len - 1) * 2 + 1] = -0.75F;
+        return audio::sound_stream(snd);
+    };
+
+    auto make_playlist = [](std::shared_ptr<const audio::Stream> child, bool loop) {
+        audio::StreamFile sf;
+        sf.kind = audio::StreamFile::Kind::Playlist;
+        sf.loop = loop;
+        sf.fade_time = 0.0F;
+        sf.streams = {{"only"}};
+        return audio::playlist_stream({std::move(child)}, sf);
+    };
+
+    auto make_sync = [](std::shared_ptr<const audio::Stream> child) {
+        audio::StreamFile sf;
+        sf.kind = audio::StreamFile::Kind::Synchronized;
+        sf.streams = {{"only", 1.0F, 0.0F}};
+        return audio::synchronized_stream({std::move(child)}, sf);
+    };
+
+    auto make_rand = [](std::shared_ptr<const audio::Stream> child) {
+        audio::StreamFile sf;
+        sf.kind = audio::StreamFile::Kind::Randomizer;
+        sf.playback_mode = audio::PlaybackMode::Sequential;
+        sf.random_pitch = 1.0F;
+        sf.random_volume_offset_db = 0.0F;
+        return audio::randomizer_stream({{std::move(child), 1.0F}}, sf);
+    };
+
+    for (const std::size_t len : {std::size_t{126}, std::size_t{127}}) {
+        for (const int topology : {0, 1, 2}) {
+            CAPTURE(len);
+            CAPTURE(topology);
+            auto inner = make_playlist(make_end_marker_wav(len), false);
+            std::shared_ptr<const audio::Stream> mid = inner;
+            if (topology == 1) {
+                mid = make_sync(inner);
+            } else if (topology == 2) {
+                mid = make_rand(inner);
+            }
+            auto outer = make_playlist(mid, false);
+
+            auto pull_all = [&](std::initializer_list<int> sizes) {
+                auto pb = outer->instantiate(kTestRate, 1);
+                pb->start(0.0);
+                std::vector<Frame> all;
+                for (const int sz : sizes) {
+                    if (!pb->is_playing()) {
+                        break;
+                    }
+                    std::vector<Frame> buf(static_cast<std::size_t>(sz));
+                    const int got = pb->mix(buf.data(), 1.0F, sz);
+                    all.insert(all.end(), buf.begin(), buf.begin() + got);
+                }
+                CHECK_FALSE(pb->is_playing());
+                return all;
+            };
+
+            const std::vector<Frame> single = pull_all({128, 128});
+            const std::vector<Frame> split = pull_all({125, 128});
+            const std::size_t expected_total = len + 2;
+            REQUIRE(single.size() == expected_total);
+            REQUIRE(split.size() == expected_total);
+            for (std::size_t i = 0; i < expected_total; ++i) {
+                CHECK(single[i].left == doctest::Approx(split[i].left).epsilon(1e-6));
+                CHECK(single[i].right == doctest::Approx(split[i].right).epsilon(1e-6));
+            }
+            CHECK(single[len + 1].left == doctest::Approx(0.75F).epsilon(1e-5));
+            CHECK(single[len + 1].right == doctest::Approx(-0.75F).epsilon(1e-5));
+        }
+    }
+
+    {
+        auto long_snd = std::make_shared<audio::Sound>();
+        long_snd->format = audio::Sound::Format::Wav;
+        long_snd->mix_rate = kTestRate;
+        long_snd->channels = 2;
+        long_snd->frames = 4850;
+        long_snd->samples.assign(4850ULL * 2ULL, 0.25F);
+        audio::StreamFile wav_sf;
+        wav_sf.bpm = 600.0;
+        wav_sf.beat_count = 1;
+        auto pl = make_playlist(audio::sound_stream(long_snd, wav_sf), false);
+        auto pb = pl->instantiate(kTestRate, 2);
+        pb->start(0.0);
+        int total = 0;
+        std::vector<Frame> buf(512);
+        while (pb->is_playing() && total < 6000) {
+            const int got = pb->mix(buf.data(), 1.0F, 512);
+            if (got == 512) {
+                CHECK(pb->mix_valid_frames() == -1);
+            }
+            total += got;
+        }
+        CHECK(total == 4800);
+        CHECK_FALSE(pb->is_playing());
+    }
+
+    {
+        auto short_snd = std::make_shared<audio::Sound>();
+        short_snd->format = audio::Sound::Format::Wav;
+        short_snd->mix_rate = kTestRate;
+        short_snd->channels = 2;
+        short_snd->frames = 16;
+        short_snd->samples.assign(16ULL * 2ULL, 0.2F);
+        auto loop_pl = make_playlist(audio::sound_stream(short_snd), true);
+        auto pb = loop_pl->instantiate(kTestRate, 3);
+        pb->start(0.0);
+        std::vector<Frame> buf(128);
+        const int got = pb->mix(buf.data(), 1.0F, 128);
+        CHECK(got == 128);
+        CHECK(pb->is_playing());
+        CHECK(pb->loop_count() >= 7);
+        CHECK(pb->mix_valid_frames() == -1);
+    }
+}

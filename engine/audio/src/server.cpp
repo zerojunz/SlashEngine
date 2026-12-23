@@ -1019,7 +1019,7 @@ struct Server::Impl final : MixContext {
 
     void poll_voice_mailboxes(Node& node) noexcept {
         if (node.stop_requested.load(std::memory_order_acquire)) {
-            if (node.playback != nullptr && !node.playback->is_playing()) {
+            if (node.playback != nullptr && !node.playback->is_playing() && !node.draining_tail) {
                 node.playback->stop();
             }
             if (node.state != State::AwaitingDeletion) {
@@ -1283,9 +1283,7 @@ struct Server::Impl final : MixContext {
             if (node.draining_tail) {
                 node.lookahead.fill({});
                 node.draining_tail = false;
-                if (node.state == State::Playing) {
-                    node.state = State::AwaitingDeletion;
-                }
+                node.state = State::AwaitingDeletion;
             } else {
 #ifdef SLASH_AUDIO_TEST_HOOKS
                 if (g_server_before_mix_hook != nullptr) {
@@ -2237,7 +2235,7 @@ bool Server::stop(PlaybackId id) {
     if (node == nullptr) {
         return false;
     }
-    if (!node->playback->is_playing()) {
+    if (!node->playback->is_playing() && !node->draining_tail) {
         node->playback->stop();
     }
     if (node->state != Impl::State::AwaitingDeletion) {
