@@ -1292,7 +1292,7 @@ struct Builder {
                     problem(entity, "/components/Video/stream", loaded.error().message);
                 }
             }
-            node.video_shown = video::shown(world, world.id_of(entity)).image != nullptr;
+            node.video_shown = video::shown(world, world.id_of(entity), false).has_frame();
         }
         if (const auto* rect = ecs.try_get<world::Picture>(entity); rect != nullptr) {
             node.texture_rect = rect;

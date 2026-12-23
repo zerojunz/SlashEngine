@@ -23,6 +23,7 @@
 #include "subsurface.hpp"
 #include "taa.hpp"
 #include "volumetric_fog.hpp"
+#include "yuv.hpp"
 
 #include "slash/core/log.hpp"
 #include "slash/render/denoiser.hpp"
@@ -301,7 +302,7 @@ public:
 
     [[nodiscard]] bool supports(TextureFormat format) const override {
         return format == TextureFormat::Rgba8 || format == TextureFormat::Rgba16F ||
-               format == TextureFormat::R8;
+               format == TextureFormat::R8 || format == TextureFormat::R16;
     }
 
     Result<TextureId> create_texture(const TextureDesc& desc,
@@ -396,6 +397,25 @@ public:
         return {};
     }
 
+    Result<void> convert_yuv_to_rgba(const YuvUpload& yuv, TextureId target) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("convert_yuv_to_rgba");
+        }
+        const auto it = textures_.find(target);
+        if (it == textures_.end()) {
+            return detail::unknown_texture(target);
+        }
+        if (auto checked = detail::check_yuv_upload(yuv, it->second.desc, target); !checked) {
+            return checked;
+        }
+        detail::yuv_to_rgba_cpu(yuv, it->second.mips.at(0));
+        it->second.written = ++writes_;
+        if (radiance_key_ && radiance_key_->texture == target) {
+            radiance_key_.reset();
+        }
+        return {};
+    }
+
     static Result<std::vector<Image>> decode_mips(const TextureDesc& desc,
                                                   std::span<const std::uint8_t> texels) {
         const std::uint32_t levels = effective_mip_levels(desc);
@@ -405,7 +425,7 @@ public:
             for (std::uint32_t level = 0; level < levels; ++level) {
                 const auto [w, h] = mip_size(desc.width, desc.height, level);
                 std::vector<std::uint8_t> pixels(std::size_t{w} * h * 4);
-                if (desc.format == TextureFormat::R8) {
+                if (desc.format == TextureFormat::R8 || desc.format == TextureFormat::R16) {
                     for (std::size_t i = 0; i < std::size_t{w} * h; ++i) {
                         pixels[(i * 4) + 3] = 255;
                     }
@@ -1170,7 +1190,8 @@ public:
         Stats stats = stats_;
         stats.textures = static_cast<std::uint32_t>(textures_.size());
         for (const auto& [id, texture] : textures_) {
-            if (texture.desc.format == TextureFormat::R8) {
+            if (texture.desc.format == TextureFormat::R8 ||
+                texture.desc.format == TextureFormat::R16) {
                 stats.texture_bytes += texture_bytes(texture.desc);
             } else {
                 for (const Image& mip : texture.mips) {

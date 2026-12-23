@@ -234,6 +234,8 @@ std::string_view texture_format_name(TextureFormat format) {
         return "rgba16f";
     case TextureFormat::R8:
         return "r8";
+    case TextureFormat::R16:
+        return "r16";
     }
     return "rgba8";
 }
@@ -241,7 +243,7 @@ std::string_view texture_format_name(TextureFormat format) {
 std::optional<TextureFormat> parse_texture_format(std::string_view name) {
     for (const TextureFormat format :
          {TextureFormat::Rgba8, TextureFormat::Bc7, TextureFormat::Astc4x4, TextureFormat::Rgba16F,
-          TextureFormat::R8}) {
+          TextureFormat::R8, TextureFormat::R16}) {
         if (name == texture_format_name(format)) {
             return format;
         }
@@ -285,6 +287,8 @@ Result<std::vector<std::uint8_t>> decode_mip_texels(TextureFormat format, std::u
             what = "half-float RGBA";
         } else if (format == TextureFormat::R8) {
             what = "single-channel";
+        } else if (format == TextureFormat::R16) {
+            what = "single-channel 16-bit";
         }
         return make_error(ErrorCode::InvalidArgument,
                           "a " + std::to_string(width) + "x" + std::to_string(height) +
@@ -304,6 +308,18 @@ Result<std::vector<std::uint8_t>> decode_mip_texels(TextureFormat format, std::u
         std::vector<std::uint8_t> rgba(texels.size() * 4);
         for (std::size_t i = 0; i < texels.size(); ++i) {
             rgba[i * 4] = texels[i];
+            rgba[(i * 4) + 3] = 255;
+        }
+        return rgba;
+    }
+    case TextureFormat::R16: {
+        const std::size_t count = texels.size() / 2;
+        std::vector<std::uint8_t> rgba(count * 4);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto lo = std::uint32_t{texels[i * 2]};
+            const auto hi = std::uint32_t{texels[(i * 2) + 1]};
+            const std::uint32_t value = lo | (hi << 8U);
+            rgba[i * 4] = static_cast<std::uint8_t>((value + 128U) / 257U);
             rgba[(i * 4) + 3] = 255;
         }
         return rgba;

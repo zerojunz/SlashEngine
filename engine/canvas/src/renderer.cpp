@@ -1010,8 +1010,42 @@ bool awaits_video_frame(const world::World& world, std::string_view texture) {
     if (!texture.starts_with(video::kTexturePrefix)) {
         return false;
     }
-    const video::Shown shown = video::shown(world, texture.substr(video::kTexturePrefix.size()));
-    return shown.player && shown.image == nullptr && shown.error.empty();
+    const video::Shown shown =
+        video::shown(world, texture.substr(video::kTexturePrefix.size()), false);
+    return shown.player && !shown.has_frame() && shown.error.empty();
+}
+
+render::YuvMatrix yuv_matrix_of(video::Matrix matrix) noexcept {
+    switch (matrix) {
+    case video::Matrix::Bt709:
+        return render::YuvMatrix::Bt709;
+    case video::Matrix::Bt601:
+        return render::YuvMatrix::Bt601;
+    case video::Matrix::Bt2020:
+        return render::YuvMatrix::Bt2020;
+    case video::Matrix::Identity:
+        return render::YuvMatrix::Identity;
+    }
+    return render::YuvMatrix::Bt709;
+}
+
+render::YuvUpload yuv_upload_of(const video::YuvFrame& frame, render::Filter chroma_filter) {
+    render::YuvUpload upload;
+    upload.width = frame.width;
+    upload.height = frame.height;
+    upload.bits = frame.bits;
+    upload.ss_x = frame.ss_x;
+    upload.ss_y = frame.ss_y;
+    upload.monochrome = frame.monochrome;
+    upload.full_range = frame.full_range;
+    upload.matrix = yuv_matrix_of(frame.matrix);
+    upload.chroma_filter = chroma_filter;
+    upload.planes[0] = frame.y.empty() ? nullptr : frame.y.data();
+    upload.planes[1] = frame.u.empty() ? nullptr : frame.u.data();
+    upload.planes[2] = frame.v.empty() ? nullptr : frame.v.data();
+    upload.strides[0] = frame.strides[0];
+    upload.strides[1] = frame.strides[1];
+    return upload;
 }
 
 void apply_settings(render::Scene3D& scene, const Settings& project) {
@@ -2724,20 +2758,72 @@ CanvasRenderer::texture(const std::string& path, render::Filter filter, bool mip
                          .mip_mode = key_mode};
     auto it = textures_.find(key);
     if (path.starts_with(video::kTexturePrefix)) {
+        const std::string_view entity_id =
+            std::string_view(path).substr(video::kTexturePrefix.size());
         const video::Shown shown =
-            world_ != nullptr
-                ? video::shown(*world_, std::string_view(path).substr(video::kTexturePrefix.size()))
-                : video::Shown{};
-        if (shown.image == nullptr) {
+            world_ != nullptr ? video::shown(*world_, entity_id, false) : video::Shown{};
+        if (!shown.has_frame()) {
             return make_error(ErrorCode::NotFound,
                               shown.error.empty() ? "no video frame decoded yet" : shown.error);
         }
+        const bool can_gpu_yuv =
+            shown.yuv != nullptr && device_->backend() != render::Backend::Software &&
+            device_->backend() != render::Backend::Null &&
+            device_->supports(render::TextureFormat::R8) &&
+            (shown.yuv->bits == 8 || device_->supports(render::TextureFormat::R16));
         if (it == textures_.end()) {
             it = textures_.emplace(key, Texture{}).first;
         }
-        it->second.builtin = shown.image;
-        it->second.path = path;
-        it->second.video_version = shown.version;
+        Texture& entry = it->second;
+        entry.path = path;
+        entry.video_version = shown.version;
+        if (can_gpu_yuv) {
+            if (entry.id != render::TextureId::None && entry.version == shown.version &&
+                entry.render_target) {
+                return &entry;
+            }
+            if (entry.id != render::TextureId::None &&
+                (entry.width != shown.yuv->width || entry.height != shown.yuv->height ||
+                 entry.format != render::TextureFormat::Rgba8 || entry.mip_levels != 1 ||
+                 entry.srgb || !entry.render_target)) {
+                device_->destroy_texture(entry.id);
+                entry.id = render::TextureId::None;
+            }
+            if (entry.id == render::TextureId::None) {
+                const render::TextureDesc desc{.width = shown.yuv->width,
+                                               .height = shown.yuv->height,
+                                               .filter = filter,
+                                               .render_target = true,
+                                               .format = render::TextureFormat::Rgba8,
+                                               .srgb = false};
+                auto made = device_->create_texture(desc);
+                if (!made) {
+                    return made.error();
+                }
+                entry.id = made.value();
+            }
+            const render::YuvUpload upload = yuv_upload_of(*shown.yuv, filter);
+            if (auto converted = device_->convert_yuv_to_rgba(upload, entry.id); !converted) {
+                return converted.error();
+            }
+            entry.builtin = nullptr;
+            entry.version = shown.version;
+            entry.width = shown.yuv->width;
+            entry.height = shown.yuv->height;
+            entry.format = render::TextureFormat::Rgba8;
+            entry.mip_levels = 1;
+            entry.srgb = false;
+            entry.render_target = true;
+            return &entry;
+        }
+        const video::Shown rgba =
+            world_ != nullptr ? video::shown(*world_, entity_id, true) : video::Shown{};
+        if (rgba.image == nullptr) {
+            return make_error(ErrorCode::NotFound,
+                              rgba.error.empty() ? "no video frame decoded yet" : rgba.error);
+        }
+        entry.builtin = rgba.image;
+        entry.video_version = rgba.version;
     }
     if (it == textures_.end()) {
         Texture entry;
@@ -2804,6 +2890,7 @@ CanvasRenderer::texture(const std::string& path, render::Filter filter, bool mip
     entry.format = desc.format;
     entry.mip_levels = desc.mip_levels;
     entry.srgb = desc.srgb;
+    entry.render_target = desc.render_target;
     return &entry;
 }
 
@@ -3167,7 +3254,7 @@ void CanvasRenderer::gather_cloths(DrawState& state) {
                 continue;
             }
             texture_id = texture.value()->id;
-            image = &texture.value()->pixels();
+            image = texture.value()->image_ptr();
             path = texture.value()->path;
         }
         render::Material material;
@@ -3284,7 +3371,7 @@ void CanvasRenderer::gather_hair(DrawState& state) {
                 continue;
             }
             texture_id = texture.value()->id;
-            image = &texture.value()->pixels();
+            image = texture.value()->image_ptr();
             path = texture.value()->path;
         }
         const int z = z_index(hair.sort_order, hair.sort_order_relative, from_parents);
@@ -3473,7 +3560,7 @@ void CanvasRenderer::gather_fluids(DrawState& state) {
                          .material = std::move(material),
                          .entity = entity,
                          .kind = FrameItem::Kind::Sprite,
-                         .image = &texture.value()->pixels(),
+                         .image = texture.value()->image_ptr(),
                          .path = texture.value()->path,
                          .drawn = drawn,
                          .particles = render::ParticlesId::None,
@@ -3589,7 +3676,7 @@ void CanvasRenderer::gather_grains(DrawState& state) {
                          .material = std::move(material),
                          .entity = entity,
                          .kind = FrameItem::Kind::Sprite,
-                         .image = &texture.value()->pixels(),
+                         .image = texture.value()->image_ptr(),
                          .path = texture.value()->path,
                          .drawn = drawn,
                          .particles = render::ParticlesId::None,
@@ -3695,7 +3782,7 @@ void CanvasRenderer::gather_water(DrawState& state) {
                          .material = std::move(material),
                          .entity = entity,
                          .kind = FrameItem::Kind::Sprite,
-                         .image = &texture.value()->pixels(),
+                         .image = texture.value()->image_ptr(),
                          .path = texture.value()->path,
                          .drawn = (vertices.size() - first) / 3,
                          .particles = render::ParticlesId::None,
@@ -3734,7 +3821,7 @@ void CanvasRenderer::gather_polygons(DrawState& state) {
                 continue;
             }
             texture_id = texture.value()->id;
-            image = &texture.value()->pixels();
+            image = texture.value()->image_ptr();
             path = texture.value()->path;
             texture_size = {static_cast<real_t>(std::max(image->width, 1U)),
                             static_cast<real_t>(std::max(image->height, 1U))};
@@ -3928,7 +4015,7 @@ void CanvasRenderer::gather_foliage(DrawState& state) {
                              .material = std::move(material),
                              .entity = entity,
                              .kind = FrameItem::Kind::Sprite,
-                             .image = &texture.value()->pixels(),
+                             .image = texture.value()->image_ptr(),
                              .path = texture.value()->path,
                              .drawn = count,
                              .particles = render::ParticlesId::None,
@@ -4408,7 +4495,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                          .material = std::move(material),
                          .entity = entity,
                          .kind = FrameItem::Kind::Sprite,
-                         .image = &texture.value()->pixels(),
+                         .image = texture.value()->image_ptr(),
                          .path = texture.value()->path,
                          .drawn = 1,
                          .particles = render::ParticlesId::None,
@@ -4446,7 +4533,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                 continue;
             }
             texture_id = texture.value()->id;
-            image = &texture.value()->pixels();
+            image = texture.value()->image_ptr();
             path = texture.value()->path;
             sheet_w = static_cast<float>(texture.value()->width);
             sheet_h = static_cast<float>(texture.value()->height);
@@ -4633,7 +4720,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                 continue;
             }
             texture_id = texture.value()->id;
-            image = &texture.value()->pixels();
+            image = texture.value()->image_ptr();
             path = texture.value()->path;
             look.size = {
                 static_cast<float>(texture.value()->width) / static_cast<float>(look.hframes),
@@ -4789,7 +4876,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                 next.loaded = true;
                 next.id = tex.value()->id;
                 next.version = tex.value()->image_version();
-                next.image = &tex.value()->pixels();
+                next.image = tex.value()->image_ptr();
                 next.path = tex.value()->path;
                 next.width = static_cast<int>(tex.value()->width);
                 next.height = static_cast<int>(tex.value()->height);
@@ -5059,11 +5146,17 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                     if (!made) {
                         return std::nullopt;
                     }
-                    const render::Image& image = made.value()->pixels();
-                    piece.pixels = image.pixels.empty() ? nullptr : image.pixels.data();
-                    piece.width = image.width;
-                    piece.height = image.height;
-                    if (made.value()->builtin == nullptr) {
+                    const render::Image* image = made.value()->image_ptr();
+                    if (image != nullptr) {
+                        piece.pixels = image->pixels.empty() ? nullptr : image->pixels.data();
+                        piece.width = image->width;
+                        piece.height = image->height;
+                    } else {
+                        piece.pixels = nullptr;
+                        piece.width = made.value()->width;
+                        piece.height = made.value()->height;
+                    }
+                    if (made.value()->builtin == nullptr && made.value()->video_version == 0) {
                         piece.texture = made.value()->path;
                     }
                 }

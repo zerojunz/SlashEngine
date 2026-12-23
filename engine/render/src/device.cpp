@@ -8,6 +8,7 @@
 #include "post_shading.hpp"
 #include "reflection.hpp"
 #include "sky_shading.hpp"
+#include "yuv.hpp"
 #ifdef __EMSCRIPTEN__
 #include "webgpu_device.hpp"
 #endif
@@ -110,6 +111,10 @@ Result<void> check_texture_desc(const TextureDesc& desc) {
         return make_error(ErrorCode::InvalidArgument,
                           "only RGBA8 textures are render targets, not r8 ones");
     }
+    if (desc.format == TextureFormat::R16 && desc.render_target) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "only RGBA8 textures are render targets, not r16 ones");
+    }
     return {};
 }
 
@@ -134,6 +139,8 @@ Result<void> check_pixels(const TextureDesc& desc, std::span<const std::uint8_t>
         what = "half-float RGBA";
     } else if (desc.format == TextureFormat::R8) {
         what = "single-channel";
+    } else if (desc.format == TextureFormat::R16) {
+        what = "single-channel 16-bit";
     }
     return make_error(ErrorCode::InvalidArgument,
                       "a " + std::to_string(desc.width) + "x" + std::to_string(desc.height) +
@@ -170,6 +177,9 @@ Result<void> check_texture_region(const TextureDesc& desc, std::uint32_t x, std:
     if (desc.format == TextureFormat::R8) {
         bpp = 1;
         what = "single-channel";
+    } else if (desc.format == TextureFormat::R16) {
+        bpp = 2;
+        what = "single-channel 16-bit";
     } else if (desc.format == TextureFormat::Rgba16F) {
         bpp = 8;
         what = "half-float RGBA";
@@ -807,6 +817,17 @@ public:
             return detail::unknown_texture(texture);
         }
         return detail::check_texture_region(it->second.desc, x, y, width, height, texels);
+    }
+
+    Result<void> convert_yuv_to_rgba(const YuvUpload& yuv, TextureId target) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("convert_yuv_to_rgba");
+        }
+        const auto it = textures_.find(target);
+        if (it == textures_.end()) {
+            return detail::unknown_texture(target);
+        }
+        return detail::check_yuv_upload(yuv, it->second.desc, target);
     }
 
     void destroy_texture(TextureId texture) override { textures_.erase(texture); }

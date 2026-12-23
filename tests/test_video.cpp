@@ -1,3 +1,6 @@
+#include "devices.hpp"
+
+#include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/session.hpp"
 #include "slash/platform/file.hpp"
@@ -20,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -4014,5 +4018,156 @@ TEST_CASE("video: cold idle streamed Matroska players do not spawn workers (I10)
         REQUIRE(s2.image != nullptr);
         CHECK(s2.frame == 2);
         video::set_real_time(world, false);
+    }
+}
+
+TEST_CASE("video: CanvasRenderer uses GPU YUV path without CPU to_rgba and matches software") {
+    struct MemoryFiles {
+        std::map<std::string, std::string> files;
+
+        void write(std::string name, std::string bytes) {
+            files[std::move(name)] = std::move(bytes);
+        }
+        [[nodiscard]] asset::FileSource source() const {
+            return {.read = [this](std::string_view name) -> Result<std::string> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return make_error(ErrorCode::NotFound, "missing file");
+                        }
+                        return it->second;
+                    },
+                    .stamp = [this](std::string_view name) -> std::optional<asset::FileStamp> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return std::nullopt;
+                        }
+                        return asset::FileStamp{
+                            .modified = 1,
+                            .size = it->second.size(),
+                        };
+                    },
+                    .open = {}};
+        }
+    };
+
+    const render::Image red = image_of(16, 16, [](std::uint32_t x, std::uint32_t) {
+        return x < 8 ? std::array<std::uint8_t, 3>{220, 40, 60}
+                     : std::array<std::uint8_t, 3>{30, 190, 80};
+    });
+    const render::Image blue = image_of(24, 8, [](std::uint32_t, std::uint32_t y) {
+        return y < 4 ? std::array<std::uint8_t, 3>{40, 80, 230}
+                     : std::array<std::uint8_t, 3>{230, 210, 40};
+    });
+    auto clip_a = video::encode_ivf(std::span<const render::Image>{&red, 1}, 10);
+    auto clip_b = video::encode_ivf(std::span<const render::Image>{&blue, 1}, 10);
+    REQUIRE_MESSAGE(clip_a.ok(), (clip_a.ok() ? "" : clip_a.error().message));
+    REQUIRE_MESSAGE(clip_b.ok(), (clip_b.ok() ? "" : clip_b.error().message));
+
+    const auto make_world = [&](const std::string& bytes, const std::string& name,
+                                std::shared_ptr<asset::Assets>& assets_out,
+                                std::unique_ptr<world::World>& world_out,
+                                std::shared_ptr<world::ComponentRegistry>& reg_out,
+                                std::shared_ptr<MemoryFiles>& files_out) {
+        files_out = std::make_shared<MemoryFiles>();
+        files_out->write(name, bytes);
+        assets_out = std::make_shared<asset::Assets>(files_out->source());
+        reg_out = std::make_shared<world::ComponentRegistry>();
+        world::register_builtin_components(*reg_out);
+        world_out = std::make_unique<world::World>(*reg_out);
+        video::install(*world_out, *assets_out);
+        const auto e = world_out->create("tv");
+        REQUIRE(e.ok());
+        auto& v = world_out->ecs().emplace<world::Video>(e.value());
+        v.stream = name;
+        v.autoplay = true;
+        auto& tr = world_out->ecs().emplace<world::Transform2D>(e.value());
+        tr.position = {12.0F, 8.0F};
+        auto& sp = world_out->ecs().emplace<world::Sprite2D>(e.value());
+        sp.texture = "video:tv";
+        sp.filter = "nearest";
+        world_out->step(0.016);
+    };
+
+    const std::string bytes_a(reinterpret_cast<const char*>(clip_a.value().data()),
+                              clip_a.value().size());
+    const std::string bytes_b(reinterpret_cast<const char*>(clip_b.value().data()),
+                              clip_b.value().size());
+
+    std::shared_ptr<MemoryFiles> ref_files;
+    std::shared_ptr<asset::Assets> ref_assets;
+    std::shared_ptr<world::ComponentRegistry> ref_reg;
+    std::unique_ptr<world::World> ref_world;
+    make_world(bytes_a, "a.ivf", ref_assets, ref_world, ref_reg, ref_files);
+
+    const video::Shown lazy_check = video::shown(*ref_world, "tv", false);
+    REQUIRE(lazy_check.has_frame());
+    CHECK(lazy_check.yuv != nullptr);
+    CHECK(lazy_check.image == nullptr);
+
+    auto soft = render::create_software_device();
+    auto soft_target = soft->create_texture(
+        {.width = 24, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(soft_target.ok());
+    canvas::CanvasRenderer soft_renderer(*soft, *ref_assets);
+    canvas::CanvasOptions soft_opts;
+    soft_opts.target = soft_target.value();
+    soft_opts.texture_filter = render::Filter::Nearest;
+    REQUIRE(soft_renderer.draw(*ref_world, soft_opts).ok());
+    auto soft_img = soft->read_texture(soft_target.value());
+    REQUIRE(soft_img.ok());
+    CHECK(video::shown(*ref_world, "tv", false).image != nullptr);
+
+    for (const auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        if (device->backend() == render::Backend::Software) {
+            continue;
+        }
+        std::shared_ptr<MemoryFiles> files;
+        std::shared_ptr<asset::Assets> assets;
+        std::shared_ptr<world::ComponentRegistry> reg;
+        std::unique_ptr<world::World> world;
+        make_world(bytes_a, "a.ivf", assets, world, reg, files);
+        REQUIRE(video::shown(*world, "tv", false).image == nullptr);
+
+        auto target = device->create_texture(
+            {.width = 24, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        canvas::CanvasRenderer renderer(*device, *assets);
+        canvas::CanvasOptions opts;
+        opts.target = target.value();
+        opts.texture_filter = render::Filter::Nearest;
+        REQUIRE(renderer.draw(*world, opts).ok());
+        CHECK(renderer.sprites_drawn() == 1);
+
+        if (device->supports(render::TextureFormat::R8)) {
+            CHECK(video::shown(*world, "tv", false).image == nullptr);
+        }
+
+        auto gpu_img = device->read_texture(target.value());
+        REQUIRE(gpu_img.ok());
+        CHECK(largest_difference(gpu_img.value(), soft_img.value()) <= 2);
+
+        files->write("b.ivf", bytes_b);
+        const auto tv = world->find("tv");
+        world->ecs().get<world::Video>(tv).stream = "b.ivf";
+        world->ecs().get<world::Video>(tv).stream_position = 0.0;
+        world->step(0.016);
+        REQUIRE(renderer.draw(*world, opts).ok());
+        if (device->supports(render::TextureFormat::R8)) {
+            CHECK(video::shown(*world, "tv", false).image == nullptr);
+        }
+        auto gpu_img_b = device->read_texture(target.value());
+        REQUIRE(gpu_img_b.ok());
+        const auto px = [&](std::uint32_t x, std::uint32_t y) {
+            const std::size_t at = ((std::size_t{y} * 24) + x) * 4;
+            return std::array<int, 3>{gpu_img_b.value().pixels[at],
+                                      gpu_img_b.value().pixels[at + 1],
+                                      gpu_img_b.value().pixels[at + 2]};
+        };
+        const auto top = px(12, 1);
+        const auto bot = px(12, 6);
+        CHECK(top[2] > top[0]);
+        CHECK(bot[0] > bot[2]);
+        device->destroy_texture(target.value());
     }
 }

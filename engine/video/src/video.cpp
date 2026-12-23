@@ -62,7 +62,7 @@ struct Slot {
     std::size_t frame = kNoFrame;
     std::uint64_t seek_gen = 0;
     std::uint64_t file_version = 0;
-    render::Image image;
+    YuvFrame yuv;
     std::string error;
 };
 
@@ -102,7 +102,7 @@ struct PlayerQueue {
     void update_metrics_locked() noexcept {
         std::uint64_t bytes = 0;
         for (const Slot& slot : ring) {
-            bytes += slot.image.pixels.capacity();
+            bytes += slot.yuv.bytes();
         }
         ring_bytes.store(bytes, std::memory_order_relaxed);
         ring_frames.store(count, std::memory_order_relaxed);
@@ -493,8 +493,8 @@ public:
     }
 
     TakeStatus take_time(const std::shared_ptr<PlayerQueue>& q, std::uint64_t file_version,
-                         render::Image& out, std::string& error, std::size_t& out_frame,
-                         bool allow_wait, std::chrono::steady_clock::time_point deadline) {
+                         YuvFrame& out, std::string& error, std::size_t& out_frame, bool allow_wait,
+                         std::chrono::steady_clock::time_point deadline) {
         bool freed = false;
         TakeStatus status = TakeStatus::Pending;
         {
@@ -522,7 +522,7 @@ public:
                             freed = true;
                             return TakeStatus::Error;
                         }
-                        std::swap(out, slot.image);
+                        std::swap(out, slot.yuv);
                         out_frame = target;
                         error.clear();
                         if (q->failed_target_frame == target) {
@@ -565,8 +565,8 @@ public:
     }
 
     TakeStatus take(const std::shared_ptr<PlayerQueue>& q, std::size_t target,
-                    std::uint64_t file_version, render::Image& out, std::string& error,
-                    bool allow_wait, std::chrono::steady_clock::time_point deadline) {
+                    std::uint64_t file_version, YuvFrame& out, std::string& error, bool allow_wait,
+                    std::chrono::steady_clock::time_point deadline) {
         bool freed = false;
         TakeStatus status = TakeStatus::Pending;
         {
@@ -588,7 +588,7 @@ public:
                         freed = true;
                         return TakeStatus::Error;
                     }
-                    std::swap(out, slot.image);
+                    std::swap(out, slot.yuv);
                     error.clear();
                     if (q->failed_target_frame == target) {
                         q->failed_target_frame = kNoFrame;
@@ -815,7 +815,7 @@ private:
 
     void worker_loop(std::size_t worker_index) {
         Decoder decoder(0);
-        render::Image scratch;
+        YuvFrame scratch;
         for (;;) {
             std::shared_ptr<PlayerQueue> q;
             std::shared_ptr<const VideoFile> file;
@@ -986,7 +986,7 @@ private:
                 }
             }
             if (!cancelled && error.empty() && !skip_decode) {
-                if (auto decoded = decoder.decode(*file, frame, scratch, cancel); !decoded) {
+                if (auto decoded = decoder.decode_yuv(*file, frame, scratch, cancel); !decoded) {
                     if (cancel.cancelled() || decoded.error().code == ErrorCode::Conflict) {
                         cancelled = true;
                     } else {
@@ -1026,7 +1026,7 @@ private:
                             slot.file_version = file_version;
                             slot.error = std::move(error);
                             if (slot.error.empty()) {
-                                std::swap(slot.image, scratch);
+                                std::swap(slot.yuv, scratch);
                                 if (q->failed_target_frame == frame) {
                                     q->failed_target_frame = kNoFrame;
                                     q->failed_target_error.clear();
@@ -1042,8 +1042,7 @@ private:
                         }
                     }
                 }
-                update_scratch_locked(worker_index,
-                                      scratch.pixels.capacity() + decoder.buffer_bytes());
+                update_scratch_locked(worker_index, scratch.bytes() + decoder.buffer_bytes());
             }
             done_cv_.notify_all();
             cv_.notify_all();
@@ -1069,7 +1068,9 @@ struct Player {
     std::uint64_t file_version = 0;
     Decoder decoder;
     std::shared_ptr<PlayerQueue> queue;
-    render::Image image;
+    YuvFrame yuv;
+    mutable render::Image image;
+    mutable std::uint64_t image_version = 0;
     std::size_t frame = kNoFrame;
     std::uint64_t version = 0;
     std::uint64_t seek_serial = 0;
@@ -1274,8 +1275,8 @@ struct VideoSystem {
                                 const bool cold_start = player.frame == kNoFrame;
                                 std::string error;
                                 const DecodePool::TakeStatus status =
-                                    pool->take(player.queue, index, player.file_version,
-                                               player.image, error, cold_start, wait_deadline);
+                                    pool->take(player.queue, index, player.file_version, player.yuv,
+                                               error, cold_start, wait_deadline);
                                 if (status == DecodePool::TakeStatus::Ready) {
                                     player.frame = index;
                                     ++player.version;
@@ -1288,7 +1289,7 @@ struct VideoSystem {
                             detach_queue(player);
                             if (index != player.frame) {
                                 if (auto decoded =
-                                        player.decoder.decode(*player.file, index, player.image);
+                                        player.decoder.decode_yuv(*player.file, index, player.yuv);
                                     !decoded) {
                                     player.error = decoded.error().message;
                                 } else {
@@ -1307,7 +1308,7 @@ struct VideoSystem {
                             std::string error;
                             std::size_t out_frame = kNoFrame;
                             const DecodePool::TakeStatus status =
-                                pool->take_time(player.queue, player.file_version, player.image,
+                                pool->take_time(player.queue, player.file_version, player.yuv,
                                                 error, out_frame, cold_start, wait_deadline);
                             if (status == DecodePool::TakeStatus::Ready) {
                                 player.frame = out_frame;
@@ -1321,7 +1322,7 @@ struct VideoSystem {
                             const std::size_t index = player.file->frame_at(resolved_pos);
                             if (index != player.frame) {
                                 if (auto decoded =
-                                        player.decoder.decode(*player.file, index, player.image);
+                                        player.decoder.decode_yuv(*player.file, index, player.yuv);
                                     !decoded) {
                                     player.error = decoded.error().message;
                                 } else {
@@ -1339,7 +1340,8 @@ struct VideoSystem {
                             ? *cached_index
                             : player.file->frame_at(std::max(component.stream_position, 0.0));
                     if (index != player.frame) {
-                        if (auto decoded = player.decoder.decode(*player.file, index, player.image);
+                        if (auto decoded =
+                                player.decoder.decode_yuv(*player.file, index, player.yuv);
                             !decoded) {
                             player.error = decoded.error().message;
                         } else {
@@ -1376,8 +1378,8 @@ struct VideoSystem {
         std::set<const void*> counted_indices;
         for (const auto& [key, player] : players) {
             part.bytes += world::kMapNodeBytes<decltype(players)> + json::heap_bytes(key) +
-                          json::heap_bytes(player.stream) + player.image.pixels.capacity() +
-                          player.decoder.buffer_bytes();
+                          json::heap_bytes(player.stream) + player.yuv.bytes() +
+                          player.image.pixels.capacity() + player.decoder.buffer_bytes();
             if (player.file && player.file->stream_index &&
                 counted_indices.insert(player.file->stream_index.get()).second) {
                 const std::uint64_t ibytes = player.file->index_bytes();
@@ -1505,7 +1507,7 @@ void set_audio_clock(world::World& world, AudioClockFn fn) {
     }
 }
 
-Shown shown(const world::World& world, std::string_view entity) {
+Shown shown(const world::World& world, std::string_view entity, bool materialize_image) {
     const VideoSystem* system = system_of(world);
     if (system == nullptr) {
         return {};
@@ -1518,9 +1520,21 @@ Shown shown(const world::World& world, std::string_view entity) {
         return none;
     }
     const Player& player = found->second;
-    return {.image = player.frame != kNoFrame ? &player.image : nullptr,
+    const bool has_frame = player.frame != kNoFrame && !player.yuv.empty();
+    const render::Image* image = nullptr;
+    if (has_frame) {
+        if (materialize_image && player.image_version != player.version) {
+            to_rgba(player.yuv.picture(), player.image);
+            player.image_version = player.version;
+        }
+        if (player.image_version == player.version) {
+            image = &player.image;
+        }
+    }
+    return {.image = image,
+            .yuv = has_frame ? &player.yuv : nullptr,
             .version = player.version,
-            .frame = player.frame != kNoFrame ? player.frame : 0,
+            .frame = has_frame ? player.frame : 0,
             .error = player.error,
             .player = true};
 }

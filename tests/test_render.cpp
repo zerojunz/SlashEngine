@@ -2093,3 +2093,297 @@ TEST_CASE("unshaded custom shader draws with distinct specular colors never merg
     }
 }
 #endif
+
+TEST_CASE("TextureFormat::R16 uploads, updates regions, and reports platform support") {
+    auto null = slash::render::create_null_device();
+    CHECK(null->supports(TextureFormat::R16));
+    const std::vector<std::uint8_t> r16_init{
+        0x00, 0x00, 0x00, 0x40, 0x00, 0x80, 0xFF, 0xFF, 0x00, 0x20, 0x00, 0x60,
+    };
+    const std::vector<std::uint8_t> r16_patch{0x00, 0xC0, 0xFF, 0xFF};
+    auto null_tex = null->create_texture(
+        {.width = 3, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::R16},
+        r16_init);
+    REQUIRE(null_tex.ok());
+    CHECK(null->update_texture_region(null_tex.value(), 1, 0, 2, 1, r16_patch).ok());
+    CHECK_FALSE(
+        null->update_texture_region(null_tex.value(), 0, 0, 2, 1, std::vector<std::uint8_t>(3))
+            .ok());
+    CHECK(error_of(null->create_texture(
+              {.width = 3, .height = 2, .render_target = true, .format = TextureFormat::R16})) ==
+          "only RGBA8 textures are render targets, not r16 ones");
+    null->destroy_texture(null_tex.value());
+
+    const std::vector<Vertex2D> quad{
+        {.x = 0.0F, .y = 0.0F, .u = 0.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 3.0F, .y = 0.0F, .u = 1.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 3.0F, .y = 2.0F, .u = 1.0F, .v = 1.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 0.0F, .y = 0.0F, .u = 0.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 3.0F, .y = 2.0F, .u = 1.0F, .v = 1.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 0.0F, .y = 2.0F, .u = 0.0F, .v = 1.0F, .rgba = {255, 255, 255, 255}},
+    };
+
+    for (const auto& device : drawing_devices()) {
+        CAPTURE(slash::render::backend_name(device->backend()));
+        if (device->backend() == slash::render::Backend::WebGpu ||
+            device->backend() == slash::render::Backend::OpenGlEs) {
+            CHECK_FALSE(device->supports(TextureFormat::R16));
+        } else if (device->backend() == slash::render::Backend::Software ||
+                   device->backend() == slash::render::Backend::OpenGl) {
+            CHECK(device->supports(TextureFormat::R16));
+        }
+        auto tex = device->create_texture(
+            {.width = 3, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::R16},
+            r16_init);
+        REQUIRE(tex.ok());
+        REQUIRE(device->update_texture_region(tex.value(), 1, 0, 2, 1, r16_patch).ok());
+        auto target = device->create_texture(
+            {.width = 3, .height = 2, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        REQUIRE(device
+                    ->begin_frame({.target = target.value(),
+                                   .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                   .view = pixel_projection(3.0F, 2.0F)})
+                    .value());
+        REQUIRE(device->draw(tex.value(), quad).ok());
+        REQUIRE(device->end_frame().ok());
+        auto img = device->read_texture(target.value());
+        REQUIRE(img.ok());
+        const auto red_at = [&](std::uint32_t x, std::uint32_t y) {
+            return int{img.value().pixels[((std::size_t{y} * 3) + x) * 4]};
+        };
+        CHECK(std::abs(red_at(0, 0) - 0) <= 1);
+        CHECK(std::abs(red_at(1, 0) - 192) <= 1);
+        CHECK(std::abs(red_at(2, 0) - 255) <= 1);
+        CHECK(std::abs(red_at(0, 1) - 255) <= 1);
+        CHECK(std::abs(red_at(1, 1) - 32) <= 1);
+        CHECK(std::abs(red_at(2, 1) - 96) <= 1);
+        device->destroy_texture(target.value());
+        device->destroy_texture(tex.value());
+    }
+}
+
+TEST_CASE("convert_yuv_to_rgba validates arguments and matches CPU across backends") {
+    using slash::render::YuvMatrix;
+    using slash::render::YuvUpload;
+
+    struct YuvCase {
+        const char* name;
+        std::uint32_t width;
+        std::uint32_t height;
+        int bits;
+        bool ss_x;
+        bool ss_y;
+        bool monochrome;
+        bool full_range;
+        YuvMatrix matrix;
+        std::size_t pad_y;
+        std::size_t pad_c;
+        Filter filter;
+    };
+
+    const std::array<YuvCase, 11> cases{{
+        {"bt709_limited_i420_8b", 8, 6, 8, true, true, false, false, YuvMatrix::Bt709, 0, 0,
+         Filter::Nearest},
+        {"bt601_full_i420_8b", 8, 6, 8, true, true, false, true, YuvMatrix::Bt601, 5, 3,
+         Filter::Nearest},
+        {"bt2020_limited_i422_8b", 7, 5, 8, true, false, false, false, YuvMatrix::Bt2020, 4, 2,
+         Filter::Nearest},
+        {"identity_full_i444_8b", 5, 3, 8, false, false, false, true, YuvMatrix::Identity, 3, 3,
+         Filter::Nearest},
+        {"identity_limited_i444_8b", 6, 4, 8, false, false, false, false, YuvMatrix::Identity, 0, 0,
+         Filter::Nearest},
+        {"bt709_limited_i400_8b", 5, 3, 8, true, true, true, false, YuvMatrix::Bt709, 7, 0,
+         Filter::Nearest},
+        {"identity_limited_i400_8b", 4, 4, 8, true, true, true, false, YuvMatrix::Identity, 2, 0,
+         Filter::Nearest},
+        {"bt709_limited_i420_10b", 8, 6, 10, true, true, false, false, YuvMatrix::Bt709, 6, 4,
+         Filter::Nearest},
+        {"bt2020_full_i444_12b", 5, 3, 12, false, false, false, true, YuvMatrix::Bt2020, 4, 2,
+         Filter::Nearest},
+        {"bt601_limited_i420_10b_mono", 7, 5, 10, true, true, true, false, YuvMatrix::Bt601, 2, 0,
+         Filter::Nearest},
+        {"bt709_limited_i420_8b_linear", 8, 6, 8, true, true, false, false, YuvMatrix::Bt709, 0, 0,
+         Filter::Linear},
+    }};
+
+    const auto make_planes = [](const YuvCase& c, std::vector<std::uint8_t>& y_buf,
+                                std::vector<std::uint8_t>& u_buf,
+                                std::vector<std::uint8_t>& v_buf) {
+        const std::size_t bpp = c.bits > 8 ? 2U : 1U;
+        const int extra = c.bits - 8;
+        const int max_val = (1 << c.bits) - 1;
+        const int y_lo = c.full_range ? 0 : (16 << extra);
+        const int y_hi = c.full_range ? max_val : (235 << extra);
+        const int c_lo = c.full_range ? 0 : (16 << extra);
+        const int c_hi = c.full_range ? max_val : (240 << extra);
+        const std::uint32_t cw = c.ss_x ? (c.width + 1U) / 2U : c.width;
+        const std::uint32_t ch = c.ss_y ? (c.height + 1U) / 2U : c.height;
+        const std::size_t y_stride = (std::size_t{c.width} * bpp) + c.pad_y;
+        const std::size_t c_stride = c.monochrome ? 0 : ((std::size_t{cw} * bpp) + c.pad_c);
+        y_buf.assign(y_stride * c.height, 0xA5);
+        u_buf.assign(c_stride * ch, 0x5A);
+        v_buf.assign(c_stride * ch, 0x3C);
+        const auto put = [&](std::vector<std::uint8_t>& buf, std::size_t stride, std::uint32_t x,
+                             std::uint32_t y, int val) {
+            const std::size_t at = (std::size_t{y} * stride) + (std::size_t{x} * bpp);
+            if (bpp == 2U) {
+                const auto v = static_cast<std::uint16_t>(std::clamp(val, 0, max_val));
+                buf[at] = static_cast<std::uint8_t>(v & 0xFFU);
+                buf[at + 1] = static_cast<std::uint8_t>((v >> 8U) & 0xFFU);
+            } else {
+                buf[at] = static_cast<std::uint8_t>(std::clamp(val, 0, 255));
+            }
+        };
+        for (std::uint32_t y = 0; y < c.height; ++y) {
+            for (std::uint32_t x = 0; x < c.width; ++x) {
+                const int val = y_lo + static_cast<int>(((x * 37U + y * 53U) % 101U) *
+                                                        static_cast<unsigned>(y_hi - y_lo) / 100U);
+                put(y_buf, y_stride, x, y, val);
+            }
+        }
+        if (!c.monochrome) {
+            for (std::uint32_t y = 0; y < ch; ++y) {
+                for (std::uint32_t x = 0; x < cw; ++x) {
+                    const int u_val =
+                        c_lo + static_cast<int>(((x * 29U + y * 71U) % 101U) *
+                                                static_cast<unsigned>(c_hi - c_lo) / 100U);
+                    const int v_val =
+                        c_lo + static_cast<int>(((x * 61U + y * 19U) % 101U) *
+                                                static_cast<unsigned>(c_hi - c_lo) / 100U);
+                    put(u_buf, c_stride, x, y, u_val);
+                    put(v_buf, c_stride, x, y, v_val);
+                }
+            }
+        }
+        YuvUpload upload;
+        upload.width = c.width;
+        upload.height = c.height;
+        upload.bits = c.bits;
+        upload.ss_x = c.ss_x;
+        upload.ss_y = c.ss_y;
+        upload.monochrome = c.monochrome;
+        upload.full_range = c.full_range;
+        upload.matrix = c.matrix;
+        upload.chroma_filter = c.filter;
+        upload.planes[0] = y_buf.data();
+        upload.planes[1] = c.monochrome ? nullptr : u_buf.data();
+        upload.planes[2] = c.monochrome ? nullptr : v_buf.data();
+        upload.strides[0] = static_cast<std::ptrdiff_t>(y_stride);
+        upload.strides[1] = static_cast<std::ptrdiff_t>(c_stride);
+        return upload;
+    };
+
+    auto ref_device = slash::render::create_software_device();
+    std::vector<std::unique_ptr<RenderDevice>> devices = drawing_devices();
+    devices.push_back(slash::render::create_null_device());
+
+    for (const auto& device : devices) {
+        CAPTURE(slash::render::backend_name(device->backend()));
+        auto target_rt = device->create_texture({.width = 4, .height = 4, .render_target = true});
+        auto target_plain =
+            device->create_texture({.width = 4, .height = 4, .render_target = false});
+        auto target_r8 =
+            device->create_texture({.width = 4, .height = 4, .format = TextureFormat::R8});
+        REQUIRE(target_rt.ok());
+        REQUIRE(target_plain.ok());
+        REQUIRE(target_r8.ok());
+
+        std::vector<std::uint8_t> y4(16, 128);
+        std::vector<std::uint8_t> c4(4, 128);
+        YuvUpload bad;
+        bad.width = 4;
+        bad.height = 4;
+        bad.planes[0] = y4.data();
+        bad.planes[1] = c4.data();
+        bad.planes[2] = c4.data();
+        bad.strides[0] = 4;
+        bad.strides[1] = 2;
+
+        CHECK_FALSE(device->convert_yuv_to_rgba(bad, static_cast<TextureId>(9999)).ok());
+        CHECK_FALSE(device->convert_yuv_to_rgba(bad, target_plain.value()).ok());
+        CHECK_FALSE(device->convert_yuv_to_rgba(bad, target_r8.value()).ok());
+
+        YuvUpload wrong_dim = bad;
+        wrong_dim.width = 2;
+        CHECK_FALSE(device->convert_yuv_to_rgba(wrong_dim, target_rt.value()).ok());
+
+        YuvUpload bad_bits = bad;
+        bad_bits.bits = 9;
+        CHECK_FALSE(device->convert_yuv_to_rgba(bad_bits, target_rt.value()).ok());
+
+        YuvUpload null_y = bad;
+        null_y.planes[0] = nullptr;
+        CHECK_FALSE(device->convert_yuv_to_rgba(null_y, target_rt.value()).ok());
+
+        YuvUpload null_u = bad;
+        null_u.planes[1] = nullptr;
+        CHECK_FALSE(device->convert_yuv_to_rgba(null_u, target_rt.value()).ok());
+
+        YuvUpload short_y = bad;
+        short_y.strides[0] = 3;
+        CHECK_FALSE(device->convert_yuv_to_rgba(short_y, target_rt.value()).ok());
+
+        YuvUpload short_c = bad;
+        short_c.strides[1] = 1;
+        CHECK_FALSE(device->convert_yuv_to_rgba(short_c, target_rt.value()).ok());
+
+        REQUIRE(device
+                    ->begin_frame({.target = target_rt.value(),
+                                   .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                   .view = pixel_projection(4.0F, 4.0F)})
+                    .value());
+        CHECK_FALSE(device->convert_yuv_to_rgba(bad, target_rt.value()).ok());
+        REQUIRE(device->end_frame().ok());
+
+        device->destroy_texture(target_r8.value());
+        device->destroy_texture(target_plain.value());
+        device->destroy_texture(target_rt.value());
+
+        for (const YuvCase& c : cases) {
+            const std::string_view case_name(c.name);
+            CAPTURE(case_name);
+            std::vector<std::uint8_t> y_buf;
+            std::vector<std::uint8_t> u_buf;
+            std::vector<std::uint8_t> v_buf;
+            const YuvUpload upload = make_planes(c, y_buf, u_buf, v_buf);
+            auto target = device->create_texture(
+                {.width = c.width, .height = c.height, .render_target = true});
+            REQUIRE(target.ok());
+            auto converted = device->convert_yuv_to_rgba(upload, target.value());
+            REQUIRE_MESSAGE(converted.ok(), error_of(converted));
+            if (device->backend() != slash::render::Backend::Null) {
+                auto got = device->read_texture(target.value());
+                REQUIRE(got.ok());
+                if (c.filter == Filter::Nearest) {
+                    auto ref_target = ref_device->create_texture(
+                        {.width = c.width, .height = c.height, .render_target = true});
+                    REQUIRE(ref_target.ok());
+                    REQUIRE(ref_device->convert_yuv_to_rgba(upload, ref_target.value()).ok());
+                    auto expected = ref_device->read_texture(ref_target.value());
+                    REQUIRE(expected.ok());
+                    int max_diff = 0;
+                    std::size_t worst_i = 0;
+                    for (std::size_t i = 0; i < expected.value().pixels.size(); ++i) {
+                        const int diff =
+                            std::abs(int{got.value().pixels[i]} - int{expected.value().pixels[i]});
+                        if (diff > max_diff) {
+                            max_diff = diff;
+                            worst_i = i;
+                        }
+                    }
+                    INFO("worst pixel=", (worst_i / 4U) % c.width, ",", (worst_i / 4U) / c.width,
+                         " ch=", worst_i % 4U, " got=", int{got.value().pixels[worst_i]},
+                         " exp=", int{expected.value().pixels[worst_i]});
+                    CHECK(max_diff <= 2);
+                    ref_device->destroy_texture(ref_target.value());
+                } else {
+                    for (std::size_t i = 3; i < got.value().pixels.size(); i += 4) {
+                        CHECK(got.value().pixels[i] == 255);
+                    }
+                }
+            }
+            device->destroy_texture(target.value());
+        }
+    }
+}

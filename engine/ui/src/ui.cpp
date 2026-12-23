@@ -289,7 +289,7 @@ bool matches_layout_key(const world::World& world, const text::Fonts& fonts,
             return false;
         }
         const bool has_video = world.ecs().all_of<world::Video>(entity);
-        const bool video_shown = has_video && video::shown(world, id).image != nullptr;
+        const bool video_shown = has_video && video::shown(world, id, false).has_frame();
         if (video_shown != meta.video_shown) {
             return false;
         }
@@ -444,7 +444,7 @@ LayoutKey make_layout_key(const world::World& world, const text::Fonts& fonts,
             {.entity = entity,
              .id = id,
              .canvas = canvases.of_cached(entity, memo, trail),
-             .video_shown = has_video && video::shown(world, id).image != nullptr});
+             .video_shown = has_video && video::shown(world, id, false).has_frame()});
         if (world.ecs().all_of<world::Panel>(entity)) {
             key.panels.push_back(entity);
         }

@@ -275,6 +275,34 @@ struct YuvPicture {
     std::ptrdiff_t strides[2] = {0, 0};
 };
 
+struct YuvFrame {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    int bits = 8;
+    bool ss_x = true;
+    bool ss_y = true;
+    bool monochrome = false;
+    bool full_range = false;
+    Matrix matrix = Matrix::Bt709;
+    std::ptrdiff_t strides[2] = {0, 0};
+    std::vector<std::uint8_t> y;
+    std::vector<std::uint8_t> u;
+    std::vector<std::uint8_t> v;
+
+    [[nodiscard]] YuvPicture picture() const noexcept;
+    [[nodiscard]] std::uint64_t bytes() const noexcept {
+        return y.capacity() + u.capacity() + v.capacity();
+    }
+    [[nodiscard]] bool empty() const noexcept { return width == 0 || height == 0 || y.empty(); }
+    void clear() noexcept {
+        width = 0;
+        height = 0;
+        y.clear();
+        u.clear();
+        v.clear();
+    }
+};
+
 void to_rgba(const YuvPicture& picture, render::Image& out);
 struct Yuv420 {
     std::uint32_t width = 0;
@@ -310,6 +338,8 @@ public:
 
     Result<void> decode(const VideoFile& video, std::size_t index, render::Image& out,
                         DecodeCancel cancel = {});
+    Result<void> decode_yuv(const VideoFile& video, std::size_t index, YuvFrame& out,
+                            DecodeCancel cancel = {});
     [[nodiscard]] std::optional<std::size_t> decoded() const;
     [[nodiscard]] int threads() const;
     [[nodiscard]] std::uint64_t context_opens() const;
@@ -351,12 +381,16 @@ void set_audio_clock(world::World& world, AudioClockFn fn);
 
 struct Shown {
     const render::Image* image = nullptr;
+    const YuvFrame* yuv = nullptr;
     std::uint64_t version = 0;
     std::size_t frame = 0;
     std::string error;
     bool player = false;
+
+    [[nodiscard]] bool has_frame() const noexcept { return yuv != nullptr || image != nullptr; }
 };
-[[nodiscard]] Shown shown(const world::World& world, std::string_view entity);
+[[nodiscard]] Shown shown(const world::World& world, std::string_view entity,
+                          bool materialize_image = true);
 struct Playing {
     std::shared_ptr<const VideoFile> file;
     std::uint64_t version = 0;

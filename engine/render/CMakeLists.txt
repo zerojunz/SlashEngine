@@ -91,7 +91,8 @@ add_library(slash_render
     src/upscaler.cpp
     src/volumetric_fog.cpp
     src/voxel_gi.cpp
-    src/vulkan_rays.cpp)
+    src/vulkan_rays.cpp
+    src/yuv.cpp)
 add_library(slash::render ALIAS slash_render)
 set_source_files_properties(src/grains_solve.cpp src/light_units.cpp src/path_trace.cpp
     src/ray_shadows.cpp src/restir.cpp src/splats.cpp src/texture_graph.cpp
@@ -168,7 +169,7 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     mesh_plain:MeshPlain:3d_plain shadow_plain:ShadowPlain:depth_plain
     mesh_instanced:MeshInstanced:instanced
     mesh_motion_instanced:MeshMotionInstanced:instanced
-    post:Post:post sky:Sky:sky forward_post:ForwardPost:ssao ssao:Ssao:ssao ssr:Ssr:ssao
+    post:Post:post yuv_to_rgba:YuvToRgba:post sky:Sky:sky forward_post:ForwardPost:ssao ssao:Ssao:ssao ssr:Ssr:ssao
     ssr_trace:SsrTrace:ssr_trace radiance:Radiance:post taa:Taa:post subsurface:Subsurface:post
     mesh_blend:MeshBlend:post_alone
     fsr2_luma:Fsr2Luma:fsr2 fsr2_dilate:Fsr2Dilate:fsr2
