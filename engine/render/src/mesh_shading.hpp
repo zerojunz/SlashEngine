@@ -49,6 +49,9 @@ inline constexpr std::uint32_t kMeshLightmapCapture = 512;
 inline constexpr std::uint32_t kMeshAlphaHash = 1024;
 inline constexpr std::uint32_t kMeshAlbedoTextureSrgb = 2048;
 inline constexpr std::uint32_t kMeshEmissionTextureSrgb = 4096;
+inline constexpr std::uint32_t kMeshAlbedoTexture = 8192;
+inline constexpr std::uint32_t kMeshMetallicTexture = 16384;
+inline constexpr std::uint32_t kMeshRoughnessTexture = 32768;
 
 inline constexpr std::uint32_t kMeshTerrain = 1;
 inline constexpr std::uint32_t kMeshTerrainDepthBlending = 2;
@@ -98,6 +101,33 @@ mesh_texture_slots(const Material3D& material);
 [[nodiscard]] Material3D without_virtual_ground(const Material3D& material);
 [[nodiscard]] std::array<float, 2> mesh_texture_uv(const MeshSurfaceUniforms& surface,
                                                    std::size_t slot, std::array<float, 2> uv);
+[[nodiscard]] inline bool mesh_texture_needed(const MeshSurfaceUniforms& surface,
+                                              std::size_t slot) {
+    if ((surface.options[3] & kMeshTerrain) != 0) {
+        if ((surface.options[3] & kMeshTerrainVirtual) != 0) {
+            return slot == 0 || slot == 2 || slot == 3 || slot == 7;
+        }
+        if (slot < 7) {
+            return true;
+        }
+        return (surface.options[3] & (kMeshTerrainNormals << (slot - 7))) != 0;
+    }
+    const std::uint32_t flags = surface.options[0];
+    switch (slot) {
+    case 0:
+        return (flags & kMeshAlbedoTexture) != 0;
+    case 1:
+        return (flags & kMeshMetallicTexture) != 0;
+    case 2:
+        return (flags & kMeshRoughnessTexture) != 0;
+    case 3:
+        return (flags & kMeshEmissionTexture) != 0;
+    case 4:
+        return (flags & kMeshNormalMap) != 0;
+    default:
+        return false;
+    }
+}
 
 struct MeshLightUniforms {
     Float4 position{};

@@ -198,6 +198,9 @@ static const uint kLightmapCapture = 512u;
 static const uint kAlphaHash = 1024u;
 static const uint kAlbedoTextureSrgb = 2048u;
 static const uint kEmissionTextureSrgb = 4096u;
+static const uint kAlbedoTexture = 8192u;
+static const uint kMetallicTexture = 16384u;
+static const uint kRoughnessTexture = 32768u;
 static const uint kTerrain = 1u;
 static const uint kTerrainDepthBlending = 2u;
 static const uint kTerrainVirtual = 4u;
@@ -752,7 +755,6 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
             } else {
                 face = local.z > 0.0 ? 4u : 5u;
             }
-            taps = 1.0;
         }
     }
     float shadow = 1.0;
@@ -1748,12 +1750,6 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
 #ifdef SLASH_GLSL
     bool virtual_ground = false;
 #define FIRST_UV (input.uv * terrain_uv.x)
-#else
-    bool virtual_ground = (options.w & kTerrainVirtual) != 0u;
-    float2 first_uv = virtual_ground ? input.uv * terrain_uv.xy + terrain_uv.zw
-                                     : input.uv * terrain_uv.x;
-#define FIRST_UV first_uv
-#endif
     float4 texel = albedo_texture.Sample(albedo_sampler, input.uv);
     float4 metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
     float4 roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
@@ -1768,8 +1764,70 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float4 normal_1 = ground_normal_1.Sample(ground_normal_sampler_1, input.uv * terrain_uv.y);
     float4 normal_2 = ground_normal_2.Sample(ground_normal_sampler_2, input.uv * terrain_uv.z);
     float4 normal_3 = ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
-
     uint flags = options.x;
+#else
+    uint flags = options.x;
+    float4 texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 metallic_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 roughness_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 emission_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 mapped_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 ground_2 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 ground_3 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_0 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_1 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_2 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_3 = float4(1.0, 1.0, 1.0, 1.0);
+    bool virtual_ground = (options.w & kTerrainVirtual) != 0u;
+    if (terrain) {
+        float2 first_uv = virtual_ground ? input.uv * terrain_uv.xy + terrain_uv.zw
+                                         : input.uv * terrain_uv.x;
+        texel = albedo_texture.Sample(albedo_sampler, input.uv);
+        roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
+        emission_texel = emission_texture.Sample(emission_sampler, first_uv);
+        if (virtual_ground) {
+            normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, first_uv);
+        } else {
+            uint terrain_flags = options.w;
+            metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
+            mapped_texel = normal_texture.Sample(normal_sampler, input.uv * terrain_uv.y);
+            ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
+            ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv * terrain_uv.w);
+            if ((terrain_flags & kTerrainNormals) != 0u) {
+                normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, first_uv);
+            }
+            if ((terrain_flags & (kTerrainNormals << 1u)) != 0u) {
+                normal_1 =
+                    ground_normal_1.Sample(ground_normal_sampler_1, input.uv * terrain_uv.y);
+            }
+            if ((terrain_flags & (kTerrainNormals << 2u)) != 0u) {
+                normal_2 =
+                    ground_normal_2.Sample(ground_normal_sampler_2, input.uv * terrain_uv.z);
+            }
+            if ((terrain_flags & (kTerrainNormals << 3u)) != 0u) {
+                normal_3 =
+                    ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
+            }
+        }
+    } else {
+        if ((flags & kAlbedoTexture) != 0u) {
+            texel = albedo_texture.Sample(albedo_sampler, input.uv);
+        }
+        if ((flags & kMetallicTexture) != 0u) {
+            metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
+        }
+        if ((flags & kRoughnessTexture) != 0u) {
+            roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
+        }
+        if ((flags & kEmissionTexture) != 0u) {
+            emission_texel = emission_texture.Sample(emission_sampler, input.uv);
+        }
+        if ((flags & kNormalMap) != 0u) {
+            mapped_texel = normal_texture.Sample(normal_sampler, input.uv);
+        }
+    }
+#endif
+
     float4 color = albedo * texel;
     if ((flags & kVertexColorAlbedo) != 0u) {
         color *= input.color;

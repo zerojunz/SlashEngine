@@ -108,6 +108,8 @@ float lerp(float a, float b, float t) {
 
 struct Source {
     std::span<const float> pixels;
+    std::span<const float> depth;
+    Float4 projection;
     int width;
     int height;
 
@@ -120,33 +122,68 @@ struct Source {
         return {pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]};
     }
 
-    [[nodiscard]] Float4 linear(float u, float v) const {
-        const float px = (u * static_cast<float>(width)) - 0.5F;
-        const float py = (v * static_cast<float>(height)) - 0.5F;
-        const float bx = std::floor(px);
-        const float by = std::floor(py);
-        const float fx = px - bx;
-        const float fy = py - by;
-        const int x = static_cast<int>(bx);
-        const int y = static_cast<int>(by);
-        const Float4 a = load(x, y);
-        const Float4 b = load(x + 1, y);
-        const Float4 c = load(x, y + 1);
-        const Float4 d = load(x + 1, y + 1);
-        Float4 out{};
-        for (std::size_t i = 0; i < 4; ++i) {
-            out.at(i) = lerp(lerp(a.at(i), b.at(i), fx), lerp(c.at(i), d.at(i), fx), fy);
+    [[nodiscard]] float load_depth(int x, int y) const {
+        const int cx = std::clamp(x, 0, width - 1);
+        const int cy = std::clamp(y, 0, height - 1);
+        return depth[(static_cast<std::size_t>(cy) * static_cast<std::size_t>(width)) +
+                     static_cast<std::size_t>(cx)];
+    }
+
+    [[nodiscard]] float view_z(float raw) const {
+        if (!(raw > 0.0F)) {
+            return -1e6F;
         }
-        return out;
+        const float denom = projection[0] - (raw * projection[1]);
+        if (!(std::abs(denom) > 1e-20F)) {
+            return -1e6F;
+        }
+        const float z = ((raw * projection[3]) - projection[2]) / denom;
+        return std::abs(z) < 1e20F ? z : -1e6F;
     }
 };
 
+bool depth_rejected(float center_z, float sample_z) {
+    const float threshold =
+        std::max(0.02F, std::min(std::abs(center_z), std::abs(sample_z)) * 0.08F);
+    return std::abs(sample_z - center_z) > threshold;
+}
+
 void filter(const Source& source, std::span<const Tap> kernel, std::array<float, 3>& color,
-            std::array<float, 3>& divisor, float u, float v, float step_x, float step_y,
-            bool skin) {
+            std::array<float, 3>& divisor, int x, int y, float step, bool skin, bool vertical,
+            float center_view_z) {
+    const int size_axis = vertical ? source.height : source.width;
+    const int center_axis = vertical ? y : x;
+    const auto max_axis = static_cast<float>(size_axis - 1);
     for (std::size_t i = 1; i < kernel.size(); ++i) {
-        const float offset = kernel[i].offset;
-        const Float4 sampled = source.linear(u + (offset * step_x), v + (offset * step_y));
+        const float raw = static_cast<float>(center_axis) +
+                          (kernel[i].offset * step * static_cast<float>(size_axis));
+        const float coord = std::clamp(raw, 0.0F, max_axis);
+        float base_f = std::floor(coord);
+        float f = coord - base_f;
+        if (f < 1e-4F) {
+            f = 0.0F;
+        } else if (f > (1.0F - 1e-4F)) {
+            base_f += 1.0F;
+            f = 0.0F;
+        }
+        const int p0 = static_cast<int>(base_f);
+        const int x0 = vertical ? x : p0;
+        const int y0 = vertical ? p0 : y;
+        if (depth_rejected(center_view_z, source.view_z(source.load_depth(x0, y0)))) {
+            break;
+        }
+        Float4 sampled = source.load(x0, y0);
+        if (f > 0.0F) {
+            const int x1 = vertical ? x : p0 + 1;
+            const int y1 = vertical ? p0 + 1 : y;
+            if (depth_rejected(center_view_z, source.view_z(source.load_depth(x1, y1)))) {
+                break;
+            }
+            const Float4 second = source.load(x1, y1);
+            for (std::size_t c = 0; c < 4; ++c) {
+                sampled.at(c) = lerp(sampled.at(c), second.at(c), f);
+            }
+        }
         if (std::abs(sampled[3]) < 0.001F) {
             break;
         }
@@ -206,33 +243,31 @@ std::vector<float> run_subsurface_pass(const SubsurfaceUniforms& uniforms,
     const bool orthogonal = uniforms.size[3] != 0;
     const auto samples = static_cast<std::uint32_t>(uniforms.params[3]);
     const std::span<const Tap> kernel = kernel_of(samples);
-    const Source from{.pixels = source, .width = width, .height = height};
+    const Source from{.pixels = source,
+                      .depth = depth,
+                      .projection = uniforms.projection,
+                      .width = width,
+                      .height = height};
     std::vector<float> out(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             const std::size_t pixel =
                 (static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) +
                 static_cast<std::size_t>(x);
-            const float u = (static_cast<float>(x) + 0.5F) / static_cast<float>(width);
-            const float v = (static_cast<float>(y) + 0.5F) / static_cast<float>(height);
             Float4 base = from.load(x, y);
             const float strength = std::abs(base[3]);
             if (strength > 0.0F) {
-                const float r = depth[pixel];
-                const float view_z = ((r * uniforms.projection[3]) - uniforms.projection[2]) /
-                                     (uniforms.projection[0] - (r * uniforms.projection[1]));
+                const float view_z = from.view_z(depth[pixel]);
                 const float depth_scale =
                     orthogonal ? uniforms.params[0] : uniforms.params[0] / -view_z;
                 const float scale = lerp(uniforms.params[1], depth_scale, uniforms.params[2]);
-                const float along = scale * strength / 3.0F;
-                const float step_x = down ? 0.0F : along;
-                const float step_y = down ? along : 0.0F;
+                const float step = scale * strength / 3.0F;
                 const bool skin = base[3] < 0.0F;
                 std::array<float, 3> divisor = weight_of(kernel[0], skin);
                 std::array<float, 3> color{base[0] * divisor[0], base[1] * divisor[1],
                                            base[2] * divisor[2]};
-                filter(from, kernel, color, divisor, u, v, step_x, step_y, skin);
-                filter(from, kernel, color, divisor, u, v, -step_x, -step_y, skin);
+                filter(from, kernel, color, divisor, x, y, step, skin, down, view_z);
+                filter(from, kernel, color, divisor, x, y, -step, skin, down, view_z);
                 for (std::size_t c = 0; c < 3; ++c) {
                     base.at(c) = color.at(c) / divisor.at(c);
                 }
