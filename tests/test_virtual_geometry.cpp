@@ -3736,3 +3736,174 @@ TEST_CASE("enabling streaming during ray re-entry preserves previous GPU cut for
     }
     CHECK(saw_software);
 }
+
+TEST_CASE("scene3d virtualized models match unculled pixels under HZB occlusion and motion") {
+    namespace render = slash::render;
+    std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    const auto run_sequence = [&](render::RenderDevice& device, bool cull_clusters) {
+        auto components = std::make_shared<slash::world::ComponentRegistry>();
+        slash::world::register_builtin_components(*components);
+        slash::world::World world(*components);
+        slash::canvas::install(world, assets);
+        slash::ui::Settings ui;
+        ui.viewport = {65.0F, 49.0F};
+        slash::ui::set_settings(world, ui);
+
+        slash::canvas::Settings s = slash::canvas::settings(world);
+        s.mesh_lod_threshold = 1.0F;
+        slash::canvas::set_settings(world, s);
+
+        const entt::entity camera = world.create("camera").value();
+        world.ecs().emplace<slash::world::Transform3D>(camera).position = {0.0F, 0.0F, 6.0F};
+        world.ecs().emplace<slash::world::Camera3D>(camera);
+        const entt::entity sun = world.create("sun").value();
+        world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+        world.ecs().emplace<slash::world::SunLight3D>(sun).light_energy = 2.0F;
+
+        const entt::entity wall = world.create("wall").value();
+        auto& wall_tf = world.ecs().emplace<slash::world::Transform3D>(wall);
+        wall_tf.position = {0.0F, 0.0F, 2.0F};
+        wall_tf.rotation = {1.5707963F, 0.0F, 0.0F};
+        wall_tf.scale = {2.0F, 1.0F, 2.0F};
+        world.ecs().emplace<slash::world::Model3D>(wall).mesh = "ground.gltf";
+
+        const entt::entity back = world.create("back").value();
+        auto& back_tf = world.ecs().emplace<slash::world::Transform3D>(back);
+        back_tf.position = {0.0F, 0.0F, -4.0F};
+        back_tf.rotation = {1.5707963F, 0.0F, 0.0F};
+        auto& back_m = world.ecs().emplace<slash::world::Model3D>(back);
+        back_m.mesh = "ground.gltf";
+        back_m.virtualized = true;
+
+        slash::canvas::CanvasRenderer renderer(device, assets);
+        auto target = device.create_texture(
+            {.width = 65, .height = 49, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+
+        std::vector<render::Image> frames;
+        const auto step = [&](float wall_x, float back_x) {
+            world.ecs().get<slash::world::Transform3D>(wall).position.x = wall_x;
+            world.ecs().get<slash::world::Transform3D>(back).position.x = back_x;
+            slash::canvas::CanvasOptions opts;
+            opts.target = target.value();
+            opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            opts.pixel_width = 65;
+            opts.pixel_height = 49;
+            opts.cull_clusters = cull_clusters;
+            REQUIRE(renderer.draw(world, opts).ok());
+            auto img = device.read_texture(target.value());
+            REQUIRE(img.ok());
+            frames.push_back(std::move(img).value());
+        };
+        step(0.0F, 0.0F);
+        step(0.0F, 0.0F);
+        step(40.0F, 0.0F);
+        step(0.0F, 0.0F);
+        step(0.0F, 8.0F);
+        device.destroy_texture(target.value());
+        return frames;
+    };
+
+    bool saw_software = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        if (device->backend() == render::Backend::Software) {
+            saw_software = true;
+        }
+        const auto hzb = run_sequence(*device, true);
+        const auto ref = run_sequence(*device, false);
+        REQUIRE(hzb.size() == ref.size());
+        for (std::size_t f = 0; f < hzb.size(); ++f) {
+            CAPTURE(f);
+            CHECK(hzb[f].pixels == ref[f].pixels);
+        }
+    }
+    CHECK(saw_software);
+}
+
+TEST_CASE("scene3d Renderer advances HZB origin revision across floating-origin boundaries") {
+    namespace render = slash::render;
+    auto components = std::make_shared<slash::world::ComponentRegistry>();
+    slash::world::register_builtin_components(*components);
+    slash::world::World world(*components);
+
+    const entt::entity cam = world.create("camera").value();
+    auto& cam_tf = world.ecs().emplace<slash::world::Transform3D>(cam);
+    cam_tf.position = {slash::real_t{511}, slash::real_t{0}, slash::real_t{0}};
+    world.ecs().emplace<slash::world::Camera3D>(cam);
+
+    auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    slash::scene3d::Renderer renderer(*device, {});
+
+    const std::array<slash::real_t, 5> xs{slash::real_t{511}, slash::real_t{511},
+                                          slash::real_t{513}, slash::real_t{513},
+                                          slash::real_t{511}};
+    std::vector<std::uint64_t> revs;
+    for (const slash::real_t x : xs) {
+        world.ecs().get<slash::world::Transform3D>(cam).position.x = x;
+        auto prepared =
+            renderer.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+        REQUIRE(prepared.has_value());
+        revs.push_back(prepared->scene.hzb_origin_revision);
+    }
+    if constexpr (std::is_same_v<slash::real_t, double>) {
+        CHECK(revs[0] != 0U);
+        CHECK(revs[0] == revs[1]);
+        CHECK(revs[2] != revs[1]);
+        CHECK(revs[2] == revs[3]);
+        CHECK(revs[4] != revs[3]);
+        CHECK(revs[4] != revs[0]);
+    } else {
+        CHECK(revs[0] != 0U);
+        CHECK(revs[0] == revs[1]);
+        CHECK(revs[1] == revs[2]);
+        CHECK(revs[2] == revs[3]);
+        CHECK(revs[3] == revs[4]);
+    }
+
+    std::uint64_t r1_rev = 0U;
+    {
+        slash::scene3d::Renderer r1(*device, {});
+        world.ecs().get<slash::world::Transform3D>(cam).position.x = slash::real_t{1535};
+        auto f1 = r1.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+        auto f2 = r1.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+        REQUIRE(f1.has_value());
+        REQUIRE(f2.has_value());
+        CHECK(f1->scene.hzb_origin_revision == f2->scene.hzb_origin_revision);
+        r1_rev = f2->scene.hzb_origin_revision;
+
+        slash::scene3d::Renderer r2_live(*device, {});
+        world.ecs().get<slash::world::Transform3D>(cam).position.x = slash::real_t{1537};
+        auto f3 = r2_live.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+        auto f4 = r2_live.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+        REQUIRE(f3.has_value());
+        REQUIRE(f4.has_value());
+        CHECK(f3->scene.hzb_origin_revision != r1_rev);
+        CHECK(f3->scene.hzb_origin_revision == f4->scene.hzb_origin_revision);
+    }
+    slash::scene3d::Renderer r2_replaced(*device, {});
+    world.ecs().get<slash::world::Transform3D>(cam).position.x = slash::real_t{1537};
+    auto f5 = r2_replaced.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+    auto f6 = r2_replaced.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+    REQUIRE(f5.has_value());
+    REQUIRE(f6.has_value());
+    CHECK(f5->scene.hzb_origin_revision != r1_rev);
+    CHECK(f5->scene.hzb_origin_revision == f6->scene.hzb_origin_revision);
+}

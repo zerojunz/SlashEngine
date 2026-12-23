@@ -842,6 +842,7 @@ struct Scene3D {
     MeshBlendSettings mesh_blend;
     bool voxel_gi_high_quality = false;
     bool use_taa = false;
+    std::uint64_t hzb_origin_revision = 0;
     std::optional<Fsr2Scaling> fsr2{}; // NOLINT(readability-redundant-member-init)
     bool frame_generation = false;
     std::string frame_generator;

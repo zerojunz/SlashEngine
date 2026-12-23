@@ -74,6 +74,7 @@ add_library(slash_render
     src/sdfgi.cpp
     src/sdfgi_gpu.cpp
     src/cluster_cull.cpp
+    src/hzb.cpp
     src/mesh_cull.cpp
     src/skin_gpu.cpp
     src/shader.cpp
@@ -145,7 +146,7 @@ if(slash_texture_encoders)
         COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
 endif()
 set_source_files_properties(src/cluster_cull.cpp src/clusters.cpp src/compositor.cpp src/decal.cpp src/device.cpp src/forward_post.cpp
-    src/frame_generation.cpp src/fsr2.cpp src/fsr3.cpp src/ies.cpp src/material.cpp src/mesh.cpp
+    src/frame_generation.cpp src/fsr2.cpp src/fsr3.cpp src/hzb.cpp src/ies.cpp src/material.cpp src/mesh.cpp
     src/mesh_blend.cpp
     src/mipmap.cpp
     src/particle_layout_3d.cpp
@@ -189,7 +190,7 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     frame_generation_draw:FrameGenerationDraw:fog_sky
     sdfgi:Sdfgi:sdfgi_compute sdfgi_voxelize:SdfgiVoxelize:compute_alone
     sdfgi_gather:SdfgiGather:sdfgi_draw skin:Skin:compute_alone
-    cluster_cull:ClusterCull:compute_alone mesh_cull:MeshCull:compute_alone texture_graph:TextureGraph:compute_pieces
+    cluster_cull:ClusterCull:compute_alone hzb:Hzb:compute_alone mesh_cull:MeshCull:compute_alone texture_graph:TextureGraph:compute_pieces
     grains:Grains:compute_alone)
 foreach(entry IN LISTS slash_shaders)
     string(REPLACE ":" ";" parts ${entry})

@@ -5,7 +5,7 @@ It follows the approach Brian Karis described for Unreal's Nanite in "Nanite: A 
 Dive" (SIGGRAPH 2021) and builds on meshoptimizer's cluster LOD builder (`demo/clusterlod.h` in
 its MIT source). Read here what it does now, and what it does not do yet.
 
-Status: current · Updated: 2026-12-23
+Status: current · Updated: 2026-12-24
 
 ## What it does
 
@@ -67,18 +67,34 @@ their [LODs](scene-format.md#mesh-lods):
   immutable vertices, groups, clusters, and source indices once via
   `RenderDevice::create_cluster_mesh` and call `RenderDevice::draw_cluster_mesh` every frame. The
   `cluster_cull.hlsl` compute shader evaluates the fixed-point projected-error cut, frustum planes,
-  and backface cone across four deterministic phases (zero atomics), writes indirect draw arguments
-  to a scratch buffer and compacted indices to a staging buffer, copies them into an index buffer,
-  and draws both the visible cut (camera passes) and the full cut (shadow passes) indirectly.
+  backface cone, and two-pass reverse-Z Hierarchical Z-Buffer (HZB) occlusion against a flat
+  farthest-depth (`min`) pyramid built by `hzb.hlsl` (`mode = 0` copy from opaque depth, `mode = 1`
+  conservative odd-dimension reduction across all mip levels). Pass 1 tests frustum- and
+  cone-visible opaque cluster bounds against the previous frame's per-target pyramid using
+  `prev_jittered_vp * previous` and flags occluded candidates in scratch; after Pass 1 opaque depth
+  is rendered, `curr_hzb` is built and Pass 2 (`mode = 2`) re-tests only flagged candidates using
+  `curr_jittered_vp * transform`, merging Pass 1 and newly rescued clusters in-place into the
+  single `vis` indirect slice in original cluster order (and recording the rescued count in
+  `vis2_args`). On GPU and WebGPU backends, the final opaque pass (or prepass when active) replays
+  with fresh clear using the merged `vis` slice so draw and triangle tie order matches the HZB-off
+  reference without allocating a second visible index buffer. Shadows always draw the full cut
+  (`cut_args`) and transparent, custom-shader, double-sided, and shadow-only draws skip HZB
+  occlusion. Per-target HZB history tracks `(scene_width_, scene_height_)` (render resolution under
+  FSR2/FSR3) and is invalidated on target destruction (including mid-frame), device teardown,
+  resize, floating-origin rebase (`scene.hzb_origin_revision`), empty or non-3D frames, path
+  tracing, ray tracing, and SDFGI, and is isolated from probe captures (`scene.capture`).
   Non-positive and subnormal floats for group error, projection `k`, scale, and threshold are
   treated identically across CPU and GPU using bit-level checks (flushed to zero, matching FTZ
-  hardware). On WebGPU builds without `TimedWaitAny` (standard non-Asyncify exports), pipeline
-  creation runs asynchronously and validates its shader module inside an error scope while frames
-  use the bit-exact fixed-point CPU twin fallback; once ready, subsequent frames dispatch the GPU
-  compute pipeline. On the software device (and for `frame.capture`), the bit-exact fixed-point
-  CPU twin produces the identical cut and culling decisions. OpenGL keeps the CPU cut path, and
-  streaming (which still selects on the CPU using floating-point projected error), CPU occlusion
-  culling, ray-traced frames, path-traced frames, and SDFGI fall back to the CPU cut path. Direct
+  hardware). HZB projection and pyramid reductions use conservative IEEE-754 floating-point
+  interval bounds. On WebGPU builds without `TimedWaitAny` (standard non-Asyncify exports),
+  `cluster_cull_pipeline_`, `hzb_pipeline_`, and HZB pyramid buffer pairs initialize asynchronously
+  inside error scopes and fall back cleanly (CPU twin until `cluster_cull_pipeline_` is ready,
+  single-pass `mode = 0` until both `hzb_pipeline_` and both pyramid buffers pass validation and
+  OOM checks). Direct `RenderDevice::draw_cluster_mesh` calls on `SoftwareDevice` run the CPU
+  two-pass HZB twin, whereas `scene3d` software scenes and `frame.capture` select clusters on the
+  CPU and submit ordinary meshes. OpenGL keeps the CPU cut path, and streaming (which still
+  selects on the CPU using floating-point projected error), CPU occlusion culling, ray-traced
+  frames, path-traced frames, and SDFGI fall back to the CPU cut path. Direct
   `RenderDevice::draw_cluster_mesh` calls on `GpuDevice` and `WebGpuDevice` reject frames with
   SDFGI, ray-traced effects, or path tracing enabled (`ErrorCode::InvalidArgument`) before
   recording any job.
@@ -182,13 +198,14 @@ In C++, `slash/scene3d/virtual_geometry.hpp` has the parts:
 
 ## Not done yet
 
-This is a spike to measure the idea. Selection, frustum culling, and backface cone culling run on
-the GPU on Vulkan, Metal, Direct3D 12, and WebGPU (`cluster_cull.hlsl` with a bit-exact fixed-point
-CPU twin on Software and the CPU path kept on OpenGL). It still does these things the simple way:
+This is a spike to measure the idea. Selection, frustum culling, backface cone culling, and
+two-pass reverse-Z HZB occlusion culling run on the GPU on Vulkan, Metal, Direct3D 12, and WebGPU
+(`hzb.hlsl` + `cluster_cull.hlsl`). Selection, frustum, and cone math are bit-exact fixed-point
+across CPU and GPU; HZB projection and reductions use conservative IEEE-754 floating-point
+interval bounds. Direct `draw_cluster_mesh` calls on `SoftwareDevice` run the CPU twin, while
+`scene3d` software scenes, `frame.capture`, and OpenGL use the CPU cut path. It still does these
+things the simple way:
 
-- **No two-pass HZB occlusion culling.** Per-cluster occlusion culling still tests spheres on the
-  CPU against the software occlusion buffer and falls back to the CPU cut path; Nanite culls
-  clusters on the GPU against the last frame's depth pyramid in two passes.
 - **No software rasterizer** for triangles smaller than a pixel. They go to the hardware
   rasterizer like any other.
 - **Streaming reads from memory and runs on the CPU.** The page file is written in memory when a

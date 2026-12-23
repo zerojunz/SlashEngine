@@ -645,6 +645,7 @@ private:
     world::Affine3D camera_place_;
     Vec3 render_origin_{};
     Vec3 drawn_origin_{};
+    std::uint64_t hzb_origin_revision_ = 0;
     std::unordered_map<std::string, std::pair<MeshData, std::uint64_t>> particle_shapes_;
     std::vector<render::Vertex3D> particle_vertices_;
     std::unordered_map<entt::entity, Cached> cached_;

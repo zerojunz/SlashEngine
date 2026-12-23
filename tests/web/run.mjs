@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -62,6 +63,29 @@ echo.on("upgrade", (request, socket) => {
 await new Promise((resolve) => echo.listen(0, "127.0.0.1", resolve));
 echo.unref();
 
+let completed = false;
+let lineBuffer = "";
+const sentinel = "SLASH_WEB_TESTS_COMPLETE";
+const originalFsWriteSync = fs.writeSync.bind(fs);
+fs.writeSync = (fd, buffer, offset, length, position) => {
+  if (fd === 1) {
+    let text = "";
+    if (typeof buffer === "string") {
+      text = buffer;
+    } else if (ArrayBuffer.isView(buffer)) {
+      const start = typeof offset === "number" ? offset : 0;
+      const count = typeof length === "number" ? length : buffer.byteLength - start;
+      text = Buffer.from(buffer.buffer, buffer.byteOffset + start, count).toString("utf8");
+    }
+    lineBuffer += text;
+    const lines = lineBuffer.split(/\r?\n/);
+    lineBuffer = lines.pop() ?? "";
+    if (lines.some((line) => line === sentinel) || lineBuffer === sentinel) {
+      completed = true;
+    }
+  }
+  return originalFsWriteSync(fd, buffer, offset, length, position);
+};
 const start = createRequire(import.meta.url)(path.resolve(script));
 start({
   arguments: args,
@@ -73,7 +97,13 @@ start({
       module.ENV.SLASH_WS_ECHO = `ws://127.0.0.1:${echo.address().port}`;
     },
   ],
-  onExit: (status) => process.exit(status),
+  onExit: (status) => {
+    if (!completed) {
+      console.error("the tests exited before completing");
+      process.exit(status || 1);
+    }
+    process.exit(status);
+  },
 }).catch((error) => {
   console.error(error);
   process.exit(1);

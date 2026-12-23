@@ -3,13 +3,15 @@
 #define GROUPS register(t1)
 #define CLUSTERS register(t2)
 #define SRC_INDICES register(t3)
-#define SCRATCH register(u4)
-#define OUT_INDICES register(u5)
+#define HZB register(t4)
+#define SCRATCH register(u5)
+#define OUT_INDICES register(u6)
 #else
 #define UNIFORMS register(b0, space2)
 #define GROUPS register(t0, space0)
 #define CLUSTERS register(t1, space0)
 #define SRC_INDICES register(t2, space0)
+#define HZB register(t3, space0)
 #define SCRATCH register(u0, space1)
 #define OUT_INDICES register(u1, space1)
 #endif
@@ -27,11 +29,16 @@ cbuffer ClusterParams : UNIFORMS {
     uint4 plane_info;
     float4 view_extra;
     PackedPlane planes[6];
+    float4 hzb_model[4];
+    float4 hzb_vp[4];
+    uint4 hzb_dims;
+    uint4 hzb_offsets[4];
 };
 
 StructuredBuffer<uint> groups : GROUPS;
 StructuredBuffer<uint> clusters : CLUSTERS;
 StructuredBuffer<uint> src_indices : SRC_INDICES;
+StructuredBuffer<float> hzb : HZB;
 RWStructuredBuffer<uint> scratch : SCRATCH;
 RWStructuredBuffer<uint> out_indices : OUT_INDICES;
 
@@ -42,6 +49,7 @@ static const uint kInvalidOffset = 0xFFFFFFFFu;
 static const float kRootError = 3.4e38;
 static const float kMaxQFloat = 536870912.0;
 static const uint kMaxQ = 536870912u;
+static const uint kHzbMaxLevels = 16u;
 
 groupshared uint gs_cut[64];
 groupshared uint gs_vis[64];
@@ -95,6 +103,11 @@ bool is_finite_f32(float v) {
     return (asuint(v) & 0x7F800000u) != 0x7F800000u;
 }
 
+bool is_subnormal_f32(float v) {
+    uint bits = asuint(v) & 0x7FFFFFFFu;
+    return bits != 0u && (bits & 0x7F800000u) == 0u;
+}
+
 bool is_non_pos_or_subnormal(float v) {
     uint b = asuint(v);
     return (b & 0x7F800000u) == 0u || (b & 0x80000000u) != 0u;
@@ -107,6 +120,230 @@ float ftz_f32(float v) {
 int quant_i32(float v, float q) {
     float s = clamp(v * q, -134217728.0, 134217728.0);
     return int(s);
+}
+
+uint hzb_level_offset(uint level) {
+    return hzb_offsets[level >> 2u][level & 3u];
+}
+
+bool hzb_aabb_occluded(float3 low, float3 high) {
+    uint w = hzb_dims.x;
+    uint h = hzb_dims.y;
+    uint levels = min(hzb_dims.z, kHzbMaxLevels);
+    if (w == 0u || h == 0u || levels == 0u) {
+        return false;
+    }
+    if (!is_finite_f32(low.x) || is_subnormal_f32(low.x) ||
+        !is_finite_f32(low.y) || is_subnormal_f32(low.y) ||
+        !is_finite_f32(low.z) || is_subnormal_f32(low.z) ||
+        !is_finite_f32(high.x) || is_subnormal_f32(high.x) ||
+        !is_finite_f32(high.y) || is_subnormal_f32(high.y) ||
+        !is_finite_f32(high.z) || is_subnormal_f32(high.z)) {
+        return false;
+    }
+    if (low.x > high.x || low.y > high.y || low.z > high.z) {
+        return false;
+    }
+    [unroll] for (uint i = 0u; i < 4u; ++i) {
+        float4 mc = hzb_model[i];
+        float4 vc = hzb_vp[i];
+        if (!is_finite_f32(mc.x) || is_subnormal_f32(mc.x) ||
+            !is_finite_f32(mc.y) || is_subnormal_f32(mc.y) ||
+            !is_finite_f32(mc.z) || is_subnormal_f32(mc.z) ||
+            !is_finite_f32(mc.w) || is_subnormal_f32(mc.w) ||
+            !is_finite_f32(vc.x) || is_subnormal_f32(vc.x) ||
+            !is_finite_f32(vc.y) || is_subnormal_f32(vc.y) ||
+            !is_finite_f32(vc.z) || is_subnormal_f32(vc.z) ||
+            !is_finite_f32(vc.w) || is_subnormal_f32(vc.w)) {
+            return false;
+        }
+    }
+    float k_dot_err = 4.0 * 1.1920929e-7;
+    float k_flt_min = 1.17549435e-38;
+    float k_min_cw_lo = 1e-30;
+    float k_max_cw_hi = 1e30;
+    float min_u = 1.0;
+    float max_u = 0.0;
+    float min_v = 1.0;
+    float max_v = 0.0;
+    float z_max = 0.0;
+    bool first = true;
+    [unroll] for (uint corner = 0u; corner < 8u; ++corner) {
+        float px = (corner & 1u) != 0u ? high.x : low.x;
+        float py = (corner & 2u) != 0u ? high.y : low.y;
+        float pz = (corner & 4u) != 0u ? high.z : low.z;
+        float wx0 = hzb_model[0].x * px;
+        float wx1 = hzb_model[1].x * py;
+        float wx2 = hzb_model[2].x * pz;
+        float wx3 = hzb_model[3].x;
+        float wy0 = hzb_model[0].y * px;
+        float wy1 = hzb_model[1].y * py;
+        float wy2 = hzb_model[2].y * pz;
+        float wy3 = hzb_model[3].y;
+        float wz0 = hzb_model[0].z * px;
+        float wz1 = hzb_model[1].z * py;
+        float wz2 = hzb_model[2].z * pz;
+        float wz3 = hzb_model[3].z;
+        float ww0 = hzb_model[0].w * px;
+        float ww1 = hzb_model[1].w * py;
+        float ww2 = hzb_model[2].w * pz;
+        float ww3 = hzb_model[3].w;
+        float wx = wx0 + wx1 + wx2 + wx3;
+        float wy = wy0 + wy1 + wy2 + wy3;
+        float wz = wz0 + wz1 + wz2 + wz3;
+        float ww = ww0 + ww1 + ww2 + ww3;
+        float wx_abs = abs(wx0) + abs(wx1) + abs(wx2) + abs(wx3);
+        float wy_abs = abs(wy0) + abs(wy1) + abs(wy2) + abs(wy3);
+        float wz_abs = abs(wz0) + abs(wz1) + abs(wz2) + abs(wz3);
+        float ww_abs = abs(ww0) + abs(ww1) + abs(ww2) + abs(ww3);
+        if (!is_finite_f32(wx) || !is_finite_f32(wy) || !is_finite_f32(wz) ||
+            !is_finite_f32(ww) || is_subnormal_f32(wx) || is_subnormal_f32(wy) ||
+            is_subnormal_f32(wz) || is_subnormal_f32(ww) || !is_finite_f32(wx_abs) ||
+            !is_finite_f32(wy_abs) || !is_finite_f32(wz_abs) || !is_finite_f32(ww_abs)) {
+            return false;
+        }
+        float wx_err = k_dot_err * wx_abs + 4.0 * k_flt_min;
+        float wy_err = k_dot_err * wy_abs + 4.0 * k_flt_min;
+        float wz_err = k_dot_err * wz_abs + 4.0 * k_flt_min;
+        float ww_err = k_dot_err * ww_abs + 4.0 * k_flt_min;
+        if (!is_finite_f32(wx_err) || !is_finite_f32(wy_err) || !is_finite_f32(wz_err) ||
+            !is_finite_f32(ww_err)) {
+            return false;
+        }
+        float cx0 = hzb_vp[0].x * wx;
+        float cx1 = hzb_vp[1].x * wy;
+        float cx2 = hzb_vp[2].x * wz;
+        float cx3 = hzb_vp[3].x * ww;
+        float cy0 = hzb_vp[0].y * wx;
+        float cy1 = hzb_vp[1].y * wy;
+        float cy2 = hzb_vp[2].y * wz;
+        float cy3 = hzb_vp[3].y * ww;
+        float cz0 = hzb_vp[0].z * wx;
+        float cz1 = hzb_vp[1].z * wy;
+        float cz2 = hzb_vp[2].z * wz;
+        float cz3 = hzb_vp[3].z * ww;
+        float cw0 = hzb_vp[0].w * wx;
+        float cw1 = hzb_vp[1].w * wy;
+        float cw2 = hzb_vp[2].w * wz;
+        float cw3 = hzb_vp[3].w * ww;
+        float cx = cx0 + cx1 + cx2 + cx3;
+        float cy = cy0 + cy1 + cy2 + cy3;
+        float cz = cz0 + cz1 + cz2 + cz3;
+        float cw = cw0 + cw1 + cw2 + cw3;
+        float cx_abs = abs(cx0) + abs(cx1) + abs(cx2) + abs(cx3);
+        float cy_abs = abs(cy0) + abs(cy1) + abs(cy2) + abs(cy3);
+        float cz_abs = abs(cz0) + abs(cz1) + abs(cz2) + abs(cz3);
+        float cw_abs = abs(cw0) + abs(cw1) + abs(cw2) + abs(cw3);
+        float cx_prop = abs(hzb_vp[0].x) * wx_err + abs(hzb_vp[1].x) * wy_err +
+                        abs(hzb_vp[2].x) * wz_err + abs(hzb_vp[3].x) * ww_err;
+        float cy_prop = abs(hzb_vp[0].y) * wx_err + abs(hzb_vp[1].y) * wy_err +
+                        abs(hzb_vp[2].y) * wz_err + abs(hzb_vp[3].y) * ww_err;
+        float cz_prop = abs(hzb_vp[0].z) * wx_err + abs(hzb_vp[1].z) * wy_err +
+                        abs(hzb_vp[2].z) * wz_err + abs(hzb_vp[3].z) * ww_err;
+        float cw_prop = abs(hzb_vp[0].w) * wx_err + abs(hzb_vp[1].w) * wy_err +
+                        abs(hzb_vp[2].w) * wz_err + abs(hzb_vp[3].w) * ww_err;
+        if (!is_finite_f32(cx) || !is_finite_f32(cy) || !is_finite_f32(cz) ||
+            !is_finite_f32(cw) || !is_finite_f32(cx_abs) || !is_finite_f32(cy_abs) ||
+            !is_finite_f32(cz_abs) || !is_finite_f32(cw_abs) || !is_finite_f32(cx_prop) ||
+            !is_finite_f32(cy_prop) || !is_finite_f32(cz_prop) || !is_finite_f32(cw_prop)) {
+            return false;
+        }
+        float cx_err = cx_prop * (1.0 + k_dot_err) + k_dot_err * cx_abs + 4.0 * k_flt_min;
+        float cy_err = cy_prop * (1.0 + k_dot_err) + k_dot_err * cy_abs + 4.0 * k_flt_min;
+        float cz_err = cz_prop * (1.0 + k_dot_err) + k_dot_err * cz_abs + 4.0 * k_flt_min;
+        float cw_err = cw_prop * (1.0 + k_dot_err) + k_dot_err * cw_abs + 4.0 * k_flt_min;
+        if (!is_finite_f32(cx_err) || !is_finite_f32(cy_err) || !is_finite_f32(cz_err) ||
+            !is_finite_f32(cw_err)) {
+            return false;
+        }
+        float cw_lo = cw - cw_err;
+        float cw_hi = cw + cw_err;
+        float cz_hi = cz + cz_err;
+        if (!(cw_lo >= k_min_cw_lo) || !is_finite_f32(cw_hi) || !(cw_hi <= k_max_cw_hi) ||
+            !is_finite_f32(cz_hi) || cz_hi >= cw_lo) {
+            return false;
+        }
+        float cx_lo = cx - cx_err;
+        float cx_hi = cx + cx_err;
+        float cy_lo = cy - cy_err;
+        float cy_hi = cy + cy_err;
+        float ndc_x_lo = (cx_lo >= 0.0) ? (cx_lo / cw_hi) : (cx_lo / cw_lo);
+        float ndc_x_hi = (cx_hi >= 0.0) ? (cx_hi / cw_lo) : (cx_hi / cw_hi);
+        float ndc_y_lo = (cy_lo >= 0.0) ? (cy_lo / cw_hi) : (cy_lo / cw_lo);
+        float ndc_y_hi = (cy_hi >= 0.0) ? (cy_hi / cw_lo) : (cy_hi / cw_hi);
+        float ndc_z_raw = (cz_hi >= 0.0) ? (cz_hi / cw_lo) : (cz_hi / cw_hi);
+        float ndc_z_hi = ndc_z_raw + max(1e-7, abs(ndc_z_raw) * k_dot_err);
+        if (!is_finite_f32(ndc_x_lo) || !is_finite_f32(ndc_x_hi) || !is_finite_f32(ndc_y_lo) ||
+            !is_finite_f32(ndc_y_hi) || !is_finite_f32(ndc_z_hi) || ndc_z_hi >= 1.0) {
+            return false;
+        }
+        float u_lo = ndc_x_lo * 0.5 + 0.5;
+        float u_hi = ndc_x_hi * 0.5 + 0.5;
+        float v_lo = 0.5 - ndc_y_hi * 0.5;
+        float v_hi = 0.5 - ndc_y_lo * 0.5;
+        if (first) {
+            min_u = u_lo;
+            max_u = u_hi;
+            min_v = v_lo;
+            max_v = v_hi;
+            z_max = ndc_z_hi;
+            first = false;
+        } else {
+            min_u = min(min_u, u_lo);
+            max_u = max(max_u, u_hi);
+            min_v = min(min_v, v_lo);
+            max_v = max(max_v, v_hi);
+            z_max = max(z_max, ndc_z_hi);
+        }
+    }
+    if (max_u < 0.0 || min_u > 1.0 || max_v < 0.0 || min_v > 1.0) {
+        return false;
+    }
+    if (z_max <= 0.0 || z_max >= 1.0) {
+        return false;
+    }
+    float fw = float(w);
+    float fh = float(h);
+    uint ix0 = uint(clamp(floor(min_u * fw), 0.0, fw - 1.0));
+    uint ix1 = uint(clamp(floor(max_u * fw), 0.0, fw - 1.0));
+    uint iy0 = uint(clamp(floor(min_v * fh), 0.0, fh - 1.0));
+    uint iy1 = uint(clamp(floor(max_v * fh), 0.0, fh - 1.0));
+    uint tx0 = ix0;
+    uint tx1 = ix1;
+    uint ty0 = iy0;
+    uint ty1 = iy1;
+    uint mip_w = w;
+    uint mip_h = h;
+    uint level = 0u;
+    for (uint step = 0u; step < kHzbMaxLevels; ++step) {
+        if (level + 1u >= levels || ((tx1 - tx0) <= 1u && (ty1 - ty0) <= 1u)) {
+            break;
+        }
+        level += 1u;
+        mip_w = max(1u, mip_w >> 1u);
+        mip_h = max(1u, mip_h >> 1u);
+        tx0 = min(tx0 >> 1u, mip_w - 1u);
+        tx1 = min(tx1 >> 1u, mip_w - 1u);
+        ty0 = min(ty0 >> 1u, mip_h - 1u);
+        ty1 = min(ty1 >> 1u, mip_h - 1u);
+    }
+    uint base = hzb_level_offset(level);
+    float hzb_min = hzb[base + ty0 * mip_w + tx0];
+    hzb_min = min(hzb_min, hzb[base + ty0 * mip_w + tx1]);
+    hzb_min = min(hzb_min, hzb[base + ty1 * mip_w + tx0]);
+    hzb_min = min(hzb_min, hzb[base + ty1 * mip_w + tx1]);
+    return z_max < hzb_min;
+}
+
+bool cluster_hzb_occluded(uint c) {
+    uint at = c * kClusterWords;
+    float cx = asfloat(clusters[at + 2u]);
+    float cy = asfloat(clusters[at + 3u]);
+    float cz = asfloat(clusters[at + 4u]);
+    float radius = max(asfloat(clusters[at + 5u]), 0.0);
+    float3 center = float3(cx, cy, cz);
+    float3 r = float3(radius, radius, radius);
+    return hzb_aabb_occluded(center - r, center + r);
 }
 
 bool group_fine(uint g) {
@@ -288,14 +525,102 @@ bool cluster_culled(uint c, bool cull_back_faces) {
     bool cull_back_faces = (bases.z & 2u) != 0u;
     bool write_cut = (bases.z & 4u) != 0u;
     uint scratch_base = bases.w;
+    uint vis2_index_base = plane_info.z;
+    uint hzb_mode = hzb_dims.w;
 
     uint cut_args_at = scratch_base;
     uint vis_args_at = scratch_base + kArgsWords;
-    uint group_fine_at = scratch_base + 2u * kArgsWords;
+    uint vis2_args_at = scratch_base + 2u * kArgsWords;
+    uint group_fine_at = scratch_base + 3u * kArgsWords;
     uint cut_counts_at = group_fine_at + group_count;
     uint vis_counts_at = cut_counts_at + cluster_count;
     uint cut_offsets_at = vis_counts_at + cluster_count;
     uint vis_offsets_at = cut_offsets_at + cluster_count;
+    uint pass2_flags_at = vis_offsets_at + cluster_count;
+
+    if (hzb_mode == 2u) {
+        if (phase == 1u) {
+            uint c = id.x;
+            if (c < cluster_count) {
+                uint rescued = 0u;
+                if (scratch[pass2_flags_at + c] != 0u) {
+                    if (!cluster_hzb_occluded(c)) {
+                        uint count = clusters[c * kClusterWords + 1u];
+                        scratch[vis_counts_at + c] = count;
+                        rescued = count > 0u ? 1u : 0u;
+                    }
+                }
+                scratch[pass2_flags_at + c] = rescued;
+            }
+        } else if (phase == 2u) {
+            uint tid = tid3.x;
+            uint rescued_carry = 0u;
+            uint vis_carry = 0u;
+            for (uint chunk = 0u; chunk < cluster_count; chunk += 64u) {
+                uint c = chunk + tid;
+                bool in_chunk = c < cluster_count;
+                uint safe_c = min(c, cluster_count - 1u);
+                uint rc = 0u;
+                uint vc = 0u;
+                if (in_chunk) {
+                    vc = scratch[vis_counts_at + safe_c];
+                    rc = scratch[pass2_flags_at + safe_c] != 0u ? vc : 0u;
+                }
+                gs_cut[tid] = rc;
+                gs_vis[tid] = vc;
+                GroupMemoryBarrierWithGroupSync();
+                [unroll] for (uint off = 1u; off < 64u; off <<= 1u) {
+                    uint src = tid - min(tid, off);
+                    uint pr = 0u;
+                    uint pv = 0u;
+                    if (tid >= off) {
+                        pr = gs_cut[src];
+                        pv = gs_vis[src];
+                    }
+                    GroupMemoryBarrierWithGroupSync();
+                    gs_cut[tid] += pr;
+                    gs_vis[tid] += pv;
+                    GroupMemoryBarrierWithGroupSync();
+                }
+                if (in_chunk) {
+                    scratch[vis_offsets_at + safe_c] =
+                        vc > 0u ? (vis_carry + gs_vis[tid] - vc) : kInvalidOffset;
+                }
+                rescued_carry += gs_cut[63];
+                vis_carry += gs_vis[63];
+                GroupMemoryBarrierWithGroupSync();
+            }
+            if (tid == 0u) {
+                uint drawn_vis = min(vis_carry, capacity);
+                uint drawn_vis2 = min(rescued_carry, capacity);
+                scratch[vis_args_at + 0u] = drawn_vis;
+                scratch[vis_args_at + 1u] = drawn_vis > 0u ? 1u : 0u;
+                scratch[vis_args_at + 2u] = vis_index_base;
+                scratch[vis_args_at + 3u] = 0u;
+                scratch[vis_args_at + 4u] = 0u;
+                scratch[vis2_args_at + 0u] = drawn_vis2;
+                scratch[vis2_args_at + 1u] = drawn_vis2 > 0u ? 1u : 0u;
+                scratch[vis2_args_at + 2u] = vis2_index_base;
+                scratch[vis2_args_at + 3u] = 0u;
+                scratch[vis2_args_at + 4u] = 0u;
+            }
+        } else if (phase == 3u) {
+            uint c = id.x;
+            if (c < cluster_count) {
+                uint at = c * kClusterWords;
+                uint first = clusters[at + 0u];
+                uint count = clusters[at + 1u];
+                uint voff = scratch[vis_offsets_at + c];
+                if (voff != kInvalidOffset && voff < capacity) {
+                    uint limit = min(count, capacity - voff);
+                    for (uint k = 0u; k < limit; ++k) {
+                        out_indices[vis_index_base + voff + k] = src_indices[first + k];
+                    }
+                }
+            }
+        }
+        return;
+    }
 
     if (phase == 2u) {
         uint tid = tid3.x;
@@ -350,6 +675,11 @@ bool cluster_culled(uint c, bool cull_back_faces) {
             scratch[vis_args_at + 2u] = vis_index_base;
             scratch[vis_args_at + 3u] = 0u;
             scratch[vis_args_at + 4u] = 0u;
+            scratch[vis2_args_at + 0u] = 0u;
+            scratch[vis2_args_at + 1u] = 0u;
+            scratch[vis2_args_at + 2u] = vis2_index_base;
+            scratch[vis2_args_at + 3u] = 0u;
+            scratch[vis2_args_at + 4u] = 0u;
         }
     } else if (phase == 0u) {
         if (id.x < group_count) {
@@ -375,8 +705,18 @@ bool cluster_culled(uint c, bool cull_back_faces) {
             if (in_cut && enable_culling) {
                 visible = !cluster_culled(c, cull_back_faces);
             }
+            uint pass2_flag = 0u;
+            if (visible) {
+                if (hzb_mode == 1u) {
+                    if (cluster_hzb_occluded(c)) {
+                        visible = false;
+                        pass2_flag = 1u;
+                    }
+                }
+            }
             scratch[cut_counts_at + c] = in_cut ? index_count : 0u;
             scratch[vis_counts_at + c] = visible ? index_count : 0u;
+            scratch[pass2_flags_at + c] = pass2_flag;
         }
     } else if (phase == 3u) {
         uint c = id.x;

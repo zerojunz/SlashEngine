@@ -166,6 +166,9 @@ REGISTER_LISTENER("watchdog", 1, Watchdog);
 #else
 int main(int argc, char** argv) {
     doctest::Context context(argc, argv);
-    std::exit(context.run());
+    const int result = context.run();
+    std::puts("SLASH_WEB_TESTS_COMPLETE");
+    std::fflush(stdout);
+    std::exit(result);
 }
 #endif

@@ -430,7 +430,7 @@ Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc) {
                           "a cluster mesh's buffer exceeds 32-bit byte size");
     }
     const std::uint64_t scratch_words =
-        (2ULL * kClusterArgsWords) + group_count + (4ULL * cluster_count);
+        (3ULL * kClusterArgsWords) + group_count + (5ULL * cluster_count);
     if (scratch_words > max_u32) {
         return make_error(ErrorCode::InvalidArgument,
                           "a cluster mesh's scratch buffer exceeds 32-bit indexing");
@@ -627,10 +627,37 @@ make_cluster_cull_uniforms(std::uint32_t group_count, std::uint32_t cluster_coun
     return out;
 }
 
+void set_cluster_cull_hzb(ClusterCullUniforms& uniforms, std::uint32_t mode, const Mat4& model,
+                          const Mat4& vp, std::uint32_t width, std::uint32_t height,
+                          std::uint32_t levels,
+                          const std::array<std::uint32_t, kHzbMaxLevels>& offsets,
+                          std::uint32_t vis2_index_base) noexcept {
+    uniforms.hzb_model = model;
+    uniforms.hzb_vp = vp;
+    uniforms.hzb_dims = {width, height, levels, mode};
+    uniforms.hzb_offsets = offsets;
+    uniforms.plane_info[2] = vis2_index_base;
+}
+
+namespace {
+
+bool cluster_hzb_occluded_words(std::span<const std::uint32_t> clusters, std::uint32_t c,
+                                const ClusterCullUniforms& u, const HzbPyramidView& hzb) noexcept {
+    const std::size_t at = static_cast<std::size_t>(c) * kClusterDescWords;
+    const float cx = float_of(clusters[at + 2]);
+    const float cy = float_of(clusters[at + 3]);
+    const float cz = float_of(clusters[at + 4]);
+    const float r = std::max(float_of(clusters[at + 5]), 0.0F);
+    return hzb_aabb_occluded(u.hzb_model, u.hzb_vp, {cx - r, cy - r, cz - r},
+                             {cx + r, cy + r, cz + r}, hzb);
+}
+
+}
+
 ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
                                 std::span<const std::uint32_t> clusters,
                                 std::span<const std::uint32_t> src_indices,
-                                const ClusterCullUniforms& uniforms) {
+                                const ClusterCullUniforms& uniforms, const HzbPyramidView* hzb) {
     const std::uint32_t group_count = uniforms.counts[0];
     const std::uint32_t cluster_count = uniforms.counts[1];
     const std::uint32_t capacity = uniforms.counts[3];
@@ -640,9 +667,12 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
     const bool cull_back_faces = (uniforms.bases[2] & kClusterFlagCullBackFaces) != 0U;
     const bool write_cut = (uniforms.bases[2] & kClusterFlagWriteCut) != 0U;
     const std::uint32_t scratch_base = uniforms.bases[3];
+    const std::uint32_t vis2_index_base = uniforms.plane_info[2];
+    const std::uint32_t hzb_mode = uniforms.hzb_dims[3];
 
     const std::uint32_t cut_args_at = cluster_cut_args_at(scratch_base);
     const std::uint32_t vis_args_at = cluster_vis_args_at(scratch_base);
+    const std::uint32_t vis2_args_at = cluster_vis2_args_at(scratch_base);
     const std::uint32_t group_fine_at = cluster_group_fine_at(scratch_base);
     const std::uint32_t cut_counts_at = cluster_cut_counts_at(scratch_base, group_count);
     const std::uint32_t vis_counts_at =
@@ -651,6 +681,8 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
         cluster_cut_offsets_at(scratch_base, group_count, cluster_count);
     const std::uint32_t vis_offsets_at =
         cluster_vis_offsets_at(scratch_base, group_count, cluster_count);
+    const std::uint32_t pass2_flags_at =
+        cluster_pass2_flags_at(scratch_base, group_count, cluster_count);
 
     ClusterCullOutput result;
     result.scratch.assign(static_cast<std::size_t>(scratch_base) +
@@ -676,11 +708,20 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
         if (in_cut && enable_culling) {
             visible = !cluster_culled_words(clusters, c, uniforms, cull_back_faces);
         }
+        std::uint32_t pass2_flag = 0U;
+        if (visible && hzb_mode == 1U && hzb != nullptr &&
+            cluster_hzb_occluded_words(clusters, c, uniforms, *hzb)) {
+            visible = false;
+            pass2_flag = 1U;
+        }
         result.scratch.at(cut_counts_at + c) = in_cut ? index_count : 0U;
         result.scratch.at(vis_counts_at + c) = visible ? index_count : 0U;
+        result.scratch.at(pass2_flags_at + c) = pass2_flag;
         if (in_cut) {
             if (visible) {
                 ++result.clusters_drawn;
+            } else if (pass2_flag != 0U) {
+                ++result.clusters_pending;
             } else {
                 ++result.clusters_culled;
             }
@@ -706,9 +747,11 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
     const auto drawn_vis = static_cast<std::uint32_t>(std::min<std::uint64_t>(vis_total, capacity));
     result.cut_args = {drawn_cut, drawn_cut > 0U ? 1U : 0U, cut_index_base, 0U, 0U};
     result.vis_args = {drawn_vis, drawn_vis > 0U ? 1U : 0U, vis_index_base, 0U, 0U};
+    result.vis2_args = {0U, 0U, vis2_index_base, 0U, 0U};
     for (std::uint32_t k = 0; k < kClusterArgsWords; ++k) {
         result.scratch.at(cut_args_at + k) = result.cut_args.at(k);
         result.scratch.at(vis_args_at + k) = result.vis_args.at(k);
+        result.scratch.at(vis2_args_at + k) = result.vis2_args.at(k);
     }
 
     const std::size_t out_size =
@@ -735,6 +778,88 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
             const std::uint32_t limit = std::min(count, capacity - voff);
             for (std::uint32_t k = 0; k < limit; ++k) {
                 result.out_indices.at(static_cast<std::size_t>(vis_index_base) + voff + k) =
+                    src_indices[static_cast<std::size_t>(first) + k];
+            }
+        }
+    }
+    return result;
+}
+
+ClusterCullOutput cull_clusters_pass2(std::span<const std::uint32_t> clusters,
+                                      std::span<const std::uint32_t> src_indices,
+                                      const ClusterCullUniforms& uniforms,
+                                      const HzbPyramidView& hzb, std::span<std::uint32_t> scratch,
+                                      std::vector<std::uint32_t>& out_indices) {
+    const std::uint32_t group_count = uniforms.counts[0];
+    const std::uint32_t cluster_count = uniforms.counts[1];
+    const std::uint32_t capacity = uniforms.counts[3];
+    const std::uint32_t vis_index_base = uniforms.bases[1];
+    const std::uint32_t scratch_base = uniforms.bases[3];
+    const std::uint32_t vis2_index_base = uniforms.plane_info[2];
+
+    const std::uint32_t vis_args_at = cluster_vis_args_at(scratch_base);
+    const std::uint32_t vis2_args_at = cluster_vis2_args_at(scratch_base);
+    const std::uint32_t vis_counts_at =
+        cluster_vis_counts_at(scratch_base, group_count, cluster_count);
+    const std::uint32_t vis_offsets_at =
+        cluster_vis_offsets_at(scratch_base, group_count, cluster_count);
+    const std::uint32_t pass2_flags_at =
+        cluster_pass2_flags_at(scratch_base, group_count, cluster_count);
+
+    ClusterCullOutput result;
+    for (std::uint32_t c = 0; c < cluster_count; ++c) {
+        std::uint32_t rescued = 0U;
+        if (scratch[pass2_flags_at + c] != 0U) {
+            if (!cluster_hzb_occluded_words(clusters, c, uniforms, hzb)) {
+                const std::uint32_t count =
+                    clusters[(static_cast<std::size_t>(c) * kClusterDescWords) + 1];
+                scratch[vis_counts_at + c] = count;
+                if (count > 0U) {
+                    rescued = 1U;
+                    ++result.clusters_drawn;
+                }
+            } else {
+                ++result.clusters_culled;
+            }
+        }
+        scratch[pass2_flags_at + c] = rescued;
+    }
+
+    std::uint64_t vis_total = 0U;
+    std::uint64_t rescued_total = 0U;
+    for (std::uint32_t c = 0; c < cluster_count; ++c) {
+        const std::uint32_t vc = scratch[vis_counts_at + c];
+        const std::uint32_t rc = scratch[pass2_flags_at + c] != 0U ? vc : 0U;
+        scratch[vis_offsets_at + c] = (vc > 0U && vis_total < kClusterInvalidOffset)
+                                          ? static_cast<std::uint32_t>(vis_total)
+                                          : kClusterInvalidOffset;
+        vis_total += vc;
+        rescued_total += rc;
+    }
+
+    const auto drawn_vis = static_cast<std::uint32_t>(std::min<std::uint64_t>(vis_total, capacity));
+    const auto drawn_vis2 =
+        static_cast<std::uint32_t>(std::min<std::uint64_t>(rescued_total, capacity));
+    result.vis_args = {drawn_vis, drawn_vis > 0U ? 1U : 0U, vis_index_base, 0U, 0U};
+    result.vis2_args = {drawn_vis2, drawn_vis2 > 0U ? 1U : 0U, vis2_index_base, 0U, 0U};
+    for (std::uint32_t k = 0; k < kClusterArgsWords; ++k) {
+        scratch[vis_args_at + k] = result.vis_args.at(k);
+        scratch[vis2_args_at + k] = result.vis2_args.at(k);
+    }
+
+    const std::size_t needed = static_cast<std::size_t>(vis_index_base) + drawn_vis;
+    if (out_indices.size() < needed) {
+        out_indices.resize(needed, 0U);
+    }
+    for (std::uint32_t c = 0; c < cluster_count; ++c) {
+        const std::size_t at = static_cast<std::size_t>(c) * kClusterDescWords;
+        const std::uint32_t first = clusters[at + 0];
+        const std::uint32_t count = clusters[at + 1];
+        const std::uint32_t voff = scratch[vis_offsets_at + c];
+        if (voff != kClusterInvalidOffset && voff < capacity) {
+            const std::uint32_t limit = std::min(count, capacity - voff);
+            for (std::uint32_t k = 0; k < limit; ++k) {
+                out_indices.at(static_cast<std::size_t>(vis_index_base) + voff + k) =
                     src_indices[static_cast<std::size_t>(first) + k];
             }
         }

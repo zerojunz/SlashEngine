@@ -832,6 +832,11 @@ Environment world_environment(const world::World& world, render::Color clear) {
 namespace {
 
 std::atomic<std::uint64_t> exposure_versions{0};
+std::atomic<std::uint64_t> hzb_origin_revisions{0};
+
+std::uint64_t next_hzb_origin_revision() noexcept {
+    return hzb_origin_revisions.fetch_add(1U, std::memory_order_relaxed) + 1U;
+}
 
 }
 
@@ -1558,7 +1563,7 @@ Renderer::Renderer(render::RenderDevice& device, TextureSource textures, ModelSo
                    LightmapSource lightmaps, VoxelGISource voxel_gis, ImageSource images)
     : device_(&device), textures_(std::move(textures)), models_(std::move(models)),
       lightmaps_(std::move(lightmaps)), voxel_gi_source_(std::move(voxel_gis)),
-      images_(std::move(images)) {}
+      images_(std::move(images)), hzb_origin_revision_(next_hzb_origin_revision()) {}
 
 Renderer::~Renderer() {
     for (const auto& [key, shared] : shared_) {
@@ -4776,6 +4781,7 @@ Renderer::prepare(const world::World& world, float width, float height, double i
         destroy_voxel_gis();
         exposure_version_ = 0;
         drawn_.clear();
+        hzb_origin_revision_ = next_hzb_origin_revision();
         return std::nullopt;
     }
 
@@ -5097,11 +5103,16 @@ Renderer::prepare(const world::World& world, float width, float height, double i
         }
     }
     std::map<std::pair<entt::entity, std::size_t>, std::array<float, 16>> drawn;
+    const bool has_cuts =
+        std::ranges::any_of(draws_, [](const Draw& draw) { return !draw.cut.empty(); });
     const bool moving = taa_on || fsr2 || frame_generation_ || frame.scene.post.motion_blur > 0.0F;
-    if (moving && method == render::RenderMethod::ForwardPlus) {
+    if ((moving && method == render::RenderMethod::ForwardPlus) || has_cuts) {
         std::map<entt::entity, std::size_t> counts;
         for (Draw& draw : draws_) {
             const std::pair key{draw.entity, counts[draw.entity]++};
+            if (!moving && draw.cut.empty()) {
+                continue;
+            }
             if (const auto found = drawn_.find(key); found != drawn_.end()) {
                 std::array<float, 16> before = found->second;
                 if (drawn_origin_ != render_origin_) {
@@ -5117,6 +5128,10 @@ Renderer::prepare(const world::World& world, float width, float height, double i
             drawn.emplace(key, draw.transform);
         }
     }
+    if (drawn_origin_ != render_origin_) {
+        hzb_origin_revision_ = next_hzb_origin_revision();
+    }
+    frame.scene.hzb_origin_revision = hzb_origin_revision_;
     drawn_ = std::move(drawn);
     drawn_origin_ = render_origin_;
     const double step = moving && drawn_time_ && *drawn_time_ <= time ? time - *drawn_time_ : 0.0;
