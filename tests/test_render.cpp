@@ -3653,6 +3653,11 @@ TEST_CASE("OpenGL YUV mip fallback works without float attachments and detaches 
                                                .mip_levels = levels,
                                                .srgb = false});
         REQUIRE(big_tex.ok());
+        gl_pixel_storei(kUnpackAlignment, 3);
+        auto prior_err = device->convert_yuv_to_sampled(big_yuv, big_tex.value(),
+                                                        slash::render::MipMode::Linear);
+        CHECK_FALSE(prior_err.ok());
+        CHECK(gl_get_error() == 0);
         auto conv = device->convert_yuv_to_sampled(big_yuv, big_tex.value(),
                                                    slash::render::MipMode::Linear);
         REQUIRE_MESSAGE(conv.ok(), (conv.ok() ? "" : conv.error().message));

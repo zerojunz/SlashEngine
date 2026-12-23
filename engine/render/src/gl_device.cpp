@@ -1117,6 +1117,9 @@ public:
             return checked;
         }
         make_current();
+        if (auto prior = check_errors("previous OpenGL work"); !prior) {
+            return prior;
+        }
         const YuvStateGuard guard(gl_, api_ == GlApi::Desktop);
         YuvPublishDetachGuard publish_detach(gl_, yuv_publish_fbo_);
         const TextureFormat plane_format = yuv.bits > 8 ? TextureFormat::R16 : TextureFormat::R8;
