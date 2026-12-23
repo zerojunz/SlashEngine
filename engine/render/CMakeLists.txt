@@ -100,6 +100,9 @@ set_source_files_properties(src/grains_solve.cpp src/light_units.cpp src/path_tr
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
 
 target_include_directories(slash_render PUBLIC include)
+if(SLASH_BUILD_TESTS)
+    target_compile_definitions(slash_render PRIVATE SLASH_RENDER_TEST_HOOKS=1)
+endif()
 target_link_libraries(slash_render
     PUBLIC slash::core
     PRIVATE slash_astcenc slash_bc7 slash_image_codecs SDL3::SDL3-static)

@@ -293,4 +293,29 @@ Result<std::vector<std::uint8_t>> yuv_to_sampled_cpu_chain(const YuvUpload& yuv,
                               {.mode = mode, .premultiply_alpha = false, .max_levels = levels});
 }
 
+#ifdef SLASH_RENDER_TEST_HOOKS
+namespace {
+
+bool g_yuv_mip_rgba32f_forced_unavailable = false;
+std::uint32_t g_last_gl_yuv_publish_fbo = 0;
+
+}
+
+void set_yuv_mip_rgba32f_forced_unavailable_for_test(bool forced) noexcept {
+    g_yuv_mip_rgba32f_forced_unavailable = forced;
+}
+
+bool yuv_mip_rgba32f_forced_unavailable_for_test() noexcept {
+    return g_yuv_mip_rgba32f_forced_unavailable;
+}
+
+void record_gl_yuv_publish_fbo_for_test(std::uint32_t fbo) noexcept {
+    g_last_gl_yuv_publish_fbo = fbo;
+}
+
+std::uint32_t last_gl_yuv_publish_fbo_for_test() noexcept {
+    return g_last_gl_yuv_publish_fbo;
+}
+#endif
+
 }

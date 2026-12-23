@@ -36,6 +36,9 @@
 #include "../engine/render/src/sky_shaders.hpp"
 #include "../engine/render/src/sprite_shaders.hpp"
 #endif
+#ifdef SLASH_RENDER_TEST_HOOKS
+#include "../engine/render/src/yuv.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -3350,5 +3353,457 @@ TEST_CASE("convert_yuv_to_sampled matches generate_mip_chain across modes, bits,
                 device->destroy_texture(got_tex.value());
             }
         }
+
+        for (const bool alternating_u : {true, false}) {
+            for (const int bits : {8, 10}) {
+                CAPTURE(alternating_u);
+                CAPTURE(bits);
+                const std::uint32_t w = 8;
+                const std::uint32_t h = 8;
+                const auto scale10 = [](std::uint8_t value) -> std::uint16_t {
+                    return static_cast<std::uint16_t>((std::uint32_t{value} * 1023U + 127U) / 255U);
+                };
+                std::vector<std::uint8_t> y8(std::size_t{w} * h);
+                std::vector<std::uint8_t> u8(std::size_t{w} * h);
+                std::vector<std::uint8_t> v8(std::size_t{w} * h);
+                std::vector<std::uint16_t> y10(std::size_t{w} * h);
+                std::vector<std::uint16_t> u10(std::size_t{w} * h);
+                std::vector<std::uint16_t> v10(std::size_t{w} * h);
+                for (std::uint32_t y = 0; y < h; ++y) {
+                    for (std::uint32_t x = 0; x < w; ++x) {
+                        const std::size_t idx = (std::size_t{y} * w) + x;
+                        const bool first_band = ((x / 2U) & 1U) == 0U;
+                        const std::uint8_t v_val = first_band ? 216 : 40;
+                        const std::uint8_t y_val = first_band ? 221 : 35;
+                        const std::uint8_t u_val =
+                            alternating_u ? ((y & 1U) == 0U ? 127 : 128) : 128;
+                        v8[idx] = v_val;
+                        y8[idx] = y_val;
+                        u8[idx] = u_val;
+                        v10[idx] = scale10(v_val);
+                        y10[idx] = scale10(y_val);
+                        u10[idx] = scale10(u_val);
+                    }
+                }
+                slash::render::YuvUpload yuv;
+                yuv.width = w;
+                yuv.height = h;
+                yuv.bits = bits;
+                yuv.ss_x = false;
+                yuv.ss_y = false;
+                yuv.monochrome = false;
+                yuv.full_range = true;
+                yuv.matrix = slash::render::YuvMatrix::Identity;
+                yuv.chroma_filter = Filter::Nearest;
+                if (bits == 8) {
+                    yuv.planes[0] = y8.data();
+                    yuv.planes[1] = u8.data();
+                    yuv.planes[2] = v8.data();
+                    yuv.strides[0] = static_cast<std::ptrdiff_t>(w);
+                    yuv.strides[1] = static_cast<std::ptrdiff_t>(w);
+                } else {
+                    yuv.planes[0] = y10.data();
+                    yuv.planes[1] = u10.data();
+                    yuv.planes[2] = v10.data();
+                    yuv.strides[0] = static_cast<std::ptrdiff_t>(w * 2U);
+                    yuv.strides[1] = static_cast<std::ptrdiff_t>(w * 2U);
+                }
+
+                Image base;
+                slash::render::detail::yuv_to_rgba_cpu(yuv, base);
+                const auto levels = slash::render::full_mip_count(w, h);
+                auto ref_chain =
+                    slash::render::generate_mip_chain(base, {.mode = slash::render::MipMode::Normal,
+                                                             .premultiply_alpha = false,
+                                                             .max_levels = levels});
+                REQUIRE(ref_chain.ok());
+                const slash::render::TextureDesc desc{.width = w,
+                                                      .height = h,
+                                                      .filter = Filter::Linear,
+                                                      .mip_levels = levels,
+                                                      .srgb = false};
+                auto ref_tex = device->create_texture(desc, ref_chain.value());
+                REQUIRE(ref_tex.ok());
+                auto got_tex = device->create_texture(desc);
+                REQUIRE(got_tex.ok());
+                auto conv = device->convert_yuv_to_sampled(yuv, got_tex.value(),
+                                                           slash::render::MipMode::Normal);
+                REQUIRE_MESSAGE(conv.ok(), (conv.ok() ? "" : conv.error().message));
+
+                for (const std::uint32_t dim : {4U, 2U}) {
+                    CAPTURE(dim);
+                    auto ref_img = draw_minified(*device, ref_tex.value(), dim, dim);
+                    auto got_img = draw_minified(*device, got_tex.value(), dim, dim);
+                    REQUIRE(ref_img.ok());
+                    REQUIRE(got_img.ok());
+                    const int diff = max_channel_diff(ref_img.value(), got_img.value());
+                    INFO("diag_normal_cancel alt_u=", alternating_u, " bits=", bits, " dim=", dim,
+                         " ref=(", int{ref_img.value().pixels[0]}, ",",
+                         int{ref_img.value().pixels[1]}, ",", int{ref_img.value().pixels[2]},
+                         ") got=(", int{got_img.value().pixels[0]}, ",",
+                         int{got_img.value().pixels[1]}, ",", int{got_img.value().pixels[2]},
+                         ") max_diff=", diff);
+                    CHECK(diff <= 1);
+                }
+                device->destroy_texture(ref_tex.value());
+                device->destroy_texture(got_tex.value());
+            }
+        }
+
+        for (const int bits : {8, 10}) {
+            CAPTURE(bits);
+            const std::uint32_t w = 8;
+            const std::uint32_t h = 8;
+            const auto scale10 = [](std::uint8_t value) -> std::uint16_t {
+                return static_cast<std::uint16_t>((std::uint32_t{value} * 1023U + 127U) / 255U);
+            };
+            std::vector<std::uint8_t> plane8(std::size_t{w} * h);
+            std::vector<std::uint16_t> plane10(std::size_t{w} * h);
+            for (std::uint32_t y = 0; y < h; ++y) {
+                for (std::uint32_t x = 0; x < w; ++x) {
+                    const std::size_t idx = (std::size_t{y} * w) + x;
+                    const std::uint8_t val = (x & 1U) == 0U ? 255 : 254;
+                    plane8[idx] = val;
+                    plane10[idx] = scale10(val);
+                }
+            }
+            slash::render::YuvUpload yuv;
+            yuv.width = w;
+            yuv.height = h;
+            yuv.bits = bits;
+            yuv.ss_x = false;
+            yuv.ss_y = false;
+            yuv.monochrome = false;
+            yuv.full_range = true;
+            yuv.matrix = slash::render::YuvMatrix::Identity;
+            yuv.chroma_filter = Filter::Nearest;
+            if (bits == 8) {
+                yuv.planes[0] = plane8.data();
+                yuv.planes[1] = plane8.data();
+                yuv.planes[2] = plane8.data();
+                yuv.strides[0] = static_cast<std::ptrdiff_t>(w);
+                yuv.strides[1] = static_cast<std::ptrdiff_t>(w);
+            } else {
+                yuv.planes[0] = plane10.data();
+                yuv.planes[1] = plane10.data();
+                yuv.planes[2] = plane10.data();
+                yuv.strides[0] = static_cast<std::ptrdiff_t>(w * 2U);
+                yuv.strides[1] = static_cast<std::ptrdiff_t>(w * 2U);
+            }
+
+            Image base;
+            slash::render::detail::yuv_to_rgba_cpu(yuv, base);
+            const auto levels = slash::render::full_mip_count(w, h);
+            auto ref_chain =
+                slash::render::generate_mip_chain(base, {.mode = slash::render::MipMode::Linear,
+                                                         .premultiply_alpha = false,
+                                                         .max_levels = levels});
+            REQUIRE(ref_chain.ok());
+            const slash::render::TextureDesc desc{.width = w,
+                                                  .height = h,
+                                                  .filter = Filter::Linear,
+                                                  .mip_levels = levels,
+                                                  .srgb = true};
+            auto ref_tex = device->create_texture(desc, ref_chain.value());
+            REQUIRE(ref_tex.ok());
+            auto got_tex = device->create_texture(desc);
+            REQUIRE(got_tex.ok());
+            auto conv = device->convert_yuv_to_sampled(yuv, got_tex.value(),
+                                                       slash::render::MipMode::Linear);
+            REQUIRE_MESSAGE(conv.ok(), (conv.ok() ? "" : conv.error().message));
+
+            for (const std::uint32_t dim : {8U, 4U, 2U}) {
+                CAPTURE(dim);
+                auto ref_img = draw_minified(*device, ref_tex.value(), dim, dim);
+                auto got_img = draw_minified(*device, got_tex.value(), dim, dim);
+                REQUIRE(ref_img.ok());
+                REQUIRE(got_img.ok());
+                const int diff = max_channel_diff(ref_img.value(), got_img.value());
+                INFO("bright_srgb_linear bits=", bits, " dim=", dim, " ref=(",
+                     int{ref_img.value().pixels[0]}, ",", int{ref_img.value().pixels[1]}, ",",
+                     int{ref_img.value().pixels[2]}, ") got=(", int{got_img.value().pixels[0]}, ",",
+                     int{got_img.value().pixels[1]}, ",", int{got_img.value().pixels[2]},
+                     ") max_diff=", diff);
+                CHECK(diff <= 1);
+            }
+            device->destroy_texture(ref_tex.value());
+            device->destroy_texture(got_tex.value());
+        }
     }
 }
+
+#if !defined(__EMSCRIPTEN__) && defined(SLASH_RENDER_TEST_HOOKS)
+TEST_CASE("OpenGL YUV mip fallback works without float attachments and detaches publish FBO") {
+    auto device = gl_device();
+    if (!device || device->backend() != slash::render::Backend::OpenGl) {
+        return;
+    }
+
+    using GLenum = unsigned int;
+    using GLuint = unsigned int;
+    using GLint = int;
+    using GLsizei = int;
+    auto load = [](const char* name) { return SDL_GL_GetProcAddress(name); };
+    const auto gl_gen_fbo = reinterpret_cast<void (*)(GLsizei, GLuint*)>(load("glGenFramebuffers"));
+    const auto gl_del_fbo =
+        reinterpret_cast<void (*)(GLsizei, const GLuint*)>(load("glDeleteFramebuffers"));
+    const auto gl_bind_fbo = reinterpret_cast<void (*)(GLenum, GLuint)>(load("glBindFramebuffer"));
+    const auto gl_get_fbo_att = reinterpret_cast<void (*)(GLenum, GLenum, GLenum, GLint*)>(
+        load("glGetFramebufferAttachmentParameteriv"));
+    const auto gl_gen_tex = reinterpret_cast<void (*)(GLsizei, GLuint*)>(load("glGenTextures"));
+    const auto gl_del_tex =
+        reinterpret_cast<void (*)(GLsizei, const GLuint*)>(load("glDeleteTextures"));
+    const auto gl_bind_tex = reinterpret_cast<void (*)(GLenum, GLuint)>(load("glBindTexture"));
+    const auto gl_gen_smp = reinterpret_cast<void (*)(GLsizei, GLuint*)>(load("glGenSamplers"));
+    const auto gl_del_smp =
+        reinterpret_cast<void (*)(GLsizei, const GLuint*)>(load("glDeleteSamplers"));
+    const auto gl_bind_smp = reinterpret_cast<void (*)(GLuint, GLuint)>(load("glBindSampler"));
+    const auto gl_active = reinterpret_cast<void (*)(GLenum)>(load("glActiveTexture"));
+    const auto gl_pixel_storei = reinterpret_cast<void (*)(GLenum, GLint)>(load("glPixelStorei"));
+    const auto gl_get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(load("glGetIntegerv"));
+    const auto gl_get_error = reinterpret_cast<GLenum (*)()>(load("glGetError"));
+    REQUIRE(gl_gen_fbo != nullptr);
+    REQUIRE(gl_bind_fbo != nullptr);
+    REQUIRE(gl_get_fbo_att != nullptr);
+    REQUIRE(gl_get_int != nullptr);
+    REQUIRE(gl_get_error != nullptr);
+
+    constexpr GLenum kFramebuffer = 0x8D40;
+    constexpr GLenum kReadFbo = 0x8CA8;
+    constexpr GLenum kDrawFbo = 0x8CA9;
+    constexpr GLenum kReadFboBinding = 0x8CAA;
+    constexpr GLenum kDrawFboBinding = 0x8CA6;
+    constexpr GLenum kColorAttachment0 = 0x8CE0;
+    constexpr GLenum kFramebufferAttachmentObjectType = 0x8CD0;
+    constexpr GLenum kNone = 0;
+    constexpr GLenum kTexture2D = 0x0DE1;
+    constexpr GLenum kTextureBinding2D = 0x8069;
+    constexpr GLenum kSamplerBinding = 0x8919;
+    constexpr GLenum kTexture0 = 0x84C0;
+    constexpr GLenum kActiveTexture = 0x84E0;
+    constexpr GLenum kUnpackRowLength = 0x0CF2;
+    constexpr GLenum kUnpackSkipRows = 0x0CF3;
+    constexpr GLenum kUnpackSkipPixels = 0x0CF4;
+    constexpr GLenum kUnpackAlignment = 0x0CF5;
+
+    const auto draw_minified = [](slash::render::RenderDevice& dev, TextureId tex,
+                                  std::uint32_t out_w,
+                                  std::uint32_t out_h) -> slash::Result<Image> {
+        auto rt = dev.create_texture(
+            {.width = out_w, .height = out_h, .filter = Filter::Nearest, .render_target = true});
+        if (!rt.ok()) {
+            return rt.error();
+        }
+        const float w = static_cast<float>(out_w);
+        const float h = static_cast<float>(out_h);
+        Frame frame{.target = rt.value(),
+                    .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                    .view = pixel_projection(w, h)};
+        const auto began = dev.begin_frame(frame);
+        if (!began.ok()) {
+            dev.destroy_texture(rt.value());
+            return began.error();
+        }
+        const std::vector<Vertex2D> quad = rect(0.0F, 0.0F, w, h, {255, 255, 255, 255});
+        auto drawn = dev.draw(tex, quad);
+        auto ended = dev.end_frame();
+        if (!drawn.ok()) {
+            dev.destroy_texture(rt.value());
+            return drawn.error();
+        }
+        if (!ended.ok()) {
+            dev.destroy_texture(rt.value());
+            return ended.error();
+        }
+        auto img = dev.read_texture(rt.value());
+        dev.destroy_texture(rt.value());
+        return img;
+    };
+
+    const auto max_channel_diff = [](const Image& a, const Image& b) -> int {
+        REQUIRE(a.width == b.width);
+        REQUIRE(a.height == b.height);
+        REQUIRE(a.pixels.size() == b.pixels.size());
+        int best = 0;
+        for (std::size_t i = 0; i < a.pixels.size(); ++i) {
+            best = std::max(best, std::abs(int{a.pixels[i]} - int{b.pixels[i]}));
+        }
+        return best;
+    };
+
+    {
+        const std::uint32_t big = 64;
+        std::vector<std::uint8_t> gray(std::size_t{big} * big, 190);
+        slash::render::YuvUpload big_yuv;
+        big_yuv.width = big;
+        big_yuv.height = big;
+        big_yuv.bits = 8;
+        big_yuv.monochrome = true;
+        big_yuv.full_range = true;
+        big_yuv.matrix = slash::render::YuvMatrix::Bt709;
+        big_yuv.chroma_filter = Filter::Nearest;
+        big_yuv.planes[0] = gray.data();
+        big_yuv.strides[0] = static_cast<std::ptrdiff_t>(big);
+        const auto levels = slash::render::full_mip_count(big, big);
+        auto big_tex = device->create_texture({.width = big,
+                                               .height = big,
+                                               .filter = Filter::Linear,
+                                               .mip_levels = levels,
+                                               .srgb = false});
+        REQUIRE(big_tex.ok());
+        auto conv = device->convert_yuv_to_sampled(big_yuv, big_tex.value(),
+                                                   slash::render::MipMode::Linear);
+        REQUIRE_MESSAGE(conv.ok(), (conv.ok() ? "" : conv.error().message));
+        device->destroy_texture(big_tex.value());
+
+        const GLuint publish_fbo = slash::render::detail::last_gl_yuv_publish_fbo_for_test();
+        REQUIRE(publish_fbo != 0);
+        GLint prev_read = 0;
+        GLint prev_draw = 0;
+        gl_get_int(kReadFboBinding, &prev_read);
+        gl_get_int(kDrawFboBinding, &prev_draw);
+        gl_bind_fbo(kFramebuffer, publish_fbo);
+        GLint obj_type = -1;
+        gl_get_fbo_att(kFramebuffer, kColorAttachment0, kFramebufferAttachmentObjectType,
+                       &obj_type);
+        const GLenum err = gl_get_error();
+        gl_bind_fbo(kReadFbo, static_cast<GLuint>(prev_read));
+        gl_bind_fbo(kDrawFbo, static_cast<GLuint>(prev_draw));
+        CHECK(err == 0);
+        CHECK(static_cast<GLenum>(obj_type) == kNone);
+    }
+
+    {
+        struct ForcedFallbackGuard {
+            ForcedFallbackGuard() {
+                slash::render::detail::set_yuv_mip_rgba32f_forced_unavailable_for_test(true);
+            }
+            ForcedFallbackGuard(const ForcedFallbackGuard&) = delete;
+            ForcedFallbackGuard& operator=(const ForcedFallbackGuard&) = delete;
+            ForcedFallbackGuard(ForcedFallbackGuard&&) = delete;
+            ForcedFallbackGuard& operator=(ForcedFallbackGuard&&) = delete;
+            ~ForcedFallbackGuard() {
+                slash::render::detail::set_yuv_mip_rgba32f_forced_unavailable_for_test(false);
+            }
+        } fallback_guard;
+
+        GLuint read_fbo = 0;
+        GLuint draw_fbo = 0;
+        GLuint tex = 0;
+        GLuint smp = 0;
+        gl_gen_fbo(1, &read_fbo);
+        gl_gen_fbo(1, &draw_fbo);
+        gl_gen_tex(1, &tex);
+        gl_gen_smp(1, &smp);
+
+        gl_bind_fbo(kReadFbo, read_fbo);
+        gl_bind_fbo(kDrawFbo, draw_fbo);
+        gl_active(kTexture0 + 3U);
+        gl_bind_tex(kTexture2D, tex);
+        gl_bind_smp(3U, smp);
+        gl_pixel_storei(kUnpackRowLength, 4);
+        gl_pixel_storei(kUnpackSkipRows, 1);
+        gl_pixel_storei(kUnpackSkipPixels, 1);
+        gl_pixel_storei(kUnpackAlignment, 8);
+
+        const std::uint32_t w = 8;
+        const std::uint32_t h = 8;
+        std::vector<std::uint8_t> y8(std::size_t{w} * h);
+        Image base;
+        base.width = w;
+        base.height = h;
+        base.pixels.resize(std::size_t{w} * h * 4U);
+        for (std::uint32_t y = 0; y < h; ++y) {
+            for (std::uint32_t x = 0; x < w; ++x) {
+                const std::uint8_t c = ((x + y) & 1U) == 0U ? 255 : 0;
+                const std::size_t idx = (std::size_t{y} * w) + x;
+                y8[idx] = c;
+                base.pixels[(idx * 4U) + 0U] = c;
+                base.pixels[(idx * 4U) + 1U] = c;
+                base.pixels[(idx * 4U) + 2U] = c;
+                base.pixels[(idx * 4U) + 3U] = 255;
+            }
+        }
+        slash::render::YuvUpload yuv;
+        yuv.width = w;
+        yuv.height = h;
+        yuv.bits = 8;
+        yuv.monochrome = true;
+        yuv.full_range = true;
+        yuv.matrix = slash::render::YuvMatrix::Bt709;
+        yuv.chroma_filter = Filter::Nearest;
+        yuv.planes[0] = y8.data();
+        yuv.strides[0] = static_cast<std::ptrdiff_t>(w);
+
+        const auto levels = slash::render::full_mip_count(w, h);
+        const slash::render::TextureDesc desc{
+            .width = w, .height = h, .filter = Filter::Linear, .mip_levels = levels, .srgb = false};
+        auto got_tex = device->create_texture(desc);
+        REQUIRE(got_tex.ok());
+        auto conv =
+            device->convert_yuv_to_sampled(yuv, got_tex.value(), slash::render::MipMode::Linear);
+        REQUIRE_MESSAGE(conv.ok(), (conv.ok() ? "" : conv.error().message));
+
+        GLint got_read_fbo = -1;
+        GLint got_draw_fbo = -1;
+        GLint got_active = -1;
+        GLint got_bound_tex = -1;
+        GLint got_smp = -1;
+        GLint got_row_len = -1;
+        GLint got_skip_rows = -1;
+        GLint got_skip_pixels = -1;
+        GLint got_align = -1;
+        gl_get_int(kReadFboBinding, &got_read_fbo);
+        gl_get_int(kDrawFboBinding, &got_draw_fbo);
+        gl_get_int(kActiveTexture, &got_active);
+        gl_get_int(kTextureBinding2D, &got_bound_tex);
+        gl_get_int(kSamplerBinding, &got_smp);
+        gl_get_int(kUnpackRowLength, &got_row_len);
+        gl_get_int(kUnpackSkipRows, &got_skip_rows);
+        gl_get_int(kUnpackSkipPixels, &got_skip_pixels);
+        gl_get_int(kUnpackAlignment, &got_align);
+
+        CHECK(static_cast<GLuint>(got_read_fbo) == read_fbo);
+        CHECK(static_cast<GLuint>(got_draw_fbo) == draw_fbo);
+        CHECK(static_cast<GLenum>(got_active) == kTexture0 + 3U);
+        CHECK(static_cast<GLuint>(got_bound_tex) == tex);
+        CHECK(static_cast<GLuint>(got_smp) == smp);
+        CHECK(got_row_len == 4);
+        CHECK(got_skip_rows == 1);
+        CHECK(got_skip_pixels == 1);
+        CHECK(got_align == 8);
+
+        gl_pixel_storei(kUnpackRowLength, 0);
+        gl_pixel_storei(kUnpackSkipRows, 0);
+        gl_pixel_storei(kUnpackSkipPixels, 0);
+        gl_pixel_storei(kUnpackAlignment, 4);
+        gl_bind_fbo(kReadFbo, 0);
+        gl_bind_fbo(kDrawFbo, 0);
+        gl_bind_tex(kTexture2D, 0);
+        gl_bind_smp(3U, 0);
+        gl_active(kTexture0);
+        gl_del_smp(1, &smp);
+        gl_del_tex(1, &tex);
+        gl_del_fbo(1, &read_fbo);
+        gl_del_fbo(1, &draw_fbo);
+
+        auto ref_chain =
+            slash::render::generate_mip_chain(base, {.mode = slash::render::MipMode::Linear,
+                                                     .premultiply_alpha = false,
+                                                     .max_levels = levels});
+        REQUIRE(ref_chain.ok());
+        auto ref_tex = device->create_texture(desc, ref_chain.value());
+        REQUIRE(ref_tex.ok());
+        for (const std::uint32_t dim : {4U, 2U}) {
+            CAPTURE(dim);
+            auto ref_img = draw_minified(*device, ref_tex.value(), dim, dim);
+            auto got_img = draw_minified(*device, got_tex.value(), dim, dim);
+            REQUIRE(ref_img.ok());
+            REQUIRE(got_img.ok());
+            CHECK(max_channel_diff(ref_img.value(), got_img.value()) <= 1);
+        }
+        device->destroy_texture(ref_tex.value());
+        device->destroy_texture(got_tex.value());
+    }
+}
+#endif

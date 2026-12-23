@@ -62,4 +62,11 @@ void yuv_to_rgba_cpu(const YuvUpload& yuv, Image& out);
 yuv_to_sampled_cpu_chain(const YuvUpload& yuv, const TextureDesc& target_desc,
                          bool require_render_target, std::optional<MipMode> mip_mode);
 
+#ifdef SLASH_RENDER_TEST_HOOKS
+void set_yuv_mip_rgba32f_forced_unavailable_for_test(bool forced) noexcept;
+[[nodiscard]] bool yuv_mip_rgba32f_forced_unavailable_for_test() noexcept;
+void record_gl_yuv_publish_fbo_for_test(std::uint32_t fbo) noexcept;
+[[nodiscard]] std::uint32_t last_gl_yuv_publish_fbo_for_test() noexcept;
+#endif
+
 }

@@ -1063,7 +1063,7 @@ public:
             it->second.renderable = true;
         }
         const WGPUTextureFormat base_format = WGPUTextureFormat_RGBA8Unorm;
-        const WGPUTextureFormat scratch_format = WGPUTextureFormat_RGBA16Float;
+        const WGPUTextureFormat scratch_format = WGPUTextureFormat_RGBA32Float;
         auto pipeline = yuv_pipeline_for(target_levels > 1U ? base_format : target_wgpu_format);
         if (!pipeline) {
             return pipeline.error();
@@ -1082,12 +1082,12 @@ public:
             }
             publish_mip_pipeline = made_publish.value();
             ensure_yuv_mip_scratch(yuv_mip_base_, target_desc.width, target_desc.height,
-                                   TextureFormat::Rgba8);
+                                   base_format);
             const auto [mip1_w, mip1_h] = mip_size(target_desc.width, target_desc.height, 1U);
-            ensure_yuv_mip_scratch(yuv_mip_scratch_[0], mip1_w, mip1_h, TextureFormat::Rgba16F);
+            ensure_yuv_mip_scratch(yuv_mip_scratch_[0], mip1_w, mip1_h, scratch_format);
             if (target_levels > 2U) {
                 const auto [mip2_w, mip2_h] = mip_size(target_desc.width, target_desc.height, 2U);
-                ensure_yuv_mip_scratch(yuv_mip_scratch_[1], mip2_w, mip2_h, TextureFormat::Rgba16F);
+                ensure_yuv_mip_scratch(yuv_mip_scratch_[1], mip2_w, mip2_h, scratch_format);
             }
         }
         const YuvPlaneSize chroma = yuv_chroma_size(yuv);
@@ -9320,7 +9320,9 @@ private:
             }
         }
         if (yuv_mip_layout_ == nullptr) {
-            const std::array<WGPUBindGroupLayoutEntry, 1> tex_entries{texture_entry(0)};
+            WGPUBindGroupLayoutEntry src_entry = texture_entry(0);
+            src_entry.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+            const std::array<WGPUBindGroupLayoutEntry, 1> tex_entries{src_entry};
             WGPUBindGroupLayoutDescriptor layout_desc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
             layout_desc.entryCount = tex_entries.size();
             layout_desc.entries = tex_entries.data();
@@ -9400,10 +9402,10 @@ private:
         GpuTexture gpu;
         std::uint32_t width = 0;
         std::uint32_t height = 0;
-        TextureFormat format = TextureFormat::Rgba16F;
+        WGPUTextureFormat format = WGPUTextureFormat_Undefined;
     };
     void ensure_yuv_mip_scratch(YuvMipScratch& scratch, std::uint32_t width, std::uint32_t height,
-                                TextureFormat format) {
+                                WGPUTextureFormat format) {
         if (scratch.gpu.texture != nullptr && scratch.format == format && scratch.width >= width &&
             scratch.height >= height) {
             return;
@@ -9415,12 +9417,16 @@ private:
             forget_texture_groups(scratch.gpu.view);
             destroy_gpu_texture(scratch.gpu);
         }
-        scratch = {.gpu = create_gpu_texture({.width = alloc_w,
-                                              .height = alloc_h,
-                                              .filter = Filter::Nearest,
-                                              .render_target = true,
-                                              .format = format},
-                                             format),
+        WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        info.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst |
+                     WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
+        info.size = {.width = alloc_w, .height = alloc_h, .depthOrArrayLayers = 1};
+        info.mipLevelCount = 1;
+        info.format = format;
+        WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
+        scratch = {.gpu = {.texture = texture,
+                           .view = wgpuTextureCreateView(texture, nullptr),
+                           .filter = Filter::Nearest},
                    .width = alloc_w,
                    .height = alloc_h,
                    .format = format};

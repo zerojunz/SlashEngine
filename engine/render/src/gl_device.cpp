@@ -128,6 +128,7 @@ constexpr GLenum kR8 = 0x8229;
 constexpr GLenum kR16 = 0x822A;
 constexpr GLenum kSrgb8Alpha8 = 0x8C43;
 constexpr GLenum kRgba16F = 0x881A;
+constexpr GLenum kRgba32F = 0x8814;
 constexpr GLenum kRgb10A2 = 0x8059;
 constexpr GLenum kTextureWrapR = 0x8072;
 constexpr GLenum kTextureBaseLevel = 0x813C;
@@ -980,6 +981,67 @@ public:
         GLenum format = 0;
     };
 
+    bool supports_yuv_mip_rgba32f() {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (yuv_mip_rgba32f_forced_unavailable_for_test()) {
+            return false;
+        }
+#endif
+        if (yuv_mip_rgba32f_probed_) {
+            return yuv_mip_rgba32f_;
+        }
+        yuv_mip_rgba32f_probed_ = true;
+        GLuint probe_tex = 0;
+        GLuint probe_fbo = 0;
+        gl_.gen_textures(1, &probe_tex);
+        gl_.active_texture(gl::kTexture0);
+        gl_.bind_texture(gl::kTexture2D, probe_tex);
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMinFilter, static_cast<GLint>(gl::kNearest));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMagFilter, static_cast<GLint>(gl::kNearest));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapS, static_cast<GLint>(gl::kClampToEdge));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapT, static_cast<GLint>(gl::kClampToEdge));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureBaseLevel, 0);
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMaxLevel, 0);
+        gl_.tex_image_2d(gl::kTexture2D, 0, static_cast<GLint>(gl::kRgba32F), 1, 1, 0, gl::kRgba,
+                         gl::kFloat, nullptr);
+        const GLenum tex_error = gl_.get_error();
+        GLenum status = 0;
+        if (tex_error == gl::kNoError) {
+            gl_.gen_framebuffers(1, &probe_fbo);
+            gl_.bind_framebuffer(gl::kFramebuffer, probe_fbo);
+            gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0, gl::kTexture2D,
+                                       probe_tex, 0);
+            status = gl_.check_framebuffer_status(gl::kFramebuffer);
+            gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0, gl::kTexture2D, 0,
+                                       0);
+            gl_.delete_framebuffers(1, &probe_fbo);
+        }
+        gl_.delete_textures(1, &probe_tex);
+        while (gl_.get_error() != gl::kNoError) {
+        }
+        yuv_mip_rgba32f_ = tex_error == gl::kNoError && status == gl::kFramebufferComplete;
+        return yuv_mip_rgba32f_;
+    }
+
+    struct YuvPublishDetachGuard {
+        const Gl& gl;
+        GLuint& fbo;
+        bool dirty = false;
+
+        YuvPublishDetachGuard(const Gl& gl_in, GLuint& fbo_in) : gl(gl_in), fbo(fbo_in) {}
+        YuvPublishDetachGuard(const YuvPublishDetachGuard&) = delete;
+        YuvPublishDetachGuard& operator=(const YuvPublishDetachGuard&) = delete;
+        YuvPublishDetachGuard(YuvPublishDetachGuard&&) = delete;
+        YuvPublishDetachGuard& operator=(YuvPublishDetachGuard&&) = delete;
+        ~YuvPublishDetachGuard() {
+            if (dirty && fbo != 0) {
+                gl.bind_framebuffer(gl::kFramebuffer, fbo);
+                gl.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0, gl::kTexture2D,
+                                          0, 0);
+            }
+        }
+    };
+
     Result<void> ensure_yuv_mip_scratch(YuvMipScratch& scratch, std::uint32_t width,
                                         std::uint32_t height, GLenum internal) {
         const bool same_format = scratch.format == internal;
@@ -1009,7 +1071,7 @@ public:
         gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapT, static_cast<GLint>(gl::kClampToEdge));
         gl_.tex_parameteri(gl::kTexture2D, gl::kTextureBaseLevel, 0);
         gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMaxLevel, 0);
-        const GLenum upload_type = internal == gl::kRgba16F ? gl::kHalfFloat : gl::kUnsignedByte;
+        const GLenum upload_type = internal == gl::kRgba32F ? gl::kFloat : gl::kUnsignedByte;
         gl_.tex_image_2d(gl::kTexture2D, 0, static_cast<GLint>(internal),
                          static_cast<GLsizei>(alloc_w), static_cast<GLsizei>(alloc_h), 0, gl::kRgba,
                          upload_type, nullptr);
@@ -1019,6 +1081,12 @@ public:
                                    scratch.texture, 0);
         const GLenum status = gl_.check_framebuffer_status(gl::kFramebuffer);
         if (status != gl::kFramebufferComplete) {
+            gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0, gl::kTexture2D, 0,
+                                       0);
+            gl_.delete_framebuffers(1, &scratch.fbo);
+            gl_.delete_textures(1, &scratch.texture);
+            scratch.fbo = 0;
+            scratch.texture = 0;
             return make_error(ErrorCode::PlatformFailure,
                               "OpenGL can't create the YUV mip framebuffer: " + hex(status));
         }
@@ -1046,8 +1114,10 @@ public:
         }
         make_current();
         const YuvStateGuard guard(gl_, api_ == GlApi::Desktop);
+        YuvPublishDetachGuard publish_detach(gl_, yuv_publish_fbo_);
         const TextureFormat plane_format = yuv.bits > 8 ? TextureFormat::R16 : TextureFormat::R8;
-        if (!supports(plane_format)) {
+        const std::uint32_t target_levels = effective_mip_levels(target_desc);
+        if (!supports(plane_format) || (target_levels > 1U && !supports_yuv_mip_rgba32f())) {
             auto payload =
                 yuv_to_sampled_cpu_chain(yuv, target_desc, require_render_target, mip_mode);
             if (!payload) {
@@ -1067,7 +1137,6 @@ public:
             gl_.gen_vertex_arrays(1, &yuv_vertex_array_);
             gl_.gen_buffers(1, &yuv_uniform_buffer_);
         }
-        const std::uint32_t target_levels = effective_mip_levels(target_desc);
         if (target_levels > 1U) {
             if (yuv_mip_program_ == 0) {
                 auto program = link(shaders::kYuvMipVertexGlsl, shaders::kYuvMipFragmentGlsl,
@@ -1080,6 +1149,9 @@ public:
             if (yuv_publish_fbo_ == 0) {
                 gl_.gen_framebuffers(1, &yuv_publish_fbo_);
             }
+#ifdef SLASH_RENDER_TEST_HOOKS
+            record_gl_yuv_publish_fbo_for_test(yuv_publish_fbo_);
+#endif
             if (auto ready = ensure_yuv_mip_scratch(yuv_mip_base_, target_desc.width,
                                                     target_desc.height, gl::kRgba8);
                 !ready) {
@@ -1087,14 +1159,14 @@ public:
             }
             const auto [mip1_w, mip1_h] = mip_size(target_desc.width, target_desc.height, 1U);
             if (auto ready =
-                    ensure_yuv_mip_scratch(yuv_mip_scratch_[0], mip1_w, mip1_h, gl::kRgba16F);
+                    ensure_yuv_mip_scratch(yuv_mip_scratch_[0], mip1_w, mip1_h, gl::kRgba32F);
                 !ready) {
                 return ready.error();
             }
             if (target_levels > 2U) {
                 const auto [mip2_w, mip2_h] = mip_size(target_desc.width, target_desc.height, 2U);
                 if (auto ready =
-                        ensure_yuv_mip_scratch(yuv_mip_scratch_[1], mip2_w, mip2_h, gl::kRgba16F);
+                        ensure_yuv_mip_scratch(yuv_mip_scratch_[1], mip2_w, mip2_h, gl::kRgba32F);
                     !ready) {
                     return ready.error();
                 }
@@ -1219,6 +1291,7 @@ public:
                                          std::uint32_t dst_h,
                                          std::uint32_t raw_flag) -> Result<void> {
                 gl_.bind_framebuffer(gl::kFramebuffer, yuv_publish_fbo_);
+                publish_detach.dirty = true;
                 gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0, gl::kTexture2D,
                                            it->second.gl, static_cast<GLint>(level));
                 if (level == 0U) {
@@ -3444,6 +3517,8 @@ private:
     GLuint yuv_publish_fbo_ = 0;
     YuvMipScratch yuv_mip_base_{};
     std::array<YuvMipScratch, 2> yuv_mip_scratch_{};
+    bool yuv_mip_rgba32f_probed_ = false;
+    bool yuv_mip_rgba32f_ = false;
     std::vector<std::uint8_t> yuv_pack_;
     GLuint sky_program_ = 0;
     GLuint sky_vertex_array_ = 0;

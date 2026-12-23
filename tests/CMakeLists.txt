@@ -318,6 +318,7 @@ endif()
 target_include_directories(slash_tests SYSTEM PRIVATE ${SDL3_SOURCE_DIR}/src/video/khronos)
 target_compile_definitions(slash_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
     SLASH_AUDIO_TEST_HOOKS=1
+    SLASH_RENDER_TEST_HOOKS=1
     SLASH_VIDEO_TEST_HOOKS=1
     SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data" SLASH_TEST_CMAKE="${CMAKE_COMMAND}")
 slash_target_warnings(slash_tests)
