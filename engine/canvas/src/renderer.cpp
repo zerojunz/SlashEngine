@@ -158,6 +158,88 @@ std::uint32_t resolve_target_extent(std::uint32_t explicit_px, std::uint32_t tar
     return explicit_px > 0 ? explicit_px : target_dim;
 }
 
+struct EligibleReflection {
+    std::size_t canvas = 0;
+    int z_index = 0;
+    std::uint64_t order = 0;
+};
+
+std::vector<EligibleReflection> collect_eligible_reflections(const world::World& world,
+                                                             const world::Tree2D& tree,
+                                                             const world::Canvases& canvases) {
+    const std::vector<world::Canvas>& canvas_list = canvases.all();
+    std::vector<EligibleReflection> out;
+    for (const auto [r_entity, reflection] : world.ecs().view<const world::Reflection2D>().each()) {
+        const Inherited r_from_parents = inherited(world, tree, r_entity);
+        const std::size_t r_canvas = canvases.of(r_entity);
+        if (!reflection.visible || !r_from_parents.visible || !canvas_list[r_canvas].visible ||
+            !(reflection.size.x > 0.0F) || !(reflection.size.y > 0.0F)) {
+            continue;
+        }
+        out.push_back({.canvas = r_canvas,
+                       .z_index = z_index(reflection.sort_order, reflection.sort_order_relative,
+                                          r_from_parents),
+                       .order = tree.draw_key(r_entity)});
+    }
+    return out;
+}
+
+bool has_eligible_reflection_for(std::span<const EligibleReflection> eligible, std::size_t canvas,
+                                 int z, std::uint64_t order) {
+    return std::ranges::any_of(eligible, [&](const EligibleReflection& r) {
+        return r.canvas == canvas && (z != r.z_index ? z < r.z_index : order < r.order);
+    });
+}
+
+struct ProjectionExtent {
+    bool has_logical_view = false;
+    std::uint32_t physical_width = 0;
+    std::uint32_t physical_height = 0;
+    std::uint32_t output_width = 0;
+    std::uint32_t output_height = 0;
+    float view_width = 0.0F;
+    float view_height = 0.0F;
+    float cull_width = 0.0F;
+    float cull_height = 0.0F;
+};
+
+ProjectionExtent resolve_projection_extent(const CanvasOptions& options,
+                                           std::pair<std::uint32_t, std::uint32_t> target_px) {
+    const std::uint32_t physical_width =
+        resolve_target_extent(options.pixel_width, target_px.first);
+    const std::uint32_t physical_height =
+        resolve_target_extent(options.pixel_height, target_px.second);
+    const auto resolve_output = [](std::uint32_t physical, float logical) {
+        if (physical > 0) {
+            return physical;
+        }
+        return logical > 0.0F ? static_cast<std::uint32_t>(logical) : 0U;
+    };
+    const std::uint32_t output_width = resolve_output(physical_width, options.width);
+    const std::uint32_t output_height = resolve_output(physical_height, options.height);
+    const bool has_logical_view = options.width > 0.0F && options.height > 0.0F;
+    const float view_width = has_logical_view ? options.width : static_cast<float>(output_width);
+    const float view_height = has_logical_view ? options.height : static_cast<float>(output_height);
+    float cull_width = 0.0F;
+    float cull_height = 0.0F;
+    if (has_logical_view) {
+        cull_width = options.width;
+        cull_height = options.height;
+    } else if (target_px.first > 0 && target_px.second > 0) {
+        cull_width = static_cast<float>(target_px.first);
+        cull_height = static_cast<float>(target_px.second);
+    }
+    return {.has_logical_view = has_logical_view,
+            .physical_width = physical_width,
+            .physical_height = physical_height,
+            .output_width = output_width,
+            .output_height = output_height,
+            .view_width = view_width,
+            .view_height = view_height,
+            .cull_width = cull_width,
+            .cull_height = cull_height};
+}
+
 render::Mat4 matrix(const world::Affine2D& t) {
     return render::Mat4{static_cast<float>(t.x.x),
                         static_cast<float>(t.x.y),
@@ -1035,6 +1117,7 @@ struct SourceState {
     render::TextureId id = render::TextureId::None;
     std::uint64_t version = 0;
     const render::Image* image = nullptr;
+    std::string_view path;
     int width = 0;
     int height = 0;
     std::string load_error;
@@ -1042,7 +1125,24 @@ struct SourceState {
     friend bool operator==(const SourceState&, const SourceState&) = default;
 };
 
+struct TileOrderKey {
+    bool use_center = false;
+    Vec2 center;
+    Vec2i cell;
+
+    friend bool operator<(const TileOrderKey& a, const TileOrderKey& b) noexcept {
+        if (a.use_center && a.center.y != b.center.y) {
+            return a.center.y < b.center.y;
+        }
+        if (a.use_center && a.center.x != b.center.x) {
+            return a.center.x < b.center.x;
+        }
+        return a.cell.y != b.cell.y ? a.cell.y < b.cell.y : a.cell.x < b.cell.x;
+    }
+};
+
 struct ChunkProblem {
+    TileOrderKey order;
     bool is_texture_error = false;
     std::string key;
     std::string message;
@@ -1089,6 +1189,7 @@ struct TileChunk {
     std::vector<CachedAnimatedTile> animated;
     std::vector<ChunkProblem> problems;
     std::vector<std::uint32_t> sources;
+    std::vector<std::pair<std::uint32_t, TileOrderKey>> first_source_order;
     std::array<std::pair<std::uint32_t, std::uint32_t>, kTileChunkSize> row_spans{};
     float min_x = 0.0F;
     float min_y = 0.0F;
@@ -1108,20 +1209,92 @@ struct RowCache {
 
 struct TileFrustum {
     bool enabled = false;
-    double min_x = 0.0;
-    double min_y = 0.0;
-    double max_x = 0.0;
-    double max_y = 0.0;
+    world::Transform2D transform;
+    float cos_r = 1.0F;
+    float sin_r = 0.0F;
+    float cos_k = 1.0F;
+    float sin_k = 0.0F;
+    float m00 = 1.0F;
+    float m01 = 0.0F;
+    float m10 = 0.0F;
+    float m11 = 0.0F;
+    float m20 = 0.0F;
+    float m21 = 0.0F;
+    double cull_w = 0.0;
+    double cull_h = 0.0;
 
     [[nodiscard]] bool overlaps(const TileChunk& chunk) const noexcept {
-        return !enabled || (static_cast<double>(chunk.max_x) >= min_x &&
-                            static_cast<double>(chunk.min_x) <= max_x &&
-                            static_cast<double>(chunk.max_y) >= min_y &&
-                            static_cast<double>(chunk.min_y) <= max_y);
+        if (!enabled) {
+            return true;
+        }
+        const std::array<float, 2> xs{chunk.min_x, chunk.max_x};
+        const std::array<float, 2> ys{chunk.min_y, chunk.max_y};
+        double smin_x = std::numeric_limits<double>::max();
+        double smax_x = std::numeric_limits<double>::lowest();
+        double smin_y = std::numeric_limits<double>::max();
+        double smax_y = std::numeric_limits<double>::lowest();
+        double max_wx = 0.0;
+        double max_wy = 0.0;
+        double max_sx = 0.0;
+        double max_sy = 0.0;
+        for (const float x : xs) {
+            const float sx = x * transform.scale.x;
+            max_sx = std::max(max_sx, std::abs(static_cast<double>(sx)));
+            for (const float y : ys) {
+                const float sy = y * transform.scale.y;
+                max_sy = std::max(max_sy, std::abs(static_cast<double>(sy)));
+                const float wx = to_float(transform.position.x + (sx * cos_r) - (sy * sin_k));
+                const float wy = to_float(transform.position.y + (sx * sin_r) + (sy * cos_k));
+                const double dwx = wx;
+                const double dwy = wy;
+                if (!std::isfinite(dwx) || !std::isfinite(dwy)) {
+                    return true;
+                }
+                max_wx = std::max(max_wx, std::abs(dwx));
+                max_wy = std::max(max_wy, std::abs(dwy));
+                const double scx = (dwx * static_cast<double>(m00)) +
+                                   (dwy * static_cast<double>(m10)) + static_cast<double>(m20);
+                const double scy = (dwx * static_cast<double>(m01)) +
+                                   (dwy * static_cast<double>(m11)) + static_cast<double>(m21);
+                if (!std::isfinite(scx) || !std::isfinite(scy)) {
+                    return true;
+                }
+                smin_x = std::min(smin_x, scx);
+                smax_x = std::max(smax_x, scx);
+                smin_y = std::min(smin_y, scy);
+                smax_y = std::max(smax_y, scy);
+            }
+        }
+        constexpr double kEps = std::numeric_limits<float>::epsilon();
+        const double pos_x = transform.position.x;
+        const double pos_y = transform.position.y;
+        const double mag_wx =
+            std::max({std::abs(pos_x), max_sx * std::abs(static_cast<double>(cos_r)),
+                      max_sy * std::abs(static_cast<double>(sin_k)), max_wx});
+        const double mag_wy =
+            std::max({std::abs(pos_y), max_sx * std::abs(static_cast<double>(sin_r)),
+                      max_sy * std::abs(static_cast<double>(cos_k)), max_wy});
+        const double slack_wx = 4.0 * kEps * mag_wx;
+        const double slack_wy = 4.0 * kEps * mag_wy;
+        const double am00 = std::abs(static_cast<double>(m00));
+        const double am01 = std::abs(static_cast<double>(m01));
+        const double am10 = std::abs(static_cast<double>(m10));
+        const double am11 = std::abs(static_cast<double>(m11));
+        const double am20 = std::abs(static_cast<double>(m20));
+        const double am21 = std::abs(static_cast<double>(m21));
+        const double slack_x = (am00 * slack_wx) + (am10 * slack_wy) +
+                               (4.0 * kEps * ((am00 * max_wx) + (am10 * max_wy) + am20)) + 1.0;
+        const double slack_y = (am01 * slack_wx) + (am11 * slack_wy) +
+                               (4.0 * kEps * ((am01 * max_wx) + (am11 * max_wy) + am21)) + 1.0;
+        if (!std::isfinite(slack_x) || !std::isfinite(slack_y)) {
+            return true;
+        }
+        return smax_x + slack_x >= 0.0 && smin_x - slack_x <= cull_w && smax_y + slack_y >= 0.0 &&
+               smin_y - slack_y <= cull_h;
     }
 };
 
-void update_chunk_animations(TileChunk& chunk, double time);
+std::size_t update_chunk_animations(TileChunk& chunk, double time);
 
 bool cell_less(Vec2i a, Vec2i b) noexcept {
     return a.y != b.y ? a.y < b.y : a.x < b.x;
@@ -1151,6 +1324,7 @@ struct CanvasRenderer::LayerCells {
     std::unordered_map<ChunkCoord, TileChunk, ChunkCoordHash> chunks;
     std::vector<ChunkCoord> chunk_order;
     std::string entity_id;
+    bool has_entity_id = false;
     render::Filter filter = render::Filter::Linear;
     bool has_filter = false;
     bool seen = false;
@@ -1249,6 +1423,7 @@ struct CanvasRenderer::LayerCells {
         chunks.clear();
         chunk_order.clear();
         entity_id.clear();
+        has_entity_id = false;
         has_filter = false;
     }
 
@@ -1258,16 +1433,69 @@ struct CanvasRenderer::LayerCells {
     void mark_dirty_for_sources(const std::vector<std::uint8_t>& changed_sources);
     std::size_t rebuild_dirty_chunks(const TileSet& set, double time);
     void collect_visible_chunks(const TileFrustum& frustum, double time,
-                                std::vector<const TileChunk*>& visible,
-                                std::vector<ChunkProblem>& replay_problems, TileMapStats& stats);
+                                std::vector<const TileChunk*>& visible, bool& any_problems,
+                                TileMapStats& stats);
+    template <typename OnMaterial, typename OnProblem>
+    void replay_diagnostics(bool lit_canvas, OnMaterial&& on_material,
+                            OnProblem&& on_problem) const;
 };
 
+template <typename OnMaterial, typename OnProblem>
+void CanvasRenderer::LayerCells::replay_diagnostics(bool lit_canvas, OnMaterial&& on_material,
+                                                    OnProblem&& on_problem) const {
+    struct DiagnosticEvent {
+        TileOrderKey order;
+        bool is_material = false;
+        std::uint32_t source_index = 0;
+        const ChunkProblem* problem = nullptr;
+    };
+    std::vector<DiagnosticEvent> diag_events;
+    std::vector<std::optional<TileOrderKey>> earliest_source;
+    if (lit_canvas) {
+        earliest_source.resize(source_ptrs.size());
+    }
+    for (const ChunkCoord& coord : chunk_order) {
+        const TileChunk& chunk = chunks.at(coord);
+        for (const ChunkProblem& p : chunk.problems) {
+            diag_events.push_back(
+                {.order = p.order, .is_material = false, .source_index = 0, .problem = &p});
+        }
+        if (lit_canvas) {
+            for (const auto& [src_idx, key] : chunk.first_source_order) {
+                auto& best = earliest_source[src_idx];
+                if (!best || key < *best) {
+                    best = key;
+                }
+            }
+        }
+    }
+    if (lit_canvas) {
+        for (std::uint32_t s = 0; s < earliest_source.size(); ++s) {
+            if (const auto& first = earliest_source[s]; first.has_value()) {
+                diag_events.push_back(
+                    {.order = *first, .is_material = true, .source_index = s, .problem = nullptr});
+            }
+        }
+    }
+    std::ranges::sort(diag_events, [](const DiagnosticEvent& a, const DiagnosticEvent& b) {
+        return a.order < b.order;
+    });
+    for (const DiagnosticEvent& ev : diag_events) {
+        if (ev.is_material) {
+            on_material(ev.source_index);
+        } else {
+            on_problem(*ev.problem);
+        }
+    }
+}
+
 void CanvasRenderer::LayerCells::mark_dirty_for_id(std::string_view current_id) {
-    if (entity_id == current_id) {
+    if (has_entity_id && entity_id == current_id) {
         return;
     }
-    const bool had_id = !entity_id.empty();
+    const bool had_id = has_entity_id;
     entity_id = current_id;
+    has_entity_id = true;
     if (!had_id) {
         return;
     }
@@ -1320,18 +1548,18 @@ std::size_t CanvasRenderer::LayerCells::rebuild_dirty_chunks(const TileSet& set,
 
 void CanvasRenderer::LayerCells::collect_visible_chunks(const TileFrustum& frustum, double time,
                                                         std::vector<const TileChunk*>& visible,
-                                                        std::vector<ChunkProblem>& replay_problems,
-                                                        TileMapStats& stats) {
+                                                        bool& any_problems, TileMapStats& stats) {
     stats.chunks_total += chunk_order.size();
     visible.clear();
     visible.reserve(chunk_order.size());
+    any_problems = false;
     for (const ChunkCoord& coord : chunk_order) {
         TileChunk& chunk = chunks.at(coord);
         if (!chunk.problems.empty()) {
-            replay_problems.insert(replay_problems.end(), chunk.problems.begin(),
-                                   chunk.problems.end());
+            any_problems = true;
         }
         if (!chunk.has_bounds) {
+            ++stats.chunks_invalid;
             continue;
         }
         if (!frustum.overlaps(chunk)) {
@@ -1339,7 +1567,7 @@ void CanvasRenderer::LayerCells::collect_visible_chunks(const TileFrustum& frust
             continue;
         }
         if (!chunk.animated.empty()) {
-            update_chunk_animations(chunk, time);
+            stats.animated_tiles_updated += update_chunk_animations(chunk, time);
         }
         ++stats.chunks_visible;
         visible.push_back(&chunk);
@@ -1352,6 +1580,7 @@ void CanvasRenderer::LayerCells::rebuild_chunk(TileChunk& chunk, const TileSet& 
     chunk.animated.clear();
     chunk.problems.clear();
     chunk.sources.clear();
+    chunk.first_source_order.clear();
     chunk.row_spans = {};
     chunk.min_x = 0.0F;
     chunk.min_y = 0.0F;
@@ -1361,14 +1590,31 @@ void CanvasRenderer::LayerCells::rebuild_chunk(TileChunk& chunk, const TileSet& 
     chunk.has_random_anim = false;
     chunk.dirty = false;
 
+    const bool non_square = set.shape != TileShape::Square;
+    const auto note_source_order = [&](std::uint32_t src_idx, const TileOrderKey& key) {
+        for (auto& [existing_src, existing_key] : chunk.first_source_order) {
+            if (existing_src == src_idx) {
+                if (key < existing_key) {
+                    existing_key = key;
+                }
+                return;
+            }
+        }
+        chunk.first_source_order.emplace_back(src_idx, key);
+    };
+
     for (const CompactTile& raw : chunk.raw_cells) {
         if (std::ranges::find(chunk.sources, raw.source_index) == chunk.sources.end()) {
             chunk.sources.push_back(raw.source_index);
         }
+        const Vec2 order_center = non_square ? map_to_local(set, raw.cell) : Vec2{};
+        const TileOrderKey order_key{
+            .use_center = non_square, .center = order_center, .cell = raw.cell};
         const SourceState& state = cached.source_states[raw.source_index];
         const AtlasSource& source = *cached.source_ptrs[raw.source_index];
         if (!state.loaded) {
-            chunk.problems.push_back({.is_texture_error = true,
+            chunk.problems.push_back({.order = order_key,
+                                      .is_texture_error = true,
                                       .key = source.texture,
                                       .message = state.load_error,
                                       .problem_message = source.texture + ": " + state.load_error});
@@ -1397,12 +1643,14 @@ void CanvasRenderer::LayerCells::rebuild_chunk(TileChunk& chunk, const TileSet& 
             }
         }
         if (!outside.empty()) {
-            chunk.problems.push_back({.is_texture_error = false,
+            chunk.problems.push_back({.order = order_key,
+                                      .is_texture_error = false,
                                       .key = cached.tile_set,
                                       .message = outside,
                                       .problem_message = std::move(outside)});
             continue;
         }
+        note_source_order(raw.source_index, order_key);
         int frame = 0;
         double offset = 0.0;
         if (frames > 1) {
@@ -1414,7 +1662,7 @@ void CanvasRenderer::LayerCells::rebuild_chunk(TileChunk& chunk, const TileSet& 
         }
         const auto [rx, ry, rw, rh] = tile_region(source, raw.atlas, frame);
         const TileLook look = tile_look(set, ref);
-        const Vec2 center = map_to_local(set, raw.cell);
+        const Vec2 center = non_square ? order_center : map_to_local(set, raw.cell);
         const float x0 = center.x + look.position.x;
         const float y0 = center.y + look.position.y;
         const float x1 = x0 + look.size.x;
@@ -1475,11 +1723,17 @@ void CanvasRenderer::LayerCells::rebuild_chunk(TileChunk& chunk, const TileSet& 
                                .source_index = raw.source_index,
                                .texture = state.id,
                                .image = state.image,
-                               .path = source.texture,
+                               .path = state.path,
                                .anim_index = anim_index});
     }
 
-    if (set.shape == TileShape::Square) {
+    if (non_square && chunk.problems.size() > 1) {
+        std::ranges::sort(chunk.problems, [](const ChunkProblem& a, const ChunkProblem& b) {
+            return a.order < b.order;
+        });
+    }
+
+    if (!non_square) {
         const int base_y = chunk.coord.y * kTileChunkSize;
         for (std::size_t i = 0; i < chunk.tiles.size(); ++i) {
             const auto ly = static_cast<std::size_t>(chunk.tiles[i].cell.y - base_y);
@@ -1503,7 +1757,8 @@ void CanvasRenderer::LayerCells::rebuild_chunk(TileChunk& chunk, const TileSet& 
 
 namespace {
 
-void update_chunk_animations(TileChunk& chunk, double time) {
+std::size_t update_chunk_animations(TileChunk& chunk, double time) {
+    std::size_t updated = 0;
     for (CachedAnimatedTile& anim : chunk.animated) {
         const int frame = tile_frame(*anim.data, time, anim.offset);
         if (frame == anim.last_frame) {
@@ -1526,39 +1781,51 @@ void update_chunk_animations(TileChunk& chunk, double time) {
         tile.v0 = v0;
         tile.u1 = u1;
         tile.v1 = v1;
+        ++updated;
     }
+    return updated;
 }
 
-TileFrustum compute_tile_frustum(const world::Affine2D& to_screen, float cull_w, float cull_h,
+TileFrustum compute_tile_frustum(const world::Transform2D& transform,
+                                 const world::Affine2D& canvas_transform, float cos_r, float sin_r,
+                                 float cos_k, float sin_k, float cull_w, float cull_h,
                                  bool allow_cull) noexcept {
-    if (!allow_cull || cull_w <= 0.0F || cull_h <= 0.0F) {
+    if (!allow_cull || !std::isfinite(cull_w) || !std::isfinite(cull_h) || cull_w <= 0.0F ||
+        cull_h <= 0.0F) {
         return {};
     }
-    const double ax = to_screen.x.x;
-    const double ay = to_screen.x.y;
-    const double bx = to_screen.y.x;
-    const double by = to_screen.y.y;
-    const double ox = to_screen.origin.x;
-    const double oy = to_screen.origin.y;
-    const double det = (ax * by) - (ay * bx);
+    const world::Affine2D to_screen = canvas_transform * world::affine(transform);
+    const double det = (to_screen.x.x * to_screen.y.y) - (to_screen.x.y * to_screen.y.x);
     if (!std::isfinite(det) || std::abs(det) <= 1e-12) {
         return {};
     }
-    const double inv_det = 1.0 / det;
-    const auto to_local = [&](double sx, double sy) -> std::array<double, 2> {
-        const double dx = sx - ox;
-        const double dy = sy - oy;
-        return {((by * dx) - (bx * dy)) * inv_det, ((-ay * dx) + (ax * dy)) * inv_det};
-    };
-    const auto c0 = to_local(0.0, 0.0);
-    const auto c1 = to_local(cull_w, 0.0);
-    const auto c2 = to_local(0.0, cull_h);
-    const auto c3 = to_local(cull_w, cull_h);
+    const auto m00 = static_cast<float>(canvas_transform.x.x);
+    const auto m01 = static_cast<float>(canvas_transform.x.y);
+    const auto m10 = static_cast<float>(canvas_transform.y.x);
+    const auto m11 = static_cast<float>(canvas_transform.y.y);
+    const auto m20 = static_cast<float>(canvas_transform.origin.x);
+    const auto m21 = static_cast<float>(canvas_transform.origin.y);
+    if (!std::isfinite(m00) || !std::isfinite(m01) || !std::isfinite(m10) || !std::isfinite(m11) ||
+        !std::isfinite(m20) || !std::isfinite(m21) || !std::isfinite(transform.position.x) ||
+        !std::isfinite(transform.position.y) || !std::isfinite(transform.scale.x) ||
+        !std::isfinite(transform.scale.y) || !std::isfinite(cos_r) || !std::isfinite(sin_r) ||
+        !std::isfinite(cos_k) || !std::isfinite(sin_k)) {
+        return {};
+    }
     return {.enabled = true,
-            .min_x = std::min({c0[0], c1[0], c2[0], c3[0]}),
-            .min_y = std::min({c0[1], c1[1], c2[1], c3[1]}),
-            .max_x = std::max({c0[0], c1[0], c2[0], c3[0]}),
-            .max_y = std::max({c0[1], c1[1], c2[1], c3[1]})};
+            .transform = transform,
+            .cos_r = cos_r,
+            .sin_r = sin_r,
+            .cos_k = cos_k,
+            .sin_k = sin_k,
+            .m00 = m00,
+            .m01 = m01,
+            .m10 = m10,
+            .m11 = m11,
+            .m20 = m20,
+            .m21 = m21,
+            .cull_w = cull_w,
+            .cull_h = cull_h};
 }
 
 template <typename Emit>
@@ -3951,13 +4218,10 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     const auto tile_target_px = options.target != render::TextureId::None
                                     ? device_->texture_size(options.target)
                                     : std::pair<std::uint32_t, std::uint32_t>{0, 0};
-    const float cull_w =
-        options.width > 0.0F
-            ? options.width
-            : static_cast<float>(resolve_target_extent(options.pixel_width, tile_target_px.first));
-    const float cull_h = options.height > 0.0F ? options.height
-                                               : static_cast<float>(resolve_target_extent(
-                                                     options.pixel_height, tile_target_px.second));
+    const ProjectionExtent tile_extent = resolve_projection_extent(options, tile_target_px);
+    const std::vector<EligibleReflection> eligible_reflections =
+        contents == nullptr ? collect_eligible_reflections(world, tree, canvases)
+                            : std::vector<EligibleReflection>{};
     for (auto& [entity, cached] : layer_cells_) {
         cached->seen = false;
     }
@@ -3969,6 +4233,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
             continue;
         }
         const int z = z_index(layer.sort_order, layer.sort_order_relative, from_parents);
+        const std::uint64_t layer_order = tree.draw_key(entity);
         constexpr std::string_view kEvent = "a tile map layer can't draw";
         auto set = tile_set(layer.tile_set);
         if (!set) {
@@ -4008,6 +4273,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                 next.id = tex.value()->id;
                 next.version = tex.value()->image_version();
                 next.image = &tex.value()->pixels();
+                next.path = tex.value()->path;
                 next.width = static_cast<int>(tex.value()->width);
                 next.height = static_cast<int>(tex.value()->height);
             }
@@ -4025,23 +4291,22 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         if (const auto* current = ecs.try_get<world::Transform2D>(entity); current != nullptr) {
             transform = transform_of(entity, *current);
         }
-        const world::Affine2D to_screen = canvas_list[canvas].transform * world::affine(transform);
-        const TileFrustum frustum = compute_tile_frustum(
-            to_screen, cull_w, cull_h, contents == nullptr && repeat_source(entity) == entt::null);
-        std::vector<const TileChunk*> visible_chunks;
-        std::vector<ChunkProblem> replay_problems;
-        cached.collect_visible_chunks(frustum, options.time, visible_chunks, replay_problems,
-                                      tile_map_stats);
-        for (const ChunkProblem& p : replay_problems) {
-            warn_once(p.key, p.message, p.is_texture_error ? "texture" : "tile_set", kEvent);
-            problem(entity, "/components/TileLayer2D/tile_set", p.problem_message);
-        }
         const float cos_r = std::cos(transform.rotation);
         const float sin_r = std::sin(transform.rotation);
         const float cos_k =
             transform.skew == 0.0F ? cos_r : std::cos(transform.rotation + transform.skew);
         const float sin_k =
             transform.skew == 0.0F ? sin_r : std::sin(transform.rotation + transform.skew);
+        const bool has_eligible_reflection =
+            has_eligible_reflection_for(eligible_reflections, canvas, z, layer_order);
+        const TileFrustum frustum = compute_tile_frustum(
+            transform, canvas_list[canvas].transform, cos_r, sin_r, cos_k, sin_k,
+            tile_extent.cull_width, tile_extent.cull_height,
+            contents == nullptr && repeat_source(entity) == entt::null && !has_eligible_reflection);
+        std::vector<const TileChunk*> visible_chunks;
+        bool any_problems = false;
+        cached.collect_visible_chunks(frustum, options.time, visible_chunks, any_problems,
+                                      tile_map_stats);
         const Vec4 tint{
             layer.tint.x * from_parents.modulate.x, layer.tint.y * from_parents.modulate.y,
             layer.tint.z * from_parents.modulate.z, layer.tint.w * from_parents.modulate.w};
@@ -4077,6 +4342,16 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
             slot_mat = std::move(made);
             return *slot_mat;
         };
+        const bool lit_canvas = canvas_lighting_.at(canvas).lit;
+        if (any_problems || lit_canvas) {
+            cached.replay_diagnostics(
+                lit_canvas, [&](std::uint32_t src_idx) { (void)material_of(src_idx); },
+                [&](const ChunkProblem& p) {
+                    warn_once(p.key, p.message, p.is_texture_error ? "texture" : "tile_set",
+                              kEvent);
+                    problem(entity, "/components/TileLayer2D/tile_set", p.problem_message);
+                });
+        }
         constexpr std::size_t kNoRun = SIZE_MAX;
         std::size_t run = kNoRun;
         std::uint32_t part = 0;
@@ -4087,7 +4362,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                 items[run].material != material) {
                 items.push_back({.canvas = canvas,
                                  .z_index = z,
-                                 .order = tree.draw_key(entity),
+                                 .order = layer_order,
                                  .part = part++,
                                  .texture = tile.texture,
                                  .first = vertices.size(),
@@ -4385,18 +4660,9 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
     const auto target_px = options.target != render::TextureId::None
                                ? device_->texture_size(options.target)
                                : std::pair<std::uint32_t, std::uint32_t>{0, 0};
-    const std::uint32_t physical_width =
-        resolve_target_extent(options.pixel_width, target_px.first);
-    const std::uint32_t physical_height =
-        resolve_target_extent(options.pixel_height, target_px.second);
-    const auto resolve_output = [](std::uint32_t physical, float logical) {
-        if (physical > 0) {
-            return physical;
-        }
-        return logical > 0.0F ? static_cast<std::uint32_t>(logical) : 0U;
-    };
-    const std::uint32_t output_width = resolve_output(physical_width, options.width);
-    const std::uint32_t output_height = resolve_output(physical_height, options.height);
+    const ProjectionExtent extent = resolve_projection_extent(options, target_px);
+    const std::uint32_t output_width = extent.output_width;
+    const std::uint32_t output_height = extent.output_height;
     const std::optional<render::Fsr2Scaling>* fsr2_scaling =
         submission.scene ? &submission.scene->scene.fsr2 : nullptr;
     const bool fsr2 = fsr2_scaling != nullptr && fsr2_scaling->has_value();
@@ -4431,9 +4697,9 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
                             .output_width = output_width,
                             .output_height = output_height}};
     }
-    const bool has_logical_view = options.width > 0.0F && options.height > 0.0F;
-    const float view_width = has_logical_view ? options.width : static_cast<float>(output_width);
-    const float view_height = has_logical_view ? options.height : static_cast<float>(output_height);
+    const bool has_logical_view = extent.has_logical_view;
+    const float view_width = extent.view_width;
+    const float view_height = extent.view_height;
 
     render::Frame frame;
     frame.target = options.target;

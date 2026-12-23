@@ -144,7 +144,9 @@ struct TileMapStats {
     std::size_t chunks_total = 0;
     std::size_t chunks_visible = 0;
     std::size_t chunks_culled = 0;
+    std::size_t chunks_invalid = 0;
     std::size_t chunks_rebuilt = 0;
+    std::size_t animated_tiles_updated = 0;
 };
 
 class CanvasRenderer {
