@@ -20,4 +20,4 @@ ui.layout {"ids":["slot_1"]}
 {"controls":[{"id":"slot_1","rect":[113,157,64,64]}],"problems":[{"id":"slot_1","message":"PanelBox has no styles item \"panal\"; did you mean \"panel\"?","path":"/components/Widget/theme_styles/panal"}],"viewport":[640,360]}
 undo {}
 {"can_redo":1,"can_undo":2,"undone":"component.set"}
-controls drawn: 23, boxes drawn: 15, glyphs drawn: 99, GPU draws: 14
+controls drawn: 23, boxes drawn: 15, glyphs drawn: 99, GPU draws: 5
