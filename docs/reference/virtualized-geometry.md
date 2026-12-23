@@ -94,14 +94,18 @@ their [LODs](scene-format.md#mesh-lods):
 - An orthogonal camera draws the surface's own triangles (selecting depth-0 clusters by passing
   a positive projection with a zero threshold).
 - Skinned and lightmapped surfaces draw as they are.
-- Per-view scene and `Canvas` counters (`clusters_drawn`, `clusters_culled`,
-  `cluster_triangles_drawn`) and [`frame.capture`](commands.md#framecapture)'s `drawn` counts
-  (`clusters`, `culled`) are reported by the CPU cut path and remain zero for GPU-dispatched
-  cluster draws (including when a GPU backend falls back internally to its CPU twin). Cumulative
-  `RenderDevice::Stats` counters (`clusters_drawn`, `clusters_culled`, and `triangles`, matching
-  the split visible + shadow draw convention) are populated on `SoftwareDevice` and when
-  `GpuDevice` or `WebGpuDevice` runs its CPU twin fallback, while live GPU compute dispatches omit
-  cluster and triangle totals to avoid synchronous GPU readbacks.
+- Per-view `scene3d::Renderer` counters report `clusters_drawn()`, `clusters_culled()`, and
+  `cluster_triangles_drawn()`, while `CanvasRenderer` forwards `clusters_drawn()` and
+  `clusters_culled()`, and [`frame.capture`](commands.md#framecapture) reports `drawn.clusters` and
+  `drawn.culled`. These counters are populated by the CPU cut path and remain zero for
+  GPU-dispatched cluster draws (including when a GPU backend falls back internally to its CPU
+  twin). Cumulative `RenderDevice::stats()` (`render::Stats`) counters (`clusters_drawn`,
+  `clusters_culled`, and `triangles`, matching the split visible + shadow draw convention) are
+  populated by direct `draw_cluster_mesh` submissions on `SoftwareDevice` (whereas ordinary
+  software `scene3d` draws select on the CPU and call `draw_mesh`, populating the scene/`Canvas`
+  counters and `render::Stats::triangles`, not the device's cluster fields) and when `GpuDevice` or
+  `WebGpuDevice` runs its CPU twin fallback. Live GPU compute dispatches omit cluster and triangle
+  totals to avoid synchronous GPU readbacks.
 
 ## Culling
 

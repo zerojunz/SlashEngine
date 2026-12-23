@@ -5602,6 +5602,7 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                         if (indices.empty()) {
                             cut_it->second.clusters = std::move(chosen);
                             cut_it->second.triangles = 0;
+                            cut_it->second.has_cut = true;
                             cut_it->second.last_gpu_view.reset();
                             continue;
                         }
@@ -5622,6 +5623,7 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                         cut_it->second.clusters = std::move(chosen);
                         cut_it->second.triangles = indices.size() / 3;
                     }
+                    cut_it->second.has_cut = true;
                     cut_it->second.last_gpu_view.reset();
                 }
             }
@@ -5667,7 +5669,12 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                                     continue;
                                 }
                             }
-                            if (force_cpu_cuts) {
+                            if (cut_it->second.has_cut &&
+                                !cut_it->second.last_gpu_view.has_value() &&
+                                cut_it->second.triangles == 0) {
+                                continue;
+                            }
+                            if (force_cpu_cuts && cut_it->second.has_cut) {
                                 if (cut_it->second.id != render::MeshId::None &&
                                     cut_it->second.triangles > 0) {
                                     drawn = device_->draw_mesh(cut_it->second.id, draw.transform,
@@ -5946,9 +5953,9 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
         draw.cluster_mesh = clustered.gpu_mesh;
         draw.cluster_view = draw_view;
         cut.last_gpu_view = draw_view;
+        cut.has_cut = true;
         return;
     }
-    cut.last_gpu_view.reset();
     draw.cluster_mesh = render::ClusterMeshId::None;
     std::vector<std::uint32_t> chosen = clustered.streamer != nullptr
                                             ? clustered.streamer->select(view)
@@ -5958,6 +5965,8 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
         if (indices.empty()) {
             cut.clusters = std::move(chosen);
             cut.triangles = 0;
+            cut.has_cut = true;
+            cut.last_gpu_view.reset();
             draw.hidden = true;
             return;
         }
@@ -5975,9 +5984,14 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
         if (made) {
             cut.clusters = std::move(chosen);
             cut.triangles = indices.size() / 3;
+            cut.has_cut = true;
+            cut.last_gpu_view.reset();
         } else {
             problems_.push_back({draw.entity, std::string(kMeshField), made.error().message});
         }
+    } else {
+        cut.has_cut = true;
+        cut.last_gpu_view.reset();
     }
     if (cut.id == render::MeshId::None) {
         return;

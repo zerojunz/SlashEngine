@@ -3059,6 +3059,400 @@ TEST_CASE("virtualized Model3D path traces and transitions reflection probes to 
     }
 }
 
+TEST_CASE("virtualized Model3D starting in ray mode draws first reflection probe") {
+    namespace render = slash::render;
+    std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    const auto lit_pixels = [](const render::Image& img) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4U) {
+            if (img.pixels[i] > 4U || img.pixels[i + 1U] > 4U || img.pixels[i + 2U] > 4U) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    const auto run_mode = [&](render::RenderDevice& device, std::string_view update_mode,
+                              std::uint64_t expected_first, std::uint64_t expected_second) {
+        auto components = std::make_shared<slash::world::ComponentRegistry>();
+        slash::world::register_builtin_components(*components);
+        slash::world::World world(*components);
+        slash::canvas::install(world, assets);
+        slash::ui::Settings ui;
+        ui.viewport = {96.0F, 96.0F};
+        slash::ui::set_settings(world, ui);
+
+        slash::canvas::Settings s = slash::canvas::settings(world);
+        s.mesh_lod_threshold = 1.0F;
+        s.ray_tracing.shadows = true;
+        s.reflection_atlas.reflection_size = 64;
+        slash::canvas::set_settings(world, s);
+
+        const entt::entity camera = world.create("camera").value();
+        world.ecs().emplace<slash::world::Transform3D>(camera).position = {0.0F, 1.5F, 0.0F};
+        world.ecs().emplace<slash::world::Camera3D>(camera);
+        const entt::entity sun = world.create("sun").value();
+        world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+        auto& light = world.ecs().emplace<slash::world::SunLight3D>(sun);
+        light.light_energy = 2.0F;
+        light.shadow_enabled = true;
+        const entt::entity g1 = world.create("ground").value();
+        world.ecs().emplace<slash::world::Transform3D>(g1).position = {0.0F, -2.5F, -20.0F};
+        auto& m1 = world.ecs().emplace<slash::world::Model3D>(g1);
+        m1.mesh = "ground.gltf";
+        m1.virtualized = true;
+        const entt::entity g2 = world.create("ground2").value();
+        world.ecs().emplace<slash::world::Transform3D>(g2).position = {12.0F, -2.5F, -20.0F};
+        auto& m2 = world.ecs().emplace<slash::world::Model3D>(g2);
+        m2.mesh = "ground.gltf";
+        m2.virtualized = true;
+        const entt::entity probe_e = world.create("probe").value();
+        world.ecs().emplace<slash::world::Transform3D>(probe_e).position = {0.0F, 0.0F, -10.0F};
+        auto& probe = world.ecs().emplace<slash::world::ReflectionProbe>(probe_e);
+        probe.update_mode = std::string(update_mode);
+        probe.enable_shadows = true;
+        probe.size = {40.0F, 40.0F, 40.0F};
+
+        slash::canvas::CanvasRenderer renderer(device, assets);
+        auto target = device.create_texture({.width = 96, .height = 96, .render_target = true});
+        REQUIRE(target.ok());
+
+        const auto draw_once = [&](std::uint64_t expected_draws) {
+            slash::canvas::FrameContents contents;
+            slash::canvas::CanvasOptions opts;
+            opts.target = target.value();
+            opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            opts.pixel_width = 96;
+            opts.pixel_height = 96;
+            opts.contents = &contents;
+            const std::uint64_t before = device.stats().draws;
+            REQUIRE(renderer.draw(world, opts).ok());
+            const std::uint64_t delta = device.stats().draws - before;
+            CHECK(contents.problems.empty());
+            CHECK(delta == expected_draws);
+            auto img = device.read_texture(target.value());
+            REQUIRE(img.ok());
+            const std::size_t lit = lit_pixels(img.value());
+            CHECK(lit > 100U);
+            CHECK(lit < 96U * 96U);
+        };
+
+        CAPTURE(update_mode);
+        draw_once(expected_first);
+        draw_once(expected_second);
+        device.destroy_texture(target.value());
+    };
+
+    bool saw_software = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        } else if (!device->ray_tracing()) {
+            continue;
+        }
+        run_mode(*device, "once", 14U, 2U);
+        run_mode(*device, "always", 14U, 14U);
+    }
+    CHECK(saw_software);
+}
+
+TEST_CASE("failed main-view index update preserves cached GPU view for probe retry") {
+    namespace render = slash::render;
+    struct FailingUpdateDevice final : render::RenderDevice {
+        explicit FailingUpdateDevice(render::RenderDevice& inner) : inner_(inner) {}
+
+        [[nodiscard]] render::Backend backend() const override { return inner_.backend(); }
+        [[nodiscard]] bool supports(render::TextureFormat format) const override {
+            return inner_.supports(format);
+        }
+        [[nodiscard]] slash::Result<render::TextureId>
+        create_texture(const render::TextureDesc& desc,
+                       std::span<const std::uint8_t> texels = {}) override {
+            return inner_.create_texture(desc, texels);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_texture(render::TextureId texture, std::span<const std::uint8_t> texels) override {
+            return inner_.update_texture(texture, texels);
+        }
+        void destroy_texture(render::TextureId texture) override {
+            inner_.destroy_texture(texture);
+        }
+        [[nodiscard]] slash::Result<render::ShaderId>
+        create_shader(const render::CompiledShader& shader) override {
+            return inner_.create_shader(shader);
+        }
+        void destroy_shader(render::ShaderId shader) override { inner_.destroy_shader(shader); }
+        [[nodiscard]] slash::Result<render::ParticlesId>
+        create_particles(std::uint32_t amount, std::uint32_t trail = 1) override {
+            return inner_.create_particles(amount, trail);
+        }
+        void destroy_particles(render::ParticlesId particles) override {
+            inner_.destroy_particles(particles);
+        }
+        [[nodiscard]] slash::Result<void>
+        process_particle_chain(std::span<const render::ParticleRun> chain) override {
+            return inner_.process_particle_chain(chain);
+        }
+        [[nodiscard]] slash::Result<void> draw_particles(render::ParticlesId particles,
+                                                         render::TextureId texture,
+                                                         const render::ParticleDraw& look,
+                                                         const render::Material& mat) override {
+            return inner_.draw_particles(particles, texture, look, mat);
+        }
+        [[nodiscard]] slash::Result<std::vector<render::Particle>>
+        read_particles(render::ParticlesId particles) override {
+            return inner_.read_particles(particles);
+        }
+        [[nodiscard]] slash::Result<render::MeshId>
+        create_mesh(std::span<const render::Vertex3D> vertices,
+                    std::span<const std::uint32_t> indices,
+                    std::span<const std::span<const std::uint32_t>> lods = {}) override {
+            auto created = inner_.create_mesh(vertices, indices, lods);
+            if (created) {
+                mesh_triangles_[created.value()] = indices.size() / 3U;
+            }
+            return created;
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh(render::MeshId mesh, std::span<const render::Vertex3D> v) override {
+            return inner_.update_mesh(mesh, v);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh_indices(render::MeshId mesh, std::span<const std::uint32_t> indices) override {
+            if (fail_updates) {
+                ++failed_updates;
+                return slash::make_error(slash::ErrorCode::PlatformFailure,
+                                         "injected update_mesh_indices failure");
+            }
+            auto updated = inner_.update_mesh_indices(mesh, indices);
+            if (updated) {
+                mesh_triangles_[mesh] = indices.size() / 3U;
+            }
+            return updated;
+        }
+        void destroy_mesh(render::MeshId mesh) override {
+            mesh_triangles_.erase(mesh);
+            inner_.destroy_mesh(mesh);
+        }
+        [[nodiscard]] bool gpu_skinning() const override { return inner_.gpu_skinning(); }
+        [[nodiscard]] bool gpu_culling() const override { return inner_.gpu_culling(); }
+        [[nodiscard]] bool gpu_cluster_culling() const override {
+            return inner_.gpu_cluster_culling();
+        }
+        [[nodiscard]] slash::Result<render::ClusterMeshId>
+        create_cluster_mesh(const render::ClusterMeshDesc& desc) override {
+            return inner_.create_cluster_mesh(desc);
+        }
+        void destroy_cluster_mesh(render::ClusterMeshId mesh) override {
+            inner_.destroy_cluster_mesh(mesh);
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_cluster_mesh(render::ClusterMeshId mesh, const render::Mat4& transform,
+                          const render::Material3D& material, const render::ClusterDrawView& view,
+                          std::uint32_t layers = 1,
+                          render::ShadowCasting shadows = render::ShadowCasting::On,
+                          const std::optional<render::Mat4>& previous = std::nullopt) override {
+            return inner_.draw_cluster_mesh(mesh, transform, material, view, layers, shadows,
+                                            previous);
+        }
+        [[nodiscard]] slash::Result<bool> begin_frame(const render::Frame& frame) override {
+            in_probe_face0_ = frame.scene.has_value() && frame.scene->capture.has_value() &&
+                              frame.scene->capture->face == 0U;
+            return inner_.begin_frame(frame);
+        }
+        [[nodiscard]] slash::Result<void> draw(render::TextureId texture,
+                                               std::span<const render::Vertex2D> vertices,
+                                               const render::Material& material) override {
+            return inner_.draw(texture, vertices, material);
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_mesh(render::MeshId mesh, const render::Mat4& transform,
+                  const render::Material3D& material, std::uint32_t layers = 1,
+                  render::ShadowCasting shadows = render::ShadowCasting::On,
+                  const std::optional<render::Mat4>& previous = std::nullopt,
+                  std::uint32_t lod = 0) override {
+            if (in_probe_face0_) {
+                const auto it = mesh_triangles_.find(mesh);
+                probe_face0_triangles.push_back(it == mesh_triangles_.end() ? 0U : it->second);
+            }
+            return inner_.draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+        }
+        [[nodiscard]] slash::Result<void> end_frame() override {
+            in_probe_face0_ = false;
+            return inner_.end_frame();
+        }
+        [[nodiscard]] slash::Result<render::Image> read_texture(render::TextureId tex) override {
+            return inner_.read_texture(tex);
+        }
+        render::VsyncMode set_vsync(render::VsyncMode mode) override {
+            return inner_.set_vsync(mode);
+        }
+        [[nodiscard]] render::VsyncMode vsync() const override { return inner_.vsync(); }
+        [[nodiscard]] render::Stats stats() const override { return inner_.stats(); }
+        [[nodiscard]] bool ray_tracing() const override { return inner_.ray_tracing(); }
+
+        render::RenderDevice& inner_;
+        bool fail_updates = false;
+        std::size_t failed_updates = 0;
+        std::vector<std::size_t> probe_face0_triangles;
+
+    private:
+        std::unordered_map<render::MeshId, std::size_t> mesh_triangles_;
+        bool in_probe_face0_ = false;
+    };
+
+    const std::size_t full_triangles = bumpy_ground().indices.size() / 3U;
+    REQUIRE(full_triangles == 32768U);
+    std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    const auto run_retry = [&](render::RenderDevice& raw_device, std::string_view update_mode) {
+        FailingUpdateDevice wrapper(raw_device);
+        auto components = std::make_shared<slash::world::ComponentRegistry>();
+        slash::world::register_builtin_components(*components);
+        slash::world::World world(*components);
+        slash::canvas::install(world, assets);
+        slash::ui::Settings ui;
+        ui.viewport = {96.0F, 96.0F};
+        slash::ui::set_settings(world, ui);
+
+        const entt::entity camera = world.create("camera").value();
+        world.ecs().emplace<slash::world::Transform3D>(camera).position = {0.0F, 1.5F, 0.0F};
+        world.ecs().emplace<slash::world::Camera3D>(camera);
+        const entt::entity sun = world.create("sun").value();
+        world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+        auto& light = world.ecs().emplace<slash::world::SunLight3D>(sun);
+        light.light_energy = 2.0F;
+        light.shadow_enabled = true;
+        const entt::entity g1 = world.create("ground").value();
+        world.ecs().emplace<slash::world::Transform3D>(g1).position = {0.0F, -2.5F, -20.0F};
+        auto& m1 = world.ecs().emplace<slash::world::Model3D>(g1);
+        m1.mesh = "ground.gltf";
+        m1.virtualized = true;
+        const entt::entity g2 = world.create("ground2").value();
+        world.ecs().emplace<slash::world::Transform3D>(g2).position = {12.0F, -2.5F, -20.0F};
+        auto& m2 = world.ecs().emplace<slash::world::Model3D>(g2);
+        m2.mesh = "ground.gltf";
+        m2.virtualized = true;
+        const entt::entity probe_e = world.create("probe").value();
+        world.ecs().emplace<slash::world::Transform3D>(probe_e).position = {0.0F, 0.0F, -10.0F};
+        auto& probe = world.ecs().emplace<slash::world::ReflectionProbe>(probe_e);
+        probe.update_mode = std::string(update_mode);
+        probe.enable_shadows = true;
+        probe.size = {40.0F, 40.0F, 40.0F};
+
+        slash::canvas::CanvasRenderer renderer(wrapper, assets);
+        auto target = wrapper.create_texture({.width = 96, .height = 96, .render_target = true});
+        REQUIRE(target.ok());
+
+        const auto draw_frame = [&]() {
+            slash::canvas::FrameContents contents;
+            slash::canvas::CanvasOptions opts;
+            opts.target = target.value();
+            opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            opts.pixel_width = 96;
+            opts.pixel_height = 96;
+            opts.contents = &contents;
+            wrapper.probe_face0_triangles.clear();
+            const std::uint64_t before = wrapper.stats().draws;
+            REQUIRE(renderer.draw(world, opts).ok());
+            return std::pair{wrapper.stats().draws - before, std::move(contents)};
+        };
+
+        CAPTURE(update_mode);
+        slash::canvas::Settings s = slash::canvas::settings(world);
+        s.mesh_lod_threshold = 1.0F;
+        s.reflection_atlas.reflection_size = 64;
+        slash::canvas::set_settings(world, s);
+        REQUIRE(draw_frame().second.problems.empty());
+
+        s.ray_tracing.shadows = true;
+        if (update_mode == "once") {
+            s.reflection_atlas.reflection_size = 128;
+        }
+        slash::canvas::set_settings(world, s);
+        auto [ray_draws, ray_contents] = draw_frame();
+        CHECK(ray_contents.problems.empty());
+        CHECK(ray_draws == 14U);
+        REQUIRE(wrapper.probe_face0_triangles.size() == 2U);
+        CHECK(wrapper.probe_face0_triangles[0] < full_triangles);
+        CHECK(wrapper.probe_face0_triangles[1] < full_triangles);
+
+        s.ray_tracing.shadows = false;
+        s.mesh_lod_threshold = 0.0F;
+        slash::canvas::set_settings(world, s);
+        REQUIRE(draw_frame().second.problems.empty());
+
+        s.ray_tracing.shadows = true;
+        s.mesh_lod_threshold = 0.0F;
+        if (update_mode == "once") {
+            s.reflection_atlas.reflection_size = 64;
+        }
+        slash::canvas::set_settings(world, s);
+        wrapper.fail_updates = true;
+        wrapper.failed_updates = 0;
+        auto [failed_draws, failed_contents] = draw_frame();
+        (void)failed_draws;
+        CHECK(wrapper.failed_updates >= 3U);
+        CHECK(failed_contents.problems.size() >= 3U);
+
+        wrapper.fail_updates = false;
+        auto [retry_draws, retry_contents] = draw_frame();
+        CHECK(retry_contents.problems.empty());
+        CHECK(retry_draws == 14U);
+        REQUIRE(wrapper.probe_face0_triangles.size() == 2U);
+        CHECK(wrapper.probe_face0_triangles[0] == full_triangles);
+        CHECK(wrapper.probe_face0_triangles[1] == full_triangles);
+        if (update_mode == "once") {
+            auto [cached_draws, cached_contents] = draw_frame();
+            CHECK(cached_contents.problems.empty());
+            CHECK(cached_draws == 2U);
+        }
+        wrapper.destroy_texture(target.value());
+    };
+
+    for (auto& device : slash::test::drawing_devices()) {
+        if (!device->gpu_cluster_culling() || !device->ray_tracing()) {
+            continue;
+        }
+        CAPTURE(render::backend_name(device->backend()));
+        run_retry(*device, "always");
+        run_retry(*device, "once");
+    }
+}
+
 TEST_CASE("custom vertex shader displacement disables cluster culling across devices") {
     namespace render = slash::render;
     render::ShaderSource src;

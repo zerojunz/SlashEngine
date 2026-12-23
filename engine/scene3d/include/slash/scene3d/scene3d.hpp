@@ -338,6 +338,7 @@ private:
         render::MeshId seen_id = render::MeshId::None;
         std::unordered_map<std::uint32_t, std::uint64_t> timeouts;
         std::optional<render::ClusterDrawView> last_gpu_view;
+        bool has_cut = false;
         bool ignore_occlusion = false;
     };
     void keep_clusters(Clustered& clustered, entt::entity entity, ClusterHierarchy hierarchy,
