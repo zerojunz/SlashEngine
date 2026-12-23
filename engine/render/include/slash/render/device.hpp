@@ -476,6 +476,12 @@ struct NativeTexture {
     std::span<float> pixels{}; // NOLINT(readability-redundant-member-init)
 };
 
+enum class MipMode : std::uint8_t {
+    Linear,
+    Srgb,
+    Normal,
+};
+
 enum class YuvMatrix : std::uint8_t { Bt709, Bt601, Bt2020, Identity };
 
 struct YuvUpload {
@@ -520,8 +526,9 @@ public:
         return make_error(ErrorCode::PlatformFailure,
                           "YUV conversion is not supported on this device");
     }
-    [[nodiscard]] virtual Result<void> convert_yuv_to_sampled(const YuvUpload& /*yuv*/,
-                                                              TextureId /*target*/) {
+    [[nodiscard]] virtual Result<void>
+    convert_yuv_to_sampled(const YuvUpload& /*yuv*/, TextureId /*target*/,
+                           std::optional<MipMode> /*mip_mode*/ = std::nullopt) {
         return make_error(ErrorCode::PlatformFailure,
                           "YUV conversion is not supported on this device");
     }

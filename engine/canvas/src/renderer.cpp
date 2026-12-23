@@ -2762,7 +2762,7 @@ CanvasRenderer::texture(const std::string& path, render::Filter filter, bool mip
             std::string_view(path).substr(video::kTexturePrefix.size());
         const video::Shown shown =
             world_ != nullptr ? video::shown(*world_, entity_id, false) : video::Shown{};
-        if (!shown.has_frame()) {
+        if (!shown.player || !shown.has_frame()) {
             for (auto drop = textures_.begin(); drop != textures_.end();) {
                 if (drop->first.path == path) {
                     if (drop->second.id != render::TextureId::None) {
@@ -2821,9 +2821,9 @@ CanvasRenderer::texture(const std::string& path, render::Filter filter, bool mip
                 entry.id = made.value();
             }
             const render::YuvUpload upload = yuv_upload_of(*shown.yuv, filter);
-            Result<void> converted = wants_direct_rt
-                                         ? device_->convert_yuv_to_rgba(upload, entry.id)
-                                         : device_->convert_yuv_to_sampled(upload, entry.id);
+            Result<void> converted =
+                wants_direct_rt ? device_->convert_yuv_to_rgba(upload, entry.id)
+                                : device_->convert_yuv_to_sampled(upload, entry.id, key_mode);
             if (!converted) {
                 return converted.error();
             }
@@ -4280,19 +4280,24 @@ UiScissorConfig compute_ui_scissor_config(const CanvasOptions& options,
 
 Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions& options) {
     SLASH_PROFILE_ZONE("CanvasRenderer::draw");
-    if (world_ != &world) {
-        for (auto drop = textures_.begin(); drop != textures_.end();) {
-            if (drop->first.path.starts_with(video::kTexturePrefix)) {
+    const bool world_changed = world_ != &world;
+    world_ = &world;
+    for (auto drop = textures_.begin(); drop != textures_.end();) {
+        if (drop->first.path.starts_with(video::kTexturePrefix)) {
+            const std::string_view entity_id =
+                std::string_view(drop->first.path).substr(video::kTexturePrefix.size());
+            const video::Shown shown =
+                world_changed ? video::Shown{} : video::shown(world, entity_id, false);
+            if (!shown.player || !shown.has_frame()) {
                 if (drop->second.id != render::TextureId::None) {
                     device_->destroy_texture(drop->second.id);
                 }
                 drop = textures_.erase(drop);
-            } else {
-                ++drop;
+                continue;
             }
         }
+        ++drop;
     }
-    world_ = &world;
     std::vector<ParticleJob> particle_jobs;
     std::vector<Item> items;
     std::vector<render::Vertex2D> vertices;

@@ -21,6 +21,7 @@
 #include "sprite_shaders.hpp"
 #include "uniforms.hpp"
 #include "yuv.hpp"
+#include "yuv_mip_shaders.hpp"
 #include "yuv_to_rgba_shaders.hpp"
 
 #include "slash/core/assert.hpp"
@@ -209,6 +210,8 @@ constexpr GLuint kInvalidIndex = 0xFFFFFFFF;
       (GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const void*))                      \
     X(CompressedTexSubImage2D, compressed_tex_sub_image_2d, void,                                  \
       (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLsizei, const void*))               \
+    X(CopyTexSubImage2D, copy_tex_sub_image_2d, void,                                              \
+      (GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei))                               \
     X(CreateProgram, create_program, GLuint, ())                                                   \
     X(CreateShader, create_shader, GLuint, (GLenum))                                               \
     X(CullFace, cull_face, void, (GLenum))                                                         \
@@ -328,6 +331,7 @@ constexpr std::array<std::string_view, kMeshTextures + 3> kMeshSamplerNames{
 constexpr std::array<std::string_view, 1> kShadowSamplers{"albedo_texture"};
 constexpr std::array<std::string_view, 3> kPostSamplerNames{"source", "glow_texture", "lut"};
 constexpr std::array<std::string_view, 3> kYuvSamplerNames{"y_tex", "u_tex", "v_tex"};
+constexpr std::array<std::string_view, 1> kYuvMipSamplerNames{"src_tex"};
 constexpr std::array<std::string_view, 1> kSkySamplerNames{"sky_texture"};
 constexpr std::array<std::string_view, 1> kRadianceSamplerNames{"source_cube"};
 
@@ -551,6 +555,17 @@ public:
                         gl_.delete_textures(1, &plane.gl);
                     }
                 }
+                if (yuv_mip_program_ != 0) {
+                    gl_.delete_program(yuv_mip_program_);
+                }
+                for (std::size_t i = 0; i < yuv_mip_scratch_.size(); ++i) {
+                    if (yuv_mip_fbo_.at(i) != 0) {
+                        gl_.delete_framebuffers(1, &yuv_mip_fbo_.at(i));
+                    }
+                    if (yuv_mip_scratch_.at(i) != 0) {
+                        gl_.delete_textures(1, &yuv_mip_scratch_.at(i));
+                    }
+                }
                 if (sky_program_ != 0) {
                     gl_.delete_program(sky_program_);
                     gl_.delete_vertex_arrays(1, &sky_vertex_array_);
@@ -722,6 +737,7 @@ public:
             radiance_.key.reset();
         }
         make_current();
+        const TextureBindingGuard binding(gl_);
         const UnpackGuard unpack(gl_, true);
         gl_.bind_texture(gl::kTexture2D, it->second.gl);
         const std::uint32_t levels = effective_mip_levels(desc);
@@ -770,6 +786,7 @@ public:
             radiance_.key.reset();
         }
         make_current();
+        const TextureBindingGuard binding(gl_);
         const UnpackGuard unpack(gl_, true);
         gl_.bind_texture(gl::kTexture2D, it->second.gl);
         gl_.tex_sub_image_2d(gl::kTexture2D, 0, static_cast<GLint>(x), static_cast<GLint>(y),
@@ -810,6 +827,20 @@ public:
         }
     };
 
+    struct TextureBindingGuard {
+        const Gl& gl;
+        GLint previous = 0;
+
+        explicit TextureBindingGuard(const Gl& gl_in) : gl(gl_in) {
+            gl.get_integerv(gl::kTextureBinding2D, &previous);
+        }
+        TextureBindingGuard(const TextureBindingGuard&) = delete;
+        TextureBindingGuard& operator=(const TextureBindingGuard&) = delete;
+        TextureBindingGuard(TextureBindingGuard&&) = delete;
+        TextureBindingGuard& operator=(TextureBindingGuard&&) = delete;
+        ~TextureBindingGuard() { gl.bind_texture(gl::kTexture2D, static_cast<GLuint>(previous)); }
+    };
+
     struct YuvStateGuard {
         const Gl& gl;
         bool desktop = false;
@@ -818,6 +849,8 @@ public:
         GLint program = 0;
         GLint vao = 0;
         GLint active = 0;
+        GLint active_texture_2d = 0;
+        GLint active_sampler = 0;
         std::array<GLint, 3> textures{};
         std::array<GLint, 3> samplers{};
         GLint ubo = 0;
@@ -840,6 +873,8 @@ public:
             gl.get_integerv(gl::kCurrentProgram, &program);
             gl.get_integerv(gl::kVertexArrayBinding, &vao);
             gl.get_integerv(gl::kActiveTexture, &active);
+            gl.get_integerv(gl::kTextureBinding2D, &active_texture_2d);
+            gl.get_integerv(gl::kSamplerBinding, &active_sampler);
             for (std::size_t unit = 0; unit < 3; ++unit) {
                 gl.active_texture(gl::kTexture0 + static_cast<GLenum>(unit));
                 gl.get_integerv(gl::kTextureBinding2D, &textures.at(unit));
@@ -870,6 +905,10 @@ public:
                 gl.bind_sampler(static_cast<GLuint>(unit), static_cast<GLuint>(samplers.at(unit)));
             }
             gl.active_texture(static_cast<GLenum>(active));
+            gl.bind_texture(gl::kTexture2D, static_cast<GLuint>(active_texture_2d));
+            const auto active_unit =
+                static_cast<GLuint>(std::max(active - static_cast<GLint>(gl::kTexture0), 0));
+            gl.bind_sampler(active_unit, static_cast<GLuint>(active_sampler));
             if (ubo_indexed != 0 && ubo_size > 0) {
                 gl.bind_buffer_range(
                     gl::kUniformBuffer, kYuvBinding, static_cast<GLuint>(ubo_indexed),
@@ -916,15 +955,70 @@ public:
     };
 
     Result<void> convert_yuv_to_rgba(const YuvUpload& yuv, TextureId target) override {
-        return convert_yuv_impl(yuv, target, true);
+        return convert_yuv_impl(yuv, target, true, std::nullopt);
     }
 
-    Result<void> convert_yuv_to_sampled(const YuvUpload& yuv, TextureId target) override {
-        return convert_yuv_impl(yuv, target, false);
+    Result<void> convert_yuv_to_sampled(const YuvUpload& yuv, TextureId target,
+                                        std::optional<MipMode> mip_mode) override {
+        return convert_yuv_impl(yuv, target, false, mip_mode);
+    }
+
+    Result<void> ensure_yuv_mip_scratch(std::uint32_t width, std::uint32_t height, GLenum internal,
+                                        std::size_t count) {
+        const bool same_format = yuv_mip_internal_ == internal;
+        const bool fits = same_format && yuv_mip_w_ >= width && yuv_mip_h_ >= height;
+        if (fits && (count == 1U || yuv_mip_scratch_[1] != 0) && yuv_mip_scratch_[0] != 0) {
+            return {};
+        }
+        const std::uint32_t alloc_w = same_format ? std::max(yuv_mip_w_, width) : width;
+        const std::uint32_t alloc_h = same_format ? std::max(yuv_mip_h_, height) : height;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (yuv_mip_scratch_.at(i) != 0 && same_format && yuv_mip_w_ >= alloc_w &&
+                yuv_mip_h_ >= alloc_h) {
+                continue;
+            }
+            if (yuv_mip_fbo_.at(i) != 0) {
+                gl_.delete_framebuffers(1, &yuv_mip_fbo_.at(i));
+                yuv_mip_fbo_.at(i) = 0;
+            }
+            if (yuv_mip_scratch_.at(i) != 0) {
+                gl_.delete_textures(1, &yuv_mip_scratch_.at(i));
+                yuv_mip_scratch_.at(i) = 0;
+            }
+            gl_.gen_textures(1, &yuv_mip_scratch_.at(i));
+            gl_.active_texture(gl::kTexture0);
+            gl_.bind_texture(gl::kTexture2D, yuv_mip_scratch_.at(i));
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMinFilter,
+                               static_cast<GLint>(gl::kNearest));
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMagFilter,
+                               static_cast<GLint>(gl::kNearest));
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapS,
+                               static_cast<GLint>(gl::kClampToEdge));
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapT,
+                               static_cast<GLint>(gl::kClampToEdge));
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureBaseLevel, 0);
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMaxLevel, 0);
+            gl_.tex_image_2d(gl::kTexture2D, 0, static_cast<GLint>(internal),
+                             static_cast<GLsizei>(alloc_w), static_cast<GLsizei>(alloc_h), 0,
+                             gl::kRgba, gl::kUnsignedByte, nullptr);
+            gl_.gen_framebuffers(1, &yuv_mip_fbo_.at(i));
+            gl_.bind_framebuffer(gl::kFramebuffer, yuv_mip_fbo_.at(i));
+            gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0, gl::kTexture2D,
+                                       yuv_mip_scratch_.at(i), 0);
+            const GLenum status = gl_.check_framebuffer_status(gl::kFramebuffer);
+            if (status != gl::kFramebufferComplete) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "OpenGL can't create the YUV mip framebuffer: " + hex(status));
+            }
+        }
+        yuv_mip_w_ = alloc_w;
+        yuv_mip_h_ = alloc_h;
+        yuv_mip_internal_ = internal;
+        return {};
     }
 
     Result<void> convert_yuv_impl(const YuvUpload& yuv, TextureId target,
-                                  bool require_render_target) {
+                                  bool require_render_target, std::optional<MipMode> mip_mode) {
         const std::string_view op =
             require_render_target ? "convert_yuv_to_rgba" : "convert_yuv_to_sampled";
         if (in_frame_) {
@@ -939,33 +1033,19 @@ public:
             !checked) {
             return checked;
         }
-        const TextureFormat plane_format = yuv.bits > 8 ? TextureFormat::R16 : TextureFormat::R8;
-        if (!supports(plane_format)) {
-            if (require_render_target) {
-                Image image;
-                yuv_to_rgba_cpu(yuv, image);
-                return update_texture(target, image.pixels);
-            }
-            Image level0;
-            yuv_to_rgba_cpu(yuv, level0);
-            const std::uint32_t levels = effective_mip_levels(target_desc);
-            if (levels <= 1U) {
-                return update_texture(target, level0.pixels);
-            }
-            const MipMode mode = target_desc.srgb ? MipMode::Srgb : MipMode::Linear;
-            auto chain = generate_mip_chain(
-                level0, {.mode = mode, .premultiply_alpha = false, .max_levels = levels});
-            if (!chain) {
-                return chain.error();
-            }
-            std::vector<std::uint8_t> combined;
-            combined.reserve(level0.pixels.size() + chain.value().size());
-            combined.insert(combined.end(), level0.pixels.begin(), level0.pixels.end());
-            combined.insert(combined.end(), chain.value().begin(), chain.value().end());
-            return update_texture(target, combined);
-        }
         make_current();
         const YuvStateGuard guard(gl_, api_ == GlApi::Desktop);
+        const TextureFormat plane_format = yuv.bits > 8 ? TextureFormat::R16 : TextureFormat::R8;
+        if (!supports(plane_format)) {
+            auto payload =
+                yuv_to_sampled_cpu_chain(yuv, target_desc, require_render_target, mip_mode);
+            if (!payload) {
+                return payload.error();
+            }
+            gl_.active_texture(gl::kTexture0);
+            return update_texture(target, payload.value());
+        }
+        const MipMode resolved_mode = resolve_yuv_mip_mode(target_desc, mip_mode);
         if (yuv_program_ == 0) {
             auto program = link(shaders::kYuvToRgbaVertexGlsl, shaders::kYuvToRgbaFragmentGlsl,
                                 kYuvSamplerNames, "the YUV conversion shader");
@@ -975,6 +1055,15 @@ public:
             yuv_program_ = program.value();
             gl_.gen_vertex_arrays(1, &yuv_vertex_array_);
             gl_.gen_buffers(1, &yuv_uniform_buffer_);
+        }
+        const std::uint32_t target_levels = effective_mip_levels(target_desc);
+        if (target_levels > 1U && yuv_mip_program_ == 0) {
+            auto program = link(shaders::kYuvMipVertexGlsl, shaders::kYuvMipFragmentGlsl,
+                                kYuvMipSamplerNames, "the YUV mip shader");
+            if (!program) {
+                return program.error();
+            }
+            yuv_mip_program_ = program.value();
         }
         auto framebuffer = attach(it->second);
         if (!framebuffer) {
@@ -1026,7 +1115,8 @@ public:
                                  static_cast<GLsizei>(plane.height), gl::kRed, type, data);
         }
 
-        const YuvUniforms uniforms = yuv_uniforms(yuv, target_desc.srgb);
+        const YuvUniforms uniforms =
+            yuv_uniforms(yuv, target_desc.srgb && resolved_mode != MipMode::Normal);
         gl_.bind_buffer(gl::kUniformBuffer, yuv_uniform_buffer_);
         gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(sizeof(uniforms)), &uniforms,
                         gl::kStreamDraw);
@@ -1039,7 +1129,7 @@ public:
         gl_.disable(gl::kDepthTest);
         gl_.disable(gl::kCullFace);
         if (api_ == GlApi::Desktop) {
-            if (target_desc.srgb) {
+            if (target_desc.srgb && resolved_mode != MipMode::Normal) {
                 gl_.enable(gl::kFramebufferSrgb);
             } else {
                 gl_.disable(gl::kFramebufferSrgb);
@@ -1059,11 +1149,42 @@ public:
             gl_.bind_sampler(static_cast<GLuint>(unit), unit == 0 ? y_sampler : c_sampler);
         }
         gl_.draw_arrays(gl::kTriangles, 0, 3);
-        if (effective_mip_levels(target_desc) > 1U) {
+        if (target_levels > 1U) {
+            const GLenum mip_internal = target_desc.srgb ? gl::kSrgb8Alpha8 : gl::kRgba8;
+            const auto [mip1_w, mip1_h] = mip_size(target_desc.width, target_desc.height, 1U);
+            if (auto ready = ensure_yuv_mip_scratch(mip1_w, mip1_h, mip_internal,
+                                                    target_levels > 2U ? 2U : 1U);
+                !ready) {
+                return ready.error();
+            }
+            gl_.use_program(yuv_mip_program_);
             gl_.active_texture(gl::kTexture0);
-            gl_.bind_texture(gl::kTexture2D, it->second.gl);
             gl_.bind_sampler(0, 0);
-            gl_.generate_mipmap(gl::kTexture2D);
+            GLuint src_tex = it->second.gl;
+            std::uint32_t src_w = target_desc.width;
+            std::uint32_t src_h = target_desc.height;
+            const std::uint32_t normal_flag = resolved_mode == MipMode::Normal ? 1U : 0U;
+            for (std::uint32_t level = 1U; level < target_levels; ++level) {
+                const auto [dst_w, dst_h] = mip_size(target_desc.width, target_desc.height, level);
+                const std::size_t slot = (level - 1U) & 1U;
+                gl_.bind_framebuffer(gl::kFramebuffer, yuv_mip_fbo_.at(slot));
+                gl_.viewport(0, 0, static_cast<GLsizei>(dst_w), static_cast<GLsizei>(dst_h));
+                gl_.bind_texture(gl::kTexture2D, src_tex);
+                const YuvMipUniforms mip_uniforms{.dims = {src_w, src_h, dst_w, dst_h},
+                                                  .flags = {normal_flag, 0U, 0U, 0U}};
+                gl_.bind_buffer(gl::kUniformBuffer, yuv_uniform_buffer_);
+                gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(sizeof(mip_uniforms)),
+                                &mip_uniforms, gl::kStreamDraw);
+                gl_.bind_buffer_range(gl::kUniformBuffer, kYuvBinding, yuv_uniform_buffer_, 0,
+                                      static_cast<GLsizeiptr>(sizeof(mip_uniforms)));
+                gl_.draw_arrays(gl::kTriangles, 0, 3);
+                gl_.bind_texture(gl::kTexture2D, it->second.gl);
+                gl_.copy_tex_sub_image_2d(gl::kTexture2D, static_cast<GLint>(level), 0, 0, 0, 0,
+                                          static_cast<GLsizei>(dst_w), static_cast<GLsizei>(dst_h));
+                src_tex = yuv_mip_scratch_.at(slot);
+                src_w = dst_w;
+                src_h = dst_h;
+            }
         }
         if (radiance_.key && radiance_.key->texture == target) {
             radiance_.key.reset();
@@ -2084,6 +2205,7 @@ private:
         const std::uint32_t levels = effective_mip_levels(desc);
         GLuint texture = 0;
         gl_.gen_textures(1, &texture);
+        const TextureBindingGuard binding(gl_);
         gl_.bind_texture(gl::kTexture2D, texture);
         const auto filter =
             static_cast<GLint>(desc.filter == Filter::Linear ? gl::kLinear : gl::kNearest);
@@ -2227,7 +2349,7 @@ private:
               std::pair{"LightView", kShadowPassBinding}, std::pair{"Shadows", kShadowsBinding},
               std::pair{"Post", kPostBinding}, std::pair{"Sky", kSkyBinding},
               std::pair{"Filter", kFilterBinding}, std::pair{"GameMaterial", kGameBinding},
-              std::pair{"YuvParams", kYuvBinding}}) {
+              std::pair{"YuvParams", kYuvBinding}, std::pair{"YuvMipParams", kYuvBinding}}) {
             const GLuint index = gl_.get_uniform_block_index(program, name);
             if (index != gl::kInvalidIndex) {
                 gl_.uniform_block_binding(program, index, binding);
@@ -2575,6 +2697,7 @@ private:
     Result<GLuint> make_shadow_atlas(std::uint32_t size) {
         GLuint texture = 0;
         gl_.gen_textures(1, &texture);
+        const TextureBindingGuard binding(gl_);
         gl_.bind_texture(gl::kTexture2D, texture);
         gl_.tex_image_2d(gl::kTexture2D, 0, static_cast<GLint>(gl::kDepthComponent32f),
                          static_cast<GLsizei>(size), static_cast<GLsizei>(size), 0,
@@ -3242,6 +3365,12 @@ private:
     GLuint yuv_vertex_array_ = 0;
     GLuint yuv_uniform_buffer_ = 0;
     std::array<YuvPlane, 3> yuv_planes_{};
+    GLuint yuv_mip_program_ = 0;
+    std::array<GLuint, 2> yuv_mip_scratch_{};
+    std::array<GLuint, 2> yuv_mip_fbo_{};
+    std::uint32_t yuv_mip_w_ = 0;
+    std::uint32_t yuv_mip_h_ = 0;
+    GLenum yuv_mip_internal_ = 0;
     std::vector<std::uint8_t> yuv_pack_;
     GLuint sky_program_ = 0;
     GLuint sky_vertex_array_ = 0;

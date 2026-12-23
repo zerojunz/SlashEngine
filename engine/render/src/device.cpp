@@ -830,7 +830,8 @@ public:
         return detail::check_yuv_upload(yuv, it->second.desc, target);
     }
 
-    Result<void> convert_yuv_to_sampled(const YuvUpload& yuv, TextureId target) override {
+    Result<void> convert_yuv_to_sampled(const YuvUpload& yuv, TextureId target,
+                                        std::optional<MipMode> /*mip_mode*/) override {
         if (in_frame_) {
             return detail::frame_in_progress("convert_yuv_to_sampled");
         }

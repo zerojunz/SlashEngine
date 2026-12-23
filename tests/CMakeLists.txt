@@ -462,7 +462,7 @@ endforeach()
 
 foreach(shader IN ITEMS sprite material mesh mesh_blend_id mesh_clustered mesh_normal mesh_motion mesh_plain
         mesh_subsurface subsurface
-        shadow shadow_plain post yuv_to_rgba
+        shadow shadow_plain post yuv_to_rgba yuv_mip
         forward_post ssao ssr ssr_trace sky radiance taa particles_process particles_emit
         particles_draw particles_process_3d particles_sort_3d particles_mesh_3d particles_stages_3d fsr2_luma fsr2_dilate fsr2_reconstruct fsr2_depth_clip fsr2_lock
         fsr2_accumulate fsr2_rcas fsr3_prepare fsr3_reconstruct fsr3_pyramid fsr3_reduce

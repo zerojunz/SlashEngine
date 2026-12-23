@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace slash::render::detail {
@@ -19,11 +20,20 @@ struct YuvUniforms {
 
 static_assert(sizeof(YuvUniforms) == 80);
 
+struct YuvMipUniforms {
+    std::array<std::uint32_t, 4> dims{};
+    std::array<std::uint32_t, 4> flags{};
+};
+
+static_assert(sizeof(YuvMipUniforms) == 32);
+
 struct YuvPlaneSize {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
 };
 
+[[nodiscard]] MipMode resolve_yuv_mip_mode(const TextureDesc& target_desc,
+                                           std::optional<MipMode> requested) noexcept;
 [[nodiscard]] YuvPlaneSize yuv_chroma_size(const YuvUpload& yuv) noexcept;
 [[nodiscard]] Result<void> check_yuv_upload(const YuvUpload& yuv, const TextureDesc& target_desc,
                                             TextureId target, bool require_render_target = true);
@@ -31,5 +41,8 @@ struct YuvPlaneSize {
 void pack_yuv_plane(const void* plane, std::ptrdiff_t stride, std::uint32_t width,
                     std::uint32_t height, std::size_t bpp, std::vector<std::uint8_t>& out);
 void yuv_to_rgba_cpu(const YuvUpload& yuv, Image& out);
+[[nodiscard]] Result<std::vector<std::uint8_t>>
+yuv_to_sampled_cpu_chain(const YuvUpload& yuv, const TextureDesc& target_desc,
+                         bool require_render_target, std::optional<MipMode> mip_mode);
 
 }

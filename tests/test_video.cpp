@@ -4397,6 +4397,114 @@ TEST_CASE(
     }
 }
 
+TEST_CASE(
+    "video: CanvasRenderer prunes orphaned video textures on removal, reset, and world swap") {
+    struct MemoryFiles {
+        std::map<std::string, std::string> files;
+        [[nodiscard]] asset::FileSource source() const {
+            return {.read = [this](std::string_view name) -> Result<std::string> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return make_error(ErrorCode::NotFound, "missing file");
+                        }
+                        return it->second;
+                    },
+                    .stamp = [this](std::string_view name) -> std::optional<asset::FileStamp> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return std::nullopt;
+                        }
+                        return asset::FileStamp{.modified = 1, .size = it->second.size()};
+                    },
+                    .open = {}};
+        }
+    };
+
+    const render::Image red_16 = image_of(16, 16, [](std::uint32_t, std::uint32_t) {
+        return std::array<std::uint8_t, 3>{220, 30, 30};
+    });
+    auto clip_red = video::encode_ivf(std::span<const render::Image>{&red_16, 1}, 10);
+    REQUIRE(clip_red.ok());
+    const auto files = std::make_shared<MemoryFiles>();
+    files->files["red.ivf"] = std::string(reinterpret_cast<const char*>(clip_red.value().data()),
+                                          clip_red.value().size());
+
+    const auto add_player = [](world::World& world) {
+        const auto e = world.create("tv");
+        REQUIRE(e.ok());
+        auto& tr = world.ecs().emplace<world::Transform2D>(e.value());
+        tr.position = {12.0F, 8.0F};
+        auto& sp = world.ecs().emplace<world::Sprite2D>(e.value());
+        sp.texture = "video:tv";
+        sp.filter = "nearest";
+        auto& v = world.ecs().emplace<world::Video>(e.value());
+        v.stream = "red.ivf";
+        v.autoplay = true;
+        return e.value();
+    };
+
+    for (const auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        asset::Assets assets(files->source());
+        world::ComponentRegistry reg;
+        world::register_builtin_components(reg);
+        world::World world(reg);
+        video::install(world, assets);
+
+        auto target = device->create_texture(
+            {.width = 24, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        canvas::CanvasRenderer renderer(*device, assets);
+        canvas::CanvasOptions opts;
+        opts.target = target.value();
+        opts.texture_filter = render::Filter::Nearest;
+
+        REQUIRE(renderer.draw(world, opts).ok());
+        const auto base_textures = device->stats().textures;
+        const auto base_bytes = device->stats().texture_bytes;
+
+        const auto e1 = add_player(world);
+        world.step(0.016);
+        REQUIRE(renderer.draw(world, opts).ok());
+        CHECK(device->stats().textures > base_textures);
+        CHECK(device->stats().texture_bytes > base_bytes);
+
+        world.ecs().remove<world::Video>(e1);
+        world.ecs().remove<world::Sprite2D>(e1);
+        world.step(0.016);
+        REQUIRE(renderer.draw(world, opts).ok());
+        CHECK(device->stats().textures == base_textures);
+        CHECK(device->stats().texture_bytes == base_bytes);
+        world.destroy(e1);
+
+        (void)add_player(world);
+        world.step(0.016);
+        REQUIRE(renderer.draw(world, opts).ok());
+        CHECK(device->stats().textures > base_textures);
+        CHECK(device->stats().texture_bytes > base_bytes);
+
+        world.reset_state();
+        world.clear();
+        REQUIRE(renderer.draw(world, opts).ok());
+        CHECK(device->stats().textures == base_textures);
+        CHECK(device->stats().texture_bytes == base_bytes);
+
+        (void)add_player(world);
+        world.step(0.016);
+        REQUIRE(renderer.draw(world, opts).ok());
+        CHECK(device->stats().textures > base_textures);
+        CHECK(device->stats().texture_bytes > base_bytes);
+
+        world::World other_world(reg);
+        video::install(other_world, assets);
+        REQUIRE(renderer.draw(other_world, opts).ok());
+        CHECK(device->stats().textures == base_textures);
+        CHECK(device->stats().texture_bytes == base_bytes);
+
+        device->destroy_texture(target.value());
+    }
+}
+
 TEST_CASE("video: 3D Surface3D material preserves sRGB filtering and mipmaps on checkerboard") {
     struct MemoryFiles {
         std::map<std::string, std::string> files;
@@ -4419,78 +4527,147 @@ TEST_CASE("video: 3D Surface3D material preserves sRGB filtering and mipmaps on 
         }
     };
 
+    const auto encode_clip_and_png = [](const render::Image& img) {
+        auto clip = video::encode_ivf(std::span<const render::Image>{&img, 1}, 10);
+        REQUIRE(clip.ok());
+        std::string ivf_bytes(reinterpret_cast<const char*>(clip.value().data()),
+                              clip.value().size());
+        auto ref_files = std::make_shared<MemoryFiles>();
+        ref_files->files["clip.ivf"] = ivf_bytes;
+        asset::Assets ref_assets(ref_files->source());
+        world::ComponentRegistry ref_reg;
+        world::register_builtin_components(ref_reg);
+        world::World ref_world(ref_reg);
+        video::install(ref_world, ref_assets);
+        const auto ref_tv = ref_world.create("tv");
+        REQUIRE(ref_tv.ok());
+        auto& ref_v = ref_world.ecs().emplace<world::Video>(ref_tv.value());
+        ref_v.stream = "clip.ivf";
+        ref_v.autoplay = true;
+        ref_world.step(0.016);
+        const video::Shown decoded = video::shown(ref_world, "tv", true);
+        REQUIRE(decoded.image != nullptr);
+        auto png = render::encode_png(*decoded.image);
+        REQUIRE(png.ok());
+        return std::pair{std::move(ivf_bytes), std::move(png.value())};
+    };
+
+    struct MaterialCase {
+        std::string name;
+        std::string ivf_bytes;
+        std::string png_bytes;
+        float camera_z = 3.0F;
+        bool normal_slot = false;
+        std::vector<std::string> filters;
+    };
+
     const render::Image checker = image_of(64, 64, [](std::uint32_t x, std::uint32_t y) {
         const bool white = (((x / 2U) + (y / 2U)) & 1U) == 0U;
         const std::uint8_t c = white ? 255 : 0;
         return std::array<std::uint8_t, 3>{c, c, c};
     });
-    auto clip = video::encode_ivf(std::span<const render::Image>{&checker, 1}, 10);
-    REQUIRE(clip.ok());
-    const std::string ivf_bytes(reinterpret_cast<const char*>(clip.value().data()),
-                                clip.value().size());
+    const render::Image bands = image_of(72, 72, [](std::uint32_t x, std::uint32_t) {
+        const bool white = ((x / 8U) & 1U) == 0U;
+        const std::uint8_t c = white ? 255 : 0;
+        return std::array<std::uint8_t, 3>{c, c, c};
+    });
+    const render::Image normal_checker = image_of(64, 64, [](std::uint32_t x, std::uint32_t y) {
+        const bool hi = (((x / 2U) + (y / 2U)) & 1U) == 0U;
+        const std::uint8_t c = hi ? 160 : 150;
+        return std::array<std::uint8_t, 3>{c, c, c};
+    });
 
-    auto ref_files = std::make_shared<MemoryFiles>();
-    ref_files->files["checker.ivf"] = ivf_bytes;
-    asset::Assets ref_assets(ref_files->source());
-    world::ComponentRegistry ref_reg;
-    world::register_builtin_components(ref_reg);
-    world::World ref_world(ref_reg);
-    video::install(ref_world, ref_assets);
-    const auto ref_tv = ref_world.create("tv");
-    REQUIRE(ref_tv.ok());
-    auto& ref_v = ref_world.ecs().emplace<world::Video>(ref_tv.value());
-    ref_v.stream = "checker.ivf";
-    ref_v.autoplay = true;
-    ref_world.step(0.016);
-    const video::Shown decoded = video::shown(ref_world, "tv", true);
-    REQUIRE(decoded.image != nullptr);
-    auto png = render::encode_png(*decoded.image);
-    REQUIRE(png.ok());
+    auto [checker_ivf, checker_png] = encode_clip_and_png(checker);
+    auto [bands_ivf, bands_png] = encode_clip_and_png(bands);
+    auto [normal_ivf, normal_png] = encode_clip_and_png(normal_checker);
 
-    const auto render_box = [&](render::RenderDevice& device, const std::string& texture_path,
-                                const std::string& filter_name) -> Result<render::Image> {
+    const std::array<MaterialCase, 3> cases{{
+        {.name = "64x64_checker_albedo",
+         .ivf_bytes = checker_ivf,
+         .png_bytes = checker_png,
+         .camera_z = 3.0F,
+         .normal_slot = false,
+         .filters = {"linear_with_mipmaps", "linear"}},
+        {.name = "72x72_bands_odd_mip_albedo",
+         .ivf_bytes = bands_ivf,
+         .png_bytes = bands_png,
+         .camera_z = 36.0F,
+         .normal_slot = false,
+         .filters = {"linear_with_mipmaps"}},
+        {.name = "64x64_checker_normal",
+         .ivf_bytes = normal_ivf,
+         .png_bytes = normal_png,
+         .camera_z = 5.0F,
+         .normal_slot = true,
+         .filters = {"linear_with_mipmaps"}},
+    }};
+
+    const auto render_box = [&](render::RenderDevice& device, const MaterialCase& mc,
+                                const std::string& texture_path, const std::string& filter_name,
+                                int anisotropy) -> Result<render::Image> {
         auto files = std::make_shared<MemoryFiles>();
-        files->files["checker.ivf"] = ivf_bytes;
-        files->files["checker.png"] = png.value();
+        files->files["clip.ivf"] = mc.ivf_bytes;
+        files->files["clip.png"] = mc.png_bytes;
         asset::Assets assets(files->source());
         world::ComponentRegistry reg;
         world::register_builtin_components(reg);
         world::World world(reg);
+        canvas::install(world, assets);
         video::install(world, assets);
+        canvas::Settings settings = canvas::settings(world);
+        settings.max_anisotropy = anisotropy;
+        canvas::set_settings(world, settings);
+
         const auto tv = world.create("tv");
         if (!tv.ok()) {
             return tv.error();
         }
         auto& v = world.ecs().emplace<world::Video>(tv.value());
-        v.stream = "checker.ivf";
+        v.stream = "clip.ivf";
         v.autoplay = true;
-        auto& tv_tr = world.ecs().emplace<world::Transform2D>(tv.value());
-        tv_tr.position = {-2000.0F, -2000.0F};
-        auto& sp = world.ecs().emplace<world::Sprite2D>(tv.value());
-        sp.texture = "video:tv";
-        sp.visible = false;
+        auto& widget = world.ecs().emplace<world::Widget>(tv.value());
+        widget.visible = false;
 
         const auto cam = world.create("cam");
         if (!cam.ok()) {
             return cam.error();
         }
         auto& cam_tr = world.ecs().emplace<world::Transform3D>(cam.value());
-        cam_tr.position = {0.0F, 0.0F, 3.0F};
+        cam_tr.position = {0.0F, 0.0F, mc.camera_z};
         auto& cam_c = world.ecs().emplace<world::Camera3D>(cam.value());
         cam_c.current = true;
         cam_c.fov = 45.0F;
+
+        if (mc.normal_slot) {
+            const auto sun = world.create("sun");
+            if (!sun.ok()) {
+                return sun.error();
+            }
+            world.ecs().emplace<world::Transform3D>(sun.value());
+            auto& light = world.ecs().emplace<world::SunLight3D>(sun.value());
+            light.light_energy = 0.35F;
+            light.light_specular = 0.0F;
+        }
 
         const auto box = world.create("box");
         if (!box.ok()) {
             return box.error();
         }
         world.ecs().emplace<world::Transform3D>(box.value());
+        world.ecs().emplace<world::Model3D>(box.value());
         auto& geom = world.ecs().emplace<world::BoxGeometry>(box.value());
         geom.size = {1.0F, 1.0F, 1.0F};
         auto& surf = world.ecs().emplace<world::Surface3D>(box.value());
-        surf.shading = "unshaded";
-        surf.albedo_texture = texture_path;
         surf.filter = filter_name;
+        if (mc.normal_slot) {
+            surf.shading = "per_pixel";
+            surf.metallic_specular = 0.0F;
+            surf.normal_enabled = true;
+            surf.normal_texture = texture_path;
+        } else {
+            surf.shading = "unshaded";
+            surf.albedo_texture = texture_path;
+        }
         world.step(0.016);
 
         auto target = device.create_texture(
@@ -4499,14 +4676,19 @@ TEST_CASE("video: 3D Surface3D material preserves sRGB filtering and mipmaps on 
             return target.error();
         }
         canvas::CanvasRenderer renderer(device, assets);
+        canvas::FrameContents contents;
         canvas::CanvasOptions opts;
         opts.target = target.value();
         opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+        opts.contents = &contents;
         auto drawn = renderer.draw(world, opts);
         if (!drawn.ok()) {
             device.destroy_texture(target.value());
             return drawn.error();
         }
+        CHECK(contents.problems.empty());
+        CHECK(renderer.meshes_drawn() == 1U);
+        CHECK(renderer.controls_drawn() == 0U);
         auto img = device.read_texture(target.value());
         device.destroy_texture(target.value());
         return img;
@@ -4514,17 +4696,31 @@ TEST_CASE("video: 3D Surface3D material preserves sRGB filtering and mipmaps on 
 
     for (const auto& device : slash::test::drawing_devices()) {
         CAPTURE(render::backend_name(device->backend()));
-        for (const std::string filter_name : {"linear_with_mipmaps", "linear"}) {
-            CAPTURE(filter_name);
-            auto video_img = render_box(*device, "video:tv", filter_name);
-            auto png_img = render_box(*device, "checker.png", filter_name);
-            REQUIRE_MESSAGE(video_img.ok(), (video_img.ok() ? "" : video_img.error().message));
-            REQUIRE_MESSAGE(png_img.ok(), (png_img.ok() ? "" : png_img.error().message));
-            const int diff = largest_difference(video_img.value(), png_img.value());
-            const std::size_t center = ((std::size_t{32} * 64) + 32) * 4;
-            INFO("center video_r=", int{video_img.value().pixels[center]},
-                 " png_r=", int{png_img.value().pixels[center]}, " worst_diff=", diff);
-            CHECK(diff <= 4);
+        for (const MaterialCase& mc : cases) {
+            CAPTURE(mc.name);
+            for (const std::string& filter_name : mc.filters) {
+                CAPTURE(filter_name);
+                for (const int aniso : {1, 8}) {
+                    CAPTURE(aniso);
+                    auto video_img = render_box(*device, mc, "video:tv", filter_name, aniso);
+                    auto png_img = render_box(*device, mc, "clip.png", filter_name, aniso);
+                    REQUIRE_MESSAGE(video_img.ok(),
+                                    (video_img.ok() ? "" : video_img.error().message));
+                    REQUIRE_MESSAGE(png_img.ok(), (png_img.ok() ? "" : png_img.error().message));
+                    std::uint8_t min_r = 255;
+                    std::uint8_t max_r = 0;
+                    for (std::size_t i = 0; i < png_img.value().pixels.size(); i += 4U) {
+                        min_r = std::min(min_r, png_img.value().pixels[i]);
+                        max_r = std::max(max_r, png_img.value().pixels[i]);
+                    }
+                    CHECK(min_r < max_r);
+                    const int diff = largest_difference(video_img.value(), png_img.value());
+                    const std::size_t center = ((std::size_t{32} * 64) + 32) * 4;
+                    INFO("center video_r=", int{video_img.value().pixels[center]},
+                         " png_r=", int{png_img.value().pixels[center]}, " worst_diff=", diff);
+                    CHECK(diff <= 4);
+                }
+            }
         }
     }
 }

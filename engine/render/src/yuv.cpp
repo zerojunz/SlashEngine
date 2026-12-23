@@ -1,5 +1,7 @@
 #include "yuv.hpp"
 
+#include "slash/render/image.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -63,6 +65,14 @@ bool plane_span_fits(std::uint32_t height, std::ptrdiff_t stride,
     return stride <= (max_off - row_bytes) / rows_after_first;
 }
 
+}
+
+MipMode resolve_yuv_mip_mode(const TextureDesc& target_desc,
+                             std::optional<MipMode> requested) noexcept {
+    if (requested.has_value()) {
+        return *requested;
+    }
+    return target_desc.srgb ? MipMode::Srgb : MipMode::Linear;
 }
 
 YuvPlaneSize yuv_chroma_size(const YuvUpload& yuv) noexcept {
@@ -263,6 +273,24 @@ void yuv_to_rgba_cpu(const YuvUpload& yuv, Image& out) {
             pixel[3] = 255;
         }
     }
+}
+
+Result<std::vector<std::uint8_t>> yuv_to_sampled_cpu_chain(const YuvUpload& yuv,
+                                                           const TextureDesc& target_desc,
+                                                           bool require_render_target,
+                                                           std::optional<MipMode> mip_mode) {
+    Image level0;
+    yuv_to_rgba_cpu(yuv, level0);
+    if (require_render_target) {
+        return std::move(level0.pixels);
+    }
+    const std::uint32_t levels = effective_mip_levels(target_desc);
+    if (levels <= 1U) {
+        return std::move(level0.pixels);
+    }
+    const MipMode mode = resolve_yuv_mip_mode(target_desc, mip_mode);
+    return generate_mip_chain(level0,
+                              {.mode = mode, .premultiply_alpha = false, .max_levels = levels});
 }
 
 }
