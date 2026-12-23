@@ -390,6 +390,7 @@ UiScissorConfig
 resolve_ui_scissor_config(const CanvasOptions& options,
                           std::pair<std::uint32_t, std::uint32_t> target_px,
                           const ProjectionExtent& ui_extent, bool ui_intermediate,
+                          std::uint32_t intermediate_w, std::uint32_t intermediate_h,
                           const std::vector<std::optional<render::Mat4>>& control_matrices) {
     const bool has_target_texture = options.target != render::TextureId::None;
     const std::uint32_t scissor_w = has_target_texture ? target_px.first : options.pixel_width;
@@ -417,7 +418,19 @@ resolve_ui_scissor_config(const CanvasOptions& options,
             std::max(pad_base_y, static_cast<real_t>(static_cast<double>(ui_extent.view_height) /
                                                      static_cast<double>(scissor_h)));
     }
-    Vec2 ui_pad{pad_base_x, pad_base_y};
+    real_t control_pad_x = pad_base_x;
+    real_t control_pad_y = pad_base_y;
+    if (ui_intermediate && intermediate_w > 0 && ui_extent.view_width > 0.0F) {
+        control_pad_x =
+            std::max(control_pad_x, static_cast<real_t>(static_cast<double>(ui_extent.view_width) /
+                                                        static_cast<double>(intermediate_w)));
+    }
+    if (ui_intermediate && intermediate_h > 0 && ui_extent.view_height > 0.0F) {
+        control_pad_y =
+            std::max(control_pad_y, static_cast<real_t>(static_cast<double>(ui_extent.view_height) /
+                                                        static_cast<double>(intermediate_h)));
+    }
+    Vec2 ui_pad{control_pad_x, control_pad_y};
     for (const std::optional<render::Mat4>& mat : control_matrices) {
         if (!mat) {
             continue;
@@ -425,10 +438,10 @@ resolve_ui_scissor_config(const CanvasOptions& options,
         const auto sx = static_cast<real_t>(std::abs(static_cast<double>((*mat)[0])));
         const auto sy = static_cast<real_t>(std::abs(static_cast<double>((*mat)[5])));
         if (sx > real_t{0.0}) {
-            ui_pad.x = std::max(ui_pad.x, pad_base_x / sx);
+            ui_pad.x = std::max(ui_pad.x, control_pad_x / sx);
         }
         if (sy > real_t{0.0}) {
-            ui_pad.y = std::max(ui_pad.y, pad_base_y / sy);
+            ui_pad.y = std::max(ui_pad.y, control_pad_y / sy);
         }
     }
     return {.target_known = target_known,
@@ -588,6 +601,11 @@ std::optional<std::pair<float, float>> coalesce_screen_scale(
     if (has_distortion || has_generate) {
         if (!fold(extent.output_width, extent.output_height, extent.view_width,
                   extent.view_height)) {
+            return std::nullopt;
+        }
+    }
+    if (has_upscaler || has_distortion || has_generate) {
+        if (!fold(direct_w, direct_h, extent.view_width, extent.view_height)) {
             return std::nullopt;
         }
     }
@@ -4952,8 +4970,20 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
             !render::choose_upscaler(settings(world).scaling, *device_).empty() &&
             ui_extent.output_width > 0 && ui_extent.output_height > 0;
         const bool ui_intermediate = ui_upscaled || has_distortion || has_generate;
-        const UiScissorConfig scissor_cfg = resolve_ui_scissor_config(
-            options, target_px, ui_extent, ui_intermediate, control_matrices);
+        std::uint32_t ui_intermediate_w = 0;
+        std::uint32_t ui_intermediate_h = 0;
+        if (ui_upscaled) {
+            ui_intermediate_w =
+                render::render_size(ui_extent.output_width, settings(world).scaling.scale);
+            ui_intermediate_h =
+                render::render_size(ui_extent.output_height, settings(world).scaling.scale);
+        } else if (has_distortion || has_generate) {
+            ui_intermediate_w = ui_extent.output_width;
+            ui_intermediate_h = ui_extent.output_height;
+        }
+        const UiScissorConfig scissor_cfg =
+            resolve_ui_scissor_config(options, target_px, ui_extent, ui_intermediate,
+                                      ui_intermediate_w, ui_intermediate_h, control_matrices);
         const bool hw_scissor =
             scissor_cfg.target_known &&
             ui_hw_scissor_allowed(contents, layout.canvases, control_matrices) &&

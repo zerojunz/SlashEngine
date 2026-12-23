@@ -2122,4 +2122,169 @@ TEST_CASE("sprite coalescing uses true default projection and minimum mirror pas
             device->destroy_texture(target_ref.value());
         }
     }
+
+    {
+        class FinalPassOrderDevice : public render::RenderDevice {
+        public:
+            explicit FinalPassOrderDevice(std::unique_ptr<render::RenderDevice> inner)
+                : inner_(std::move(inner)) {}
+            render::TextureId final_target = render::TextureId::None;
+            std::vector<render::TextureId> final_textures;
+            [[nodiscard]] render::Backend backend() const override { return inner_->backend(); }
+            [[nodiscard]] bool supports(render::TextureFormat format) const override {
+                return inner_->supports(format);
+            }
+            slash::Result<render::TextureId>
+            create_texture(const render::TextureDesc& desc,
+                           std::span<const std::uint8_t> texels = {}) override {
+                return inner_->create_texture(desc, texels);
+            }
+            slash::Result<void> update_texture(render::TextureId texture,
+                                               std::span<const std::uint8_t> texels) override {
+                return inner_->update_texture(texture, texels);
+            }
+            slash::Result<void>
+            update_texture_region(render::TextureId texture, std::uint32_t x, std::uint32_t y,
+                                  std::uint32_t width, std::uint32_t height,
+                                  std::span<const std::uint8_t> texels) override {
+                return inner_->update_texture_region(texture, x, y, width, height, texels);
+            }
+            void destroy_texture(render::TextureId texture) override {
+                inner_->destroy_texture(texture);
+            }
+            slash::Result<render::ShaderId>
+            create_shader(const render::CompiledShader& shader) override {
+                return inner_->create_shader(shader);
+            }
+            void destroy_shader(render::ShaderId shader) override {
+                inner_->destroy_shader(shader);
+            }
+            slash::Result<render::ParticlesId> create_particles(std::uint32_t amount,
+                                                                std::uint32_t trail) override {
+                return inner_->create_particles(amount, trail);
+            }
+            void destroy_particles(render::ParticlesId particles) override {
+                inner_->destroy_particles(particles);
+            }
+            slash::Result<void>
+            process_particle_chain(std::span<const render::ParticleRun> chain) override {
+                return inner_->process_particle_chain(chain);
+            }
+            slash::Result<void> draw_particles(render::ParticlesId particles,
+                                               render::TextureId texture,
+                                               const render::ParticleDraw& look,
+                                               const render::Material& material) override {
+                return inner_->draw_particles(particles, texture, look, material);
+            }
+            slash::Result<std::vector<render::Particle>>
+            read_particles(render::ParticlesId particles) override {
+                return inner_->read_particles(particles);
+            }
+            slash::Result<render::MeshId>
+            create_mesh(std::span<const render::Vertex3D> vertices,
+                        std::span<const std::uint32_t> indices,
+                        std::span<const std::span<const std::uint32_t>> lods) override {
+                return inner_->create_mesh(vertices, indices, lods);
+            }
+            slash::Result<void> update_mesh(render::MeshId mesh,
+                                            std::span<const render::Vertex3D> vertices) override {
+                return inner_->update_mesh(mesh, vertices);
+            }
+            slash::Result<void>
+            update_mesh_indices(render::MeshId mesh,
+                                std::span<const std::uint32_t> indices) override {
+                return inner_->update_mesh_indices(mesh, indices);
+            }
+            void destroy_mesh(render::MeshId mesh) override { inner_->destroy_mesh(mesh); }
+            slash::Result<bool> begin_frame(const render::Frame& frame) override {
+                in_final_ = frame.target == final_target;
+                if (in_final_) {
+                    final_textures.clear();
+                }
+                return inner_->begin_frame(frame);
+            }
+            slash::Result<void> draw(render::TextureId texture,
+                                     std::span<const render::Vertex2D> vertices,
+                                     const render::Material& material) override {
+                if (in_final_) {
+                    final_textures.push_back(texture);
+                }
+                return inner_->draw(texture, vertices, material);
+            }
+            slash::Result<void> draw_mesh(render::MeshId mesh, const render::Mat4& transform,
+                                          const render::Material3D& material, std::uint32_t layers,
+                                          render::ShadowCasting shadows,
+                                          const std::optional<render::Mat4>& previous,
+                                          std::uint32_t lod) override {
+                return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+            }
+            slash::Result<void> end_frame() override {
+                in_final_ = false;
+                return inner_->end_frame();
+            }
+            slash::Result<render::Image> read_texture(render::TextureId texture) override {
+                return inner_->read_texture(texture);
+            }
+            render::VsyncMode set_vsync(render::VsyncMode mode) override {
+                return inner_->set_vsync(mode);
+            }
+            [[nodiscard]] render::VsyncMode vsync() const override { return inner_->vsync(); }
+            [[nodiscard]] std::pair<std::uint32_t, std::uint32_t>
+            texture_size(render::TextureId texture) const override {
+                return inner_->texture_size(texture);
+            }
+            [[nodiscard]] render::Stats stats() const override { return inner_->stats(); }
+
+        private:
+            std::unique_ptr<render::RenderDevice> inner_;
+            bool in_final_ = false;
+        };
+
+        Scene scene;
+        scene.files.write("a.png", strip_png({{255, 0, 0, 255}}, 4));
+        scene.files.write("b.png", strip_png({{0, 255, 0, 255}}, 4));
+        scene.create("a1", R"({"Transform2D": {"position": [2, 2]},
+            "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+        scene.create("b1", R"({"Transform2D": {"position": [10, 2]},
+            "Sprite2D": {"texture": "b.png", "texture_filter": "nearest", "centered": false}})");
+        scene.create("a2", R"({"Transform2D": {"position": [15.75, 2]},
+            "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+        scene.create("front", R"({"ScreenLayer": {"layer": 1, "children": ["a1", "b1", "a2"]}})");
+        scene.create("lens", R"({"Transform2D": {"position": [1, 1]},
+            "ScreenDistortion2D": {"mode": "lens", "radius": 1, "strength": 1}})");
+
+        FinalPassOrderDevice device(render::create_software_device());
+        canvas::CanvasRenderer renderer(device, scene.assets);
+        auto target_fast = device.create_texture(
+            {.width = 32, .height = 24, .filter = render::Filter::Nearest, .render_target = true});
+        auto target_ref = device.create_texture(
+            {.width = 32, .height = 24, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target_fast.ok());
+        REQUIRE(target_ref.ok());
+
+        device.final_target = target_fast.value();
+        canvas::CanvasOptions options;
+        options.target = target_fast.value();
+        options.pixel_width = 64;
+        options.pixel_height = 24;
+        options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+        REQUIRE(renderer.draw(scene.world, options).ok());
+        REQUIRE(device.final_textures.size() == 4);
+        CHECK(device.final_textures[1] == device.final_textures[3]);
+        CHECK(device.final_textures[1] != device.final_textures[2]);
+
+        canvas::FrameContents contents;
+        canvas::CanvasOptions ref_options = options;
+        ref_options.target = target_ref.value();
+        ref_options.contents = &contents;
+        REQUIRE(renderer.draw(scene.world, ref_options).ok());
+        auto fast_img = device.read_texture(target_fast.value());
+        auto ref_img = device.read_texture(target_ref.value());
+        REQUIRE(fast_img.ok());
+        REQUIRE(ref_img.ok());
+        CHECK(fast_img.value().pixels == ref_img.value().pixels);
+
+        device.destroy_texture(target_fast.value());
+        device.destroy_texture(target_ref.value());
+    }
 }
