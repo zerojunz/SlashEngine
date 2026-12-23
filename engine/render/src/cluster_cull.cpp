@@ -284,7 +284,8 @@ bool cluster_sphere_cone_culled(const std::array<float, 3>& center, float radius
         }
     }
     if (!cull_back_faces || cone_cutoff >= 1.0F || !std::isfinite(cone_cutoff) ||
-        !finite3(cone_axis)) {
+        !finite3(cone_axis) || std::abs(cone_axis[0]) > 1.0F || std::abs(cone_axis[1]) > 1.0F ||
+        std::abs(cone_axis[2]) > 1.0F) {
         return false;
     }
     const float q = params.quant_scale;

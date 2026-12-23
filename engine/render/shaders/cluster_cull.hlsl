@@ -182,7 +182,8 @@ bool cluster_culled(uint c, bool cull_back_faces) {
     float raw_ay = asfloat(clusters[at + 10u]);
     float raw_az = asfloat(clusters[at + 11u]);
     if (cutoff >= 1.0 || !is_finite_f32(cutoff) || !is_finite_f32(raw_ax) ||
-        !is_finite_f32(raw_ay) || !is_finite_f32(raw_az)) {
+        !is_finite_f32(raw_ay) || !is_finite_f32(raw_az) || abs(raw_ax) > 1.0 ||
+        abs(raw_ay) > 1.0 || abs(raw_az) > 1.0) {
         return false;
     }
     float ax_p = asfloat(clusters[at + 6u]);
