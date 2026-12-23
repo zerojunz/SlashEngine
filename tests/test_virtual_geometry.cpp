@@ -1957,7 +1957,9 @@ TEST_CASE("cluster culling regression tests cover C1, I1-I7, M2, and receiver sh
         for (int i = 0; i < 3; ++i) {
             auto cm = sw->create_cluster_mesh(desc);
             REQUIRE(cm.ok());
-            REQUIRE(sw->begin_frame({.target = render::TextureId::None, .scene = cap_scene}).ok());
+            REQUIRE(sw->begin_frame(
+                          {.target = render::TextureId::None, .clear = {}, .scene = cap_scene})
+                        .ok());
             REQUIRE(
                 sw->draw_cluster_mesh(cm.value(), translation_mat(0.0F, 0.0F, 0.0F), {}, dv).ok());
             sw->destroy_cluster_mesh(cm.value());
@@ -1975,7 +1977,7 @@ TEST_CASE("cluster culling regression tests cover C1, I1-I7, M2, and receiver sh
         bad_fsr.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .upscaler = "no_such_upscaler"};
         auto cm = sw->create_cluster_mesh(desc);
         REQUIRE(cm.ok());
-        REQUIRE(sw->begin_frame({.target = target.value(), .scene = bad_fsr}).ok());
+        REQUIRE(sw->begin_frame({.target = target.value(), .clear = {}, .scene = bad_fsr}).ok());
         REQUIRE(sw->draw_cluster_mesh(cm.value(), translation_mat(0.0F, 0.0F, 0.0F), {}, dv).ok());
         sw->destroy_cluster_mesh(cm.value());
         CHECK_FALSE(sw->end_frame().ok());
