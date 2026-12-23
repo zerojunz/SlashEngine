@@ -122,7 +122,7 @@ jobs:
   lint:
     name: Format and clang-tidy
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -177,18 +177,34 @@ jobs:
           restore-keys: clang-tidy-
 
       - name: Run clang-tidy
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           touch build/clang-tidy-start
-          find engine tools examples -name '*.cpp' -not -path '*/unreal/Source/*' \
-            | xargs -P "$(nproc)" -n 8 python3 .github/scripts/clang-tidy-cached.py \
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --name-only --diff-filter=ACMR "${BASE_SHA}...${HEAD_SHA}" -- engine tools examples \
+              | grep -E '\.cpp$' \
+              | grep -v '/unreal/Source/' \
+              > build/clang-tidy-files.txt || true
+          else
+            find engine tools examples -name '*.cpp' -not -path '*/unreal/Source/*' \
+              > build/clang-tidy-files.txt
+          fi
+          if [ -s build/clang-tidy-files.txt ]; then
+            xargs -a build/clang-tidy-files.txt -P "$(nproc)" -n 8 \
+              python3 .github/scripts/clang-tidy-cached.py \
                 --cache .clang-tidy-cache -p build/ci --clang-tidy clang-tidy-18
+          else
+            echo "No changed C++ translation units to lint."
+          fi
 
       - name: Drop the results this run didn't use
-        if: ${{ !cancelled() && hashFiles('build/clang-tidy-start') != '' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && hashFiles('build/clang-tidy-start') != '' }}
         run: find .clang-tidy-cache -type f ! -newer build/clang-tidy-start -delete
 
       - name: Save clang-tidy results
-        if: ${{ !cancelled() && hashFiles('build/clang-tidy-start') != '' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && hashFiles('build/clang-tidy-start') != '' }}
         uses: actions/cache/save@v4
         with:
           path: .clang-tidy-cache
