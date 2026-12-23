@@ -7779,25 +7779,23 @@ TEST_CASE("SdlOutput dummy driver latency targets, scoped hints, WebAudio, and f
     CHECK(audio::detail::sdl_hint_sample_frames_for_testing(44100, 15.0F, true) == 0);
     CHECK(audio::detail::sdl_hint_sample_frames_for_testing(44100, 15.0F, false) == 661);
 
+#ifndef _WIN32
     const char* prev_driver = std::getenv("SDL_AUDIO_DRIVER");
     const std::string saved_driver = prev_driver != nullptr ? prev_driver : "";
     const bool had_driver = prev_driver != nullptr;
-#ifndef _WIN32
     setenv("SDL_AUDIO_DRIVER", "dummy", 1);
-#endif
     struct EnvGuard {
         bool had = false;
         std::string saved;
         ~EnvGuard() noexcept {
-#ifndef _WIN32
             if (had) {
                 setenv("SDL_AUDIO_DRIVER", saved.c_str(), 1);
             } else {
                 unsetenv("SDL_AUDIO_DRIVER");
             }
-#endif
         }
     } const env_guard{had_driver, saved_driver};
+#endif
 
     const char* prev_hint = SDL_GetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
     const bool had_hint = prev_hint != nullptr;
