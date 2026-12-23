@@ -1,0 +1,130 @@
+#pragma once
+
+#include "mesh_shading.hpp"
+
+#include "slash/core/result.hpp"
+#include "slash/render/cluster_cull.hpp"
+#include "slash/render/device.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <vector>
+
+namespace slash::render::detail {
+
+inline constexpr std::uint32_t kClusterCullThreads = 64;
+inline constexpr std::uint32_t kMaxClusterCullWorkgroups = 65535U;
+inline constexpr std::uint32_t kMaxClusterCullGroups =
+    kMaxClusterCullWorkgroups * kClusterCullThreads;
+inline constexpr std::uint32_t kMaxClusterCullClusters =
+    kMaxClusterCullWorkgroups * kClusterCullThreads;
+inline constexpr std::uint64_t kMaxClusterImmutableBytes =
+    std::numeric_limits<std::uint32_t>::max();
+inline constexpr std::uint32_t kClusterGroupWords = 8;
+inline constexpr std::uint32_t kClusterDescWords = 16;
+inline constexpr std::uint32_t kClusterArgsWords = 5;
+inline constexpr std::uint32_t kClusterInvalidOffset = 0xFFFFFFFFU;
+inline constexpr std::uint32_t kClusterMaxQ = 536870912U;
+inline constexpr float kClusterRootError = 3.4e38F;
+
+inline constexpr std::uint32_t kClusterFlagEnableCulling = 1U << 0U;
+inline constexpr std::uint32_t kClusterFlagCullBackFaces = 1U << 1U;
+inline constexpr std::uint32_t kClusterFlagWriteCut = 1U << 2U;
+
+struct PackedClusterUniformPlane {
+    std::array<std::int32_t, 4> normal_q{};
+    std::array<std::uint32_t, 4> offset_q{};
+};
+static_assert(sizeof(PackedClusterUniformPlane) == 32);
+
+struct ClusterCullUniforms {
+    std::array<std::uint32_t, 4> counts{};
+    std::array<std::uint32_t, 4> bases{};
+    std::array<float, 4> camera{};
+    std::array<float, 4> error_info{};
+    std::array<std::uint32_t, 4> plane_info{};
+    std::array<float, 4> view_extra{};
+    std::array<PackedClusterUniformPlane, 6> planes{};
+};
+static_assert(sizeof(ClusterCullUniforms) == 288);
+
+[[nodiscard]] constexpr std::uint32_t cluster_cull_groups(std::uint32_t count) noexcept {
+    return (count + kClusterCullThreads - 1U) / kClusterCullThreads;
+}
+
+[[nodiscard]] constexpr std::uint32_t cluster_scratch_words(std::uint32_t group_count,
+                                                            std::uint32_t cluster_count) noexcept {
+    return (2U * kClusterArgsWords) + group_count + (4U * cluster_count);
+}
+
+[[nodiscard]] constexpr std::uint32_t cluster_cut_args_at(std::uint32_t scratch_base) noexcept {
+    return scratch_base;
+}
+
+[[nodiscard]] constexpr std::uint32_t cluster_vis_args_at(std::uint32_t scratch_base) noexcept {
+    return scratch_base + kClusterArgsWords;
+}
+
+[[nodiscard]] constexpr std::uint32_t cluster_group_fine_at(std::uint32_t scratch_base) noexcept {
+    return scratch_base + (2U * kClusterArgsWords);
+}
+
+[[nodiscard]] constexpr std::uint32_t cluster_cut_counts_at(std::uint32_t scratch_base,
+                                                            std::uint32_t group_count) noexcept {
+    return cluster_group_fine_at(scratch_base) + group_count;
+}
+
+[[nodiscard]] constexpr std::uint32_t cluster_vis_counts_at(std::uint32_t scratch_base,
+                                                            std::uint32_t group_count,
+                                                            std::uint32_t cluster_count) noexcept {
+    return cluster_cut_counts_at(scratch_base, group_count) + cluster_count;
+}
+
+[[nodiscard]] constexpr std::uint32_t cluster_cut_offsets_at(std::uint32_t scratch_base,
+                                                             std::uint32_t group_count,
+                                                             std::uint32_t cluster_count) noexcept {
+    return cluster_vis_counts_at(scratch_base, group_count, cluster_count) + cluster_count;
+}
+
+[[nodiscard]] constexpr std::uint32_t cluster_vis_offsets_at(std::uint32_t scratch_base,
+                                                             std::uint32_t group_count,
+                                                             std::uint32_t cluster_count) noexcept {
+    return cluster_cut_offsets_at(scratch_base, group_count, cluster_count) + cluster_count;
+}
+
+[[nodiscard]] Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc);
+[[nodiscard]] Result<void> check_cluster_draw_view(const ClusterDrawView& view);
+[[nodiscard]] Error unknown_cluster_mesh(ClusterMeshId mesh);
+
+[[nodiscard]] Bounds resolve_cluster_mesh_bounds(const ClusterMeshDesc& desc) noexcept;
+[[nodiscard]] double cluster_mesh_max_extent(const ClusterMeshDesc& desc) noexcept;
+
+[[nodiscard]] std::vector<std::uint32_t>
+pack_cluster_groups(std::span<const ClusterGroupDesc> groups);
+
+[[nodiscard]] std::vector<std::uint32_t> pack_cluster_descs(std::span<const ClusterDesc> clusters);
+
+[[nodiscard]] ClusterCullUniforms
+make_cluster_cull_uniforms(std::uint32_t group_count, std::uint32_t cluster_count,
+                           std::uint32_t output_index_capacity, std::uint32_t cut_index_base,
+                           std::uint32_t vis_index_base, std::uint32_t scratch_base, bool write_cut,
+                           double max_extent, const ClusterDrawView& view) noexcept;
+
+struct ClusterCullOutput {
+    std::vector<std::uint32_t> scratch;
+    std::vector<std::uint32_t> out_indices;
+    std::array<std::uint32_t, kClusterArgsWords> cut_args{};
+    std::array<std::uint32_t, kClusterArgsWords> vis_args{};
+    std::uint64_t clusters_drawn = 0;
+    std::uint64_t clusters_culled = 0;
+};
+
+[[nodiscard]] ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
+                                              std::span<const std::uint32_t> clusters,
+                                              std::span<const std::uint32_t> src_indices,
+                                              const ClusterCullUniforms& uniforms);
+
+}

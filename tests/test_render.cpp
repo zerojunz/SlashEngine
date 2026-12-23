@@ -14,6 +14,7 @@
 #include <doctest/doctest.h>
 
 #if defined(_WIN32)
+#include "../engine/render/src/cluster_cull_shaders.hpp"
 #include "../engine/render/src/frame_generation_draw_shaders.hpp"
 #include "../engine/render/src/frame_generation_shaders.hpp"
 #include "../engine/render/src/hlsl_compiler.hpp"
@@ -869,6 +870,7 @@ TEST_CASE("every shader compiles with Windows' HLSL compiler") {
           std::pair{"sdfgi", shaders::kSdfgiHlsl},
           std::pair{"sdfgi_voxelize", shaders::kSdfgiVoxelizeHlsl},
           std::pair{"frame_generation", shaders::kFrameGenerationHlsl},
+          std::pair{"cluster_cull", shaders::kClusterCullHlsl},
           std::pair{"mesh_cull", shaders::kMeshCullHlsl}}) {
         const auto compiled = slash::render::detail::compile_hlsl(hlsl, "cs_main", "cs_5_1");
         CHECK_MESSAGE(compiled.ok(), name, ": ",

@@ -1,6 +1,7 @@
 #include "slash/render/device.hpp"
 
 #include "checks.hpp"
+#include "cluster_cull.hpp"
 #include "compositor.hpp"
 #include "gl_device.hpp"
 #include "gpu_device.hpp"
@@ -975,6 +976,89 @@ public:
 
     void destroy_mesh(MeshId mesh) override { meshes_.erase(mesh); }
 
+    Result<ClusterMeshId> create_cluster_mesh(const ClusterMeshDesc& desc) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("create_cluster_mesh");
+        }
+        if (auto checked = detail::validate_cluster_mesh_desc(desc); !checked) {
+            return checked.error();
+        }
+        const detail::Bounds bounds = detail::resolve_cluster_mesh_bounds(desc);
+        const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
+        cluster_meshes_[id] = ClusterMeshData{
+            .groups = detail::pack_cluster_groups(desc.groups),
+            .clusters = detail::pack_cluster_descs(desc.clusters),
+            .indices = {desc.indices.begin(), desc.indices.end()},
+            .group_count = static_cast<std::uint32_t>(desc.groups.size()),
+            .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
+            .low = bounds.low,
+            .high = bounds.high,
+            .max_extent = detail::cluster_mesh_max_extent(desc),
+        };
+        return id;
+    }
+
+    void destroy_cluster_mesh(ClusterMeshId mesh) override { cluster_meshes_.erase(mesh); }
+
+    Result<void> draw_cluster_mesh(ClusterMeshId mesh, const Mat4& transform,
+                                   const Material3D& material, const ClusterDrawView& view,
+                                   std::uint32_t /*layers*/, ShadowCasting shadows,
+                                   const std::optional<Mat4>& previous) override {
+        if (!in_frame_) {
+            return detail::no_frame("draw_cluster_mesh");
+        }
+        if (!has_scene_) {
+            return detail::no_scene();
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        if (!std::ranges::all_of(transform, [](float value) { return std::isfinite(value); })) {
+            return make_error(ErrorCode::InvalidArgument, "a mesh's transform is finite");
+        }
+        if (auto checked = detail::check_material_3d(
+                material, target_, [&](TextureId id) { return textures_.contains(id); });
+            !checked) {
+            return checked;
+        }
+        if (auto checked = detail::check_previous_transform(previous); !checked) {
+            return checked;
+        }
+        if (auto checked = detail::check_cluster_draw_view(view); !checked) {
+            return checked;
+        }
+        if (material.shader != ShaderId::None) {
+            const auto found = shaders_.find(material.shader);
+            if (found == shaders_.end() || found->second != ShaderType::Spatial) {
+                return detail::not_spatial_shader(material.shader);
+            }
+        }
+        const ClusterMeshData& data = it->second;
+        ClusterDrawView effective = view;
+        if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided) {
+            effective.enable_culling = false;
+        }
+        const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
+        const detail::ClusterCullUniforms uniforms = detail::make_cluster_cull_uniforms(
+            data.group_count, data.cluster_count, static_cast<std::uint32_t>(data.indices.size()),
+            0U, 0U, 0U, false, max_extent, effective);
+        const detail::ClusterCullOutput culled =
+            detail::cull_clusters(data.groups, data.clusters, data.indices, uniforms);
+        stats_.clusters_drawn += culled.clusters_drawn;
+        stats_.clusters_culled += culled.clusters_culled;
+        const bool any_culled = culled.clusters_culled > 0U;
+        if (culled.vis_args[0] > 0U) {
+            ++stats_.draws;
+            stats_.triangles += culled.vis_args[0] / 3;
+        }
+        if (any_culled && shadows == ShadowCasting::On && culled.cut_args[0] > 0U) {
+            ++stats_.draws;
+            stats_.triangles += culled.cut_args[0] / 3;
+        }
+        return {};
+    }
+
     Result<bool> begin_frame(const Frame& frame) override {
         if (in_frame_) {
             return detail::frame_in_progress("begin_frame");
@@ -1223,6 +1307,18 @@ private:
     };
     std::unordered_map<MeshId, Counts> meshes_;
     std::uint32_t next_mesh_ = 1;
+    struct ClusterMeshData {
+        std::vector<std::uint32_t> groups;
+        std::vector<std::uint32_t> clusters;
+        std::vector<std::uint32_t> indices;
+        std::uint32_t group_count = 0;
+        std::uint32_t cluster_count = 0;
+        std::array<float, 3> low{};
+        std::array<float, 3> high{};
+        double max_extent = 0.0;
+    };
+    std::unordered_map<ClusterMeshId, ClusterMeshData> cluster_meshes_;
+    std::uint32_t next_cluster_mesh_ = 1;
     bool in_frame_ = false;
     bool has_scene_ = false;
     TextureId target_ = TextureId::None;

@@ -4245,7 +4245,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         settings(world).decal_filter, settings(world).volumetric_fog,
         traced ? 0.0F : settings(world).mesh_lod_threshold,
         traced ? render::OcclusionCulling{} : settings(world).occlusion_culling,
-        traced ? render::RayTracing3D{} : settings(world).ray_tracing);
+        traced ? render::RayTracing3D{} : settings(world).ray_tracing, traced);
     if (scene) {
         apply_settings(scene->scene, settings(world));
         scene3d::apply_pipeline_passes(scene->pipeline_passes, scene->scene);
