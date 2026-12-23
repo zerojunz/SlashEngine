@@ -229,6 +229,7 @@ void check_refusals(RenderDevice& device) {
         .path = "coverage_check.hlsl",
         .code = "float4 fragment() { return float4(1.0, 1.0, 1.0, 1.0); }",
         .type = slash::render::ShaderType::Canvas,
+        .params = {},
     });
     REQUIRE_MESSAGE(compiled_canvas.ok(),
                     (compiled_canvas.ok() ? "" : compiled_canvas.error().message));

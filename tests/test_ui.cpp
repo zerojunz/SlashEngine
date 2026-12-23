@@ -806,8 +806,9 @@ TEST_CASE("CanvasRenderer uploads R8 glyph sub-rects, reports 4x savings, and fr
     world::ComponentRegistry components;
     world::register_builtin_components(components);
     world::World scene_world(components);
-    ui::install(scene_world, assets,
-                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+    ui::install(
+        scene_world, assets,
+        {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}, .theme = {}});
 
     const entt::entity label_entity = scene_world.create("label").value();
     const json::Value values = parse(R"({"Widget": {"offset_left": 4, "offset_top": 4,
@@ -940,8 +941,9 @@ TEST_CASE("capped atlas renders match uncapped frames for mixed formats, overlay
         env->components = std::make_unique<world::ComponentRegistry>();
         world::register_builtin_components(*env->components);
         env->scene_world = std::make_unique<world::World>(*env->components);
-        ui::install(*env->scene_world, *env->assets,
-                    {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+        ui::install(
+            *env->scene_world, *env->assets,
+            {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}, .theme = {}});
         ui::fonts(*env->scene_world)->set_max_pages(max_pages);
 
         const auto add_label = [&](world::World& w, std::string_view font_path,
@@ -997,7 +999,8 @@ TEST_CASE("capped atlas renders match uncapped frames for mixed formats, overlay
         if (!overlay_text.empty()) {
             env->overlay_world = std::make_unique<world::World>(*env->components);
             ui::install(*env->overlay_world, *env->assets,
-                        {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+                        {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)},
+                         .theme = {}});
             add_label(*env->overlay_world,
                       overlay_msdf ? "fonts/msdf.font.json" : "fonts/r8.font.json", overlay_text,
                       80.0F, 150.0F, false);
@@ -1337,8 +1340,9 @@ TEST_CASE("reducing max_pages refreshes GPU textures across single and lagging r
     world::ComponentRegistry components;
     world::register_builtin_components(components);
     world::World scene_world(components);
-    ui::install(scene_world, assets,
-                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+    ui::install(
+        scene_world, assets,
+        {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}, .theme = {}});
     text::Fonts& scene_fonts = *ui::fonts(scene_world);
     scene_fonts.set_max_pages(2);
 
@@ -1455,10 +1459,12 @@ TEST_CASE("reconcile_atlas_textures destroys unused, reset, owner-switched, and 
     world::register_builtin_components(components);
     world::World text_world(components);
     world::World empty_world(components);
-    ui::install(text_world, assets,
-                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
-    ui::install(empty_world, assets,
-                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+    ui::install(
+        text_world, assets,
+        {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}, .theme = {}});
+    ui::install(
+        empty_world, assets,
+        {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}, .theme = {}});
 
     const entt::entity e1 = text_world.create("r8").value();
     const entt::entity e2 = text_world.create("msdf").value();
@@ -1583,8 +1589,9 @@ TEST_CASE("pinned purge retires empty page GPU texture on next text-free same-ow
     world::ComponentRegistry components;
     world::register_builtin_components(components);
     world::World scene_world(components);
-    ui::install(scene_world, assets,
-                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+    ui::install(
+        scene_world, assets,
+        {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}, .theme = {}});
 
     const entt::entity e = scene_world.create("label").value();
     const json::Value v = parse(R"({"Widget": {"offset_left": 4, "offset_top": 4,
@@ -1662,8 +1669,9 @@ TEST_CASE("nested outer pin does not retain overflow GPU textures after draw") {
     world::ComponentRegistry components;
     world::register_builtin_components(components);
     world::World scene_world(components);
-    ui::install(scene_world, assets,
-                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+    ui::install(
+        scene_world, assets,
+        {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}, .theme = {}});
     text::Fonts& scene_fonts = *ui::fonts(scene_world);
     scene_fonts.set_max_pages(1);
 
@@ -1723,8 +1731,9 @@ TEST_CASE("MSDF atlas incremental region uploads and lagging second renderer mat
     world::ComponentRegistry components;
     world::register_builtin_components(components);
     world::World scene_world(components);
-    ui::install(scene_world, assets,
-                {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}});
+    ui::install(
+        scene_world, assets,
+        {.viewport = {static_cast<float>(kWidth), static_cast<float>(kHeight)}, .theme = {}});
 
     const entt::entity e = scene_world.create("msdf").value();
     const json::Value v = parse(R"({"Widget": {"offset_left": 4, "offset_top": 4,
@@ -2147,7 +2156,9 @@ TEST_CASE("UI layout cache tracks expired themes, missing files, recreated made 
     scene.files.put("themes/temp.theme.json",
                     R"({"format": 1, "types": {"Label": {"font_sizes": {"font_size": 14}}}})");
     l10n_files.put("l10n/strings.csv", "keys,en\nGREET,Hello\n");
-    l10n::install(scene.world, l10n_assets, {.translations = {"l10n/strings.csv"}}, "en");
+    l10n::install(scene.world, l10n_assets,
+                  {.translations = {"l10n/strings.csv"}, .test = {}, .pseudolocalization = {}},
+                  "en");
     ui::set_settings(scene.world,
                      {.viewport = {240.0F, 120.0F}, .theme = "themes/live.theme.json"});
 
@@ -2368,7 +2379,9 @@ TEST_CASE("Localization tracks moved asset stores and survives store destruction
     l10n_files.put("l10n/b.csv", "keys,en\nFAREWELL,Bye\n");
 
     auto orig_store = std::make_unique<asset::Assets>(l10n_files.source());
-    l10n::install(scene.world, *orig_store, {.translations = {"l10n/a.csv", "l10n/b.csv"}}, "en");
+    l10n::install(
+        scene.world, *orig_store,
+        {.translations = {"l10n/a.csv", "l10n/b.csv"}, .test = {}, .pseudolocalization = {}}, "en");
     ui::set_viewport(scene.world, {240.0F, 120.0F});
     const entt::entity label =
         scene.create("label", R"({"Widget": {"offset_left": 0, "offset_top": 0,
@@ -2499,7 +2512,7 @@ TEST_CASE("UI layout cache handles deep ScreenLayer chains, overlay worlds, and 
     (void)holder;
 
     world::World overlay(scene.components);
-    ui::install(overlay, scene.assets, {.viewport = {200.0F, 120.0F}});
+    ui::install(overlay, scene.assets, {.viewport = {200.0F, 120.0F}, .theme = {}});
     const entt::entity ov_label = overlay.create("ov_label").value();
     {
         std::string path;
