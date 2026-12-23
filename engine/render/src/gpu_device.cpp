@@ -8917,23 +8917,35 @@ private:
             const GlowPlan plan = forward_glow_plan(post, frame_width_, frame_height_);
             for (std::size_t i = 0; i < plan.count; ++i) {
                 const PostSize size = plan.sizes.at(i);
-                glow_levels.at(i) = transient("glow", size);
+                const ForwardPass kind = i == 0 ? ForwardPass::GlowFirst : ForwardPass::GlowNext;
                 const GraphResource source = i == 0 ? scene_world : glow_levels.at(i - 1);
+                const GraphResource horizontal = transient("glow_h", size);
+                glow_levels.at(i) = transient("glow", size);
                 const GraphResource target = glow_levels.at(i);
-                std::vector<GraphResource> reads{source};
+                const ForwardPostUniforms h_uniforms = forward_post_uniforms(
+                    post, kind, size.width, size.height, frame_width_, frame_height_, 0, 0, true);
+                graph.add_pass({.name = "glow_h",
+                                .kind = GraphPassKind::Render,
+                                .reads = {source},
+                                .writes = {horizontal}},
+                               [&, h_uniforms, source, horizontal](const detail::GraphContext&) {
+                                   pass(texture_of(horizontal), kHdrFormat, h_uniforms,
+                                        texture_of(source), false, white_);
+                               });
+                std::vector<GraphResource> reads{horizontal};
                 if (brightness != kNoResource) {
                     reads.push_back(brightness);
                 }
-                const ForwardPostUniforms uniforms = forward_post_uniforms(
-                    post, i == 0 ? ForwardPass::GlowFirst : ForwardPass::GlowNext, size.width,
-                    size.height, frame_width_, frame_height_);
+                const ForwardPostUniforms v_uniforms = forward_post_uniforms(
+                    post, kind, size.width, size.height, frame_width_, frame_height_, 0, 0, false);
                 graph.add_pass({.name = "glow",
                                 .kind = GraphPassKind::Render,
                                 .reads = std::move(reads),
                                 .writes = {target}},
-                               [&, uniforms, source, target](const detail::GraphContext&) {
-                                   pass(texture_of(target), kHdrFormat, uniforms,
-                                        texture_of(source), false, white_, texture_of(brightness));
+                               [&, v_uniforms, horizontal, target](const detail::GraphContext&) {
+                                   pass(texture_of(target), kHdrFormat, v_uniforms,
+                                        texture_of(horizontal), false, white_,
+                                        texture_of(brightness));
                                });
             }
         }

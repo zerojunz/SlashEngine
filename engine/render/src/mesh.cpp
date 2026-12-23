@@ -414,10 +414,9 @@ float positional_shadow(const detail::MeshMaps& maps, std::size_t slot, const Fl
     const float a_n_dot_l = std::abs(dot3(normal, scale(to_light, 1.0F / light_length)));
     const Float3 point = add(world, scale(normal, (1.0F - a_n_dot_l) * s.params[0] * light_length));
     std::size_t face = 0;
-    float taps = u.filters[1];
+    const float taps = u.filters[1];
     if (s.params[3] > 1.5F) {
         face = omni_face(s, point);
-        taps = 1.0F;
     }
     const float shadow = sample_shadow(maps.positional, s.faces.at(face), point, s.params[2], taps,
                                        &s.rects.at(face));
@@ -903,6 +902,15 @@ MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material, std::uint3
     if (material.transparency == Transparency::AlphaScissor) {
         flags |= kMeshAlphaScissor;
     }
+    if (material.albedo_texture.texture != TextureId::None) {
+        flags |= kMeshAlbedoTexture;
+    }
+    if (material.metallic_texture.texture != TextureId::None) {
+        flags |= kMeshMetallicTexture;
+    }
+    if (material.roughness_texture.texture != TextureId::None) {
+        flags |= kMeshRoughnessTexture;
+    }
     if (material.emission_texture.texture != TextureId::None) {
         flags |= kMeshEmissionTexture;
     }
@@ -957,7 +965,8 @@ MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material, std::uint3
     std::uint32_t terrain = 0;
     if (material.terrain.enabled) {
         flags |= kMeshAlphaScissor | kMeshHasAlpha;
-        flags &= ~(kMeshEmissionTexture | kMeshNormalMap | kMeshAlphaHash);
+        flags &= ~(kMeshEmissionTexture | kMeshNormalMap | kMeshAlphaHash | kMeshAlbedoTexture |
+                   kMeshMetallicTexture | kMeshRoughnessTexture);
         threshold = 0.5F;
         terrain = kMeshTerrain;
         if (material.terrain.depth_blending) {
