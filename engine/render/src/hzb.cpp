@@ -109,6 +109,7 @@ bool hzb_aabb_occluded(const Mat4& model, const Mat4& vp, const std::array<float
     constexpr float kDotErr = 4.0F * 1.1920929e-7F;
     constexpr float kFltMin = 1.17549435e-38F;
     constexpr float kMinCwLo = 1e-30F;
+    constexpr float kMaxCwHi = 1e30F;
     float min_u = 1.0F;
     float max_u = 0.0F;
     float min_v = 1.0F;
@@ -206,8 +207,8 @@ bool hzb_aabb_occluded(const Mat4& model, const Mat4& vp, const std::array<float
         const float cw_lo = cw - cw_err;
         const float cw_hi = cw + cw_err;
         const float cz_hi = cz + cz_err;
-        if (!(cw_lo >= kMinCwLo) || !std::isfinite(cw_hi) || !std::isfinite(cz_hi) ||
-            cz_hi >= cw_lo) {
+        if (!(cw_lo >= kMinCwLo) || !std::isfinite(cw_hi) || !(cw_hi <= kMaxCwHi) ||
+            !std::isfinite(cz_hi) || cz_hi >= cw_lo) {
             return false;
         }
         const float cx_lo = cx - cx_err;

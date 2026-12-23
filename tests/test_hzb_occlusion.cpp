@@ -998,6 +998,28 @@ TEST_CASE("HZB handles near-plane equality, rounding sweep, and nonfinite depth 
                          : 0U;
     CHECK(s120_rejected == 0U);
 
+    const auto scaled_identity = [](float s) {
+        return render::Mat4{s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, 0, 0, 0, s};
+    };
+    const float s127 = std::ldexp(1.0F, 127);
+    const std::array<float, 3> large_scales{0x1.00008p126F, 0x1.8p126F, s127};
+    for (const float scale : large_scales) {
+        CAPTURE(scale);
+        CHECK_FALSE(check_unit_depth(identity, scaled_identity(scale), {-0.125F, -0.125F, 0.5F},
+                                     {0.125F, 0.125F, 0.75F}, 0.5625F));
+    }
+    CHECK_FALSE(check_unit_depth(scaled_identity(std::ldexp(1.0F, 63)),
+                                 scaled_identity(std::ldexp(1.0F, 64)), {-0.125F, -0.125F, 0.5F},
+                                 {0.125F, 0.125F, 0.75F}, 0.5625F));
+    const render::Mat4 vp_s127 = scaled_identity(s127);
+    for (const float high_z : {0.25F, 0.5F, 0.75F, 0.875F}) {
+        CAPTURE(high_z);
+        const std::array<float, 3> low{-0.125F, -0.125F, high_z - 0.25F};
+        const std::array<float, 3> high{0.125F, 0.125F, high_z};
+        CHECK_FALSE(check_unit_depth(identity, vp_s127, low, high, high_z));
+        CHECK_FALSE(check_unit_depth(identity, vp_s127, low, high, high_z - 0.125F));
+    }
+
     CHECK(check_unit_depth(identity, identity, {-0.1F, -0.1F, 0.2F}, {0.1F, 0.1F, 0.4F}, 0.8F));
 
     constexpr std::uint32_t kW = 65;

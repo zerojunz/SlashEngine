@@ -161,6 +161,7 @@ bool hzb_aabb_occluded(float3 low, float3 high) {
     float k_dot_err = 4.0 * 1.1920929e-7;
     float k_flt_min = 1.17549435e-38;
     float k_min_cw_lo = 1e-30;
+    float k_max_cw_hi = 1e30;
     float min_u = 1.0;
     float max_u = 0.0;
     float min_v = 1.0;
@@ -258,8 +259,8 @@ bool hzb_aabb_occluded(float3 low, float3 high) {
         float cw_lo = cw - cw_err;
         float cw_hi = cw + cw_err;
         float cz_hi = cz + cz_err;
-        if (!(cw_lo >= k_min_cw_lo) || !is_finite_f32(cw_hi) || !is_finite_f32(cz_hi) ||
-            cz_hi >= cw_lo) {
+        if (!(cw_lo >= k_min_cw_lo) || !is_finite_f32(cw_hi) || !(cw_hi <= k_max_cw_hi) ||
+            !is_finite_f32(cz_hi) || cz_hi >= cw_lo) {
             return false;
         }
         float cx_lo = cx - cx_err;
