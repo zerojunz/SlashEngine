@@ -839,7 +839,7 @@ TEST_CASE("hardware scissor UI scrolling matches CPU clipping across backends an
 
             const entt::entity inner = gui.world.find("inner_scroll");
             REQUIRE((inner != entt::null));
-            gui.world.ecs().get<world::ScrollBox>(inner).scroll_vertical = 27.0;
+            gui.world.ecs().get<world::ScrollBox>(inner).scroll_vertical = 27;
             gui.step();
             device.scissors.clear();
             REQUIRE(renderer.draw(gui.world, opts_hw).ok());
