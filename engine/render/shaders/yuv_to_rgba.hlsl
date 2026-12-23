@@ -18,6 +18,13 @@ cbuffer YuvParams : register(b0, space3) {
     float4 chroma_params;
 };
 
+float3 yuv_srgb_to_linear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow((c + 0.055) / 1.055, (float3)2.4);
+    return float3(c.x <= 0.04045 ? lo.x : hi.x, c.y <= 0.04045 ? lo.y : hi.y,
+                  c.z <= 0.04045 ? lo.z : hi.z);
+}
+
 float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float2 luma_uv = position.xy * inv_size.xy;
     float2 chroma_pos = position.xy * chroma_params.xy;
@@ -31,5 +38,8 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float3 yuv = float3(y, u, v);
     float3 rgb = saturate(float3(dot(row_r.xyz, yuv) + row_r.w, dot(row_g.xyz, yuv) + row_g.w,
                                  dot(row_b.xyz, yuv) + row_b.w));
+    if (chroma_params.w > 0.5) {
+        rgb = yuv_srgb_to_linear(rgb);
+    }
     return float4(rgb, 1.0);
 }

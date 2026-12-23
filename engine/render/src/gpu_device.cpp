@@ -1041,7 +1041,10 @@ public:
             return filled.error();
         }
         const auto id = static_cast<TextureId>(next_texture_++);
-        textures_[id] = Texture{.gpu = gpu.value(), .desc = desc, .stored = stored.format};
+        textures_[id] = Texture{.gpu = gpu.value(),
+                                .desc = desc,
+                                .stored = stored.format,
+                                .renderable = desc.render_target};
         return id;
     }
 
@@ -1096,24 +1099,81 @@ public:
     };
 
     Result<void> convert_yuv_to_rgba(const YuvUpload& yuv, TextureId target) override {
-        if (frame_commands_ != nullptr) {
-            return frame_in_progress("convert_yuv_to_rgba");
+        return convert_yuv_impl(yuv, target, true);
+    }
+
+    Result<void> convert_yuv_to_sampled(const YuvUpload& yuv, TextureId target) override {
+        return convert_yuv_impl(yuv, target, false);
+    }
+
+    Result<void> convert_yuv_impl(const YuvUpload& yuv, TextureId target,
+                                  bool require_render_target) {
+        const std::string_view op =
+            require_render_target ? "convert_yuv_to_rgba" : "convert_yuv_to_sampled";
+        if (in_frame_) {
+            return frame_in_progress(op);
         }
         const auto it = textures_.find(target);
         if (it == textures_.end()) {
             return unknown_texture(target);
         }
         const TextureDesc& target_desc = it->second.desc;
-        if (auto checked = check_yuv_upload(yuv, target_desc, target); !checked) {
+        if (auto checked = check_yuv_upload(yuv, target_desc, target, require_render_target);
+            !checked) {
             return checked;
         }
         const TextureFormat plane_format = yuv.bits > 8 ? TextureFormat::R16 : TextureFormat::R8;
         if (!supports(plane_format)) {
-            Image image;
-            yuv_to_rgba_cpu(yuv, image);
-            return update_texture(target, image.pixels);
+            if (require_render_target) {
+                Image image;
+                yuv_to_rgba_cpu(yuv, image);
+                return update_texture(target, image.pixels);
+            }
+            Image level0;
+            yuv_to_rgba_cpu(yuv, level0);
+            const std::uint32_t levels = effective_mip_levels(target_desc);
+            if (levels <= 1U) {
+                return update_texture(target, level0.pixels);
+            }
+            const MipMode mode = target_desc.srgb ? MipMode::Srgb : MipMode::Linear;
+            auto chain = generate_mip_chain(
+                level0, {.mode = mode, .premultiply_alpha = false, .max_levels = levels});
+            if (!chain) {
+                return chain.error();
+            }
+            std::vector<std::uint8_t> combined;
+            combined.reserve(level0.pixels.size() + chain.value().size());
+            combined.insert(combined.end(), level0.pixels.begin(), level0.pixels.end());
+            combined.insert(combined.end(), chain.value().begin(), chain.value().end());
+            return update_texture(target, combined);
         }
-        if (auto ready = ensure_yuv_pipeline(gpu_format(target_desc.format, false)); !ready) {
+        const SDL_GPUTextureFormat target_gpu_format =
+            gpu_format(target_desc.format, target_desc.srgb);
+        const std::uint32_t target_levels = effective_mip_levels(target_desc);
+        if (!it->second.renderable) {
+            if (!SDL_GPUTextureSupportsFormat(device_, target_gpu_format, SDL_GPU_TEXTURETYPE_2D,
+                                              SDL_GPU_TEXTUREUSAGE_SAMPLER |
+                                                  SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "target texture format does not support GPU YUV rendering");
+            }
+            SDL_GPUTextureCreateInfo info{};
+            info.type = SDL_GPU_TEXTURETYPE_2D;
+            info.format = target_gpu_format;
+            info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+            info.width = target_desc.width;
+            info.height = target_desc.height;
+            info.layer_count_or_depth = 1;
+            info.num_levels = target_levels;
+            SDL_GPUTexture* replacement = SDL_CreateGPUTexture(device_, &info);
+            if (replacement == nullptr) {
+                return sdl_error("creating a renderable video texture failed");
+            }
+            SDL_ReleaseGPUTexture(device_, it->second.gpu);
+            it->second.gpu = replacement;
+            it->second.renderable = true;
+        }
+        if (auto ready = ensure_yuv_pipeline(target_gpu_format); !ready) {
             return ready.error();
         }
         const YuvPlaneSize chroma = yuv_chroma_size(yuv);
@@ -1180,17 +1240,17 @@ public:
         SDL_EndGPUCopyPass(copy);
         SDL_GPUColorTargetInfo color{};
         color.texture = it->second.gpu;
+        color.mip_level = 0;
         color.load_op = SDL_GPU_LOADOP_DONT_CARE;
         color.store_op = SDL_GPU_STOREOP_STORE;
-        auto pipeline = fullscreen_pipeline(yuv_pipelines_, yuv_shaders_,
-                                            gpu_format(target_desc.format, false));
+        auto pipeline = fullscreen_pipeline(yuv_pipelines_, yuv_shaders_, target_gpu_format);
         if (!pipeline) {
             (void)SDL_CancelGPUCommandBuffer(commands);
             return pipeline.error();
         }
         SDL_GPURenderPass* render = SDL_BeginGPURenderPass(commands, &color, 1, nullptr);
         SDL_BindGPUGraphicsPipeline(render, pipeline.value());
-        const YuvUniforms uniforms = yuv_uniforms(yuv);
+        const YuvUniforms uniforms = yuv_uniforms(yuv, target_desc.srgb);
         SDL_PushGPUFragmentUniformData(commands, 0, &uniforms,
                                        static_cast<std::uint32_t>(sizeof(uniforms)));
         SDL_GPUSampler* y_sampler = sampler_for({.filter = Filter::Nearest, .repeat = false});
@@ -1206,6 +1266,9 @@ public:
                                     static_cast<std::uint32_t>(bindings.size()));
         SDL_DrawGPUPrimitives(render, 3, 1, 0, 0);
         SDL_EndGPURenderPass(render);
+        if (target_levels > 1U) {
+            SDL_GenerateMipmapsForGPUTexture(commands, it->second.gpu);
+        }
         if (!SDL_SubmitGPUCommandBuffer(commands)) {
             return sdl_error("converting YUV failed");
         }
@@ -3477,6 +3540,7 @@ private:
         SDL_GPUTexture* gpu = nullptr;
         TextureDesc desc;
         TextureFormat stored = TextureFormat::Rgba8;
+        bool renderable = false;
     };
 
     struct Batch {

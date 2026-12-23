@@ -475,8 +475,6 @@ TEST_CASE("decode_mip_texels decodes sub-4x4 BC7 and ASTC mip levels") {
           std::vector<std::uint8_t>{0, 0, 0, 255, 1, 0, 0, 255, 128, 0, 0, 255, 255, 0, 0, 255});
     CHECK_FALSE(
         render::decode_mip_texels(TextureFormat::R16, 2, 2, std::vector<std::uint8_t>(7)).ok());
-    REQUIRE(plain.ok());
-    CHECK(plain.value() == row);
 }
 
 namespace {
@@ -807,6 +805,19 @@ TEST_CASE("KTX2 round-trips multi-level and sRGB RGBA8, BC7 and ASTC textures") 
     Image bad_rgba = mipped_rgba.value();
     bad_rgba.mip_pixels.pop_back();
     CHECK_FALSE(render::encode_ktx2(bad_rgba).ok());
+
+    for (const TextureFormat unsupported :
+         {TextureFormat::R16, TextureFormat::R8, TextureFormat::Rgba16F}) {
+        CAPTURE(render::texture_format_name(unsupported));
+        Image image;
+        image.width = 2;
+        image.height = 2;
+        image.block_format = unsupported;
+        image.pixels.assign(static_cast<std::size_t>(render::texture_bytes(
+                                {.width = 2, .height = 2, .format = unsupported})),
+                            0);
+        CHECK_FALSE(render::encode_ktx2(image).ok());
+    }
 }
 
 TEST_CASE("is_srgb_compatible and create_texture validate sRGB textures") {

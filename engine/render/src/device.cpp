@@ -830,6 +830,17 @@ public:
         return detail::check_yuv_upload(yuv, it->second.desc, target);
     }
 
+    Result<void> convert_yuv_to_sampled(const YuvUpload& yuv, TextureId target) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("convert_yuv_to_sampled");
+        }
+        const auto it = textures_.find(target);
+        if (it == textures_.end()) {
+            return detail::unknown_texture(target);
+        }
+        return detail::check_yuv_upload(yuv, it->second.desc, target, false);
+    }
+
     void destroy_texture(TextureId texture) override { textures_.erase(texture); }
 
     Result<ShaderId> create_shader(const CompiledShader& shader) override {

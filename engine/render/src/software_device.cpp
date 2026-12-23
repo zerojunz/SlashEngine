@@ -416,6 +416,48 @@ public:
         return {};
     }
 
+    Result<void> convert_yuv_to_sampled(const YuvUpload& yuv, TextureId target) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("convert_yuv_to_sampled");
+        }
+        const auto it = textures_.find(target);
+        if (it == textures_.end()) {
+            return detail::unknown_texture(target);
+        }
+        if (auto checked = detail::check_yuv_upload(yuv, it->second.desc, target, false);
+            !checked) {
+            return checked;
+        }
+        detail::yuv_to_rgba_cpu(yuv, it->second.mips.at(0));
+        const std::uint32_t levels = effective_mip_levels(it->second.desc);
+        if (levels > 1U) {
+            const MipMode mode = it->second.desc.srgb ? MipMode::Srgb : MipMode::Linear;
+            auto chain = generate_mip_chain(
+                it->second.mips.at(0),
+                {.mode = mode, .premultiply_alpha = false, .max_levels = levels});
+            if (!chain) {
+                return chain.error();
+            }
+            std::size_t offset = 0;
+            for (std::uint32_t level = 1; level < levels; ++level) {
+                const auto [w, h] = mip_size(it->second.desc.width, it->second.desc.height, level);
+                const std::size_t bytes = texture_mip_bytes(TextureFormat::Rgba8, w, h);
+                Image& mip = it->second.mips.at(level);
+                mip.width = w;
+                mip.height = h;
+                mip.pixels.assign(chain.value().begin() + static_cast<std::ptrdiff_t>(offset),
+                                  chain.value().begin() +
+                                      static_cast<std::ptrdiff_t>(offset + bytes));
+                offset += bytes;
+            }
+        }
+        it->second.written = ++writes_;
+        if (radiance_key_ && radiance_key_->texture == target) {
+            radiance_key_.reset();
+        }
+        return {};
+    }
+
     static Result<std::vector<Image>> decode_mips(const TextureDesc& desc,
                                                   std::span<const std::uint8_t> texels) {
         const std::uint32_t levels = effective_mip_levels(desc);

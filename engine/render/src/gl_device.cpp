@@ -67,6 +67,7 @@ using GLchar = char;
 using GLubyte = unsigned char;
 using GLintptr = std::ptrdiff_t;
 using GLsizeiptr = std::ptrdiff_t;
+using GLint64 = std::int64_t;
 
 namespace gl {
 constexpr GLenum kNoError = 0;
@@ -91,7 +92,12 @@ constexpr GLenum kCullFace = 0x0B44;
 constexpr GLenum kDepthTest = 0x0B71;
 constexpr GLenum kDither = 0x0BD0;
 constexpr GLenum kBlend = 0x0BE2;
+constexpr GLenum kScissorBox = 0x0C10;
 constexpr GLenum kScissorTest = 0x0C11;
+constexpr GLenum kViewport = 0x0BA2;
+constexpr GLenum kUnpackRowLength = 0x0CF2;
+constexpr GLenum kUnpackSkipRows = 0x0CF3;
+constexpr GLenum kUnpackSkipPixels = 0x0CF4;
 constexpr GLenum kUnpackAlignment = 0x0CF5;
 constexpr GLenum kPackAlignment = 0x0D05;
 constexpr GLenum kMaxTextureSize = 0x0D33;
@@ -143,16 +149,27 @@ constexpr GLenum kTextureCompareFunc = 0x884D;
 constexpr GLenum kCompareRefToTexture = 0x884E;
 constexpr GLenum kStreamDraw = 0x88E0;
 constexpr GLenum kStaticDraw = 0x88E4;
+constexpr GLenum kActiveTexture = 0x84E0;
+constexpr GLenum kVertexArrayBinding = 0x85B5;
+constexpr GLenum kTextureBinding2D = 0x8069;
+constexpr GLenum kSamplerBinding = 0x8919;
 constexpr GLenum kUniformBuffer = 0x8A11;
+constexpr GLenum kUniformBufferBinding = 0x8A28;
+constexpr GLenum kUniformBufferStart = 0x8A29;
+constexpr GLenum kUniformBufferSize = 0x8A2A;
 constexpr GLenum kUniformBufferOffsetAlignment = 0x8A34;
 constexpr GLenum kFragmentShader = 0x8B30;
 constexpr GLenum kVertexShader = 0x8B31;
 constexpr GLenum kCompileStatus = 0x8B81;
 constexpr GLenum kLinkStatus = 0x8B82;
 constexpr GLenum kInfoLogLength = 0x8B84;
+constexpr GLenum kCurrentProgram = 0x8B8D;
+constexpr GLenum kDrawFramebufferBinding = 0x8CA6;
 constexpr GLenum kReadFramebuffer = 0x8CA8;
+constexpr GLenum kReadFramebufferBinding = 0x8CAA;
 constexpr GLenum kDepthComponent32f = 0x8CAC;
 constexpr GLenum kDrawFramebuffer = 0x8CA9;
+constexpr GLenum kFramebufferSrgb = 0x8DB9;
 constexpr GLenum kFramebufferComplete = 0x8CD5;
 constexpr GLenum kColorAttachment0 = 0x8CE0;
 constexpr GLenum kDepthAttachment = 0x8D00;
@@ -170,6 +187,7 @@ constexpr GLuint kInvalidIndex = 0xFFFFFFFF;
     X(ActiveTexture, active_texture, void, (GLenum))                                               \
     X(AttachShader, attach_shader, void, (GLuint, GLuint))                                         \
     X(BindBuffer, bind_buffer, void, (GLenum, GLuint))                                             \
+    X(BindBufferBase, bind_buffer_base, void, (GLenum, GLuint, GLuint))                            \
     X(BindBufferRange, bind_buffer_range, void, (GLenum, GLuint, GLuint, GLintptr, GLsizeiptr))    \
     X(BindFramebuffer, bind_framebuffer, void, (GLenum, GLuint))                                   \
     X(BindRenderbuffer, bind_renderbuffer, void, (GLenum, GLuint))                                 \
@@ -223,6 +241,8 @@ constexpr GLuint kInvalidIndex = 0xFFFFFFFF;
     X(GenVertexArrays, gen_vertex_arrays, void, (GLsizei, GLuint*))                                \
     X(GetError, get_error, GLenum, ())                                                             \
     X(GetFloatv, get_floatv, void, (GLenum, GLfloat*))                                             \
+    X(GetInteger64i_v, get_integer64i_v, void, (GLenum, GLuint, GLint64*))                         \
+    X(GetIntegeri_v, get_integeri_v, void, (GLenum, GLuint, GLint*))                               \
     X(GetIntegerv, get_integerv, void, (GLenum, GLint*))                                           \
     X(GetProgramInfoLog, get_program_info_log, void, (GLuint, GLsizei, GLsizei*, GLchar*))         \
     X(GetProgramiv, get_programiv, void, (GLuint, GLenum, GLint*))                                 \
@@ -702,12 +722,8 @@ public:
             radiance_.key.reset();
         }
         make_current();
+        const UnpackGuard unpack(gl_, true);
         gl_.bind_texture(gl::kTexture2D, it->second.gl);
-        const bool packed_red =
-            it->second.stored == TextureFormat::R8 || it->second.stored == TextureFormat::R16;
-        if (packed_red) {
-            gl_.pixel_storei(gl::kUnpackAlignment, 1);
-        }
         const std::uint32_t levels = effective_mip_levels(desc);
         std::size_t offset = 0;
         for (std::uint32_t level = 0; level < levels; ++level) {
@@ -726,9 +742,6 @@ public:
                                      texels.data() + offset);
             }
             offset += level_bytes;
-        }
-        if (packed_red) {
-            gl_.pixel_storei(gl::kUnpackAlignment, 4);
         }
         return check_errors("updating a texture");
     }
@@ -757,41 +770,202 @@ public:
             radiance_.key.reset();
         }
         make_current();
+        const UnpackGuard unpack(gl_, true);
         gl_.bind_texture(gl::kTexture2D, it->second.gl);
-        const bool packed_red =
-            it->second.stored == TextureFormat::R8 || it->second.stored == TextureFormat::R16;
-        if (packed_red) {
-            gl_.pixel_storei(gl::kUnpackAlignment, 1);
-        }
         gl_.tex_sub_image_2d(gl::kTexture2D, 0, static_cast<GLint>(x), static_cast<GLint>(y),
                              static_cast<GLsizei>(width), static_cast<GLsizei>(height),
                              pixel_format(it->second.stored), texel_type(it->second.stored),
                              texels.data());
-        if (packed_red) {
-            gl_.pixel_storei(gl::kUnpackAlignment, 4);
-        }
         return check_errors("updating a texture region");
     }
 
+    struct UnpackGuard {
+        const Gl& gl;
+        GLint alignment = 4;
+        GLint row_length = 0;
+        GLint skip_rows = 0;
+        GLint skip_pixels = 0;
+
+        explicit UnpackGuard(const Gl& gl_in, bool force_tight) : gl(gl_in) {
+            gl.get_integerv(gl::kUnpackAlignment, &alignment);
+            gl.get_integerv(gl::kUnpackRowLength, &row_length);
+            gl.get_integerv(gl::kUnpackSkipRows, &skip_rows);
+            gl.get_integerv(gl::kUnpackSkipPixels, &skip_pixels);
+            if (force_tight) {
+                gl.pixel_storei(gl::kUnpackAlignment, 1);
+                gl.pixel_storei(gl::kUnpackRowLength, 0);
+                gl.pixel_storei(gl::kUnpackSkipRows, 0);
+                gl.pixel_storei(gl::kUnpackSkipPixels, 0);
+            }
+        }
+        UnpackGuard(const UnpackGuard&) = delete;
+        UnpackGuard& operator=(const UnpackGuard&) = delete;
+        UnpackGuard(UnpackGuard&&) = delete;
+        UnpackGuard& operator=(UnpackGuard&&) = delete;
+        ~UnpackGuard() {
+            gl.pixel_storei(gl::kUnpackAlignment, alignment);
+            gl.pixel_storei(gl::kUnpackRowLength, row_length);
+            gl.pixel_storei(gl::kUnpackSkipRows, skip_rows);
+            gl.pixel_storei(gl::kUnpackSkipPixels, skip_pixels);
+        }
+    };
+
+    struct YuvStateGuard {
+        const Gl& gl;
+        bool desktop = false;
+        GLint read_fbo = 0;
+        GLint draw_fbo = 0;
+        GLint program = 0;
+        GLint vao = 0;
+        GLint active = 0;
+        std::array<GLint, 3> textures{};
+        std::array<GLint, 3> samplers{};
+        GLint ubo = 0;
+        GLint ubo_indexed = 0;
+        GLint64 ubo_start = 0;
+        GLint64 ubo_size = 0;
+        std::array<GLint, 4> viewport{};
+        std::array<GLint, 4> scissor_box{};
+        GLboolean scissor = 0;
+        GLboolean blend = 0;
+        GLboolean depth = 0;
+        GLboolean cull = 0;
+        GLboolean fb_srgb = 0;
+        UnpackGuard unpack;
+
+        YuvStateGuard(const Gl& gl_in, bool is_desktop)
+            : gl(gl_in), desktop(is_desktop), unpack(gl_in, true) {
+            gl.get_integerv(gl::kReadFramebufferBinding, &read_fbo);
+            gl.get_integerv(gl::kDrawFramebufferBinding, &draw_fbo);
+            gl.get_integerv(gl::kCurrentProgram, &program);
+            gl.get_integerv(gl::kVertexArrayBinding, &vao);
+            gl.get_integerv(gl::kActiveTexture, &active);
+            for (std::size_t unit = 0; unit < 3; ++unit) {
+                gl.active_texture(gl::kTexture0 + static_cast<GLenum>(unit));
+                gl.get_integerv(gl::kTextureBinding2D, &textures.at(unit));
+                gl.get_integerv(gl::kSamplerBinding, &samplers.at(unit));
+            }
+            gl.get_integerv(gl::kUniformBufferBinding, &ubo);
+            gl.get_integeri_v(gl::kUniformBufferBinding, kYuvBinding, &ubo_indexed);
+            gl.get_integer64i_v(gl::kUniformBufferStart, kYuvBinding, &ubo_start);
+            gl.get_integer64i_v(gl::kUniformBufferSize, kYuvBinding, &ubo_size);
+            gl.get_integerv(gl::kViewport, viewport.data());
+            gl.get_integerv(gl::kScissorBox, scissor_box.data());
+            scissor = gl.is_enabled(gl::kScissorTest);
+            blend = gl.is_enabled(gl::kBlend);
+            depth = gl.is_enabled(gl::kDepthTest);
+            cull = gl.is_enabled(gl::kCullFace);
+            if (desktop) {
+                fb_srgb = gl.is_enabled(gl::kFramebufferSrgb);
+            }
+        }
+        YuvStateGuard(const YuvStateGuard&) = delete;
+        YuvStateGuard& operator=(const YuvStateGuard&) = delete;
+        YuvStateGuard(YuvStateGuard&&) = delete;
+        YuvStateGuard& operator=(YuvStateGuard&&) = delete;
+        ~YuvStateGuard() {
+            for (std::size_t unit = 0; unit < 3; ++unit) {
+                gl.active_texture(gl::kTexture0 + static_cast<GLenum>(unit));
+                gl.bind_texture(gl::kTexture2D, static_cast<GLuint>(textures.at(unit)));
+                gl.bind_sampler(static_cast<GLuint>(unit), static_cast<GLuint>(samplers.at(unit)));
+            }
+            gl.active_texture(static_cast<GLenum>(active));
+            if (ubo_indexed != 0 && ubo_size > 0) {
+                gl.bind_buffer_range(
+                    gl::kUniformBuffer, kYuvBinding, static_cast<GLuint>(ubo_indexed),
+                    static_cast<GLintptr>(ubo_start), static_cast<GLsizeiptr>(ubo_size));
+            } else {
+                gl.bind_buffer_base(gl::kUniformBuffer, kYuvBinding,
+                                    static_cast<GLuint>(ubo_indexed));
+            }
+            gl.bind_buffer(gl::kUniformBuffer, static_cast<GLuint>(ubo));
+            gl.bind_vertex_array(static_cast<GLuint>(vao));
+            gl.use_program(static_cast<GLuint>(program));
+            gl.bind_framebuffer(gl::kReadFramebuffer, static_cast<GLuint>(read_fbo));
+            gl.bind_framebuffer(gl::kDrawFramebuffer, static_cast<GLuint>(draw_fbo));
+            gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            gl.scissor(scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3]);
+            if (scissor != 0) {
+                gl.enable(gl::kScissorTest);
+            } else {
+                gl.disable(gl::kScissorTest);
+            }
+            if (blend != 0) {
+                gl.enable(gl::kBlend);
+            } else {
+                gl.disable(gl::kBlend);
+            }
+            if (depth != 0) {
+                gl.enable(gl::kDepthTest);
+            } else {
+                gl.disable(gl::kDepthTest);
+            }
+            if (cull != 0) {
+                gl.enable(gl::kCullFace);
+            } else {
+                gl.disable(gl::kCullFace);
+            }
+            if (desktop) {
+                if (fb_srgb != 0) {
+                    gl.enable(gl::kFramebufferSrgb);
+                } else {
+                    gl.disable(gl::kFramebufferSrgb);
+                }
+            }
+        }
+    };
+
     Result<void> convert_yuv_to_rgba(const YuvUpload& yuv, TextureId target) override {
+        return convert_yuv_impl(yuv, target, true);
+    }
+
+    Result<void> convert_yuv_to_sampled(const YuvUpload& yuv, TextureId target) override {
+        return convert_yuv_impl(yuv, target, false);
+    }
+
+    Result<void> convert_yuv_impl(const YuvUpload& yuv, TextureId target,
+                                  bool require_render_target) {
+        const std::string_view op =
+            require_render_target ? "convert_yuv_to_rgba" : "convert_yuv_to_sampled";
         if (in_frame_) {
-            return frame_in_progress("convert_yuv_to_rgba");
+            return frame_in_progress(op);
         }
         const auto it = textures_.find(target);
         if (it == textures_.end()) {
             return unknown_texture(target);
         }
         const TextureDesc& target_desc = it->second.desc;
-        if (auto checked = check_yuv_upload(yuv, target_desc, target); !checked) {
+        if (auto checked = check_yuv_upload(yuv, target_desc, target, require_render_target);
+            !checked) {
             return checked;
         }
         const TextureFormat plane_format = yuv.bits > 8 ? TextureFormat::R16 : TextureFormat::R8;
         if (!supports(plane_format)) {
-            Image image;
-            yuv_to_rgba_cpu(yuv, image);
-            return update_texture(target, image.pixels);
+            if (require_render_target) {
+                Image image;
+                yuv_to_rgba_cpu(yuv, image);
+                return update_texture(target, image.pixels);
+            }
+            Image level0;
+            yuv_to_rgba_cpu(yuv, level0);
+            const std::uint32_t levels = effective_mip_levels(target_desc);
+            if (levels <= 1U) {
+                return update_texture(target, level0.pixels);
+            }
+            const MipMode mode = target_desc.srgb ? MipMode::Srgb : MipMode::Linear;
+            auto chain = generate_mip_chain(
+                level0, {.mode = mode, .premultiply_alpha = false, .max_levels = levels});
+            if (!chain) {
+                return chain.error();
+            }
+            std::vector<std::uint8_t> combined;
+            combined.reserve(level0.pixels.size() + chain.value().size());
+            combined.insert(combined.end(), level0.pixels.begin(), level0.pixels.end());
+            combined.insert(combined.end(), chain.value().begin(), chain.value().end());
+            return update_texture(target, combined);
         }
         make_current();
+        const YuvStateGuard guard(gl_, api_ == GlApi::Desktop);
         if (yuv_program_ == 0) {
             auto program = link(shaders::kYuvToRgbaVertexGlsl, shaders::kYuvToRgbaFragmentGlsl,
                                 kYuvSamplerNames, "the YUV conversion shader");
@@ -822,6 +996,7 @@ public:
                 }
                 plane = {.gl = 0, .width = w, .height = h, .format = plane_format};
                 gl_.gen_textures(1, &plane.gl);
+                gl_.active_texture(gl::kTexture0);
                 gl_.bind_texture(gl::kTexture2D, plane.gl);
                 gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMinFilter,
                                    static_cast<GLint>(gl::kLinear));
@@ -831,31 +1006,11 @@ public:
                                    static_cast<GLint>(gl::kClampToEdge));
                 gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapT,
                                    static_cast<GLint>(gl::kClampToEdge));
-                gl_.pixel_storei(gl::kUnpackAlignment, 1);
                 gl_.tex_image_2d(gl::kTexture2D, 0, static_cast<GLint>(internal),
                                  static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, gl::kRed,
                                  type, nullptr);
             }
         }
-
-        GLint prev_fbo = 0;
-        std::array<GLint, 4> prev_viewport{};
-        GLint prev_program = 0;
-        GLint prev_vao = 0;
-        GLint prev_active = 0;
-        GLint prev_unpack = 4;
-        gl_.get_integerv(0x8CA6, &prev_fbo);
-        gl_.get_integerv(0x0BA2, prev_viewport.data());
-        gl_.get_integerv(0x8B8D, &prev_program);
-        gl_.get_integerv(0x85B5, &prev_vao);
-        gl_.get_integerv(0x84E0, &prev_active);
-        gl_.get_integerv(gl::kUnpackAlignment, &prev_unpack);
-        const GLboolean prev_scissor = gl_.is_enabled(gl::kScissorTest);
-        const GLboolean prev_blend = gl_.is_enabled(gl::kBlend);
-        const GLboolean prev_depth = gl_.is_enabled(gl::kDepthTest);
-        const GLboolean prev_cull = gl_.is_enabled(gl::kCullFace);
-
-        gl_.pixel_storei(gl::kUnpackAlignment, 1);
         for (std::size_t i = 0; i < plane_count; ++i) {
             const YuvPlane& plane = yuv_planes_.at(i);
             const std::ptrdiff_t stride = i == 0 ? yuv.strides[0] : yuv.strides[1];
@@ -870,9 +1025,8 @@ public:
             gl_.tex_sub_image_2d(gl::kTexture2D, 0, 0, 0, static_cast<GLsizei>(plane.width),
                                  static_cast<GLsizei>(plane.height), gl::kRed, type, data);
         }
-        gl_.pixel_storei(gl::kUnpackAlignment, prev_unpack);
 
-        const YuvUniforms uniforms = yuv_uniforms(yuv);
+        const YuvUniforms uniforms = yuv_uniforms(yuv, target_desc.srgb);
         gl_.bind_buffer(gl::kUniformBuffer, yuv_uniform_buffer_);
         gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(sizeof(uniforms)), &uniforms,
                         gl::kStreamDraw);
@@ -884,6 +1038,13 @@ public:
         gl_.disable(gl::kBlend);
         gl_.disable(gl::kDepthTest);
         gl_.disable(gl::kCullFace);
+        if (api_ == GlApi::Desktop) {
+            if (target_desc.srgb) {
+                gl_.enable(gl::kFramebufferSrgb);
+            } else {
+                gl_.disable(gl::kFramebufferSrgb);
+            }
+        }
         gl_.use_program(yuv_program_);
         gl_.bind_vertex_array(yuv_vertex_array_);
         gl_.bind_buffer_range(gl::kUniformBuffer, kYuvBinding, yuv_uniform_buffer_, 0,
@@ -898,27 +1059,11 @@ public:
             gl_.bind_sampler(static_cast<GLuint>(unit), unit == 0 ? y_sampler : c_sampler);
         }
         gl_.draw_arrays(gl::kTriangles, 0, 3);
-        for (std::size_t unit = 0; unit < 3; ++unit) {
-            gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(unit));
-            gl_.bind_texture(gl::kTexture2D, 0);
-            gl_.bind_sampler(static_cast<GLuint>(unit), 0);
-        }
-        gl_.active_texture(static_cast<GLenum>(prev_active));
-        gl_.bind_vertex_array(static_cast<GLuint>(prev_vao));
-        gl_.use_program(static_cast<GLuint>(prev_program));
-        gl_.bind_framebuffer(gl::kFramebuffer, static_cast<GLuint>(prev_fbo));
-        gl_.viewport(prev_viewport[0], prev_viewport[1], prev_viewport[2], prev_viewport[3]);
-        if (prev_scissor != 0) {
-            gl_.enable(gl::kScissorTest);
-        }
-        if (prev_blend != 0) {
-            gl_.enable(gl::kBlend);
-        }
-        if (prev_depth != 0) {
-            gl_.enable(gl::kDepthTest);
-        }
-        if (prev_cull != 0) {
-            gl_.enable(gl::kCullFace);
+        if (effective_mip_levels(target_desc) > 1U) {
+            gl_.active_texture(gl::kTexture0);
+            gl_.bind_texture(gl::kTexture2D, it->second.gl);
+            gl_.bind_sampler(0, 0);
+            gl_.generate_mipmap(gl::kTexture2D);
         }
         if (radiance_.key && radiance_.key->texture == target) {
             radiance_.key.reset();
@@ -1959,11 +2104,7 @@ private:
         } else if (desc.format == TextureFormat::R16) {
             internal = gl::kR16;
         }
-        const bool packed_red =
-            desc.format == TextureFormat::R8 || desc.format == TextureFormat::R16;
-        if (packed_red) {
-            gl_.pixel_storei(gl::kUnpackAlignment, 1);
-        }
+        const UnpackGuard unpack(gl_, true);
         std::size_t offset = 0;
         for (std::uint32_t level = 0; level < levels; ++level) {
             const auto [w, h] = mip_size(desc.width, desc.height, level);
@@ -1981,9 +2122,6 @@ private:
                                  texels.data() + offset);
             }
             offset += level_bytes;
-        }
-        if (packed_red) {
-            gl_.pixel_storei(gl::kUnpackAlignment, 4);
         }
         if (auto checked = check_errors("creating a " + std::to_string(desc.width) + "x" +
                                         std::to_string(desc.height) + " texture");

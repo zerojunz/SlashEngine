@@ -489,6 +489,12 @@ Result<void> ensure_pixels(Image& image) {
 }
 
 Result<std::string> encode_ktx2(const Image& image) {
+    if (image.block_format != TextureFormat::Rgba8 && image.block_format != TextureFormat::Bc7 &&
+        image.block_format != TextureFormat::Astc4x4) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "KTX2 encoding only supports RGBA8, BC7 and ASTC 4x4, not " +
+                              std::string(texture_format_name(image.block_format)));
+    }
     const bool compressed = is_compressed(image.block_format);
     const std::uint32_t level_count = image.mip_levels == 0 ? 1U : image.mip_levels;
     const TextureDesc desc{.width = image.width,

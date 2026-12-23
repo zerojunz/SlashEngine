@@ -47,6 +47,8 @@ constexpr std::size_t kDecodeRingCapacity = 4;
 constexpr std::size_t kMaxPoolWorkers = 2;
 constexpr auto kTickWaitBudget = std::chrono::milliseconds(8);
 
+std::atomic<std::uint64_t> g_next_player_generation{1};
+
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
 constexpr bool kCanUseThreads = false;
 #else
@@ -1072,6 +1074,7 @@ struct Player {
     mutable render::Image image;
     mutable std::uint64_t image_version = 0;
     std::size_t frame = kNoFrame;
+    std::uint64_t generation = g_next_player_generation.fetch_add(1, std::memory_order_relaxed);
     std::uint64_t version = 0;
     std::uint64_t seek_serial = 0;
     double last_written_position = 0.0;
@@ -1533,6 +1536,7 @@ Shown shown(const world::World& world, std::string_view entity, bool materialize
     }
     return {.image = image,
             .yuv = has_frame ? &player.yuv : nullptr,
+            .generation = player.generation,
             .version = player.version,
             .frame = has_frame ? player.frame : 0,
             .error = player.error,

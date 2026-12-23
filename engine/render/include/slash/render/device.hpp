@@ -515,10 +515,15 @@ public:
     [[nodiscard]] virtual Result<void>
     update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y, std::uint32_t width,
                           std::uint32_t height, std::span<const std::uint8_t> texels) = 0;
-    [[nodiscard]] virtual Result<void> convert_yuv_to_rgba(const YuvUpload& yuv, TextureId target) {
-        Image image;
-        detail::yuv_to_rgba_cpu(yuv, image);
-        return update_texture(target, image.pixels);
+    [[nodiscard]] virtual Result<void> convert_yuv_to_rgba(const YuvUpload& /*yuv*/,
+                                                           TextureId /*target*/) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "YUV conversion is not supported on this device");
+    }
+    [[nodiscard]] virtual Result<void> convert_yuv_to_sampled(const YuvUpload& /*yuv*/,
+                                                              TextureId /*target*/) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "YUV conversion is not supported on this device");
     }
     virtual void destroy_texture(TextureId texture) = 0;
 

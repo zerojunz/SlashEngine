@@ -208,6 +208,7 @@ private:
         asset::Handle<render::Image> image;
         const render::Image* builtin = nullptr;
         std::string path;
+        std::uint64_t video_generation = 0;
         std::uint64_t video_version = 0;
         std::uint64_t assets_revision = 0;
         render::TextureId id = render::TextureId::None;

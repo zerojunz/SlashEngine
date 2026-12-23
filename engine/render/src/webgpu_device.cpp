@@ -744,6 +744,18 @@ public:
         if (yuv_uniforms_layout_ != nullptr) {
             wgpuBindGroupLayoutRelease(yuv_uniforms_layout_);
         }
+        if (yuv_mip_pipeline_layout_ != nullptr) {
+            wgpuPipelineLayoutRelease(yuv_mip_pipeline_layout_);
+        }
+        for (const auto& [format, pipeline] : yuv_mip_pipelines_) {
+            wgpuRenderPipelineRelease(pipeline);
+        }
+        if (yuv_mip_module_ != nullptr) {
+            wgpuShaderModuleRelease(yuv_mip_module_);
+        }
+        if (yuv_mip_layout_ != nullptr) {
+            wgpuBindGroupLayoutRelease(yuv_mip_layout_);
+        }
         release_uniform_groups();
         if (cluster_group_ != nullptr) {
             wgpuBindGroupRelease(cluster_group_);
@@ -941,7 +953,8 @@ public:
             }
         }
         const auto id = static_cast<TextureId>(next_texture_++);
-        textures_[id] = Texture{.gpu = gpu, .desc = desc, .stored = stored};
+        textures_[id] =
+            Texture{.gpu = gpu, .desc = desc, .stored = stored, .renderable = desc.render_target};
         return id;
     }
 
@@ -997,22 +1010,76 @@ public:
     }
 
     Result<void> convert_yuv_to_rgba(const YuvUpload& yuv, TextureId target) override {
+        return convert_yuv_impl(yuv, target, true);
+    }
+
+    Result<void> convert_yuv_to_sampled(const YuvUpload& yuv, TextureId target) override {
+        return convert_yuv_impl(yuv, target, false);
+    }
+
+    Result<void> convert_yuv_impl(const YuvUpload& yuv, TextureId target,
+                                  bool require_render_target) {
+        const std::string_view op =
+            require_render_target ? "convert_yuv_to_rgba" : "convert_yuv_to_sampled";
         if (in_frame_) {
-            return frame_in_progress("convert_yuv_to_rgba");
+            return frame_in_progress(op);
         }
         const auto it = textures_.find(target);
         if (it == textures_.end()) {
             return unknown_texture(target);
         }
         const TextureDesc& target_desc = it->second.desc;
-        if (auto checked = check_yuv_upload(yuv, target_desc, target); !checked) {
+        if (auto checked = check_yuv_upload(yuv, target_desc, target, require_render_target);
+            !checked) {
             return checked;
         }
         const TextureFormat plane_format = yuv.bits > 8 ? TextureFormat::R16 : TextureFormat::R8;
         if (!supports(plane_format)) {
-            Image image;
-            yuv_to_rgba_cpu(yuv, image);
-            return update_texture(target, image.pixels);
+            if (require_render_target) {
+                Image image;
+                yuv_to_rgba_cpu(yuv, image);
+                return update_texture(target, image.pixels);
+            }
+            Image level0;
+            yuv_to_rgba_cpu(yuv, level0);
+            const std::uint32_t levels = effective_mip_levels(target_desc);
+            if (levels <= 1U) {
+                return update_texture(target, level0.pixels);
+            }
+            const MipMode mode = target_desc.srgb ? MipMode::Srgb : MipMode::Linear;
+            auto chain = generate_mip_chain(
+                level0, {.mode = mode, .premultiply_alpha = false, .max_levels = levels});
+            if (!chain) {
+                return chain.error();
+            }
+            std::vector<std::uint8_t> combined;
+            combined.reserve(level0.pixels.size() + chain.value().size());
+            combined.insert(combined.end(), level0.pixels.begin(), level0.pixels.end());
+            combined.insert(combined.end(), chain.value().begin(), chain.value().end());
+            return update_texture(target, combined);
+        }
+        const WGPUTextureFormat target_wgpu_format =
+            gpu_format(target_desc.format, target_desc.srgb);
+        const std::uint32_t target_levels = effective_mip_levels(target_desc);
+        if (!it->second.renderable) {
+            forget_texture_groups(it->second.gpu.view);
+            destroy_gpu_texture(it->second.gpu);
+            TextureDesc renderable_desc = target_desc;
+            renderable_desc.render_target = true;
+            it->second.gpu = create_gpu_texture(renderable_desc, it->second.stored);
+            it->second.renderable = true;
+        }
+        auto pipeline = yuv_pipeline_for(target_wgpu_format);
+        if (!pipeline) {
+            return pipeline.error();
+        }
+        WGPURenderPipeline mip_pipeline = nullptr;
+        if (target_levels > 1U) {
+            auto made_mip = yuv_mip_pipeline_for(target_wgpu_format);
+            if (!made_mip) {
+                return made_mip.error();
+            }
+            mip_pipeline = made_mip.value();
         }
         const YuvPlaneSize chroma = yuv_chroma_size(yuv);
         const std::size_t plane_count = yuv.monochrome ? 1U : 3U;
@@ -1048,9 +1115,8 @@ public:
             const WGPUExtent3D extent{.width = w, .height = h, .depthOrArrayLayers = 1};
             wgpuQueueWriteTexture(queue_, &destination, data, row_bytes * h, &layout, &extent);
         }
-        const detail::YuvUniforms uniforms = detail::yuv_uniforms(yuv);
+        const detail::YuvUniforms uniforms = detail::yuv_uniforms(yuv, target_desc.srgb);
         wgpuQueueWriteBuffer(queue_, yuv_uniform_buffer_, 0, &uniforms, sizeof(uniforms));
-        WGPURenderPipeline pipeline = yuv_pipeline_for(gpu_format(target_desc.format, false));
         WGPUSampler y_sampler = sampler_for({.filter = Filter::Nearest, .repeat = false});
         WGPUSampler c_sampler = sampler_for({.filter = yuv.chroma_filter, .repeat = false});
         const std::array<WGPUTextureView, 3> views{
@@ -1074,10 +1140,21 @@ public:
         const std::array uni_entries{uni_entry};
         WGPUBindGroup uni_group = bind_group(yuv_uniforms_layout_, uni_entries);
 
+        WGPUTextureViewDescriptor mip0_desc = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+        mip0_desc.format = target_wgpu_format;
+        mip0_desc.dimension = WGPUTextureViewDimension_2D;
+        mip0_desc.baseMipLevel = 0;
+        mip0_desc.mipLevelCount = 1;
+        mip0_desc.baseArrayLayer = 0;
+        mip0_desc.arrayLayerCount = 1;
+        WGPUTextureView level0_view =
+            target_levels > 1U ? wgpuTextureCreateView(it->second.gpu.texture, &mip0_desc)
+                               : it->second.gpu.view;
+
         WGPUCommandEncoderDescriptor enc_desc = WGPU_COMMAND_ENCODER_DESCRIPTOR_INIT;
         WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device_, &enc_desc);
         WGPURenderPassColorAttachment attachment = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        attachment.view = it->second.gpu.view;
+        attachment.view = level0_view;
         attachment.loadOp = WGPULoadOp_Clear;
         attachment.storeOp = WGPUStoreOp_Store;
         attachment.clearValue = {0.0, 0.0, 0.0, 1.0};
@@ -1085,22 +1162,72 @@ public:
         pass_desc.colorAttachmentCount = 1;
         pass_desc.colorAttachments = &attachment;
         WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &pass_desc);
-        wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+        wgpuRenderPassEncoderSetPipeline(pass, pipeline.value());
         wgpuRenderPassEncoderSetBindGroup(pass, 2, tex_group, 0, nullptr);
         wgpuRenderPassEncoderSetBindGroup(pass, 3, uni_group, 0, nullptr);
         wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
         wgpuRenderPassEncoderEnd(pass);
         wgpuRenderPassEncoderRelease(pass);
+
+        std::vector<WGPUTextureView> mip_views;
+        std::vector<WGPUBindGroup> mip_groups;
+        if (target_levels > 1U) {
+            mip_views.reserve(target_levels);
+            mip_groups.reserve(target_levels - 1U);
+            mip_views.push_back(level0_view);
+            WGPUSampler linear_sampler = sampler_for({.filter = Filter::Linear, .repeat = false});
+            for (std::uint32_t level = 1; level < target_levels; ++level) {
+                WGPUTextureViewDescriptor dst_desc = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+                dst_desc.format = target_wgpu_format;
+                dst_desc.dimension = WGPUTextureViewDimension_2D;
+                dst_desc.baseMipLevel = level;
+                dst_desc.mipLevelCount = 1;
+                dst_desc.baseArrayLayer = 0;
+                dst_desc.arrayLayerCount = 1;
+                WGPUTextureView dst_view = wgpuTextureCreateView(it->second.gpu.texture, &dst_desc);
+                mip_views.push_back(dst_view);
+                std::array<WGPUBindGroupEntry, 2> mip_entries{};
+                mip_entries[0] = WGPU_BIND_GROUP_ENTRY_INIT;
+                mip_entries[0].binding = 0;
+                mip_entries[0].textureView = mip_views.at(level - 1U);
+                mip_entries[1] = WGPU_BIND_GROUP_ENTRY_INIT;
+                mip_entries[1].binding = 1;
+                mip_entries[1].sampler = linear_sampler;
+                WGPUBindGroup mip_group = bind_group(yuv_mip_layout_, mip_entries);
+                mip_groups.push_back(mip_group);
+                WGPURenderPassColorAttachment mip_attach = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+                mip_attach.view = dst_view;
+                mip_attach.loadOp = WGPULoadOp_Clear;
+                mip_attach.storeOp = WGPUStoreOp_Store;
+                mip_attach.clearValue = {0.0, 0.0, 0.0, 1.0};
+                WGPURenderPassDescriptor mip_pass_desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+                mip_pass_desc.colorAttachmentCount = 1;
+                mip_pass_desc.colorAttachments = &mip_attach;
+                WGPURenderPassEncoder mip_pass =
+                    wgpuCommandEncoderBeginRenderPass(encoder, &mip_pass_desc);
+                wgpuRenderPassEncoderSetPipeline(mip_pass, mip_pipeline);
+                wgpuRenderPassEncoderSetBindGroup(mip_pass, 0, mip_group, 0, nullptr);
+                wgpuRenderPassEncoderDraw(mip_pass, 3, 1, 0, 0);
+                wgpuRenderPassEncoderEnd(mip_pass);
+                wgpuRenderPassEncoderRelease(mip_pass);
+            }
+        }
         WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(encoder, nullptr);
         wgpuCommandEncoderRelease(encoder);
         wgpuQueueSubmit(queue_, 1, &cmd);
         wgpuCommandBufferRelease(cmd);
         wgpuBindGroupRelease(tex_group);
         wgpuBindGroupRelease(uni_group);
+        for (WGPUBindGroup mip_group : mip_groups) {
+            wgpuBindGroupRelease(mip_group);
+        }
+        for (WGPUTextureView mip_view : mip_views) {
+            wgpuTextureViewRelease(mip_view);
+        }
         if (radiance_.key && radiance_.key->texture == target) {
             radiance_.key.reset();
         }
-        return reported_errors();
+        return can_wait_ ? scoped_errors() : reported_errors();
     }
 
     void destroy_texture(TextureId texture) override {
@@ -2877,6 +3004,7 @@ private:
         GpuTexture gpu;
         TextureDesc desc;
         TextureFormat stored = TextureFormat::Rgba8;
+        bool renderable = false;
     };
 
     using TextureBindings = std::array<std::pair<WGPUTextureView, WGPUSampler>,
@@ -9055,7 +9183,7 @@ private:
     WGPUBindGroupLayout mesh_instances_layout_ = nullptr;
     WGPUBindGroupLayout shadow_vertex_layout_ = nullptr;
     WGPUBindGroupLayout shadow_fragment_layout_ = nullptr;
-    WGPURenderPipeline yuv_pipeline_for(WGPUTextureFormat format) {
+    Result<WGPURenderPipeline> yuv_pipeline_for(WGPUTextureFormat format) {
         for (const auto& [made, pipeline] : yuv_pipelines_) {
             if (made == format) {
                 return pipeline;
@@ -9076,7 +9204,89 @@ private:
         info.primitive.cullMode = WGPUCullMode_None;
         info.fragment = &fragment;
         WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+        if (can_wait_) {
+            if (auto errors = scoped_errors(); !errors) {
+                if (pipeline != nullptr) {
+                    wgpuRenderPipelineRelease(pipeline);
+                }
+                return errors.error();
+            }
+        }
+        if (pipeline == nullptr) {
+            return make_error(ErrorCode::PlatformFailure, "creating the YUV pipeline failed");
+        }
         yuv_pipelines_.emplace_back(format, pipeline);
+        return pipeline;
+    }
+
+    Result<WGPURenderPipeline> yuv_mip_pipeline_for(WGPUTextureFormat format) {
+        for (const auto& [made, pipeline] : yuv_mip_pipelines_) {
+            if (made == format) {
+                return pipeline;
+            }
+        }
+        if (yuv_mip_layout_ == nullptr) {
+            const std::array<WGPUBindGroupLayoutEntry, 2> entries{texture_entry(0),
+                                                                  sampler_entry(1)};
+            WGPUBindGroupLayoutDescriptor layout_desc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+            layout_desc.entryCount = entries.size();
+            layout_desc.entries = entries.data();
+            yuv_mip_layout_ = wgpuDeviceCreateBindGroupLayout(device_, &layout_desc);
+            WGPUPipelineLayoutDescriptor pipe_desc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+            pipe_desc.bindGroupLayoutCount = 1;
+            pipe_desc.bindGroupLayouts = &yuv_mip_layout_;
+            yuv_mip_pipeline_layout_ = wgpuDeviceCreatePipelineLayout(device_, &pipe_desc);
+        }
+        if (yuv_mip_module_ == nullptr) {
+            constexpr std::string_view kMipWgsl = R"wgsl(
+struct VsOut {
+    @builtin(position) pos : vec4<f32>,
+    @location(0) uv : vec2<f32>,
+}
+@vertex
+fn vs_main(@builtin(vertex_index) id : u32) -> VsOut {
+    let corner = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
+    var out : VsOut;
+    out.pos = vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+    out.uv = vec2<f32>(corner.x, 1.0 - corner.y);
+    return out;
+}
+@group(0) @binding(0) var src_tex : texture_2d<f32>;
+@group(0) @binding(1) var src_smp : sampler;
+@fragment
+fn fs_main(in : VsOut) -> @location(0) vec4<f32> {
+    return textureSampleLevel(src_tex, src_smp, in.uv, 0.0);
+}
+)wgsl";
+            yuv_mip_module_ = create_module(kMipWgsl);
+        }
+        WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+        color.format = format;
+        WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+        fragment.module = yuv_mip_module_;
+        fragment.entryPoint = text_view("fs_main");
+        fragment.targetCount = 1;
+        fragment.targets = &color;
+        WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        info.layout = yuv_mip_pipeline_layout_;
+        info.vertex.module = yuv_mip_module_;
+        info.vertex.entryPoint = text_view("vs_main");
+        info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+        info.primitive.cullMode = WGPUCullMode_None;
+        info.fragment = &fragment;
+        WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+        if (can_wait_) {
+            if (auto errors = scoped_errors(); !errors) {
+                if (pipeline != nullptr) {
+                    wgpuRenderPipelineRelease(pipeline);
+                }
+                return errors.error();
+            }
+        }
+        if (pipeline == nullptr) {
+            return make_error(ErrorCode::PlatformFailure, "creating the YUV mip pipeline failed");
+        }
+        yuv_mip_pipelines_.emplace_back(format, pipeline);
         return pipeline;
     }
 
@@ -9092,6 +9302,10 @@ private:
     WGPUPipelineLayout yuv_pipeline_layout_ = nullptr;
     WGPUBuffer yuv_uniform_buffer_ = nullptr;
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> yuv_pipelines_;
+    WGPUBindGroupLayout yuv_mip_layout_ = nullptr;
+    WGPUPipelineLayout yuv_mip_pipeline_layout_ = nullptr;
+    WGPUShaderModule yuv_mip_module_ = nullptr;
+    std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> yuv_mip_pipelines_;
     std::array<YuvPlane, 3> yuv_planes_{};
     std::vector<std::uint8_t> yuv_pack_;
     WGPUBindGroupLayout forward_textures_layout_ = nullptr;

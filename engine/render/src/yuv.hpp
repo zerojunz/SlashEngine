@@ -26,8 +26,8 @@ struct YuvPlaneSize {
 
 [[nodiscard]] YuvPlaneSize yuv_chroma_size(const YuvUpload& yuv) noexcept;
 [[nodiscard]] Result<void> check_yuv_upload(const YuvUpload& yuv, const TextureDesc& target_desc,
-                                            TextureId target);
-[[nodiscard]] YuvUniforms yuv_uniforms(const YuvUpload& yuv) noexcept;
+                                            TextureId target, bool require_render_target = true);
+[[nodiscard]] YuvUniforms yuv_uniforms(const YuvUpload& yuv, bool to_linear = false) noexcept;
 void pack_yuv_plane(const void* plane, std::ptrdiff_t stride, std::uint32_t width,
                     std::uint32_t height, std::size_t bpp, std::vector<std::uint8_t>& out);
 void yuv_to_rgba_cpu(const YuvUpload& yuv, Image& out);

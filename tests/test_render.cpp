@@ -2328,6 +2328,39 @@ TEST_CASE("convert_yuv_to_rgba validates arguments and matches CPU across backen
         short_c.strides[1] = 1;
         CHECK_FALSE(device->convert_yuv_to_rgba(short_c, target_rt.value()).ok());
 
+        auto target_5x5 = device->create_texture({.width = 5, .height = 5, .render_target = true});
+        REQUIRE(target_5x5.ok());
+        std::vector<std::uint8_t> y5(25, 128);
+        std::vector<std::uint8_t> c5(9, 128);
+        YuvUpload overflow_y;
+        overflow_y.width = 5;
+        overflow_y.height = 5;
+        overflow_y.planes[0] = y5.data();
+        overflow_y.planes[1] = c5.data();
+        overflow_y.planes[2] = c5.data();
+        overflow_y.strides[0] = std::numeric_limits<std::ptrdiff_t>::max();
+        overflow_y.strides[1] = 3;
+        CHECK_FALSE(device->convert_yuv_to_rgba(overflow_y, target_5x5.value()).ok());
+
+        YuvUpload overflow_c = overflow_y;
+        overflow_c.strides[0] = 5;
+        overflow_c.strides[1] = std::numeric_limits<std::ptrdiff_t>::max();
+        CHECK_FALSE(device->convert_yuv_to_rgba(overflow_c, target_5x5.value()).ok());
+        device->destroy_texture(target_5x5.value());
+
+        auto target_4x1 = device->create_texture({.width = 4, .height = 1, .render_target = true});
+        REQUIRE(target_4x1.ok());
+        std::vector<std::uint8_t> y_row{16, 100, 180, 235};
+        YuvUpload one_row;
+        one_row.width = 4;
+        one_row.height = 1;
+        one_row.monochrome = true;
+        one_row.planes[0] = y_row.data();
+        one_row.strides[0] = std::numeric_limits<std::ptrdiff_t>::max();
+        CHECK_MESSAGE(device->convert_yuv_to_rgba(one_row, target_4x1.value()).ok(),
+                      "single-row YUV frame with large stride should succeed");
+        device->destroy_texture(target_4x1.value());
+
         REQUIRE(device
                     ->begin_frame({.target = target_rt.value(),
                                    .clear = {0.0F, 0.0F, 0.0F, 1.0F},
@@ -2375,7 +2408,7 @@ TEST_CASE("convert_yuv_to_rgba validates arguments and matches CPU across backen
                     INFO("worst pixel=", (worst_i / 4U) % c.width, ",", (worst_i / 4U) / c.width,
                          " ch=", worst_i % 4U, " got=", int{got.value().pixels[worst_i]},
                          " exp=", int{expected.value().pixels[worst_i]});
-                    CHECK(max_diff <= 2);
+                    CHECK(max_diff <= 1);
                     ref_device->destroy_texture(ref_target.value());
                 } else {
                     for (std::size_t i = 3; i < got.value().pixels.size(); i += 4) {
@@ -2385,5 +2418,328 @@ TEST_CASE("convert_yuv_to_rgba validates arguments and matches CPU across backen
             }
             device->destroy_texture(target.value());
         }
+
+        if (device->backend() != slash::render::Backend::Null &&
+            device->backend() != slash::render::Backend::Software) {
+            for (const std::uint32_t dim : {5U, 6U}) {
+                CAPTURE(dim);
+                const std::uint32_t cw = (dim + 1U) / 2U;
+                const std::uint32_t ch = (dim + 1U) / 2U;
+                std::vector<std::uint8_t> y_ramp(std::size_t{dim} * dim);
+                std::vector<std::uint8_t> u_ramp(std::size_t{cw} * ch);
+                std::vector<std::uint8_t> v_ramp(std::size_t{cw} * ch);
+                for (std::uint32_t y = 0; y < dim; ++y) {
+                    for (std::uint32_t x = 0; x < dim; ++x) {
+                        y_ramp[(std::size_t{y} * dim) + x] =
+                            static_cast<std::uint8_t>((x * 255U) / (dim - 1U));
+                    }
+                }
+                for (std::uint32_t y = 0; y < ch; ++y) {
+                    for (std::uint32_t x = 0; x < cw; ++x) {
+                        u_ramp[(std::size_t{y} * cw) + x] =
+                            cw > 1U ? static_cast<std::uint8_t>((x * 255U) / (cw - 1U)) : 128;
+                        v_ramp[(std::size_t{y} * cw) + x] =
+                            ch > 1U ? static_cast<std::uint8_t>((y * 255U) / (ch - 1U)) : 128;
+                    }
+                }
+                YuvUpload ramp;
+                ramp.width = dim;
+                ramp.height = dim;
+                ramp.bits = 8;
+                ramp.ss_x = true;
+                ramp.ss_y = true;
+                ramp.full_range = true;
+                ramp.matrix = YuvMatrix::Identity;
+                ramp.chroma_filter = Filter::Linear;
+                ramp.planes[0] = y_ramp.data();
+                ramp.planes[1] = u_ramp.data();
+                ramp.planes[2] = v_ramp.data();
+                ramp.strides[0] = static_cast<std::ptrdiff_t>(dim);
+                ramp.strides[1] = static_cast<std::ptrdiff_t>(cw);
+                auto target =
+                    device->create_texture({.width = dim, .height = dim, .render_target = true});
+                REQUIRE(target.ok());
+                REQUIRE(device->convert_yuv_to_rgba(ramp, target.value()).ok());
+                auto got = device->read_texture(target.value());
+                REQUIRE(got.ok());
+                const auto sample_linear = [](const std::vector<std::uint8_t>& plane,
+                                              std::uint32_t w, std::uint32_t h, float px,
+                                              float py) {
+                    const float u = std::clamp(px - 0.5F, 0.0F, static_cast<float>(w - 1U));
+                    const float v = std::clamp(py - 0.5F, 0.0F, static_cast<float>(h - 1U));
+                    const auto x0 = static_cast<std::uint32_t>(std::floor(u));
+                    const auto y0 = static_cast<std::uint32_t>(std::floor(v));
+                    const std::uint32_t x1 = std::min(x0 + 1U, w - 1U);
+                    const std::uint32_t y1 = std::min(y0 + 1U, h - 1U);
+                    const float fx = u - static_cast<float>(x0);
+                    const float fy = v - static_cast<float>(y0);
+                    const float p00 = plane[(std::size_t{y0} * w) + x0];
+                    const float p10 = plane[(std::size_t{y0} * w) + x1];
+                    const float p01 = plane[(std::size_t{y1} * w) + x0];
+                    const float p11 = plane[(std::size_t{y1} * w) + x1];
+                    const float top = p00 + ((p10 - p00) * fx);
+                    const float bot = p01 + ((p11 - p01) * fx);
+                    return top + ((bot - top) * fy);
+                };
+                int max_diff = 0;
+                for (std::uint32_t y = 0; y < dim; ++y) {
+                    for (std::uint32_t x = 0; x < dim; ++x) {
+                        const float px = (static_cast<float>(x) + 0.5F) * 0.5F;
+                        const float py = (static_cast<float>(y) + 0.5F) * 0.5F;
+                        const int exp_r =
+                            static_cast<int>(std::lround(sample_linear(v_ramp, cw, ch, px, py)));
+                        const int exp_g = y_ramp[(std::size_t{y} * dim) + x];
+                        const int exp_b =
+                            static_cast<int>(std::lround(sample_linear(u_ramp, cw, ch, px, py)));
+                        const std::size_t at = ((std::size_t{y} * dim) + x) * 4U;
+                        max_diff =
+                            std::max(max_diff, std::abs(int{got.value().pixels[at]} - exp_r));
+                        max_diff =
+                            std::max(max_diff, std::abs(int{got.value().pixels[at + 1]} - exp_g));
+                        max_diff =
+                            std::max(max_diff, std::abs(int{got.value().pixels[at + 2]} - exp_b));
+                        CHECK(got.value().pixels[at + 3] == 255);
+                    }
+                }
+                CHECK(max_diff <= 1);
+                device->destroy_texture(target.value());
+            }
+        }
     }
 }
+
+TEST_CASE("RenderDevice default YUV conversion returns an error safely") {
+    struct StubDevice final : RenderDevice {
+        [[nodiscard]] slash::render::Backend backend() const override {
+            return slash::render::Backend::Null;
+        }
+        [[nodiscard]] bool supports(TextureFormat /*format*/) const override { return false; }
+        [[nodiscard]] slash::Result<TextureId>
+        create_texture(const TextureDesc& /*desc*/,
+                       std::span<const std::uint8_t> /*texels*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        [[nodiscard]] slash::Result<void>
+        update_texture(TextureId /*texture*/, std::span<const std::uint8_t> /*texels*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        [[nodiscard]] slash::Result<void>
+        update_texture_region(TextureId /*texture*/, std::uint32_t /*x*/, std::uint32_t /*y*/,
+                              std::uint32_t /*width*/, std::uint32_t /*height*/,
+                              std::span<const std::uint8_t> /*texels*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        void destroy_texture(TextureId /*texture*/) override {}
+        [[nodiscard]] slash::Result<slash::render::ShaderId>
+        create_shader(const slash::render::CompiledShader& /*shader*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        void destroy_shader(slash::render::ShaderId /*shader*/) override {}
+        [[nodiscard]] slash::Result<slash::render::ParticlesId>
+        create_particles(std::uint32_t /*amount*/, std::uint32_t /*trail*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        void destroy_particles(slash::render::ParticlesId /*particles*/) override {}
+        [[nodiscard]] slash::Result<void>
+        process_particle_chain(std::span<const slash::render::ParticleRun> /*chain*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_particles(slash::render::ParticlesId /*particles*/, TextureId /*texture*/,
+                       const slash::render::ParticleDraw& /*look*/,
+                       const Material& /*material*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        [[nodiscard]] slash::Result<std::vector<slash::render::Particle>>
+        read_particles(slash::render::ParticlesId /*particles*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        [[nodiscard]] slash::Result<slash::render::MeshId>
+        create_mesh(std::span<const slash::render::Vertex3D> /*vertices*/,
+                    std::span<const std::uint32_t> /*indices*/,
+                    std::span<const std::span<const std::uint32_t>> /*lods*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh(slash::render::MeshId /*mesh*/,
+                    std::span<const slash::render::Vertex3D> /*vertices*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh_indices(slash::render::MeshId /*mesh*/,
+                            std::span<const std::uint32_t> /*indices*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        void destroy_mesh(slash::render::MeshId /*mesh*/) override {}
+        [[nodiscard]] slash::Result<bool> begin_frame(const Frame& /*frame*/) override {
+            return false;
+        }
+        [[nodiscard]] slash::Result<void> draw(TextureId /*texture*/,
+                                               std::span<const Vertex2D> /*vertices*/,
+                                               const Material& /*material*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_mesh(slash::render::MeshId /*mesh*/, const Mat4& /*transform*/,
+                  const slash::render::Material3D& /*material*/, std::uint32_t /*layers*/,
+                  slash::render::ShadowCasting /*shadows*/, const std::optional<Mat4>& /*previous*/,
+                  std::uint32_t /*lod*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        [[nodiscard]] slash::Result<void> end_frame() override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        [[nodiscard]] slash::Result<Image> read_texture(TextureId /*texture*/) override {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
+        }
+        VsyncMode set_vsync(VsyncMode mode) override { return mode; }
+        [[nodiscard]] VsyncMode vsync() const override { return VsyncMode::Disabled; }
+        [[nodiscard]] slash::render::Stats stats() const override { return {}; }
+    };
+    StubDevice stub;
+    slash::render::YuvUpload malformed;
+    malformed.width = 4;
+    malformed.height = 4;
+    malformed.bits = 99;
+    malformed.planes[0] = nullptr;
+    malformed.strides[0] = -10;
+    CHECK_FALSE(stub.convert_yuv_to_rgba(malformed, TextureId::None).ok());
+    CHECK_FALSE(stub.convert_yuv_to_sampled(malformed, TextureId::None).ok());
+}
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("OpenGL convert_yuv_to_rgba ignores dirty unpack state and restores GL bindings") {
+    auto device = gl_device();
+    if (!device || device->backend() != slash::render::Backend::OpenGl) {
+        return;
+    }
+    using GLenum = unsigned int;
+    using GLuint = unsigned int;
+    using GLint = int;
+    using GLsizei = int;
+    auto load = [](const char* name) { return SDL_GL_GetProcAddress(name); };
+    const auto gl_gen_fbo = reinterpret_cast<void (*)(GLsizei, GLuint*)>(load("glGenFramebuffers"));
+    const auto gl_del_fbo =
+        reinterpret_cast<void (*)(GLsizei, const GLuint*)>(load("glDeleteFramebuffers"));
+    const auto gl_bind_fbo = reinterpret_cast<void (*)(GLenum, GLuint)>(load("glBindFramebuffer"));
+    const auto gl_gen_tex = reinterpret_cast<void (*)(GLsizei, GLuint*)>(load("glGenTextures"));
+    const auto gl_del_tex =
+        reinterpret_cast<void (*)(GLsizei, const GLuint*)>(load("glDeleteTextures"));
+    const auto gl_bind_tex = reinterpret_cast<void (*)(GLenum, GLuint)>(load("glBindTexture"));
+    const auto gl_gen_smp = reinterpret_cast<void (*)(GLsizei, GLuint*)>(load("glGenSamplers"));
+    const auto gl_del_smp =
+        reinterpret_cast<void (*)(GLsizei, const GLuint*)>(load("glDeleteSamplers"));
+    const auto gl_bind_smp = reinterpret_cast<void (*)(GLuint, GLuint)>(load("glBindSampler"));
+    const auto gl_active = reinterpret_cast<void (*)(GLenum)>(load("glActiveTexture"));
+    const auto gl_pixel_storei = reinterpret_cast<void (*)(GLenum, GLint)>(load("glPixelStorei"));
+    const auto gl_get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(load("glGetIntegerv"));
+    REQUIRE(gl_gen_fbo != nullptr);
+    REQUIRE(gl_bind_fbo != nullptr);
+    REQUIRE(gl_gen_tex != nullptr);
+    REQUIRE(gl_bind_tex != nullptr);
+    REQUIRE(gl_gen_smp != nullptr);
+    REQUIRE(gl_bind_smp != nullptr);
+    REQUIRE(gl_active != nullptr);
+    REQUIRE(gl_pixel_storei != nullptr);
+    REQUIRE(gl_get_int != nullptr);
+
+    constexpr GLenum kReadFbo = 0x8CA8;
+    constexpr GLenum kDrawFbo = 0x8CA9;
+    constexpr GLenum kReadFboBinding = 0x8CAA;
+    constexpr GLenum kDrawFboBinding = 0x8CA6;
+    constexpr GLenum kTexture2D = 0x0DE1;
+    constexpr GLenum kTextureBinding2D = 0x8069;
+    constexpr GLenum kSamplerBinding = 0x8919;
+    constexpr GLenum kTexture0 = 0x84C0;
+    constexpr GLenum kActiveTexture = 0x84E0;
+    constexpr GLenum kUnpackRowLength = 0x0CF2;
+    constexpr GLenum kUnpackSkipRows = 0x0CF3;
+    constexpr GLenum kUnpackSkipPixels = 0x0CF4;
+    constexpr GLenum kUnpackAlignment = 0x0CF5;
+
+    auto target = device->create_texture({.width = 3, .height = 3, .render_target = true});
+    REQUIRE(target.ok());
+
+    GLuint read_fbo = 0;
+    GLuint draw_fbo = 0;
+    GLuint tex = 0;
+    GLuint smp = 0;
+    gl_gen_fbo(1, &read_fbo);
+    gl_gen_fbo(1, &draw_fbo);
+    gl_gen_tex(1, &tex);
+    gl_gen_smp(1, &smp);
+
+    gl_bind_fbo(kReadFbo, read_fbo);
+    gl_bind_fbo(kDrawFbo, draw_fbo);
+    gl_active(kTexture0 + 1U);
+    gl_bind_tex(kTexture2D, tex);
+    gl_bind_smp(1U, smp);
+    gl_pixel_storei(kUnpackRowLength, 4);
+    gl_pixel_storei(kUnpackSkipRows, 1);
+    gl_pixel_storei(kUnpackSkipPixels, 1);
+    gl_pixel_storei(kUnpackAlignment, 8);
+
+    const std::array<std::uint8_t, 9> plane{10, 20, 30, 40, 50, 60, 70, 80, 90};
+    slash::render::YuvUpload upload;
+    upload.width = 3;
+    upload.height = 3;
+    upload.bits = 8;
+    upload.monochrome = true;
+    upload.full_range = true;
+    upload.matrix = slash::render::YuvMatrix::Bt709;
+    upload.chroma_filter = Filter::Nearest;
+    upload.planes[0] = plane.data();
+    upload.strides[0] = 3;
+    REQUIRE(device->convert_yuv_to_rgba(upload, target.value()).ok());
+
+    GLint got_read_fbo = -1;
+    GLint got_draw_fbo = -1;
+    GLint got_active = -1;
+    GLint got_tex = -1;
+    GLint got_smp = -1;
+    GLint got_row_len = -1;
+    GLint got_skip_rows = -1;
+    GLint got_skip_pixels = -1;
+    GLint got_align = -1;
+    gl_get_int(kReadFboBinding, &got_read_fbo);
+    gl_get_int(kDrawFboBinding, &got_draw_fbo);
+    gl_get_int(kActiveTexture, &got_active);
+    gl_get_int(kTextureBinding2D, &got_tex);
+    gl_get_int(kSamplerBinding, &got_smp);
+    gl_get_int(kUnpackRowLength, &got_row_len);
+    gl_get_int(kUnpackSkipRows, &got_skip_rows);
+    gl_get_int(kUnpackSkipPixels, &got_skip_pixels);
+    gl_get_int(kUnpackAlignment, &got_align);
+
+    CHECK(static_cast<GLuint>(got_read_fbo) == read_fbo);
+    CHECK(static_cast<GLuint>(got_draw_fbo) == draw_fbo);
+    CHECK(static_cast<GLenum>(got_active) == kTexture0 + 1U);
+    CHECK(static_cast<GLuint>(got_tex) == tex);
+    CHECK(static_cast<GLuint>(got_smp) == smp);
+    CHECK(got_row_len == 4);
+    CHECK(got_skip_rows == 1);
+    CHECK(got_skip_pixels == 1);
+    CHECK(got_align == 8);
+
+    gl_pixel_storei(kUnpackRowLength, 0);
+    gl_pixel_storei(kUnpackSkipRows, 0);
+    gl_pixel_storei(kUnpackSkipPixels, 0);
+    gl_pixel_storei(kUnpackAlignment, 4);
+    gl_bind_fbo(kReadFbo, 0);
+    gl_bind_fbo(kDrawFbo, 0);
+    gl_bind_tex(kTexture2D, 0);
+    gl_bind_smp(1U, 0);
+    gl_active(kTexture0);
+    gl_del_smp(1, &smp);
+    gl_del_tex(1, &tex);
+    gl_del_fbo(1, &read_fbo);
+    gl_del_fbo(1, &draw_fbo);
+
+    auto read = device->read_texture(target.value());
+    REQUIRE(read.ok());
+    for (std::size_t i = 0; i < plane.size(); ++i) {
+        CHECK(std::abs(int{read.value().pixels[i * 4U]} - int{plane.at(i)}) <= 1);
+    }
+    device->destroy_texture(target.value());
+}
+#endif

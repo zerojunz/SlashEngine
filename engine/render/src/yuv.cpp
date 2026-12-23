@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
 
 namespace slash::render::detail {
@@ -49,6 +50,19 @@ int sample_plane(const void* plane, std::ptrdiff_t stride, std::uint32_t x, std:
     return row[x];
 }
 
+bool plane_span_fits(std::uint32_t height, std::ptrdiff_t stride,
+                     std::ptrdiff_t row_bytes) noexcept {
+    if (stride < row_bytes) {
+        return false;
+    }
+    if (height <= 1U) {
+        return true;
+    }
+    const std::ptrdiff_t max_off = std::numeric_limits<std::ptrdiff_t>::max();
+    const auto rows_after_first = static_cast<std::ptrdiff_t>(height - 1U);
+    return stride <= (max_off - row_bytes) / rows_after_first;
+}
+
 }
 
 YuvPlaneSize yuv_chroma_size(const YuvUpload& yuv) noexcept {
@@ -57,7 +71,7 @@ YuvPlaneSize yuv_chroma_size(const YuvUpload& yuv) noexcept {
 }
 
 Result<void> check_yuv_upload(const YuvUpload& yuv, const TextureDesc& target_desc,
-                              TextureId target) {
+                              TextureId target, bool require_render_target) {
     if (target_desc.cubes > 0) {
         return make_error(ErrorCode::InvalidArgument,
                           "a reflection atlas can't receive a YUV conversion");
@@ -67,7 +81,7 @@ Result<void> check_yuv_upload(const YuvUpload& yuv, const TextureDesc& target_de
                           "YUV conversion target must be RGBA8, not " +
                               std::string(texture_format_name(target_desc.format)));
     }
-    if (!target_desc.render_target) {
+    if (require_render_target && !target_desc.render_target) {
         return make_error(ErrorCode::InvalidArgument,
                           "texture " + std::to_string(static_cast<std::uint32_t>(target)) +
                               " is not a render target; create it with render_target set");
@@ -100,6 +114,11 @@ Result<void> check_yuv_upload(const YuvUpload& yuv, const TextureDesc& target_de
                           "YUV luma stride " + std::to_string(yuv.strides[0]) +
                               " is smaller than row size " + std::to_string(y_row));
     }
+    if (!plane_span_fits(yuv.height, yuv.strides[0], y_row)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "YUV luma stride " + std::to_string(yuv.strides[0]) +
+                              " overflows plane offsets for height " + std::to_string(yuv.height));
+    }
     if (!yuv.monochrome) {
         if (yuv.planes[1] == nullptr || yuv.planes[2] == nullptr) {
             return make_error(ErrorCode::InvalidArgument, "YUV chroma plane is null");
@@ -114,11 +133,17 @@ Result<void> check_yuv_upload(const YuvUpload& yuv, const TextureDesc& target_de
                               "YUV chroma stride " + std::to_string(yuv.strides[1]) +
                                   " is smaller than row size " + std::to_string(c_row));
         }
+        if (!plane_span_fits(chroma.height, yuv.strides[1], c_row)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "YUV chroma stride " + std::to_string(yuv.strides[1]) +
+                                  " overflows plane offsets for height " +
+                                  std::to_string(chroma.height));
+        }
     }
     return {};
 }
 
-YuvUniforms yuv_uniforms(const YuvUpload& yuv) noexcept {
+YuvUniforms yuv_uniforms(const YuvUpload& yuv, bool to_linear) noexcept {
     const int extra = yuv.bits - 8;
     const auto max = static_cast<double>((1 << yuv.bits) - 1);
     const double sample_scale = yuv.bits > 8 ? 65535.0 : 255.0;
@@ -137,7 +162,7 @@ YuvUniforms yuv_uniforms(const YuvUpload& yuv) noexcept {
     YuvUniforms u{};
     u.inv_size = {inv_w, inv_h, inv_cw, inv_ch};
     u.chroma_params = {yuv.ss_x ? 0.5F : 1.0F, yuv.ss_y ? 0.5F : 1.0F,
-                       yuv.chroma_filter == Filter::Nearest ? 1.0F : 0.0F, 0.0F};
+                       yuv.chroma_filter == Filter::Nearest ? 1.0F : 0.0F, to_linear ? 1.0F : 0.0F};
 
     if (yuv.monochrome) {
         if (yuv.matrix == YuvMatrix::Identity) {

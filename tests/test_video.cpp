@@ -4171,3 +4171,498 @@ TEST_CASE("video: CanvasRenderer uses GPU YUV path without CPU to_rgba and match
         device->destroy_texture(target.value());
     }
 }
+
+TEST_CASE("video: GPU Polygon2D avoids null CPU image dereference with and without capture") {
+    struct MemoryFiles {
+        std::map<std::string, std::string> files;
+        [[nodiscard]] asset::FileSource source() const {
+            return {.read = [this](std::string_view name) -> Result<std::string> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return make_error(ErrorCode::NotFound, "missing file");
+                        }
+                        return it->second;
+                    },
+                    .stamp = [this](std::string_view name) -> std::optional<asset::FileStamp> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return std::nullopt;
+                        }
+                        return asset::FileStamp{.modified = 1, .size = it->second.size()};
+                    },
+                    .open = {}};
+        }
+    };
+
+    const render::Image frame = image_of(16, 16, [](std::uint32_t x, std::uint32_t y) {
+        return std::array<std::uint8_t, 3>{x < 8 ? std::uint8_t{220} : std::uint8_t{40},
+                                           y < 8 ? std::uint8_t{190} : std::uint8_t{60},
+                                           std::uint8_t{80}};
+    });
+    auto clip = video::encode_ivf(std::span<const render::Image>{&frame, 1}, 10);
+    REQUIRE(clip.ok());
+    const std::string bytes(reinterpret_cast<const char*>(clip.value().data()),
+                            clip.value().size());
+
+    const auto make_world = [&](std::shared_ptr<MemoryFiles>& files_out,
+                                std::shared_ptr<asset::Assets>& assets_out,
+                                std::shared_ptr<world::ComponentRegistry>& reg_out,
+                                std::unique_ptr<world::World>& world_out) {
+        files_out = std::make_shared<MemoryFiles>();
+        files_out->files["poly.ivf"] = bytes;
+        assets_out = std::make_shared<asset::Assets>(files_out->source());
+        reg_out = std::make_shared<world::ComponentRegistry>();
+        world::register_builtin_components(*reg_out);
+        world_out = std::make_unique<world::World>(*reg_out);
+        video::install(*world_out, *assets_out);
+        const auto e = world_out->create("tv");
+        REQUIRE(e.ok());
+        auto& v = world_out->ecs().emplace<world::Video>(e.value());
+        v.stream = "poly.ivf";
+        v.autoplay = true;
+        world_out->ecs().emplace<world::Transform2D>(e.value());
+        auto& poly = world_out->ecs().emplace<world::Polygon2D>(e.value());
+        poly.polygon = {{0.0F, 0.0F}, {16.0F, 0.0F}, {16.0F, 16.0F}, {0.0F, 16.0F}};
+        poly.texture = "video:tv";
+        world_out->step(0.016);
+    };
+
+    std::shared_ptr<MemoryFiles> ref_files;
+    std::shared_ptr<asset::Assets> ref_assets;
+    std::shared_ptr<world::ComponentRegistry> ref_reg;
+    std::unique_ptr<world::World> ref_world;
+    make_world(ref_files, ref_assets, ref_reg, ref_world);
+    auto soft = render::create_software_device();
+    auto soft_target = soft->create_texture(
+        {.width = 16, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(soft_target.ok());
+    canvas::CanvasRenderer soft_renderer(*soft, *ref_assets);
+    canvas::CanvasOptions soft_opts;
+    soft_opts.target = soft_target.value();
+    soft_opts.texture_filter = render::Filter::Nearest;
+    REQUIRE(soft_renderer.draw(*ref_world, soft_opts).ok());
+    auto soft_img = soft->read_texture(soft_target.value());
+    REQUIRE(soft_img.ok());
+
+    for (const auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        if (device->backend() == render::Backend::Software) {
+            continue;
+        }
+        for (const bool with_capture : {false, true}) {
+            CAPTURE(with_capture);
+            std::shared_ptr<MemoryFiles> files;
+            std::shared_ptr<asset::Assets> assets;
+            std::shared_ptr<world::ComponentRegistry> reg;
+            std::unique_ptr<world::World> world;
+            make_world(files, assets, reg, world);
+            auto target = device->create_texture({.width = 16,
+                                                  .height = 16,
+                                                  .filter = render::Filter::Nearest,
+                                                  .render_target = true});
+            REQUIRE(target.ok());
+            canvas::CanvasRenderer renderer(*device, *assets);
+            canvas::FrameContents contents;
+            canvas::CanvasOptions opts;
+            opts.target = target.value();
+            opts.texture_filter = render::Filter::Nearest;
+            opts.contents = with_capture ? &contents : nullptr;
+            REQUIRE(renderer.draw(*world, opts).ok());
+            if (device->supports(render::TextureFormat::R8)) {
+                CHECK(video::shown(*world, "tv", false).image == nullptr);
+            }
+            auto gpu_img = device->read_texture(target.value());
+            REQUIRE(gpu_img.ok());
+            bool any_nonzero = false;
+            for (std::size_t i = 0; i < gpu_img.value().pixels.size(); i += 4) {
+                if (gpu_img.value().pixels[i] != 0 || gpu_img.value().pixels[i + 1] != 0 ||
+                    gpu_img.value().pixels[i + 2] != 0) {
+                    any_nonzero = true;
+                    break;
+                }
+            }
+            CHECK(any_nonzero);
+            CHECK(largest_difference(gpu_img.value(), soft_img.value()) <= 2);
+            device->destroy_texture(target.value());
+        }
+    }
+}
+
+TEST_CASE(
+    "video: replacing player on same entity updates cached frame for equal and different sizes") {
+    struct MemoryFiles {
+        std::map<std::string, std::string> files;
+        [[nodiscard]] asset::FileSource source() const {
+            return {.read = [this](std::string_view name) -> Result<std::string> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return make_error(ErrorCode::NotFound, "missing file");
+                        }
+                        return it->second;
+                    },
+                    .stamp = [this](std::string_view name) -> std::optional<asset::FileStamp> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return std::nullopt;
+                        }
+                        return asset::FileStamp{.modified = 1, .size = it->second.size()};
+                    },
+                    .open = {}};
+        }
+    };
+
+    const render::Image red_16 = image_of(16, 16, [](std::uint32_t, std::uint32_t) {
+        return std::array<std::uint8_t, 3>{220, 30, 30};
+    });
+    const render::Image blue_24x8 = image_of(24, 8, [](std::uint32_t, std::uint32_t) {
+        return std::array<std::uint8_t, 3>{30, 60, 230};
+    });
+    const render::Image green_16 = image_of(16, 16, [](std::uint32_t, std::uint32_t) {
+        return std::array<std::uint8_t, 3>{30, 220, 40};
+    });
+    auto clip_red = video::encode_ivf(std::span<const render::Image>{&red_16, 1}, 10);
+    auto clip_blue = video::encode_ivf(std::span<const render::Image>{&blue_24x8, 1}, 10);
+    auto clip_green = video::encode_ivf(std::span<const render::Image>{&green_16, 1}, 10);
+    REQUIRE(clip_red.ok());
+    REQUIRE(clip_blue.ok());
+    REQUIRE(clip_green.ok());
+
+    const auto to_str = [](const std::vector<std::uint8_t>& v) {
+        return std::string(reinterpret_cast<const char*>(v.data()), v.size());
+    };
+    const auto files = std::make_shared<MemoryFiles>();
+    files->files["red.ivf"] = to_str(clip_red.value());
+    files->files["blue.ivf"] = to_str(clip_blue.value());
+    files->files["green.ivf"] = to_str(clip_green.value());
+
+    for (const auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        for (const std::string second_clip : {"blue.ivf", "green.ivf"}) {
+            CAPTURE(second_clip);
+            asset::Assets assets(files->source());
+            world::ComponentRegistry reg;
+            world::register_builtin_components(reg);
+            world::World world(reg);
+            video::install(world, assets);
+            const auto e = world.create("tv");
+            REQUIRE(e.ok());
+            auto& tr = world.ecs().emplace<world::Transform2D>(e.value());
+            tr.position = {12.0F, 8.0F};
+            auto& sp = world.ecs().emplace<world::Sprite2D>(e.value());
+            sp.texture = "video:tv";
+            sp.filter = "nearest";
+            auto& v1 = world.ecs().emplace<world::Video>(e.value());
+            v1.stream = "red.ivf";
+            v1.autoplay = true;
+            world.step(0.016);
+
+            auto target = device->create_texture({.width = 24,
+                                                  .height = 16,
+                                                  .filter = render::Filter::Nearest,
+                                                  .render_target = true});
+            REQUIRE(target.ok());
+            canvas::CanvasRenderer renderer(*device, assets);
+            canvas::CanvasOptions opts;
+            opts.target = target.value();
+            opts.texture_filter = render::Filter::Nearest;
+            REQUIRE(renderer.draw(world, opts).ok());
+            auto first_img = device->read_texture(target.value());
+            REQUIRE(first_img.ok());
+            const std::size_t mid = ((std::size_t{8} * 24) + 12) * 4;
+            CHECK(first_img.value().pixels[mid] > first_img.value().pixels[mid + 1]);
+            CHECK(first_img.value().pixels[mid] > first_img.value().pixels[mid + 2]);
+
+            const std::uint64_t gen1 = video::shown(world, "tv", false).generation;
+            world.ecs().remove<world::Video>(e.value());
+            world.step(0.016);
+            auto& v2 = world.ecs().emplace<world::Video>(e.value());
+            v2.stream = second_clip;
+            v2.autoplay = true;
+            world.step(0.016);
+            const std::uint64_t gen2 = video::shown(world, "tv", false).generation;
+            CHECK(gen2 > gen1);
+
+            REQUIRE(renderer.draw(world, opts).ok());
+            auto second_img = device->read_texture(target.value());
+            REQUIRE(second_img.ok());
+            if (second_clip == "blue.ivf") {
+                CHECK(second_img.value().pixels[mid + 2] > second_img.value().pixels[mid]);
+                CHECK(second_img.value().pixels[mid + 2] > second_img.value().pixels[mid + 1]);
+            } else {
+                CHECK(second_img.value().pixels[mid + 1] > second_img.value().pixels[mid]);
+                CHECK(second_img.value().pixels[mid + 1] > second_img.value().pixels[mid + 2]);
+            }
+            device->destroy_texture(target.value());
+        }
+    }
+}
+
+TEST_CASE("video: 3D Surface3D material preserves sRGB filtering and mipmaps on checkerboard") {
+    struct MemoryFiles {
+        std::map<std::string, std::string> files;
+        [[nodiscard]] asset::FileSource source() const {
+            return {.read = [this](std::string_view name) -> Result<std::string> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return make_error(ErrorCode::NotFound, "missing file");
+                        }
+                        return it->second;
+                    },
+                    .stamp = [this](std::string_view name) -> std::optional<asset::FileStamp> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return std::nullopt;
+                        }
+                        return asset::FileStamp{.modified = 1, .size = it->second.size()};
+                    },
+                    .open = {}};
+        }
+    };
+
+    const render::Image checker = image_of(64, 64, [](std::uint32_t x, std::uint32_t y) {
+        const bool white = (((x / 2U) + (y / 2U)) & 1U) == 0U;
+        const std::uint8_t c = white ? 255 : 0;
+        return std::array<std::uint8_t, 3>{c, c, c};
+    });
+    auto clip = video::encode_ivf(std::span<const render::Image>{&checker, 1}, 10);
+    REQUIRE(clip.ok());
+    const std::string ivf_bytes(reinterpret_cast<const char*>(clip.value().data()),
+                                clip.value().size());
+
+    auto ref_files = std::make_shared<MemoryFiles>();
+    ref_files->files["checker.ivf"] = ivf_bytes;
+    asset::Assets ref_assets(ref_files->source());
+    world::ComponentRegistry ref_reg;
+    world::register_builtin_components(ref_reg);
+    world::World ref_world(ref_reg);
+    video::install(ref_world, ref_assets);
+    const auto ref_tv = ref_world.create("tv");
+    REQUIRE(ref_tv.ok());
+    auto& ref_v = ref_world.ecs().emplace<world::Video>(ref_tv.value());
+    ref_v.stream = "checker.ivf";
+    ref_v.autoplay = true;
+    ref_world.step(0.016);
+    const video::Shown decoded = video::shown(ref_world, "tv", true);
+    REQUIRE(decoded.image != nullptr);
+    auto png = render::encode_png(*decoded.image);
+    REQUIRE(png.ok());
+
+    const auto render_box = [&](render::RenderDevice& device, const std::string& texture_path,
+                                const std::string& filter_name) -> Result<render::Image> {
+        auto files = std::make_shared<MemoryFiles>();
+        files->files["checker.ivf"] = ivf_bytes;
+        files->files["checker.png"] = png.value();
+        asset::Assets assets(files->source());
+        world::ComponentRegistry reg;
+        world::register_builtin_components(reg);
+        world::World world(reg);
+        video::install(world, assets);
+        const auto tv = world.create("tv");
+        if (!tv.ok()) {
+            return tv.error();
+        }
+        auto& v = world.ecs().emplace<world::Video>(tv.value());
+        v.stream = "checker.ivf";
+        v.autoplay = true;
+        auto& tv_tr = world.ecs().emplace<world::Transform2D>(tv.value());
+        tv_tr.position = {-2000.0F, -2000.0F};
+        auto& sp = world.ecs().emplace<world::Sprite2D>(tv.value());
+        sp.texture = "video:tv";
+        sp.visible = false;
+
+        const auto cam = world.create("cam");
+        if (!cam.ok()) {
+            return cam.error();
+        }
+        auto& cam_tr = world.ecs().emplace<world::Transform3D>(cam.value());
+        cam_tr.position = {0.0F, 0.0F, 3.0F};
+        auto& cam_c = world.ecs().emplace<world::Camera3D>(cam.value());
+        cam_c.current = true;
+        cam_c.fov = 45.0F;
+
+        const auto box = world.create("box");
+        if (!box.ok()) {
+            return box.error();
+        }
+        world.ecs().emplace<world::Transform3D>(box.value());
+        auto& geom = world.ecs().emplace<world::BoxGeometry>(box.value());
+        geom.size = {1.0F, 1.0F, 1.0F};
+        auto& surf = world.ecs().emplace<world::Surface3D>(box.value());
+        surf.shading = "unshaded";
+        surf.albedo_texture = texture_path;
+        surf.filter = filter_name;
+        world.step(0.016);
+
+        auto target = device.create_texture(
+            {.width = 64, .height = 64, .filter = render::Filter::Linear, .render_target = true});
+        if (!target.ok()) {
+            return target.error();
+        }
+        canvas::CanvasRenderer renderer(device, assets);
+        canvas::CanvasOptions opts;
+        opts.target = target.value();
+        opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+        auto drawn = renderer.draw(world, opts);
+        if (!drawn.ok()) {
+            device.destroy_texture(target.value());
+            return drawn.error();
+        }
+        auto img = device.read_texture(target.value());
+        device.destroy_texture(target.value());
+        return img;
+    };
+
+    for (const auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        for (const std::string filter_name : {"linear_with_mipmaps", "linear"}) {
+            CAPTURE(filter_name);
+            auto video_img = render_box(*device, "video:tv", filter_name);
+            auto png_img = render_box(*device, "checker.png", filter_name);
+            REQUIRE_MESSAGE(video_img.ok(), (video_img.ok() ? "" : video_img.error().message));
+            REQUIRE_MESSAGE(png_img.ok(), (png_img.ok() ? "" : png_img.error().message));
+            const int diff = largest_difference(video_img.value(), png_img.value());
+            const std::size_t center = ((std::size_t{32} * 64) + 32) * 4;
+            INFO("center video_r=", int{video_img.value().pixels[center]},
+                 " png_r=", int{png_img.value().pixels[center]}, " worst_diff=", diff);
+            CHECK(diff <= 4);
+        }
+    }
+}
+
+TEST_CASE("video: YUV GPU conversion matches video::to_rgba directly across format matrix") {
+    constexpr std::array<video::Matrix, 4> kMatrices{
+        video::Matrix::Bt709, video::Matrix::Bt601, video::Matrix::Bt2020, video::Matrix::Identity};
+    constexpr std::array<std::pair<bool, bool>, 3> kSubsamplings{
+        std::pair{true, true}, std::pair{true, false}, std::pair{false, false}};
+    constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 2> kDims{std::pair{7U, 5U},
+                                                                           std::pair{8U, 6U}};
+
+    const auto to_render_matrix = [](video::Matrix m) {
+        switch (m) {
+        case video::Matrix::Bt709:
+            return render::YuvMatrix::Bt709;
+        case video::Matrix::Bt601:
+            return render::YuvMatrix::Bt601;
+        case video::Matrix::Bt2020:
+            return render::YuvMatrix::Bt2020;
+        case video::Matrix::Identity:
+            return render::YuvMatrix::Identity;
+        }
+        return render::YuvMatrix::Bt709;
+    };
+
+    for (const auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        for (const video::Matrix matrix : kMatrices) {
+            for (const bool full_range : {false, true}) {
+                for (const bool monochrome : {false, true}) {
+                    for (const auto& [ss_x, ss_y] : kSubsamplings) {
+                        for (const int bits : {8, 10, 12}) {
+                            for (const auto& [width, height] : kDims) {
+                                const std::size_t bpp = bits > 8 ? 2U : 1U;
+                                const int extra = bits - 8;
+                                const int max_val = (1 << bits) - 1;
+                                const int y_lo = full_range ? 0 : (16 << extra);
+                                const int y_hi = full_range ? max_val : (235 << extra);
+                                const int c_lo = full_range ? 0 : (16 << extra);
+                                const int c_hi = full_range ? max_val : (240 << extra);
+                                const std::uint32_t cw = ss_x ? (width + 1U) / 2U : width;
+                                const std::uint32_t ch = ss_y ? (height + 1U) / 2U : height;
+                                const std::size_t y_stride = (std::size_t{width} * bpp) + 4U;
+                                const std::size_t c_stride =
+                                    monochrome ? 0U : ((std::size_t{cw} * bpp) + 2U);
+                                std::vector<std::uint8_t> y_buf(y_stride * height, 0xA5);
+                                std::vector<std::uint8_t> u_buf(c_stride * ch, 0x5A);
+                                std::vector<std::uint8_t> v_buf(c_stride * ch, 0x3C);
+                                const auto put = [&](std::vector<std::uint8_t>& buf,
+                                                     std::size_t stride, std::uint32_t x,
+                                                     std::uint32_t y, int val) {
+                                    const std::size_t at =
+                                        (std::size_t{y} * stride) + (std::size_t{x} * bpp);
+                                    if (bpp == 2U) {
+                                        const auto v =
+                                            static_cast<std::uint16_t>(std::clamp(val, 0, max_val));
+                                        buf[at] = static_cast<std::uint8_t>(v & 0xFFU);
+                                        buf[at + 1] = static_cast<std::uint8_t>((v >> 8U) & 0xFFU);
+                                    } else {
+                                        buf[at] =
+                                            static_cast<std::uint8_t>(std::clamp(val, 0, 255));
+                                    }
+                                };
+                                for (std::uint32_t y = 0; y < height; ++y) {
+                                    for (std::uint32_t x = 0; x < width; ++x) {
+                                        const int val =
+                                            y_lo + static_cast<int>(
+                                                       ((x * 37U + y * 53U) % 101U) *
+                                                       static_cast<unsigned>(y_hi - y_lo) / 100U);
+                                        put(y_buf, y_stride, x, y, val);
+                                    }
+                                }
+                                if (!monochrome) {
+                                    for (std::uint32_t y = 0; y < ch; ++y) {
+                                        for (std::uint32_t x = 0; x < cw; ++x) {
+                                            const int u_val =
+                                                c_lo +
+                                                static_cast<int>(
+                                                    ((x * 29U + y * 71U) % 101U) *
+                                                    static_cast<unsigned>(c_hi - c_lo) / 100U);
+                                            const int v_val =
+                                                c_lo +
+                                                static_cast<int>(
+                                                    ((x * 61U + y * 19U) % 101U) *
+                                                    static_cast<unsigned>(c_hi - c_lo) / 100U);
+                                            put(u_buf, c_stride, x, y, u_val);
+                                            put(v_buf, c_stride, x, y, v_val);
+                                        }
+                                    }
+                                }
+                                video::YuvPicture pic;
+                                pic.width = width;
+                                pic.height = height;
+                                pic.bits = bits;
+                                pic.ss_x = ss_x;
+                                pic.ss_y = ss_y;
+                                pic.monochrome = monochrome;
+                                pic.full_range = full_range;
+                                pic.matrix = matrix;
+                                pic.planes[0] = y_buf.data();
+                                pic.planes[1] = monochrome ? nullptr : u_buf.data();
+                                pic.planes[2] = monochrome ? nullptr : v_buf.data();
+                                pic.strides[0] = static_cast<std::ptrdiff_t>(y_stride);
+                                pic.strides[1] = static_cast<std::ptrdiff_t>(c_stride);
+                                render::Image expected;
+                                video::to_rgba(pic, expected);
+
+                                render::YuvUpload upload;
+                                upload.width = width;
+                                upload.height = height;
+                                upload.bits = bits;
+                                upload.ss_x = ss_x;
+                                upload.ss_y = ss_y;
+                                upload.monochrome = monochrome;
+                                upload.full_range = full_range;
+                                upload.matrix = to_render_matrix(matrix);
+                                upload.chroma_filter = render::Filter::Nearest;
+                                upload.planes[0] = y_buf.data();
+                                upload.planes[1] = monochrome ? nullptr : u_buf.data();
+                                upload.planes[2] = monochrome ? nullptr : v_buf.data();
+                                upload.strides[0] = static_cast<std::ptrdiff_t>(y_stride);
+                                upload.strides[1] = static_cast<std::ptrdiff_t>(c_stride);
+
+                                auto target = device->create_texture(
+                                    {.width = width, .height = height, .render_target = true});
+                                REQUIRE(target.ok());
+                                REQUIRE(device->convert_yuv_to_rgba(upload, target.value()).ok());
+                                auto got = device->read_texture(target.value());
+                                REQUIRE(got.ok());
+                                const int diff = largest_difference(got.value(), expected);
+                                CHECK(diff <= 1);
+                                device->destroy_texture(target.value());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

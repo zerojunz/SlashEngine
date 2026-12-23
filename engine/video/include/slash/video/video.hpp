@@ -382,6 +382,7 @@ void set_audio_clock(world::World& world, AudioClockFn fn);
 struct Shown {
     const render::Image* image = nullptr;
     const YuvFrame* yuv = nullptr;
+    std::uint64_t generation = 0;
     std::uint64_t version = 0;
     std::size_t frame = 0;
     std::string error;
