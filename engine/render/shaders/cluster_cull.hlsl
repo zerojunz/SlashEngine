@@ -85,14 +85,14 @@ bool u64_ge(uint2 a, uint2 b) {
     return a.y > b.y || (a.y == b.y && a.x >= b.x);
 }
 
-bool u64_le(uint2 a, uint2 b) {
-    return a.y < b.y || (a.y == b.y && a.x <= b.x);
-}
-
 bool i64_lt(uint2 a, uint2 b) {
     uint ah = a.y ^ 0x80000000u;
     uint bh = b.y ^ 0x80000000u;
     return ah < bh || (ah == bh && a.x < b.x);
+}
+
+bool is_finite_f32(float v) {
+    return (asuint(v) & 0x7F800000u) != 0x7F800000u;
 }
 
 int quant_i32(float v, float q) {
@@ -178,16 +178,29 @@ bool cluster_culled(uint c, bool cull_back_faces) {
         return false;
     }
     float cutoff = asfloat(clusters[at + 12u]);
-    if (cutoff >= 1.0) {
+    float raw_ax = asfloat(clusters[at + 9u]);
+    float raw_ay = asfloat(clusters[at + 10u]);
+    float raw_az = asfloat(clusters[at + 11u]);
+    if (cutoff >= 1.0 || !is_finite_f32(cutoff) || !is_finite_f32(raw_ax) ||
+        !is_finite_f32(raw_ay) || !is_finite_f32(raw_az)) {
         return false;
     }
     float ax_p = asfloat(clusters[at + 6u]);
     float ay_p = asfloat(clusters[at + 7u]);
     float az_p = asfloat(clusters[at + 8u]);
     float q = camera.w;
-    int fx = quant_i32(ax_p - camera.x, q);
-    int fy = quant_i32(ay_p - camera.y, q);
-    int fz = quant_i32(az_p - camera.z, q);
+    float raw_fx = (ax_p - camera.x) * q;
+    float raw_fy = (ay_p - camera.y) * q;
+    float raw_fz = (az_p - camera.z) * q;
+    bool from_ok = is_finite_f32(raw_fx) && is_finite_f32(raw_fy) && is_finite_f32(raw_fz) &&
+                   (abs(raw_fx) <= 134217728.0) && (abs(raw_fy) <= 134217728.0) &&
+                   (abs(raw_fz) <= 134217728.0);
+    if (!from_ok) {
+        return false;
+    }
+    int fx = int(raw_fx);
+    int fy = int(raw_fy);
+    int fz = int(raw_fz);
     if (fx == 0 && fy == 0 && fz == 0) {
         return false;
     }
@@ -213,27 +226,43 @@ bool cluster_culled(uint c, bool cull_back_faces) {
     int sfx = fx < 0 ? -int(qfx) : int(qfx);
     int sfy = fy < 0 ? -int(qfy) : int(qfy);
     int sfz = fz < 0 ? -int(qfz) : int(qfz);
-    int ax = int(clamp(asfloat(clusters[at + 9u]) * 16384.0, -16384.0, 16384.0));
-    int ay = int(clamp(asfloat(clusters[at + 10u]) * 16384.0, -16384.0, 16384.0));
-    int az = int(clamp(asfloat(clusters[at + 11u]) * 16384.0, -16384.0, 16384.0));
+    int ax = int(clamp(raw_ax * 16384.0, -16384.0, 16384.0));
+    int ay = int(clamp(raw_ay * 16384.0, -16384.0, 16384.0));
+    int az = int(clamp(raw_az * 16384.0, -16384.0, 16384.0));
     int cut_q = int(clamp(cutoff * 16384.0, -16384.0, 16384.0));
-    uint len_sq = qfx * qfx + qfy * qfy + qfz * qfz;
+    int cut_hi = cut_q + 1;
+    if (cut_hi >= 16384) {
+        return false;
+    }
+    uint uax = abs_u32(ax);
+    uint uay = abs_u32(ay);
+    uint uaz = abs_u32(az);
+    uint f_err = (sh > 0u) ? 2u : 1u;
+    uint d_err = (qfx + qfy + qfz) + f_err * (uax + uay + uaz + 3u);
     int d = sfx * ax + sfy * ay + sfz * az;
-    uint ucut = abs_u32(cut_q);
-    uint cut_sq = ucut * ucut;
-    uint2 rhs = u64_mul(cut_sq, len_sq);
-    if (cut_q >= 0) {
-        if (d < 0) {
+    int d_min = d - int(d_err);
+    if (cut_hi >= 0) {
+        if (d_min <= 0) {
             return false;
         }
-        uint ud = abs_u32(d);
-        return u64_ge(u64_mul(ud, ud), rhs);
+        uint mx = qfx + f_err;
+        uint my = qfy + f_err;
+        uint mz = qfz + f_err;
+        uint len_max_sq = mx * mx + my * my + mz * mz;
+        uint pos_d = uint(d_min);
+        uint pos_cut = uint(cut_hi);
+        return u64_ge(u64_mul(pos_d, pos_d), u64_mul(pos_cut * pos_cut, len_max_sq));
     }
-    if (d >= 0) {
+    if (d_min >= 0) {
         return true;
     }
-    uint ud = abs_u32(d);
-    return u64_le(u64_mul(ud, ud), rhs);
+    uint nx = qfx > f_err ? (qfx - f_err) : 0u;
+    uint ny = qfy > f_err ? (qfy - f_err) : 0u;
+    uint nz = qfz > f_err ? (qfz - f_err) : 0u;
+    uint len_min_sq = nx * nx + ny * ny + nz * nz;
+    uint neg_d = uint(-d_min);
+    uint neg_cut = uint(-cut_hi);
+    return u64_ge(u64_mul(neg_cut * neg_cut, len_min_sq), u64_mul(neg_d, neg_d));
 }
 
 [numthreads(64, 1, 1)] void cs_main(uint3 id : SV_DispatchThreadID,

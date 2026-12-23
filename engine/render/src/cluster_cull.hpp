@@ -92,8 +92,7 @@ static_assert(sizeof(ClusterCullUniforms) == 288);
 [[nodiscard]] Error unknown_cluster_mesh(ClusterMeshId mesh);
 
 [[nodiscard]] Bounds resolve_cluster_mesh_bounds(const ClusterMeshDesc& desc) noexcept;
-[[nodiscard]] double cluster_mesh_max_extent(const ClusterMeshDesc& desc,
-                                             const Bounds& bounds) noexcept;
+[[nodiscard]] double cluster_mesh_max_extent(const ClusterMeshDesc& desc) noexcept;
 
 [[nodiscard]] std::vector<std::uint32_t>
 pack_cluster_groups(std::span<const ClusterGroupDesc> groups);

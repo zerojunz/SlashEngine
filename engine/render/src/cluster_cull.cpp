@@ -283,13 +283,24 @@ bool cluster_sphere_cone_culled(const std::array<float, 3>& center, float radius
             }
         }
     }
-    if (!cull_back_faces || cone_cutoff >= 1.0F) {
+    if (!cull_back_faces || cone_cutoff >= 1.0F || !std::isfinite(cone_cutoff) ||
+        !finite3(cone_axis)) {
         return false;
     }
     const float q = params.quant_scale;
-    const std::int32_t fx = cluster_quant_i32(cone_apex[0] - camera[0], q);
-    const std::int32_t fy = cluster_quant_i32(cone_apex[1] - camera[1], q);
-    const std::int32_t fz = cluster_quant_i32(cone_apex[2] - camera[2], q);
+    const float raw_fx = (cone_apex[0] - camera[0]) * q;
+    const float raw_fy = (cone_apex[1] - camera[1]) * q;
+    const float raw_fz = (cone_apex[2] - camera[2]) * q;
+    const bool from_ok = std::isfinite(raw_fx) && std::isfinite(raw_fy) && std::isfinite(raw_fz) &&
+                         (std::abs(raw_fx) <= kMaxQuantCoord) &&
+                         (std::abs(raw_fy) <= kMaxQuantCoord) &&
+                         (std::abs(raw_fz) <= kMaxQuantCoord);
+    if (!from_ok) {
+        return false;
+    }
+    const auto fx = static_cast<std::int32_t>(raw_fx);
+    const auto fy = static_cast<std::int32_t>(raw_fy);
+    const auto fz = static_cast<std::int32_t>(raw_fz);
     if (fx == 0 && fy == 0 && fz == 0) {
         return false;
     }
@@ -326,23 +337,41 @@ bool cluster_sphere_cone_culled(const std::array<float, 3>& center, float radius
         static_cast<std::int32_t>(std::clamp(cone_axis[2] * 16384.0F, -16384.0F, 16384.0F));
     const auto cut_q =
         static_cast<std::int32_t>(std::clamp(cone_cutoff * 16384.0F, -16384.0F, 16384.0F));
-    const std::uint32_t len_sq = (qfx * qfx) + (qfy * qfy) + (qfz * qfz);
+    const std::int32_t cut_hi = cut_q + 1;
+    if (cut_hi >= 16384) {
+        return false;
+    }
+    const std::uint32_t uax = cluster_abs_u32(ax);
+    const std::uint32_t uay = cluster_abs_u32(ay);
+    const std::uint32_t uaz = cluster_abs_u32(az);
+    const std::uint32_t f_err = (sh > 0U) ? 2U : 1U;
+    const std::uint32_t d_err = (qfx + qfy + qfz) + (f_err * (uax + uay + uaz + 3U));
     const std::int32_t d = (sfx * ax) + (sfy * ay) + (sfz * az);
-    const std::uint32_t ucut = cluster_abs_u32(cut_q);
-    const std::uint32_t cut_sq = ucut * ucut;
-    const ClusterU64 rhs = cluster_u64_mul(cut_sq, len_sq);
-    if (cut_q >= 0) {
-        if (d < 0) {
+    const std::int32_t d_min = d - static_cast<std::int32_t>(d_err);
+    if (cut_hi >= 0) {
+        if (d_min <= 0) {
             return false;
         }
-        const std::uint32_t ud = cluster_abs_u32(d);
-        return cluster_u64_ge(cluster_u64_mul(ud, ud), rhs);
+        const std::uint32_t mx = qfx + f_err;
+        const std::uint32_t my = qfy + f_err;
+        const std::uint32_t mz = qfz + f_err;
+        const std::uint32_t len_max_sq = (mx * mx) + (my * my) + (mz * mz);
+        const auto pos_d = static_cast<std::uint32_t>(d_min);
+        const auto pos_cut = static_cast<std::uint32_t>(cut_hi);
+        return cluster_u64_ge(cluster_u64_mul(pos_d, pos_d),
+                              cluster_u64_mul(pos_cut * pos_cut, len_max_sq));
     }
-    if (d >= 0) {
+    if (d_min >= 0) {
         return true;
     }
-    const std::uint32_t ud = cluster_abs_u32(d);
-    return cluster_u64_le(cluster_u64_mul(ud, ud), rhs);
+    const std::uint32_t nx = qfx > f_err ? (qfx - f_err) : 0U;
+    const std::uint32_t ny = qfy > f_err ? (qfy - f_err) : 0U;
+    const std::uint32_t nz = qfz > f_err ? (qfz - f_err) : 0U;
+    const std::uint32_t len_min_sq = (nx * nx) + (ny * ny) + (nz * nz);
+    const auto neg_d = static_cast<std::uint32_t>(-d_min);
+    const auto neg_cut = static_cast<std::uint32_t>(-cut_hi);
+    return cluster_u64_ge(cluster_u64_mul(neg_cut * neg_cut, len_min_sq),
+                          cluster_u64_mul(neg_d, neg_d));
 }
 
 namespace detail {
@@ -477,7 +506,7 @@ Bounds resolve_cluster_mesh_bounds(const ClusterMeshDesc& desc) noexcept {
     return bounds;
 }
 
-double cluster_mesh_max_extent(const ClusterMeshDesc& desc, const Bounds& bounds) noexcept {
+double cluster_mesh_max_extent(const ClusterMeshDesc& desc) noexcept {
     double extent = 0.0;
     const auto grow = [&](const std::array<float, 3>& p, float pad = 0.0F) {
         const double pad_d = std::max(static_cast<double>(pad), 0.0);
@@ -488,8 +517,6 @@ double cluster_mesh_max_extent(const ClusterMeshDesc& desc, const Bounds& bounds
             }
         }
     };
-    grow(bounds.low);
-    grow(bounds.high);
     for (const ClusterGroupDesc& group : desc.groups) {
         grow(group.center, group.radius);
     }

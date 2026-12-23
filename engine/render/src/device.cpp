@@ -925,7 +925,7 @@ public:
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
             .low = bounds.low,
             .high = bounds.high,
-            .max_extent = detail::cluster_mesh_max_extent(desc, bounds),
+            .max_extent = detail::cluster_mesh_max_extent(desc),
         };
         return id;
     }

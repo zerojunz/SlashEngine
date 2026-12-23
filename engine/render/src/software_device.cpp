@@ -616,7 +616,7 @@ public:
             .group_count = static_cast<std::uint32_t>(desc.groups.size()),
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
             .bounds = bounds,
-            .max_extent = detail::cluster_mesh_max_extent(desc, bounds),
+            .max_extent = detail::cluster_mesh_max_extent(desc),
         };
         return id;
     }

@@ -958,7 +958,7 @@ public:
             .group_count = static_cast<std::uint32_t>(desc.groups.size()),
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
             .bounds = bounds,
-            .max_extent = cluster_mesh_max_extent(desc, bounds),
+            .max_extent = cluster_mesh_max_extent(desc),
         };
         make_current();
         gl_.gen_buffers(1, &mesh.vertices);

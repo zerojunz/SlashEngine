@@ -1155,7 +1155,8 @@ TEST_CASE("fixed-point cluster math handles 64-bit arithmetic and edge cases") {
 
     for (const float coord : {-1e6F, -12.5F, 0.0F, 0.001F, 1e6F}) {
         const std::array<float, 3> cam{coord, -coord * 0.5F, coord * 0.25F};
-        const float extent = std::max(std::abs(coord) * 2.0F, 1.0F);
+        const double extent = render::cluster_draw_max_extent(
+            std::max(std::abs(static_cast<double>(coord)) * 2.0, 10.0), cam);
         const render::ClusterFixedParams p =
             render::make_cluster_fixed_params(cam, 1.2F, 720.0F, 0.05F, 1.0F, 1.0F, extent);
         CHECK_FALSE(render::cluster_sphere_cone_culled(cam, 1.0F, cam, {0.0F, 0.0F, 1.0F}, -0.5F,
@@ -1166,7 +1167,10 @@ TEST_CASE("fixed-point cluster math handles 64-bit arithmetic and edge cases") {
                                                  {0.0F, 0.0F, 1.0F}, 0.5F, cam, p, true));
         CHECK_FALSE(render::cluster_sphere_cone_culled(cam, 1.0F, {cam[0], cam[1], cam[2] - 10.0F},
                                                        {0.0F, 0.0F, 1.0F}, 0.5F, cam, p, true));
-        CHECK(render::cluster_sphere_cone_culled(cam, 1.0F, {cam[0], cam[1], cam[2] - 10.0F},
+        CHECK_FALSE(render::cluster_sphere_cone_culled(cam, 1.0F, {cam[0], cam[1], cam[2] - 10.0F},
+                                                       {0.0F, 0.0F, 1.0F}, -1.0F, cam, p, true));
+        CHECK(render::cluster_sphere_cone_culled(cam, 1.0F,
+                                                 {cam[0] + 10.0F, cam[1], cam[2] - 10.0F},
                                                  {0.0F, 0.0F, 1.0F}, -1.0F, cam, p, true));
         CHECK_FALSE(render::cluster_sphere_cone_culled(cam, 1.0F, {cam[0], cam[1], cam[2] - 10.0F},
                                                        {0.0F, 0.0F, 1.0F}, -0.99F, cam, p, true));
@@ -1192,8 +1196,7 @@ TEST_CASE("cluster_cull CPU twin matches scene3d select_clusters and cluster_cul
         render::detail::pack_cluster_groups(packed.groups);
     const std::vector<std::uint32_t> gpu_clusters =
         render::detail::pack_cluster_descs(packed.clusters);
-    const double mesh_extent = render::detail::cluster_mesh_max_extent(
-        packed.desc(), render::detail::resolve_cluster_mesh_bounds(packed.desc()));
+    const double mesh_extent = render::detail::cluster_mesh_max_extent(packed.desc());
     const auto capacity = static_cast<std::uint32_t>(packed.indices.size());
 
     const std::array<std::array<float, 4>, 2> planes{{
@@ -2089,5 +2092,326 @@ TEST_CASE("cluster culling regression tests cover C1, I1-I7, M2, and receiver sh
             device->destroy_mesh(floor_m.value());
         }
         CHECK(saw_software);
+    }
+
+    SUBCASE("I2: decision quantization extent ignores explicit bounds and unused vertices") {
+        const auto run_probe_a = [&](const char* label, const std::vector<render::Vertex3D>& verts,
+                                     std::array<float, 3> low, std::array<float, 3> high,
+                                     bool expect_high_1100) {
+            CAPTURE(label);
+            const std::vector<std::uint32_t> tri_idx{0, 1, 2};
+            const std::vector<render::ClusterGroupDesc> groups{
+                {.center = {1000.0F, 0.0F, 0.0F}, .radius = 0.25F, .error = 0.75002F}};
+            const std::vector<render::ClusterDesc> clusters{{.first_index = 0,
+                                                             .index_count = 3,
+                                                             .center = {1000.0F, 0.0F, 0.0F},
+                                                             .radius = 0.25F,
+                                                             .cone_apex = {1000.0F, 0.0F, 0.0F},
+                                                             .cone_axis = {0.0F, 1.0F, 0.0F},
+                                                             .cone_cutoff = 1.0F,
+                                                             .refined = -1,
+                                                             .group = 0}};
+            const render::ClusterMeshDesc desc{.vertices = verts,
+                                               .indices = tri_idx,
+                                               .groups = groups,
+                                               .clusters = clusters,
+                                               .low = low,
+                                               .high = high};
+            REQUIRE(render::detail::validate_cluster_mesh_desc(desc).ok());
+            const render::detail::Bounds resolved =
+                render::detail::resolve_cluster_mesh_bounds(desc);
+            if (expect_high_1100) {
+                CHECK(resolved.high[0] >= 1100.0F);
+            } else {
+                CHECK(resolved.high[0] == doctest::Approx(1000.0F));
+            }
+            const double mesh_ext = render::detail::cluster_mesh_max_extent(desc);
+            CHECK(mesh_ext == doctest::Approx(1000.25));
+
+            scene3d::ClusterHierarchy h;
+            h.groups.push_back({.simplified = {.center = {1000.0F, 0.0F, 0.0F},
+                                               .radius = 0.25F,
+                                               .error = 0.75002F},
+                                .depth = 0,
+                                .clusters = {0}});
+            h.clusters.push_back(
+                {.indices = tri_idx,
+                 .bounds = {.center = {1000.0F, 0.0F, 0.0F}, .radius = 0.25F, .error = 0.0F},
+                 .cone = {.apex = {1000.0F, 0.0F, 0.0F},
+                          .axis = {0.0F, 1.0F, 0.0F},
+                          .cutoff = 1.0F},
+                 .refined = -1,
+                 .group = 0,
+                 .depth = 0});
+            const scene3d::ClusterView sv{.camera = {999.0F, 0.0F, 0.0F},
+                                          .projection = 1.0F,
+                                          .height = 2.0F,
+                                          .near = 0.05F,
+                                          .threshold = 1.0F,
+                                          .scale = 1.0F};
+            const std::vector<std::uint32_t> sel = scene3d::select_clusters(h, sv);
+
+            const render::ClusterDrawView dv{.camera = {999.0F, 0.0F, 0.0F},
+                                             .projection = 1.0F,
+                                             .height = 2.0F,
+                                             .near = 0.05F,
+                                             .threshold = 1.0F,
+                                             .scale = 1.0F,
+                                             .enable_culling = false};
+            const double draw_ext = render::cluster_draw_max_extent(mesh_ext, dv.camera);
+            CHECK(draw_ext == doctest::Approx(1999.25));
+            const render::detail::ClusterCullUniforms u =
+                render::detail::make_cluster_cull_uniforms(1U, 1U, 3U, 0U, 0U, 0U, false, draw_ext,
+                                                           dv);
+            CHECK(u.camera[3] == 65536.0F);
+            const render::detail::ClusterCullOutput out = render::detail::cull_clusters(
+                render::detail::pack_cluster_groups(desc.groups),
+                render::detail::pack_cluster_descs(desc.clusters), desc.indices, u);
+            CHECK(sel.size() == 1U);
+            CHECK(out.clusters_drawn == sel.size());
+
+            auto null_dev = render::create_null_device();
+            auto created = null_dev->create_cluster_mesh(desc);
+            REQUIRE(created.ok());
+            null_dev->destroy_cluster_mesh(created.value());
+        };
+
+        const std::vector<render::Vertex3D> base_verts{
+            {.position = {1000.0F, 0.0F, 0.0F}},
+            {.position = {1000.0F, 0.1F, 0.0F}},
+            {.position = {1000.0F, 0.0F, 0.1F}},
+        };
+        std::vector<render::Vertex3D> unused_verts = base_verts;
+        unused_verts.push_back({.position = {1100.0F, 0.0F, 0.0F}});
+
+        run_probe_a("default bounds", base_verts, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, false);
+        run_probe_a("loose explicit bounds", base_verts, {999.75F, -0.25F, -0.25F},
+                    {1100.0F, 0.25F, 0.25F}, true);
+        run_probe_a("unused vertex at 1100", unused_verts, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F},
+                    true);
+
+        scene3d::ModelSurface surf_b;
+        surf_b.vertices = {
+            {.position = {-1.0F, -1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+            {.position = {0.0F, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+            {.position = {1.0F, -1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+            {.position = {100000000.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+        };
+        surf_b.indices = {0, 1, 2};
+        const scene3d::ClusterHierarchy h_b = scene3d::build_cluster_hierarchy(surf_b);
+        REQUIRE(h_b.clusters.size() == 1U);
+        const PackedClusterMesh packed_b = pack_hierarchy(surf_b, h_b);
+        const render::ClusterMeshDesc desc_b = packed_b.desc();
+        REQUIRE(render::detail::validate_cluster_mesh_desc(desc_b).ok());
+        const render::detail::Bounds resolved_b =
+            render::detail::resolve_cluster_mesh_bounds(desc_b);
+        CHECK(resolved_b.high[0] == 100000000.0F);
+        const double mesh_ext_b = render::detail::cluster_mesh_max_extent(desc_b);
+        CHECK(mesh_ext_b < 10.0);
+
+        const scene3d::ClusterView sv_b{.camera = {0.0F, 0.0F, 0.0F},
+                                        .projection = 1.0F,
+                                        .height = 720.0F,
+                                        .near = 0.05F,
+                                        .threshold = 1.0F,
+                                        .scale = 1.0F};
+        const scene3d::ClusterCulling cull_b{.planes = {{0.0F, 0.0F, 1.0F, -2.0F}},
+                                             .back_faces = false};
+        const scene3d::ClusterCullParams prep_b =
+            scene3d::prepare_cluster_culling(h_b, sv_b, cull_b);
+        REQUIRE(prep_b.batches.size() == 1U);
+        const bool scene_culled_b = scene3d::cluster_culled(h_b.clusters[0], prep_b);
+
+        render::ClusterDrawView dv_b;
+        dv_b.camera = origin;
+        dv_b.projection = 1.0F;
+        dv_b.height = 720.0F;
+        dv_b.near = 0.05F;
+        dv_b.threshold = 1.0F;
+        dv_b.scale = 1.0F;
+        dv_b.planes[0] = {0.0F, 0.0F, 1.0F, -2.0F};
+        dv_b.plane_count = 1;
+        dv_b.cull_back_faces = false;
+        dv_b.enable_culling = true;
+        const double draw_ext_b = render::cluster_draw_max_extent(mesh_ext_b, dv_b.camera);
+        const render::detail::ClusterCullUniforms u_b = render::detail::make_cluster_cull_uniforms(
+            static_cast<std::uint32_t>(desc_b.groups.size()),
+            static_cast<std::uint32_t>(desc_b.clusters.size()),
+            static_cast<std::uint32_t>(desc_b.indices.size()), 0U, 0U, 0U, false, draw_ext_b, dv_b);
+        CHECK(u_b.camera[3] == prep_b.batches[0].quant_scale);
+        CHECK(u_b.camera[3] == 67108864.0F);
+        const render::detail::ClusterCullOutput out_b = render::detail::cull_clusters(
+            render::detail::pack_cluster_groups(desc_b.groups),
+            render::detail::pack_cluster_descs(desc_b.clusters), desc_b.indices, u_b);
+        CHECK(scene_culled_b);
+        CHECK(out_b.clusters_drawn == 0U);
+        CHECK(out_b.clusters_culled == 1U);
+    }
+
+    SUBCASE("I8: long triangle stays visible with conservative cone culling on Software and GL") {
+        scene3d::ModelSurface surf;
+        surf.vertices = {
+            {.position = {-1.0F, -1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+            {.position = {-1.0F, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+            {.position = {10000.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+        };
+        surf.indices = {0, 1, 2};
+        const scene3d::ClusterHierarchy h = scene3d::build_cluster_hierarchy(surf);
+        REQUIRE(h.clusters.size() == 1U);
+        const PackedClusterMesh packed = pack_hierarchy(surf, h);
+        const render::ClusterMeshDesc desc = packed.desc();
+        REQUIRE(render::detail::validate_cluster_mesh_desc(desc).ok());
+
+        render::Scene3D scene;
+        const std::array<float, 3> eye{0.0F, 0.0F, 0.1F};
+        scene.camera = render::look_at(eye, origin, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+        render::Light3D sun;
+        sun.type = render::LightType::Directional;
+        sun.direction = {0.0F, 0.0F, -1.0F};
+        sun.energy = 2.0F;
+        scene.lights.push_back(sun);
+        render::Material3D mat;
+        mat.albedo = {0.9F, 0.2F, 0.2F, 1.0F};
+        mat.cull = render::CullMode::Back;
+        const render::Mat4 xform = translation_mat(0.0F, 0.0F, 0.0F);
+
+        const render::ClusterDrawView dv_culled =
+            local_view_from(scene, eye, xform, 64.0F, 1.0F, true, true);
+        const render::ClusterDrawView dv_off =
+            local_view_from(scene, eye, xform, 64.0F, 1.0F, true, false);
+
+        const scene3d::ClusterView sv{.camera = {eye[0], eye[1], eye[2]},
+                                      .projection = dv_culled.projection,
+                                      .height = dv_culled.height,
+                                      .near = dv_culled.near,
+                                      .threshold = dv_culled.threshold,
+                                      .scale = dv_culled.scale};
+        REQUIRE(scene3d::select_clusters(h, sv).size() == 1U);
+        scene3d::ClusterCulling scull;
+        scull.back_faces = true;
+        for (std::uint32_t p = 0; p < dv_culled.plane_count; ++p) {
+            scull.planes.push_back(dv_culled.planes.at(p));
+        }
+        const scene3d::ClusterCullParams sprep = scene3d::prepare_cluster_culling(h, sv, scull);
+        CHECK_FALSE(scene3d::cluster_culled(h.clusters[0], sprep));
+
+        const double draw_ext = render::cluster_draw_max_extent(
+            render::detail::cluster_mesh_max_extent(desc), dv_culled.camera);
+        const render::detail::ClusterCullUniforms u = render::detail::make_cluster_cull_uniforms(
+            static_cast<std::uint32_t>(desc.groups.size()),
+            static_cast<std::uint32_t>(desc.clusters.size()),
+            static_cast<std::uint32_t>(desc.indices.size()), 0U, 0U, 0U, false, draw_ext,
+            dv_culled);
+        const render::detail::ClusterCullOutput out = render::detail::cull_clusters(
+            render::detail::pack_cluster_groups(desc.groups),
+            render::detail::pack_cluster_descs(desc.clusters), desc.indices, u);
+        CHECK(out.clusters_drawn == 1U);
+        CHECK(out.clusters_culled == 0U);
+
+        bool saw_software = false;
+        for (auto& device : slash::test::drawing_devices()) {
+            const render::Backend backend = device->backend();
+            if (backend != render::Backend::Software && backend != render::Backend::OpenGl &&
+                backend != render::Backend::OpenGlEs) {
+                continue;
+            }
+            CAPTURE(render::backend_name(backend));
+            if (backend == render::Backend::Software) {
+                saw_software = true;
+            }
+            auto cm = device->create_cluster_mesh(desc);
+            REQUIRE(cm.ok());
+            const auto render_view = [&](const render::ClusterDrawView& dv) {
+                auto target = device->create_texture({.width = 64,
+                                                      .height = 64,
+                                                      .filter = render::Filter::Nearest,
+                                                      .render_target = true});
+                REQUIRE(target.ok());
+                REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene})
+                            .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(cm.value(), xform, mat, dv, 1,
+                                                render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                auto img = device->read_texture(target.value());
+                REQUIRE(img.ok());
+                device->destroy_texture(target.value());
+                return std::move(img).value();
+            };
+            const render::Image img_on = render_view(dv_culled);
+            const render::Image img_off = render_view(dv_off);
+            std::size_t lit_on = 0;
+            std::size_t lit_off = 0;
+            for (std::size_t i = 0; i < img_on.pixels.size(); i += 4U) {
+                if (img_on.pixels[i] > 0U || img_on.pixels[i + 1U] > 0U ||
+                    img_on.pixels[i + 2U] > 0U) {
+                    ++lit_on;
+                }
+                if (img_off.pixels[i] > 0U || img_off.pixels[i + 1U] > 0U ||
+                    img_off.pixels[i + 2U] > 0U) {
+                    ++lit_off;
+                }
+            }
+            CHECK(lit_off == 4096U);
+            CHECK(lit_on == 4096U);
+            CHECK(img_on.pixels == img_off.pixels);
+            device->destroy_cluster_mesh(cm.value());
+        }
+        CHECK(saw_software);
+    }
+
+    SUBCASE(
+        "I8: conservative cone error bounds cover positive, zero, negative, and extreme cases") {
+        const render::ClusterFixedParams p =
+            render::make_cluster_fixed_params(origin, 1.0F, 720.0F, 0.05F, 1.0F, 1.0F, 10000.0);
+        const std::array<float, 3> axis_z{0.0F, 0.0F, 1.0F};
+
+        CHECK(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F}, axis_z, 0.5F,
+                                                 origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, -10.0F}, axis_z,
+                                                       0.5F, origin, p, true));
+        const float exact_pos = 10.0F / std::sqrt(3.0F);
+        CHECK_FALSE(render::cluster_sphere_cone_culled(
+            origin, 1.0F, {exact_pos * std::sqrt(3.0F), 0.0F, exact_pos}, axis_z, 0.5F, origin, p,
+            true));
+
+        CHECK(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F}, axis_z, 0.0F,
+                                                 origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, -10.0F}, axis_z,
+                                                       0.0F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {4999.5F, -0.5F, -0.1F},
+                                                       axis_z, 0.0F, origin, p, true));
+
+        CHECK(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F}, axis_z, -0.5F,
+                                                 origin, p, true));
+        CHECK(render::cluster_sphere_cone_culled(origin, 1.0F, {10.0F, 0.0F, -2.0F}, axis_z, -0.5F,
+                                                 origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {10.0F, 0.0F, -8.0F}, axis_z,
+                                                       -0.5F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(
+            origin, 1.0F, {exact_pos * std::sqrt(3.0F), 0.0F, -exact_pos}, axis_z, -0.5F, origin, p,
+            true));
+
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F}, axis_z,
+                                                       0.99999F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, -10.0F}, axis_z,
+                                                       -2.0F, origin, p, true));
+        CHECK(render::cluster_sphere_cone_culled(origin, 1.0F, {10.0F, 0.0F, -10.0F}, axis_z, -2.0F,
+                                                 origin, p, true));
+
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {1.0e9F, 0.0F, 1.0e9F}, axis_z,
+                                                       0.0F, origin, p, true));
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {qnan, 0.0F, 10.0F}, axis_z,
+                                                       0.0F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, inf}, axis_z,
+                                                       0.0F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F},
+                                                       {0.0F, 0.0F, qnan}, 0.0F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F}, axis_z,
+                                                       qnan, origin, p, true));
     }
 }
