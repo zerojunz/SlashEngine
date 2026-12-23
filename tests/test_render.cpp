@@ -2008,6 +2008,82 @@ TEST_CASE("Shading z_index is ignored for Unshaded batching and preserved for Li
     normal_a.shading.normal_map = target.value();
     CHECK(normal_a != unshaded_a);
 
+    slash::render::Material unshaded_spec_a = unshaded_a;
+    unshaded_spec_a.shading.specular = {1.0F, 0.0F, 0.0F, 1.0F};
+    slash::render::Material unshaded_spec_b = unshaded_a;
+    unshaded_spec_b.shading.specular = {0.0F, 0.0F, 1.0F, 1.0F};
+    CHECK(unshaded_spec_a != unshaded_spec_b);
+
     REQUIRE(device->end_frame().ok());
     device->destroy_texture(target.value());
 }
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("unshaded custom shader draws with distinct specular colors never merge") {
+    const auto compiled = slash::shader_compiler::compile({
+        .path = "unshaded_specular.hlsl",
+        .code = "void fragment() { COLOR = SPECULAR_SHININESS; }",
+        .type = slash::render::ShaderType::Canvas,
+        .params = {},
+    });
+    REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
+    const std::vector<std::uint8_t> white_px{255, 255, 255, 255};
+    const std::vector<Vertex2D> left_tri{
+        {.x = 0.0F, .y = 0.0F, .u = 0.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 16.0F, .y = 0.0F, .u = 1.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 0.0F, .y = 16.0F, .u = 0.0F, .v = 1.0F, .rgba = {255, 255, 255, 255}},
+    };
+    const std::vector<Vertex2D> right_tri{
+        {.x = 16.0F, .y = 0.0F, .u = 0.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 32.0F, .y = 0.0F, .u = 1.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 16.0F, .y = 16.0F, .u = 0.0F, .v = 1.0F, .rgba = {255, 255, 255, 255}},
+    };
+
+    for (const auto& device : drawing_devices()) {
+        CAPTURE(slash::render::backend_name(device->backend()));
+        auto target = device->create_texture(
+            {.width = 32, .height = 16, .filter = Filter::Nearest, .render_target = true});
+        auto tex = device->create_texture(
+            {.width = 1, .height = 1, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            white_px);
+        auto spec_map = device->create_texture(
+            {.width = 1, .height = 1, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            white_px);
+        auto shader = device->create_shader(compiled.value());
+        REQUIRE(target.ok());
+        REQUIRE(tex.ok());
+        REQUIRE(spec_map.ok());
+        REQUIRE(shader.ok());
+
+        slash::render::Material first;
+        first.shader = shader.value();
+        first.shading.mode = slash::render::LightMode::Unshaded;
+        first.shading.specular_map = spec_map.value();
+        first.shading.specular = {1.0F, 0.0F, 0.0F, 1.0F};
+
+        slash::render::Material second = first;
+        second.shading.specular = {0.0F, 0.0F, 1.0F, 1.0F};
+
+        const std::uint64_t draws_before = device->stats().draws;
+        REQUIRE(device
+                    ->begin_frame({.target = target.value(),
+                                   .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                   .view = pixel_projection(32.0F, 16.0F)})
+                    .value());
+        REQUIRE(device->draw(tex.value(), left_tri, first).ok());
+        REQUIRE(device->draw(tex.value(), right_tri, second).ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().draws - draws_before == 2);
+
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        CHECK(pixel_is(image.value(), 2, 2, {255, 0, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 18, 2, {0, 0, 255, 255}).empty());
+
+        device->destroy_shader(shader.value());
+        device->destroy_texture(spec_map.value());
+        device->destroy_texture(tex.value());
+        device->destroy_texture(target.value());
+    }
+}
+#endif

@@ -471,6 +471,7 @@ struct DrawCall {
     render::DistanceField field;
     std::vector<render::Vertex2D> vertices;
     std::size_t canvas = 0;
+    int z_index = 0;
     std::optional<Vec4> clip;
 };
 
@@ -498,7 +499,8 @@ struct DrawList {
     std::size_t boxes = 0;
 };
 [[nodiscard]] DrawList draw_calls(const Layout& layout, const world::World& world,
-                                  text::Fonts& fonts, bool cpu_clip = true);
+                                  text::Fonts& fonts, bool cpu_clip = true,
+                                  Vec2 overlap_pad = {0.0, 0.0});
 
 struct UiEvent {
     std::string kind;

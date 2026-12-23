@@ -221,7 +221,8 @@ struct Shading {
             return false;
         }
         if (mode == LightMode::Unshaded) {
-            return normal_map == other.normal_map && specular_map == other.specular_map;
+            return normal_map == other.normal_map && specular_map == other.specular_map &&
+                   specular == other.specular;
         }
         return light_mask == other.light_mask && z_index == other.z_index && layer == other.layer &&
                ambient == other.ambient && to_lights == other.to_lights &&

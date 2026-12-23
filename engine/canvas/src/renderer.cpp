@@ -147,11 +147,87 @@ bool canvases_axis_aligned(const std::vector<world::Canvas>& list) {
     });
 }
 
+bool scissor_edge_safe(float logical, std::uint32_t target, float view) noexcept {
+    if (!(view > 0.0F) || target == 0 || !std::isfinite(logical)) {
+        return false;
+    }
+    const double scaled =
+        (static_cast<double>(logical) * static_cast<double>(target)) / static_cast<double>(view);
+    if (!std::isfinite(scaled)) {
+        return false;
+    }
+    const double frac = scaled - std::floor(scaled);
+    const double dist_to_center = std::abs(frac - 0.5);
+    constexpr double kAmbiguousBand = 1.0 / 32.0;
+    return dist_to_center == 0.0 || dist_to_center > kAmbiguousBand;
+}
+
+bool clip_rect_scissor_safe(const Vec4& clip, const std::optional<render::Mat4>& transform,
+                            std::uint32_t target_w, std::uint32_t target_h, float view_w,
+                            float view_h) noexcept {
+    auto x0 = static_cast<float>(clip.x);
+    auto y0 = static_cast<float>(clip.y);
+    auto x1 = static_cast<float>(clip.z);
+    auto y1 = static_cast<float>(clip.w);
+    if (transform) {
+        const render::Mat4& m = *transform;
+        const float ax = (m[0] * x0) + m[12];
+        const float ay = (m[5] * y0) + m[13];
+        const float bx = (m[0] * x1) + m[12];
+        const float by = (m[5] * y1) + m[13];
+        x0 = std::min(ax, bx);
+        x1 = std::max(ax, bx);
+        y0 = std::min(ay, by);
+        y1 = std::max(ay, by);
+    }
+    return scissor_edge_safe(x0, target_w, view_w) && scissor_edge_safe(x1, target_w, view_w) &&
+           scissor_edge_safe(y0, target_h, view_h) && scissor_edge_safe(y1, target_h, view_h);
+}
+
+bool layout_scissors_safe(const ui::Layout& layout,
+                          const std::vector<std::optional<render::Mat4>>& control_matrices,
+                          std::uint32_t target_w, std::uint32_t target_h, float view_w,
+                          float view_h) {
+    for (const ui::Placed& placed : layout.controls) {
+        if (!placed.visible || !placed.clip) {
+            continue;
+        }
+        const std::optional<render::Mat4>& mat = placed.canvas < control_matrices.size()
+                                                     ? control_matrices[placed.canvas]
+                                                     : std::nullopt;
+        if (!clip_rect_scissor_safe(*placed.clip, mat, target_w, target_h, view_w, view_h)) {
+            return false;
+        }
+    }
+    return std::ranges::all_of(layout.popups, [&](const ui::PopupView& popup) {
+        const std::array<float, 4>& m = popup.margins;
+        const Vec4 clip{static_cast<float>(popup.position.x + m[0]),
+                        static_cast<float>(popup.position.y + m[1]),
+                        static_cast<float>(popup.position.x + popup.size.x - m[2]),
+                        static_cast<float>(popup.position.y + popup.size.y - m[3])};
+        return clip_rect_scissor_safe(clip, std::nullopt, target_w, target_h, view_w, view_h);
+    });
+}
+
 bool ui_hw_scissor_allowed(const FrameContents* contents,
                            const std::vector<world::Canvas>& canvases,
                            const std::vector<std::optional<render::Mat4>>& control_matrices) {
     return contents == nullptr && canvases_axis_aligned(canvases) &&
            std::ranges::all_of(control_matrices, matrix_axis_aligned);
+}
+
+bool transform_axis_aligned_for_coalesce(const std::optional<render::Mat4>& transform) noexcept {
+    if (!transform) {
+        return true;
+    }
+    const render::Mat4& m = *transform;
+    for (const float v : m) {
+        if (!std::isfinite(v)) {
+            return false;
+        }
+    }
+    return m[1] == 0.0F && m[4] == 0.0F && m[3] == 0.0F && m[7] == 0.0F && m[0] != 0.0F &&
+           m[5] != 0.0F && m[15] > 0.0F;
 }
 
 std::uint32_t resolve_target_extent(std::uint32_t explicit_px, std::uint32_t target_dim) {
@@ -298,6 +374,82 @@ ProjectionExtent resolve_projection_extent(const CanvasOptions& options,
             .view_height = view_height,
             .cull_width = cull_width,
             .cull_height = cull_height};
+}
+
+struct UiScissorConfig {
+    bool target_known = false;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    float view_width = 0.0F;
+    float view_height = 0.0F;
+    Vec2 base_pad{1.0F, 1.0F};
+    Vec2 pad{1.0F, 1.0F};
+};
+
+UiScissorConfig
+resolve_ui_scissor_config(const CanvasOptions& options,
+                          std::pair<std::uint32_t, std::uint32_t> target_px,
+                          const ProjectionExtent& ui_extent, bool ui_upscaled,
+                          const std::vector<std::optional<render::Mat4>>& control_matrices) {
+    const bool has_target_texture = options.target != render::TextureId::None;
+    const std::uint32_t scissor_w = has_target_texture ? target_px.first : options.pixel_width;
+    const std::uint32_t scissor_h = has_target_texture ? target_px.second : options.pixel_height;
+    const float scissor_view_w =
+        ui_extent.has_logical_view ? options.width : static_cast<float>(scissor_w);
+    const float scissor_view_h =
+        ui_extent.has_logical_view ? options.height : static_cast<float>(scissor_h);
+    const bool target_known = scissor_w > 0 && scissor_h > 0 && !ui_upscaled;
+    const auto pad_base_x = scissor_w > 0 && scissor_view_w > 0.0F
+                                ? static_cast<real_t>(static_cast<double>(scissor_view_w) /
+                                                      static_cast<double>(scissor_w))
+                                : real_t{1.0};
+    const auto pad_base_y = scissor_h > 0 && scissor_view_h > 0.0F
+                                ? static_cast<real_t>(static_cast<double>(scissor_view_h) /
+                                                      static_cast<double>(scissor_h))
+                                : real_t{1.0};
+    Vec2 ui_pad{pad_base_x, pad_base_y};
+    for (const std::optional<render::Mat4>& mat : control_matrices) {
+        if (!mat) {
+            continue;
+        }
+        const auto sx = static_cast<real_t>(std::abs(static_cast<double>((*mat)[0])));
+        const auto sy = static_cast<real_t>(std::abs(static_cast<double>((*mat)[5])));
+        if (sx > real_t{0.0}) {
+            ui_pad.x = std::max(ui_pad.x, pad_base_x / sx);
+        }
+        if (sy > real_t{0.0}) {
+            ui_pad.y = std::max(ui_pad.y, pad_base_y / sy);
+        }
+    }
+    return {.target_known = target_known,
+            .width = scissor_w,
+            .height = scissor_h,
+            .view_width = scissor_view_w,
+            .view_height = scissor_view_h,
+            .base_pad = {pad_base_x, pad_base_y},
+            .pad = ui_pad};
+}
+
+std::pair<float, float> coalesce_screen_scale(const CanvasOptions& options,
+                                              std::pair<std::uint32_t, std::uint32_t> target_px,
+                                              const ProjectionExtent& extent,
+                                              const render::Scaling& scaling,
+                                              const render::RenderDevice& device) {
+    const bool has_target_texture = options.target != render::TextureId::None;
+    std::uint32_t eff_w = has_target_texture ? target_px.first : extent.output_width;
+    std::uint32_t eff_h = has_target_texture ? target_px.second : extent.output_height;
+    if (eff_w > 0 && eff_h > 0 && !render::choose_upscaler(scaling, device).empty() &&
+        extent.output_width > 0 && extent.output_height > 0) {
+        eff_w = std::min(eff_w, render::render_size(extent.output_width, scaling.scale));
+        eff_h = std::min(eff_h, render::render_size(extent.output_height, scaling.scale));
+    }
+    const float scale_x = eff_w > 0 && extent.view_width > 0.0F
+                              ? static_cast<float>(eff_w) / extent.view_width
+                              : 1.0F;
+    const float scale_y = eff_h > 0 && extent.view_height > 0.0F
+                              ? static_cast<float>(eff_h) / extent.view_height
+                              : 1.0F;
+    return {scale_x, scale_y};
 }
 
 render::Mat4 matrix(const world::Affine2D& t) {
@@ -449,19 +601,29 @@ void record_group_box(std::vector<ItemAabb>& boxes, const ItemAabb& box) {
     boxes[best].expand(box);
 }
 
-std::optional<ItemAabb> item_aabb(std::span<const render::Vertex2D> verts) noexcept {
+std::optional<ItemAabb> item_aabb(std::span<const render::Vertex2D> verts,
+                                  const std::optional<render::Mat4>& transform, float scale_x,
+                                  float scale_y) noexcept {
     if (verts.empty()) {
         return std::nullopt;
     }
-    const float x0 = verts[0].x;
-    const float y0 = verts[0].y;
+    const auto project = [&](const render::Vertex2D& v) -> std::pair<float, float> {
+        float x = v.x;
+        float y = v.y;
+        if (transform) {
+            const render::Mat4& m = *transform;
+            x = ((m[0] * x) + m[12]) / m[15];
+            y = ((m[5] * y) + m[13]) / m[15];
+        }
+        return {x * scale_x, y * scale_y};
+    };
+    const auto [x0, y0] = project(verts[0]);
     if (!std::isfinite(x0) || !std::isfinite(y0)) {
         return std::nullopt;
     }
     ItemAabb box{.min_x = x0, .min_y = y0, .max_x = x0, .max_y = y0};
     for (std::size_t i = 1; i < verts.size(); ++i) {
-        const float x = verts[i].x;
-        const float y = verts[i].y;
+        const auto [x, y] = project(verts[i]);
         if (!std::isfinite(x) || !std::isfinite(y)) {
             return std::nullopt;
         }
@@ -470,11 +632,20 @@ std::optional<ItemAabb> item_aabb(std::span<const render::Vertex2D> verts) noexc
         box.max_x = std::max(box.max_x, x);
         box.max_y = std::max(box.max_y, y);
     }
+    constexpr float kPixelPad = 0.5625F;
+    box.min_x -= kPixelPad;
+    box.min_y -= kPixelPad;
+    box.max_x += kPixelPad;
+    box.max_y += kPixelPad;
+    if (!std::isfinite(box.min_x) || !std::isfinite(box.min_y) || !std::isfinite(box.max_x) ||
+        !std::isfinite(box.max_y)) {
+        return std::nullopt;
+    }
     return box;
 }
 
 void coalesce_items(std::vector<Item>& items, std::span<const render::Vertex2D> vertices,
-                    std::span<const ReflectionPass> reflections) {
+                    std::span<const ReflectionPass> reflections, float scale_x, float scale_y) {
     if (items.size() <= 1) {
         return;
     }
@@ -528,9 +699,13 @@ void coalesce_items(std::vector<Item>& items, std::span<const render::Vertex2D> 
     for (std::size_t i = 0; i < items.size(); ++i) {
         const Item& item = items[i];
         const bool is_barrier = item.particles != render::ParticlesId::None ||
-                                item.kind == FrameItem::Kind::Reflection || item.count == 0;
+                                item.kind == FrameItem::Kind::Reflection ||
+                                item.material.shader != render::ShaderId::None || item.count == 0 ||
+                                !transform_axis_aligned_for_coalesce(item.material.transform);
         const std::optional<ItemAabb> box =
-            is_barrier ? std::nullopt : item_aabb(vertices.subspan(item.first, item.count));
+            is_barrier ? std::nullopt
+                       : item_aabb(vertices.subspan(item.first, item.count),
+                                   item.material.transform, scale_x, scale_y);
         if (!box) {
             flush();
             reordered.push_back(item);
@@ -4646,7 +4821,9 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         item.material.transform = matrices[item.canvas];
     }
     if (contents == nullptr) {
-        coalesce_items(items, vertices, reflections);
+        const auto [scale_x, scale_y] = coalesce_screen_scale(options, tile_target_px, tile_extent,
+                                                              settings(world).scaling, *device_);
+        coalesce_items(items, vertices, reflections, scale_x, scale_y);
     }
 
     CollisionShapes shapes;
@@ -4690,21 +4867,32 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         const auto target_px = options.target != render::TextureId::None
                                    ? device_->texture_size(options.target)
                                    : std::pair<std::uint32_t, std::uint32_t>{0, 0};
-        const std::uint32_t scissor_w = resolve_target_extent(options.pixel_width, target_px.first);
-        const std::uint32_t scissor_h =
-            resolve_target_extent(options.pixel_height, target_px.second);
-        const bool target_known = scissor_w > 0 && scissor_h > 0;
+        const ProjectionExtent ui_extent = resolve_projection_extent(options, target_px);
+        const bool ui_upscaled =
+            !render::choose_upscaler(settings(world).scaling, *device_).empty() &&
+            ui_extent.output_width > 0 && ui_extent.output_height > 0;
+        const UiScissorConfig scissor_cfg =
+            resolve_ui_scissor_config(options, target_px, ui_extent, ui_upscaled, control_matrices);
         const bool hw_scissor =
-            target_known && ui_hw_scissor_allowed(contents, layout.canvases, control_matrices);
-        const ui::DrawList controls = ui::draw_calls(layout, world, *fonts, !hw_scissor);
+            scissor_cfg.target_known &&
+            ui_hw_scissor_allowed(contents, layout.canvases, control_matrices) &&
+            layout_scissors_safe(layout, control_matrices, scissor_cfg.width, scissor_cfg.height,
+                                 scissor_cfg.view_width, scissor_cfg.view_height);
+        const ui::DrawList controls =
+            ui::draw_calls(layout, world, *fonts, !hw_scissor, scissor_cfg.pad);
         ui::DrawList overlay;
         if (options.overlay != nullptr) {
             const std::shared_ptr<const ui::Layout> overlay_layout =
                 ui::cached_layout(*options.overlay, *fonts, viewport);
-            const bool overlay_hw_scissor = target_known && contents == nullptr &&
-                                            canvases_axis_aligned(overlay_layout->canvases);
-            overlay =
-                ui::draw_calls(*overlay_layout, *options.overlay, *fonts, !overlay_hw_scissor);
+            const std::vector<std::optional<render::Mat4>> no_mats;
+            const bool overlay_hw_scissor =
+                scissor_cfg.target_known && contents == nullptr &&
+                canvases_axis_aligned(overlay_layout->canvases) &&
+                layout_scissors_safe(*overlay_layout, no_mats, scissor_cfg.width,
+                                     scissor_cfg.height, scissor_cfg.view_width,
+                                     scissor_cfg.view_height);
+            overlay = ui::draw_calls(*overlay_layout, *options.overlay, *fonts, !overlay_hw_scissor,
+                                     scissor_cfg.base_pad);
         }
         const std::vector<std::optional<render::TextureId>> control_textures =
             list_textures(controls, options.texture_filter);
@@ -4994,10 +5182,12 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
                 }
                 return static_cast<std::int32_t>(shifted);
             };
-            const std::int32_t cx0 = view_width > 0.0F ? pixel_edge(x0, target_w, view_width) : 0;
-            const std::int32_t cy0 = view_height > 0.0F ? pixel_edge(y0, target_h, view_height) : 0;
-            const std::int32_t cx1 = view_width > 0.0F ? pixel_edge(x1, target_w, view_width) : 0;
-            const std::int32_t cy1 = view_height > 0.0F ? pixel_edge(y1, target_h, view_height) : 0;
+            const float proj_w = has_logical_view ? view_width : static_cast<float>(target_w);
+            const float proj_h = has_logical_view ? view_height : static_cast<float>(target_h);
+            const std::int32_t cx0 = proj_w > 0.0F ? pixel_edge(x0, target_w, proj_w) : 0;
+            const std::int32_t cy0 = proj_h > 0.0F ? pixel_edge(y0, target_h, proj_h) : 0;
+            const std::int32_t cx1 = proj_w > 0.0F ? pixel_edge(x1, target_w, proj_w) : 0;
+            const std::int32_t cy1 = proj_h > 0.0F ? pixel_edge(y1, target_h, proj_h) : 0;
             if (cx1 <= cx0 || cy1 <= cy0) {
                 return {};
             }
@@ -5260,12 +5450,14 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             }
             return began.error();
         }
+        const std::uint32_t direct_width = target_px.first > 0 ? target_px.first : output_width;
+        const std::uint32_t direct_height = target_px.second > 0 ? target_px.second : output_height;
         std::size_t first_canvas = 0;
         if (shown) {
             if (auto drawn = device_->draw(shown->texture, shown_mesh, shown->material); !drawn) {
                 return end_after(drawn.error()).error();
             }
-            if (auto drawn = draw_controls(world_canvas, output_width, output_height); !drawn) {
+            if (auto drawn = draw_controls(world_canvas, direct_width, direct_height); !drawn) {
                 return end_after(drawn.error()).error();
             }
             first_canvas = world_canvas + 1;
@@ -5281,13 +5473,13 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             if (auto drawn = draw_items(c); !drawn) {
                 return end_after(drawn.error()).error();
             }
-            if (auto drawn = draw_controls(c, output_width, output_height); !drawn) {
+            if (auto drawn = draw_controls(c, direct_width, direct_height); !drawn) {
                 return end_after(drawn.error()).error();
             }
         }
         for (std::size_t i = 0; i < overlay.calls.size(); ++i) {
             if (auto drawn = draw_control(overlay.calls[i], submission.overlay_textures[i],
-                                          std::nullopt, output_width, output_height);
+                                          std::nullopt, direct_width, direct_height);
                 !drawn) {
                 return end_after(drawn.error()).error();
             }

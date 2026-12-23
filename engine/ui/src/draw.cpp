@@ -73,6 +73,7 @@ public:
     }
 
     void set_canvas(std::size_t canvas) { canvas_ = canvas; }
+    void set_z_index(int z_index) { z_index_ = z_index; }
     void set_clip(const std::optional<Vec4>& clip) { clip_ = clip; }
 
     void triangles(const DrawCall& source, const std::vector<render::Vertex2D>& vertices) {
@@ -90,7 +91,7 @@ private:
             if (last.source == source.source && last.texture == source.texture &&
                 last.filter == source.filter && last.page == source.page &&
                 last.incarnation == source.incarnation && last.field == source.field &&
-                last.canvas == canvas_ && last.clip == clip_) {
+                last.canvas == canvas_ && last.z_index == z_index_ && last.clip == clip_) {
                 return last;
             }
         }
@@ -102,12 +103,14 @@ private:
         call.incarnation = source.incarnation;
         call.field = source.field;
         call.canvas = canvas_;
+        call.z_index = z_index_;
         call.clip = clip_;
         return call;
     }
 
     DrawList& list_;
     std::size_t canvas_ = 0;
+    int z_index_ = 0;
     std::optional<Vec4> clip_;
 };
 
@@ -901,10 +904,11 @@ void record_group_box(std::vector<DrawAabb>& boxes, const DrawAabb& box) {
 bool same_draw_state(const DrawCall& a, const DrawCall& b) noexcept {
     return a.source == b.source && a.texture == b.texture && a.filter == b.filter &&
            a.page == b.page && a.incarnation == b.incarnation && a.field == b.field &&
-           a.canvas == b.canvas && a.clip == b.clip;
+           a.canvas == b.canvas && a.z_index == b.z_index && a.clip == b.clip;
 }
 
-std::optional<DrawAabb> call_aabb(const DrawCall& call) noexcept {
+std::optional<DrawAabb> call_aabb(const DrawCall& call, bool cpu_clip, float pad_x,
+                                  float pad_y) noexcept {
     if (call.vertices.empty()) {
         return DrawAabb{.empty = true};
     }
@@ -930,21 +934,41 @@ std::optional<DrawAabb> call_aabb(const DrawCall& call) noexcept {
             !std::isfinite(call.clip->z) || !std::isfinite(call.clip->w)) {
             return std::nullopt;
         }
-        box.min_x = std::max(box.min_x, static_cast<float>(call.clip->x));
-        box.min_y = std::max(box.min_y, static_cast<float>(call.clip->y));
-        box.max_x = std::min(box.max_x, static_cast<float>(call.clip->z));
-        box.max_y = std::min(box.max_y, static_cast<float>(call.clip->w));
-        if (box.min_x > box.max_x || box.min_y > box.max_y) {
-            return DrawAabb{.empty = true};
+        if (cpu_clip) {
+            box.min_x = std::max(box.min_x, static_cast<float>(call.clip->x));
+            box.min_y = std::max(box.min_y, static_cast<float>(call.clip->y));
+            box.max_x = std::min(box.max_x, static_cast<float>(call.clip->z));
+            box.max_y = std::min(box.max_y, static_cast<float>(call.clip->w));
+            if (box.min_x > box.max_x || box.min_y > box.max_y) {
+                return DrawAabb{.empty = true};
+            }
         }
+    }
+    if (pad_x > 0.0F) {
+        box.min_x -= pad_x;
+        box.max_x += pad_x;
+    }
+    if (pad_y > 0.0F) {
+        box.min_y -= pad_y;
+        box.max_y += pad_y;
+    }
+    if (!std::isfinite(box.min_x) || !std::isfinite(box.min_y) || !std::isfinite(box.max_x) ||
+        !std::isfinite(box.max_y)) {
+        return std::nullopt;
     }
     return box;
 }
 
-void coalesce_draw_list(DrawList& list) {
+void coalesce_draw_list(DrawList& list, bool cpu_clip, Vec2 overlap_pad) {
     if (list.calls.size() <= 1) {
         return;
     }
+    const float pad_x = std::isfinite(overlap_pad.x) && overlap_pad.x > 0.0
+                            ? static_cast<float>(overlap_pad.x)
+                            : 0.0F;
+    const float pad_y = std::isfinite(overlap_pad.y) && overlap_pad.y > 0.0
+                            ? static_cast<float>(overlap_pad.y)
+                            : 0.0F;
     struct BatchGroup {
         std::size_t out_index = 0;
         DrawAabb aabb;
@@ -968,15 +992,16 @@ void coalesce_draw_list(DrawList& list) {
     std::vector<std::size_t> call_remap(list.calls.size(), 0);
     std::vector<std::size_t> vertex_offset(list.calls.size(), 0);
     std::vector<BatchGroup> groups;
-    bool has_canvas = false;
+    bool has_run = false;
     std::size_t run_canvas = 0;
+    int run_z = 0;
     const auto flush = [&] {
         groups.clear();
-        has_canvas = false;
+        has_run = false;
     };
     for (std::size_t i = 0; i < list.calls.size(); ++i) {
         DrawCall& call = list.calls[i];
-        const std::optional<DrawAabb> box = call_aabb(call);
+        const std::optional<DrawAabb> box = call_aabb(call, cpu_clip, pad_x, pad_y);
         if (!box) {
             flush();
             call_remap[i] = out.size();
@@ -985,12 +1010,13 @@ void coalesce_draw_list(DrawList& list) {
             continue;
         }
         const DrawAabb current_box = *box;
-        if (has_canvas && call.canvas != run_canvas) {
+        if (has_run && (call.canvas != run_canvas || call.z_index != run_z)) {
             flush();
         }
-        if (!has_canvas) {
-            has_canvas = true;
+        if (!has_run) {
+            has_run = true;
             run_canvas = call.canvas;
+            run_z = call.z_index;
         }
         const std::size_t limit = std::min(groups.size(), kMaxBatchLookback);
         bool placed = false;
@@ -1062,7 +1088,7 @@ std::map<std::size_t, std::vector<std::size_t>> over_children_order(const Layout
 }
 
 DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts& fonts,
-                    bool cpu_clip) {
+                    bool cpu_clip, Vec2 overlap_pad) {
     DrawList list;
     Drawer drawer(list);
     const auto& ecs = world.ecs();
@@ -1116,6 +1142,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
     for (std::size_t index = 0; index < layout.controls.size(); ++index) {
         const Placed& placed = layout.controls[index];
         drawer.set_canvas(placed.canvas);
+        drawer.set_z_index(placed.z);
         if (placed.visible && world.valid(placed.entity)) {
             const auto* control = ecs.try_get<world::Widget>(placed.entity);
             const Vec4 tint =
@@ -1173,6 +1200,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
                 continue;
             }
             drawer.set_canvas(container.canvas);
+            drawer.set_z_index(container.z);
             drawer.set_clip(cpu_clip ? std::nullopt : container.clip);
             const std::size_t calls_before = list.calls.size();
             const std::size_t vertices_before = vertices_now();
@@ -1193,6 +1221,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
         draw_label_passes(drawer, list, fonts, label, at, white, std::nullopt);
     };
     drawer.set_canvas(layout.canvases.size());
+    drawer.set_z_index(0);
     if (layout.drag && layout.drag->text && world.valid(layout.drag->from)) {
         Placed placed;
         placed.entity = layout.drag->from;
@@ -1262,7 +1291,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
         finish(placed, calls_before, vertices_before, false, true);
         ++list.controls;
     }
-    coalesce_draw_list(list);
+    coalesce_draw_list(list, cpu_clip, overlap_pad);
     return list;
 }
 

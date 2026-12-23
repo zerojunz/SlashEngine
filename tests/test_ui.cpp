@@ -2555,10 +2555,60 @@ TEST_CASE("non-overlapping repeated UI rows coalesce draw calls with exact span 
     const ui::Layout built = ui::layout(scene.world, *f, {640.0F, 960.0F});
     const ui::DrawList drawn = ui::draw_calls(built, scene.world, *f, true);
     CHECK(drawn.calls.size() == 2);
+    REQUIRE_FALSE(drawn.spans.empty());
+
+    std::map<entt::entity, std::vector<const ui::DrawSpan*>> spans_by_entity;
     for (const ui::DrawSpan& span : drawn.spans) {
         REQUIRE(span.call < drawn.calls.size());
         CHECK(span.first + span.count <= drawn.calls[span.call].vertices.size());
+        spans_by_entity[span.entity].push_back(&span);
     }
+
+    const auto same_vert = [](const render::Vertex2D& a, const render::Vertex2D& b) {
+        return a.x == b.x && a.y == b.y && a.u == b.u && a.v == b.v && a.rgba == b.rgba;
+    };
+    std::size_t checked_entities = 0;
+    for (const ui::Placed& placed : built.controls) {
+        ui::Layout single;
+        single.viewport = built.viewport;
+        single.canvases = built.canvases;
+        single.controls.push_back(placed);
+        single.index.emplace(placed.entity, 0);
+        if (const auto it = built.boxes.find(placed.entity); it != built.boxes.end()) {
+            single.boxes.emplace(placed.entity, it->second);
+        }
+        if (const auto it = built.labels.find(placed.entity); it != built.labels.end()) {
+            single.labels.emplace(placed.entity, it->second);
+        }
+        if (const auto it = built.buttons.find(placed.entity); it != built.buttons.end()) {
+            single.buttons.emplace(placed.entity, it->second);
+        }
+        const ui::DrawList expected = ui::draw_calls(single, scene.world, *f, true);
+        if (expected.spans.empty()) {
+            continue;
+        }
+        ++checked_entities;
+        const auto got_it = spans_by_entity.find(placed.entity);
+        REQUIRE(got_it != spans_by_entity.end());
+        REQUIRE(got_it->second.size() == expected.spans.size());
+        for (std::size_t s = 0; s < expected.spans.size(); ++s) {
+            const ui::DrawSpan& exp_span = expected.spans[s];
+            const ui::DrawSpan& got_span = *got_it->second[s];
+            const ui::DrawCall& exp_call = expected.calls[exp_span.call];
+            const ui::DrawCall& got_call = drawn.calls[got_span.call];
+            CHECK(got_call.source == exp_call.source);
+            CHECK(got_call.texture == exp_call.texture);
+            CHECK(got_call.filter == exp_call.filter);
+            CHECK(got_call.canvas == exp_call.canvas);
+            CHECK(got_call.z_index == exp_call.z_index);
+            REQUIRE(got_span.count == exp_span.count);
+            for (std::size_t v = 0; v < exp_span.count; ++v) {
+                CHECK(same_vert(got_call.vertices[got_span.first + v],
+                                exp_call.vertices[exp_span.first + v]));
+            }
+        }
+    }
+    CHECK(checked_entities == 60);
 
     const auto device = render::create_software_device();
     REQUIRE(device != nullptr);
@@ -2591,8 +2641,35 @@ TEST_CASE("non-overlapping repeated UI rows coalesce draw calls with exact span 
     device->destroy_texture(target_ref.value());
 }
 
+TEST_CASE("UI draw call coalescing never crosses z_index levels") {
+    Scene scene;
+    ui::set_viewport(scene.world, {120.0F, 40.0F});
+    scene.create("z0", R"({"Widget": {"offset_left": 2, "offset_top": 2,
+                                      "offset_right": 18, "offset_bottom": 18, "z_index": 0},
+                           "ColorFill": {"color": [1, 0, 0, 1]}})");
+    scene.create("z1", R"({"Widget": {"offset_left": 30, "offset_top": 2,
+                                      "offset_right": 46, "offset_bottom": 18, "z_index": 1},
+                           "ColorFill": {"color": [0, 1, 0, 1]}})");
+    scene.create("z2", R"({"Widget": {"offset_left": 58, "offset_top": 2,
+                                      "offset_right": 74, "offset_bottom": 18, "z_index": 2},
+                           "ColorFill": {"color": [0, 0, 1, 1]}})");
+    auto* f = ui::fonts(scene.world);
+    const ui::Layout built = ui::layout(scene.world, *f, {120.0F, 40.0F});
+    const ui::DrawList drawn = ui::draw_calls(built, scene.world, *f, true);
+    REQUIRE(drawn.calls.size() == 3);
+    CHECK(drawn.calls[0].z_index == 0);
+    CHECK(drawn.calls[1].z_index == 1);
+    CHECK(drawn.calls[2].z_index == 2);
+}
+
 TEST_CASE("overlapping translucent UI panels, tooltips, and over_children preserve painter's "
           "order") {
+    Scene glyph_only;
+    ui::set_viewport(glyph_only.world, {120.0F, 120.0F});
+    glyph_only.create("mid_label", R"({"Widget": {"offset_left": 20, "offset_top": 20,
+                                                  "offset_right": 60, "offset_bottom": 60},
+                                       "Label": {"text": "X"}})");
+
     Scene scene;
     ui::set_viewport(scene.world, {120.0F, 120.0F});
     scene.create("red_back", R"({"Widget": {"offset_left": 10, "offset_top": 10,
@@ -2604,6 +2681,14 @@ TEST_CASE("overlapping translucent UI panels, tooltips, and over_children preser
     scene.create("blue_front", R"({"Widget": {"offset_left": 10, "offset_top": 10,
                                               "offset_right": 70, "offset_bottom": 70},
                                    "ColorFill": {"color": [0, 0, 1, 0.5]}})");
+    scene.create("scroll_child", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                                "offset_right": 120, "offset_bottom": 200,
+                                                "custom_minimum_size": [120, 200]},
+                                     "ColorFill": {"color": [1, 1, 0, 0.5]}})");
+    scene.create("scroll_box", R"({"Widget": {"offset_left": 74, "offset_top": 10,
+                                              "offset_right": 114, "offset_bottom": 90,
+                                              "children": ["scroll_child"]},
+                                   "ScrollBox": {}})");
     const entt::entity tip_owner =
         scene.create("tip_owner", R"({"Widget": {"offset_left": 10, "offset_top": 10,
                                     "offset_right": 40, "offset_bottom": 40,
@@ -2611,11 +2696,47 @@ TEST_CASE("overlapping translucent UI panels, tooltips, and over_children preser
                          "ColorFill": {"color": [0, 1, 0, 0.5]}})");
     ui::show_tooltip(scene.world, tip_owner);
 
+    auto* f = ui::fonts(scene.world);
+    const ui::Layout built = ui::layout(scene.world, *f, {120.0F, 120.0F});
+    REQUIRE_FALSE(built.over_children.empty());
+
     const auto device = render::create_software_device();
     REQUIRE(device != nullptr);
+    auto target_glyph = device->create_texture(
+        {.width = 120, .height = 120, .filter = render::Filter::Nearest, .render_target = true});
     auto target_fast = device->create_texture(
         {.width = 120, .height = 120, .filter = render::Filter::Nearest, .render_target = true});
+    auto target_ref = device->create_texture(
+        {.width = 120, .height = 120, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target_glyph.ok());
     REQUIRE(target_fast.ok());
+    REQUIRE(target_ref.ok());
+
+    canvas::CanvasRenderer glyph_renderer(*device, glyph_only.assets);
+    canvas::CanvasOptions glyph_opts;
+    glyph_opts.target = target_glyph.value();
+    glyph_opts.width = 120.0F;
+    glyph_opts.height = 120.0F;
+    glyph_opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+    REQUIRE(glyph_renderer.draw(glyph_only.world, glyph_opts).ok());
+    auto glyph_img = device->read_texture(target_glyph.value());
+    REQUIRE(glyph_img.ok());
+
+    std::uint32_t glyph_x = 0;
+    std::uint32_t glyph_y = 0;
+    std::uint8_t best_luma = 0;
+    for (std::uint32_t y = 20; y < 40; ++y) {
+        for (std::uint32_t x = 20; x < 40; ++x) {
+            const std::size_t off = ((std::size_t{y} * 120) + x) * 4;
+            const std::uint8_t luma = glyph_img.value().pixels[off];
+            if (luma > best_luma) {
+                best_luma = luma;
+                glyph_x = x;
+                glyph_y = y;
+            }
+        }
+    }
+    REQUIRE(best_luma > 100);
 
     canvas::CanvasRenderer renderer(*device, scene.assets);
     canvas::CanvasOptions opts;
@@ -2625,8 +2746,23 @@ TEST_CASE("overlapping translucent UI panels, tooltips, and over_children preser
     opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
     REQUIRE(renderer.draw(scene.world, opts).ok());
 
+    canvas::FrameContents contents;
+    canvas::CanvasOptions ref_opts = opts;
+    ref_opts.target = target_ref.value();
+    ref_opts.contents = &contents;
+    REQUIRE(renderer.draw(scene.world, ref_opts).ok());
+
     auto fast_img = device->read_texture(target_fast.value());
+    auto ref_img = device->read_texture(target_ref.value());
     REQUIRE(fast_img.ok());
+    REQUIRE(ref_img.ok());
+    REQUIRE(fast_img.value().pixels.size() == ref_img.value().pixels.size());
+    int max_diff = 0;
+    for (std::size_t i = 0; i < fast_img.value().pixels.size(); ++i) {
+        max_diff = std::max(
+            max_diff, std::abs(int{fast_img.value().pixels[i]} - int{ref_img.value().pixels[i]}));
+    }
+    CHECK(max_diff <= 1);
 
     const auto blend = [](std::array<double, 3> dst, std::array<double, 4> src) {
         return std::array<double, 3>{
@@ -2646,6 +2782,27 @@ TEST_CASE("overlapping translucent UI panels, tooltips, and over_children preser
                    static_cast<int>(std::lround(want_over_red[1]))) <= 2);
     CHECK(std::abs(int{fast_img.value().pixels[at_rb + 2]} -
                    static_cast<int>(std::lround(want_over_red[2]))) <= 2);
+
+    const std::size_t at_glyph = ((std::size_t{glyph_y} * 120) + glyph_x) * 4;
+    const auto g_alpha = static_cast<double>(best_luma) / 255.0;
+    std::array<double, 3> want_glyph = blend({0.0, 0.0, 0.0}, {255.0, 0.0, 0.0, a});
+    want_glyph = blend(want_glyph, {255.0, 255.0, 255.0, g_alpha});
+    want_glyph = blend(want_glyph, {0.0, 0.0, 255.0, a});
+    if (glyph_x < 40 && glyph_y < 40) {
+        want_glyph = blend(want_glyph, {0.0, 255.0, 0.0, a});
+    }
+    std::array<double, 3> want_no_glyph = want_over_red;
+    if (glyph_x < 40 && glyph_y < 40) {
+        want_no_glyph = blend(want_no_glyph, {0.0, 255.0, 0.0, a});
+    }
+    CHECK(std::abs(int{fast_img.value().pixels[at_glyph]} -
+                   static_cast<int>(std::lround(want_glyph[0]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_glyph + 1]} -
+                   static_cast<int>(std::lround(want_glyph[1]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_glyph + 2]} -
+                   static_cast<int>(std::lround(want_glyph[2]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_glyph + 1]} -
+                   static_cast<int>(std::lround(want_no_glyph[1]))) > 10);
 
     std::array<double, 3> want_over_all = want_over_red;
     want_over_all = blend(want_over_all, {0.0, 255.0, 0.0, a});
@@ -2667,5 +2824,7 @@ TEST_CASE("overlapping translucent UI panels, tooltips, and over_children preser
     CHECK(std::abs(int{fast_img.value().pixels[at_tooltip + 2]} -
                    static_cast<int>(std::lround(want_under_tooltip[2]))) <= 2);
 
+    device->destroy_texture(target_glyph.value());
     device->destroy_texture(target_fast.value());
+    device->destroy_texture(target_ref.value());
 }
