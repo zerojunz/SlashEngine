@@ -69,22 +69,32 @@ their [LODs](scene-format.md#mesh-lods):
   `cluster_cull.hlsl` compute shader evaluates the fixed-point projected-error cut, frustum planes,
   and backface cone across four deterministic phases (zero atomics), writes indirect draw arguments
   to a scratch buffer and compacted indices to a staging buffer, copies them into an index buffer,
-  and draws both the visible cut (camera passes) and the full cut (shadow passes) indirectly. On
-  the software device (and for `frame.capture`), a bit-exact fixed-point CPU twin produces the
-  identical cut and culling decisions. OpenGL keeps the CPU cut path, and streaming, CPU occlusion
-  culling, ray-traced frames, and SDFGI fall back to the CPU cut path.
+  and draws both the visible cut (camera passes) and the full cut (shadow passes) indirectly.
+  Non-positive and subnormal floats for group error, projection `k`, scale, and threshold are
+  treated identically across CPU and GPU using bit-level checks (flushed to zero, matching FTZ
+  hardware). On the software device (and for `frame.capture`), a bit-exact fixed-point CPU twin
+  produces the identical cut and culling decisions. OpenGL keeps the CPU cut path, and streaming
+  (which still selects on the CPU using floating-point projected error), CPU occlusion culling,
+  ray-traced frames, path-traced frames, and SDFGI fall back to the CPU cut path. Direct
+  `RenderDevice::draw_cluster_mesh` calls on `GpuDevice` and `WebGpuDevice` reject frames with
+  SDFGI, ray-traced effects, or path tracing enabled (`ErrorCode::InvalidArgument`) before
+  recording any job.
 - On the CPU cut path, the cut's mesh is made on the device once, with all the surface's vertices;
   when the clusters chosen change, only its indices are replaced
   (`RenderDevice::update_mesh_indices`), and the device grows its index buffer if the cut has more
   triangles than any before. A cut with no triangles draws nothing and keeps its mesh. Shadow maps
   draw the camera's cut, and reflection probes draw the last one (on the GPU path, reflection
-  probes re-issue the last draw's view with culling disabled).
+  probes re-issue the last draw's view with culling disabled, or materialize that cut on the CPU
+  when the capture requires ray/SDFGI/path buffers).
 - The camera's own draw then leaves out the clusters of the cut it can't see (see
   [Culling](#culling)).
-- An orthogonal camera draws the surface's own triangles.
+- An orthogonal camera draws the surface's own triangles (selecting depth-0 clusters by passing
+  a positive projection with a zero threshold).
 - Skinned and lightmapped surfaces draw as they are.
 - [`frame.capture`](commands.md#framecapture)'s `drawn` counts the clusters drawn as `clusters`,
-  and those the camera culled as `culled`.
+  and those the camera culled as `culled`. Live GPU compute draws do not stall for synchronous
+  readback of `Stats::clusters_drawn` / `Stats::clusters_culled`, so those counters remain zero
+  for GPU-dispatched cluster draws (CPU fallbacks and software frames report exact counts).
 
 ## Culling
 
@@ -103,11 +113,13 @@ a cut that it can't see:
   cluster whose sphere the occlusion buffer hides is left out, with the same jitter timeouts
   meshes have, unless the `Model3D` has `skip_occlusion`.
 
-Culling never changes what the frame shows. A cut with culled clusters draws its visible clusters as
-a second mesh, made once and with its indices replaced only when they change, and its whole cut into
-shadow maps only. A cut whose every cluster is culled draws only into shadow maps, or not at all
-when it casts no shadow. Draws that cast from both sides (`cast_shadow` `"double_sided"`) and
-shadow-only draws keep their whole cut. Clusters are not culled when the frame needs them from
+Culling never changes what the frame shows. On the CPU cut path, a cut with culled clusters draws
+its visible clusters as a second mesh, made once and with its indices replaced only when they
+change, and its whole cut into shadow maps only. On the GPU path, indirect draw argument slices
+are recomputed each frame. A cut whose every cluster is culled draws only into shadow maps, or not
+at all when it casts no shadow. Draws that cast from both sides (`cast_shadow` `"double_sided"`),
+shadow-only draws, and draws with custom spatial shaders keep their whole cut because custom vertex
+programs can displace undeformed bounds. Clusters are not culled when the frame needs them from
 elsewhere: path-traced frames, frames with [ray-traced](project-format.md#ray-tracing) effects, and
 frames with SDFGI. An orthogonal camera does not cull them either.
 

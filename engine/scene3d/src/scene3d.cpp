@@ -4717,15 +4717,17 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
     }
 }
 
-std::optional<Frame3D> Renderer::prepare(
-    const world::World& world, float width, float height, double interpolation, render::Color clear,
-    const render::ShadowSettings& shadows, double time,
-    const render::DepthOfFieldSettings& depth_of_field, const render::SsaoSettings& ssao,
-    const render::SsrSettings& ssr, const render::ReflectionAtlasSettings& reflection_atlas,
-    render::RenderMethod method, bool voxel_gi_high_quality, bool use_taa,
-    const std::optional<render::Fsr2Scaling>& fsr2, render::DecalFilter decal_filter,
-    const render::VolumetricFogSettings& volumetric_fog, float mesh_lod_threshold,
-    const render::OcclusionCulling& occlusion, const render::RayTracing3D& ray_tracing) {
+std::optional<Frame3D>
+Renderer::prepare(const world::World& world, float width, float height, double interpolation,
+                  render::Color clear, const render::ShadowSettings& shadows, double time,
+                  const render::DepthOfFieldSettings& depth_of_field,
+                  const render::SsaoSettings& ssao, const render::SsrSettings& ssr,
+                  const render::ReflectionAtlasSettings& reflection_atlas,
+                  render::RenderMethod method, bool voxel_gi_high_quality, bool use_taa,
+                  const std::optional<render::Fsr2Scaling>& fsr2, render::DecalFilter decal_filter,
+                  const render::VolumetricFogSettings& volumetric_fog, float mesh_lod_threshold,
+                  const render::OcclusionCulling& occlusion,
+                  const render::RayTracing3D& ray_tracing, bool path_traced) {
     ++frame_;
     draws_.clear();
     problems_.clear();
@@ -5187,14 +5189,16 @@ std::optional<Frame3D> Renderer::prepare(
     std::erase_if(bent_, [&](const auto& entry) { return entry.second.used != frame_; });
     hide_out_of_range(world, camera_global.origin,
                       [&](entt::entity entity) { return global(entity).origin; });
-    if (auto reflected = reflect(world, frame, clear, reflection_atlas, method); !reflected) {
+    const bool rays = path_traced || ray_tracing.shadows || ray_tracing.ambient_occlusion ||
+                      ray_tracing.reflections || ray_tracing.global_illumination;
+    const bool allow_gpu_clusters = !rays && !frame.scene.sdfgi.enabled;
+    if (auto reflected =
+            reflect(world, frame, clear, reflection_atlas, method, !allow_gpu_clusters);
+        !reflected) {
         problems_.push_back(
             {.entity = camera, .path = "ReflectionProbe", .message = reflected.error().message});
     }
     cull_occluded(world, tree, view, lens, width, height, occlusion);
-    const bool rays = ray_tracing.shadows || ray_tracing.ambient_occlusion ||
-                      ray_tracing.reflections || ray_tracing.global_illumination;
-    const bool allow_gpu_clusters = !rays && !frame.scene.sdfgi.enabled;
     const bool cull_clusters =
         cluster_culling_ && allow_gpu_clusters && lens.projection != "orthogonal";
     pick_lods(camera_global.origin, view.projection, lens.projection == "orthogonal", width,
@@ -5449,7 +5453,7 @@ render::ReflectionAmbient reflection_ambient(const std::string& mode) {
 
 Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render::Color clear,
                                const render::ReflectionAtlasSettings& settings,
-                               render::RenderMethod method) {
+                               render::RenderMethod method, bool force_cpu_cuts) {
     const auto& ecs = world.ecs();
     const world::Tree3D tree(world);
     const auto relative = [this](world::Affine3D placed) {
@@ -5588,22 +5592,91 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                     Result<void> drawn;
                     if (!draw.cut.empty()) {
                         const auto cut_it = cuts_.find(draw.cut);
-                        if (cut_it != cuts_.end() && cut_it->second.last_gpu_view.has_value()) {
-                            const auto cl_it = clustered_.find(cut_it->second.clustered);
-                            if (cl_it != clustered_.end() &&
-                                cl_it->second.gpu_mesh != render::ClusterMeshId::None) {
-                                render::ClusterDrawView probe_view = *cut_it->second.last_gpu_view;
-                                probe_view.enable_culling = false;
-                                probe_view.cull_back_faces = false;
-                                probe_view.plane_count = 0;
-                                drawn = device_->draw_cluster_mesh(
-                                    cl_it->second.gpu_mesh, draw.transform, draw.material,
-                                    probe_view, draw.layers, draw.shadows, std::nullopt);
-                                if (!drawn) {
-                                    (void)device_->end_frame();
-                                    return drawn;
+                        if (cut_it != cuts_.end()) {
+                            if (!force_cpu_cuts && cut_it->second.last_gpu_view.has_value()) {
+                                const auto cl_it = clustered_.find(cut_it->second.clustered);
+                                if (cl_it != clustered_.end() &&
+                                    cl_it->second.gpu_mesh != render::ClusterMeshId::None) {
+                                    render::ClusterDrawView probe_view =
+                                        *cut_it->second.last_gpu_view;
+                                    probe_view.enable_culling = false;
+                                    probe_view.cull_back_faces = false;
+                                    probe_view.plane_count = 0;
+                                    drawn = device_->draw_cluster_mesh(
+                                        cl_it->second.gpu_mesh, draw.transform, draw.material,
+                                        probe_view, draw.layers, draw.shadows, std::nullopt);
+                                    if (!drawn) {
+                                        (void)device_->end_frame();
+                                        return drawn;
+                                    }
+                                    continue;
                                 }
-                                continue;
+                            }
+                            if (force_cpu_cuts) {
+                                if (cut_it->second.last_gpu_view.has_value()) {
+                                    const auto cl_it = clustered_.find(cut_it->second.clustered);
+                                    if (cl_it != clustered_.end() &&
+                                        cl_it->second.hierarchy != nullptr) {
+                                        const render::ClusterDrawView last =
+                                            *cut_it->second.last_gpu_view;
+                                        const ClusterView sv{.camera = {last.camera[0],
+                                                                        last.camera[1],
+                                                                        last.camera[2]},
+                                                             .projection = last.projection,
+                                                             .height = last.height,
+                                                             .near = last.near,
+                                                             .threshold = last.threshold,
+                                                             .scale = last.scale};
+                                        std::vector<std::uint32_t> chosen =
+                                            cl_it->second.streamer != nullptr
+                                                ? cl_it->second.streamer->select(sv)
+                                                : select_clusters(*cl_it->second.hierarchy, sv);
+                                        if (cut_it->second.id == render::MeshId::None ||
+                                            chosen != cut_it->second.clusters) {
+                                            const std::vector<std::uint32_t> indices =
+                                                cluster_indices(cl_it->second.active(), chosen);
+                                            if (indices.empty()) {
+                                                cut_it->second.clusters = std::move(chosen);
+                                                cut_it->second.triangles = 0;
+                                            } else {
+                                                Result<void> made;
+                                                if (cut_it->second.id == render::MeshId::None) {
+                                                    auto created = device_->create_mesh(
+                                                        cl_it->second.vertices, indices);
+                                                    if (created) {
+                                                        cut_it->second.id = created.value();
+                                                    } else {
+                                                        made = created.error();
+                                                    }
+                                                } else {
+                                                    made = device_->update_mesh_indices(
+                                                        cut_it->second.id, indices);
+                                                }
+                                                if (!made) {
+                                                    (void)device_->end_frame();
+                                                    return made;
+                                                }
+                                                cut_it->second.clusters = std::move(chosen);
+                                                cut_it->second.triangles = indices.size() / 3;
+                                            }
+                                        }
+                                    }
+                                    cut_it->second.last_gpu_view.reset();
+                                }
+                                if (cut_it->second.id != render::MeshId::None &&
+                                    cut_it->second.triangles > 0) {
+                                    drawn = device_->draw_mesh(cut_it->second.id, draw.transform,
+                                                               draw.material, draw.layers,
+                                                               draw.shadows, std::nullopt, 0);
+                                    if (!drawn) {
+                                        (void)device_->end_frame();
+                                        return drawn;
+                                    }
+                                    continue;
+                                }
+                                if (draw.mesh == render::MeshId::None) {
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -5655,8 +5728,8 @@ void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16
         if (!draw.cut.empty()) {
             if (cut) {
                 cut_clusters(draw, camera_position,
-                             orthogonal ? 0.0F : projection[0] * 0.5F * width, threshold_pixels,
-                             culled, allow_gpu_clusters);
+                             orthogonal ? 1.0F : projection[0] * 0.5F * width,
+                             orthogonal ? 0.0F : threshold_pixels, culled, allow_gpu_clusters);
             }
             continue;
         }
@@ -5856,7 +5929,8 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
                                           .near = view.near,
                                           .threshold = view.threshold,
                                           .scale = view.scale};
-        if (culled != nullptr && draw.shadows != render::ShadowCasting::ShadowsOnly &&
+        if (culled != nullptr && draw.material.shader == render::ShaderId::None &&
+            draw.shadows != render::ShadowCasting::ShadowsOnly &&
             draw.shadows != render::ShadowCasting::DoubleSided) {
             const ClusterCulling culling = build_cluster_culling(cut.place, draw.material, *culled);
             const std::size_t count = std::min<std::size_t>(culling.planes.size(), 6);
@@ -5926,7 +6000,8 @@ void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_vi
         clusters_drawn_ += cut.clusters.size();
         cluster_triangles_drawn_ += cut.triangles;
     };
-    if (draw.shadows == render::ShadowCasting::ShadowsOnly ||
+    if (draw.material.shader != render::ShaderId::None ||
+        draw.shadows == render::ShadowCasting::ShadowsOnly ||
         draw.shadows == render::ShadowCasting::DoubleSided) {
         keep_all();
         return;

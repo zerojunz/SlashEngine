@@ -30,6 +30,16 @@ float float_of(std::uint32_t word) noexcept {
     return slash::bit_cast<float>(word);
 }
 
+bool is_non_pos_or_subnormal(float value) noexcept {
+    const std::uint32_t bits = slash::bit_cast<std::uint32_t>(value);
+    return (bits & 0x7F800000U) == 0U || (bits & 0x80000000U) != 0U;
+}
+
+float ftz_f32(float value) noexcept {
+    const std::uint32_t bits = slash::bit_cast<std::uint32_t>(value);
+    return (bits & 0x7F800000U) == 0U ? 0.0F : value;
+}
+
 std::int32_t int_of(std::uint32_t word) noexcept {
     return slash::bit_cast<std::int32_t>(word);
 }
@@ -139,13 +149,14 @@ make_cluster_fixed_params(const std::array<float, 3>& /*camera*/, float projecti
                           float near_plane, float threshold, float scale, double max_extent,
                           std::span<const std::array<float, 4>> planes) noexcept {
     ClusterFixedParams params;
-    params.k = (projection * 0.5F) * height;
-    params.error_to_dist = threshold > 0.0F ? (params.k / threshold) : 0.0F;
-    params.near_in_local = scale > 0.0F ? (near_plane / scale) : 0.0F;
-    params.threshold = threshold;
-    params.scale = scale;
+    params.k = ftz_f32((projection * 0.5F) * height);
+    params.error_to_dist =
+        !is_non_pos_or_subnormal(threshold) ? ftz_f32(params.k / threshold) : 0.0F;
+    params.near_in_local = !is_non_pos_or_subnormal(scale) ? ftz_f32(near_plane / scale) : 0.0F;
+    params.threshold = ftz_f32(threshold);
+    params.scale = ftz_f32(scale);
     params.quant_scale = choose_cluster_quant_scale(max_extent);
-    params.error_to_dist_q = params.error_to_dist * params.quant_scale;
+    params.error_to_dist_q = ftz_f32(params.error_to_dist * params.quant_scale);
     const std::size_t count = std::min<std::size_t>(planes.size(), 6);
     if (count > 0 && scale > 0.0F && std::isfinite(scale)) {
         params.plane_qp = choose_plane_qp(planes.first(count), scale);
@@ -214,22 +225,23 @@ bool cluster_group_fine(const std::array<float, 3>& center, float radius, float 
     if (!(error < kRootError)) {
         return false;
     }
-    if (error <= 0.0F || params.k <= 0.0F || params.scale <= 0.0F) {
+    if (is_non_pos_or_subnormal(error) || is_non_pos_or_subnormal(params.k) ||
+        is_non_pos_or_subnormal(params.scale)) {
         return true;
     }
-    if (params.threshold <= 0.0F) {
+    if (is_non_pos_or_subnormal(params.threshold)) {
         return false;
     }
-    const float err_dist = error * params.error_to_dist;
-    if (err_dist <= params.near_in_local) {
+    const float err_dist = ftz_f32(error * params.error_to_dist);
+    if (err_dist <= ftz_f32(params.near_in_local)) {
         return true;
     }
     const float q = params.quant_scale;
     const std::int32_t ix = cluster_quant_i32(center[0] - camera[0], q);
     const std::int32_t iy = cluster_quant_i32(center[1] - camera[1], q);
     const std::int32_t iz = cluster_quant_i32(center[2] - camera[2], q);
-    const float rq_f = std::max(radius, 0.0F) * q;
-    const float eq_f = error * params.error_to_dist_q;
+    const float rq_f = ftz_f32(std::max(radius, 0.0F) * q);
+    const float eq_f = ftz_f32(error * params.error_to_dist_q);
     if (!(rq_f <= kMaxQFloat) || !(eq_f <= kMaxQFloat)) {
         return false;
     }
@@ -402,11 +414,18 @@ Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc) {
     const auto max_u32 = static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max());
     const std::uint64_t group_count = desc.groups.size();
     const std::uint64_t cluster_count = desc.clusters.size();
-    if (group_count > max_u32 / kClusterGroupWords) {
+    if (group_count > kMaxClusterCullGroups || group_count > max_u32 / kClusterGroupWords) {
         return make_error(ErrorCode::InvalidArgument, "a cluster mesh has too many groups");
     }
-    if (cluster_count > max_u32 / kClusterDescWords) {
+    if (cluster_count > kMaxClusterCullClusters || cluster_count > max_u32 / kClusterDescWords) {
         return make_error(ErrorCode::InvalidArgument, "a cluster mesh has too many clusters");
+    }
+    if (desc.vertices.size_bytes() > kMaxClusterImmutableBytes ||
+        desc.indices.size_bytes() > kMaxClusterImmutableBytes ||
+        group_count * kClusterGroupWords * sizeof(std::uint32_t) > kMaxClusterImmutableBytes ||
+        cluster_count * kClusterDescWords * sizeof(std::uint32_t) > kMaxClusterImmutableBytes) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a cluster mesh's buffer exceeds 32-bit byte size");
     }
     const std::uint64_t scratch_words =
         (2ULL * kClusterArgsWords) + group_count + (4ULL * cluster_count);

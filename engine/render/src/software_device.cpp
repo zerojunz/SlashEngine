@@ -659,8 +659,11 @@ public:
         }
         const SoftwareClusterMesh& data = it->second;
         ClusterDrawView effective = view;
-        if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided) {
+        if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided ||
+            material.shader != ShaderId::None) {
             effective.enable_culling = false;
+            effective.cull_back_faces = false;
+            effective.plane_count = 0;
         }
         const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
         const auto capacity = static_cast<std::uint32_t>(data.indices.size());

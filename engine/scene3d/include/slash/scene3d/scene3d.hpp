@@ -235,7 +235,7 @@ public:
             render::DecalFilter decal_filter = render::DecalFilter::LinearMipmaps,
             const render::VolumetricFogSettings& volumetric_fog = {},
             float mesh_lod_threshold = 1.0F, const render::OcclusionCulling& occlusion = {},
-            const render::RayTracing3D& ray_tracing = {});
+            const render::RayTracing3D& ray_tracing = {}, bool path_traced = false);
     void set_particle_processes(ParticleProcessSource processes) {
         processes_ = std::move(processes);
     }
@@ -374,7 +374,7 @@ private:
     [[nodiscard]] Result<void> reflect(const world::World& world, Frame3D& frame,
                                        render::Color clear,
                                        const render::ReflectionAtlasSettings& settings,
-                                       render::RenderMethod method);
+                                       render::RenderMethod method, bool force_cpu_cuts = false);
 
     struct Embedded {
         render::TextureId id = render::TextureId::None;

@@ -783,6 +783,8 @@ public:
                                        &cluster_scratch_, &cluster_indices_}) {
             if (storage->buffer != nullptr) {
                 SDL_ReleaseGPUBuffer(device_, storage->buffer);
+            }
+            if (storage->transfer != nullptr) {
                 SDL_ReleaseGPUTransferBuffer(device_, storage->transfer);
             }
         }
@@ -2118,6 +2120,10 @@ public:
     make_graph_buffer(std::span<const std::byte> bytes,
                       SDL_GPUBufferUsageFlags usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
                       std::string_view what = "a texture graph's image") {
+        if (bytes.size() > std::numeric_limits<std::uint32_t>::max()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              std::string(what) + " exceeds 32-bit buffer byte size");
+        }
         const auto size = static_cast<std::uint32_t>(bytes.size());
         SDL_GPUBufferCreateInfo info{};
         info.usage = usage;
@@ -2894,13 +2900,24 @@ public:
         if (auto checked = check_spatial_shader(material.shader); !checked) {
             return checked;
         }
+        if (uses_sdfgi(*frame_.scene) || path_traced_ || frame_.scene->path_trace.has_value() ||
+            traced_ || traces_rays(*frame_.scene) || frame_.scene->ray_tracing.shadows ||
+            frame_.scene->ray_tracing.ambient_occlusion || frame_.scene->ray_tracing.reflections ||
+            frame_.scene->ray_tracing.global_illumination) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "direct cluster mesh draws are not supported with SDFGI, "
+                              "ray-traced effects, or path tracing; draw a selected mesh instead");
+        }
         if (frame_commands_ == nullptr) {
             return {};
         }
         const GpuClusterMesh& data = it->second;
         ClusterDrawView effective = view;
-        if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided) {
+        if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided ||
+            material.shader != ShaderId::None) {
             effective.enable_culling = false;
+            effective.cull_back_faces = false;
+            effective.plane_count = 0;
         }
         const bool want_cut = shadows == ShadowCasting::On && effective.enable_culling;
         const std::uint32_t scratch_words =
@@ -3047,10 +3064,17 @@ public:
                          uses_motion_blur(*frame_.scene) || uses_effects(*frame_.scene)));
         const bool post = !forward && frame_.scene && post_processes(frame_.scene->post);
         blur_motion_ = nullptr;
+        Result<void> drawn;
         if (world && path_traced_) {
             draw_paths(commands, *frame_.scene);
         } else if (world) {
-            draw_meshes(commands, *frame_.scene, meshes ? &*shadow_plan_ : nullptr);
+            drawn = draw_meshes(commands, *frame_.scene, meshes ? &*shadow_plan_ : nullptr);
+        }
+        if (!drawn) {
+            particle_jobs_.clear();
+            SDL_SubmitGPUCommandBuffer(commands);
+            finish_frame();
+            return drawn;
         }
         if (!meshes && frame_.scene && uses_taa(*frame_.scene)) {
             if (TaaHistory* history = find_taa_history(frame_.target); history != nullptr) {
@@ -5078,10 +5102,10 @@ private:
         }
     }
 
-    void run_cluster_cull(SDL_GPUCommandBuffer* commands) {
+    Result<void> run_cluster_cull(SDL_GPUCommandBuffer* commands) {
         cluster_cull_ready_ = false;
         if (cluster_jobs_.empty()) {
-            return;
+            return {};
         }
         constexpr SDL_GPUBufferUsageFlags kScratchUsage =
             SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_INDIRECT;
@@ -5119,27 +5143,32 @@ private:
                 if (!job.fallback) {
                     continue;
                 }
+                detail::ClusterCullUniforms local_u = job.uniforms;
+                const std::uint32_t local_vis_base = job.write_cut ? job.out_index_capacity : 0U;
+                local_u.bases[0] = 0U;
+                local_u.bases[1] = local_vis_base;
+                local_u.bases[3] = 0U;
                 const detail::ClusterCullOutput result =
                     detail::cull_clusters(job.fallback->groups, job.fallback->clusters,
-                                          job.fallback->source_indices, job.uniforms);
+                                          job.fallback->source_indices, local_u);
+                stats_.clusters_drawn += result.clusters_drawn;
+                stats_.clusters_culled += result.clusters_culled;
                 const std::size_t job_words =
                     detail::cluster_scratch_words(job.uniforms.counts[0], job.uniforms.counts[1]);
-                std::copy_n(result.scratch.begin() + static_cast<std::ptrdiff_t>(job.scratch_base),
-                            job_words,
+                std::copy_n(result.scratch.begin(), job_words,
                             scratch.begin() + static_cast<std::ptrdiff_t>(job.scratch_base));
+                scratch.at(job.scratch_base + 2U) = job.cut_index_base;
+                scratch.at(job.scratch_base + detail::kClusterArgsWords + 2U) = job.vis_index_base;
                 if (job.write_cut && job.out_index_capacity > 0U) {
-                    std::copy_n(result.out_indices.begin() +
-                                    static_cast<std::ptrdiff_t>(job.cut_index_base),
-                                result.cut_args[0],
+                    std::copy_n(result.out_indices.begin(), result.cut_args[0],
                                 out_indices.begin() +
                                     static_cast<std::ptrdiff_t>(job.cut_index_base));
                 }
                 if (job.out_index_capacity > 0U) {
-                    std::copy_n(result.out_indices.begin() +
-                                    static_cast<std::ptrdiff_t>(job.vis_index_base),
-                                result.vis_args[0],
-                                out_indices.begin() +
-                                    static_cast<std::ptrdiff_t>(job.vis_index_base));
+                    std::copy_n(
+                        result.out_indices.begin() + static_cast<std::ptrdiff_t>(local_vis_base),
+                        result.vis_args[0],
+                        out_indices.begin() + static_cast<std::ptrdiff_t>(job.vis_index_base));
                 }
             }
             SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
@@ -5153,19 +5182,19 @@ private:
             if (!uploaded) {
                 log::error("uploading CPU fallback cluster buffers failed",
                            {{"error", uploaded.error().message}});
-                return;
+                return uploaded;
             }
             cluster_cull_ready_ = true;
-            return;
+            return {};
         }
         if (auto room = reserve_storage(cluster_scratch_, scratch_bytes, kScratchUsage); !room) {
             log::error("allocating cluster scratch buffer failed",
                        {{"error", room.error().message}});
-            return;
+            return room;
         }
         if (auto room = reserve_storage(cluster_indices_, index_bytes, kIndexUsage); !room) {
             log::error("allocating cluster index buffer failed", {{"error", room.error().message}});
-            return;
+            return room;
         }
         if (index_bytes > cluster_indices_stage_capacity_) {
             const std::uint32_t capacity = std::max(
@@ -5178,7 +5207,7 @@ private:
             if (next == nullptr) {
                 log::error("allocating cluster index stage buffer failed",
                            {{"error", SDL_GetError()}});
-                return;
+                return sdl_error("allocating cluster index stage buffer failed");
             }
             if (cluster_indices_stage_ != nullptr) {
                 SDL_ReleaseGPUBuffer(device_, cluster_indices_stage_);
@@ -5224,6 +5253,7 @@ private:
             SDL_EndGPUCopyPass(copy);
         }
         cluster_cull_ready_ = true;
+        return {};
     }
 
     Result<void> cull_meshes(SDL_GPUCommandBuffer* commands, const Mat4& view_projection,
@@ -5328,9 +5358,12 @@ private:
                                   std::as_bytes(surfaces.subspan(b, 1)));
     }
 
-    void draw_meshes(SDL_GPUCommandBuffer* commands, const Scene3D& scene, const ShadowPlan* plan) {
+    Result<void> draw_meshes(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                             const ShadowPlan* plan) {
         if (plan != nullptr) {
-            run_cluster_cull(commands);
+            if (auto culled = run_cluster_cull(commands); !culled) {
+                return culled;
+            }
             draw_shadows(commands, *plan);
         }
         if (radiance_draws_) {
@@ -5770,7 +5803,7 @@ private:
             if (fsr2 != nullptr) {
                 upscale_fsr2(commands, scene, *fsr2, jitter);
             }
-            return;
+            return {};
         }
         SsrHistory& history = ssr_history(frame_.target);
         const SsrCamera seen = ssr_camera(scene);
@@ -5789,6 +5822,7 @@ private:
             upscale_fsr2(commands, scene, *fsr2, jitter);
         }
         keep_last_frame(commands, scene, history, seen);
+        return {};
     }
 
     Result<SDL_GPUTexture*> make_cube(std::uint32_t size, std::uint32_t levels,
@@ -6395,6 +6429,10 @@ private:
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshDraw& draw = mesh_draws_[i];
             const MeshBatch& batch = mesh_batches_[i];
+            if (batch.cluster_job != kNoClusterJob || batch.vertices == nullptr ||
+                batch.indices == nullptr) {
+                continue;
+            }
             RayDraw& ray = draws.emplace_back();
             ray = {.mesh = static_cast<std::uint64_t>(draw.mesh),
                    .version = batch.version,
@@ -8430,7 +8468,8 @@ private:
                 SDL_BindGPUComputePipeline(compute, sdfgi_voxelize_pipeline_);
                 for (const RayDraw& draw : draws) {
                     const std::uint64_t threads = std::uint64_t{draw.index_count / 3} * layout.size;
-                    if (draw.shadows == ShadowCasting::ShadowsOnly || threads == 0 ||
+                    if (draw.shadows == ShadowCasting::ShadowsOnly || draw.vertices == nullptr ||
+                        draw.indices == nullptr || threads == 0 ||
                         threads > std::numeric_limits<std::uint32_t>::max()) {
                         continue;
                     }
@@ -10132,20 +10171,30 @@ private:
             std::max({size, std::min(storage.capacity * 2, kMaxStorageBytes), kMinVertexBytes});
         if (storage.buffer != nullptr) {
             SDL_ReleaseGPUBuffer(device_, storage.buffer);
-            SDL_ReleaseGPUTransferBuffer(device_, storage.transfer);
-            storage = {};
         }
+        if (storage.transfer != nullptr) {
+            SDL_ReleaseGPUTransferBuffer(device_, storage.transfer);
+        }
+        storage = {};
         SDL_GPUBufferCreateInfo buffer{};
         buffer.usage = usage;
         buffer.size = capacity;
-        storage.buffer = SDL_CreateGPUBuffer(device_, &buffer);
+        SDL_GPUBuffer* next_buffer = SDL_CreateGPUBuffer(device_, &buffer);
         SDL_GPUTransferBufferCreateInfo transfer{};
         transfer.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
         transfer.size = capacity;
-        storage.transfer = SDL_CreateGPUTransferBuffer(device_, &transfer);
-        if (storage.buffer == nullptr || storage.transfer == nullptr) {
+        SDL_GPUTransferBuffer* next_transfer = SDL_CreateGPUTransferBuffer(device_, &transfer);
+        if (next_buffer == nullptr || next_transfer == nullptr) {
+            if (next_buffer != nullptr) {
+                SDL_ReleaseGPUBuffer(device_, next_buffer);
+            }
+            if (next_transfer != nullptr) {
+                SDL_ReleaseGPUTransferBuffer(device_, next_transfer);
+            }
             return sdl_error("making room for the frame's light clusters failed");
         }
+        storage.buffer = next_buffer;
+        storage.transfer = next_transfer;
         storage.capacity = capacity;
         return {};
     }

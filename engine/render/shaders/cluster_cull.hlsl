@@ -95,6 +95,15 @@ bool is_finite_f32(float v) {
     return (asuint(v) & 0x7F800000u) != 0x7F800000u;
 }
 
+bool is_non_pos_or_subnormal(float v) {
+    uint b = asuint(v);
+    return (b & 0x7F800000u) == 0u || (b & 0x80000000u) != 0u;
+}
+
+float ftz_f32(float v) {
+    return (asuint(v) & 0x7F800000u) == 0u ? 0.0 : v;
+}
+
 int quant_i32(float v, float q) {
     float s = clamp(v * q, -134217728.0, 134217728.0);
     return int(s);
@@ -110,22 +119,23 @@ bool group_fine(uint g) {
     if (!(error < kRootError)) {
         return false;
     }
-    if (error <= 0.0 || view_extra.x <= 0.0 || view_extra.y <= 0.0) {
+    if (is_non_pos_or_subnormal(error) || is_non_pos_or_subnormal(view_extra.x) ||
+        is_non_pos_or_subnormal(view_extra.y)) {
         return true;
     }
-    if (error_info.w <= 0.0) {
+    if (is_non_pos_or_subnormal(error_info.w)) {
         return false;
     }
-    float err_dist = error * error_info.x;
-    if (err_dist <= error_info.z) {
+    float err_dist = ftz_f32(error * error_info.x);
+    if (err_dist <= ftz_f32(error_info.z)) {
         return true;
     }
     float q = camera.w;
     int ix = quant_i32(cx - camera.x, q);
     int iy = quant_i32(cy - camera.y, q);
     int iz = quant_i32(cz - camera.z, q);
-    float rq_f = max(radius, 0.0) * q;
-    float eq_f = error * error_info.y;
+    float rq_f = ftz_f32(max(radius, 0.0) * q);
+    float eq_f = ftz_f32(error * error_info.y);
     if (!(rq_f <= kMaxQFloat) || !(eq_f <= kMaxQFloat)) {
         return false;
     }

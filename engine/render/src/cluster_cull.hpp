@@ -9,12 +9,20 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
 namespace slash::render::detail {
 
 inline constexpr std::uint32_t kClusterCullThreads = 64;
+inline constexpr std::uint32_t kMaxClusterCullWorkgroups = 65535U;
+inline constexpr std::uint32_t kMaxClusterCullGroups =
+    kMaxClusterCullWorkgroups * kClusterCullThreads;
+inline constexpr std::uint32_t kMaxClusterCullClusters =
+    kMaxClusterCullWorkgroups * kClusterCullThreads;
+inline constexpr std::uint64_t kMaxClusterImmutableBytes =
+    std::numeric_limits<std::uint32_t>::max();
 inline constexpr std::uint32_t kClusterGroupWords = 8;
 inline constexpr std::uint32_t kClusterDescWords = 16;
 inline constexpr std::uint32_t kClusterArgsWords = 5;
