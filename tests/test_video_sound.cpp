@@ -12,12 +12,14 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 using namespace slash;
@@ -752,6 +754,7 @@ TEST_CASE("video: completed soundtrack does not restart across pump orderings") 
                 const auto res = srv->mix_realtime_chunk(token, chunk, want);
                 REQUIRE(res.frames > 0);
                 rem -= res.frames;
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
         };
 
@@ -1020,7 +1023,6 @@ TEST_CASE("video: source swap and track change preserve seek position at voice c
         }
     };
 
-    constexpr double kPrimingSeconds = 128.0 / 48000.0;
     const auto run_case = [&](std::string_view update_json) {
         SoundEngine engine(root);
         audio::Server* srv = audio::server(engine.session->world());
@@ -1059,7 +1061,7 @@ TEST_CASE("video: source swap and track change preserve seek position at voice c
         (void)engine.ok("step", R"({"tick_seconds": 0.02})");
         CHECK(engine.position() == doctest::Approx(0.100).epsilon(1e-4));
         CHECK(engine.sound().voices == 1);
-        CHECK(engine.sound().position == doctest::Approx(0.100 + kPrimingSeconds).epsilon(1e-4));
+        CHECK(engine.sound().position == doctest::Approx(0.100).epsilon(1e-4));
 
         for (const auto id : fillers) {
             srv->stop(id);
@@ -1120,8 +1122,7 @@ TEST_CASE("video: source swap and track change preserve seek position at voice c
         (void)engine.ok("step", R"({"tick_seconds": 0.02})");
         CHECK(engine.position() == doctest::Approx(expected_pos).epsilon(1e-4));
         CHECK(engine.sound().voices == 1);
-        CHECK(engine.sound().position ==
-              doctest::Approx(expected_pos + kPrimingSeconds).epsilon(1e-4));
+        CHECK(engine.sound().position == doctest::Approx(expected_pos).epsilon(1e-4));
 
         for (const auto id : fillers) {
             srv->stop(id);
@@ -1295,4 +1296,359 @@ TEST_CASE("video: Server voice_snapshot preserves completion across pump_events"
     srv.clear_completed(id);
     CHECK_FALSE(srv.voice_snapshot(id).completed);
     REQUIRE(srv.unbind_consumer(token));
+}
+
+namespace {
+
+Bytes build_cues_webm(const Bytes& tracks,
+                      const std::vector<std::pair<std::uint64_t, Bytes>>& clusters) {
+    Bytes clusters_blob;
+    std::vector<std::uint64_t> offsets;
+    const Bytes info = element(0x1549A966, number(0x2AD7B1, 1000000));
+    const Bytes tracks_elem = element(0x1654AE6B, tracks);
+    const std::uint64_t pre_clusters = info.size() + tracks_elem.size();
+    Bytes cues_body;
+    for (const auto& [ts, cluster] : clusters) {
+        offsets.push_back(pre_clusters + clusters_blob.size());
+        clusters_blob.insert(clusters_blob.end(), cluster.begin(), cluster.end());
+    }
+    const std::uint64_t seek_head_size =
+        element(0x114D9B74, element(0x4DBB, join({number(0x53AB, 0x1C53BB6B), number(0x53AC, 0)})))
+            .size();
+    const std::uint64_t cues_offset = seek_head_size + pre_clusters + clusters_blob.size();
+    const Bytes seek_head =
+        element(0x114D9B74,
+                element(0x4DBB, join({number(0x53AB, 0x1C53BB6B), number(0x53AC, cues_offset)})));
+    for (std::size_t i = 0; i < clusters.size(); ++i) {
+        const std::uint64_t abs_in_seg = seek_head.size() + offsets[i];
+        cues_body = join(
+            {cues_body,
+             element(0xBB,
+                     join({number(0xB3, clusters[i].first),
+                           element(0xB7, join({number(0xF7, 1), number(0xF1, abs_in_seg)}))}))});
+    }
+    const Bytes cues = element(0x1C53BB6B, cues_body);
+    return join({header("webm"),
+                 element(0x18538067, join({seek_head, info, tracks_elem, clusters_blob, cues}))});
+}
+
+Bytes pcm_samples_generic(const std::vector<double>& values, int bits, bool is_float) {
+    Bytes out;
+    const int bytes = bits / 8;
+    for (const double v : values) {
+        std::uint64_t raw = 0;
+        if (is_float) {
+            if (bits == 32) {
+                raw = slash::bit_cast<std::uint32_t>(static_cast<float>(v));
+            } else {
+                raw = slash::bit_cast<std::uint64_t>(v);
+            }
+        } else if (bits == 8) {
+            raw = static_cast<std::uint64_t>(
+                std::clamp(static_cast<int>(std::lround((v * 128.0) + 128.0)), 0, 255));
+        } else {
+            const auto scale = static_cast<double>(std::int64_t{1} << (bits - 1));
+            const auto s = static_cast<std::int64_t>(std::llround(v * scale));
+            raw = static_cast<std::uint64_t>(s);
+        }
+        for (int i = 0; i < bytes; ++i) {
+            out.push_back(
+                static_cast<std::uint8_t>((raw >> (8U * static_cast<unsigned>(i))) & 0xFFU));
+        }
+    }
+    return out;
+}
+
+Bytes audio_track_custom(std::uint64_t track, std::string_view codec, int rate, int channels,
+                         int bits, const Bytes& extra = {}) {
+    return element(0xAE,
+                   join({number(0xD7, track), number(0x83, 2), text(0x86, codec), extra,
+                         element(0xE1, join({real(0xB5, static_cast<double>(rate)),
+                                             number(0x9F, static_cast<std::uint64_t>(channels)),
+                                             number(0x6264, static_cast<std::uint64_t>(bits))}))}));
+}
+
+std::vector<float> read_all_audio(video::AudioStream& stream) {
+    std::vector<float> out;
+    std::vector<float> chunk(512 * static_cast<std::size_t>(std::max(1, stream.channels())));
+    while (!stream.eof()) {
+        auto got = stream.read(chunk);
+        REQUIRE_MESSAGE(got, (got ? std::string() : got.error().message));
+        if (got.value() == 0) {
+            break;
+        }
+        out.insert(out.end(), chunk.begin(),
+                   chunk.begin() + static_cast<std::ptrdiff_t>(
+                                       got.value() * static_cast<std::size_t>(stream.channels())));
+    }
+    return out;
+}
+
+double max_abs_diff(std::span<const float> a, std::span<const float> b) {
+    const std::size_t n = std::min(a.size(), b.size());
+    double best = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        best = std::max(best, std::abs(static_cast<double>(a[i]) - static_cast<double>(b[i])));
+    }
+    return best;
+}
+
+}
+
+TEST_CASE("video: DemuxStream matches read_matroska with Cues, lacing, and unknown-size clusters") {
+    const Bytes tracks = join({video_track("V_AV1"), audio_track(2, "A_PCM/INT/LIT", 1)});
+    const Bytes laced_clusters =
+        join({unknown_size(0x1F43B675,
+                           join({number(0xE7, 0), block(0xA3, 1, 0x80, {}, key_frame({255, 0, 0})),
+                                 block(0xA3, 2, 0x82, {0x02, 4, 2}, samples({1, 2, 3, 4, 5, 6}))})),
+              element(0x1F43B675,
+                      join({number(0xE7, 100),
+                            element(0xA0, join({block(0xA1, 2, 0x00, {}, samples({7, 8})),
+                                                number(0x75A2, 123456)})),
+                            block(0xA3, 1, 0x80, {}, key_frame({0, 255, 0})),
+                            block(0xA3, 2, 0x86, {0x02, 0x84, 0xBD}, samples({9, 10, 11, 12})),
+                            block(0xA3, 2, 0x84, {0x01}, samples({13, 14}))}))});
+    const Bytes laced_file = file_of(tracks, laced_clusters);
+    const auto mem = video::read_matroska(laced_file);
+    REQUIRE(mem);
+
+    auto mem_stream =
+        platform::ReadStream::open_memory(std::string(laced_file.begin(), laced_file.end()));
+    REQUIRE(mem_stream);
+    auto demux = video::DemuxStream::open(
+        std::make_unique<platform::ReadStream>(std::move(mem_stream).value()),
+        video::VideoFile::Container::Matroska);
+    REQUIRE(demux);
+
+    video::DemuxPacket pkt;
+    std::size_t vf = 0;
+    std::size_t af = 0;
+    while (true) {
+        auto has = demux.value()->read_next_packet(pkt);
+        REQUIRE(has);
+        if (!has.value()) {
+            break;
+        }
+        if (pkt.kind == video::DemuxPacket::Kind::Video) {
+            REQUIRE(vf < mem.value().frames.size());
+            CHECK(pkt.pts == mem.value().frames[vf].pts);
+            CHECK(pkt.key == mem.value().frames[vf].key);
+            REQUIRE(pkt.data.size() == mem.value().frames[vf].size);
+            CHECK(std::equal(pkt.data.begin(), pkt.data.end(),
+                             mem.value().data.begin() +
+                                 static_cast<std::ptrdiff_t>(mem.value().frames[vf].offset)));
+            ++vf;
+        } else {
+            REQUIRE(af < mem.value().audio[0].packets.size());
+            const auto& ref = mem.value().audio[0].packets[af];
+            CHECK(pkt.discard_padding == ref.discard_padding);
+            REQUIRE(pkt.data.size() == ref.size);
+            CHECK(std::equal(pkt.data.begin(), pkt.data.end(),
+                             mem.value().data.begin() + static_cast<std::ptrdiff_t>(ref.offset)));
+            ++af;
+        }
+    }
+    CHECK(vf == mem.value().frames.size());
+    CHECK(af == mem.value().audio[0].packets.size());
+
+    const Bytes c0 =
+        element(0x1F43B675, join({number(0xE7, 0), block(0xA3, 1, 0x80, {}, key_frame({255, 0, 0})),
+                                  block(0xA3, 2, 0x80, {}, samples({100, 200}))}));
+    const Bytes c1 = element(
+        0x1F43B675, join({number(0xE7, 100), block(0xA3, 1, 0x80, {}, key_frame({0, 255, 0})),
+                          block(0xA3, 2, 0x80, {}, samples({300, 400}))}));
+    const Bytes c2 = element(
+        0x1F43B675, join({number(0xE7, 200), block(0xA3, 1, 0x80, {}, key_frame({0, 0, 255})),
+                          block(0xA3, 2, 0x80, {}, samples({500, 600}))}));
+    const Bytes cued = build_cues_webm(tracks, {{0, c0}, {100, c1}, {200, c2}});
+    auto cued_stream = platform::ReadStream::open_memory(std::string(cued.begin(), cued.end()));
+    REQUIRE(cued_stream);
+    auto cued_demux = video::DemuxStream::open(
+        std::make_unique<platform::ReadStream>(std::move(cued_stream).value()),
+        video::VideoFile::Container::Matroska);
+    REQUIRE(cued_demux);
+    CHECK(cued_demux.value()->header().cues.size() == 3);
+    REQUIRE(cued_demux.value()->seek_time(0.2));
+    auto got = cued_demux.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.pts == 200);
+    REQUIRE(cued_demux.value()->seek_time(0.1));
+    got = cued_demux.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.pts == 100);
+}
+
+TEST_CASE("video: AudioStream matches decode_audio for Opus, surround, gain, and PCM formats") {
+    const std::vector<render::Image> frames{flat({255, 0, 0}), flat({0, 255, 0})};
+
+    const auto check_opus_variant = [&](int channels, int on_ch, std::int16_t gain_q8,
+                                        int total_frames) {
+        CAPTURE(channels);
+        CAPTURE(on_ch);
+        CAPTURE(gain_q8);
+        const video::PcmAudio tone = tone_in(channels, on_ch, total_frames, 440.0, 6000.0);
+        auto opus = video::encode_opus(tone, channels > 2 ? 256000 : 96000);
+        REQUIRE(opus);
+        if (gain_q8 != 0) {
+            const auto g = static_cast<std::uint16_t>(gain_q8);
+            opus.value().head[16] = static_cast<std::uint8_t>(g & 0xFFU);
+            opus.value().head[17] = static_cast<std::uint8_t>(g >> 8U);
+        }
+        const auto bytes = video::encode_matroska(frames, 4, 1, nullptr, &opus.value());
+        REQUIRE(bytes);
+        auto mem = video::read_matroska(bytes.value());
+        REQUIRE(mem);
+        auto ref = video::decode_audio(mem.value(), 0);
+        REQUIRE(ref);
+
+        auto streamed = std::make_shared<video::VideoFile>(
+            video::probe_stream(std::make_unique<platform::ReadStream>(
+                                    platform::ReadStream::open_memory(
+                                        std::string(bytes.value().begin(), bytes.value().end()))
+                                        .value()),
+                                "test.webm")
+                .value());
+        streamed->open_stream = [bytes_str =
+                                     std::string(bytes.value().begin(), bytes.value().end())] {
+            auto s = platform::ReadStream::open_memory(bytes_str);
+            return Result<std::unique_ptr<platform::ReadStream>>(
+                std::make_unique<platform::ReadStream>(std::move(s).value()));
+        };
+        CHECK(streamed->is_streamed());
+        auto stream = video::AudioStream::open(streamed, 0);
+        REQUIRE(stream);
+        CHECK(stream.value()->sample_rate() == ref.value().sample_rate);
+        CHECK(stream.value()->channels() == ref.value().channels);
+        const std::vector<float> got = read_all_audio(*stream.value());
+        REQUIRE(got.size() == ref.value().samples.size());
+        CHECK(got == ref.value().samples);
+
+        if (total_frames >= 24000) {
+            const int out_ch = ref.value().channels;
+            for (const double seek_sec : {0.0, 0.25, 0.413, 0.123, 0.0}) {
+                CAPTURE(seek_sec);
+                REQUIRE(stream.value()->seek(seek_sec));
+                const auto start_frame = static_cast<std::size_t>(
+                    seek_sec * static_cast<double>(ref.value().sample_rate));
+                const std::size_t check_frames = 2048;
+                std::vector<float> slice(check_frames * static_cast<std::size_t>(out_ch));
+                auto read_n = stream.value()->read(slice);
+                REQUIRE(read_n);
+                REQUIRE(read_n.value() == check_frames);
+                const std::span<const float> expected_slice(
+                    ref.value().samples.data() + (start_frame * static_cast<std::size_t>(out_ch)),
+                    check_frames * static_cast<std::size_t>(out_ch));
+                const double gain_scale =
+                    std::pow(10.0, (static_cast<double>(gain_q8) / 256.0) / 20.0);
+                const double tol = seek_sec == 0.0 ? 0.0 : (0.02 * std::max(1.0, gain_scale));
+                CHECK(max_abs_diff(slice, expected_slice) <= tol);
+            }
+        }
+    };
+
+    check_opus_variant(1, 0, 0, 24000);
+    check_opus_variant(2, 0, 0, 24000);
+    check_opus_variant(2, 1, 0x0600, 24000);
+    check_opus_variant(6, 2, 0, 24000);
+
+    const std::vector<double> vals{-0.5, -0.25, 0.0, 0.25, 0.5, 0.75, -0.75, 0.125};
+    struct PcmSpec {
+        std::string_view codec;
+        int bits;
+        bool is_float;
+    };
+    for (const PcmSpec& spec :
+         {PcmSpec{"A_PCM/INT/LIT", 8, false}, PcmSpec{"A_PCM/INT/LIT", 16, false},
+          PcmSpec{"A_PCM/INT/LIT", 24, false}, PcmSpec{"A_PCM/INT/LIT", 32, false},
+          PcmSpec{"A_PCM/FLOAT/IEEE", 32, true}, PcmSpec{"A_PCM/FLOAT/IEEE", 64, true}}) {
+        CAPTURE(spec.codec);
+        CAPTURE(spec.bits);
+        const Bytes raw = pcm_samples_generic(vals, spec.bits, spec.is_float);
+        const Bytes mkv = file_of(
+            join({video_track("V_AV1"), audio_track_custom(2, spec.codec, 48000, 2, spec.bits)}),
+            element(0x1F43B675,
+                    join({number(0xE7, 0), block(0xA3, 1, 0x80, {}, key_frame({0, 0, 0})),
+                          block(0xA3, 2, 0x80, {}, raw)})));
+        auto mem = video::read_matroska(mkv);
+        REQUIRE(mem);
+        auto ref = video::decode_audio(mem.value(), 0);
+        REQUIRE(ref);
+        auto stream = video::AudioStream::open(std::make_shared<video::VideoFile>(mem.value()), 0);
+        REQUIRE(stream);
+        const std::vector<float> got = read_all_audio(*stream.value());
+        CHECK(got == ref.value().samples);
+    }
+}
+
+TEST_CASE("video: streaming disk-backed WebM with Opus bounds video and audio memory") {
+    const std::string root = "video_sound_bounded_mem_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", R"({"format": 1, "name": "BoundedMem",
+        "main_scene": "main.scene.json", "version": "1.0.0"})")
+                .ok());
+
+    constexpr int kSeconds = 12;
+    constexpr int kRate = 48000;
+    const std::size_t full_pcm_bytes =
+        static_cast<std::size_t>(kSeconds) * kRate * 2 * sizeof(float);
+    const std::vector<render::Image> frames{flat({255, 0, 0}), flat({0, 0, 255})};
+    const video::PcmAudio tone = tone_in(2, 0, kSeconds * kRate, 440.0, 8000.0);
+    auto opus = video::encode_opus(tone, 64000);
+    REQUIRE(opus);
+    const auto webm = video::encode_matroska(frames, 1, 6, nullptr, &opus.value());
+    REQUIRE(webm);
+    REQUIRE(platform::write_file(root + "/long.webm",
+                                 std::string(webm.value().begin(), webm.value().end()))
+                .ok());
+
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    asset::Assets assets(asset::folder_source(root));
+    world::World world(components);
+    audio::install(world, assets);
+    video::install(world, assets);
+    const auto created = world.create("tv");
+    REQUIRE(created);
+    auto& video_comp = world.ecs().emplace<world::Video>(created.value());
+    video_comp.stream = "long.webm";
+    video_comp.autoplay = true;
+    world.step(0.05);
+    const video::Playing playing = video::playing(world, "tv");
+    REQUIRE(playing.file != nullptr);
+    CHECK(playing.file->is_streamed());
+    CHECK(playing.file->data.empty());
+    REQUIRE(playing.file->audio.size() == 1);
+    CHECK(playing.file->audio[0].packets.empty());
+    int voices = 0;
+    for (const audio::PlayerInfo& info : audio::players(world)) {
+        if (info.id == "tv") {
+            voices = info.voices;
+        }
+    }
+    CHECK(voices == 1);
+
+    std::uint64_t video_bytes = 0;
+    std::uint64_t video_sound_bytes = 0;
+    bool saw_video_sound = false;
+    for (const auto& part : world.memory()) {
+        if (part.name == "video") {
+            video_bytes = part.bytes;
+        }
+        if (part.name == "audio") {
+            for (const auto& item : part.items) {
+                if (item.name == "video sound") {
+                    video_sound_bytes = item.bytes;
+                    saw_video_sound = true;
+                }
+            }
+        }
+    }
+    CHECK(saw_video_sound);
+    CHECK(video_sound_bytes > 0);
+    CHECK(video_sound_bytes * 2 < full_pcm_bytes);
+    CHECK(video_bytes < 256ULL * 1024ULL);
+    std::filesystem::remove_all(root);
 }

@@ -1,10 +1,12 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "sound_io.hpp"
+#include "video_audio_stream.hpp"
 
 #include "slash/audio/audio.hpp"
 #include "slash/audio/sound_graph.hpp"
 #include "slash/audio/spsc_ring.hpp"
+#include "slash/video/video.hpp"
 
 #include <algorithm>
 #include <array>
@@ -321,9 +323,11 @@ private:
 
 class StreamingPlayback final : public Resampled {
 public:
-    StreamingPlayback(std::shared_ptr<const Sound> sound, StreamFile settings, int mix_rate)
+    StreamingPlayback(std::shared_ptr<const Sound> sound, StreamFile settings, int mix_rate,
+                      detail::VideoAudioOpener video_opener = nullptr)
         : Resampled(mix_rate), sound_(std::move(sound)),
-          core_(std::make_shared<detail::StreamCore>(sound_, std::move(settings))),
+          core_(std::make_shared<detail::StreamCore>(sound_, std::move(settings),
+                                                     std::move(video_opener))),
           loop_mode_(core_->loop_mode()), loop_begin_(core_->loop_begin()),
           loop_end_(core_->loop_end()),
           loop_offset_frame_(static_cast<std::int64_t>(std::max(0.0, core_->loop_offset()) *
@@ -2690,6 +2694,88 @@ Result<LoadedStream> load_stream(asset::Assets& assets, std::string_view path) {
         loaded.versions.push_back(file.version());
     }
     return loaded;
+}
+
+namespace {
+
+class VideoAudioReaderAdapter final : public detail::VideoAudioReader {
+public:
+    explicit VideoAudioReaderAdapter(std::unique_ptr<video::AudioStream> stream)
+        : stream_(std::move(stream)) {}
+
+    [[nodiscard]] bool eof() const noexcept override { return stream_->eof(); }
+    [[nodiscard]] std::size_t buffer_bytes() const noexcept override {
+        return stream_->buffer_bytes();
+    }
+    bool seek(double seconds) override { return stream_->seek(seconds).ok(); }
+    bool read(std::span<float> out_interleaved, std::size_t& out_frames) override {
+        auto res = stream_->read(out_interleaved);
+        if (!res) {
+            out_frames = 0;
+            return false;
+        }
+        out_frames = res.value();
+        return true;
+    }
+
+private:
+    std::unique_ptr<video::AudioStream> stream_;
+};
+
+class VideoAudioStream final : public Stream {
+public:
+    VideoAudioStream(std::shared_ptr<const Sound> sound,
+                     std::shared_ptr<const video::VideoFile> video, std::size_t track,
+                     std::unique_ptr<video::AudioStream> initial)
+        : sound_(std::move(sound)), video_(std::move(video)), track_(track),
+          initial_(std::move(initial)) {}
+
+    [[nodiscard]] std::unique_ptr<Playback> instantiate(int mix_rate,
+                                                        std::uint32_t /*random*/) const override {
+        std::unique_ptr<video::AudioStream> preopened;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            preopened = std::move(initial_);
+        }
+        auto shared_preopened =
+            std::make_shared<std::unique_ptr<video::AudioStream>>(std::move(preopened));
+        auto opener = [video = video_, track = track_,
+                       shared_preopened]() -> std::unique_ptr<detail::VideoAudioReader> {
+            if (*shared_preopened != nullptr) {
+                return std::make_unique<VideoAudioReaderAdapter>(std::move(*shared_preopened));
+            }
+            auto opened = video::AudioStream::open(video, track);
+            if (!opened) {
+                return nullptr;
+            }
+            return std::make_unique<VideoAudioReaderAdapter>(std::move(opened).value());
+        };
+        return std::make_unique<StreamingPlayback>(sound_, StreamFile{}, mix_rate,
+                                                   std::move(opener));
+    }
+
+    [[nodiscard]] double length() const override { return sound_->length(); }
+
+private:
+    std::shared_ptr<const Sound> sound_;
+    std::shared_ptr<const video::VideoFile> video_;
+    std::size_t track_ = 0;
+    mutable std::mutex mutex_;
+    mutable std::unique_ptr<video::AudioStream> initial_;
+};
+
+}
+
+namespace detail {
+
+std::shared_ptr<const Stream> make_video_audio_stream(std::shared_ptr<const Sound> sound,
+                                                      std::shared_ptr<const video::VideoFile> video,
+                                                      std::size_t track,
+                                                      std::unique_ptr<video::AudioStream> initial) {
+    return std::make_shared<VideoAudioStream>(std::move(sound), std::move(video), track,
+                                              std::move(initial));
+}
+
 }
 
 }

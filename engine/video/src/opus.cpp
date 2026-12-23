@@ -63,14 +63,24 @@ std::span<const int> wav_from_vorbis(int channels) {
     }
 }
 
-Result<std::vector<float>> decode_opus(const VideoFile& video, const AudioTrack& track) {
-    if (track.private_size < kHeadSize ||
-        track.private_offset + track.private_size > video.data.size()) {
+struct OpusDecoderState::Impl {
+    std::unique_ptr<OpusMSDecoder, DecoderDeleter> decoder;
+    int channels = 0;
+    int pre_skip = 0;
+    bool reorder = false;
+    std::vector<std::int16_t> pcm;
+};
+
+OpusDecoderState::OpusDecoderState(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
+
+OpusDecoderState::~OpusDecoderState() = default;
+
+Result<std::unique_ptr<OpusDecoderState>>
+OpusDecoderState::open(std::span<const std::uint8_t> head) {
+    if (head.size() < kHeadSize) {
         return make_error(ErrorCode::InvalidArgument,
                           "the video's Opus track has no OpusHead (CodecPrivate)");
     }
-    const std::span<const std::uint8_t> head(video.data.data() + track.private_offset,
-                                             track.private_size);
     if (!std::equal(head.begin(), head.begin() + 8, "OpusHead") || (head[8] & 0xF0U) != 0) {
         return make_error(ErrorCode::InvalidArgument,
                           "the video's Opus track's CodecPrivate isn't an OpusHead of version 0");
@@ -99,7 +109,7 @@ Result<std::vector<float>> decode_opus(const VideoFile& video, const AudioTrack&
     }
     const bool reorder = family == 1 && !wav_from_vorbis(channels).empty();
     int code = OPUS_OK;
-    const std::unique_ptr<OpusMSDecoder, DecoderDeleter> decoder(opus_multistream_decoder_create(
+    std::unique_ptr<OpusMSDecoder, DecoderDeleter> decoder(opus_multistream_decoder_create(
         kOpusRate, channels, streams, coupled, mapping.data(), &code));
     if (decoder == nullptr || code != OPUS_OK) {
         return opus_failed("the video's Opus track can't be decoded", code);
@@ -110,35 +120,107 @@ Result<std::vector<float>> decode_opus(const VideoFile& video, const AudioTrack&
             return opus_failed("the video's Opus track's output gain can't be applied", code);
         }
     }
+    auto impl = std::make_unique<Impl>();
+    impl->decoder = std::move(decoder);
+    impl->channels = channels;
+    impl->pre_skip = pre_skip;
+    impl->reorder = reorder;
+    impl->pcm.resize(static_cast<std::size_t>(kMaxPacketFrames) *
+                     static_cast<std::size_t>(channels));
+    return std::unique_ptr<OpusDecoderState>(new OpusDecoderState(std::move(impl)));
+}
 
-    const auto width = static_cast<std::size_t>(channels);
-    std::vector<std::int16_t> pcm(static_cast<std::size_t>(kMaxPacketFrames) * width);
+int OpusDecoderState::channels() const noexcept {
+    return impl_->channels;
+}
+
+int OpusDecoderState::pre_skip() const noexcept {
+    return impl_->pre_skip;
+}
+
+bool OpusDecoderState::reorder() const noexcept {
+    return impl_->reorder;
+}
+
+std::size_t OpusDecoderState::buffer_bytes() const noexcept {
+    return impl_->pcm.capacity() * sizeof(std::int16_t);
+}
+
+void OpusDecoderState::reset() noexcept {
+    if (impl_->decoder != nullptr) {
+        opus_multistream_decoder_ctl(impl_->decoder.get(), OPUS_RESET_STATE);
+    }
+}
+
+Result<std::size_t> OpusDecoderState::decode_packet(std::span<const std::uint8_t> packet,
+                                                    std::int64_t discard_padding,
+                                                    std::size_t& skip_samples,
+                                                    std::vector<float>& out,
+                                                    std::size_t packet_index) {
+    const int frames = opus_multistream_decode(impl_->decoder.get(), packet.data(),
+                                               static_cast<opus_int32>(packet.size()),
+                                               impl_->pcm.data(), kMaxPacketFrames, 0);
+    if (frames < 0) {
+        return opus_failed("the video's Opus packet " + std::to_string(packet_index) +
+                               " can't be decoded",
+                           frames);
+    }
+    const auto padding =
+        static_cast<std::int64_t>(((discard_padding * kOpusRate) + 500000000) / 1000000000);
+    const auto kept = static_cast<std::size_t>(
+        std::max<std::int64_t>(0, frames - std::min<std::int64_t>(padding, frames)));
+    const auto width = static_cast<std::size_t>(impl_->channels);
+    const std::span<const int> order = wav_from_vorbis(impl_->channels);
+    const std::size_t before = out.size();
+    for (std::size_t frame = 0; frame < kept; ++frame) {
+        for (std::size_t channel = 0; channel < width; ++channel) {
+            if (skip_samples > 0) {
+                --skip_samples;
+                continue;
+            }
+            const std::size_t from =
+                impl_->reorder ? static_cast<std::size_t>(order[channel]) : channel;
+            out.push_back(static_cast<float>(impl_->pcm[(frame * width) + from]) / 32768.0F);
+        }
+    }
+    return (out.size() - before) / width;
+}
+
+int opus_packet_samples(std::span<const std::uint8_t> packet) noexcept {
+    if (packet.empty()) {
+        return 0;
+    }
+    const int count = opus_packet_get_nb_samples(packet.data(),
+                                                 static_cast<opus_int32>(packet.size()), kOpusRate);
+    return count > 0 ? count : 0;
+}
+
+Result<std::vector<float>> decode_opus(const VideoFile& video, const AudioTrack& track) {
+    std::span<const std::uint8_t> head;
+    if (!track.codec_private.empty()) {
+        head = track.codec_private;
+    } else if (track.private_size >= kHeadSize &&
+               track.private_offset + track.private_size <= video.data.size()) {
+        head = std::span<const std::uint8_t>(video.data.data() + track.private_offset,
+                                             track.private_size);
+    } else {
+        return make_error(ErrorCode::InvalidArgument,
+                          "the video's Opus track has no OpusHead (CodecPrivate)");
+    }
+    auto state = OpusDecoderState::open(head);
+    if (!state) {
+        return state.error();
+    }
+    const auto width = static_cast<std::size_t>(state.value()->channels());
+    std::size_t skip = static_cast<std::size_t>(state.value()->pre_skip()) * width;
     std::vector<float> out;
-    std::size_t skip = static_cast<std::size_t>(pre_skip) * width;
     for (std::size_t i = 0; i < track.packets.size(); ++i) {
         const AudioTrack::Packet& packet = track.packets[i];
-        const int frames = opus_multistream_decode(decoder.get(), video.data.data() + packet.offset,
-                                                   static_cast<opus_int32>(packet.size), pcm.data(),
-                                                   kMaxPacketFrames, 0);
-        if (frames < 0) {
-            return opus_failed("the video's Opus packet " + std::to_string(i) + " can't be decoded",
-                               frames);
-        }
-        const auto padding = static_cast<std::int64_t>(
-            ((packet.discard_padding * kOpusRate) + 500000000) / 1000000000);
-        const auto kept = static_cast<std::size_t>(
-            std::max<std::int64_t>(0, frames - std::min<std::int64_t>(padding, frames)));
-        const std::span<const int> order = wav_from_vorbis(channels);
-        for (std::size_t frame = 0; frame < kept; ++frame) {
-            for (std::size_t channel = 0; channel < width; ++channel) {
-                if (skip > 0) {
-                    --skip;
-                    continue;
-                }
-                const std::size_t from =
-                    reorder ? static_cast<std::size_t>(order[channel]) : channel;
-                out.push_back(static_cast<float>(pcm[(frame * width) + from]) / 32768.0F);
-            }
+        auto decoded = state.value()->decode_packet(
+            std::span<const std::uint8_t>(video.data.data() + packet.offset, packet.size),
+            packet.discard_padding, skip, out, i);
+        if (!decoded) {
+            return decoded.error();
         }
     }
     return out;

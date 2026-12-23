@@ -1137,3 +1137,107 @@ TEST_CASE("video: reset detaches queues, idle worlds start no workers, launch fa
 
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("video: DemuxStream streams IVF and WebM from disk with bit-exact seeks") {
+    const std::string root = "video_demux_stream_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", R"({"format": 1, "name": "DemuxStream",
+        "main_scene": "main.scene.json", "version": "1.0.0", "window": {"width": 96, "height": 64}})")
+                .ok());
+
+    const std::vector<render::Image> frames = rolling_ball(24);
+    video::LossyOptions options;
+    options.cq_level = 20;
+    options.kf_interval = 6;
+    const auto ivf_bytes = video::encode_lossy(frames, 24, 1, options);
+    REQUIRE(ivf_bytes);
+    const auto ivf_mem = video::read_ivf(ivf_bytes.value());
+    REQUIRE(ivf_mem);
+
+    std::vector<std::vector<std::uint8_t>> raw_frames;
+    raw_frames.reserve(ivf_mem.value().frames.size());
+    for (const auto& f : ivf_mem.value().frames) {
+        raw_frames.emplace_back(
+            ivf_mem.value().data.begin() + static_cast<std::ptrdiff_t>(f.offset),
+            ivf_mem.value().data.begin() + static_cast<std::ptrdiff_t>(f.offset + f.size));
+    }
+    const auto mkv_bytes = video::write_matroska(96, 64, 24, 1, raw_frames);
+    const auto mkv_mem = video::read_matroska(mkv_bytes);
+    REQUIRE(mkv_mem);
+
+    REQUIRE(platform::write_file(root + "/clip.ivf",
+                                 std::string(ivf_bytes.value().begin(), ivf_bytes.value().end()))
+                .ok());
+    REQUIRE(
+        platform::write_file(root + "/clip.webm", std::string(mkv_bytes.begin(), mkv_bytes.end()))
+            .ok());
+
+    asset::Assets assets(asset::folder_source(root));
+    video::add_asset_types(assets);
+
+    const auto check_streamed = [&](std::string_view asset_path, const video::VideoFile& mem_file) {
+        CAPTURE(asset_path);
+        auto handle = assets.load<video::VideoFile>(asset_path);
+        REQUIRE_MESSAGE(handle, (handle ? std::string() : handle.error().message));
+        const video::VideoFile& streamed = *handle.value();
+        CHECK(streamed.is_streamed());
+        CHECK(streamed.data.empty());
+        CHECK(streamed.frames.empty());
+        CHECK(streamed.width == mem_file.width);
+        CHECK(streamed.height == mem_file.height);
+        CHECK(streamed.rate == mem_file.rate);
+        CHECK(streamed.scale == mem_file.scale);
+        CHECK(streamed.length() == doctest::Approx(mem_file.length()).epsilon(1e-6));
+        CHECK(streamed.total_frames() == mem_file.frames.size());
+        CHECK(streamed.config == mem_file.config);
+
+        for (std::size_t i = 0; i < mem_file.frames.size(); ++i) {
+            CHECK(streamed.frame_time(i) == doctest::Approx(mem_file.frame_time(i)).epsilon(1e-6));
+            CHECK(streamed.is_key_frame_at(i) == mem_file.frames[i].key);
+        }
+        for (const double t : {0.0, 0.05, 0.25, 0.5, 0.99}) {
+            CHECK(streamed.frame_at(t) == mem_file.frame_at(t));
+        }
+
+        auto demux = video::DemuxStream::open(streamed);
+        REQUIRE(demux);
+        video::DemuxPacket pkt;
+        std::size_t count = 0;
+        while (true) {
+            auto has = demux.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+            REQUIRE(has);
+            if (!has.value()) {
+                break;
+            }
+            REQUIRE(count < mem_file.frames.size());
+            const auto& ref = mem_file.frames[count];
+            CHECK(pkt.video_frame_index == count);
+            CHECK(pkt.pts == ref.pts);
+            CHECK(pkt.key == ref.key);
+            REQUIRE(pkt.data.size() == ref.size);
+            CHECK(std::equal(pkt.data.begin(), pkt.data.end(),
+                             mem_file.data.begin() + static_cast<std::ptrdiff_t>(ref.offset)));
+            ++count;
+        }
+        CHECK(count == mem_file.frames.size());
+
+        video::Decoder mem_dec(1);
+        video::Decoder stream_dec(2);
+        render::Image ref_img;
+        render::Image str_img;
+        for (const std::size_t idx :
+             {std::size_t{0}, std::size_t{5}, std::size_t{19}, std::size_t{7}, std::size_t{23},
+              std::size_t{1}, std::size_t{12}, std::size_t{0}}) {
+            CAPTURE(idx);
+            REQUIRE(mem_dec.decode(mem_file, idx, ref_img));
+            REQUIRE(stream_dec.decode(streamed, idx, str_img));
+            CHECK(str_img.pixels == ref_img.pixels);
+        }
+    };
+
+    check_streamed("clip.ivf", ivf_mem.value());
+    check_streamed("clip.webm", mkv_mem.value());
+
+    std::filesystem::remove_all(root);
+}

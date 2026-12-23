@@ -5,6 +5,8 @@
 
 #include "slash/audio/audio.hpp"
 
+#include "video_audio_stream.hpp"
+
 #include "slash/audio/effects.hpp"
 #include "slash/audio/subtitles.hpp"
 #include "slash/core/log.hpp"
@@ -303,20 +305,32 @@ struct State {
             part.bytes += bytes;
         }
         part.bytes += (out.capacity() + input_frames.capacity()) * sizeof(Frame);
+        std::uint64_t video_ring_bytes = 0;
         if (!videos.empty()) {
             std::uint64_t bytes = 0;
             for (const auto& [key, video] : videos) {
-                bytes += video.sound ? video.sound->samples.capacity() * sizeof(float) : 0;
+                if (video.sound) {
+                    bytes += (video.sound->samples.capacity() * sizeof(float)) +
+                             video.sound->data.capacity() + video.sound->opener_bytes;
+                }
+                if (server != nullptr && video.playback) {
+                    if (const Playback* pb = server->playback(*video.playback); pb != nullptr) {
+                        video_ring_bytes += pb->buffer_bytes();
+                    }
+                }
             }
+            bytes += video_ring_bytes;
             part.items.push_back({"video sound", bytes, videos.size()});
             part.bytes += bytes;
         }
         if (server != nullptr) {
-            const std::uint64_t ring_bytes = server->streaming_buffer_bytes();
-            if (ring_bytes > 0) {
+            const std::uint64_t total_ring_bytes = server->streaming_buffer_bytes();
+            const std::uint64_t other_ring_bytes =
+                total_ring_bytes > video_ring_bytes ? total_ring_bytes - video_ring_bytes : 0;
+            if (other_ring_bytes > 0) {
                 part.items.push_back(
-                    {"stream buffers", ring_bytes, server->streaming_voice_count()});
-                part.bytes += ring_bytes;
+                    {"stream buffers", other_ring_bytes, server->streaming_voice_count()});
+                part.bytes += other_ring_bytes;
             }
         }
         part.counts = {{"buses", history.size()},
@@ -1802,23 +1816,26 @@ void play_videos(State& state, world::World& world) {
             video.sound.reset();
             video.playable.reset();
             video.error.clear();
-            auto decoded = video::decode_audio(*file, static_cast<std::size_t>(track));
-            if (!decoded) {
+            auto audio_stream =
+                video::AudioStream::open(playing.file, static_cast<std::size_t>(track));
+            if (!audio_stream) {
                 video.seek_serial = playing.seek_serial;
                 video.pending_seek_serial = 0;
                 video.pending_seek_position.reset();
-                video.error = decoded.error().message;
+                video.error = audio_stream.error().message;
                 continue;
             }
             Sound sound;
             sound.format = Sound::Format::Wav;
-            sound.mix_rate = decoded.value().sample_rate;
-            sound.channels = decoded.value().channels;
-            sound.samples = std::move(decoded.value().samples);
-            sound.frames = static_cast<std::int64_t>(sound.samples.size() /
-                                                     static_cast<std::size_t>(sound.channels));
+            sound.mix_rate = audio_stream.value()->sample_rate();
+            sound.channels = audio_stream.value()->channels();
+            sound.frames = static_cast<std::int64_t>(
+                std::llround(audio_stream.value()->length() * sound.mix_rate));
+            sound.streamed = true;
             video.sound = std::make_shared<const Sound>(std::move(sound));
-            video.playable = sound_stream(video.sound);
+            video.playable = detail::make_video_audio_stream(video.sound, playing.file,
+                                                             static_cast<std::size_t>(track),
+                                                             std::move(audio_stream).value());
         }
         if (!video.playable || !component.playing) {
             stop_video(server, video);

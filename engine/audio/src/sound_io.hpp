@@ -385,6 +385,16 @@ private:
 #pragma warning(push)
 #pragma warning(disable : 4324)
 #endif
+struct VideoAudioReader {
+    virtual ~VideoAudioReader() = default;
+    [[nodiscard]] virtual bool eof() const noexcept = 0;
+    [[nodiscard]] virtual std::size_t buffer_bytes() const noexcept = 0;
+    virtual bool seek(double seconds) = 0;
+    virtual bool read(std::span<float> out_interleaved, std::size_t& out_frames) = 0;
+};
+
+using VideoAudioOpener = std::function<std::unique_ptr<VideoAudioReader>()>;
+
 class StreamCore {
 public:
     static constexpr std::size_t kRingCapacity = 32768;
@@ -419,11 +429,17 @@ public:
         std::atomic<bool> eof{true};
     };
 
-    StreamCore(std::shared_ptr<const Sound> sound, StreamFile settings)
-        : sound_(std::move(sound)), settings_(std::move(settings)), loop_mode_(settings_.loop_mode),
+    StreamCore(std::shared_ptr<const Sound> sound, StreamFile settings,
+               VideoAudioOpener video_opener = nullptr)
+        : sound_(std::move(sound)), settings_(std::move(settings)),
+          video_opener_(std::move(video_opener)), loop_mode_(settings_.loop_mode),
           loop_begin_(std::clamp<std::int64_t>(settings_.loop_begin, 0, sound_->frames)),
           loop_end_(settings_.loop_end < 0 ? sound_->frames
                                            : std::min(settings_.loop_end, sound_->frames)) {
+        if (video_opener_) {
+            loop_mode_ = LoopMode::Disabled;
+            return;
+        }
         if (sound_->format == Sound::Format::Wav && loop_end_ <= loop_begin_) {
             loop_mode_ = LoopMode::Disabled;
         }
@@ -873,7 +889,10 @@ public:
             return (loop_seeking_ || !decoder_eof_) &&
                    slot.ring.available_read() < kHighWaterFrames;
         }
-        if (!decoder_.is_open() || decoder_eof_) {
+        if (!video_reader_ && !decoder_.is_open()) {
+            return false;
+        }
+        if (decoder_eof_) {
             return false;
         }
         const std::uint64_t pub = published_.load(std::memory_order_acquire);
@@ -942,6 +961,8 @@ public:
         closed_.store(true, std::memory_order_release);
         const std::lock_guard<std::mutex> lock(decode_mutex_);
         decoder_.close();
+        video_reader_.reset();
+        video_buffer_bytes_.store(0, std::memory_order_relaxed);
         decoder_eof_ = true;
         seeking_ = false;
         loop_seeking_ = false;
@@ -994,11 +1015,31 @@ public:
             total += slot.ring.capacity() * sizeof(Frame);
             total += slot.spans.capacity() * sizeof(FrameSpan);
         }
+        total += video_buffer_bytes_.load(std::memory_order_relaxed);
         return total;
     }
 
 private:
+    void update_video_buffer_bytes_locked() noexcept {
+        const std::size_t bytes =
+            (video_reader_ ? video_reader_->buffer_bytes() : 0) + (floats_.size() * sizeof(float));
+        video_buffer_bytes_.store(bytes, std::memory_order_relaxed);
+    }
+
     bool ensure_decoder() {
+        if (video_opener_) {
+            if (video_reader_) {
+                return true;
+            }
+            video_reader_ = video_opener_();
+            if (!video_reader_) {
+                return false;
+            }
+            channels_ = sound_->channels;
+            rate_ = sound_->mix_rate;
+            update_video_buffer_bytes_locked();
+            return true;
+        }
         if (decoder_.is_open()) {
             return true;
         }
@@ -1105,6 +1146,22 @@ private:
         decoder_eof_ = false;
         io_error_ = false;
 
+        if (video_reader_) {
+            const double target_sec =
+                rate_ > 0 ? static_cast<double>(seek_target_) / static_cast<double>(rate_) : 0.0;
+            if (!video_reader_->seek(target_sec)) {
+                slot.eof.store(true, std::memory_order_relaxed);
+                decoder_eof_ = true;
+                io_error_ = true;
+                decoder_pos_ = -1;
+                active_seek_slot_ = nullptr;
+                return false;
+            }
+            decoder_pos_ = seek_target_;
+            seeking_ = false;
+            update_video_buffer_bytes_locked();
+            return true;
+        }
         if (sound_->format == Sound::Format::Wav) {
             if (!decoder_.seek_frame(static_cast<ma_uint64>(seek_target_))) {
                 slot.eof.store(true, std::memory_order_relaxed);
@@ -1688,8 +1745,73 @@ private:
         return total_pushed;
     }
 
+    std::size_t decode_video_locked(Slot& slot, std::size_t target_level, std::size_t max_frames,
+                                    bool yield_to_waiters) {
+        const bool stereo = channels_ == 2;
+        std::size_t total_pushed = 0;
+        while (!decoder_eof_ && total_pushed < max_frames &&
+               slot.ring.available_read() < target_level &&
+               !closed_.load(std::memory_order_acquire)) {
+            if (req_seek_gen_.load(std::memory_order_acquire) != applied_req_gen_ ||
+                (yield_to_waiters && seek_waiters_.load(std::memory_order_acquire) != 0U)) {
+                break;
+            }
+            const std::size_t free_space = slot.ring.available_write();
+            const std::size_t span_space = slot.spans.available_write();
+            if (free_space == 0 || span_space == 0) {
+                break;
+            }
+            const auto want = std::min<std::size_t>({free_space, kChunkFrames,
+                                                     target_level - slot.ring.available_read(),
+                                                     max_frames - total_pushed});
+            const std::size_t sample_count = want * static_cast<std::size_t>(stereo ? 2 : 1);
+            std::size_t got = 0;
+            if (!video_reader_->read(std::span<float>(floats_.data(), sample_count), got)) {
+                io_error_ = true;
+                decoder_eof_ = true;
+                slot.eof.store(true, std::memory_order_release);
+                update_video_buffer_bytes_locked();
+                break;
+            }
+            if (got > 0) {
+                for (std::size_t k = 0; k < got; ++k) {
+                    frames_[k].left = floats_[stereo ? k * 2 : k];
+                    frames_[k].right = stereo ? floats_[(k * 2) + 1] : frames_[k].left;
+                }
+                const auto span_start = static_cast<std::int64_t>(frames_decoded_);
+                frames_decoded_ += got;
+                decoder_pos_ += static_cast<std::int64_t>(got);
+                const FrameSpan span{
+                    .pos_frame = span_start,
+                    .pos_after = static_cast<std::int64_t>(frames_decoded_),
+                    .count = static_cast<std::uint32_t>(got),
+                    .wraps_before = 0U,
+                    .wraps_after = 0U,
+                    .loop_period = 0U,
+                    .sign = 1,
+                    .sign_after = 1,
+                };
+                static_cast<void>(slot.spans.try_push(span));
+                const std::size_t pushed =
+                    slot.ring.push(std::span<const Frame>(frames_.data(), got));
+                slot.frames_written.fetch_add(pushed, std::memory_order_release);
+                total_pushed += pushed;
+            }
+            update_video_buffer_bytes_locked();
+            if (got == 0 || video_reader_->eof()) {
+                decoder_eof_ = true;
+                slot.eof.store(true, std::memory_order_release);
+                break;
+            }
+        }
+        return total_pushed;
+    }
+
     std::size_t fill_slot_locked(Slot& slot, std::size_t target_level, std::size_t max_frames,
                                  bool yield_to_waiters, bool defer_loop_seek) {
+        if (video_reader_) {
+            return decode_video_locked(slot, target_level, max_frames, yield_to_waiters);
+        }
         if (sound_->format == Sound::Format::Wav) {
             return decode_wav_locked(slot, target_level, max_frames, yield_to_waiters);
         }
@@ -1699,6 +1821,9 @@ private:
 
     std::shared_ptr<const Sound> sound_;
     StreamFile settings_;
+    VideoAudioOpener video_opener_;
+    std::unique_ptr<VideoAudioReader> video_reader_;
+    std::atomic<std::size_t> video_buffer_bytes_{0};
     LoopMode loop_mode_ = LoopMode::Disabled;
     std::int64_t loop_begin_ = 0;
     std::int64_t loop_end_ = 0;

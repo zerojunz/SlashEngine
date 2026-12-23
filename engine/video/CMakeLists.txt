@@ -1,6 +1,8 @@
 add_library(slash_video
+    src/audio_stream.cpp
     src/convert.cpp
     src/decoder.cpp
+    src/demux.cpp
     src/encoder.cpp
     src/ivf.cpp
     src/matroska.cpp

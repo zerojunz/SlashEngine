@@ -42,20 +42,31 @@ struct AudioTrack {
     int channels = 0;
     int bits = 0;
     std::int64_t pre_skip = 0;
+    std::uint64_t track_number = 0;
     std::size_t private_offset = 0;
     std::size_t private_size = 0;
+    std::vector<std::uint8_t> codec_private;
     std::vector<Packet> packets;
 };
 
 [[nodiscard]] std::uint64_t next_video_identity() noexcept;
 
 struct VideoFile {
+    enum class Container : std::uint8_t { Unknown, Ivf, Matroska };
+
     struct Frame {
         std::size_t offset = 0;
         std::size_t size = 0;
         std::uint64_t pts = 0;
         bool key = false;
     };
+
+    struct CuePoint {
+        std::uint64_t pts = 0;
+        std::uint64_t cluster_offset = 0;
+    };
+
+    struct StreamIndex;
 
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -66,13 +77,30 @@ struct VideoFile {
     std::vector<std::uint8_t> config;
     double duration = 0.0;
     std::vector<AudioTrack> audio;
+    Container container = Container::Unknown;
+    std::uint64_t file_bytes = 0;
+    std::size_t frame_count = 0;
+    std::uint64_t first_cluster_offset = 0;
+    std::int64_t first_pts_ticks = 0;
+    bool has_first_pts = false;
+    std::uint64_t segment_data_offset = 0;
+    std::uint64_t segment_data_end = 0;
+    std::vector<CuePoint> cues;
+    std::function<Result<std::unique_ptr<platform::ReadStream>>()> open_stream;
+    std::size_t opener_bytes = 0;
+    std::shared_ptr<StreamIndex> stream_index;
     std::uint64_t identity = next_video_identity();
 
     VideoFile() = default;
     VideoFile(const VideoFile& other)
         : width(other.width), height(other.height), rate(other.rate), scale(other.scale),
           frames(other.frames), data(other.data), config(other.config), duration(other.duration),
-          audio(other.audio), identity(next_video_identity()) {}
+          audio(other.audio), container(other.container), file_bytes(other.file_bytes),
+          frame_count(other.frame_count), first_cluster_offset(other.first_cluster_offset),
+          first_pts_ticks(other.first_pts_ticks), has_first_pts(other.has_first_pts),
+          segment_data_offset(other.segment_data_offset), segment_data_end(other.segment_data_end),
+          cues(other.cues), open_stream(other.open_stream), opener_bytes(other.opener_bytes),
+          stream_index(other.stream_index), identity(next_video_identity()) {}
     VideoFile& operator=(const VideoFile& other) {
         if (this != &other) {
             width = other.width;
@@ -84,6 +112,18 @@ struct VideoFile {
             config = other.config;
             duration = other.duration;
             audio = other.audio;
+            container = other.container;
+            file_bytes = other.file_bytes;
+            frame_count = other.frame_count;
+            first_cluster_offset = other.first_cluster_offset;
+            first_pts_ticks = other.first_pts_ticks;
+            has_first_pts = other.has_first_pts;
+            segment_data_offset = other.segment_data_offset;
+            segment_data_end = other.segment_data_end;
+            cues = other.cues;
+            open_stream = other.open_stream;
+            opener_bytes = other.opener_bytes;
+            stream_index = other.stream_index;
             identity = next_video_identity();
         }
         return *this;
@@ -92,9 +132,85 @@ struct VideoFile {
     VideoFile& operator=(VideoFile&&) noexcept = default;
     ~VideoFile() = default;
 
+    [[nodiscard]] bool is_streamed() const noexcept {
+        return data.empty() && static_cast<bool>(open_stream);
+    }
+    [[nodiscard]] std::size_t total_frames() const;
+    [[nodiscard]] bool is_key_frame_at(std::size_t index) const;
     [[nodiscard]] double frame_time(std::size_t index) const;
     [[nodiscard]] double length() const;
     [[nodiscard]] std::size_t frame_at(double seconds) const;
+};
+
+struct DemuxPacket {
+    enum class Kind : std::uint8_t { Video, Audio };
+    Kind kind = Kind::Video;
+    std::size_t track_index = 0;
+    std::size_t video_frame_index = 0;
+    std::uint64_t pts = 0;
+    std::int64_t pts_ticks = 0;
+    std::int64_t discard_padding = 0;
+    bool key = false;
+    std::vector<std::uint8_t> data;
+};
+
+enum class PacketFilter : std::uint8_t { All, VideoOnly, AudioOnly };
+
+class DemuxStream {
+public:
+    [[nodiscard]] static Result<std::unique_ptr<DemuxStream>>
+    open(std::unique_ptr<platform::ReadStream> stream,
+         VideoFile::Container hint = VideoFile::Container::Unknown);
+    [[nodiscard]] static Result<std::unique_ptr<DemuxStream>> open(const VideoFile& video);
+    ~DemuxStream();
+    DemuxStream(const DemuxStream&) = delete;
+    DemuxStream& operator=(const DemuxStream&) = delete;
+    DemuxStream(DemuxStream&&) noexcept;
+    DemuxStream& operator=(DemuxStream&&) noexcept;
+
+    [[nodiscard]] const VideoFile& header() const noexcept;
+    [[nodiscard]] bool eof() const noexcept;
+    [[nodiscard]] std::size_t packet_buffer_bytes() const noexcept;
+    [[nodiscard]] std::size_t index_bytes() const noexcept;
+
+    Result<bool> read_next_packet(DemuxPacket& out, PacketFilter filter = PacketFilter::All,
+                                  std::optional<std::size_t> audio_track = std::nullopt);
+    Result<void> seek_time(double seconds);
+    Result<void> seek_video_frame(std::size_t index);
+    Result<void> seek_audio_time(std::size_t track_index, double seconds);
+
+private:
+    struct Impl;
+    explicit DemuxStream(std::unique_ptr<Impl> impl) noexcept;
+    std::unique_ptr<Impl> impl_;
+};
+
+[[nodiscard]] Result<VideoFile> probe_stream(std::unique_ptr<platform::ReadStream> stream,
+                                             std::string_view path);
+
+class AudioStream {
+public:
+    [[nodiscard]] static Result<std::unique_ptr<AudioStream>>
+    open(std::shared_ptr<const VideoFile> video, std::size_t track);
+    ~AudioStream();
+    AudioStream(const AudioStream&) = delete;
+    AudioStream& operator=(const AudioStream&) = delete;
+    AudioStream(AudioStream&&) noexcept;
+    AudioStream& operator=(AudioStream&&) noexcept;
+
+    [[nodiscard]] int sample_rate() const noexcept;
+    [[nodiscard]] int channels() const noexcept;
+    [[nodiscard]] double length() const noexcept;
+    [[nodiscard]] bool eof() const noexcept;
+    [[nodiscard]] std::size_t buffer_bytes() const noexcept;
+
+    Result<void> seek(double seconds);
+    Result<std::size_t> read(std::span<float> out_interleaved);
+
+private:
+    struct Impl;
+    explicit AudioStream(std::unique_ptr<Impl> impl) noexcept;
+    std::unique_ptr<Impl> impl_;
 };
 
 [[nodiscard]] Result<VideoFile> read_ivf(std::span<const std::uint8_t> bytes);
@@ -183,6 +299,7 @@ public:
     [[nodiscard]] int threads() const;
     [[nodiscard]] std::uint64_t context_opens() const;
     [[nodiscard]] std::uint64_t flushes() const;
+    [[nodiscard]] std::size_t buffer_bytes() const noexcept;
 
 private:
     struct State;

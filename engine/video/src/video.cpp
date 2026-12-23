@@ -114,14 +114,18 @@ struct PlayerQueue {
     }
 
     [[nodiscard]] bool needs_decode_locked() const noexcept {
-        if (removed || !file || file->frames.empty()) {
+        if (removed || !file) {
+            return false;
+        }
+        const std::size_t total = file->total_frames();
+        if (total == 0) {
             return false;
         }
         const std::size_t max_ahead = playing ? kDecodeRingCapacity : 1;
         if (count >= max_ahead) {
             return false;
         }
-        const std::size_t end = std::min(file->frames.size(), target_frame + max_ahead);
+        const std::size_t end = std::min(total, target_frame + max_ahead);
         return decode_cursor < end && error_frame != decode_cursor;
     }
 
@@ -562,7 +566,8 @@ private:
                         q->update_metrics_locked();
                     }
                 }
-                update_scratch_locked(worker_index, scratch.pixels.capacity());
+                update_scratch_locked(worker_index,
+                                      scratch.pixels.capacity() + decoder.buffer_bytes());
             }
             done_cv_.notify_all();
             cv_.notify_all();
@@ -813,7 +818,8 @@ struct VideoSystem {
         std::uint64_t retained_bytes = 0;
         for (const auto& [key, player] : players) {
             part.bytes += world::kMapNodeBytes<decltype(players)> + json::heap_bytes(key) +
-                          json::heap_bytes(player.stream) + player.image.pixels.capacity();
+                          json::heap_bytes(player.stream) + player.image.pixels.capacity() +
+                          player.decoder.buffer_bytes();
             if (player.queue) {
                 const std::uint64_t qbytes =
                     player.queue->ring_bytes.load(std::memory_order_relaxed);
@@ -852,17 +858,42 @@ const VideoSystem* system_of(const world::World& world) {
 }
 
 void add_asset_types(asset::Assets& assets) {
-    assets.add_type<VideoFile>(
+    auto video_bytes = [](const VideoFile& video) {
+        std::size_t bytes =
+            sizeof(VideoFile) + video.data.capacity() +
+            (video.frames.capacity() * sizeof(VideoFile::Frame)) + video.config.capacity() +
+            (video.cues.capacity() * sizeof(VideoFile::CuePoint)) + video.opener_bytes;
+        for (const AudioTrack& track : video.audio) {
+            bytes += track.codec_id.capacity() + track.name.capacity() + track.language.capacity() +
+                     track.codec_private.capacity() +
+                     (track.packets.capacity() * sizeof(AudioTrack::Packet));
+        }
+        return bytes;
+    };
+    assets.add_stream_type<VideoFile>(
         "video", {".ivf", ".webm", ".mkv"},
         [](std::string_view text, std::string_view path) {
             const std::span<const std::uint8_t> bytes{
                 reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
             return path.ends_with(".ivf") ? read_ivf(bytes) : read_matroska(bytes);
         },
-        [](const VideoFile& video) {
-            return sizeof(VideoFile) + video.data.capacity() +
-                   (video.frames.capacity() * sizeof(VideoFile::Frame));
-        });
+        [](std::string_view path, const asset::StreamOpener& open) -> Result<VideoFile> {
+            auto stream = open(path);
+            if (!stream) {
+                return stream.error();
+            }
+            auto probed = probe_stream(std::move(stream).value(), path);
+            if (!probed) {
+                return probed.error();
+            }
+            std::string path_copy(path);
+            probed.value().opener_bytes = path_copy.capacity() + sizeof(std::string);
+            probed.value().open_stream = [open, file_copy = std::move(path_copy)]() {
+                return open(file_copy);
+            };
+            return std::move(probed).value();
+        },
+        std::move(video_bytes), [](const VideoFile& video) { return video.is_streamed(); });
 }
 
 void install(world::World& world, asset::Assets& assets) {

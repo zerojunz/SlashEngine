@@ -8,6 +8,7 @@
 #include "slash/core/json.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/soundtrack/render.hpp"
+#include "slash/video/video.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/world.hpp"
@@ -31,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <numbers>
 #include <span>
 #include <string>
 #include <string_view>
@@ -13982,4 +13984,138 @@ TEST_CASE("Fix wave 7: I14 nested playlist full-pull finite metadata") {
         CHECK(pb->loop_count() >= 7);
         CHECK(pb->mix_valid_frames() == -1);
     }
+}
+
+TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and survives seek/swap "
+          "stress") {
+    const std::string root = "audio_rt_video_opus_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root).ok());
+    REQUIRE(slash::platform::write_file(root + "/project.json", R"({"format": 1, "name": "RtVideo",
+        "main_scene": "main.scene.json", "version": "1.0.0"})")
+                .ok());
+
+    const auto make_flat = [](std::array<std::uint8_t, 3> c) {
+        slash::render::Image img;
+        img.width = 32;
+        img.height = 16;
+        img.pixels.resize(32ULL * 16ULL * 4ULL);
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4) {
+            img.pixels[i] = c[0];
+            img.pixels[i + 1] = c[1];
+            img.pixels[i + 2] = c[2];
+            img.pixels[i + 3] = 255;
+        }
+        return img;
+    };
+    const std::vector<slash::render::Image> frames{make_flat({255, 0, 0}), make_flat({0, 0, 255})};
+    slash::video::PcmAudio tone;
+    tone.sample_rate = 48000;
+    tone.channels = 2;
+    tone.samples.resize(48000ULL * 2ULL * 2ULL);
+    for (std::size_t i = 0; i < 48000ULL * 2ULL; ++i) {
+        const auto s = static_cast<std::int16_t>(std::lround(
+            10000.0 * std::sin(2.0 * std::numbers::pi * 440.0 * static_cast<double>(i) / 48000.0)));
+        tone.samples[i * 2] = s;
+        tone.samples[(i * 2) + 1] = s;
+    }
+    auto opus = slash::video::encode_opus(tone, 96000);
+    REQUIRE(opus);
+    const auto webm_a = slash::video::encode_matroska(frames, 1, 1, &tone, &opus.value());
+    REQUIRE(webm_a);
+    const auto webm_b = slash::video::encode_matroska(frames, 1, 1, nullptr, &opus.value());
+    REQUIRE(webm_b);
+    REQUIRE(slash::platform::write_file(root + "/a.mkv",
+                                        std::string(webm_a.value().begin(), webm_a.value().end()))
+                .ok());
+    REQUIRE(slash::platform::write_file(root + "/b.webm",
+                                        std::string(webm_b.value().begin(), webm_b.value().end()))
+                .ok());
+
+    slash::world::ComponentRegistry components;
+    slash::world::register_builtin_components(components);
+    slash::asset::Assets assets(slash::asset::folder_source(root));
+    slash::world::World world(components);
+    audio::install(world, assets);
+    slash::video::install(world, assets);
+    audio::Server* srv = audio::server(world);
+    REQUIRE(srv != nullptr);
+    const std::uint64_t token = srv->bind_consumer();
+    REQUIRE(token != 0U);
+    slash::video::set_real_time(world, true);
+
+    const auto created = world.create("tv");
+    REQUIRE(created);
+    const entt::entity tv = created.value();
+    auto& video = world.ecs().emplace<slash::world::Video>(tv);
+    video.stream = "a.mkv";
+    video.audio_track = 1;
+    video.autoplay = true;
+    video.loop = true;
+    world.step(0.02);
+
+    std::vector<Frame> out(static_cast<std::size_t>(audio::Server::kMixStep));
+    bool saw_nonzero = false;
+    std::size_t rt_allocs = 0;
+    std::size_t rt_frees = 0;
+    for (int i = 0; i < 8; ++i) {
+#ifdef SLASH_TEST_COUNT_ALLOCS
+        const AllocScope scope;
+#endif
+        const auto res = srv->mix_realtime_chunk(token, out, audio::Server::kMixStep);
+#ifdef SLASH_TEST_COUNT_ALLOCS
+        rt_allocs += scope.allocs();
+        rt_frees += scope.frees();
+#endif
+        REQUIRE(res.frames > 0);
+        for (std::size_t f = 0; f < res.frames; ++f) {
+            if (std::abs(out[f].left) > 1e-3F || std::abs(out[f].right) > 1e-3F) {
+                saw_nonzero = true;
+            }
+        }
+    }
+    CHECK(rt_allocs == 0);
+    CHECK(rt_frees == 0);
+    CHECK(saw_nonzero);
+
+    std::atomic<bool> stop_flag{false};
+    std::atomic<std::size_t> stress_allocs{0};
+    std::atomic<std::size_t> stress_frees{0};
+    std::thread audio_thread([&] {
+        std::vector<Frame> buf(static_cast<std::size_t>(audio::Server::kMixStep));
+        while (!stop_flag.load(std::memory_order_acquire)) {
+#ifdef SLASH_TEST_COUNT_ALLOCS
+            const AllocScope scope;
+#endif
+            static_cast<void>(srv->mix_realtime_chunk(token, buf, audio::Server::kMixStep));
+#ifdef SLASH_TEST_COUNT_ALLOCS
+            stress_allocs.fetch_add(scope.allocs(), std::memory_order_relaxed);
+            stress_frees.fetch_add(scope.frees(), std::memory_order_relaxed);
+#endif
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+
+    for (int iter = 0; iter < 24; ++iter) {
+        auto& v = world.ecs().get<slash::world::Video>(tv);
+        if (iter % 6 == 0) {
+            v.stream = (iter % 12 == 0) ? "b.webm" : "a.mkv";
+            v.audio_track = (v.stream == "a.mkv") ? (iter % 2) : 0;
+        } else if (iter % 6 == 2) {
+            v.paused = !v.paused;
+        } else if (iter % 6 == 4) {
+            v.stream_position = 0.25 + (0.15 * static_cast<double>(iter % 4));
+        }
+        world.step(0.02);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+
+    stop_flag.store(true, std::memory_order_release);
+    audio_thread.join();
+    CHECK(stress_allocs.load() == 0);
+    CHECK(stress_frees.load() == 0);
+
+    slash::video::set_real_time(world, false);
+    REQUIRE(srv->unbind_consumer(token));
+    std::filesystem::remove_all(root);
 }

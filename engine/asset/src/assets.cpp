@@ -228,6 +228,10 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
     if (type->load_stream && source_.open) {
         loaded = run_stream_loader(*type, path);
         if (!*loaded) {
+            if (loaded->error().code == ErrorCode::NotFound && !stamp) {
+                return make_error(ErrorCode::NotFound,
+                                  "asset " + quoted(path) + " could not be read: no such file");
+            }
             return make_error(loaded->error().code, "asset " + quoted(path) + " did not load: " +
                                                         loaded->error().message);
         }

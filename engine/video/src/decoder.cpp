@@ -134,6 +134,11 @@ struct Decoder::State {
     bool need_config = false;
     std::uint64_t context_opens = 0;
     std::uint64_t flushes = 0;
+    std::unique_ptr<DemuxStream> demux;
+    std::uint64_t demux_source_id = 0;
+    std::optional<std::size_t> demux_next_frame;
+    DemuxPacket packet;
+    std::uint64_t last_buffer_bytes = 0;
 
     explicit State(int requested_threads) : threads(resolve_threads(requested_threads)) {}
     State(const State&) = delete;
@@ -216,21 +221,16 @@ struct Decoder::State {
         return true;
     }
 
-    Result<void> send_frame(const VideoFile& file, std::size_t index, std::size_t target,
+    Result<void> send_bytes(const VideoFile& file, std::span<const std::uint8_t> payload,
+                            std::size_t packet_index, std::size_t target,
                             PictureGuard& target_pic) {
-        const VideoFile::Frame& frame = file.frames[index];
-        if (frame.offset > file.data.size() || frame.size > file.data.size() - frame.offset) {
+        if (payload.empty()) {
             reset_state();
             return make_error(ErrorCode::InvalidArgument,
-                              "frame " + std::to_string(index) + " extends past video data");
-        }
-        if (frame.size == 0) {
-            reset_state();
-            return make_error(ErrorCode::InvalidArgument,
-                              "frame " + std::to_string(index) + " is empty");
+                              "frame " + std::to_string(packet_index) + " is empty");
         }
         const std::size_t config = need_config ? file.config.size() : 0;
-        const std::size_t total = config + frame.size;
+        const std::size_t total = config + payload.size();
         DataGuard guard;
         std::uint8_t* bytes = dav1d_data_create(&guard.data, total);
         if (bytes == nullptr) {
@@ -240,8 +240,8 @@ struct Decoder::State {
             std::memcpy(bytes, file.config.data(), config);
             need_config = false;
         }
-        std::memcpy(bytes + config, file.data.data() + frame.offset, frame.size);
-        guard.data.m.timestamp = static_cast<std::int64_t>(index);
+        std::memcpy(bytes + config, payload.data(), payload.size());
+        guard.data.m.timestamp = static_cast<std::int64_t>(packet_index);
         constexpr int kMaxEmptyRetries = 64;
         int empty_retries = 0;
         while (guard.data.sz > 0) {
@@ -258,23 +258,43 @@ struct Decoder::State {
                     if (++empty_retries >= kMaxEmptyRetries) {
                         reset_state();
                         return make_error(ErrorCode::InvalidArgument,
-                                          "frame " + std::to_string(index) + " stalled decoder");
+                                          "frame " + std::to_string(packet_index) +
+                                              " stalled decoder");
                     }
                 } else {
                     empty_retries = 0;
                 }
             } else if (sent < 0) {
                 reset_state();
-                return dav1d_error("frame " + std::to_string(index) + " didn't decode", sent);
+                return dav1d_error("frame " + std::to_string(packet_index) + " didn't decode",
+                                   sent);
             }
         }
         has_sent = true;
-        last_sent = index;
+        last_sent = packet_index;
         auto drained = take_picture(target, target_pic);
         if (!drained) {
             return drained.error();
         }
         return {};
+    }
+
+    Result<void> send_frame(const VideoFile& file, std::size_t index, std::size_t target,
+                            PictureGuard& target_pic) {
+        const VideoFile::Frame& frame = file.frames[index];
+        if (frame.offset > file.data.size() || frame.size > file.data.size() - frame.offset) {
+            reset_state();
+            return make_error(ErrorCode::InvalidArgument,
+                              "frame " + std::to_string(index) + " extends past video data");
+        }
+        return send_bytes(
+            file, std::span<const std::uint8_t>(file.data.data() + frame.offset, frame.size), index,
+            target, target_pic);
+    }
+
+    void update_buffer_bytes() noexcept {
+        last_buffer_bytes = packet.data.capacity() +
+                            (demux ? demux->packet_buffer_bytes() + demux->index_bytes() : 0);
     }
 };
 
@@ -298,19 +318,24 @@ std::uint64_t Decoder::flushes() const {
     return state_->flushes;
 }
 
+std::size_t Decoder::buffer_bytes() const noexcept {
+    return static_cast<std::size_t>(state_->last_buffer_bytes);
+}
+
 Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::Image& out,
                              DecodeCancel cancel) {
-    if (index >= video.frames.size()) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "the video has " + std::to_string(video.frames.size()) + " frames, not " +
-                              std::to_string(index + 1));
+    const std::size_t count = video.total_frames();
+    if (index >= count) {
+        return make_error(ErrorCode::InvalidArgument, "the video has " + std::to_string(count) +
+                                                          " frames, not " +
+                                                          std::to_string(index + 1));
     }
     if (cancel.cancelled()) {
         return make_error(ErrorCode::Conflict, "decode cancelled");
     }
     State& state = *state_;
     std::size_t key_start = index;
-    while (key_start > 0 && !video.frames[key_start].key) {
+    while (key_start > 0 && !video.is_key_frame_at(key_start)) {
         --key_start;
     }
     if (state.context == nullptr) {
@@ -351,19 +376,72 @@ Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::
             break;
         }
     }
-    for (std::size_t i = send_cursor; i < video.frames.size() && !target_pic.active; ++i) {
-        if (cancel.cancelled()) {
-            state.reset_state();
-            return make_error(ErrorCode::Conflict, "decode cancelled");
+    if (video.is_streamed()) {
+        if (!state.demux || state.demux_source_id != video.identity) {
+            auto opened = DemuxStream::open(video);
+            if (!opened) {
+                return opened.error();
+            }
+            state.demux = std::move(opened).value();
+            state.demux_source_id = video.identity;
+            state.demux_next_frame = 0;
         }
-        if (auto sent = state.send_frame(video, i, index, target_pic); !sent) {
-            return sent.error();
+        if (!state.demux_next_frame.has_value() || *state.demux_next_frame != send_cursor) {
+            if (auto sought = state.demux->seek_video_frame(send_cursor); !sought) {
+                state.reset_state();
+                return sought.error();
+            }
+            state.demux_next_frame = std::nullopt;
         }
+        while (!target_pic.active) {
+            if (cancel.cancelled()) {
+                state.reset_state();
+                state.demux_next_frame = std::nullopt;
+                return make_error(ErrorCode::Conflict, "decode cancelled");
+            }
+            auto has_pkt = state.demux->read_next_packet(state.packet, PacketFilter::VideoOnly);
+            if (!has_pkt) {
+                state.reset_state();
+                state.demux_next_frame = std::nullopt;
+                return has_pkt.error();
+            }
+            if (!has_pkt.value()) {
+                state.demux_next_frame = std::nullopt;
+                break;
+            }
+            state.update_buffer_bytes();
+            const std::size_t packet_index = state.packet.video_frame_index;
+            state.demux_next_frame = packet_index + 1;
+            if (packet_index < send_cursor) {
+                continue;
+            }
+            if (auto sent =
+                    state.send_bytes(video, state.packet.data, packet_index, index, target_pic);
+                !sent) {
+                state.demux_next_frame = std::nullopt;
+                return sent.error();
+            }
 #ifdef SLASH_VIDEO_TEST_HOOKS
-        if (g_after_send_packet_hook != nullptr) {
-            g_after_send_packet_hook(g_after_send_packet_ctx, i);
-        }
+            if (g_after_send_packet_hook != nullptr) {
+                g_after_send_packet_hook(g_after_send_packet_ctx, packet_index);
+            }
 #endif
+        }
+    } else {
+        for (std::size_t i = send_cursor; i < video.frames.size() && !target_pic.active; ++i) {
+            if (cancel.cancelled()) {
+                state.reset_state();
+                return make_error(ErrorCode::Conflict, "decode cancelled");
+            }
+            if (auto sent = state.send_frame(video, i, index, target_pic); !sent) {
+                return sent.error();
+            }
+#ifdef SLASH_VIDEO_TEST_HOOKS
+            if (g_after_send_packet_hook != nullptr) {
+                g_after_send_packet_hook(g_after_send_packet_ctx, i);
+            }
+#endif
+        }
     }
     while (!target_pic.active) {
         if (cancel.cancelled()) {

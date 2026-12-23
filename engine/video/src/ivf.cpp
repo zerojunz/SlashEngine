@@ -63,39 +63,6 @@ std::optional<std::uint64_t> read_leb128(std::span<const std::uint8_t> bytes, st
 
 }
 
-double VideoFile::frame_time(std::size_t index) const {
-    if (frames.empty() || rate == 0) {
-        return 0.0;
-    }
-    const std::uint64_t start = frames.front().pts;
-    const std::uint64_t pts = frames[std::min(index, frames.size() - 1)].pts;
-    return static_cast<double>(pts - start) * scale / rate;
-}
-
-double VideoFile::length() const {
-    if (duration > 0.0) {
-        return duration;
-    }
-    if (frames.empty() || rate == 0) {
-        return 0.0;
-    }
-    const std::uint64_t last = frames.back().pts;
-    const std::uint64_t before = frames.size() > 1 ? frames[frames.size() - 2].pts : last - 1;
-    const std::uint64_t end = last + std::max<std::uint64_t>(last - before, 1);
-    return static_cast<double>(end - frames.front().pts) * scale / rate;
-}
-
-std::size_t VideoFile::frame_at(double seconds) const {
-    std::size_t found = 0;
-    for (std::size_t i = 1; i < frames.size(); ++i) {
-        if (frame_time(i) > seconds) {
-            break;
-        }
-        found = i;
-    }
-    return found;
-}
-
 bool is_key_frame(std::span<const std::uint8_t> temporal_unit) {
     bool reduced_still_picture_header = false;
     std::size_t at = 0;
@@ -150,6 +117,8 @@ Result<VideoFile> read_ivf(std::span<const std::uint8_t> bytes) {
     video.height = read_u16(bytes, 14);
     video.rate = read_u32(bytes, 16);
     video.scale = read_u32(bytes, 20);
+    video.container = VideoFile::Container::Ivf;
+    video.file_bytes = bytes.size();
     if (video.rate == 0 || video.scale == 0) {
         return make_error(ErrorCode::InvalidArgument, "the IVF file's time base is 0");
     }
@@ -181,6 +150,7 @@ Result<VideoFile> read_ivf(std::span<const std::uint8_t> bytes) {
         return make_error(ErrorCode::InvalidArgument,
                           "the IVF file's first frame isn't a key frame, so it can't be decoded");
     }
+    video.frame_count = video.frames.size();
     return video;
 }
 
