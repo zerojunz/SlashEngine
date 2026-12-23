@@ -195,6 +195,41 @@ int opus_packet_samples(std::span<const std::uint8_t> packet) noexcept {
     return count > 0 ? count : 0;
 }
 
+int opus_header_samples(std::span<const std::uint8_t> header) noexcept {
+    if (header.empty()) {
+        return 0;
+    }
+    const std::uint8_t toc = header[0];
+    const unsigned config = (toc >> 3U) & 0x1FU;
+    int frame_samples = 0;
+    if (config < 12U) {
+        static constexpr std::array<int, 4> kSilk{480, 960, 1920, 2880};
+        frame_samples = kSilk[config & 0x03U];
+    } else if (config < 16U) {
+        static constexpr std::array<int, 2> kHybrid{480, 960};
+        frame_samples = kHybrid[config & 0x01U];
+    } else {
+        static constexpr std::array<int, 4> kCelt{120, 240, 480, 960};
+        frame_samples = kCelt[config & 0x03U];
+    }
+    const unsigned code = toc & 0x03U;
+    int frame_count = 0;
+    if (code == 0U) {
+        frame_count = 1;
+    } else if (code == 1U || code == 2U) {
+        frame_count = 2;
+    } else {
+        if (header.size() < 2U) {
+            return 0;
+        }
+        frame_count = static_cast<int>(header[1] & 0x3FU);
+        if (frame_count == 0 || frame_count > 48) {
+            return 0;
+        }
+    }
+    return frame_samples * frame_count;
+}
+
 Result<std::vector<float>> decode_opus(const VideoFile& video, const AudioTrack& track) {
     std::span<const std::uint8_t> head;
     if (!track.codec_private.empty()) {

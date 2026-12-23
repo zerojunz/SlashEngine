@@ -1,3 +1,5 @@
+#include "demux_internal.hpp"
+
 #include "slash/video/video.hpp"
 
 #include <algorithm>
@@ -293,8 +295,15 @@ struct Decoder::State {
     }
 
     void update_buffer_bytes() noexcept {
-        last_buffer_bytes = packet.data.capacity() +
-                            (demux ? demux->packet_buffer_bytes() + demux->index_bytes() : 0);
+        last_buffer_bytes = packet.data.capacity() + (demux ? demux->index_bytes() : 0);
+    }
+
+    void release_demux() noexcept {
+        demux.reset();
+        demux_source_id = 0;
+        demux_next_frame = std::nullopt;
+        std::vector<std::uint8_t>().swap(packet.data);
+        update_buffer_bytes();
     }
 };
 
@@ -324,19 +333,31 @@ std::size_t Decoder::buffer_bytes() const noexcept {
 
 Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::Image& out,
                              DecodeCancel cancel) {
-    const std::size_t count = video.total_frames();
-    if (index >= count) {
-        return make_error(ErrorCode::InvalidArgument, "the video has " + std::to_string(count) +
-                                                          " frames, not " +
-                                                          std::to_string(index + 1));
-    }
     if (cancel.cancelled()) {
         return make_error(ErrorCode::Conflict, "decode cancelled");
     }
     State& state = *state_;
-    std::size_t key_start = index;
-    while (key_start > 0 && !video.is_key_frame_at(key_start)) {
-        --key_start;
+    std::size_t key_start = 0;
+    if (video.is_streamed()) {
+        auto key_res = detail::resolve_video_key_start(video, index, cancel);
+        if (!key_res) {
+            return key_res.error();
+        }
+        key_start = key_res.value();
+    } else {
+        const std::size_t count = video.total_frames();
+        if (index >= count) {
+            return make_error(ErrorCode::InvalidArgument, "the video has " + std::to_string(count) +
+                                                              " frames, not " +
+                                                              std::to_string(index + 1));
+        }
+        key_start = index;
+        while (key_start > 0 && !video.is_key_frame_at(key_start)) {
+            --key_start;
+        }
+    }
+    if (cancel.cancelled()) {
+        return make_error(ErrorCode::Conflict, "decode cancelled");
     }
     if (state.context == nullptr) {
         if (auto opened = state.open(); !opened) {
@@ -385,6 +406,7 @@ Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::
             state.demux = std::move(opened).value();
             state.demux_source_id = video.identity;
             state.demux_next_frame = 0;
+            state.update_buffer_bytes();
         }
         if (!state.demux_next_frame.has_value() || *state.demux_next_frame != send_cursor) {
             if (auto sought = state.demux->seek_video_frame(send_cursor); !sought) {
@@ -428,6 +450,9 @@ Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::
 #endif
         }
     } else {
+        if (state.demux) {
+            state.release_demux();
+        }
         for (std::size_t i = send_cursor; i < video.frames.size() && !target_pic.active; ++i) {
             if (cancel.cancelled()) {
                 state.reset_state();

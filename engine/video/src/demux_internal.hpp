@@ -85,13 +85,81 @@ void downmix_interleaved_to_stereo(std::span<const float> input, std::size_t cha
 
 struct StreamFrameEntry {
     std::uint64_t pts = 0;
+    std::int64_t pts_ticks = 0;
     bool key = false;
 };
 
-[[nodiscard]] Result<std::vector<StreamFrameEntry>>
-scan_matroska_video_index(const VideoFile& video);
+struct StreamPacketCursor {
+    std::uint64_t cluster_offset = 0;
+    std::uint64_t cluster_end = 0;
+    bool cluster_unknown_size = false;
+    std::int64_t cluster_ticks = 0;
+    std::uint64_t block_offset = 0;
+    std::uint64_t block_end = 0;
+    std::uint64_t next_elem_offset = 0;
+    std::size_t lace_index = 0;
+    std::int64_t discard_padding = 0;
+    std::size_t video_frame_index = 0;
+    bool video_frame_index_valid = false;
+};
 
-[[nodiscard]] Result<double> scan_matroska_audio_duration(const VideoFile& video,
+struct StreamClusterAnchor {
+    std::uint64_t offset = 0;
+    std::int64_t ticks = 0;
+    bool has_ticks = false;
+    bool has_first_video = false;
+    std::size_t first_video_frame = 0;
+};
+
+struct StreamKeyframeEntry {
+    std::size_t frame_index = 0;
+    std::uint64_t pts = 0;
+    std::int64_t pts_ticks = 0;
+    StreamPacketCursor cursor;
+};
+
+struct StreamAudioAnchor {
+    std::uint64_t raw_sample_ordinal = 0;
+    std::uint64_t out_sample_ordinal = 0;
+    std::uint64_t packet_index = 0;
+    std::int64_t pts_ticks = 0;
+    StreamPacketCursor cursor;
+};
+
+struct StreamAudioIndex {
+    bool complete = false;
+    std::uint64_t raw_samples = 0;
+    std::uint64_t total_frames = 0;
+    double duration = 0.0;
+    std::vector<StreamAudioAnchor> anchors;
+    std::optional<Error> error;
+};
+
+[[nodiscard]] Result<std::size_t> ensure_video_index_through(const VideoFile& video,
+                                                             std::size_t target_index,
+                                                             DecodeCancel cancel = {});
+
+[[nodiscard]] Result<std::size_t> ensure_video_index_to_eof(const VideoFile& video,
+                                                            DecodeCancel cancel = {});
+
+[[nodiscard]] std::optional<std::size_t> known_video_frame_count(const VideoFile& video) noexcept;
+
+[[nodiscard]] Result<std::size_t>
+resolve_video_key_start(const VideoFile& video, std::size_t target_index, DecodeCancel cancel = {});
+
+[[nodiscard]] std::optional<Error> video_index_error(const VideoFile& video);
+
+[[nodiscard]] Result<StreamAudioIndex> ensure_audio_index(const VideoFile& video,
                                                           std::size_t track_index);
+
+[[nodiscard]] std::optional<double> cached_audio_duration(const VideoFile& video,
+                                                          std::size_t track_index) noexcept;
+
+[[nodiscard]] Result<void> demux_restore_cursor(DemuxStream& demux,
+                                                const StreamPacketCursor& cursor);
+
+[[nodiscard]] Result<void> demux_seek_cluster(DemuxStream& demux, std::uint64_t cluster_offset,
+                                              std::size_t video_frame_index,
+                                              bool video_frame_index_valid);
 
 }

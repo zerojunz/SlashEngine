@@ -12,15 +12,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 using namespace slash;
@@ -1240,4 +1244,679 @@ TEST_CASE("video: DemuxStream streams IVF and WebM from disk with bit-exact seek
     check_streamed("clip.webm", mkv_mem.value());
 
     std::filesystem::remove_all(root);
+}
+
+namespace {
+
+std::vector<std::uint8_t> make_ivf_with_pts(std::uint32_t width, std::uint32_t height,
+                                            std::uint32_t rate, std::uint32_t scale,
+                                            std::uint32_t declared_count,
+                                            const std::vector<std::vector<std::uint8_t>>& frames,
+                                            const std::vector<std::uint64_t>& pts) {
+    const auto put_u16 = [](std::vector<std::uint8_t>& out, std::uint32_t v) {
+        out.push_back(static_cast<std::uint8_t>(v & 0xFFU));
+        out.push_back(static_cast<std::uint8_t>((v >> 8U) & 0xFFU));
+    };
+    const auto put_u32 = [&](std::vector<std::uint8_t>& out, std::uint32_t v) {
+        put_u16(out, v & 0xFFFFU);
+        put_u16(out, v >> 16U);
+    };
+    const auto put_u64 = [&](std::vector<std::uint8_t>& out, std::uint64_t v) {
+        put_u32(out, static_cast<std::uint32_t>(v & 0xFFFFFFFFU));
+        put_u32(out, static_cast<std::uint32_t>(v >> 32U));
+    };
+    std::vector<std::uint8_t> out;
+    out.insert(out.end(), {'D', 'K', 'I', 'F'});
+    put_u16(out, 0);
+    put_u16(out, 32);
+    out.insert(out.end(), {'A', 'V', '0', '1'});
+    put_u16(out, width);
+    put_u16(out, height);
+    put_u32(out, rate);
+    put_u32(out, scale);
+    put_u32(out, declared_count);
+    put_u32(out, 0);
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        put_u32(out, static_cast<std::uint32_t>(frames[i].size()));
+        put_u64(out, pts[i]);
+        out.insert(out.end(), frames[i].begin(), frames[i].end());
+    }
+    return out;
+}
+
+std::vector<std::uint8_t> prepend_padding_obu(std::span<const std::uint8_t> frame,
+                                              std::size_t pad_bytes) {
+    std::vector<std::uint8_t> out;
+    out.push_back(0x7AU);
+    std::size_t n = pad_bytes;
+    do {
+        std::uint8_t b = static_cast<std::uint8_t>(n & 0x7FU);
+        n >>= 7U;
+        if (n != 0) {
+            b |= 0x80U;
+        }
+        out.push_back(b);
+    } while (n != 0);
+    out.insert(out.end(), pad_bytes, 0x00);
+    out.insert(out.end(), frame.begin(), frame.end());
+    return out;
+}
+
+struct ReadStats {
+    std::atomic<std::uint64_t> bytes_read{0};
+    std::atomic<std::uint64_t> seeks{0};
+    std::atomic<std::uint64_t> middle_bytes{0};
+    std::uint64_t middle_start = 0;
+    std::uint64_t middle_end = 0;
+    std::atomic<bool> fail_after_enabled{false};
+    std::atomic<std::uint64_t> fail_after_offset{0};
+    std::atomic<std::uint32_t> delay_ms{0};
+};
+
+Result<std::unique_ptr<platform::ReadStream>>
+make_counting_stream(std::vector<std::uint8_t> data, std::shared_ptr<ReadStats> stats) {
+    const auto total = static_cast<std::int64_t>(data.size());
+    platform::ReadStream::CustomCallbacks cb;
+    cb.read = [bytes = std::move(data), stats = std::move(stats)](
+                  std::uint64_t pos, std::span<std::byte> out, bool& out_error) -> std::size_t {
+        if (stats) {
+            const std::uint32_t d = stats->delay_ms.load(std::memory_order_relaxed);
+            if (d > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(d));
+            }
+            if (stats->fail_after_enabled.load(std::memory_order_relaxed) &&
+                pos >= stats->fail_after_offset.load(std::memory_order_relaxed)) {
+                out_error = true;
+                return 0;
+            }
+        }
+        const std::size_t avail =
+            pos < bytes.size() ? bytes.size() - static_cast<std::size_t>(pos) : 0;
+        const std::size_t take = std::min(avail, out.size());
+        if (take > 0) {
+            std::memcpy(out.data(), bytes.data() + static_cast<std::size_t>(pos), take);
+            if (stats) {
+                stats->bytes_read.fetch_add(take, std::memory_order_relaxed);
+                if (stats->middle_end > stats->middle_start && pos >= stats->middle_start &&
+                    pos < stats->middle_end) {
+                    stats->middle_bytes.fetch_add(take, std::memory_order_relaxed);
+                }
+            }
+        }
+        return take;
+    };
+    auto res = platform::ReadStream::open_custom(total, std::move(cb));
+    if (!res) {
+        return res.error();
+    }
+    return std::make_unique<platform::ReadStream>(std::move(res).value());
+}
+
+using EbmlBytes = std::vector<std::uint8_t>;
+
+EbmlBytes ebml_id(std::uint32_t value) {
+    EbmlBytes out;
+    int len = 1;
+    if (value > 0xFFFFFF) {
+        len = 4;
+    } else if (value > 0xFFFF) {
+        len = 3;
+    } else if (value > 0xFF) {
+        len = 2;
+    }
+    for (int i = len - 1; i >= 0; --i) {
+        out.push_back(
+            static_cast<std::uint8_t>((value >> (8U * static_cast<unsigned>(i))) & 0xFFU));
+    }
+    return out;
+}
+
+EbmlBytes ebml_size(std::uint64_t value) {
+    int len = 1;
+    while (len < 8 && value >= (std::uint64_t{1} << (7U * static_cast<unsigned>(len))) - 1) {
+        ++len;
+    }
+    const std::uint64_t marked = value | (std::uint64_t{1} << (7U * static_cast<unsigned>(len)));
+    EbmlBytes out;
+    for (int i = len - 1; i >= 0; --i) {
+        out.push_back(
+            static_cast<std::uint8_t>((marked >> (8U * static_cast<unsigned>(i))) & 0xFFU));
+    }
+    return out;
+}
+
+EbmlBytes ebml_join(std::initializer_list<EbmlBytes> parts) {
+    EbmlBytes out;
+    for (const EbmlBytes& p : parts) {
+        out.insert(out.end(), p.begin(), p.end());
+    }
+    return out;
+}
+
+EbmlBytes ebml_elem(std::uint32_t id, const EbmlBytes& body) {
+    return ebml_join({ebml_id(id), ebml_size(body.size()), body});
+}
+
+EbmlBytes ebml_uint(std::uint32_t id, std::uint64_t v) {
+    EbmlBytes body;
+    do {
+        body.insert(body.begin(), static_cast<std::uint8_t>(v & 0xFFU));
+        v >>= 8U;
+    } while (v != 0);
+    return ebml_elem(id, body);
+}
+
+EbmlBytes ebml_str(std::uint32_t id, std::string_view s) {
+    return ebml_elem(id, EbmlBytes(s.begin(), s.end()));
+}
+
+EbmlBytes ebml_f64(std::uint32_t id, double v) {
+    const std::uint64_t bits = std::bit_cast<std::uint64_t>(v);
+    EbmlBytes body;
+    for (int i = 7; i >= 0; --i) {
+        body.push_back(
+            static_cast<std::uint8_t>((bits >> (8U * static_cast<unsigned>(i))) & 0xFFU));
+    }
+    return ebml_elem(id, body);
+}
+
+EbmlBytes ebml_header() {
+    return ebml_elem(0x1A45DFA3,
+                     ebml_join({ebml_uint(0x4286, 1), ebml_uint(0x42F7, 1), ebml_uint(0x42F2, 4),
+                                ebml_uint(0x42F3, 8), ebml_str(0x4282, "matroska"),
+                                ebml_uint(0x4287, 4), ebml_uint(0x4285, 2)}));
+}
+
+EbmlBytes ebml_av1_track(std::uint64_t num, std::uint32_t w, std::uint32_t h) {
+    const EbmlBytes av1c{0x81, 0x00, 0x0C, 0x00};
+    return ebml_elem(
+        0xAE, ebml_join({ebml_uint(0xD7, num), ebml_uint(0x83, 1), ebml_str(0x86, "V_AV1"),
+                         ebml_elem(0x63A2, av1c),
+                         ebml_elem(0xE0, ebml_join({ebml_uint(0xB0, w), ebml_uint(0xBA, h)}))}));
+}
+
+EbmlBytes ebml_pcm_track(std::uint64_t num, int rate, int ch, int bits) {
+    return ebml_elem(
+        0xAE,
+        ebml_join(
+            {ebml_uint(0xD7, num), ebml_uint(0x83, 2), ebml_str(0x86, "A_PCM/INT/LIT"),
+             ebml_elem(0xE1, ebml_join({ebml_f64(0xB5, static_cast<double>(rate)),
+                                        ebml_uint(0x9F, static_cast<std::uint64_t>(ch)),
+                                        ebml_uint(0x6264, static_cast<std::uint64_t>(bits))}))}));
+}
+
+EbmlBytes ebml_block(std::uint64_t track, std::int16_t rel_ts, std::uint8_t flags,
+                     const EbmlBytes& payload) {
+    EbmlBytes body;
+    body.push_back(static_cast<std::uint8_t>(0x80U | track));
+    const auto u = static_cast<std::uint16_t>(rel_ts);
+    body.push_back(static_cast<std::uint8_t>((u >> 8U) & 0xFFU));
+    body.push_back(static_cast<std::uint8_t>(u & 0xFFU));
+    body.push_back(flags);
+    body.insert(body.end(), payload.begin(), payload.end());
+    return ebml_elem(0xA3, body);
+}
+
+EbmlBytes ebml_cluster(std::uint64_t ts, const std::vector<EbmlBytes>& blocks) {
+    EbmlBytes body = ebml_uint(0xE7, ts);
+    for (const EbmlBytes& b : blocks) {
+        body.insert(body.end(), b.begin(), b.end());
+    }
+    return ebml_elem(0x1F43B675, body);
+}
+
+EbmlBytes ebml_cued_file(const EbmlBytes& tracks, double duration_ticks,
+                         const std::vector<std::pair<std::uint64_t, EbmlBytes>>& clusters,
+                         std::vector<std::uint64_t>* out_cluster_abs_offsets = nullptr) {
+    EbmlBytes info_body = ebml_uint(0x2AD7B1, 1000000);
+    if (duration_ticks > 0.0) {
+        info_body = ebml_join({info_body, ebml_f64(0x4489, duration_ticks)});
+    }
+    const EbmlBytes info = ebml_elem(0x1549A966, info_body);
+    const EbmlBytes tracks_elem = ebml_elem(0x1654AE6B, tracks);
+    EbmlBytes clusters_blob;
+    std::vector<std::uint64_t> rel_offsets;
+    for (const auto& [cue_ts, c] : clusters) {
+        rel_offsets.push_back(info.size() + tracks_elem.size() + clusters_blob.size());
+        clusters_blob.insert(clusters_blob.end(), c.begin(), c.end());
+    }
+    const auto fixed_seek_head = [](std::uint64_t cues_pos) {
+        EbmlBytes pos{0x53,
+                      0xAC,
+                      0x84,
+                      static_cast<std::uint8_t>((cues_pos >> 24U) & 0xFFU),
+                      static_cast<std::uint8_t>((cues_pos >> 16U) & 0xFFU),
+                      static_cast<std::uint8_t>((cues_pos >> 8U) & 0xFFU),
+                      static_cast<std::uint8_t>(cues_pos & 0xFFU)};
+        return ebml_elem(0x114D9B74,
+                         ebml_elem(0x4DBB, ebml_join({ebml_uint(0x53AB, 0x1C53BB6B), pos})));
+    };
+    const EbmlBytes seek_dummy = fixed_seek_head(0);
+    EbmlBytes cues_body;
+    for (std::size_t i = 0; i < clusters.size(); ++i) {
+        const std::uint64_t abs_in_seg = seek_dummy.size() + rel_offsets[i];
+        cues_body = ebml_join(
+            {cues_body,
+             ebml_elem(0xBB,
+                       ebml_join({ebml_uint(0xB3, clusters[i].first),
+                                  ebml_elem(0xB7, ebml_join({ebml_uint(0xF7, 1),
+                                                             ebml_uint(0xF1, abs_in_seg)}))}))});
+    }
+    const EbmlBytes cues = ebml_elem(0x1C53BB6B, cues_body);
+    const std::uint64_t cues_pos =
+        seek_dummy.size() + info.size() + tracks_elem.size() + clusters_blob.size();
+    const EbmlBytes seek_head = fixed_seek_head(cues_pos);
+    REQUIRE(seek_head.size() == seek_dummy.size());
+    const EbmlBytes hdr = ebml_header();
+    const EbmlBytes seg_body = ebml_join({seek_head, info, tracks_elem, clusters_blob, cues});
+    const EbmlBytes seg = ebml_elem(0x18538067, seg_body);
+    if (out_cluster_abs_offsets != nullptr) {
+        const std::uint64_t seg_data =
+            hdr.size() + ebml_id(0x18538067).size() + ebml_size(seg_body.size()).size();
+        out_cluster_abs_offsets->clear();
+        for (const std::uint64_t rel : rel_offsets) {
+            out_cluster_abs_offsets->push_back(seg_data + seek_head.size() + rel);
+        }
+    }
+    return ebml_join({hdr, seg});
+}
+
+video::VideoFile make_counted_stream_file(std::vector<std::uint8_t> bytes, std::string_view path,
+                                          const std::shared_ptr<ReadStats>& stats) {
+    auto opener = [bytes = std::move(bytes),
+                   stats]() -> Result<std::unique_ptr<platform::ReadStream>> {
+        return make_counting_stream(bytes, stats);
+    };
+    auto s = opener();
+    REQUIRE(s);
+    auto probed = video::probe_stream(std::move(s).value(), path);
+    REQUIRE_MESSAGE(probed, (probed ? std::string() : probed.error().message));
+    probed.value().open_stream = opener;
+    return std::move(probed).value();
+}
+
+render::Image solid_img(std::array<std::uint8_t, 3> rgb, std::uint32_t w = 32,
+                        std::uint32_t h = 16) {
+    render::Image img;
+    img.width = w;
+    img.height = h;
+    img.pixels.resize(static_cast<std::size_t>(w) * h * 4);
+    for (std::size_t i = 0; i < img.pixels.size(); i += 4) {
+        img.pixels[i] = rgb[0];
+        img.pixels[i + 1] = rgb[1];
+        img.pixels[i + 2] = rgb[2];
+        img.pixels[i + 3] = 255;
+    }
+    return img;
+}
+
+}
+
+TEST_CASE("video: streamed IVF uses verified record counts and relative PTS (I1)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    const auto f1 = video::encode_frame(video::to_yuv420(solid_img({0, 255, 0})));
+    const auto f2 = video::encode_frame(video::to_yuv420(solid_img({0, 0, 255})));
+    REQUIRE(f0);
+    REQUIRE(f1);
+    REQUIRE(f2);
+    const std::vector<std::vector<std::uint8_t>> encoded{f0.value(), f1.value(), f2.value()};
+    const std::vector<std::uint64_t> pts{10, 13, 17};
+
+    for (const std::uint32_t declared : {0U, 1U, 3U, 99U}) {
+        CAPTURE(declared);
+        const auto bytes = make_ivf_with_pts(32, 16, 10, 1, declared, encoded, pts);
+        const auto mem = video::read_ivf(bytes);
+        REQUIRE(mem);
+        const auto stats = std::make_shared<ReadStats>();
+        const video::VideoFile streamed = make_counted_stream_file(bytes, "pts.ivf", stats);
+
+        CHECK(streamed.total_frames() == 3);
+        CHECK(streamed.total_frames() == mem.value().frames.size());
+        CHECK(streamed.frame_time(0) == doctest::Approx(0.0).epsilon(1e-9));
+        CHECK(streamed.frame_time(1) == doctest::Approx(0.3).epsilon(1e-9));
+        CHECK(streamed.frame_time(2) == doctest::Approx(0.7).epsilon(1e-9));
+        CHECK(streamed.length() == doctest::Approx(1.1).epsilon(1e-9));
+        CHECK(streamed.length() == doctest::Approx(mem.value().length()).epsilon(1e-9));
+        CHECK(streamed.frame_at(0.0) == 0);
+        CHECK(streamed.frame_at(0.2) == 0);
+        CHECK(streamed.frame_at(0.3) == 1);
+        CHECK(streamed.frame_at(0.69) == 1);
+        CHECK(streamed.frame_at(0.7) == 2);
+        CHECK(streamed.frame_at(10.0) == 2);
+
+        auto demux = video::DemuxStream::open(streamed);
+        REQUIRE(demux);
+        REQUIRE(demux.value()->seek_time(0.2));
+        video::DemuxPacket pkt;
+        auto got = demux.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+        REQUIRE(got);
+        REQUIRE(got.value());
+        CHECK(pkt.video_frame_index == 0);
+        CHECK(pkt.pts == 10);
+
+        REQUIRE(demux.value()->seek_time(0.3));
+        got = demux.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+        REQUIRE(got);
+        REQUIRE(got.value());
+        CHECK(pkt.video_frame_index == 1);
+        CHECK(pkt.pts == 13);
+    }
+}
+
+TEST_CASE("video: keyframe probe walks OBUs past 256 bytes in IVF and Matroska (I2)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    const auto f1_raw = video::encode_frame(video::to_yuv420(solid_img({0, 255, 0})));
+    const auto f2 = video::encode_frame(video::to_yuv420(solid_img({0, 0, 255})));
+    REQUIRE(f0);
+    REQUIRE(f1_raw);
+    REQUIRE(f2);
+    const auto f1 = prepend_padding_obu(f1_raw.value(), 300);
+    REQUIRE(video::is_key_frame(f1));
+
+    const auto ivf_bytes =
+        make_ivf_with_pts(32, 16, 10, 1, 3, {f0.value(), f1, f2.value()}, {0, 1, 2});
+    const auto ivf_stats = std::make_shared<ReadStats>();
+    const video::VideoFile ivf_streamed = make_counted_stream_file(ivf_bytes, "pad.ivf", ivf_stats);
+    CHECK(ivf_streamed.is_key_frame_at(1));
+    auto ivf_demux = video::DemuxStream::open(ivf_streamed);
+    REQUIRE(ivf_demux);
+    REQUIRE(ivf_demux.value()->seek_video_frame(1));
+    video::DemuxPacket pkt;
+    auto got = ivf_demux.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.video_frame_index == 1);
+    CHECK(pkt.key);
+    CHECK(pkt.data == f1);
+
+    const EbmlBytes tracks = ebml_av1_track(1, 32, 16);
+    const EbmlBytes c0 =
+        ebml_cluster(0, {ebml_block(1, 0, 0x80, f0.value()), ebml_block(1, 100, 0x80, f1),
+                         ebml_block(1, 200, 0x80, f2.value())});
+    const EbmlBytes mkv_bytes = ebml_cued_file(tracks, 300.0, {{0, c0}});
+    const auto mkv_mem = video::read_matroska(mkv_bytes);
+    REQUIRE(mkv_mem);
+    CHECK(mkv_mem.value().frames[1].key);
+    auto mkv_s = platform::ReadStream::open_memory(std::string(mkv_bytes.begin(), mkv_bytes.end()));
+    REQUIRE(mkv_s);
+    auto mkv_demux =
+        video::DemuxStream::open(std::make_unique<platform::ReadStream>(std::move(mkv_s).value()),
+                                 video::VideoFile::Container::Matroska);
+    REQUIRE(mkv_demux);
+    REQUIRE(mkv_demux.value()->seek_video_frame(1));
+    got = mkv_demux.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.video_frame_index == 1);
+    CHECK(pkt.key);
+    CHECK(pkt.pts == 100);
+    CHECK(pkt.data == f1);
+}
+
+TEST_CASE("video: cold Matroska seek_time and seek_video_frame match exact packets (I3, I4)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    const auto f1 = video::encode_frame(video::to_yuv420(solid_img({0, 255, 0})));
+    const auto f2 = video::encode_frame(video::to_yuv420(solid_img({0, 0, 255})));
+    REQUIRE(f0);
+    REQUIRE(f1);
+    REQUIRE(f2);
+    const std::vector<render::Image> two_fps{solid_img({255, 0, 0}), solid_img({0, 255, 0})};
+    const auto muxed = video::encode_matroska(two_fps, 2, 1);
+    REQUIRE(muxed);
+    auto s =
+        platform::ReadStream::open_memory(std::string(muxed.value().begin(), muxed.value().end()));
+    REQUIRE(s);
+    auto dm = video::DemuxStream::open(std::make_unique<platform::ReadStream>(std::move(s).value()),
+                                       video::VideoFile::Container::Matroska);
+    REQUIRE(dm);
+    REQUIRE(dm.value()->seek_time(0.5));
+    video::DemuxPacket pkt;
+    auto got = dm.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.video_frame_index == 1);
+    CHECK(pkt.pts == 500);
+    CHECK(pkt.data == f1.value());
+    REQUIRE(dm.value()->seek_time(0.0));
+    got = dm.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.video_frame_index == 0);
+    CHECK(pkt.pts == 0);
+    CHECK(pkt.data == f0.value());
+
+    const EbmlBytes tracks = ebml_av1_track(1, 32, 16);
+    const EbmlBytes c0 = ebml_cluster(0, {ebml_block(1, 0, 0x80, f0.value())});
+    const EbmlBytes c1 = ebml_cluster(
+        200, {ebml_block(1, -10, 0x80, f1.value()), ebml_block(1, 0, 0x80, f2.value())});
+    const EbmlBytes cued = ebml_cued_file(tracks, 300.0, {{0, c0}, {190, c1}});
+    auto cs = platform::ReadStream::open_memory(std::string(cued.begin(), cued.end()));
+    REQUIRE(cs);
+    auto cdm =
+        video::DemuxStream::open(std::make_unique<platform::ReadStream>(std::move(cs).value()),
+                                 video::VideoFile::Container::Matroska);
+    REQUIRE(cdm);
+    REQUIRE(cdm.value()->seek_time(0.19));
+    got = cdm.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.video_frame_index == 1);
+    CHECK(pkt.pts_ticks == 190);
+    CHECK(pkt.data == f1.value());
+    got = cdm.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.video_frame_index == 2);
+    CHECK(pkt.pts_ticks == 200);
+    CHECK(pkt.data == f2.value());
+    REQUIRE(cdm.value()->seek_time(0.0));
+    got = cdm.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.video_frame_index == 0);
+    CHECK(pkt.data == f0.value());
+
+    const EbmlBytes inter{0x12, 0x00, 0x20};
+    const EbmlBytes single_cluster =
+        ebml_cluster(0, {ebml_block(1, 0, 0x80, f0.value()), ebml_block(1, 100, 0x80, f1.value()),
+                         ebml_block(1, 200, 0x00, inter)});
+    const EbmlBytes single_file = ebml_cued_file(tracks, 300.0, {{0, single_cluster}});
+    auto ss =
+        platform::ReadStream::open_memory(std::string(single_file.begin(), single_file.end()));
+    REQUIRE(ss);
+    auto sdm =
+        video::DemuxStream::open(std::make_unique<platform::ReadStream>(std::move(ss).value()),
+                                 video::VideoFile::Container::Matroska);
+    REQUIRE(sdm);
+    REQUIRE(sdm.value()->seek_video_frame(2));
+    got = sdm.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.video_frame_index == 1);
+    CHECK(pkt.pts == 100);
+    CHECK(pkt.data == f1.value());
+    CHECK_FALSE(sdm.value()->seek_video_frame(99));
+}
+
+TEST_CASE("video: Matroska normalizes leading audio cluster, validates incrementally, and "
+          "propagates I/O errors (I5)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    const auto f1 = video::encode_frame(video::to_yuv420(solid_img({0, 255, 0})));
+    REQUIRE(f0);
+    REQUIRE(f1);
+    const EbmlBytes tracks = ebml_join({ebml_av1_track(1, 32, 16), ebml_pcm_track(2, 8000, 1, 16)});
+    const EbmlBytes audio_only = ebml_cluster(0, {ebml_block(2, 0, 0x80, {0, 0, 0, 0})});
+    const EbmlBytes video_cluster = ebml_cluster(
+        200, {ebml_block(1, -10, 0x80, f0.value()), ebml_block(1, 90, 0x80, f1.value())});
+    const EbmlBytes leading_audio =
+        ebml_cued_file(tracks, 390.0, {{0, audio_only}, {190, video_cluster}});
+    const auto mem_lead = video::read_matroska(leading_audio);
+    REQUIRE(mem_lead);
+    const auto stats = std::make_shared<ReadStats>();
+    const video::VideoFile str_lead = make_counted_stream_file(leading_audio, "lead.mkv", stats);
+    CHECK(str_lead.first_pts_ticks == 190);
+    CHECK(str_lead.length() == doctest::Approx(mem_lead.value().length()).epsilon(1e-6));
+    auto dm = video::DemuxStream::open(str_lead);
+    REQUIRE(dm);
+    video::DemuxPacket pkt;
+    auto got = dm.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.pts == 0);
+    CHECK(pkt.pts_ticks == 190);
+
+    const EbmlBytes bad_pts_c =
+        ebml_cluster(0, {ebml_block(1, 0, 0x80, f0.value()), ebml_block(1, 10, 0x80, f1.value()),
+                         ebml_block(1, 5, 0x80, f0.value())});
+    const EbmlBytes bad_pts = ebml_cued_file(tracks, 0.0, {{0, bad_pts_c}});
+    CHECK_FALSE(video::read_matroska(bad_pts));
+    const auto bad_stats = std::make_shared<ReadStats>();
+    const video::VideoFile str_bad = make_counted_stream_file(bad_pts, "bad.mkv", bad_stats);
+    CHECK(str_bad.total_frames() == 0);
+    video::Decoder dec(1);
+    render::Image out;
+    CHECK_FALSE(dec.decode(str_bad, 2, out));
+
+    const EbmlBytes no_key_c = ebml_cluster(0, {ebml_block(1, 0, 0x00, {0x12, 0x00, 0x20})});
+    const EbmlBytes no_key = ebml_cued_file(tracks, 0.0, {{0, no_key_c}});
+    CHECK_FALSE(video::read_matroska(no_key));
+    auto nk_s = platform::ReadStream::open_memory(std::string(no_key.begin(), no_key.end()));
+    REQUIRE(nk_s);
+    CHECK_FALSE(video::probe_stream(std::make_unique<platform::ReadStream>(std::move(nk_s).value()),
+                                    "nokey.mkv"));
+
+    const auto io_stats = std::make_shared<ReadStats>();
+    const EbmlBytes io_file =
+        ebml_cued_file(tracks, 0.0,
+                       {{0, ebml_cluster(0, {ebml_block(1, 0, 0x80, f0.value()),
+                                             ebml_block(1, 100, 0x80, f1.value())})}});
+    const video::VideoFile str_io = make_counted_stream_file(io_file, "io.mkv", io_stats);
+    io_stats->fail_after_offset.store(io_file.size() / 2);
+    io_stats->fail_after_enabled.store(true);
+    auto io_res = dec.decode(str_io, 1, out);
+    CHECK_FALSE(io_res);
+    CHECK(io_res.error().code == ErrorCode::PlatformFailure);
+    auto io_res_again = dec.decode(str_io, 1, out);
+    CHECK_FALSE(io_res_again);
+}
+
+TEST_CASE("video: large Matroska avoids full scan, jumps via Cues, cancels early, and isolates "
+          "slow sources (C1)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    const auto f_last = video::encode_frame(video::to_yuv420(solid_img({0, 0, 255})));
+    REQUIRE(f0);
+    REQUIRE(f_last);
+    const auto big_mid = prepend_padding_obu(f0.value(), 128 * 1024);
+
+    const EbmlBytes tracks = ebml_av1_track(1, 32, 16);
+    std::vector<std::pair<std::uint64_t, EbmlBytes>> clusters;
+    clusters.emplace_back(0, ebml_cluster(0, {ebml_block(1, 0, 0x80, f0.value())}));
+    for (int i = 1; i <= 8; ++i) {
+        clusters.emplace_back(
+            static_cast<std::uint64_t>(i * 100),
+            ebml_cluster(static_cast<std::uint64_t>(i * 100), {ebml_block(1, 0, 0x80, big_mid)}));
+    }
+    clusters.emplace_back(900, ebml_cluster(900, {ebml_block(1, 0, 0x80, f_last.value())}));
+    std::vector<std::uint64_t> offsets;
+    const EbmlBytes big_file = ebml_cued_file(tracks, 1000.0, clusters, &offsets);
+    REQUIRE(big_file.size() > 1024 * 1024);
+
+    const auto stats = std::make_shared<ReadStats>();
+    const video::VideoFile streamed = make_counted_stream_file(big_file, "big.mkv", stats);
+    const std::uint64_t after_probe = stats->bytes_read.load();
+    CHECK(after_probe < 64 * 1024);
+
+    stats->bytes_read.store(0);
+    CHECK(streamed.frame_at(0.0) == 0);
+    video::Decoder dec(1);
+    render::Image img;
+    REQUIRE(dec.decode(streamed, 0, img));
+    CHECK(stats->bytes_read.load() < 64 * 1024);
+
+    std::atomic<std::uint64_t> cancel_gen{2};
+    const video::DecodeCancel pre_cancelled{.generation = &cancel_gen, .expected = 1};
+    stats->bytes_read.store(0);
+    auto cancelled_res = dec.decode(streamed, 9, img, pre_cancelled);
+    CHECK_FALSE(cancelled_res);
+    CHECK(cancelled_res.error().code == ErrorCode::Conflict);
+    CHECK(stats->bytes_read.load() == 0);
+
+    stats->bytes_read.store(0);
+    stats->middle_bytes.store(0);
+    stats->middle_start = offsets[1];
+    stats->middle_end = offsets[9];
+    auto dm = video::DemuxStream::open(streamed);
+    REQUIRE(dm);
+    stats->bytes_read.store(0);
+    stats->middle_bytes.store(0);
+    REQUIRE(dm.value()->seek_time(0.9));
+    video::DemuxPacket pkt;
+    auto got = dm.value()->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.video_frame_index == 9);
+    CHECK(pkt.data == f_last.value());
+    CHECK(stats->middle_bytes.load() < 8 * 1024);
+    CHECK(stats->bytes_read.load() < 64 * 1024);
+
+    const auto slow_stats = std::make_shared<ReadStats>();
+    const auto fast_stats = std::make_shared<ReadStats>();
+    const video::VideoFile slow_file = make_counted_stream_file(big_file, "slow.mkv", slow_stats);
+    const video::VideoFile fast_file = make_counted_stream_file(big_file, "fast.mkv", fast_stats);
+    slow_stats->delay_ms.store(15);
+    std::atomic<bool> slow_done{false};
+    std::thread slow_thread([&] {
+        video::Decoder slow_dec(1);
+        render::Image slow_img;
+        static_cast<void>(slow_dec.decode(slow_file, 9, slow_img));
+        slow_done.store(true, std::memory_order_release);
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    video::Decoder fast_dec(1);
+    render::Image fast_img;
+    REQUIRE(fast_dec.decode(fast_file, 0, fast_img));
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+            .count();
+    CHECK(elapsed_ms < 250);
+    slow_thread.join();
+    CHECK(slow_done.load());
+}
+
+TEST_CASE("video: Decoder releases disk demux on switch to memory and DemuxStream owns shared "
+          "VideoFile (I9, M2)") {
+    constexpr auto can_open_rvalue = []<typename T>(T*) {
+        return requires { video::DemuxStream::open(std::declval<T&&>()); };
+    };
+    static_assert(!can_open_rvalue(static_cast<const video::VideoFile*>(nullptr)));
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    const auto f1 = video::encode_frame(video::to_yuv420(solid_img({0, 255, 0})));
+    REQUIRE(f0);
+    REQUIRE(f1);
+    const auto bytes = make_ivf_with_pts(32, 16, 10, 1, 2, {f0.value(), f1.value()}, {0, 1});
+    const auto mem_res = video::read_ivf(bytes);
+    REQUIRE(mem_res);
+
+    std::unique_ptr<video::DemuxStream> shared_demux;
+    {
+        auto shared = std::make_shared<const video::VideoFile>(mem_res.value());
+        auto opened = video::DemuxStream::open(shared);
+        REQUIRE(opened);
+        shared_demux = std::move(opened).value();
+    }
+    video::DemuxPacket pkt;
+    auto got = shared_demux->read_next_packet(pkt, video::PacketFilter::VideoOnly);
+    REQUIRE(got);
+    REQUIRE(got.value());
+    CHECK(pkt.data == f0.value());
+    CHECK(shared_demux->packet_buffer_bytes() == 0);
+
+    const auto stats = std::make_shared<ReadStats>();
+    const video::VideoFile streamed = make_counted_stream_file(bytes, "swap.ivf", stats);
+    video::Decoder dec(1);
+    render::Image img;
+    REQUIRE(dec.decode(streamed, 0, img));
+    CHECK(dec.buffer_bytes() > 0);
+    REQUIRE(dec.decode(mem_res.value(), 1, img));
+    CHECK(dec.buffer_bytes() == 0);
 }

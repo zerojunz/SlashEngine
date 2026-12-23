@@ -225,6 +225,8 @@ public:
     [[nodiscard]] virtual bool is_playing() const = 0;
     [[nodiscard]] virtual bool is_ready() const { return is_playing(); }
     [[nodiscard]] virtual bool is_failed() const { return false; }
+    [[nodiscard]] virtual bool has_error() const noexcept { return false; }
+    [[nodiscard]] virtual std::string error_message() const { return {}; }
     [[nodiscard]] virtual bool is_waiting() const {
         return is_playing() && !is_ready() && !is_failed();
     }
@@ -295,6 +297,7 @@ public:
     [[nodiscard]] virtual int bar_beats() const { return 0; }
     [[nodiscard]] virtual bool has_loop() const { return false; }
     [[nodiscard]] virtual bool is_monophonic() const { return false; }
+    [[nodiscard]] virtual std::size_t buffer_bytes() const noexcept { return 0; }
 };
 
 [[nodiscard]] std::shared_ptr<const Stream> sound_stream(std::shared_ptr<const Sound> sound,
@@ -385,6 +388,7 @@ public:
     [[nodiscard]] std::size_t in_flight_layout_count() const noexcept;
     [[nodiscard]] std::size_t streaming_buffer_bytes() const noexcept;
     [[nodiscard]] std::size_t streaming_voice_count() const noexcept;
+    [[nodiscard]] std::size_t voice_buffer_bytes(PlaybackId id) const noexcept;
 
     [[nodiscard]] int mix_rate() const noexcept { return mix_rate_; }
     [[nodiscard]] SpeakerMode speaker_mode() const noexcept {
@@ -425,9 +429,11 @@ public:
         VoiceState state = VoiceState::Inactive;
         double position = 0.0;
         bool completed = false;
+        bool failed = false;
     };
     [[nodiscard]] VoiceState voice_state(PlaybackId id) const;
     [[nodiscard]] VoiceSnapshot voice_snapshot(PlaybackId id) const;
+    [[nodiscard]] std::string voice_error(PlaybackId id) const;
     void track_completion(PlaybackId id);
     void clear_completed(PlaybackId id);
     [[nodiscard]] bool is_active(PlaybackId id) const;

@@ -14081,26 +14081,68 @@ TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and sur
     std::atomic<bool> stop_flag{false};
     std::atomic<std::size_t> stress_allocs{0};
     std::atomic<std::size_t> stress_frees{0};
+    std::atomic<std::size_t> rt_io_ops{0};
+    std::atomic<std::size_t> rt_lock_ops{0};
+    std::atomic<bool> saw_recovery_nonzero{false};
+    std::atomic<std::uint64_t> last_epoch{0};
     std::thread audio_thread([&] {
         std::vector<Frame> buf(static_cast<std::size_t>(audio::Server::kMixStep));
+#ifdef SLASH_AUDIO_TEST_HOOKS
+        struct OpCtx {
+            std::atomic<std::size_t>* io = nullptr;
+            std::atomic<std::size_t>* locks = nullptr;
+        } op_ctx{&rt_io_ops, &rt_lock_ops};
+        audio::detail::set_stream_rt_op_hook_for_testing(
+            [](void* raw, audio::detail::StreamRtOp op) {
+                auto* ctx = static_cast<OpCtx*>(raw);
+                switch (op) {
+                case audio::detail::StreamRtOp::DecoderOpen:
+                case audio::detail::StreamRtOp::DecoderRead:
+                case audio::detail::StreamRtOp::DecoderSeek:
+                    ctx->io->fetch_add(1, std::memory_order_relaxed);
+                    break;
+                case audio::detail::StreamRtOp::MutexLock:
+                    ctx->locks->fetch_add(1, std::memory_order_relaxed);
+                    break;
+                case audio::detail::StreamRtOp::PoolNotify:
+                    break;
+                }
+            },
+            &op_ctx);
+        struct ResetHook {
+            ~ResetHook() { audio::detail::set_stream_rt_op_hook_for_testing(nullptr, nullptr); }
+        } const reset_hook;
+#endif
         while (!stop_flag.load(std::memory_order_acquire)) {
 #ifdef SLASH_TEST_COUNT_ALLOCS
             const AllocScope scope;
 #endif
-            static_cast<void>(srv->mix_realtime_chunk(token, buf, audio::Server::kMixStep));
+            const auto res = srv->mix_realtime_chunk(token, buf, audio::Server::kMixStep);
 #ifdef SLASH_TEST_COUNT_ALLOCS
             stress_allocs.fetch_add(scope.allocs(), std::memory_order_relaxed);
             stress_frees.fetch_add(scope.frees(), std::memory_order_relaxed);
 #endif
+            for (std::size_t f = 0; f < res.frames; ++f) {
+                if (std::abs(buf[f].left) > 1e-3F || std::abs(buf[f].right) > 1e-3F) {
+                    saw_recovery_nonzero.store(true, std::memory_order_relaxed);
+                }
+            }
+            last_epoch.store(srv->mixed_frames(), std::memory_order_relaxed);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
 
+    int isolated_track_switches = 0;
     for (int iter = 0; iter < 24; ++iter) {
         auto& v = world.ecs().get<slash::world::Video>(tv);
         if (iter % 6 == 0) {
             v.stream = (iter % 12 == 0) ? "b.webm" : "a.mkv";
-            v.audio_track = (v.stream == "a.mkv") ? (iter % 2) : 0;
+            if (v.stream != "a.mkv") {
+                v.audio_track = 0;
+            }
+        } else if (iter % 6 == 1 && v.stream == "a.mkv") {
+            v.audio_track = (v.audio_track == 0) ? 1 : 0;
+            ++isolated_track_switches;
         } else if (iter % 6 == 2) {
             v.paused = !v.paused;
         } else if (iter % 6 == 4) {
@@ -14112,6 +14154,11 @@ TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and sur
 
     stop_flag.store(true, std::memory_order_release);
     audio_thread.join();
+    CHECK(isolated_track_switches > 0);
+    CHECK(rt_io_ops.load() == 0);
+    CHECK(rt_lock_ops.load() == 0);
+    CHECK(saw_recovery_nonzero.load());
+    CHECK(last_epoch.load() > 0);
     CHECK(stress_allocs.load() == 0);
     CHECK(stress_frees.load() == 0);
 

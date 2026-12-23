@@ -39,5 +39,6 @@ private:
 Result<std::vector<float>> decode_opus(const VideoFile& video, const AudioTrack& track);
 
 [[nodiscard]] int opus_packet_samples(std::span<const std::uint8_t> packet) noexcept;
+[[nodiscard]] int opus_header_samples(std::span<const std::uint8_t> header) noexcept;
 
 }

@@ -384,6 +384,7 @@ public:
             const detail::StreamCore::StartSyncResult prep = core_->start_seek_sync_bounded(
                 gen, from_seconds, kSyncStartVorbisLimit, start_frame);
             if (prep == detail::StreamCore::StartSyncResult::Error) {
+                failed_on_mix_.store(true, std::memory_order_release);
                 deactivate_generation(gen);
                 core_->mark_eof_from_stop();
                 return;
@@ -400,6 +401,7 @@ public:
         std::int64_t start_frame = 0;
         const bool ok = core_->start_seek_sync(gen, from_seconds, start_frame);
         if (!ok) {
+            failed_on_mix_.store(true, std::memory_order_release);
             deactivate_generation(gen);
             core_->mark_eof_from_stop();
             return;
@@ -458,6 +460,13 @@ public:
         }
         return core_->has_error_for(gen_of(word));
     }
+
+    [[nodiscard]] bool has_error() const noexcept override {
+        return failed_on_mix_.load(std::memory_order_acquire) ||
+               core_->has_error_for(gen_of(active_word_.load(std::memory_order_acquire)));
+    }
+
+    [[nodiscard]] std::string error_message() const override { return core_->error_message(); }
 
     [[nodiscard]] double position() const override {
         const std::uint64_t expected_gen = gen_of(active_word_.load(std::memory_order_acquire));
@@ -552,6 +561,7 @@ public:
             static_cast<void>(core_->finish_pending_sync());
         }
         if (core_->has_error_for(my_gen)) {
+            failed_on_mix_.store(true, std::memory_order_release);
             produced_epoch_ = my_gen;
             std::fill_n(buffer, frames, Frame{});
             set_last_valid_frames(0);
@@ -565,6 +575,7 @@ public:
                 core_->release_rt_slot();
             }
             if (core_->has_error_for(my_gen)) {
+                failed_on_mix_.store(true, std::memory_order_release);
                 produced_epoch_ = my_gen;
                 std::fill_n(buffer, frames, Frame{});
                 set_last_valid_frames(0);
@@ -610,6 +621,9 @@ public:
         const int result = Resampled::mix(buffer, rate_scale, frames);
         active_slot_ = nullptr;
         if (result < frames) {
+            if (core_->has_error_for(my_gen)) {
+                failed_on_mix_.store(true, std::memory_order_release);
+            }
             last_short_word_ = deactivate_generation(my_gen);
         }
         return result;
@@ -705,12 +719,14 @@ private:
         }
         const std::uint64_t cur_gen = gen_of(word);
         if (!core_->finish_pending_sync() && core_->has_error_for(cur_gen)) {
+            failed_on_mix_.store(true, std::memory_order_release);
             static_cast<void>(deactivate_generation(cur_gen));
             core_->mark_eof_from_stop();
         }
     }
 
     bool begin_generation(double from_seconds, std::uint64_t& out_gen) noexcept {
+        failed_on_mix_.store(false, std::memory_order_release);
         std::uint64_t cur = active_word_.load(std::memory_order_acquire);
         for (;;) {
             if ((cur & kServerRetiredMask) == kServerRetiredMask) {
@@ -855,6 +871,7 @@ private:
     std::int8_t pos_sign_ = 1;
     int gen_loops_ = 0;
     bool source_eof_ = false;
+    std::atomic<bool> failed_on_mix_{false};
     std::uint64_t applied_gen_ = 0;
     std::uint64_t pinned_gen_ = 0;
     std::uint64_t produced_epoch_ = 0;
@@ -2707,19 +2724,36 @@ public:
     [[nodiscard]] std::size_t buffer_bytes() const noexcept override {
         return stream_->buffer_bytes();
     }
-    bool seek(double seconds) override { return stream_->seek(seconds).ok(); }
+    bool seek_frame(std::uint64_t target_frame) override {
+#ifdef SLASH_AUDIO_TEST_HOOKS
+        detail::notify_stream_rt_op_for_testing(detail::StreamRtOp::DecoderSeek);
+#endif
+        auto res = stream_->seek_frame(target_frame);
+        if (!res) {
+            last_error_ = res.error().message;
+            return false;
+        }
+        last_error_.clear();
+        return true;
+    }
     bool read(std::span<float> out_interleaved, std::size_t& out_frames) override {
+#ifdef SLASH_AUDIO_TEST_HOOKS
+        detail::notify_stream_rt_op_for_testing(detail::StreamRtOp::DecoderRead);
+#endif
         auto res = stream_->read(out_interleaved);
         if (!res) {
             out_frames = 0;
+            last_error_ = res.error().message;
             return false;
         }
         out_frames = res.value();
         return true;
     }
+    [[nodiscard]] std::string last_error() const override { return last_error_; }
 
 private:
     std::unique_ptr<video::AudioStream> stream_;
+    std::string last_error_;
 };
 
 class VideoAudioStream final : public Stream {
@@ -2741,6 +2775,9 @@ public:
             std::make_shared<std::unique_ptr<video::AudioStream>>(std::move(preopened));
         auto opener = [video = video_, track = track_,
                        shared_preopened]() -> std::unique_ptr<detail::VideoAudioReader> {
+#ifdef SLASH_AUDIO_TEST_HOOKS
+            detail::notify_stream_rt_op_for_testing(detail::StreamRtOp::DecoderOpen);
+#endif
             if (*shared_preopened != nullptr) {
                 return std::make_unique<VideoAudioReaderAdapter>(std::move(*shared_preopened));
             }
@@ -2755,6 +2792,11 @@ public:
     }
 
     [[nodiscard]] double length() const override { return sound_->length(); }
+
+    [[nodiscard]] std::size_t buffer_bytes() const noexcept override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return initial_ ? initial_->buffer_bytes() : 0;
+    }
 
 private:
     std::shared_ptr<const Sound> sound_;

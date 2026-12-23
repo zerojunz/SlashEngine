@@ -14,70 +14,30 @@
 namespace slash::video {
 namespace {
 
-constexpr double kOpusSeekPreRollSeconds = 0.080;
-constexpr std::uint64_t kExactDurationScanLimitBytes = 8ULL * 1024ULL * 1024ULL;
-constexpr double kNanoseconds = 1e9;
-
-double estimate_track_length(const VideoFile& video, std::size_t track_index) {
-    const AudioTrack& track = video.audio[track_index];
-    if (!track.packets.empty() && !video.data.empty()) {
-        if (track.codec == AudioTrack::Codec::Pcm || track.codec == AudioTrack::Codec::Float) {
-            const auto bps = static_cast<std::size_t>(track.bits / 8);
-            const auto frame_bytes = bps * static_cast<std::size_t>(track.channels);
-            if (frame_bytes == 0 || track.sample_rate <= 0) {
-                return 0.0;
-            }
-            std::uint64_t total_frames = 0;
-            for (const AudioTrack::Packet& pkt : track.packets) {
-                total_frames += pkt.size / frame_bytes;
-            }
-            return static_cast<double>(total_frames) / static_cast<double>(track.sample_rate);
-        }
-        if (track.codec == AudioTrack::Codec::Opus) {
-            std::int64_t total_samples = 0;
-            for (const AudioTrack::Packet& pkt : track.packets) {
-                const int pkt_samples = detail::opus_packet_samples(
-                    std::span<const std::uint8_t>(video.data.data() + pkt.offset, pkt.size));
-                const auto padding = static_cast<std::int64_t>(
-                    ((pkt.discard_padding * 48000) + 500000000) / 1000000000);
-                const std::int64_t kept = std::max<std::int64_t>(
-                    0, pkt_samples - std::min<std::int64_t>(padding, pkt_samples));
-                total_samples += kept;
-            }
-            const std::int64_t after_skip =
-                std::max<std::int64_t>(0, total_samples - track.pre_skip);
-            return static_cast<double>(after_skip) / 48000.0;
-        }
-    }
-    if (video.file_bytes <= kExactDurationScanLimitBytes || video.duration <= 0.0) {
-        if (auto scanned = detail::scan_matroska_audio_duration(video, track_index);
-            scanned && scanned.value() > 0.0) {
-            return scanned.value();
-        }
-    }
-    return video.length();
-}
+constexpr std::uint64_t kOpusSeekPreRollFrames = 3840;
 
 }
 
 struct AudioStream::Impl {
     std::shared_ptr<const VideoFile> video;
     std::size_t track_index = 0;
-    AudioTrack track{};
+    AudioTrack::Codec codec = AudioTrack::Codec::Other;
+    int track_bits = 0;
+    int track_channels = 0;
+    std::int64_t pre_skip = 0;
     std::unique_ptr<DemuxStream> demux;
     std::unique_ptr<detail::OpusDecoderState> opus;
+    detail::StreamAudioIndex audio_index;
+    bool have_audio_index = false;
     DemuxPacket packet;
     int sample_rate = 0;
     int source_channels = 0;
     int output_channels = 0;
     double length = 0.0;
-    double tick_seconds = 0.0;
     bool eof = false;
 
     std::size_t skip_samples = 0;
-    std::int64_t discard_output_frames = 0;
-    std::int64_t seek_target_frame = 0;
-    bool need_seek_align = false;
+    std::uint64_t discard_output_frames = 0;
     std::size_t packet_index = 0;
 
     std::vector<float> raw_floats;
@@ -85,9 +45,24 @@ struct AudioStream::Impl {
     std::size_t leftover_pos = 0;
 
     [[nodiscard]] std::size_t buffer_bytes() const noexcept {
-        return packet.data.capacity() + raw_floats.capacity() * sizeof(float) +
-               leftover.capacity() * sizeof(float) + (opus ? opus->buffer_bytes() : 0) +
-               (demux ? demux->packet_buffer_bytes() + demux->index_bytes() : 0);
+        return packet.data.capacity() + (raw_floats.capacity() * sizeof(float)) +
+               (leftover.capacity() * sizeof(float)) + (opus ? opus->buffer_bytes() : 0) +
+               (demux ? demux->index_bytes() : 0) +
+               (audio_index.anchors.capacity() * sizeof(detail::StreamAudioAnchor));
+    }
+
+    Result<void> ensure_index() {
+        if (have_audio_index) {
+            return {};
+        }
+        auto res = detail::ensure_audio_index(*video, track_index);
+        if (!res) {
+            return res.error();
+        }
+        audio_index = std::move(res).value();
+        have_audio_index = true;
+        length = audio_index.duration;
+        return {};
     }
 
     Result<bool> decode_next_packet() {
@@ -99,42 +74,21 @@ struct AudioStream::Impl {
             eof = true;
             return false;
         }
-        if (need_seek_align) {
-            need_seek_align = false;
-            const auto pkt_raw_frame = static_cast<std::int64_t>(
-                std::llround(static_cast<double>(packet.pts_ticks) * tick_seconds * sample_rate));
-            if (track.codec == AudioTrack::Codec::Opus && opus != nullptr) {
-                if (pkt_raw_frame <= 0) {
-                    skip_samples = static_cast<std::size_t>(opus->pre_skip()) *
-                                   static_cast<std::size_t>(source_channels);
-                    discard_output_frames = std::max<std::int64_t>(0, seek_target_frame);
-                } else {
-                    skip_samples = 0;
-                    const std::int64_t pkt_out_frame = pkt_raw_frame - opus->pre_skip();
-                    discard_output_frames =
-                        std::max<std::int64_t>(0, seek_target_frame - pkt_out_frame);
-                }
-            } else {
-                const std::int64_t base_frame =
-                    video->has_first_pts ? static_cast<std::int64_t>(std::llround(
-                                               static_cast<double>(video->first_pts_ticks) *
-                                               tick_seconds * sample_rate))
-                                         : 0;
-                const std::int64_t pkt_out_frame = pkt_raw_frame - base_frame;
-                discard_output_frames =
-                    std::max<std::int64_t>(0, seek_target_frame - pkt_out_frame);
-            }
-        }
 
         raw_floats.clear();
-        if (track.codec == AudioTrack::Codec::Opus) {
+        if (codec == AudioTrack::Codec::Opus) {
             auto decoded = opus->decode_packet(packet.data, packet.discard_padding, skip_samples,
                                                raw_floats, packet_index++);
             if (!decoded) {
                 return decoded.error();
             }
         } else {
-            detail::decode_pcm_bytes(track, packet.data, raw_floats);
+            AudioTrack scalar;
+            scalar.codec = codec;
+            scalar.bits = track_bits;
+            scalar.channels = track_channels;
+            scalar.sample_rate = sample_rate;
+            detail::decode_pcm_bytes(scalar, packet.data, raw_floats);
             ++packet_index;
         }
 
@@ -149,9 +103,9 @@ struct AudioStream::Impl {
             return true;
         }
         if (discard_output_frames > 0) {
-            const auto drop = static_cast<std::size_t>(std::min<std::int64_t>(
-                discard_output_frames, static_cast<std::int64_t>(decoded_frames)));
-            discard_output_frames -= static_cast<std::int64_t>(drop);
+            const auto drop = static_cast<std::size_t>(
+                std::min<std::uint64_t>(discard_output_frames, decoded_frames));
+            discard_output_frames -= drop;
             if (drop >= decoded_frames) {
                 return true;
             }
@@ -184,14 +138,13 @@ Result<std::unique_ptr<AudioStream>> AudioStream::open(std::shared_ptr<const Vid
     auto impl = std::make_unique<Impl>();
     impl->video = std::move(video);
     impl->track_index = track;
-    impl->track = source;
-    impl->track.packets.clear();
+    impl->codec = source.codec;
+    impl->track_bits = source.bits;
+    impl->track_channels = source.channels;
+    impl->pre_skip = source.pre_skip;
     impl->sample_rate = source.sample_rate;
     impl->source_channels = source.channels;
     impl->output_channels = source.channels <= 2 ? source.channels : 2;
-    impl->tick_seconds = impl->video->rate > 0 ? static_cast<double>(impl->video->scale) /
-                                                     static_cast<double>(impl->video->rate)
-                                               : 1.0 / kNanoseconds;
 
     if (source.codec == AudioTrack::Codec::Opus) {
         std::span<const std::uint8_t> head;
@@ -210,6 +163,7 @@ Result<std::unique_ptr<AudioStream>> AudioStream::open(std::shared_ptr<const Vid
             return opus.error();
         }
         impl->opus = std::move(opus).value();
+        impl->pre_skip = impl->opus->pre_skip();
         impl->sample_rate = 48000;
         impl->source_channels = impl->opus->channels();
         impl->output_channels = impl->source_channels <= 2 ? impl->source_channels : 2;
@@ -217,12 +171,21 @@ Result<std::unique_ptr<AudioStream>> AudioStream::open(std::shared_ptr<const Vid
                              static_cast<std::size_t>(impl->source_channels);
     }
 
-    auto demux = DemuxStream::open(*impl->video);
+    auto demux = DemuxStream::open(impl->video);
     if (!demux) {
         return demux.error();
     }
     impl->demux = std::move(demux).value();
-    impl->length = estimate_track_length(*impl->video, track);
+
+    if (auto cached = detail::cached_audio_duration(*impl->video, track); cached.has_value()) {
+        impl->length = *cached;
+    } else if (auto idx = detail::ensure_audio_index(*impl->video, track); idx) {
+        impl->audio_index = std::move(idx).value();
+        impl->have_audio_index = true;
+        impl->length = impl->audio_index.duration;
+    } else {
+        return idx.error();
+    }
     return std::unique_ptr<AudioStream>(new AudioStream(std::move(impl)));
 }
 
@@ -248,36 +211,75 @@ std::size_t AudioStream::buffer_bytes() const noexcept {
 
 Result<void> AudioStream::seek(double seconds) {
     const double clamped = std::max(0.0, seconds);
-    const auto target_frame =
-        static_cast<std::int64_t>(clamped * static_cast<double>(impl_->sample_rate));
+    const auto target_frame = static_cast<std::uint64_t>(
+        std::max<std::int64_t>(0, std::llround(clamped * static_cast<double>(impl_->sample_rate))));
+    return seek_frame(target_frame);
+}
+
+Result<void> AudioStream::seek_frame(std::uint64_t target_frame) {
     impl_->leftover.clear();
     impl_->leftover_pos = 0;
     impl_->raw_floats.clear();
     impl_->eof = false;
     impl_->packet_index = 0;
     impl_->discard_output_frames = 0;
-    impl_->need_seek_align = false;
 
-    if (impl_->track.codec == AudioTrack::Codec::Opus && impl_->opus != nullptr) {
-        impl_->opus->reset();
-        if (target_frame <= 0) {
-            impl_->skip_samples = static_cast<std::size_t>(impl_->opus->pre_skip()) *
-                                  static_cast<std::size_t>(impl_->source_channels);
-            return impl_->demux->seek_audio_time(impl_->track_index, 0.0);
-        }
-        const double preroll_sec = std::max(0.0, clamped - kOpusSeekPreRollSeconds);
+    if (auto idx = impl_->ensure_index(); !idx) {
+        return idx.error();
+    }
+
+    const auto& anchors = impl_->audio_index.anchors;
+    if (anchors.empty() || target_frame >= impl_->audio_index.total_frames) {
+        impl_->eof = true;
         impl_->skip_samples = 0;
-        impl_->seek_target_frame = target_frame;
-        impl_->need_seek_align = true;
-        return impl_->demux->seek_audio_time(impl_->track_index, preroll_sec);
+        impl_->discard_output_frames = 0;
+        return {};
     }
 
-    if (target_frame <= 0) {
-        return impl_->demux->seek_audio_time(impl_->track_index, 0.0);
+    if (impl_->codec == AudioTrack::Codec::Opus && impl_->opus != nullptr) {
+        impl_->opus->reset();
+        const auto pre_skip =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, impl_->pre_skip));
+        if (target_frame == 0) {
+            impl_->skip_samples = static_cast<std::size_t>(pre_skip) *
+                                  static_cast<std::size_t>(impl_->source_channels);
+            impl_->discard_output_frames = 0;
+            impl_->packet_index = static_cast<std::size_t>(anchors.front().packet_index);
+            return detail::demux_restore_cursor(*impl_->demux, anchors.front().cursor);
+        }
+        const std::uint64_t preroll_target =
+            target_frame > kOpusSeekPreRollFrames ? (target_frame - kOpusSeekPreRollFrames) : 0;
+        std::size_t chosen = 0;
+        for (std::size_t i = 1; i < anchors.size(); ++i) {
+            if (anchors[i].out_sample_ordinal <= preroll_target) {
+                chosen = i;
+            } else {
+                break;
+            }
+        }
+        const detail::StreamAudioAnchor& anchor = anchors[chosen];
+        const std::uint64_t rem_skip_frames =
+            pre_skip > anchor.raw_sample_ordinal ? (pre_skip - anchor.raw_sample_ordinal) : 0;
+        impl_->skip_samples = static_cast<std::size_t>(rem_skip_frames) *
+                              static_cast<std::size_t>(impl_->source_channels);
+        impl_->discard_output_frames = target_frame - anchor.out_sample_ordinal;
+        impl_->packet_index = static_cast<std::size_t>(anchor.packet_index);
+        return detail::demux_restore_cursor(*impl_->demux, anchor.cursor);
     }
-    impl_->seek_target_frame = target_frame;
-    impl_->need_seek_align = true;
-    return impl_->demux->seek_audio_time(impl_->track_index, clamped);
+
+    std::size_t chosen = 0;
+    for (std::size_t i = 1; i < anchors.size(); ++i) {
+        if (anchors[i].out_sample_ordinal <= target_frame) {
+            chosen = i;
+        } else {
+            break;
+        }
+    }
+    const detail::StreamAudioAnchor& anchor = anchors[chosen];
+    impl_->skip_samples = 0;
+    impl_->discard_output_frames = target_frame - anchor.out_sample_ordinal;
+    impl_->packet_index = static_cast<std::size_t>(anchor.packet_index);
+    return detail::demux_restore_cursor(*impl_->demux, anchor.cursor);
 }
 
 Result<std::size_t> AudioStream::read(std::span<float> out_interleaved) {

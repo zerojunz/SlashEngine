@@ -581,16 +581,18 @@ struct Server::Impl final : MixContext {
         std::atomic<std::uint64_t> seq{0};
         std::atomic<std::uint8_t> state{0};
         std::atomic<bool> completed{false};
+        std::atomic<bool> failed{false};
         std::atomic<double> position{0.0};
     };
 
     static void store_voice_status(VoiceStatus& st, Server::VoiceState s, double pos,
-                                   bool completed) noexcept {
+                                   bool completed, bool failed = false) noexcept {
         const std::uint64_t seq = st.seq.load(std::memory_order_relaxed);
         st.seq.store(seq + 1U, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);
         st.state.store(static_cast<std::uint8_t>(s), std::memory_order_relaxed);
         st.completed.store(completed, std::memory_order_relaxed);
+        st.failed.store(failed, std::memory_order_relaxed);
         st.position.store(pos, std::memory_order_relaxed);
         st.seq.store(next_even_seq(seq), std::memory_order_release);
     }
@@ -610,10 +612,12 @@ struct Server::Impl final : MixContext {
             const auto state =
                 static_cast<Server::VoiceState>(st.state.load(std::memory_order_relaxed));
             const bool completed = st.completed.load(std::memory_order_relaxed);
+            const bool failed = st.failed.load(std::memory_order_relaxed);
             const double position = st.position.load(std::memory_order_relaxed);
             std::atomic_thread_fence(std::memory_order_acquire);
             if (st.seq.load(std::memory_order_relaxed) == s1) {
-                out = {.state = state, .position = position, .completed = completed};
+                out = {
+                    .state = state, .position = position, .completed = completed, .failed = failed};
                 return VoiceReadStatus::Ok;
             }
         }
@@ -670,6 +674,7 @@ struct Server::Impl final : MixContext {
         std::uint16_t slot = kInvalidSlot;
         bool draining_tail = false;
         bool natural_finish = false;
+        bool failed = false;
         double finish_position = 0.0;
         State state = State::Playing;
         std::unique_ptr<Playback> playback;
@@ -929,8 +934,33 @@ struct Server::Impl final : MixContext {
     void erase_completed(PlaybackId id) {
         tracked_completion_ids.erase(id);
         tracked_completed_voices.erase(id);
+        tracked_failed_voices.erase(id);
         if (completed_voices.erase(id) > 0) {
             completed_order.remove(id);
+        }
+        if (failed_voices.erase(id) > 0) {
+            failed_order.remove(id);
+        }
+    }
+
+    void record_failed(PlaybackId id, std::string error) {
+        if (id == 0U) {
+            return;
+        }
+        if (error.empty()) {
+            error = "audio stream failed to decode";
+        }
+        auto found = failed_voices.find(id);
+        if (found != failed_voices.end()) {
+            found->second = std::move(error);
+            return;
+        }
+        failed_order.push_back(id);
+        failed_voices.emplace(id, std::move(error));
+        while (failed_order.size() > kMaxCompletedVoices) {
+            const PlaybackId oldest = failed_order.front();
+            failed_order.pop_front();
+            failed_voices.erase(oldest);
         }
     }
 
@@ -1003,11 +1033,25 @@ struct Server::Impl final : MixContext {
         }
         collect_clip_changes(*node, sync_owned);
         const bool is_tracked = tracked_completion_ids.contains(node->id);
-        const bool completed = node->natural_finish &&
+        const bool failed =
+            node->failed || (node->playback != nullptr && node->playback->has_error());
+        const bool completed = !failed && node->natural_finish &&
                                !node->stop_requested.load(std::memory_order_acquire) &&
                                !node->discard_clips.load(std::memory_order_acquire);
         const double final_pos = node_position(*node);
-        if (completed) {
+        if (failed) {
+            std::string msg = node->playback != nullptr ? node->playback->error_message()
+                                                        : std::string("audio stream failed");
+            if (msg.empty()) {
+                msg = "audio stream failed to decode";
+            }
+            if (is_tracked) {
+                tracked_failed_voices[node->id] = std::move(msg);
+                tracked_completion_ids.erase(node->id);
+            } else {
+                record_failed(node->id, std::move(msg));
+            }
+        } else if (completed) {
             if (is_tracked) {
                 tracked_completed_voices[node->id] = final_pos;
             } else {
@@ -1018,7 +1062,7 @@ struct Server::Impl final : MixContext {
         }
         if (node->slot < Server::kMaxVoices) {
             store_voice_status(voice_status[node->slot], Server::VoiceState::Finished, final_pos,
-                               completed);
+                               completed, failed);
         }
         release_slot(node->slot);
         retired_voices.fetch_add(1, std::memory_order_relaxed);
@@ -1069,10 +1113,10 @@ struct Server::Impl final : MixContext {
         }
         VoiceStatus& st = voice_status[node.slot];
         const Server::VoiceState s = map_node_state(node.state);
-        const bool completed =
-            node.natural_finish && !node.stop_requested.load(std::memory_order_acquire);
+        const bool completed = !node.failed && node.natural_finish &&
+                               !node.stop_requested.load(std::memory_order_acquire);
         const double pos = node_position(node, st.position.load(std::memory_order_relaxed));
-        store_voice_status(st, s, pos, completed);
+        store_voice_status(st, s, pos, completed, node.failed);
     }
 
     void emit_voice_event(const Event& ev) noexcept {
@@ -1370,7 +1414,9 @@ struct Server::Impl final : MixContext {
             if (node.draining_tail) {
                 node.lookahead.fill({});
                 node.draining_tail = false;
-                node.natural_finish = !node.stop_requested.load(std::memory_order_acquire);
+                node.failed = node.playback != nullptr && node.playback->has_error();
+                node.natural_finish =
+                    !node.failed && !node.stop_requested.load(std::memory_order_acquire);
                 node.finish_position = node.playback != nullptr ? node.playback->position() : 0.0;
                 node.state = State::AwaitingDeletion;
             } else {
@@ -1423,7 +1469,9 @@ struct Server::Impl final : MixContext {
                             node.draining_tail = true;
                         } else {
                             node.lookahead.fill({});
+                            node.failed = node.playback != nullptr && node.playback->has_error();
                             node.natural_finish =
+                                !node.failed &&
                                 (node.state == State::Playing ||
                                  node.state == State::FadeOutToPause) &&
                                 !node.stop_requested.load(std::memory_order_acquire);
@@ -1482,13 +1530,13 @@ struct Server::Impl final : MixContext {
                 it = playbacks.erase(it);
                 active_voice_count.store(playbacks.size(), std::memory_order_release);
                 if (dead->slot < Server::kMaxVoices) {
-                    const bool completed = dead->natural_finish &&
+                    const bool completed = !dead->failed && dead->natural_finish &&
                                            !dead->stop_requested.load(std::memory_order_acquire);
                     const double final_pos = node_position(*dead);
                     store_voice_status(voice_status[dead->slot],
                                        real_time_mode ? Server::VoiceState::Retiring
                                                       : Server::VoiceState::Finished,
-                                       final_pos, completed);
+                                       final_pos, completed, dead->failed);
                 }
                 if (real_time_mode) {
                     emit_voice_event({.kind = EventKind::RetireVoice, .ptr = dead});
@@ -1759,8 +1807,11 @@ struct Server::Impl final : MixContext {
     std::list<PlaybackId> pending_clip_order;
     std::unordered_map<PlaybackId, double> completed_voices;
     std::list<PlaybackId> completed_order;
+    std::unordered_map<PlaybackId, std::string> failed_voices;
+    std::list<PlaybackId> failed_order;
     std::unordered_set<PlaybackId> tracked_completion_ids;
     std::unordered_map<PlaybackId, double> tracked_completed_voices;
+    std::unordered_map<PlaybackId, std::string> tracked_failed_voices;
     std::size_t rt_pending_clip_count = 0;
     SpscRing<Command> command_queue{kCommandQueueSize};
     SpscRing<Event> event_queue{kEventQueueSize};
@@ -2002,6 +2053,21 @@ std::size_t Server::streaming_voice_count() const noexcept {
         }
     }
     return count;
+}
+
+std::size_t Server::voice_buffer_bytes(PlaybackId id) const noexcept {
+    if (impl_ == nullptr || id == 0U) {
+        return 0;
+    }
+    if (real_time()) {
+        const std::uint16_t slot = impl_->find_shadow_slot(id);
+        if (slot == Impl::kInvalidSlot || impl_->voice_shadows[slot].playback == nullptr) {
+            return 0;
+        }
+        return impl_->voice_shadows[slot].playback->buffer_bytes();
+    }
+    const Impl::Node* node = impl_->find(id);
+    return (node != nullptr && node->playback != nullptr) ? node->playback->buffer_bytes() : 0;
 }
 
 bool Server::set_speaker_mode(SpeakerMode speakers) {
@@ -2275,8 +2341,10 @@ Server::PlaybackId Server::start(std::unique_ptr<Playback> playback, const std::
         const bool in_use =
             (rt ? impl_->find_shadow_slot(id) != Impl::kInvalidSlot : impl_->find(id) != nullptr) ||
             impl_->pending_clip_changes.contains(id) || impl_->retained_ids.contains(id) ||
-            impl_->completed_voices.contains(id) || impl_->tracked_completion_ids.contains(id) ||
-            impl_->tracked_completed_voices.contains(id);
+            impl_->completed_voices.contains(id) || impl_->failed_voices.contains(id) ||
+            impl_->tracked_completion_ids.contains(id) ||
+            impl_->tracked_completed_voices.contains(id) ||
+            impl_->tracked_failed_voices.contains(id);
         if (!in_use) {
             break;
         }
@@ -2296,10 +2364,11 @@ Server::PlaybackId Server::start(std::unique_ptr<Playback> playback, const std::
     node->pitch_mailbox.store(pitch_scale, std::memory_order_relaxed);
     if (rt) {
         Impl::Node* raw = node.release();
+        const bool start_failed = raw->playback != nullptr && raw->playback->has_error();
         impl_->voice_shadows[slot] = {.id = id, .playback = raw->playback.get(), .node = raw};
         Impl::store_voice_status(impl_->voice_status[slot],
                                  paused ? VoiceState::Paused : VoiceState::Active,
-                                 raw->playback->position(), false);
+                                 raw->playback->position(), false, start_failed);
         if (!impl_->command_queue.try_push({.kind = Impl::CommandKind::AddVoice, .ptr = raw})) {
             impl_->release_slot(slot);
             delete raw;
@@ -2460,6 +2529,16 @@ Server::VoiceSnapshot Server::voice_snapshot(PlaybackId id) const {
                 return {.state = VoiceState::Busy, .position = 0.0, .completed = false};
             }
         }
+        const auto tfail = impl_->tracked_failed_voices.find(id);
+        if (tfail != impl_->tracked_failed_voices.end()) {
+            return {
+                .state = VoiceState::Finished, .position = 0.0, .completed = false, .failed = true};
+        }
+        const auto fail = impl_->failed_voices.find(id);
+        if (fail != impl_->failed_voices.end()) {
+            return {
+                .state = VoiceState::Finished, .position = 0.0, .completed = false, .failed = true};
+        }
         const auto tracked = impl_->tracked_completed_voices.find(id);
         if (tracked != impl_->tracked_completed_voices.end()) {
             return {.state = VoiceState::Finished, .position = tracked->second, .completed = true};
@@ -2472,11 +2551,23 @@ Server::VoiceSnapshot Server::voice_snapshot(PlaybackId id) const {
     }
     const Impl::Node* node = impl_->find(id);
     if (node != nullptr) {
-        const bool completed =
-            node->natural_finish && !node->stop_requested.load(std::memory_order_acquire);
+        const bool failed =
+            node->failed || (node->playback != nullptr && node->playback->has_error());
+        const bool completed = !failed && node->natural_finish &&
+                               !node->stop_requested.load(std::memory_order_acquire);
         const double pos = Impl::node_position(*node);
-        return {
-            .state = Impl::map_node_state(node->state), .position = pos, .completed = completed};
+        return {.state = Impl::map_node_state(node->state),
+                .position = pos,
+                .completed = completed,
+                .failed = failed};
+    }
+    const auto tfail = impl_->tracked_failed_voices.find(id);
+    if (tfail != impl_->tracked_failed_voices.end()) {
+        return {.state = VoiceState::Finished, .position = 0.0, .completed = false, .failed = true};
+    }
+    const auto fail = impl_->failed_voices.find(id);
+    if (fail != impl_->failed_voices.end()) {
+        return {.state = VoiceState::Finished, .position = 0.0, .completed = false, .failed = true};
     }
     const auto tracked = impl_->tracked_completed_voices.find(id);
     if (tracked != impl_->tracked_completed_voices.end()) {
@@ -2485,6 +2576,23 @@ Server::VoiceSnapshot Server::voice_snapshot(PlaybackId id) const {
     const auto done = impl_->completed_voices.find(id);
     if (done != impl_->completed_voices.end()) {
         return {.state = VoiceState::Finished, .position = done->second, .completed = true};
+    }
+    return {};
+}
+
+std::string Server::voice_error(PlaybackId id) const {
+    if (id == 0U) {
+        return {};
+    }
+    if (const auto tfail = impl_->tracked_failed_voices.find(id);
+        tfail != impl_->tracked_failed_voices.end()) {
+        return tfail->second;
+    }
+    if (const auto fail = impl_->failed_voices.find(id); fail != impl_->failed_voices.end()) {
+        return fail->second;
+    }
+    if (const Playback* pb = playback(id); pb != nullptr && pb->has_error()) {
+        return pb->error_message();
     }
     return {};
 }

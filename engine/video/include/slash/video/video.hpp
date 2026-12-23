@@ -140,6 +140,7 @@ struct VideoFile {
     [[nodiscard]] double frame_time(std::size_t index) const;
     [[nodiscard]] double length() const;
     [[nodiscard]] std::size_t frame_at(double seconds) const;
+    [[nodiscard]] std::size_t index_bytes() const noexcept;
 };
 
 struct DemuxPacket {
@@ -156,12 +157,19 @@ struct DemuxPacket {
 
 enum class PacketFilter : std::uint8_t { All, VideoOnly, AudioOnly };
 
+namespace detail {
+struct DemuxInternals;
+}
+
 class DemuxStream {
 public:
     [[nodiscard]] static Result<std::unique_ptr<DemuxStream>>
     open(std::unique_ptr<platform::ReadStream> stream,
          VideoFile::Container hint = VideoFile::Container::Unknown);
+    [[nodiscard]] static Result<std::unique_ptr<DemuxStream>>
+    open(std::shared_ptr<const VideoFile> video);
     [[nodiscard]] static Result<std::unique_ptr<DemuxStream>> open(const VideoFile& video);
+    static Result<std::unique_ptr<DemuxStream>> open(const VideoFile&&) = delete;
     ~DemuxStream();
     DemuxStream(const DemuxStream&) = delete;
     DemuxStream& operator=(const DemuxStream&) = delete;
@@ -180,6 +188,7 @@ public:
     Result<void> seek_audio_time(std::size_t track_index, double seconds);
 
 private:
+    friend struct detail::DemuxInternals;
     struct Impl;
     explicit DemuxStream(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> impl_;
@@ -205,6 +214,7 @@ public:
     [[nodiscard]] std::size_t buffer_bytes() const noexcept;
 
     Result<void> seek(double seconds);
+    Result<void> seek_frame(std::uint64_t target_frame);
     Result<std::size_t> read(std::span<float> out_interleaved);
 
 private:

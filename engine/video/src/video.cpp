@@ -1,5 +1,7 @@
 #include "slash/video/video.hpp"
 
+#include "demux_internal.hpp"
+
 #include "slash/world/components.hpp"
 #include "slash/world/world.hpp"
 
@@ -117,15 +119,17 @@ struct PlayerQueue {
         if (removed || !file) {
             return false;
         }
-        const std::size_t total = file->total_frames();
-        if (total == 0) {
+        const std::optional<std::size_t> known_total = detail::known_video_frame_count(*file);
+        if (known_total.has_value() && *known_total == 0) {
             return false;
         }
         const std::size_t max_ahead = playing ? kDecodeRingCapacity : 1;
         if (count >= max_ahead) {
             return false;
         }
-        const std::size_t end = std::min(total, target_frame + max_ahead);
+        const std::size_t end = known_total.has_value()
+                                    ? std::min(*known_total, target_frame + max_ahead)
+                                    : (target_frame + max_ahead);
         return decode_cursor < end && error_frame != decode_cursor;
     }
 
@@ -816,10 +820,17 @@ struct VideoSystem {
         std::uint64_t decoded = 0;
         std::uint64_t queued = 0;
         std::uint64_t retained_bytes = 0;
+        std::set<const void*> counted_indices;
         for (const auto& [key, player] : players) {
             part.bytes += world::kMapNodeBytes<decltype(players)> + json::heap_bytes(key) +
                           json::heap_bytes(player.stream) + player.image.pixels.capacity() +
                           player.decoder.buffer_bytes();
+            if (player.file && player.file->stream_index &&
+                counted_indices.insert(player.file->stream_index.get()).second) {
+                const std::uint64_t ibytes = player.file->index_bytes();
+                part.bytes += ibytes;
+                retained_bytes += ibytes;
+            }
             if (player.queue) {
                 const std::uint64_t qbytes =
                     player.queue->ring_bytes.load(std::memory_order_relaxed);

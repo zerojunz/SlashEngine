@@ -389,8 +389,9 @@ struct VideoAudioReader {
     virtual ~VideoAudioReader() = default;
     [[nodiscard]] virtual bool eof() const noexcept = 0;
     [[nodiscard]] virtual std::size_t buffer_bytes() const noexcept = 0;
-    virtual bool seek(double seconds) = 0;
+    virtual bool seek_frame(std::uint64_t target_frame) = 0;
     virtual bool read(std::span<float> out_interleaved, std::size_t& out_frames) = 0;
+    [[nodiscard]] virtual std::string last_error() const { return {}; }
 };
 
 using VideoAudioOpener = std::function<std::unique_ptr<VideoAudioReader>()>;
@@ -431,11 +432,11 @@ public:
 
     StreamCore(std::shared_ptr<const Sound> sound, StreamFile settings,
                VideoAudioOpener video_opener = nullptr)
-        : sound_(std::move(sound)), settings_(std::move(settings)),
-          video_opener_(std::move(video_opener)), loop_mode_(settings_.loop_mode),
-          loop_begin_(std::clamp<std::int64_t>(settings_.loop_begin, 0, sound_->frames)),
-          loop_end_(settings_.loop_end < 0 ? sound_->frames
-                                           : std::min(settings_.loop_end, sound_->frames)) {
+        : video_opener_(std::move(video_opener)), sound_(std::move(sound)),
+          settings_(std::move(settings)), loop_mode_(settings_.loop_mode) {
+        loop_begin_ = std::clamp<std::int64_t>(settings_.loop_begin, 0, sound_->frames);
+        loop_end_ =
+            settings_.loop_end < 0 ? sound_->frames : std::min(settings_.loop_end, sound_->frames);
         if (video_opener_) {
             loop_mode_ = LoopMode::Disabled;
             return;
@@ -463,6 +464,13 @@ public:
     [[nodiscard]] std::int64_t clamp_start_frame(double from_seconds) const noexcept {
         if (sound_->mix_rate <= 0) {
             return 0;
+        }
+        if (video_opener_) {
+            if (from_seconds <= 0.0) {
+                return 0;
+            }
+            return std::max<std::int64_t>(
+                0, std::llround(from_seconds * static_cast<double>(sound_->mix_rate)));
         }
         double seconds = from_seconds;
         const double max_len = sound_->length();
@@ -953,6 +961,11 @@ public:
         return gen != 0U && error_gen_.load(std::memory_order_acquire) == gen;
     }
 
+    [[nodiscard]] std::string error_message() const {
+        const std::lock_guard<std::mutex> lock(error_mutex_);
+        return error_message_;
+    }
+
     [[nodiscard]] std::uint64_t published_gen() const noexcept {
         return published_.load(std::memory_order_acquire) >> 2U;
     }
@@ -1021,8 +1034,7 @@ public:
 
 private:
     void update_video_buffer_bytes_locked() noexcept {
-        const std::size_t bytes =
-            (video_reader_ ? video_reader_->buffer_bytes() : 0) + (floats_.size() * sizeof(float));
+        const std::size_t bytes = video_reader_ ? video_reader_->buffer_bytes() : 0;
         video_buffer_bytes_.store(bytes, std::memory_order_relaxed);
     }
 
@@ -1033,6 +1045,7 @@ private:
             }
             video_reader_ = video_opener_();
             if (!video_reader_) {
+                set_error_message("failed to open video audio stream");
                 return false;
             }
             channels_ = sound_->channels;
@@ -1074,6 +1087,14 @@ private:
         rate_ = rate;
         integer_pcm_ = integer_pcm;
         return true;
+    }
+
+    void set_error_message(std::string message) {
+        if (message.empty()) {
+            return;
+        }
+        const std::lock_guard<std::mutex> lock(error_mutex_);
+        error_message_ = std::move(message);
     }
 
     void publish_error_locked(std::uint64_t gen) noexcept {
@@ -1147,9 +1168,8 @@ private:
         io_error_ = false;
 
         if (video_reader_) {
-            const double target_sec =
-                rate_ > 0 ? static_cast<double>(seek_target_) / static_cast<double>(rate_) : 0.0;
-            if (!video_reader_->seek(target_sec)) {
+            if (!video_reader_->seek_frame(static_cast<std::uint64_t>(seek_target_))) {
+                set_error_message(video_reader_->last_error());
                 slot.eof.store(true, std::memory_order_relaxed);
                 decoder_eof_ = true;
                 io_error_ = true;
@@ -1767,6 +1787,7 @@ private:
             const std::size_t sample_count = want * static_cast<std::size_t>(stereo ? 2 : 1);
             std::size_t got = 0;
             if (!video_reader_->read(std::span<float>(floats_.data(), sample_count), got)) {
+                set_error_message(video_reader_->last_error());
                 io_error_ = true;
                 decoder_eof_ = true;
                 slot.eof.store(true, std::memory_order_release);
@@ -1819,17 +1840,12 @@ private:
                                         defer_loop_seek);
     }
 
-    std::shared_ptr<const Sound> sound_;
-    StreamFile settings_;
-    VideoAudioOpener video_opener_;
+    std::array<Slot, 3> slots_;
     std::unique_ptr<VideoAudioReader> video_reader_;
     std::atomic<std::size_t> video_buffer_bytes_{0};
-    LoopMode loop_mode_ = LoopMode::Disabled;
     std::int64_t loop_begin_ = 0;
     std::int64_t loop_end_ = 0;
     std::int64_t beat_length_frames_ = -1;
-
-    std::array<Slot, 3> slots_;
     std::atomic<std::uint64_t> published_{0};
     std::atomic<std::uint64_t> req_seek_gen_{0};
     std::atomic<std::int64_t> req_seek_frame_{0};
@@ -1840,7 +1856,12 @@ private:
     std::int64_t offset_ = 0;
     std::int64_t decoder_pos_ = -1;
     std::uint64_t frames_decoded_ = 0;
+    VideoAudioOpener video_opener_;
+    std::shared_ptr<const Sound> sound_;
+    std::string error_message_;
+    mutable std::mutex error_mutex_;
     std::mutex decode_mutex_;
+    StreamFile settings_;
     StreamDecoder decoder_;
     std::atomic<std::uint32_t> rt_busy_slot_{kNoSlot};
     std::atomic<std::uint32_t> seek_waiters_{0};
@@ -1852,6 +1873,7 @@ private:
     std::array<float, kChunkFrames * 2> floats_{};
     std::array<std::int32_t, kChunkFrames * 2> ints_{};
     std::array<Frame, kChunkFrames> frames_{};
+    LoopMode loop_mode_ = LoopMode::Disabled;
     std::atomic<bool> closed_{false};
     std::atomic<bool> closed_for_play_{true};
     std::atomic<bool> async_{false};

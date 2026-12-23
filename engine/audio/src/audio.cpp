@@ -121,6 +121,7 @@ struct VideoSound {
     float pitch = 1.0F;
     bool paused = false;
     bool finished = false;
+    bool failed = false;
     bool seen = false;
 };
 
@@ -306,6 +307,7 @@ struct State {
         }
         part.bytes += (out.capacity() + input_frames.capacity()) * sizeof(Frame);
         std::uint64_t video_ring_bytes = 0;
+        std::size_t video_stream_voices = 0;
         if (!videos.empty()) {
             std::uint64_t bytes = 0;
             for (const auto& [key, video] : videos) {
@@ -313,9 +315,14 @@ struct State {
                     bytes += (video.sound->samples.capacity() * sizeof(float)) +
                              video.sound->data.capacity() + video.sound->opener_bytes;
                 }
+                if (video.playable) {
+                    bytes += video.playable->buffer_bytes();
+                }
                 if (server != nullptr && video.playback) {
-                    if (const Playback* pb = server->playback(*video.playback); pb != nullptr) {
-                        video_ring_bytes += pb->buffer_bytes();
+                    const std::size_t vb = server->voice_buffer_bytes(*video.playback);
+                    if (vb > 0) {
+                        video_ring_bytes += vb;
+                        ++video_stream_voices;
                     }
                 }
             }
@@ -325,11 +332,14 @@ struct State {
         }
         if (server != nullptr) {
             const std::uint64_t total_ring_bytes = server->streaming_buffer_bytes();
+            const std::size_t total_stream_voices = server->streaming_voice_count();
             const std::uint64_t other_ring_bytes =
                 total_ring_bytes > video_ring_bytes ? total_ring_bytes - video_ring_bytes : 0;
+            const std::size_t other_voices = total_stream_voices > video_stream_voices
+                                                 ? total_stream_voices - video_stream_voices
+                                                 : 0;
             if (other_ring_bytes > 0) {
-                part.items.push_back(
-                    {"stream buffers", other_ring_bytes, server->streaming_voice_count()});
+                part.items.push_back({"stream buffers", other_ring_bytes, other_voices});
                 part.bytes += other_ring_bytes;
             }
         }
@@ -1782,6 +1792,7 @@ void play_videos(State& state, world::World& world) {
             video.pending_seek_serial = 0;
             video.pending_seek_position.reset();
             video.finished = false;
+            video.failed = false;
             video.sound.reset();
             video.playable.reset();
             video.track = -1;
@@ -1813,6 +1824,7 @@ void play_videos(State& state, world::World& world) {
                 video.pending_seek_position.reset();
             }
             video.finished = false;
+            video.failed = false;
             video.sound.reset();
             video.playable.reset();
             video.error.clear();
@@ -1872,19 +1884,49 @@ void play_videos(State& state, world::World& world) {
                 start_position = *video.pending_seek_position;
                 restart = true;
             } else if (!video.playback) {
-                restart = !video.finished;
+                restart = !video.finished && !video.failed;
             } else if (!voice_live) {
-                if (snap.completed) {
+                if (snap.failed) {
+                    video.failed = true;
+                    video.finished = true;
+                    video.error = server.voice_error(*video.playback);
+                    if (video.error.empty()) {
+                        video.error = "audio stream failed to decode";
+                    }
+                    stop_video(server, video);
+                } else if (snap.completed) {
                     video.finished = true;
                     stop_video(server, video);
                 } else {
-                    restart = !video.finished;
+                    restart = !video.finished && !video.failed;
                 }
+            } else if (snap.failed) {
+                video.failed = true;
+                video.finished = true;
+                video.error = server.voice_error(*video.playback);
+                if (video.error.empty()) {
+                    video.error = "audio stream failed to decode";
+                }
+                stop_video(server, video);
             }
         } else {
-            restart = !video.playback || server.playback(*video.playback) == nullptr ||
-                      std::abs(server.position(*video.playback) - component.stream_position) >
-                          kVideoResync;
+            if (video.playback) {
+                const Server::VoiceSnapshot snap = server.voice_snapshot(*video.playback);
+                if (snap.failed) {
+                    video.failed = true;
+                    video.finished = true;
+                    video.error = server.voice_error(*video.playback);
+                    if (video.error.empty()) {
+                        video.error = "audio stream failed to decode";
+                    }
+                    stop_video(server, video);
+                }
+            }
+            if (!video.failed) {
+                restart = !video.playback || server.playback(*video.playback) == nullptr ||
+                          std::abs(server.position(*video.playback) - component.stream_position) >
+                              kVideoResync;
+            }
         }
         bool cache_controls = true;
         if (restart) {
@@ -1899,6 +1941,16 @@ void play_videos(State& state, world::World& world) {
                     video.seek_serial = playing.seek_serial;
                     video.pending_seek_serial = 0;
                     video.pending_seek_position.reset();
+                    const Server::VoiceSnapshot start_snap = server.voice_snapshot(started);
+                    if (start_snap.failed) {
+                        video.failed = true;
+                        video.finished = true;
+                        video.error = server.voice_error(started);
+                        if (video.error.empty()) {
+                            video.error = "audio stream failed to decode";
+                        }
+                        stop_video(server, video);
+                    }
                 } else {
                     cache_controls = false;
                 }

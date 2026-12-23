@@ -346,6 +346,66 @@ Result<ReadStream> ReadStream::open_memory(std::string bytes) {
     return ReadStream(stream, size, std::move(owned));
 }
 
+Result<ReadStream> ReadStream::open_custom(std::int64_t size, CustomCallbacks callbacks) {
+    if (size < 0 || !callbacks.read) {
+        return make_error(ErrorCode::InvalidArgument, "invalid custom read stream");
+    }
+    struct CustomCtx {
+        std::int64_t total_size = 0;
+        std::int64_t pos = 0;
+        CustomCallbacks cb;
+    };
+    auto ctx = std::make_unique<CustomCtx>(
+        CustomCtx{.total_size = size, .pos = 0, .cb = std::move(callbacks)});
+    SDL_IOStreamInterface iface{};
+    SDL_INIT_INTERFACE(&iface);
+    iface.size = [](void* userdata) -> Sint64 {
+        return static_cast<CustomCtx*>(userdata)->total_size;
+    };
+    iface.seek = [](void* userdata, Sint64 offset, SDL_IOWhence whence) -> Sint64 {
+        auto* c = static_cast<CustomCtx*>(userdata);
+        std::int64_t base = 0;
+        if (whence == SDL_IO_SEEK_CUR) {
+            base = c->pos;
+        } else if (whence == SDL_IO_SEEK_END) {
+            base = c->total_size;
+        }
+        const std::int64_t target = base + static_cast<std::int64_t>(offset);
+        if (target < 0 || target > c->total_size) {
+            return -1;
+        }
+        c->pos = target;
+        return static_cast<Sint64>(c->pos);
+    };
+    iface.read = [](void* userdata, void* ptr, std::size_t bytes,
+                    SDL_IOStatus* status) -> std::size_t {
+        auto* c = static_cast<CustomCtx*>(userdata);
+        bool err = false;
+        const std::size_t got =
+            c->cb.read(static_cast<std::uint64_t>(c->pos),
+                       std::span<std::byte>(static_cast<std::byte*>(ptr), bytes), err);
+        c->pos += static_cast<std::int64_t>(got);
+        if (err && status != nullptr) {
+            *status = SDL_IO_STATUS_ERROR;
+        } else if (got == 0 && c->pos >= c->total_size && status != nullptr) {
+            *status = SDL_IO_STATUS_EOF;
+        }
+        return got;
+    };
+    iface.close = [](void* userdata) -> bool {
+        delete static_cast<CustomCtx*>(userdata);
+        return true;
+    };
+    SDL_IOStream* stream = SDL_OpenIO(&iface, ctx.get());
+    if (stream == nullptr) {
+        return make_error(ErrorCode::PlatformFailure,
+                          std::string("could not open custom stream: ") + SDL_GetError());
+    }
+    CustomCtx* const raw = ctx.release();
+    static_cast<void>(raw);
+    return ReadStream(stream, size);
+}
+
 std::size_t ReadStream::read(std::span<std::byte> out) {
     if (stream_ == nullptr || out.empty()) {
         return 0;

@@ -33,6 +33,12 @@ public:
 
     [[nodiscard]] static Result<ReadStream> open(std::string_view path);
     [[nodiscard]] static Result<ReadStream> open_memory(std::string bytes);
+    struct CustomCallbacks {
+        std::function<std::size_t(std::uint64_t pos, std::span<std::byte> out, bool& out_error)>
+            read;
+    };
+    [[nodiscard]] static Result<ReadStream> open_custom(std::int64_t size,
+                                                        CustomCallbacks callbacks);
 
     [[nodiscard]] bool is_open() const noexcept { return stream_ != nullptr; }
     [[nodiscard]] std::size_t read(std::span<std::byte> out);

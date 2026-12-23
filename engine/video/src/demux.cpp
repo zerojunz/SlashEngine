@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -20,17 +21,58 @@ namespace slash::video {
 
 struct VideoFile::StreamIndex {
     std::mutex mutex;
-    bool loaded = false;
+    bool complete = false;
+    bool has_first_video = false;
+    std::int64_t first_video_pts_ticks = 0;
+    std::uint64_t first_video_pts_raw = 0;
+    std::size_t scanned_frames = 0;
+    std::uint64_t scanned_next_offset = 0;
+    bool has_last_pts = false;
+    std::int64_t last_pts_ticks = 0;
+    std::uint64_t last_pts_raw = 0;
+    std::optional<Error> error;
+
     std::vector<detail::StreamFrameEntry> frames;
-    std::vector<VideoFile::CuePoint> clusters;
+    std::vector<detail::StreamKeyframeEntry> keyframes;
+    std::vector<detail::StreamClusterAnchor> clusters;
+    std::vector<std::uint64_t> ivf_record_offsets;
+    std::vector<detail::StreamAudioIndex> audio;
+
+    std::atomic<bool> cached_complete{false};
+    std::atomic<std::size_t> cached_frame_count{0};
+    std::atomic<std::size_t> cached_bytes{0};
+
+    void update_cached_locked() noexcept {
+        cached_complete.store(complete, std::memory_order_release);
+        cached_frame_count.store(frames.size(), std::memory_order_release);
+        std::size_t bytes = (frames.capacity() * sizeof(detail::StreamFrameEntry)) +
+                            (keyframes.capacity() * sizeof(detail::StreamKeyframeEntry)) +
+                            (clusters.capacity() * sizeof(detail::StreamClusterAnchor)) +
+                            (ivf_record_offsets.capacity() * sizeof(std::uint64_t)) +
+                            (audio.capacity() * sizeof(detail::StreamAudioIndex));
+        for (const auto& entry : audio) {
+            bytes += entry.anchors.capacity() * sizeof(detail::StreamAudioAnchor);
+        }
+        cached_bytes.store(bytes, std::memory_order_relaxed);
+    }
 };
+
+namespace detail {
+struct DemuxInternals {
+    static std::unique_ptr<DemuxStream::Impl> make_impl(std::unique_ptr<platform::ReadStream> s);
+    static DemuxStream::Impl& impl(DemuxStream& d) noexcept { return *d.impl_; }
+    static const DemuxStream::Impl& impl(const DemuxStream& d) noexcept { return *d.impl_; }
+};
+}
 
 namespace {
 
 constexpr std::size_t kIvfHeaderSize = 32;
 constexpr std::size_t kIvfFrameHeaderSize = 12;
-constexpr std::size_t kIvfKeyProbeBytes = 256;
 constexpr std::size_t kReadBufferSize = 8192;
+constexpr std::size_t kHeaderOnlyBufferSize = 64;
+constexpr std::uint64_t kOpusAnchorStrideSamples = 1920;
+constexpr std::uint64_t kPcmAnchorStrideFrames = 1024;
 
 std::uint32_t read_u16_le(std::span<const std::uint8_t> bytes, std::size_t at) {
     return static_cast<std::uint32_t>(bytes[at] | (bytes[at + 1] << 8U));
@@ -53,12 +95,19 @@ Error truncated(std::uint64_t at) {
                       "the file is cut short at byte " + std::to_string(at));
 }
 
+Error io_failure(std::uint64_t at) {
+    return make_error(ErrorCode::PlatformFailure,
+                      "could not read the file at byte " + std::to_string(at));
+}
+
 class BufferedSource {
 public:
-    explicit BufferedSource(std::unique_ptr<platform::ReadStream> stream)
+    explicit BufferedSource(std::unique_ptr<platform::ReadStream> stream,
+                            std::size_t refill_limit = kReadBufferSize)
         : stream_(std::move(stream)),
           total_size_(stream_ && stream_->size() >= 0 ? static_cast<std::uint64_t>(stream_->size())
-                                                      : 0) {}
+                                                      : 0),
+          refill_limit_(std::clamp<std::size_t>(refill_limit, 1, kReadBufferSize)) {}
 
     explicit BufferedSource(std::span<const std::uint8_t> memory)
         : memory_(memory), is_memory_(true), total_size_(memory.size()) {}
@@ -66,6 +115,19 @@ public:
     [[nodiscard]] std::uint64_t size() const noexcept { return total_size_; }
     [[nodiscard]] std::uint64_t tell() const noexcept { return pos_; }
     [[nodiscard]] bool is_memory() const noexcept { return is_memory_; }
+    [[nodiscard]] bool has_io_error() const noexcept { return io_error_; }
+
+    void set_refill_limit(std::size_t limit) noexcept {
+        refill_limit_ = std::clamp<std::size_t>(limit, 1, kReadBufferSize);
+    }
+
+    [[nodiscard]] std::size_t refill_limit() const noexcept { return refill_limit_; }
+
+    [[nodiscard]] Error read_error(std::uint64_t at) const {
+        return io_error_ ? io_failure(at) : truncated(at);
+    }
+
+    void clear_io_error() noexcept { io_error_ = false; }
 
     bool seek(std::uint64_t target) noexcept {
         if (target > total_size_) {
@@ -81,23 +143,18 @@ public:
         }
         if (stream_ == nullptr ||
             target > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            io_error_ = true;
             return false;
         }
         if (!stream_->seek(static_cast<std::int64_t>(target),
                            platform::ReadStream::SeekOrigin::Start)) {
+            io_error_ = true;
             return false;
         }
         buf_start_ = target;
         buf_end_ = target;
         pos_ = target;
         return true;
-    }
-
-    bool skip(std::uint64_t count) noexcept {
-        if (count > total_size_ - pos_) {
-            return false;
-        }
-        return seek(pos_ + count);
     }
 
     bool read_byte(std::uint8_t& out) noexcept {
@@ -141,13 +198,16 @@ public:
         }
         while (done < out.size()) {
             const std::size_t rem = out.size() - done;
-            if (rem >= buffer_.size()) {
+            if (rem >= refill_limit_) {
                 if (!seek_raw(pos_)) {
                     return false;
                 }
                 const std::size_t got = stream_->read(
                     std::span<std::byte>(reinterpret_cast<std::byte*>(out.data() + done), rem));
                 if (got == 0) {
+                    if (stream_ != nullptr && !stream_->ok()) {
+                        io_error_ = true;
+                    }
                     return false;
                 }
                 pos_ += got;
@@ -178,22 +238,37 @@ private:
     bool seek_raw(std::uint64_t target) noexcept {
         if (stream_ == nullptr ||
             target > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            io_error_ = true;
             return false;
         }
-        if (static_cast<std::uint64_t>(stream_->tell()) == target) {
+        const std::int64_t cur = stream_->tell();
+        if (cur >= 0 && static_cast<std::uint64_t>(cur) == target) {
             return true;
         }
-        return stream_->seek(static_cast<std::int64_t>(target),
-                             platform::ReadStream::SeekOrigin::Start);
+        if (!stream_->seek(static_cast<std::int64_t>(target),
+                           platform::ReadStream::SeekOrigin::Start)) {
+            io_error_ = true;
+            return false;
+        }
+        return true;
     }
 
     bool refill() noexcept {
         if (!seek_raw(pos_)) {
             return false;
         }
-        const std::size_t got = stream_->read(
-            std::span<std::byte>(reinterpret_cast<std::byte*>(buffer_.data()), buffer_.size()));
+        const std::size_t want = std::min<std::size_t>(
+            refill_limit_, static_cast<std::size_t>(std::min<std::uint64_t>(
+                               total_size_ - pos_, static_cast<std::uint64_t>(buffer_.size()))));
+        if (want == 0) {
+            return false;
+        }
+        const std::size_t got =
+            stream_->read(std::span<std::byte>(reinterpret_cast<std::byte*>(buffer_.data()), want));
         if (got == 0) {
+            if (stream_ != nullptr && !stream_->ok()) {
+                io_error_ = true;
+            }
             return false;
         }
         buf_start_ = pos_;
@@ -204,10 +279,12 @@ private:
     std::unique_ptr<platform::ReadStream> stream_;
     std::span<const std::uint8_t> memory_;
     bool is_memory_ = false;
+    bool io_error_ = false;
     std::uint64_t total_size_ = 0;
     std::uint64_t pos_ = 0;
     std::uint64_t buf_start_ = 0;
     std::uint64_t buf_end_ = 0;
+    std::size_t refill_limit_ = kReadBufferSize;
     std::array<std::uint8_t, kReadBufferSize> buffer_{};
 };
 
@@ -253,7 +330,7 @@ Result<StreamElement> read_element(BufferedSource& src, std::uint64_t end) {
     }
     std::uint8_t first = 0;
     if (!src.read_byte(first)) {
-        return truncated(at);
+        return src.read_error(at);
     }
     const int id_length = std::countl_zero(first) + 1;
     if (first == 0 || id_length > 4 ||
@@ -267,7 +344,7 @@ Result<StreamElement> read_element(BufferedSource& src, std::uint64_t end) {
     for (int i = 1; i < id_length; ++i) {
         std::uint8_t byte = 0;
         if (!src.read_byte(byte)) {
-            return truncated(at);
+            return src.read_error(at);
         }
         out.id = (out.id << 8U) | byte;
     }
@@ -275,7 +352,7 @@ Result<StreamElement> read_element(BufferedSource& src, std::uint64_t end) {
     bool unknown = false;
     std::size_t size_len = 0;
     if (!read_vint(src, end, size, unknown, size_len)) {
-        return truncated(at);
+        return src.read_error(at);
     }
     out.start = src.tell();
     if (unknown) {
@@ -291,14 +368,14 @@ Result<StreamElement> read_element(BufferedSource& src, std::uint64_t end) {
 
 Result<std::uint64_t> read_unsigned(BufferedSource& src, const StreamElement& elem) {
     if (!src.seek(elem.start)) {
-        return truncated(elem.start);
+        return src.read_error(elem.start);
     }
     const std::uint64_t count = std::min<std::uint64_t>(elem.end - elem.start, 8);
     std::uint64_t value = 0;
     for (std::uint64_t i = 0; i < count; ++i) {
         std::uint8_t byte = 0;
         if (!src.read_byte(byte)) {
-            return truncated(elem.start + i);
+            return src.read_error(elem.start + i);
         }
         value = (value << 8U) | byte;
     }
@@ -332,13 +409,13 @@ Result<double> read_float(BufferedSource& src, const StreamElement& elem) {
 
 Result<std::string> read_string(BufferedSource& src, const StreamElement& elem) {
     if (!src.seek(elem.start)) {
-        return truncated(elem.start);
+        return src.read_error(elem.start);
     }
     const auto len = static_cast<std::size_t>(elem.end - elem.start);
     std::string out(len, '\0');
     if (len > 0 && !src.read_bytes(
                        std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(out.data()), len))) {
-        return truncated(elem.start);
+        return src.read_error(elem.start);
     }
     out.erase(std::find(out.begin(), out.end(), '\0'), out.end());
     return out;
@@ -349,7 +426,7 @@ Result<void> visit_children(BufferedSource& src, const StreamElement& parent, Vi
     std::uint64_t at = parent.start;
     while (at < parent.end) {
         if (!src.seek(at)) {
-            return truncated(at);
+            return src.read_error(at);
         }
         auto child = read_element(src, parent.end);
         if (!child) {
@@ -430,7 +507,7 @@ Result<ParsedTrack> parse_track_entry(BufferedSource& src, const StreamElement& 
             track.private_offset = static_cast<std::size_t>(child.start);
             track.private_size = static_cast<std::size_t>(child.end - child.start);
             if (!src.seek(child.start) || !src.read_into(track.codec_private, track.private_size)) {
-                return truncated(child.start);
+                return src.read_error(child.start);
             }
             break;
         }
@@ -675,26 +752,37 @@ struct SubPacket {
     std::size_t size = 0;
     std::int64_t pts_ticks = 0;
     std::int64_t discard_padding = 0;
+    std::uint64_t block_offset = 0;
+    std::uint64_t block_end = 0;
+    std::uint64_t next_elem_offset = 0;
+    std::size_t lace_index = 0;
     bool simple_key = false;
 };
 
 Result<void>
 parse_block_headers(BufferedSource& src, std::uint64_t start, std::uint64_t end,
-                    std::int64_t cluster_ticks, std::optional<std::uint64_t> video_track_num,
+                    std::uint64_t next_elem_offset, std::int64_t cluster_ticks,
+                    std::optional<std::uint64_t> video_track_num,
                     const std::vector<std::pair<std::uint64_t, std::size_t>>& audio_map,
                     std::vector<SubPacket>& out) {
     if (!src.seek(start)) {
-        return truncated(start);
+        return src.read_error(start);
     }
     std::uint64_t number = 0;
     bool unknown_num = false;
     std::size_t num_len = 0;
     if (!read_vint(src, end, number, unknown_num, num_len) || end - src.tell() < 3) {
+        if (src.has_io_error()) {
+            return src.read_error(start);
+        }
         return make_error(ErrorCode::InvalidArgument,
                           "the block at byte " + std::to_string(start) + " is cut short");
     }
     std::array<std::uint8_t, 3> hdr{};
     if (!src.read_bytes(hdr)) {
+        if (src.has_io_error()) {
+            return src.read_error(start);
+        }
         return make_error(ErrorCode::InvalidArgument,
                           "the block at byte " + std::to_string(start) + " is cut short");
     }
@@ -710,6 +798,9 @@ parse_block_headers(BufferedSource& src, std::uint64_t start, std::uint64_t end,
     } else {
         std::uint8_t count_byte = 0;
         if (src.tell() >= end || !src.read_byte(count_byte)) {
+            if (src.has_io_error()) {
+                return src.read_error(start);
+            }
             return make_error(ErrorCode::InvalidArgument,
                               "the laced block at byte " + std::to_string(start) + " is cut short");
         }
@@ -721,6 +812,9 @@ parse_block_headers(BufferedSource& src, std::uint64_t start, std::uint64_t end,
                 std::uint8_t byte = 0xFF;
                 while (byte == 0xFF) {
                     if (src.tell() >= end || !src.read_byte(byte)) {
+                        if (src.has_io_error()) {
+                            return src.read_error(start);
+                        }
                         return make_error(ErrorCode::InvalidArgument,
                                           "the block at byte " + std::to_string(start) +
                                               " has lace sizes past its end");
@@ -747,6 +841,9 @@ parse_block_headers(BufferedSource& src, std::uint64_t start, std::uint64_t end,
                 bool unknown_val = false;
                 std::size_t len = 0;
                 if (!read_vint(src, end, value, unknown_val, len) || unknown_val) {
+                    if (src.has_io_error()) {
+                        return src.read_error(start);
+                    }
                     return make_error(ErrorCode::InvalidArgument,
                                       "the block at byte " + std::to_string(start) +
                                           " has lace sizes past its end");
@@ -798,30 +895,38 @@ parse_block_headers(BufferedSource& src, std::uint64_t start, std::uint64_t end,
     const std::int64_t ticks = cluster_ticks + relative;
     std::uint64_t at = src.tell();
     if (video_track_num && number == *video_track_num) {
-        for (const std::size_t sz : sizes) {
+        for (std::size_t lace = 0; lace < sizes.size(); ++lace) {
             out.push_back(SubPacket{.is_video = true,
                                     .track_index = 0,
                                     .offset = at,
-                                    .size = sz,
+                                    .size = sizes[lace],
                                     .pts_ticks = ticks,
                                     .discard_padding = 0,
+                                    .block_offset = start,
+                                    .block_end = end,
+                                    .next_elem_offset = next_elem_offset,
+                                    .lace_index = lace,
                                     .simple_key = simple_key});
-            at += sz;
+            at += sizes[lace];
         }
         return {};
     }
     const auto found =
         std::ranges::find(audio_map, number, &std::pair<std::uint64_t, std::size_t>::first);
     if (found != audio_map.end()) {
-        for (const std::size_t sz : sizes) {
+        for (std::size_t lace = 0; lace < sizes.size(); ++lace) {
             out.push_back(SubPacket{.is_video = false,
                                     .track_index = found->second,
                                     .offset = at,
-                                    .size = sz,
+                                    .size = sizes[lace],
                                     .pts_ticks = ticks,
                                     .discard_padding = 0,
+                                    .block_offset = start,
+                                    .block_end = end,
+                                    .next_elem_offset = next_elem_offset,
+                                    .lace_index = lace,
                                     .simple_key = false});
-            at += sz;
+            at += sizes[lace];
         }
     }
     return {};
@@ -844,33 +949,58 @@ bool matches_filter(const SubPacket& pkt, PacketFilter filter,
     return true;
 }
 
-bool is_key_frame_prefix(std::span<const std::uint8_t> prefix, std::size_t full_size) {
+Result<bool> probe_is_key_frame(BufferedSource& src, std::uint64_t offset, std::size_t size) {
     constexpr int kObuSequenceHeader = 1;
     constexpr int kObuFrameHeader = 3;
     constexpr int kObuFrame = 6;
     constexpr int kKeyFrame = 0;
+
+    if (size == 0) {
+        return false;
+    }
+    if (offset > src.size() || size > src.size() - offset) {
+        return truncated(offset);
+    }
+    const std::uint64_t saved = src.tell();
+    const std::uint64_t packet_end = offset + size;
     bool reduced_still_picture_header = false;
-    std::size_t at = 0;
-    while (at < prefix.size() && at < full_size) {
-        const std::uint8_t header = prefix[at++];
+    std::uint64_t at = offset;
+    bool result = false;
+    while (at < packet_end) {
+        if (!src.seek(at)) {
+            return src.read_error(at);
+        }
+        std::uint8_t header = 0;
+        if (!src.read_byte(header)) {
+            return src.read_error(at);
+        }
+        ++at;
         const auto type = static_cast<int>((header >> 3U) & 0xFU);
         const bool extension = (header & 0x4U) != 0;
         const bool has_size = (header & 0x2U) != 0;
         if (extension) {
-            if (at >= prefix.size()) {
-                return false;
+            if (at >= packet_end) {
+                break;
+            }
+            std::uint8_t ext = 0;
+            if (!src.read_byte(ext)) {
+                return src.read_error(at);
             }
             ++at;
         }
-        std::uint64_t size = full_size - std::min(at, full_size);
+        std::uint64_t obu_size = packet_end - at;
         if (has_size) {
             std::uint64_t value = 0;
             bool ok = false;
             for (int i = 0; i < 8; ++i) {
-                if (at >= prefix.size()) {
-                    return false;
+                if (at >= packet_end) {
+                    break;
                 }
-                const std::uint8_t byte = prefix[at++];
+                std::uint8_t byte = 0;
+                if (!src.read_byte(byte)) {
+                    return src.read_error(at);
+                }
+                ++at;
                 value |= static_cast<std::uint64_t>(byte & 0x7FU)
                          << (7U * static_cast<unsigned>(i));
                 if ((byte & 0x80U) == 0) {
@@ -879,67 +1009,106 @@ bool is_key_frame_prefix(std::span<const std::uint8_t> prefix, std::size_t full_
                 }
             }
             if (!ok) {
-                return false;
+                result = false;
+                break;
             }
-            size = value;
+            obu_size = value;
         }
-        if (at > full_size || size > full_size - at) {
-            return false;
+        if (obu_size > packet_end - at) {
+            result = false;
+            break;
         }
-        if (type == kObuSequenceHeader && size > 0) {
-            if (at >= prefix.size()) {
-                return false;
+        if (type == kObuSequenceHeader && obu_size > 0) {
+            std::uint8_t first = 0;
+            if (!src.read_byte(first)) {
+                return src.read_error(at);
             }
-            reduced_still_picture_header = (prefix[at] & 0x08U) != 0;
-        } else if ((type == kObuFrameHeader || type == kObuFrame) && size > 0) {
-            if (at >= prefix.size()) {
-                return false;
-            }
+            reduced_still_picture_header = (first & 0x08U) != 0;
+        } else if ((type == kObuFrameHeader || type == kObuFrame) && obu_size > 0) {
             if (reduced_still_picture_header) {
-                return true;
+                result = true;
+                break;
             }
-            const std::uint8_t first = prefix[at];
+            std::uint8_t first = 0;
+            if (!src.read_byte(first)) {
+                return src.read_error(at);
+            }
             const bool show_existing = (first & 0x80U) != 0;
-            return !show_existing && ((first >> 5U) & 0x3U) == kKeyFrame;
+            result = !show_existing && ((first >> 5U) & 0x3U) == kKeyFrame;
+            break;
         }
-        if (size > prefix.size() - at) {
-            return false;
-        }
-        at += static_cast<std::size_t>(size);
+        at += obu_size;
     }
-    return false;
+    if (!src.seek(saved)) {
+        return src.read_error(saved);
+    }
+    return result;
 }
 
-bool probe_is_key_frame(BufferedSource& src, std::uint64_t offset, std::size_t size) {
-    const std::uint64_t saved = src.tell();
-    const std::size_t take = std::min<std::size_t>(size, kIvfKeyProbeBytes);
-    std::array<std::uint8_t, kIvfKeyProbeBytes> probe{};
-    bool key = false;
-    if (src.seek(offset) && src.read_bytes(std::span<std::uint8_t>(probe.data(), take))) {
-        key = is_key_frame_prefix(std::span<const std::uint8_t>(probe.data(), take), size);
+Result<int> probe_opus_packet_samples(BufferedSource& src, std::uint64_t offset, std::size_t size) {
+    if (size == 0) {
+        return 0;
     }
-    static_cast<void>(src.seek(saved));
-    return key;
+    if (offset > src.size() || size > src.size() - offset) {
+        return truncated(offset);
+    }
+    const std::uint64_t saved = src.tell();
+    const std::size_t take = std::min<std::size_t>(size, 2);
+    std::array<std::uint8_t, 2> head{};
+    if (!src.seek(offset) || !src.read_bytes(std::span<std::uint8_t>(head.data(), take))) {
+        return src.read_error(offset);
+    }
+    if (!src.seek(saved)) {
+        return src.read_error(saved);
+    }
+    return detail::opus_header_samples(std::span<const std::uint8_t>(head.data(), take));
+}
+
+void upsert_cluster_anchor(std::vector<detail::StreamClusterAnchor>& anchors, std::uint64_t offset,
+                           std::optional<std::int64_t> ticks,
+                           std::optional<std::size_t> first_video_frame) {
+    const auto it =
+        std::ranges::lower_bound(anchors, offset, {}, &detail::StreamClusterAnchor::offset);
+    if (it != anchors.end() && it->offset == offset) {
+        if (ticks.has_value()) {
+            it->has_ticks = true;
+            it->ticks = *ticks;
+        }
+        if (first_video_frame.has_value() && !it->has_first_video) {
+            it->has_first_video = true;
+            it->first_video_frame = *first_video_frame;
+        }
+        return;
+    }
+    detail::StreamClusterAnchor entry;
+    entry.offset = offset;
+    if (ticks.has_value()) {
+        entry.has_ticks = true;
+        entry.ticks = *ticks;
+    }
+    if (first_video_frame.has_value()) {
+        entry.has_first_video = true;
+        entry.first_video_frame = *first_video_frame;
+    }
+    anchors.insert(it, entry);
+}
+
+void upsert_keyframe(std::vector<detail::StreamKeyframeEntry>& keys,
+                     const detail::StreamKeyframeEntry& entry) {
+    const auto it = std::ranges::lower_bound(keys, entry.frame_index, {},
+                                             &detail::StreamKeyframeEntry::frame_index);
+    if (it != keys.end() && it->frame_index == entry.frame_index) {
+        *it = entry;
+        return;
+    }
+    keys.insert(it, entry);
 }
 
 }
 
 struct DemuxStream::Impl {
-    struct ClusterIndexEntry {
-        std::uint64_t offset = 0;
-        std::int64_t ticks = 0;
-        bool has_video_frame = false;
-        std::size_t first_video_frame = 0;
-    };
-
-    struct IvfFrameEntry {
-        std::uint64_t offset = 0;
-        std::size_t size = 0;
-        std::uint64_t pts = 0;
-        bool key = false;
-    };
-
     BufferedSource src;
+    std::shared_ptr<const VideoFile> owner_video;
     VideoFile file;
     std::optional<std::uint64_t> video_track_num;
     std::vector<std::pair<std::uint64_t, std::size_t>> audio_map;
@@ -952,37 +1121,71 @@ struct DemuxStream::Impl {
     std::uint64_t cluster_cursor = 0;
     bool cluster_unknown_size = false;
     std::int64_t cluster_ticks = 0;
+    bool cluster_recorded_first_video = false;
     std::uint64_t next_segment_offset = 0;
     std::size_t video_frame_cursor = 0;
     bool video_frame_cursor_valid = true;
+    std::optional<std::int64_t> last_video_pts_ticks;
+    std::optional<std::uint64_t> last_ivf_pts;
     std::vector<SubPacket> pending;
     std::size_t pending_cursor = 0;
-    std::vector<ClusterIndexEntry> clusters;
+    std::vector<detail::StreamClusterAnchor> clusters;
 
     std::uint64_t ivf_data_start = 0;
     std::uint64_t ivf_next_offset = 0;
     std::size_t ivf_next_index = 0;
-    std::vector<IvfFrameEntry> ivf_frames;
-    std::size_t packet_buf_bytes = 0;
-
-    std::size_t mem_video_cursor = 0;
-    std::size_t mem_audio_cursor = 0;
-    bool direct_memory = false;
+    std::vector<std::uint64_t> ivf_record_offsets;
+    std::vector<detail::StreamFrameEntry> ivf_frames;
 
     explicit Impl(std::unique_ptr<platform::ReadStream> stream) : src(std::move(stream)) {}
     explicit Impl(std::span<const std::uint8_t> memory) : src(memory) {}
 
-    void record_cluster(std::uint64_t offset, std::int64_t ticks, bool has_vf, std::size_t vf) {
-        const auto it = std::ranges::lower_bound(clusters, offset, {}, &ClusterIndexEntry::offset);
-        if (it != clusters.end() && it->offset == offset) {
-            it->ticks = ticks;
-            if (has_vf && !it->has_video_frame) {
-                it->has_video_frame = true;
-                it->first_video_frame = vf;
+    [[nodiscard]] detail::StreamPacketCursor
+    cursor_for_sub(const SubPacket& sub, std::size_t vf_index, bool vf_valid) const noexcept {
+        return detail::StreamPacketCursor{
+            .cluster_offset = cluster_offset,
+            .cluster_end = cluster_end,
+            .cluster_unknown_size = cluster_unknown_size,
+            .cluster_ticks = cluster_ticks,
+            .block_offset = sub.block_offset,
+            .block_end = sub.block_end,
+            .next_elem_offset = sub.next_elem_offset,
+            .lace_index = sub.lace_index,
+            .discard_padding = sub.discard_padding,
+            .video_frame_index = vf_index,
+            .video_frame_index_valid = vf_valid,
+        };
+    }
+
+    void record_cluster_local_and_shared(std::uint64_t offset, std::optional<std::int64_t> ticks,
+                                         std::optional<std::size_t> first_vf) {
+        upsert_cluster_anchor(clusters, offset, ticks, first_vf);
+        if (file.stream_index) {
+            if (auto lock =
+                    std::unique_lock<std::mutex>(file.stream_index->mutex, std::try_to_lock);
+                lock.owns_lock()) {
+                upsert_cluster_anchor(file.stream_index->clusters, offset, ticks, first_vf);
+                file.stream_index->update_cached_locked();
             }
+        }
+    }
+
+    void publish_keyframe_if_unlocked(std::size_t vf_index, std::uint64_t pts,
+                                      std::int64_t pts_ticks,
+                                      const detail::StreamPacketCursor& cur) const {
+        if (!file.stream_index) {
             return;
         }
-        clusters.insert(it, ClusterIndexEntry{offset, ticks, has_vf, vf});
+        if (auto lock = std::unique_lock<std::mutex>(file.stream_index->mutex, std::try_to_lock);
+            lock.owns_lock()) {
+            upsert_keyframe(file.stream_index->keyframes, detail::StreamKeyframeEntry{
+                                                              .frame_index = vf_index,
+                                                              .pts = pts,
+                                                              .pts_ticks = pts_ticks,
+                                                              .cursor = cur,
+                                                          });
+            file.stream_index->update_cached_locked();
+        }
     }
 
     Result<void> open_ivf() {
@@ -991,7 +1194,12 @@ struct DemuxStream::Impl {
                               "not an IVF file: it doesn't start with DKIF");
         }
         std::array<std::uint8_t, kIvfHeaderSize> hdr{};
-        if (!src.seek(0) || !src.read_bytes(hdr) || std::memcmp(hdr.data(), "DKIF", 4) != 0) {
+        if (!src.seek(0) || !src.read_bytes(hdr)) {
+            return src.has_io_error() ? src.read_error(0)
+                                      : make_error(ErrorCode::InvalidArgument,
+                                                   "not an IVF file: it doesn't start with DKIF");
+        }
+        if (std::memcmp(hdr.data(), "DKIF", 4) != 0) {
             return make_error(ErrorCode::InvalidArgument,
                               "not an IVF file: it doesn't start with DKIF");
         }
@@ -1008,23 +1216,51 @@ struct DemuxStream::Impl {
         file.height = read_u16_le(hdr, 14);
         file.rate = read_u32_le(hdr, 16);
         file.scale = read_u32_le(hdr, 20);
-        file.frame_count = read_u32_le(hdr, 24);
+        file.frame_count = 0;
         if (file.rate == 0 || file.scale == 0) {
             return make_error(ErrorCode::InvalidArgument, "the IVF file's time base is 0");
         }
         ivf_data_start = std::max<std::uint64_t>(header_size, kIvfHeaderSize);
         ivf_next_offset = ivf_data_start;
         ivf_next_index = 0;
+        last_ivf_pts.reset();
         eof = ivf_next_offset + kIvfFrameHeaderSize > src.size();
+        if (eof) {
+            return make_error(ErrorCode::InvalidArgument, "the IVF file has no frames");
+        }
+        if (auto first = ensure_ivf_local_through(0); !first) {
+            return first;
+        }
+        if (ivf_frames.empty()) {
+            return make_error(ErrorCode::InvalidArgument, "the IVF file has no frames");
+        }
+        if (!ivf_frames.front().key) {
+            return make_error(
+                ErrorCode::InvalidArgument,
+                "the IVF file's first frame isn't a key frame, so it can't be decoded");
+        }
+        file.first_pts_ticks = static_cast<std::int64_t>(ivf_frames.front().pts);
+        file.has_first_pts = true;
         return {};
     }
 
     Result<void> open_matroska() {
+        const std::size_t prev_refill = src.refill_limit();
+        src.set_refill_limit(kHeaderOnlyBufferSize);
+        struct RefillGuard {
+            BufferedSource& s;
+            std::size_t old_limit;
+            ~RefillGuard() noexcept { s.set_refill_limit(old_limit); }
+        } const refill_guard{src, prev_refill};
+
         if (!src.seek(0)) {
-            return truncated(0);
+            return src.read_error(0);
         }
         auto header = read_element(src, src.size());
         if (!header || header.value().id != detail::kEbml) {
+            if (!header && src.has_io_error()) {
+                return header.error();
+            }
             return make_error(ErrorCode::InvalidArgument,
                               "not a WebM or Matroska file: it doesn't start with an EBML header");
         }
@@ -1052,11 +1288,14 @@ struct DemuxStream::Impl {
         StreamElement segment;
         while (true) {
             if (!src.seek(at)) {
+                if (src.has_io_error()) {
+                    return src.read_error(at);
+                }
                 return make_error(ErrorCode::InvalidArgument, "the file has no segment");
             }
             auto next = read_element(src, src.size());
             if (!next) {
-                if (at < src.size()) {
+                if (at < src.size() || src.has_io_error()) {
                     return next.error();
                 }
                 return make_error(ErrorCode::InvalidArgument, "the file has no segment");
@@ -1081,6 +1320,9 @@ struct DemuxStream::Impl {
         at = segment.start;
         while (at < segment.end) {
             if (!src.seek(at)) {
+                if (src.has_io_error()) {
+                    return src.read_error(at);
+                }
                 break;
             }
             auto child = read_element(src, segment.end);
@@ -1202,77 +1444,131 @@ struct DemuxStream::Impl {
             return make_error(ErrorCode::InvalidArgument, "the file's video track has no frames");
         }
 
-        if (src.seek(file.first_cluster_offset)) {
-            auto first_cluster = read_element(src, segment.end);
-            if (first_cluster && first_cluster.value().id == detail::kCluster) {
-                std::int64_t ticks = 0;
-                std::uint64_t c_at = first_cluster.value().start;
-                std::vector<SubPacket> local;
-                while (c_at < first_cluster.value().end) {
-                    if (!src.seek(c_at)) {
-                        break;
+        std::uint64_t scan_at = file.first_cluster_offset;
+        std::vector<SubPacket> local;
+        bool first_key = false;
+        while (!file.has_first_pts && scan_at < segment.end) {
+            if (!src.seek(scan_at)) {
+                return src.read_error(scan_at);
+            }
+            auto cluster_elem = read_element(src, segment.end);
+            if (!cluster_elem) {
+                return cluster_elem.error();
+            }
+            if (cluster_elem.value().id != detail::kCluster) {
+                if (cluster_elem.value().unknown_size) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "an element at byte " + std::to_string(scan_at) +
+                                          " has an unknown size where one is needed");
+                }
+                scan_at = cluster_elem.value().end;
+                continue;
+            }
+            std::int64_t ticks = 0;
+            std::uint64_t c_at = cluster_elem.value().start;
+            std::uint64_t next_seg = cluster_elem.value().end;
+            while (c_at < cluster_elem.value().end) {
+                if (!src.seek(c_at)) {
+                    return src.read_error(c_at);
+                }
+                auto child = read_element(src, cluster_elem.value().end);
+                if (!child) {
+                    return child.error();
+                }
+                if (cluster_elem.value().unknown_size &&
+                    detail::is_segment_level_id(child.value().id)) {
+                    next_seg = child.value().header_offset;
+                    break;
+                }
+                if (child.value().unknown_size) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "an element in the cluster at byte " +
+                                          std::to_string(child.value().header_offset) +
+                                          " has an unknown size");
+                }
+                if (child.value().id == detail::kTimestamp) {
+                    auto v = read_unsigned(src, child.value());
+                    if (!v) {
+                        return v.error();
                     }
-                    auto child = read_element(src, first_cluster.value().end);
-                    if (!child) {
-                        break;
+                    ticks = static_cast<std::int64_t>(v.value());
+                } else if (child.value().id == detail::kSimpleBlock) {
+                    local.clear();
+                    auto br = parse_block_headers(src, child.value().start, child.value().end,
+                                                  child.value().end, ticks, video_track_num,
+                                                  audio_map, local);
+                    if (!br) {
+                        return br.error();
                     }
-                    if (first_cluster.value().unknown_size &&
-                        detail::is_segment_level_id(child.value().id)) {
-                        break;
-                    }
-                    if (child.value().id == detail::kTimestamp) {
-                        auto v = read_unsigned(src, child.value());
-                        if (v) {
-                            ticks = static_cast<std::int64_t>(v.value());
-                        }
-                    } else if (child.value().id == detail::kSimpleBlock) {
-                        local.clear();
-                        if (parse_block_headers(src, child.value().start, child.value().end, ticks,
-                                                video_track_num, audio_map, local)) {
-                            for (const SubPacket& pkt : local) {
-                                if (pkt.is_video) {
-                                    file.first_pts_ticks = pkt.pts_ticks;
-                                    file.has_first_pts = true;
-                                    break;
-                                }
+                    for (const SubPacket& pkt : local) {
+                        if (pkt.is_video) {
+                            auto kp = probe_is_key_frame(src, pkt.offset, pkt.size);
+                            if (!kp) {
+                                return kp.error();
                             }
-                            if (file.has_first_pts) {
-                                break;
-                            }
-                        }
-                    } else if (child.value().id == detail::kBlockGroup) {
-                        static_cast<void>(visit_children(
-                            src, child.value(), [&](const StreamElement& field) -> Result<void> {
-                                if (field.id == detail::kBlock && !file.has_first_pts) {
-                                    local.clear();
-                                    if (parse_block_headers(src, field.start, field.end, ticks,
-                                                            video_track_num, audio_map, local)) {
-                                        for (const SubPacket& pkt : local) {
-                                            if (pkt.is_video) {
-                                                file.first_pts_ticks = pkt.pts_ticks;
-                                                file.has_first_pts = true;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                                return {};
-                            }));
-                        if (file.has_first_pts) {
+                            file.first_pts_ticks = pkt.pts_ticks;
+                            file.has_first_pts = true;
+                            first_key = kp.value();
+                            upsert_cluster_anchor(clusters, cluster_elem.value().header_offset,
+                                                  ticks, std::size_t{0});
                             break;
                         }
                     }
-                    c_at = child.value().end;
+                    if (file.has_first_pts) {
+                        break;
+                    }
+                } else if (child.value().id == detail::kBlockGroup) {
+                    local.clear();
+                    auto br = visit_children(
+                        src, child.value(), [&](const StreamElement& field) -> Result<void> {
+                            if (field.id == detail::kBlock && !file.has_first_pts) {
+                                return parse_block_headers(src, field.start, field.end,
+                                                           child.value().end, ticks,
+                                                           video_track_num, audio_map, local);
+                            }
+                            return {};
+                        });
+                    if (!br) {
+                        return br.error();
+                    }
+                    for (const SubPacket& pkt : local) {
+                        if (pkt.is_video) {
+                            auto kp = probe_is_key_frame(src, pkt.offset, pkt.size);
+                            if (!kp) {
+                                return kp.error();
+                            }
+                            file.first_pts_ticks = pkt.pts_ticks;
+                            file.has_first_pts = true;
+                            first_key = kp.value();
+                            upsert_cluster_anchor(clusters, cluster_elem.value().header_offset,
+                                                  ticks, std::size_t{0});
+                            break;
+                        }
+                    }
+                    if (file.has_first_pts) {
+                        break;
+                    }
                 }
-                record_cluster(file.first_cluster_offset, ticks, true, 0);
+                c_at = child.value().end;
             }
+            if (!file.has_first_pts) {
+                upsert_cluster_anchor(clusters, cluster_elem.value().header_offset, ticks,
+                                      std::nullopt);
+            }
+            scan_at = next_seg;
+        }
+
+        if (!file.has_first_pts) {
+            return make_error(ErrorCode::InvalidArgument, "the file's video track has no frames");
+        }
+        if (!first_key) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "the file's first frame isn't a key frame, so it can't be decoded");
         }
 
         if (duration_ticks > 0.0) {
-            const double first =
-                file.has_first_pts ? static_cast<double>(file.first_pts_ticks) : 0.0;
-            file.duration = (duration_ticks - first) * static_cast<double>(timestamp_scale) /
-                            detail::kNanoseconds;
+            file.duration = (duration_ticks - static_cast<double>(file.first_pts_ticks)) *
+                            static_cast<double>(timestamp_scale) / detail::kNanoseconds;
         }
 
         next_segment_offset = file.first_cluster_offset;
@@ -1281,6 +1577,8 @@ struct DemuxStream::Impl {
         pending_cursor = 0;
         video_frame_cursor = 0;
         video_frame_cursor_valid = true;
+        last_video_pts_ticks.reset();
+        cluster_recorded_first_video = false;
         eof = false;
         return {};
     }
@@ -1303,7 +1601,9 @@ struct DemuxStream::Impl {
         }
         std::array<std::uint8_t, 4> magic{};
         if (!src.seek(0) || !src.read_bytes(magic)) {
-            return make_error(ErrorCode::InvalidArgument, "the file is empty or unreadable");
+            return src.has_io_error()
+                       ? src.read_error(0)
+                       : make_error(ErrorCode::InvalidArgument, "the file is empty or unreadable");
         }
         if (std::memcmp(magic.data(), "DKIF", 4) == 0) {
             return open_ivf();
@@ -1317,17 +1617,18 @@ struct DemuxStream::Impl {
             return false;
         }
         if (eof || ivf_next_offset + kIvfFrameHeaderSize > src.size()) {
+            if (ivf_next_offset < src.size() && src.has_io_error()) {
+                return src.read_error(ivf_next_offset);
+            }
             eof = true;
             return false;
         }
         if (!src.seek(ivf_next_offset)) {
-            eof = true;
-            return false;
+            return src.read_error(ivf_next_offset);
         }
         std::array<std::uint8_t, kIvfFrameHeaderSize> fhdr{};
         if (!src.read_bytes(fhdr)) {
-            eof = true;
-            return false;
+            return src.read_error(ivf_next_offset);
         }
         const std::uint32_t frame_size = read_u32_le(fhdr, 0);
         const std::uint64_t pts = read_u64_le(fhdr, 4);
@@ -1337,16 +1638,20 @@ struct DemuxStream::Impl {
                                                               std::to_string(ivf_next_index) +
                                                               " of the IVF file runs past its end");
         }
-        if (ivf_next_index > 0 && ivf_next_index <= ivf_frames.size() &&
-            pts <= ivf_frames[ivf_next_index - 1].pts) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "frame " + std::to_string(ivf_next_index) +
-                                  " of the IVF file doesn't come after the one before it");
+        if (ivf_next_index > 0) {
+            std::optional<std::uint64_t> prev_pts = last_ivf_pts;
+            if (!prev_pts && ivf_next_index <= ivf_frames.size()) {
+                prev_pts = ivf_frames[ivf_next_index - 1].pts;
+            }
+            if (prev_pts && pts <= *prev_pts) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "frame " + std::to_string(ivf_next_index) +
+                                      " of the IVF file doesn't come after the one before it");
+            }
         }
         if (!src.read_into(out.data, frame_size)) {
-            return truncated(payload_offset);
+            return src.read_error(payload_offset);
         }
-        packet_buf_bytes = std::max(packet_buf_bytes, out.data.capacity());
         const bool key = is_key_frame(out.data);
         if (ivf_next_index == 0 && !key) {
             return make_error(
@@ -1354,8 +1659,11 @@ struct DemuxStream::Impl {
                 "the IVF file's first frame isn't a key frame, so it can't be decoded");
         }
         if (ivf_next_index == ivf_frames.size()) {
-            ivf_frames.push_back(IvfFrameEntry{payload_offset, frame_size, pts, key});
+            ivf_frames.push_back(detail::StreamFrameEntry{
+                .pts = pts, .pts_ticks = static_cast<std::int64_t>(pts), .key = key});
+            ivf_record_offsets.push_back(ivf_next_offset);
         }
+        last_ivf_pts = pts;
         out.kind = DemuxPacket::Kind::Video;
         out.track_index = 0;
         out.video_frame_index = ivf_next_index;
@@ -1371,46 +1679,14 @@ struct DemuxStream::Impl {
         return true;
     }
 
-    Result<bool> read_next_matroska(DemuxPacket& out, PacketFilter filter,
-                                    std::optional<std::size_t> audio_track) {
+    Result<bool> fill_next_block_headers() {
+        pending.clear();
+        pending_cursor = 0;
         for (;;) {
-            while (pending_cursor < pending.size()) {
-                const SubPacket sub = pending[pending_cursor++];
-                std::size_t vf_index = 0;
-                if (sub.is_video) {
-                    vf_index = video_frame_cursor;
-                    if (video_frame_cursor_valid) {
-                        ++video_frame_cursor;
-                    }
-                }
-                if (!matches_filter(sub, filter, audio_track)) {
-                    continue;
-                }
-                if (!src.seek(sub.offset) || !src.read_into(out.data, sub.size)) {
-                    return truncated(sub.offset);
-                }
-                packet_buf_bytes = std::max(packet_buf_bytes, out.data.capacity());
-                out.kind = sub.is_video ? DemuxPacket::Kind::Video : DemuxPacket::Kind::Audio;
-                out.track_index = sub.track_index;
-                out.video_frame_index = vf_index;
-                out.pts_ticks = sub.pts_ticks;
-                if (sub.is_video && file.has_first_pts && sub.pts_ticks >= file.first_pts_ticks) {
-                    out.pts = static_cast<std::uint64_t>(sub.pts_ticks - file.first_pts_ticks);
-                } else {
-                    out.pts = sub.pts_ticks >= 0 ? static_cast<std::uint64_t>(sub.pts_ticks) : 0;
-                }
-                out.discard_padding = sub.discard_padding;
-                out.key = sub.is_video ? is_key_frame(out.data) : true;
-                return true;
-            }
-            pending.clear();
-            pending_cursor = 0;
-
             if (!in_cluster) {
                 while (next_segment_offset < file.segment_data_end) {
                     if (!src.seek(next_segment_offset)) {
-                        eof = true;
-                        return false;
+                        return src.read_error(next_segment_offset);
                     }
                     auto child = read_element(src, file.segment_data_end);
                     if (!child) {
@@ -1424,8 +1700,8 @@ struct DemuxStream::Impl {
                         cluster_cursor = elem.start;
                         cluster_unknown_size = elem.unknown_size;
                         cluster_ticks = 0;
-                        record_cluster(cluster_offset, cluster_ticks, video_frame_cursor_valid,
-                                       video_frame_cursor);
+                        cluster_recorded_first_video = false;
+                        record_cluster_local_and_shared(cluster_offset, std::nullopt, std::nullopt);
                         break;
                     }
                     if (elem.unknown_size) {
@@ -1441,15 +1717,13 @@ struct DemuxStream::Impl {
                     return false;
                 }
             }
-
             if (cluster_cursor >= cluster_end) {
                 in_cluster = false;
                 next_segment_offset = cluster_end;
                 continue;
             }
             if (!src.seek(cluster_cursor)) {
-                eof = true;
-                return false;
+                return src.read_error(cluster_cursor);
             }
             auto child = read_element(src, cluster_end);
             if (!child) {
@@ -1473,309 +1747,12 @@ struct DemuxStream::Impl {
                     return v.error();
                 }
                 cluster_ticks = static_cast<std::int64_t>(v.value());
-                record_cluster(cluster_offset, cluster_ticks, video_frame_cursor_valid,
-                               video_frame_cursor);
+                record_cluster_local_and_shared(cluster_offset, cluster_ticks, std::nullopt);
             } else if (elem.id == detail::kSimpleBlock) {
-                auto res = parse_block_headers(src, elem.start, elem.end, cluster_ticks,
-                                               video_track_num, audio_map, pending);
-                if (!res) {
-                    return res.error();
-                }
-            } else if (elem.id == detail::kBlockGroup) {
-                std::int64_t padding = 0;
-                std::vector<SubPacket> local;
-                auto res =
-                    visit_children(src, elem, [&](const StreamElement& field) -> Result<void> {
-                        if (field.id == detail::kDiscardPadding) {
-                            auto v = read_signed(src, field);
-                            if (!v) {
-                                return v.error();
-                            }
-                            padding = v.value();
-                        } else if (field.id == detail::kBlock) {
-                            return parse_block_headers(src, field.start, field.end, cluster_ticks,
-                                                       video_track_num, audio_map, local);
-                        }
-                        return {};
-                    });
-                if (!res) {
-                    return res.error();
-                }
-                if (padding > 0) {
-                    for (auto& sub : std::ranges::reverse_view(local)) {
-                        if (!sub.is_video) {
-                            sub.discard_padding = padding;
-                            break;
-                        }
-                    }
-                }
-                pending = std::move(local);
-            }
-        }
-    }
-
-    Result<void> ensure_ivf_index_through(std::size_t target_index) {
-        std::uint64_t offset =
-            ivf_frames.empty() ? ivf_data_start : ivf_frames.back().offset + ivf_frames.back().size;
-        std::size_t idx = ivf_frames.size();
-        while (idx <= target_index) {
-            if (offset + kIvfFrameHeaderSize > src.size()) {
-                return make_error(ErrorCode::InvalidArgument,
-                                  "the video has " + std::to_string(idx) + " frames, not " +
-                                      std::to_string(target_index + 1));
-            }
-            if (!src.seek(offset)) {
-                return truncated(offset);
-            }
-            std::array<std::uint8_t, kIvfFrameHeaderSize> fhdr{};
-            if (!src.read_bytes(fhdr)) {
-                return truncated(offset);
-            }
-            const std::uint32_t frame_size = read_u32_le(fhdr, 0);
-            const std::uint64_t pts = read_u64_le(fhdr, 4);
-            const std::uint64_t payload_offset = offset + kIvfFrameHeaderSize;
-            if (frame_size > src.size() - payload_offset) {
-                return make_error(ErrorCode::InvalidArgument,
-                                  "frame " + std::to_string(idx) +
-                                      " of the IVF file runs past its end");
-            }
-            if (idx > 0 && pts <= ivf_frames.back().pts) {
-                return make_error(ErrorCode::InvalidArgument,
-                                  "frame " + std::to_string(idx) +
-                                      " of the IVF file doesn't come after the one before it");
-            }
-            const bool key = probe_is_key_frame(src, payload_offset, frame_size);
-            ivf_frames.push_back(IvfFrameEntry{payload_offset, frame_size, pts, key});
-            offset = payload_offset + frame_size;
-            ++idx;
-        }
-        return {};
-    }
-
-    Result<void> seek_video_frame_ivf(std::size_t index) {
-        if (auto ok = ensure_ivf_index_through(index); !ok) {
-            return ok;
-        }
-        std::size_t key = index;
-        while (key > 0 && !ivf_frames[key].key) {
-            --key;
-        }
-        ivf_next_index = key;
-        ivf_next_offset = ivf_frames[key].offset - kIvfFrameHeaderSize;
-        eof = false;
-        return {};
-    }
-
-    Result<void> seek_video_frame_matroska(std::size_t index) {
-        pending.clear();
-        pending_cursor = 0;
-        eof = false;
-        if (index == 0) {
-            in_cluster = false;
-            next_segment_offset = file.first_cluster_offset;
-            video_frame_cursor = 0;
-            video_frame_cursor_valid = true;
-            return {};
-        }
-
-        std::size_t key_index = index;
-        if (file.stream_index) {
-            const std::lock_guard<std::mutex> lock(file.stream_index->mutex);
-            if (file.stream_index->loaded && index < file.stream_index->frames.size()) {
-                while (key_index > 0 && !file.stream_index->frames[key_index].key) {
-                    --key_index;
-                }
-                const auto& cluster_list = file.stream_index->clusters;
-                std::uint64_t jump_offset = file.first_cluster_offset;
-                std::size_t jump_frame = 0;
-                for (const auto& entry : cluster_list) {
-                    if (entry.pts <= key_index) {
-                        jump_offset = entry.cluster_offset;
-                        jump_frame = static_cast<std::size_t>(entry.pts);
-                    } else {
-                        break;
-                    }
-                }
-                in_cluster = false;
-                next_segment_offset = jump_offset;
-                video_frame_cursor = jump_frame;
-                video_frame_cursor_valid = true;
-                while (video_frame_cursor < key_index) {
-                    if (!advance_one_video_header()) {
-                        return make_error(ErrorCode::InvalidArgument,
-                                          "could not seek to video frame " + std::to_string(index));
-                    }
-                }
-                return {};
-            }
-        }
-
-        std::uint64_t start_cluster = file.first_cluster_offset;
-        std::size_t start_vf = 0;
-        for (const ClusterIndexEntry& c : clusters) {
-            if (c.has_video_frame && c.first_video_frame <= index) {
-                start_cluster = c.offset;
-                start_vf = c.first_video_frame;
-            }
-        }
-        in_cluster = false;
-        next_segment_offset = start_cluster;
-        video_frame_cursor = start_vf;
-        video_frame_cursor_valid = true;
-
-        std::uint64_t last_key_cluster = start_cluster;
-        std::size_t last_key_cluster_vf = start_vf;
-        std::uint64_t last_key_block_offset = start_cluster;
-        std::uint64_t last_key_cluster_end = 0;
-        bool last_key_cluster_unknown = false;
-        std::int64_t last_key_cluster_ticks = 0;
-        std::size_t last_key_vf = start_vf;
-        bool have_key = false;
-
-        while (video_frame_cursor <= index) {
-            if (pending_cursor < pending.size()) {
-                const SubPacket& sub = pending[pending_cursor];
-                if (sub.is_video) {
-                    const bool is_k = probe_is_key_frame(src, sub.offset, sub.size);
-                    if (is_k) {
-                        have_key = true;
-                        last_key_cluster = cluster_offset;
-                        last_key_cluster_end = cluster_end;
-                        last_key_cluster_unknown = cluster_unknown_size;
-                        last_key_cluster_ticks = cluster_ticks;
-                        last_key_cluster_vf = video_frame_cursor;
-                        last_key_block_offset = sub.offset;
-                        last_key_vf = video_frame_cursor;
-                    }
-                    if (video_frame_cursor == index) {
-                        break;
-                    }
-                    ++video_frame_cursor;
-                }
-                ++pending_cursor;
-                continue;
-            }
-            if (!fill_next_block_headers()) {
-                break;
-            }
-        }
-
-        if (have_key) {
-            if (pending_cursor < pending.size() && pending[pending_cursor].is_video &&
-                last_key_vf == video_frame_cursor &&
-                pending[pending_cursor].offset == last_key_block_offset) {
-                return {};
-            }
-            pending.clear();
-            pending_cursor = 0;
-            in_cluster = true;
-            cluster_offset = last_key_cluster;
-            cluster_end = last_key_cluster_end;
-            cluster_unknown_size = last_key_cluster_unknown;
-            cluster_ticks = last_key_cluster_ticks;
-            cluster_cursor = cluster_offset;
-            if (src.seek(cluster_offset)) {
-                auto ce = read_element(src, file.segment_data_end);
-                if (ce && ce.value().id == detail::kCluster) {
-                    cluster_cursor = ce.value().start;
-                    cluster_end = ce.value().end;
-                    cluster_unknown_size = ce.value().unknown_size;
-                }
-            }
-            video_frame_cursor = last_key_cluster_vf;
-            video_frame_cursor_valid = true;
-            while (video_frame_cursor < last_key_vf) {
-                if (!advance_one_video_header()) {
-                    break;
-                }
-            }
-            return {};
-        }
-
-        in_cluster = false;
-        next_segment_offset = file.first_cluster_offset;
-        video_frame_cursor = 0;
-        video_frame_cursor_valid = true;
-        return {};
-    }
-
-    bool fill_next_block_headers() {
-        pending.clear();
-        pending_cursor = 0;
-        for (;;) {
-            if (!in_cluster) {
-                while (next_segment_offset < file.segment_data_end) {
-                    if (!src.seek(next_segment_offset)) {
-                        eof = true;
-                        return false;
-                    }
-                    auto child = read_element(src, file.segment_data_end);
-                    if (!child) {
-                        eof = true;
-                        return false;
-                    }
-                    const StreamElement& elem = child.value();
-                    if (elem.id == detail::kCluster) {
-                        in_cluster = true;
-                        cluster_offset = elem.header_offset;
-                        cluster_end = elem.end;
-                        cluster_cursor = elem.start;
-                        cluster_unknown_size = elem.unknown_size;
-                        cluster_ticks = 0;
-                        record_cluster(cluster_offset, cluster_ticks, video_frame_cursor_valid,
-                                       video_frame_cursor);
-                        break;
-                    }
-                    if (elem.unknown_size) {
-                        eof = true;
-                        return false;
-                    }
-                    next_segment_offset = elem.end;
-                }
-                if (!in_cluster) {
-                    eof = true;
-                    return false;
-                }
-            }
-            if (cluster_cursor >= cluster_end) {
-                in_cluster = false;
-                next_segment_offset = cluster_end;
-                continue;
-            }
-            if (!src.seek(cluster_cursor)) {
-                eof = true;
-                return false;
-            }
-            auto child = read_element(src, cluster_end);
-            if (!child) {
-                eof = true;
-                return false;
-            }
-            const StreamElement& elem = child.value();
-            if (cluster_unknown_size && detail::is_segment_level_id(elem.id)) {
-                in_cluster = false;
-                next_segment_offset = elem.header_offset;
-                continue;
-            }
-            if (elem.unknown_size) {
-                eof = true;
-                return false;
-            }
-            cluster_cursor = elem.end;
-            if (elem.id == detail::kTimestamp) {
-                auto v = read_unsigned(src, elem);
-                if (!v) {
-                    eof = true;
-                    return false;
-                }
-                cluster_ticks = static_cast<std::int64_t>(v.value());
-                record_cluster(cluster_offset, cluster_ticks, video_frame_cursor_valid,
-                               video_frame_cursor);
-            } else if (elem.id == detail::kSimpleBlock) {
-                if (!parse_block_headers(src, elem.start, elem.end, cluster_ticks, video_track_num,
-                                         audio_map, pending)) {
-                    eof = true;
-                    return false;
+                auto br = parse_block_headers(src, elem.start, elem.end, cluster_cursor,
+                                              cluster_ticks, video_track_num, audio_map, pending);
+                if (!br) {
+                    return br.error();
                 }
                 if (!pending.empty()) {
                     return true;
@@ -1783,7 +1760,7 @@ struct DemuxStream::Impl {
             } else if (elem.id == detail::kBlockGroup) {
                 std::int64_t padding = 0;
                 std::vector<SubPacket> local;
-                auto res =
+                auto br =
                     visit_children(src, elem, [&](const StreamElement& field) -> Result<void> {
                         if (field.id == detail::kDiscardPadding) {
                             auto v = read_signed(src, field);
@@ -1792,14 +1769,14 @@ struct DemuxStream::Impl {
                             }
                             padding = v.value();
                         } else if (field.id == detail::kBlock) {
-                            return parse_block_headers(src, field.start, field.end, cluster_ticks,
-                                                       video_track_num, audio_map, local);
+                            return parse_block_headers(src, field.start, field.end, cluster_cursor,
+                                                       cluster_ticks, video_track_num, audio_map,
+                                                       local);
                         }
                         return {};
                     });
-                if (!res) {
-                    eof = true;
-                    return false;
+                if (!br) {
+                    return br.error();
                 }
                 if (padding > 0) {
                     for (auto& sub : std::ranges::reverse_view(local)) {
@@ -1817,111 +1794,605 @@ struct DemuxStream::Impl {
         }
     }
 
-    bool advance_one_video_header() {
-        for (;;) {
-            while (pending_cursor < pending.size()) {
-                const SubPacket& sub = pending[pending_cursor++];
-                if (sub.is_video) {
-                    ++video_frame_cursor;
-                    return true;
+    Result<void> restore_cursor(const detail::StreamPacketCursor& cur) {
+        pending.clear();
+        pending_cursor = 0;
+        eof = false;
+        std::vector<SubPacket> local;
+        auto br = parse_block_headers(src, cur.block_offset, cur.block_end, cur.next_elem_offset,
+                                      cur.cluster_ticks, video_track_num, audio_map, local);
+        if (!br) {
+            return br.error();
+        }
+        if (cur.lace_index >= local.size()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "seek cursor lace index is past the block end");
+        }
+        if (cur.discard_padding > 0) {
+            for (auto& sub : std::ranges::reverse_view(local)) {
+                if (!sub.is_video) {
+                    sub.discard_padding = cur.discard_padding;
+                    break;
                 }
             }
-            if (!fill_next_block_headers()) {
+        }
+        pending = std::move(local);
+        pending_cursor = cur.lace_index;
+        in_cluster = true;
+        cluster_offset = cur.cluster_offset;
+        cluster_end = cur.cluster_end;
+        cluster_unknown_size = cur.cluster_unknown_size;
+        cluster_ticks = cur.cluster_ticks;
+        cluster_cursor = cur.next_elem_offset;
+        cluster_recorded_first_video = cur.video_frame_index_valid;
+        video_frame_cursor = cur.video_frame_index;
+        video_frame_cursor_valid = cur.video_frame_index_valid;
+        last_video_pts_ticks.reset();
+        return {};
+    }
+
+    Result<void> seek_cluster(std::uint64_t offset, std::size_t vf_index, bool vf_valid) {
+        pending.clear();
+        pending_cursor = 0;
+        in_cluster = false;
+        next_segment_offset = offset;
+        cluster_recorded_first_video = false;
+        video_frame_cursor = vf_index;
+        video_frame_cursor_valid = vf_valid;
+        last_video_pts_ticks.reset();
+        eof = false;
+        return {};
+    }
+
+    Result<bool> read_next_matroska(DemuxPacket& out, PacketFilter filter,
+                                    std::optional<std::size_t> audio_track) {
+        for (;;) {
+            while (pending_cursor < pending.size()) {
+                const SubPacket sub = pending[pending_cursor++];
+                std::size_t vf_index = 0;
+                if (sub.is_video) {
+                    if (sub.pts_ticks < file.first_pts_ticks) {
+                        return make_error(ErrorCode::InvalidArgument,
+                                          "frame " + std::to_string(video_frame_cursor) +
+                                              " of the file comes before the one before it");
+                    }
+                    if (last_video_pts_ticks && sub.pts_ticks < *last_video_pts_ticks) {
+                        return make_error(ErrorCode::InvalidArgument,
+                                          "frame " + std::to_string(video_frame_cursor) +
+                                              " of the file comes before the one before it");
+                    }
+                    last_video_pts_ticks = sub.pts_ticks;
+                    vf_index = video_frame_cursor;
+                    if (video_frame_cursor_valid && !cluster_recorded_first_video) {
+                        cluster_recorded_first_video = true;
+                        record_cluster_local_and_shared(cluster_offset, cluster_ticks, vf_index);
+                    }
+                    if (video_frame_cursor_valid) {
+                        ++video_frame_cursor;
+                    }
+                }
+                if (!matches_filter(sub, filter, audio_track)) {
+                    continue;
+                }
+                if (!src.seek(sub.offset) || !src.read_into(out.data, sub.size)) {
+                    return src.read_error(sub.offset);
+                }
+                out.kind = sub.is_video ? DemuxPacket::Kind::Video : DemuxPacket::Kind::Audio;
+                out.track_index = sub.track_index;
+                out.video_frame_index = vf_index;
+                out.pts_ticks = sub.pts_ticks;
+                if (sub.is_video && file.has_first_pts && sub.pts_ticks >= file.first_pts_ticks) {
+                    out.pts = static_cast<std::uint64_t>(sub.pts_ticks - file.first_pts_ticks);
+                } else {
+                    out.pts = sub.pts_ticks >= 0 ? static_cast<std::uint64_t>(sub.pts_ticks) : 0;
+                }
+                out.discard_padding = sub.discard_padding;
+                out.key = sub.is_video ? is_key_frame(out.data) : true;
+                if (sub.is_video && vf_index == 0 && video_frame_cursor_valid && !out.key) {
+                    return make_error(
+                        ErrorCode::InvalidArgument,
+                        "the file's first frame isn't a key frame, so it can't be decoded");
+                }
+                if (sub.is_video && out.key && video_frame_cursor_valid) {
+                    publish_keyframe_if_unlocked(vf_index, out.pts, sub.pts_ticks,
+                                                 cursor_for_sub(sub, vf_index, true));
+                }
+                return true;
+            }
+            auto filled = fill_next_block_headers();
+            if (!filled) {
+                return filled.error();
+            }
+            if (!filled.value()) {
                 return false;
             }
         }
     }
 
-    Result<void> seek_audio_time_matroska(std::size_t track_index, double seconds) {
-        pending.clear();
-        pending_cursor = 0;
-        eof = false;
-        if (seconds <= 0.0) {
-            in_cluster = false;
-            next_segment_offset = file.first_cluster_offset;
-            video_frame_cursor = 0;
-            video_frame_cursor_valid = true;
-            return {};
+    Result<void> ensure_ivf_local_through(std::size_t target_index) {
+        std::uint64_t offset = ivf_data_start;
+        if (!ivf_record_offsets.empty() && !ivf_frames.empty()) {
+            offset = ivf_record_offsets.back() + kIvfFrameHeaderSize;
+            if (!src.seek(ivf_record_offsets.back())) {
+                return src.read_error(ivf_record_offsets.back());
+            }
+            std::array<std::uint8_t, kIvfFrameHeaderSize> fhdr{};
+            if (!src.read_bytes(fhdr)) {
+                return src.read_error(ivf_record_offsets.back());
+            }
+            offset += read_u32_le(fhdr, 0);
         }
-        const auto target_ticks = static_cast<std::int64_t>(
-            std::floor(seconds * (detail::kNanoseconds / static_cast<double>(timestamp_scale))));
+        std::size_t idx = ivf_frames.size();
+        while (idx <= target_index) {
+            if (offset + kIvfFrameHeaderSize > src.size()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "the video has " + std::to_string(idx) + " frames, not " +
+                                      std::to_string(target_index + 1));
+            }
+            if (!src.seek(offset)) {
+                return src.read_error(offset);
+            }
+            std::array<std::uint8_t, kIvfFrameHeaderSize> fhdr{};
+            if (!src.read_bytes(fhdr)) {
+                return src.read_error(offset);
+            }
+            const std::uint32_t frame_size = read_u32_le(fhdr, 0);
+            const std::uint64_t pts = read_u64_le(fhdr, 4);
+            const std::uint64_t payload_offset = offset + kIvfFrameHeaderSize;
+            if (frame_size > src.size() - payload_offset) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "frame " + std::to_string(idx) +
+                                      " of the IVF file runs past its end");
+            }
+            if (idx > 0 && pts <= ivf_frames.back().pts) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "frame " + std::to_string(idx) +
+                                      " of the IVF file doesn't come after the one before it");
+            }
+            auto kp = probe_is_key_frame(src, payload_offset, frame_size);
+            if (!kp) {
+                return kp.error();
+            }
+            if (idx == 0 && !kp.value()) {
+                return make_error(
+                    ErrorCode::InvalidArgument,
+                    "the IVF file's first frame isn't a key frame, so it can't be decoded");
+            }
+            ivf_record_offsets.push_back(offset);
+            ivf_frames.push_back(detail::StreamFrameEntry{
+                .pts = pts, .pts_ticks = static_cast<std::int64_t>(pts), .key = kp.value()});
+            offset = payload_offset + frame_size;
+            ++idx;
+        }
+        return {};
+    }
 
-        std::uint64_t start_cluster = file.first_cluster_offset;
-        for (const auto& cue : file.cues) {
-            if (static_cast<std::int64_t>(cue.pts) <= target_ticks) {
-                start_cluster = cue.cluster_offset;
-            } else {
+    Result<void> seek_video_frame_ivf(std::size_t index) {
+        if (auto ok = ensure_ivf_local_through(index); !ok) {
+            return ok;
+        }
+        std::size_t key = index;
+        while (key > 0 && !ivf_frames[key].key) {
+            --key;
+        }
+        ivf_next_index = key;
+        ivf_next_offset = ivf_record_offsets[key];
+        last_ivf_pts =
+            key > 0 ? std::optional<std::uint64_t>(ivf_frames[key - 1].pts) : std::nullopt;
+        eof = false;
+        return {};
+    }
+
+    Result<void> seek_time_ivf(double seconds) {
+        const double clamped = std::max(0.0, seconds);
+        if (file.scale == 0 || file.rate == 0) {
+            return seek_video_frame_ivf(0);
+        }
+        std::size_t found = 0;
+        std::size_t idx = 0;
+        for (;;) {
+            if (idx >= ivf_frames.size()) {
+                auto ok = ensure_ivf_local_through(idx);
+                if (!ok) {
+                    if (src.has_io_error() || idx == 0) {
+                        return ok.error();
+                    }
+                    break;
+                }
+            }
+            const std::uint64_t start = ivf_frames.front().pts;
+            const double t = static_cast<double>(ivf_frames[idx].pts - start) *
+                             static_cast<double>(file.scale) / static_cast<double>(file.rate);
+            if (idx > 0 && t > clamped) {
                 break;
             }
+            found = idx;
+            ++idx;
+        }
+        return seek_video_frame_ivf(found);
+    }
+
+    Result<std::size_t> count_video_frames_to_cluster(std::uint64_t target_cluster_offset) {
+        if (target_cluster_offset == file.first_cluster_offset) {
+            return std::size_t{0};
         }
         for (const auto& c : clusters) {
-            if (c.ticks <= target_ticks && c.offset > start_cluster) {
-                start_cluster = c.offset;
+            if (c.offset == target_cluster_offset && c.has_first_video) {
+                return c.first_video_frame;
             }
         }
-
-        in_cluster = false;
-        next_segment_offset = start_cluster;
-        video_frame_cursor_valid = false;
-
-        std::optional<SubPacket> best_pkt;
-        std::vector<SubPacket> saved_pending;
-        std::size_t saved_pending_cursor = 0;
-        std::uint64_t saved_cluster_offset = start_cluster;
-        std::uint64_t saved_cluster_end = 0;
-        std::uint64_t saved_cluster_cursor = 0;
-        bool saved_cluster_unknown = false;
-        std::int64_t saved_cluster_ticks = 0;
-        bool found_past = false;
-
-        while (!found_past && fill_next_block_headers()) {
-            for (std::size_t i = 0; i < pending.size(); ++i) {
-                const SubPacket& sub = pending[i];
-                if (!sub.is_video && sub.track_index == track_index) {
-                    if (sub.pts_ticks <= target_ticks) {
-                        if (!best_pkt.has_value() || sub.pts_ticks > best_pkt->pts_ticks) {
-                            best_pkt = sub;
-                            saved_pending = pending;
-                            saved_pending_cursor = i;
-                            saved_cluster_offset = cluster_offset;
-                            saved_cluster_end = cluster_end;
-                            saved_cluster_cursor = cluster_cursor;
-                            saved_cluster_unknown = cluster_unknown_size;
-                            saved_cluster_ticks = cluster_ticks;
-                        }
-                    } else {
-                        found_past = true;
-                        break;
-                    }
+        if (file.stream_index) {
+            const std::lock_guard<std::mutex> lock(file.stream_index->mutex);
+            for (const auto& c : file.stream_index->clusters) {
+                if (c.offset == target_cluster_offset && c.has_first_video) {
+                    return c.first_video_frame;
                 }
             }
         }
 
-        if (best_pkt.has_value()) {
-            pending = std::move(saved_pending);
-            pending_cursor = saved_pending_cursor;
-            in_cluster = true;
-            cluster_offset = saved_cluster_offset;
-            cluster_end = saved_cluster_end;
-            cluster_cursor = saved_cluster_cursor;
-            cluster_unknown_size = saved_cluster_unknown;
-            cluster_ticks = saved_cluster_ticks;
-            eof = false;
-            return {};
+        std::uint64_t start_offset = file.first_cluster_offset;
+        std::size_t vf_count = 0;
+        const auto check_anchors = [&](const std::vector<detail::StreamClusterAnchor>& list) {
+            for (const auto& c : list) {
+                if (c.has_first_video && c.offset < target_cluster_offset &&
+                    c.offset >= start_offset) {
+                    start_offset = c.offset;
+                    vf_count = c.first_video_frame;
+                }
+            }
+        };
+        check_anchors(clusters);
+        if (file.stream_index) {
+            const std::lock_guard<std::mutex> lock(file.stream_index->mutex);
+            check_anchors(file.stream_index->clusters);
         }
 
+        const std::size_t prev_refill = src.refill_limit();
+        src.set_refill_limit(kHeaderOnlyBufferSize);
+        struct RefillGuard {
+            BufferedSource& s;
+            std::size_t old_limit;
+            ~RefillGuard() noexcept { s.set_refill_limit(old_limit); }
+        } const guard{src, prev_refill};
+
+        std::uint64_t seg_at = start_offset;
+        std::vector<SubPacket> local;
+        while (seg_at < target_cluster_offset && seg_at < file.segment_data_end) {
+            if (!src.seek(seg_at)) {
+                return src.read_error(seg_at);
+            }
+            auto elem = read_element(src, file.segment_data_end);
+            if (!elem) {
+                return elem.error();
+            }
+            if (elem.value().id != detail::kCluster) {
+                if (elem.value().unknown_size) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "an element at byte " + std::to_string(seg_at) +
+                                          " has an unknown size where one is needed");
+                }
+                seg_at = elem.value().end;
+                continue;
+            }
+            const std::uint64_t c_off = elem.value().header_offset;
+            const std::uint64_t c_end = elem.value().end;
+            const bool c_unk = elem.value().unknown_size;
+            std::int64_t c_ticks = 0;
+            bool recorded_first = false;
+            std::uint64_t c_at = elem.value().start;
+            std::uint64_t next_seg = c_end;
+            while (c_at < c_end) {
+                if (!src.seek(c_at)) {
+                    return src.read_error(c_at);
+                }
+                auto child = read_element(src, c_end);
+                if (!child) {
+                    return child.error();
+                }
+                if (c_unk && detail::is_segment_level_id(child.value().id)) {
+                    next_seg = child.value().header_offset;
+                    break;
+                }
+                if (child.value().unknown_size) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "an element in the cluster at byte " +
+                                          std::to_string(child.value().header_offset) +
+                                          " has an unknown size");
+                }
+                if (child.value().id == detail::kTimestamp) {
+                    auto v = read_unsigned(src, child.value());
+                    if (!v) {
+                        return v.error();
+                    }
+                    c_ticks = static_cast<std::int64_t>(v.value());
+                } else if (child.value().id == detail::kSimpleBlock) {
+                    local.clear();
+                    auto br = parse_block_headers(src, child.value().start, child.value().end,
+                                                  child.value().end, c_ticks, video_track_num,
+                                                  audio_map, local);
+                    if (!br) {
+                        return br.error();
+                    }
+                    for (const SubPacket& sub : local) {
+                        if (sub.is_video) {
+                            if (!recorded_first) {
+                                recorded_first = true;
+                                record_cluster_local_and_shared(c_off, c_ticks, vf_count);
+                            }
+                            ++vf_count;
+                        }
+                    }
+                } else if (child.value().id == detail::kBlockGroup) {
+                    local.clear();
+                    auto br = visit_children(
+                        src, child.value(), [&](const StreamElement& field) -> Result<void> {
+                            if (field.id == detail::kBlock) {
+                                return parse_block_headers(src, field.start, field.end,
+                                                           child.value().end, c_ticks,
+                                                           video_track_num, audio_map, local);
+                            }
+                            return {};
+                        });
+                    if (!br) {
+                        return br.error();
+                    }
+                    for (const SubPacket& sub : local) {
+                        if (sub.is_video) {
+                            if (!recorded_first) {
+                                recorded_first = true;
+                                record_cluster_local_and_shared(c_off, c_ticks, vf_count);
+                            }
+                            ++vf_count;
+                        }
+                    }
+                }
+                c_at = child.value().end;
+            }
+            if (!recorded_first) {
+                record_cluster_local_and_shared(c_off, c_ticks, std::nullopt);
+            }
+            seg_at = next_seg;
+        }
+        record_cluster_local_and_shared(target_cluster_offset, std::nullopt, vf_count);
+        return vf_count;
+    }
+
+    Result<void> seek_video_frame_matroska(std::size_t index) {
         pending.clear();
         pending_cursor = 0;
-        in_cluster = false;
-        next_segment_offset = file.first_cluster_offset;
-        video_frame_cursor = 0;
-        video_frame_cursor_valid = true;
         eof = false;
-        return {};
+        if (index == 0) {
+            return seek_cluster(file.first_cluster_offset, 0, true);
+        }
+
+        std::optional<detail::StreamKeyframeEntry> cached_key;
+        std::optional<detail::StreamClusterAnchor> start_anchor;
+        if (file.stream_index) {
+            const std::lock_guard<std::mutex> lock(file.stream_index->mutex);
+            if (file.stream_index->error) {
+                return *file.stream_index->error;
+            }
+            if (file.stream_index->complete && index >= file.stream_index->frames.size()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "the video has " +
+                                      std::to_string(file.stream_index->frames.size()) +
+                                      " frames, not " + std::to_string(index + 1));
+            }
+            if (index < file.stream_index->frames.size()) {
+                std::size_t key_idx = index;
+                while (key_idx > 0 && !file.stream_index->frames[key_idx].key) {
+                    --key_idx;
+                }
+                for (const auto& k : file.stream_index->keyframes) {
+                    if (k.frame_index == key_idx) {
+                        cached_key = k;
+                        break;
+                    }
+                }
+            }
+            for (const auto& c : file.stream_index->clusters) {
+                if (c.has_first_video && c.first_video_frame <= index) {
+                    if (!start_anchor || c.first_video_frame > start_anchor->first_video_frame) {
+                        start_anchor = c;
+                    }
+                }
+            }
+        }
+        if (cached_key) {
+            return restore_cursor(cached_key->cursor);
+        }
+        for (const auto& c : clusters) {
+            if (c.has_first_video && c.first_video_frame <= index) {
+                if (!start_anchor || c.first_video_frame > start_anchor->first_video_frame) {
+                    start_anchor = c;
+                }
+            }
+        }
+
+        auto scan_from =
+            [&](std::uint64_t from_cluster,
+                std::size_t from_vf) -> Result<std::optional<detail::StreamPacketCursor>> {
+            if (auto sc = seek_cluster(from_cluster, from_vf, true); !sc) {
+                return sc.error();
+            }
+            std::optional<detail::StreamPacketCursor> last_key;
+            std::optional<std::int64_t> prev_pts;
+            bool found_target = false;
+            while (!found_target) {
+                if (pending_cursor >= pending.size()) {
+                    auto filled = fill_next_block_headers();
+                    if (!filled) {
+                        return filled.error();
+                    }
+                    if (!filled.value()) {
+                        break;
+                    }
+                }
+                while (pending_cursor < pending.size()) {
+                    const SubPacket& sub = pending[pending_cursor];
+                    if (sub.is_video) {
+                        if (sub.pts_ticks < file.first_pts_ticks ||
+                            (prev_pts && sub.pts_ticks < *prev_pts)) {
+                            return make_error(ErrorCode::InvalidArgument,
+                                              "frame " + std::to_string(video_frame_cursor) +
+                                                  " of the file comes before the one before it");
+                        }
+                        prev_pts = sub.pts_ticks;
+                        if (!cluster_recorded_first_video) {
+                            cluster_recorded_first_video = true;
+                            record_cluster_local_and_shared(cluster_offset, cluster_ticks,
+                                                            video_frame_cursor);
+                        }
+                        auto kp = probe_is_key_frame(src, sub.offset, sub.size);
+                        if (!kp) {
+                            return kp.error();
+                        }
+                        if (video_frame_cursor == 0 && !kp.value()) {
+                            return make_error(ErrorCode::InvalidArgument,
+                                              "the file's first frame isn't a key frame, so it "
+                                              "can't be decoded");
+                        }
+                        if (kp.value()) {
+                            const detail::StreamPacketCursor cur =
+                                cursor_for_sub(sub, video_frame_cursor, true);
+                            last_key = cur;
+                            publish_keyframe_if_unlocked(
+                                video_frame_cursor,
+                                static_cast<std::uint64_t>(sub.pts_ticks - file.first_pts_ticks),
+                                sub.pts_ticks, cur);
+                        }
+                        if (video_frame_cursor == index) {
+                            found_target = true;
+                            break;
+                        }
+                        ++video_frame_cursor;
+                    }
+                    ++pending_cursor;
+                }
+            }
+            if (!found_target) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "the video has " + std::to_string(video_frame_cursor) +
+                                      " frames, not " + std::to_string(index + 1));
+            }
+            return last_key;
+        };
+
+        const std::uint64_t try_cluster =
+            start_anchor ? start_anchor->offset : file.first_cluster_offset;
+        const std::size_t try_vf = start_anchor ? start_anchor->first_video_frame : 0;
+        auto found = scan_from(try_cluster, try_vf);
+        if (!found) {
+            return found.error();
+        }
+        if (!found.value().has_value() && try_cluster != file.first_cluster_offset) {
+            found = scan_from(file.first_cluster_offset, 0);
+            if (!found) {
+                return found.error();
+            }
+        }
+        if (!found.value().has_value()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "no key frame found before frame " + std::to_string(index));
+        }
+        return restore_cursor(*found.value());
+    }
+
+    Result<void> seek_time_matroska(double seconds) {
+        const double clamped = std::max(0.0, seconds);
+        if (clamped <= 0.0) {
+            return seek_cluster(file.first_cluster_offset, 0, true);
+        }
+        const std::int64_t origin = file.has_first_pts ? file.first_pts_ticks : 0;
+        const double rel_ticks =
+            clamped * (detail::kNanoseconds / static_cast<double>(timestamp_scale));
+        const std::int64_t target_ticks =
+            origin + static_cast<std::int64_t>(std::floor(rel_ticks + 1e-9));
+
+        std::vector<std::uint64_t> candidates;
+        candidates.push_back(file.first_cluster_offset);
+        for (const auto& cue : file.cues) {
+            if (static_cast<std::int64_t>(cue.pts) <= target_ticks) {
+                candidates.push_back(cue.cluster_offset);
+            }
+        }
+        for (const auto& c : clusters) {
+            if (c.has_ticks && c.ticks <= target_ticks) {
+                candidates.push_back(c.offset);
+            }
+        }
+        if (file.stream_index) {
+            const std::lock_guard<std::mutex> lock(file.stream_index->mutex);
+            for (const auto& c : file.stream_index->clusters) {
+                if (c.has_ticks && c.ticks <= target_ticks) {
+                    candidates.push_back(c.offset);
+                }
+            }
+        }
+        std::ranges::sort(candidates);
+        const auto unique_ret = std::ranges::unique(candidates);
+        candidates.erase(unique_ret.begin(), unique_ret.end());
+
+        for (const std::uint64_t cand : std::ranges::reverse_view(candidates)) {
+            if (auto sc = seek_cluster(cand, 0, cand == file.first_cluster_offset); !sc) {
+                return sc.error();
+            }
+            std::optional<detail::StreamPacketCursor> best_key;
+            std::size_t local_vf = 0;
+            bool past_target = false;
+            while (!past_target) {
+                if (pending_cursor >= pending.size()) {
+                    auto filled = fill_next_block_headers();
+                    if (!filled) {
+                        return filled.error();
+                    }
+                    if (!filled.value()) {
+                        break;
+                    }
+                }
+                while (pending_cursor < pending.size()) {
+                    const SubPacket& sub = pending[pending_cursor];
+                    if (sub.is_video) {
+                        if (sub.pts_ticks <= target_ticks) {
+                            auto kp = probe_is_key_frame(src, sub.offset, sub.size);
+                            if (!kp) {
+                                return kp.error();
+                            }
+                            if (kp.value()) {
+                                best_key = cursor_for_sub(sub, local_vf, false);
+                            }
+                        } else {
+                            past_target = true;
+                            break;
+                        }
+                        ++local_vf;
+                    }
+                    ++pending_cursor;
+                }
+            }
+            if (best_key.has_value()) {
+                auto base_cand = count_video_frames_to_cluster(cand);
+                if (!base_cand) {
+                    return base_cand.error();
+                }
+                detail::StreamPacketCursor resolved = *best_key;
+                resolved.video_frame_index = base_cand.value() + resolved.video_frame_index;
+                resolved.video_frame_index_valid = true;
+                return restore_cursor(resolved);
+            }
+        }
+        return seek_cluster(file.first_cluster_offset, 0, true);
     }
 };
 
 DemuxStream::DemuxStream(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
+
+namespace detail {
+std::unique_ptr<DemuxStream::Impl>
+DemuxInternals::make_impl(std::unique_ptr<platform::ReadStream> s) {
+    return std::make_unique<DemuxStream::Impl>(std::move(s));
+}
+}
 DemuxStream::~DemuxStream() = default;
 DemuxStream::DemuxStream(DemuxStream&&) noexcept = default;
 DemuxStream& DemuxStream::operator=(DemuxStream&&) noexcept = default;
@@ -1936,6 +2407,18 @@ Result<std::unique_ptr<DemuxStream>> DemuxStream::open(std::unique_ptr<platform:
         return ok.error();
     }
     return std::unique_ptr<DemuxStream>(new DemuxStream(std::move(impl)));
+}
+
+Result<std::unique_ptr<DemuxStream>> DemuxStream::open(std::shared_ptr<const VideoFile> video) {
+    if (!video) {
+        return make_error(ErrorCode::InvalidArgument, "cannot open a null video");
+    }
+    auto opened = DemuxStream::open(*video);
+    if (!opened) {
+        return opened.error();
+    }
+    opened.value()->impl_->owner_video = std::move(video);
+    return opened;
 }
 
 Result<std::unique_ptr<DemuxStream>> DemuxStream::open(const VideoFile& video) {
@@ -1970,58 +2453,19 @@ bool DemuxStream::eof() const noexcept {
 }
 
 std::size_t DemuxStream::packet_buffer_bytes() const noexcept {
-    return impl_->packet_buf_bytes;
+    return 0;
 }
 
 std::size_t DemuxStream::index_bytes() const noexcept {
-    return (impl_->clusters.capacity() * sizeof(Impl::ClusterIndexEntry)) +
-           (impl_->ivf_frames.capacity() * sizeof(Impl::IvfFrameEntry)) +
+    return (impl_->src.is_memory() ? 0 : kReadBufferSize) +
+           (impl_->clusters.capacity() * sizeof(detail::StreamClusterAnchor)) +
+           (impl_->ivf_record_offsets.capacity() * sizeof(std::uint64_t)) +
+           (impl_->ivf_frames.capacity() * sizeof(detail::StreamFrameEntry)) +
            (impl_->pending.capacity() * sizeof(SubPacket));
 }
 
 Result<bool> DemuxStream::read_next_packet(DemuxPacket& out, PacketFilter filter,
                                            std::optional<std::size_t> audio_track) {
-    if (impl_->direct_memory) {
-        if (filter == PacketFilter::AudioOnly) {
-            const std::size_t track = audio_track.value_or(0);
-            if (track >= impl_->file.audio.size()) {
-                impl_->eof = true;
-                return false;
-            }
-            const AudioTrack& at = impl_->file.audio[track];
-            if (impl_->mem_audio_cursor >= at.packets.size()) {
-                impl_->eof = true;
-                return false;
-            }
-            const AudioTrack::Packet& pkt = at.packets[impl_->mem_audio_cursor++];
-            out.kind = DemuxPacket::Kind::Audio;
-            out.track_index = track;
-            out.discard_padding = pkt.discard_padding;
-            out.key = true;
-            out.data.assign(impl_->file.data.begin() + static_cast<std::ptrdiff_t>(pkt.offset),
-                            impl_->file.data.begin() +
-                                static_cast<std::ptrdiff_t>(pkt.offset + pkt.size));
-            impl_->packet_buf_bytes = std::max(impl_->packet_buf_bytes, out.data.capacity());
-            return true;
-        }
-        if (impl_->mem_video_cursor >= impl_->file.frames.size()) {
-            impl_->eof = true;
-            return false;
-        }
-        const std::size_t idx = impl_->mem_video_cursor++;
-        const VideoFile::Frame& f = impl_->file.frames[idx];
-        out.kind = DemuxPacket::Kind::Video;
-        out.track_index = 0;
-        out.video_frame_index = idx;
-        out.pts = f.pts;
-        out.pts_ticks = static_cast<std::int64_t>(f.pts);
-        out.discard_padding = 0;
-        out.key = f.key;
-        out.data.assign(impl_->file.data.begin() + static_cast<std::ptrdiff_t>(f.offset),
-                        impl_->file.data.begin() + static_cast<std::ptrdiff_t>(f.offset + f.size));
-        impl_->packet_buf_bytes = std::max(impl_->packet_buf_bytes, out.data.capacity());
-        return true;
-    }
     if (impl_->file.container == VideoFile::Container::Ivf) {
         return impl_->read_next_ivf(out, filter);
     }
@@ -2029,60 +2473,13 @@ Result<bool> DemuxStream::read_next_packet(DemuxPacket& out, PacketFilter filter
 }
 
 Result<void> DemuxStream::seek_time(double seconds) {
-    const double clamped = std::max(0.0, seconds);
     if (impl_->file.container == VideoFile::Container::Ivf) {
-        if (impl_->file.scale == 0 || impl_->file.rate == 0) {
-            return {};
-        }
-        const auto target =
-            static_cast<std::size_t>(std::floor(clamped * static_cast<double>(impl_->file.rate) /
-                                                static_cast<double>(impl_->file.scale)));
-        const std::size_t max_idx =
-            impl_->file.frame_count > 0 ? impl_->file.frame_count - 1 : target;
-        return seek_video_frame(std::min(target, max_idx));
+        return impl_->seek_time_ivf(seconds);
     }
-    const auto target_ticks = static_cast<std::int64_t>(
-        std::floor(clamped * (detail::kNanoseconds / static_cast<double>(impl_->timestamp_scale))));
-    std::uint64_t jump = impl_->file.first_cluster_offset;
-    for (const auto& cue : impl_->file.cues) {
-        if (static_cast<std::int64_t>(cue.pts) <= target_ticks) {
-            jump = cue.cluster_offset;
-        } else {
-            break;
-        }
-    }
-    for (const auto& c : impl_->clusters) {
-        if (c.ticks <= target_ticks && c.offset > jump) {
-            jump = c.offset;
-        }
-    }
-    impl_->pending.clear();
-    impl_->pending_cursor = 0;
-    impl_->in_cluster = false;
-    impl_->next_segment_offset = jump;
-    impl_->video_frame_cursor_valid = (jump == impl_->file.first_cluster_offset);
-    if (impl_->video_frame_cursor_valid) {
-        impl_->video_frame_cursor = 0;
-    }
-    impl_->eof = false;
-    return {};
+    return impl_->seek_time_matroska(seconds);
 }
 
 Result<void> DemuxStream::seek_video_frame(std::size_t index) {
-    if (impl_->direct_memory) {
-        if (index >= impl_->file.frames.size()) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "the video has " + std::to_string(impl_->file.frames.size()) +
-                                  " frames, not " + std::to_string(index + 1));
-        }
-        std::size_t key = index;
-        while (key > 0 && !impl_->file.frames[key].key) {
-            --key;
-        }
-        impl_->mem_video_cursor = key;
-        impl_->eof = false;
-        return {};
-    }
     if (impl_->file.container == VideoFile::Container::Ivf) {
         return impl_->seek_video_frame_ivf(index);
     }
@@ -2094,7 +2491,56 @@ Result<void> DemuxStream::seek_audio_time(std::size_t track_index, double second
         impl_->eof = true;
         return {};
     }
-    return impl_->seek_audio_time_matroska(track_index, std::max(0.0, seconds));
+    const double clamped = std::max(0.0, seconds);
+    if (clamped <= 0.0) {
+        return impl_->seek_cluster(impl_->file.first_cluster_offset, 0, true);
+    }
+    const auto target_ticks = static_cast<std::int64_t>(std::floor(
+        clamped * (detail::kNanoseconds / static_cast<double>(impl_->timestamp_scale)) + 1e-9));
+    std::uint64_t start_cluster = impl_->file.first_cluster_offset;
+    for (const auto& c : impl_->clusters) {
+        if (c.has_ticks && c.ticks <= target_ticks && c.offset > start_cluster) {
+            start_cluster = c.offset;
+        }
+    }
+    if (auto sc = impl_->seek_cluster(start_cluster, 0, false); !sc) {
+        return sc.error();
+    }
+    bool have_best = false;
+    detail::StreamPacketCursor best{};
+    std::int64_t best_ticks = std::numeric_limits<std::int64_t>::min();
+    bool past = false;
+    while (!past) {
+        if (impl_->pending_cursor >= impl_->pending.size()) {
+            auto filled = impl_->fill_next_block_headers();
+            if (!filled) {
+                return filled.error();
+            }
+            if (!filled.value()) {
+                break;
+            }
+        }
+        while (impl_->pending_cursor < impl_->pending.size()) {
+            const SubPacket& sub = impl_->pending[impl_->pending_cursor];
+            if (!sub.is_video && sub.track_index == track_index) {
+                if (sub.pts_ticks <= target_ticks) {
+                    if (!have_best || sub.pts_ticks > best_ticks) {
+                        have_best = true;
+                        best = impl_->cursor_for_sub(sub, 0, false);
+                        best_ticks = sub.pts_ticks;
+                    }
+                } else {
+                    past = true;
+                    break;
+                }
+            }
+            ++impl_->pending_cursor;
+        }
+    }
+    if (have_best) {
+        return impl_->restore_cursor(best);
+    }
+    return impl_->seek_cluster(impl_->file.first_cluster_offset, 0, true);
 }
 
 Result<VideoFile> probe_stream(std::unique_ptr<platform::ReadStream> stream,
@@ -2107,172 +2553,727 @@ Result<VideoFile> probe_stream(std::unique_ptr<platform::ReadStream> stream,
     }
     VideoFile file = demux.value()->header();
     file.stream_index = std::make_shared<VideoFile::StreamIndex>();
+    if (file.has_first_pts) {
+        file.stream_index->has_first_video = true;
+        file.stream_index->first_video_pts_ticks = file.first_pts_ticks;
+        file.stream_index->first_video_pts_raw =
+            static_cast<std::uint64_t>(file.first_pts_ticks >= 0 ? file.first_pts_ticks : 0);
+    }
+    file.stream_index->clusters = detail::DemuxInternals::impl(*demux.value()).clusters;
+    file.stream_index->update_cached_locked();
     return file;
-}
-
-namespace detail {
-
-Result<std::vector<StreamFrameEntry>> scan_matroska_video_index(const VideoFile& video) {
-    auto demux = DemuxStream::open(video);
-    if (!demux) {
-        return demux.error();
-    }
-    DemuxPacket packet;
-    std::vector<StreamFrameEntry> entries;
-    while (true) {
-        auto next = demux.value()->read_next_packet(packet, PacketFilter::VideoOnly);
-        if (!next) {
-            return next.error();
-        }
-        if (!next.value()) {
-            break;
-        }
-        entries.push_back(StreamFrameEntry{.pts = packet.pts, .key = packet.key});
-    }
-    if (entries.empty()) {
-        return make_error(ErrorCode::InvalidArgument, "the file's video track has no frames");
-    }
-    return entries;
-}
-
-Result<double> scan_matroska_audio_duration(const VideoFile& video, std::size_t track_index) {
-    if (track_index >= video.audio.size()) {
-        return 0.0;
-    }
-    const AudioTrack& track = video.audio[track_index];
-    auto demux = DemuxStream::open(video);
-    if (!demux) {
-        return demux.error();
-    }
-    DemuxPacket packet;
-    if (track.codec == AudioTrack::Codec::Pcm || track.codec == AudioTrack::Codec::Float) {
-        const auto bps = static_cast<std::size_t>(track.bits / 8);
-        const auto frame_bytes = bps * static_cast<std::size_t>(track.channels);
-        if (frame_bytes == 0 || track.sample_rate <= 0) {
-            return 0.0;
-        }
-        std::uint64_t total_frames = 0;
-        while (true) {
-            auto next =
-                demux.value()->read_next_packet(packet, PacketFilter::AudioOnly, track_index);
-            if (!next) {
-                return next.error();
-            }
-            if (!next.value()) {
-                break;
-            }
-            total_frames += packet.data.size() / frame_bytes;
-        }
-        return static_cast<double>(total_frames) / static_cast<double>(track.sample_rate);
-    }
-    if (track.codec == AudioTrack::Codec::Opus) {
-        std::int64_t total_samples = 0;
-        while (true) {
-            auto next =
-                demux.value()->read_next_packet(packet, PacketFilter::AudioOnly, track_index);
-            if (!next) {
-                return next.error();
-            }
-            if (!next.value()) {
-                break;
-            }
-            const int pkt_samples = opus_packet_samples(packet.data);
-            const auto padding = static_cast<std::int64_t>(
-                ((packet.discard_padding * 48000) + 500000000) / 1000000000);
-            const std::int64_t kept = std::max<std::int64_t>(
-                0, pkt_samples - std::min<std::int64_t>(padding, pkt_samples));
-            total_samples += kept;
-        }
-        const std::int64_t after_skip = std::max<std::int64_t>(0, total_samples - track.pre_skip);
-        return static_cast<double>(after_skip) / 48000.0;
-    }
-    return 0.0;
-}
-
 }
 
 namespace {
 
-Result<std::vector<detail::StreamFrameEntry>> scan_ivf_video_index(const VideoFile& video) {
-    auto stream = video.open_stream ? video.open_stream()
-                                    : Result<std::unique_ptr<platform::ReadStream>>(make_error(
-                                          ErrorCode::InvalidArgument, "the video has no stream"));
-    if (!stream) {
-        return stream.error();
-    }
-    BufferedSource src(std::move(stream).value());
-    if (src.size() < kIvfHeaderSize) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "not an IVF file: it doesn't start with DKIF");
-    }
-    std::array<std::uint8_t, kIvfHeaderSize> hdr{};
-    if (!src.seek(0) || !src.read_bytes(hdr) || std::memcmp(hdr.data(), "DKIF", 4) != 0) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "not an IVF file: it doesn't start with DKIF");
-    }
-    const std::uint32_t header_size = read_u16_le(hdr, 6);
-    std::uint64_t offset = std::max<std::uint64_t>(header_size, kIvfHeaderSize);
-    std::vector<detail::StreamFrameEntry> entries;
-    while (offset + kIvfFrameHeaderSize <= src.size()) {
-        if (!src.seek(offset)) {
-            break;
-        }
-        std::array<std::uint8_t, kIvfFrameHeaderSize> fhdr{};
-        if (!src.read_bytes(fhdr)) {
-            break;
-        }
-        const std::uint32_t frame_size = read_u32_le(fhdr, 0);
-        const std::uint64_t pts = read_u64_le(fhdr, 4);
-        const std::uint64_t payload_offset = offset + kIvfFrameHeaderSize;
-        if (frame_size > src.size() - payload_offset) {
-            return make_error(ErrorCode::InvalidArgument, "frame " +
-                                                              std::to_string(entries.size()) +
-                                                              " of the IVF file runs past its end");
-        }
-        const bool key = probe_is_key_frame(src, payload_offset, frame_size);
-        entries.push_back(detail::StreamFrameEntry{.pts = pts, .key = key});
-        offset = payload_offset + frame_size;
-    }
-    if (entries.empty()) {
-        return make_error(ErrorCode::InvalidArgument, "the IVF file has no frames");
-    }
-    return entries;
-}
-
-void ensure_stream_index(const VideoFile& video) {
+Result<void> scan_video_index_range(const VideoFile& video, std::optional<std::size_t> target_index,
+                                    std::optional<double> target_seconds, bool to_eof,
+                                    DecodeCancel cancel) {
     if (!video.stream_index || !video.is_streamed() ||
         (video.container != VideoFile::Container::Matroska &&
          video.container != VideoFile::Container::Ivf)) {
-        return;
+        return {};
     }
+    if (cancel.cancelled()) {
+        return make_error(ErrorCode::Conflict, "decode cancelled");
+    }
+
+    struct Snapshot {
+        bool complete = false;
+        std::optional<Error> error;
+        std::size_t scanned_frames = 0;
+        std::uint64_t next_offset = 0;
+        bool has_last_pts = false;
+        std::int64_t last_pts_ticks = 0;
+        std::uint64_t last_pts_raw = 0;
+        std::uint64_t first_pts_raw = 0;
+        std::int64_t first_pts_ticks = 0;
+        bool has_first_video = false;
+    } snap;
+
+    auto satisfied = [&](const VideoFile::StreamIndex& idx) -> bool {
+        if (idx.error.has_value() || idx.complete) {
+            return true;
+        }
+        if (to_eof) {
+            return false;
+        }
+        if (target_index.has_value() && idx.frames.size() > *target_index) {
+            return true;
+        }
+        if (target_seconds.has_value() && !idx.frames.empty() && video.rate > 0) {
+            if (*target_seconds <= 0.0 && !idx.frames.empty()) {
+                return idx.frames.size() >= 2;
+            }
+            const std::uint64_t start = idx.frames.front().pts;
+            const double last_t = static_cast<double>(idx.frames.back().pts - start) *
+                                  static_cast<double>(video.scale) /
+                                  static_cast<double>(video.rate);
+            if (last_t > *target_seconds) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    {
+        const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+        if (satisfied(*video.stream_index)) {
+            if (video.stream_index->error) {
+                return *video.stream_index->error;
+            }
+            return {};
+        }
+        snap.complete = video.stream_index->complete;
+        snap.error = video.stream_index->error;
+        snap.scanned_frames = video.stream_index->scanned_frames;
+        snap.next_offset = video.stream_index->scanned_next_offset;
+        snap.has_last_pts = video.stream_index->has_last_pts;
+        snap.last_pts_ticks = video.stream_index->last_pts_ticks;
+        snap.last_pts_raw = video.stream_index->last_pts_raw;
+        snap.has_first_video = video.stream_index->has_first_video;
+        snap.first_pts_ticks = video.stream_index->first_video_pts_ticks;
+        snap.first_pts_raw = video.stream_index->first_video_pts_raw;
+        if (!video.stream_index->ivf_record_offsets.empty()) {
+            snap.next_offset = video.stream_index->ivf_record_offsets.back();
+        }
+    }
+
+    if (cancel.cancelled()) {
+        return make_error(ErrorCode::Conflict, "decode cancelled");
+    }
+
+    if (!video.open_stream) {
+        return make_error(ErrorCode::InvalidArgument, "the video has no stream");
+    }
+    auto opened = video.open_stream();
+    if (!opened) {
+        const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+        video.stream_index->error = opened.error();
+        return opened.error();
+    }
+
+    std::vector<detail::StreamFrameEntry> new_frames;
+    std::vector<detail::StreamKeyframeEntry> new_keys;
+    std::vector<detail::StreamClusterAnchor> new_clusters;
+    std::vector<std::uint64_t> new_ivf_offsets;
+    bool hit_eof = false;
+    std::optional<Error> scan_error;
+    bool has_first_video = snap.has_first_video;
+    std::int64_t first_pts_ticks = snap.first_pts_ticks;
+    std::uint64_t first_pts_raw = snap.first_pts_raw;
+    bool has_last_pts = snap.has_last_pts;
+    std::int64_t last_pts_ticks = snap.last_pts_ticks;
+    std::uint64_t last_pts_raw = snap.last_pts_raw;
+    std::uint64_t next_offset_out = snap.next_offset;
+    const std::size_t base_frame_count = snap.scanned_frames;
+
+    if (video.container == VideoFile::Container::Ivf) {
+        BufferedSource src(std::move(opened).value(), kHeaderOnlyBufferSize);
+        std::uint64_t offset = 0;
+        if (src.size() < kIvfHeaderSize) {
+            scan_error = make_error(ErrorCode::InvalidArgument,
+                                    "not an IVF file: it doesn't start with DKIF");
+        } else {
+            std::array<std::uint8_t, kIvfHeaderSize> hdr{};
+            if (!src.seek(0) || !src.read_bytes(hdr) || std::memcmp(hdr.data(), "DKIF", 4) != 0) {
+                scan_error = src.has_io_error()
+                                 ? src.read_error(0)
+                                 : make_error(ErrorCode::InvalidArgument,
+                                              "not an IVF file: it doesn't start with DKIF");
+            } else {
+                const std::uint32_t header_size = read_u16_le(hdr, 6);
+                const std::uint64_t data_start =
+                    std::max<std::uint64_t>(header_size, kIvfHeaderSize);
+                if (base_frame_count == 0) {
+                    offset = data_start;
+                } else {
+                    const std::uint64_t last_rec = snap.next_offset;
+                    if (!src.seek(last_rec)) {
+                        scan_error = src.read_error(last_rec);
+                    } else {
+                        std::array<std::uint8_t, kIvfFrameHeaderSize> fhdr{};
+                        if (!src.read_bytes(fhdr)) {
+                            scan_error = src.read_error(last_rec);
+                        } else {
+                            offset = last_rec + kIvfFrameHeaderSize + read_u32_le(fhdr, 0);
+                        }
+                    }
+                }
+            }
+        }
+        std::size_t idx = base_frame_count;
+        while (!scan_error) {
+            if (cancel.cancelled()) {
+                return make_error(ErrorCode::Conflict, "decode cancelled");
+            }
+            if (offset + kIvfFrameHeaderSize > src.size()) {
+                if (idx == 0) {
+                    scan_error =
+                        make_error(ErrorCode::InvalidArgument, "the IVF file has no frames");
+                } else {
+                    hit_eof = true;
+                }
+                break;
+            }
+            if (!src.seek(offset)) {
+                scan_error = src.read_error(offset);
+                break;
+            }
+            std::array<std::uint8_t, kIvfFrameHeaderSize> fhdr{};
+            if (!src.read_bytes(fhdr)) {
+                scan_error = src.read_error(offset);
+                break;
+            }
+            const std::uint32_t frame_size = read_u32_le(fhdr, 0);
+            const std::uint64_t pts = read_u64_le(fhdr, 4);
+            const std::uint64_t payload_offset = offset + kIvfFrameHeaderSize;
+            if (frame_size > src.size() - payload_offset) {
+                scan_error = make_error(ErrorCode::InvalidArgument,
+                                        "frame " + std::to_string(idx) +
+                                            " of the IVF file runs past its end");
+                break;
+            }
+            if (has_last_pts && pts <= last_pts_raw) {
+                scan_error =
+                    make_error(ErrorCode::InvalidArgument,
+                               "frame " + std::to_string(idx) +
+                                   " of the IVF file doesn't come after the one before it");
+                break;
+            }
+            auto kp = probe_is_key_frame(src, payload_offset, frame_size);
+            if (!kp) {
+                scan_error = kp.error();
+                break;
+            }
+            if (idx == 0 && !kp.value()) {
+                scan_error = make_error(
+                    ErrorCode::InvalidArgument,
+                    "the IVF file's first frame isn't a key frame, so it can't be decoded");
+                break;
+            }
+            if (!has_first_video) {
+                has_first_video = true;
+                first_pts_raw = pts;
+                first_pts_ticks = static_cast<std::int64_t>(pts);
+            }
+            has_last_pts = true;
+            last_pts_raw = pts;
+            last_pts_ticks = static_cast<std::int64_t>(pts);
+            new_ivf_offsets.push_back(offset);
+            new_frames.push_back(detail::StreamFrameEntry{
+                .pts = pts, .pts_ticks = static_cast<std::int64_t>(pts), .key = kp.value()});
+            next_offset_out = payload_offset + frame_size;
+            offset = next_offset_out;
+            ++idx;
+
+            if (!to_eof) {
+                if (target_index.has_value() && idx > *target_index) {
+                    break;
+                }
+                if (target_seconds.has_value() && video.rate > 0) {
+                    if (*target_seconds <= 0.0 && idx >= 2) {
+                        break;
+                    }
+                    const double last_t = static_cast<double>(pts - first_pts_raw) *
+                                          static_cast<double>(video.scale) /
+                                          static_cast<double>(video.rate);
+                    if (last_t > *target_seconds) {
+                        break;
+                    }
+                }
+            }
+        }
+    } else {
+        auto impl = detail::DemuxInternals::make_impl(std::move(opened).value());
+        impl->src.set_refill_limit(kHeaderOnlyBufferSize);
+        if (auto ok = impl->open_matroska(); !ok) {
+            const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+            video.stream_index->error = ok.error();
+            return ok.error();
+        }
+        std::size_t idx = base_frame_count;
+        if (base_frame_count > 0 && snap.next_offset > 0) {
+            std::uint64_t start_cluster = impl->file.first_cluster_offset;
+            std::size_t start_vf = 0;
+            {
+                const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+                for (const auto& c : video.stream_index->clusters) {
+                    if (c.has_first_video && c.first_video_frame <= base_frame_count &&
+                        c.offset >= start_cluster) {
+                        start_cluster = c.offset;
+                        start_vf = c.first_video_frame;
+                    }
+                }
+            }
+            static_cast<void>(impl->seek_cluster(start_cluster, start_vf, true));
+            while (impl->video_frame_cursor < base_frame_count) {
+                if (cancel.cancelled()) {
+                    return make_error(ErrorCode::Conflict, "decode cancelled");
+                }
+                if (impl->pending_cursor >= impl->pending.size()) {
+                    auto filled = impl->fill_next_block_headers();
+                    if (!filled) {
+                        scan_error = filled.error();
+                        break;
+                    }
+                    if (!filled.value()) {
+                        hit_eof = true;
+                        break;
+                    }
+                }
+                while (impl->pending_cursor < impl->pending.size() &&
+                       impl->video_frame_cursor < base_frame_count) {
+                    if (impl->pending[impl->pending_cursor].is_video) {
+                        ++impl->video_frame_cursor;
+                    }
+                    ++impl->pending_cursor;
+                }
+            }
+        }
+        while (!scan_error && !hit_eof) {
+            if (cancel.cancelled()) {
+                return make_error(ErrorCode::Conflict, "decode cancelled");
+            }
+            if (impl->pending_cursor >= impl->pending.size()) {
+                auto filled = impl->fill_next_block_headers();
+                if (!filled) {
+                    scan_error = filled.error();
+                    break;
+                }
+                if (!filled.value()) {
+                    if (idx == 0) {
+                        scan_error = make_error(ErrorCode::InvalidArgument,
+                                                "the file's video track has no frames");
+                    } else {
+                        hit_eof = true;
+                    }
+                    break;
+                }
+            }
+            while (impl->pending_cursor < impl->pending.size()) {
+                if (cancel.cancelled()) {
+                    return make_error(ErrorCode::Conflict, "decode cancelled");
+                }
+                const SubPacket& sub = impl->pending[impl->pending_cursor++];
+                if (!sub.is_video) {
+                    continue;
+                }
+                if (!has_first_video) {
+                    has_first_video = true;
+                    first_pts_ticks = sub.pts_ticks;
+                    first_pts_raw = 0;
+                }
+                if (sub.pts_ticks < first_pts_ticks ||
+                    (has_last_pts && sub.pts_ticks < last_pts_ticks)) {
+                    scan_error = make_error(ErrorCode::InvalidArgument,
+                                            "frame " + std::to_string(idx) +
+                                                " of the file comes before the one before it");
+                    break;
+                }
+                auto kp = probe_is_key_frame(impl->src, sub.offset, sub.size);
+                if (!kp) {
+                    scan_error = kp.error();
+                    break;
+                }
+                if (idx == 0 && !kp.value()) {
+                    scan_error = make_error(
+                        ErrorCode::InvalidArgument,
+                        "the file's first frame isn't a key frame, so it can't be decoded");
+                    break;
+                }
+                const auto rel_pts = static_cast<std::uint64_t>(sub.pts_ticks - first_pts_ticks);
+                if (!impl->cluster_recorded_first_video) {
+                    impl->cluster_recorded_first_video = true;
+                    upsert_cluster_anchor(new_clusters, impl->cluster_offset, impl->cluster_ticks,
+                                          idx);
+                }
+                if (kp.value()) {
+                    new_keys.push_back(detail::StreamKeyframeEntry{
+                        .frame_index = idx,
+                        .pts = rel_pts,
+                        .pts_ticks = sub.pts_ticks,
+                        .cursor = impl->cursor_for_sub(sub, idx, true),
+                    });
+                }
+                has_last_pts = true;
+                last_pts_ticks = sub.pts_ticks;
+                last_pts_raw = rel_pts;
+                new_frames.push_back(detail::StreamFrameEntry{
+                    .pts = rel_pts, .pts_ticks = sub.pts_ticks, .key = kp.value()});
+                next_offset_out = sub.next_elem_offset;
+                ++idx;
+
+                if (!to_eof) {
+                    if (target_index.has_value() && idx > *target_index) {
+                        goto publish_results;
+                    }
+                    if (target_seconds.has_value() && video.rate > 0) {
+                        if (*target_seconds <= 0.0 && idx >= 2) {
+                            goto publish_results;
+                        }
+                        const double last_t = static_cast<double>(rel_pts) *
+                                              static_cast<double>(video.scale) /
+                                              static_cast<double>(video.rate);
+                        if (last_t > *target_seconds) {
+                            goto publish_results;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+publish_results: {
     const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
-    if (video.stream_index->loaded) {
-        return;
+    if (scan_error) {
+        if (!video.stream_index->error) {
+            video.stream_index->error = *scan_error;
+        }
+        return *video.stream_index->error;
     }
-    auto scanned = video.container == VideoFile::Container::Ivf
-                       ? scan_ivf_video_index(video)
-                       : detail::scan_matroska_video_index(video);
-    if (scanned) {
-        video.stream_index->frames = std::move(scanned).value();
+    if (video.stream_index->error) {
+        return *video.stream_index->error;
     }
-    video.stream_index->loaded = true;
+    if (video.stream_index->scanned_frames == base_frame_count && !new_frames.empty()) {
+        for (const auto& f : new_frames) {
+            video.stream_index->frames.push_back(f);
+        }
+        for (const auto& o : new_ivf_offsets) {
+            video.stream_index->ivf_record_offsets.push_back(o);
+        }
+        video.stream_index->scanned_frames = video.stream_index->frames.size();
+        video.stream_index->scanned_next_offset = next_offset_out;
+        video.stream_index->has_first_video = has_first_video;
+        video.stream_index->first_video_pts_ticks = first_pts_ticks;
+        video.stream_index->first_video_pts_raw = first_pts_raw;
+        video.stream_index->has_last_pts = has_last_pts;
+        video.stream_index->last_pts_ticks = last_pts_ticks;
+        video.stream_index->last_pts_raw = last_pts_raw;
+    } else if (base_frame_count + new_frames.size() > video.stream_index->scanned_frames) {
+        const std::size_t already = video.stream_index->scanned_frames - base_frame_count;
+        for (std::size_t i = already; i < new_frames.size(); ++i) {
+            video.stream_index->frames.push_back(new_frames[i]);
+        }
+        for (std::size_t i = already; i < new_ivf_offsets.size(); ++i) {
+            video.stream_index->ivf_record_offsets.push_back(new_ivf_offsets[i]);
+        }
+        video.stream_index->scanned_frames = video.stream_index->frames.size();
+        video.stream_index->scanned_next_offset = next_offset_out;
+        video.stream_index->has_first_video = has_first_video;
+        video.stream_index->first_video_pts_ticks = first_pts_ticks;
+        video.stream_index->first_video_pts_raw = first_pts_raw;
+        video.stream_index->has_last_pts = has_last_pts;
+        video.stream_index->last_pts_ticks = last_pts_ticks;
+        video.stream_index->last_pts_raw = last_pts_raw;
+    }
+    for (const auto& c : new_clusters) {
+        upsert_cluster_anchor(video.stream_index->clusters, c.offset,
+                              c.has_ticks ? std::optional<std::int64_t>(c.ticks) : std::nullopt,
+                              c.has_first_video ? std::optional<std::size_t>(c.first_video_frame)
+                                                : std::nullopt);
+    }
+    for (const auto& k : new_keys) {
+        upsert_keyframe(video.stream_index->keyframes, k);
+    }
+    if (hit_eof) {
+        video.stream_index->complete = true;
+    }
+    video.stream_index->update_cached_locked();
+}
+    return {};
 }
 
+}
+
+namespace detail {
+
+Result<std::size_t> ensure_video_index_through(const VideoFile& video, std::size_t target_index,
+                                               DecodeCancel cancel) {
+    if (!video.frames.empty()) {
+        if (target_index >= video.frames.size()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "the video has " + std::to_string(video.frames.size()) +
+                                  " frames, not " + std::to_string(target_index + 1));
+        }
+        return video.frames.size();
+    }
+    if (!video.stream_index || !video.is_streamed()) {
+        return std::size_t{0};
+    }
+    auto res = scan_video_index_range(video, target_index, std::nullopt, false, cancel);
+    if (!res) {
+        return res.error();
+    }
+    const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+    if (const auto& err = video.stream_index->error; err.has_value()) {
+        return err.value();
+    }
+    if (target_index >= video.stream_index->frames.size()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "the video has " + std::to_string(video.stream_index->frames.size()) +
+                              " frames, not " + std::to_string(target_index + 1));
+    }
+    return video.stream_index->frames.size();
+}
+
+Result<std::size_t> ensure_video_index_to_eof(const VideoFile& video, DecodeCancel cancel) {
+    if (!video.frames.empty()) {
+        return video.frames.size();
+    }
+    if (!video.stream_index || !video.is_streamed()) {
+        return std::size_t{0};
+    }
+    auto res = scan_video_index_range(video, std::nullopt, std::nullopt, true, cancel);
+    if (!res) {
+        return res.error();
+    }
+    const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+    if (const auto& err = video.stream_index->error; err.has_value()) {
+        return err.value();
+    }
+    return video.stream_index->frames.size();
+}
+
+std::optional<std::size_t> known_video_frame_count(const VideoFile& video) noexcept {
+    if (!video.frames.empty()) {
+        return video.frames.size();
+    }
+    if (!video.stream_index || !video.is_streamed()) {
+        return std::nullopt;
+    }
+    if (video.stream_index->cached_complete.load(std::memory_order_acquire)) {
+        return video.stream_index->cached_frame_count.load(std::memory_order_acquire);
+    }
+    return std::nullopt;
+}
+
+Result<std::size_t> resolve_video_key_start(const VideoFile& video, std::size_t target_index,
+                                            DecodeCancel cancel) {
+    if (!video.frames.empty()) {
+        std::size_t key = std::min(target_index, video.frames.size() - 1);
+        while (key > 0 && !video.frames[key].key) {
+            --key;
+        }
+        return key;
+    }
+    if (!video.stream_index || !video.is_streamed()) {
+        return std::size_t{0};
+    }
+    auto res = ensure_video_index_through(video, target_index, cancel);
+    if (!res) {
+        return res.error();
+    }
+    const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+    std::size_t key = target_index;
+    while (key > 0 && key < video.stream_index->frames.size() &&
+           !video.stream_index->frames[key].key) {
+        --key;
+    }
+    return key;
+}
+
+std::optional<Error> video_index_error(const VideoFile& video) {
+    if (!video.stream_index) {
+        return std::nullopt;
+    }
+    const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+    return video.stream_index->error;
+}
+
+std::optional<double> cached_audio_duration(const VideoFile& video,
+                                            std::size_t track_index) noexcept {
+    if (!video.stream_index) {
+        return std::nullopt;
+    }
+    const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+    if (track_index < video.stream_index->audio.size() &&
+        video.stream_index->audio[track_index].complete) {
+        return video.stream_index->audio[track_index].duration;
+    }
+    return std::nullopt;
+}
+
+Result<StreamAudioIndex> ensure_audio_index(const VideoFile& video, std::size_t track_index) {
+    if (track_index >= video.audio.size()) {
+        return make_error(ErrorCode::InvalidArgument, "audio track index out of range");
+    }
+    if (video.stream_index) {
+        const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+        if (track_index < video.stream_index->audio.size()) {
+            const auto& cached = video.stream_index->audio[track_index];
+            if (cached.error) {
+                return *cached.error;
+            }
+            if (cached.complete) {
+                return cached;
+            }
+        }
+    }
+
+    const AudioTrack& track = video.audio[track_index];
+    StreamAudioIndex built;
+    if (video.container == VideoFile::Container::Ivf) {
+        built.complete = true;
+        return built;
+    }
+
+    auto demux_res = DemuxStream::open(video);
+    if (!demux_res) {
+        if (video.stream_index) {
+            const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+            if (video.stream_index->audio.size() <= track_index) {
+                video.stream_index->audio.resize(track_index + 1);
+            }
+            video.stream_index->audio[track_index].error = demux_res.error();
+        }
+        return demux_res.error();
+    }
+    auto& impl = detail::DemuxInternals::impl(*demux_res.value());
+    impl.src.set_refill_limit(kHeaderOnlyBufferSize);
+    const bool is_opus = track.codec == AudioTrack::Codec::Opus;
+    const bool is_pcm =
+        track.codec == AudioTrack::Codec::Pcm || track.codec == AudioTrack::Codec::Float;
+    const std::size_t frame_bytes = is_pcm
+                                        ? (static_cast<std::size_t>(std::max(0, track.bits) / 8) *
+                                           static_cast<std::size_t>(std::max(0, track.channels)))
+                                        : 0;
+    const auto pre_skip = static_cast<std::uint64_t>(std::max<std::int64_t>(0, track.pre_skip));
+    const std::uint64_t stride = is_opus ? kOpusAnchorStrideSamples : kPcmAnchorStrideFrames;
+
+    std::uint64_t raw_samples = 0;
+    std::uint64_t pkt_index = 0;
+    std::uint64_t last_anchor_raw = 0;
+    bool have_first = false;
+    std::uint64_t last_cluster = 0;
+
+    for (;;) {
+        if (impl.pending_cursor >= impl.pending.size()) {
+            auto filled = impl.fill_next_block_headers();
+            if (!filled) {
+                if (video.stream_index) {
+                    const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+                    if (video.stream_index->audio.size() <= track_index) {
+                        video.stream_index->audio.resize(track_index + 1);
+                    }
+                    video.stream_index->audio[track_index].error = filled.error();
+                }
+                return filled.error();
+            }
+            if (!filled.value()) {
+                break;
+            }
+        }
+        while (impl.pending_cursor < impl.pending.size()) {
+            const SubPacket& sub = impl.pending[impl.pending_cursor++];
+            if (sub.is_video || sub.track_index != track_index) {
+                continue;
+            }
+            std::uint64_t out_before = raw_samples;
+            if (is_opus) {
+                out_before = raw_samples > pre_skip ? raw_samples - pre_skip : 0;
+            }
+            if (!have_first || impl.cluster_offset != last_cluster ||
+                (raw_samples - last_anchor_raw) >= stride) {
+                have_first = true;
+                last_cluster = impl.cluster_offset;
+                last_anchor_raw = raw_samples;
+                built.anchors.push_back(StreamAudioAnchor{
+                    .raw_sample_ordinal = raw_samples,
+                    .out_sample_ordinal = out_before,
+                    .packet_index = pkt_index,
+                    .pts_ticks = sub.pts_ticks,
+                    .cursor = impl.cursor_for_sub(sub, 0, false),
+                });
+            }
+            if (is_opus) {
+                auto pkt_samples_res = probe_opus_packet_samples(impl.src, sub.offset, sub.size);
+                if (!pkt_samples_res) {
+                    if (video.stream_index) {
+                        const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+                        if (video.stream_index->audio.size() <= track_index) {
+                            video.stream_index->audio.resize(track_index + 1);
+                        }
+                        video.stream_index->audio[track_index].error = pkt_samples_res.error();
+                    }
+                    return pkt_samples_res.error();
+                }
+                const int pkt_samples = pkt_samples_res.value();
+                if (sub.size > 0 && pkt_samples == 0) {
+                    Error err = make_error(ErrorCode::InvalidArgument,
+                                           "the video's Opus packet " + std::to_string(pkt_index) +
+                                               " has an invalid header");
+                    if (video.stream_index) {
+                        const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+                        if (video.stream_index->audio.size() <= track_index) {
+                            video.stream_index->audio.resize(track_index + 1);
+                        }
+                        video.stream_index->audio[track_index].error = err;
+                    }
+                    return err;
+                }
+                const auto padding = static_cast<std::int64_t>(
+                    ((sub.discard_padding * 48000) + 500000000) / 1000000000);
+                const auto kept = static_cast<std::uint64_t>(std::max<std::int64_t>(
+                    0, pkt_samples - std::min<std::int64_t>(padding, pkt_samples)));
+                raw_samples += kept;
+            } else if (is_pcm && frame_bytes > 0) {
+                raw_samples += sub.size / frame_bytes;
+            }
+            ++pkt_index;
+        }
+    }
+
+    built.raw_samples = raw_samples;
+    if (is_opus) {
+        built.total_frames = raw_samples > pre_skip ? raw_samples - pre_skip : 0;
+        built.duration = static_cast<double>(built.total_frames) / 48000.0;
+    } else if (is_pcm && track.sample_rate > 0) {
+        built.total_frames = raw_samples;
+        built.duration =
+            static_cast<double>(built.total_frames) / static_cast<double>(track.sample_rate);
+    }
+    built.complete = true;
+
+    if (video.stream_index) {
+        const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+        if (video.stream_index->audio.size() <= track_index) {
+            video.stream_index->audio.resize(track_index + 1);
+        }
+        video.stream_index->audio[track_index] = built;
+        video.stream_index->update_cached_locked();
+    }
+    return built;
+}
+
+Result<void> demux_restore_cursor(DemuxStream& demux, const StreamPacketCursor& cursor) {
+    return DemuxInternals::impl(demux).restore_cursor(cursor);
+}
+
+Result<void> demux_seek_cluster(DemuxStream& demux, std::uint64_t cluster_offset,
+                                std::size_t video_frame_index, bool video_frame_index_valid) {
+    return DemuxInternals::impl(demux).seek_cluster(cluster_offset, video_frame_index,
+                                                    video_frame_index_valid);
+}
+
+}
+
+std::size_t VideoFile::index_bytes() const noexcept {
+    return stream_index ? stream_index->cached_bytes.load(std::memory_order_relaxed) : 0;
 }
 
 std::size_t VideoFile::total_frames() const {
     if (!frames.empty()) {
         return frames.size();
     }
-    if (container == Container::Ivf) {
-        return frame_count;
-    }
     if (stream_index && is_streamed()) {
-        ensure_stream_index(*this);
-        const std::lock_guard<std::mutex> lock(stream_index->mutex);
-        return stream_index->frames.size();
+        auto res = detail::ensure_video_index_to_eof(*this);
+        if (!res) {
+            return 0;
+        }
+        return res.value();
     }
-    return 0;
+    return frame_count;
 }
 
 bool VideoFile::is_key_frame_at(std::size_t index) const {
@@ -2280,7 +3281,10 @@ bool VideoFile::is_key_frame_at(std::size_t index) const {
         return index < frames.size() && frames[index].key;
     }
     if (stream_index && is_streamed()) {
-        ensure_stream_index(*this);
+        auto res = detail::ensure_video_index_through(*this, index);
+        if (!res) {
+            return false;
+        }
         const std::lock_guard<std::mutex> lock(stream_index->mutex);
         return index < stream_index->frames.size() && stream_index->frames[index].key;
     }
@@ -2296,15 +3300,8 @@ double VideoFile::frame_time(std::size_t index) const {
         const std::uint64_t pts = frames[std::min(index, frames.size() - 1)].pts;
         return static_cast<double>(pts - start) * scale / rate;
     }
-    if (container == Container::Ivf) {
-        if (rate == 0 || frame_count == 0) {
-            return 0.0;
-        }
-        const std::size_t clamped = std::min(index, frame_count - 1);
-        return static_cast<double>(clamped) * scale / rate;
-    }
     if (stream_index && is_streamed() && rate > 0) {
-        ensure_stream_index(*this);
+        static_cast<void>(scan_video_index_range(*this, index, std::nullopt, false, {}));
         const std::lock_guard<std::mutex> lock(stream_index->mutex);
         if (stream_index->frames.empty()) {
             return 0.0;
@@ -2330,14 +3327,11 @@ double VideoFile::length() const {
         const std::uint64_t end = last + std::max<std::uint64_t>(last - before, 1);
         return static_cast<double>(end - frames.front().pts) * scale / rate;
     }
-    if (container == Container::Ivf) {
-        if (rate == 0 || frame_count == 0) {
+    if (stream_index && is_streamed() && rate > 0) {
+        auto res = detail::ensure_video_index_to_eof(*this);
+        if (!res) {
             return 0.0;
         }
-        return static_cast<double>(frame_count) * scale / rate;
-    }
-    if (stream_index && is_streamed() && rate > 0) {
-        ensure_stream_index(*this);
         const std::lock_guard<std::mutex> lock(stream_index->mutex);
         if (stream_index->frames.empty()) {
             return 0.0;
@@ -2363,16 +3357,9 @@ std::size_t VideoFile::frame_at(double seconds) const {
         }
         return found;
     }
-    if (container == Container::Ivf) {
-        if (rate == 0 || scale == 0 || frame_count == 0 || seconds <= 0.0) {
-            return 0;
-        }
-        const auto idx = static_cast<std::size_t>(
-            std::floor(seconds * static_cast<double>(rate) / static_cast<double>(scale)));
-        return std::min(idx, frame_count - 1);
-    }
     if (stream_index && is_streamed() && rate > 0) {
-        ensure_stream_index(*this);
+        static_cast<void>(
+            scan_video_index_range(*this, std::nullopt, std::max(0.0, seconds), false, {}));
         const std::lock_guard<std::mutex> lock(stream_index->mutex);
         const auto& entries = stream_index->frames;
         if (entries.empty()) {
