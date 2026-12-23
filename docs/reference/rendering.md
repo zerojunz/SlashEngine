@@ -976,11 +976,16 @@ camera's draw then leaves out the clusters out of view, facing away (`Cluster::c
 `meshopt_computeClusterBounds`) or occluded (`cluster_culled`, `cull_clusters`), drawing the rest
 as a second mesh and the whole cut into shadow maps (`Draw::shadow_mesh`), except where rays,
 SDFGI or path tracing need every cluster (`set_cluster_culling`); `culled` counts them. With
-project.json's `rendering.virtual_geometry.streaming_pool_kb`, each surface's hierarchy is a page
-file (`write_cluster_pages`, `slash/scene3d/cluster_streaming.hpp`) whose groups' pages a
+project.json's `rendering.virtual_geometry.streaming_pool_kb`, each surface's hierarchy is a
+compressed `SLCP` v2 page file (`write_cluster_pages(hierarchy, vertices)`,
+`slash/scene3d/cluster_streaming.hpp`, lossless meshoptimizer vertex and index codecs with
+per-cluster local vertices; v1 index-only files remain readable) whose groups' pages a
 `ClusterStreamer` loads as cuts ask for them, coarser groups first, and drops least recently used
-for room; `select` cuts from what is loaded, counting missing groups as fine enough, so cuts stay
-crack-free (`stream_clusters` updates them after the camera's cuts; `pages`, `pending_pages`).
+for room (freeing both vertices and indices, tracking decoded `resident_bytes` and
+`compressed_bytes`, and dropping the full-surface vertex buffer in `scene3d::Renderer` once opened);
+`select` cuts from what is loaded, counting missing groups as fine enough, so cuts stay
+crack-free (`cluster_geometry` assembles paged cuts, and `stream_clusters` updates them after the
+camera's cuts; `pages`, `pending_pages`).
 `examples/cluster-streaming` streams a moon in. `examples/virtualized-geometry` cuts moons near
 and far.
 

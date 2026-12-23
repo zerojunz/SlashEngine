@@ -164,8 +164,22 @@ turns it on with `streaming_pool_kb`, the kilobytes each surface may keep, and
 
 - **Page files.** The hierarchy is written as a page file: a 16-byte header (`SLCP`, the
   version, the index's size and the group count), an index of every cluster's and group's
-  bounds, errors, cone and links, then a page per group holding its clusters' indices, all
-  little-endian. The index stays loaded; pages load and drop.
+  bounds, errors, cone, counts and links, then a page per group, all little-endian. Version 2
+  (current) remaps each cluster to compact local vertices (`0..vertex_count-1`) in deterministic
+  first-use order and compresses both vertices (`meshopt_encodeVertexBufferLevel`, level 2,
+  version 1; bit-exact lossless for `Vertex3D`) and triangle indices (`meshopt_encodeIndexBuffer`,
+  which may cyclically rotate each triangle while preserving winding). Each v2 page records both
+  compressed `bytes` and decoded resident `decoded_bytes`. Readers remain backward-compatible with
+  index-only version 1 files (`ClusterPageIndex::version == 1`, `ClusterStreamer::paged_vertices()
+  == false`), rejecting invalid versions, truncated headers/indexes/pages, overflows, overlapping
+  offsets, duplicate or missing cluster membership, invalid links, inconsistent sizes, decode
+  errors, and any decoded index `>= vertex_count`. The index stays loaded; pages load and drop.
+- **Vertex paging.** When streaming is enabled in `scene3d::Renderer`, the surface encodes v2
+  pages and drops its full-surface vertex array once `ClusterStreamer::open` succeeds. On cut
+  changes, only the resident cut's vertices and remapped local indices are assembled into the
+  device mesh (`cluster_geometry`); on visibility-only changes within an unchanged cut, the
+  renderer reuses the cut's vertex buffer and calls `update_mesh_indices` for the visible slice.
+  Evicting a page frees both `Cluster::vertices` and `Cluster::indices` via `.swap(...)`.
 - **Cuts from what is loaded.** A view's cut counts a group whose page isn't loaded as fine
   enough, so the coarser clusters made from it are drawn in its place. A group loads only after
   the groups its clusters were simplified into, and drops only when no finer group that needs it
@@ -175,8 +189,10 @@ turns it on with `streaming_pool_kb`, the kilobytes each surface may keep, and
   (largest projected error) first. After the frame's cuts, each surface loads up to
   `max_page_loads_per_frame` of them, coarser groups first; the next frame's cut draws them.
 - **The pool.** A page that doesn't fit drops the page no cut used for longest, the finest first
-  among those. Pages the current cut uses are never dropped, so a pool too small for a view's cut
-  stops loading and leaves the rest asked for, until the camera moves on.
+  among those, freeing both its vertex and index buffers. Pool accounting tracks decoded resident
+  bytes (`stats().resident_bytes`) alongside compressed bytes (`stats().compressed_bytes`). Pages
+  the current cut uses are never dropped, so a pool too small for a view's cut stops loading and
+  leaves the rest asked for, until the camera moves on.
 - [`frame.capture`](commands.md#framecapture)'s `drawn` counts the pages loaded as `pages` and
   those asked for and not loaded as `pending_pages`. Captures keep their renderer, so each
   capture loads more, as frames of a game do.
@@ -208,10 +224,11 @@ things the simple way:
 
 - **No software rasterizer** for triangles smaller than a pixel. They go to the hardware
   rasterizer like any other.
-- **Streaming reads from memory and runs on the CPU.** The page file is written in memory when a
-  surface first draws virtualized, standing in for one read from disk, and pages load on the CPU
-  between frames, a frame late, falling back to the CPU cut path. Nanite reads pages from disk
-  asynchronously with GPU feedback and installs compressed pages (including vertices) on the GPU.
+- **Streaming reads from memory and runs on the CPU.** The compressed `SLCP` v2 page file (including
+  per-cluster local vertices) is written in memory when a surface first draws virtualized, standing
+  in for one read from disk, and pages load on the CPU between frames, a frame late, falling back
+  to the CPU cut path. Nanite reads pages from disk asynchronously with GPU feedback and installs
+  compressed pages on the GPU.
 - **A full pool doesn't trade pages.** When a view's cut doesn't fit, the pages it already uses
   stay, even when a page it asks for would show more. Nanite gives the pool to the most visible
   pages.

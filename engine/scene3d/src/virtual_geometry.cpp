@@ -12,10 +12,22 @@
 #include <limits>
 #include <map>
 #include <meshoptimizer.h>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace slash::scene3d {
+
+static_assert(sizeof(render::Vertex3D) == 60);
+static_assert(sizeof(render::Vertex3D) % 4 == 0);
+static_assert(std::is_standard_layout_v<render::Vertex3D>);
+static_assert(std::is_trivially_copyable_v<render::Vertex3D>);
+static_assert(offsetof(render::Vertex3D, position) == 0);
+static_assert(offsetof(render::Vertex3D, normal) == 12);
+static_assert(offsetof(render::Vertex3D, tangent) == 24);
+static_assert(offsetof(render::Vertex3D, uv) == 40);
+static_assert(offsetof(render::Vertex3D, rgba) == 48);
+static_assert(offsetof(render::Vertex3D, uv2) == 52);
 
 namespace {
 
@@ -156,6 +168,7 @@ ClusterHierarchy build_cluster_hierarchy(const ModelSurface& surface,
                 const clodCluster& from = clusters[i]; // NOLINT(*-pointer-arithmetic)
                 made.clusters.push_back(static_cast<std::uint32_t>(hierarchy.clusters.size()));
                 hierarchy.clusters.push_back(Cluster{
+                    .vertices = {},
                     .indices = {from.indices, from.indices + from.index_count}, // NOLINT
                     .bounds = bounds_of(from.bounds),
                     .cone = {},
@@ -317,6 +330,29 @@ bool cluster_culled(const Cluster& cluster, const ClusterView& view,
     const ClusterCullParams params =
         prepare_culling_with_extent(cluster_mesh_extent(cluster), view, culling);
     return cluster_culled(cluster, params);
+}
+
+ClusterGeometry cluster_geometry(const ClusterHierarchy& hierarchy,
+                                 std::span<const std::uint32_t> clusters) {
+    ClusterGeometry out;
+    std::size_t total_vertices = 0;
+    std::size_t total_indices = 0;
+    for (const std::uint32_t c : clusters) {
+        const Cluster& cluster = hierarchy.clusters.at(c);
+        total_vertices += cluster.vertices.size();
+        total_indices += cluster.indices.size();
+    }
+    out.vertices.reserve(total_vertices);
+    out.indices.reserve(total_indices);
+    for (const std::uint32_t c : clusters) {
+        const Cluster& cluster = hierarchy.clusters.at(c);
+        const auto base = static_cast<std::uint32_t>(out.vertices.size());
+        out.vertices.insert(out.vertices.end(), cluster.vertices.begin(), cluster.vertices.end());
+        for (const std::uint32_t local_index : cluster.indices) {
+            out.indices.push_back(base + local_index);
+        }
+    }
+    return out;
 }
 
 std::vector<std::uint32_t> cluster_indices(const ClusterHierarchy& hierarchy,

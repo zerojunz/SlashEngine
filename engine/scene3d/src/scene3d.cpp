@@ -2533,8 +2533,33 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
                     prefix + std::to_string(part.mesh) + "/" + std::to_string(i);
                 Clustered& clustered = clustered_[key];
                 const bool streaming = cluster_streaming_.pool_bytes > 0;
+                const bool changed_mode =
+                    (clustered.hierarchy != nullptr || clustered.streamer != nullptr) &&
+                    streaming != (clustered.streamer != nullptr);
+                if (changed_mode) {
+                    for (auto& [cut_key, existing] : cuts_) {
+                        if (existing.clustered != key) {
+                            continue;
+                        }
+                        if (existing.id != render::MeshId::None) {
+                            device_->destroy_mesh(existing.id);
+                            existing.id = render::MeshId::None;
+                        }
+                        if (existing.seen_id != render::MeshId::None) {
+                            device_->destroy_mesh(existing.seen_id);
+                            existing.seen_id = render::MeshId::None;
+                        }
+                        existing.clusters.clear();
+                        existing.seen.clear();
+                        std::vector<render::Vertex3D>().swap(existing.vertices);
+                        existing.cluster_bases.clear();
+                        existing.triangles = 0;
+                        existing.seen_triangles = 0;
+                        existing.has_cut = false;
+                    }
+                }
                 if ((clustered.hierarchy == nullptr && clustered.streamer == nullptr) ||
-                    streaming != (clustered.streamer != nullptr)) {
+                    changed_mode) {
                     clustered.vertices = surface.vertices;
                     keep_clusters(clustered, entity, build_cluster_hierarchy(surface), streaming);
                 }
@@ -5613,31 +5638,98 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                             : select_clusters(*cl_it->second.hierarchy, sv);
                     if (cut_it->second.id == render::MeshId::None ||
                         chosen != cut_it->second.clusters) {
-                        const std::vector<std::uint32_t> indices =
-                            cluster_indices(cl_it->second.active(), chosen);
-                        if (indices.empty()) {
-                            cut_it->second.clusters = std::move(chosen);
-                            cut_it->second.triangles = 0;
-                            cut_it->second.has_cut = true;
-                            cut_it->second.last_gpu_view.reset();
-                            continue;
-                        }
-                        Result<void> made;
-                        if (cut_it->second.id == render::MeshId::None) {
-                            auto created = device_->create_mesh(cl_it->second.vertices, indices);
-                            if (created) {
-                                cut_it->second.id = created.value();
-                            } else {
-                                made = created.error();
+                        const bool paged = cl_it->second.streamer != nullptr &&
+                                           cl_it->second.streamer->paged_vertices();
+                        if (paged) {
+                            std::vector<render::Vertex3D> next_vertices;
+                            std::unordered_map<std::uint32_t, std::uint32_t> next_bases;
+                            std::vector<std::uint32_t> indices;
+                            const ClusterHierarchy& active = cl_it->second.active();
+                            std::size_t total_vertices = 0;
+                            std::size_t total_indices = 0;
+                            for (const std::uint32_t c : chosen) {
+                                const Cluster& cluster = active.clusters.at(c);
+                                total_vertices += cluster.vertices.size();
+                                total_indices += cluster.indices.size();
                             }
+                            next_vertices.reserve(total_vertices);
+                            next_bases.reserve(chosen.size());
+                            indices.reserve(total_indices);
+                            for (const std::uint32_t c : chosen) {
+                                const Cluster& cluster = active.clusters.at(c);
+                                const auto base = static_cast<std::uint32_t>(next_vertices.size());
+                                next_bases.emplace(c, base);
+                                next_vertices.insert(next_vertices.end(), cluster.vertices.begin(),
+                                                     cluster.vertices.end());
+                                for (const std::uint32_t local_idx : cluster.indices) {
+                                    indices.push_back(base + local_idx);
+                                }
+                            }
+                            if (indices.empty()) {
+                                if (cut_it->second.id != render::MeshId::None) {
+                                    device_->destroy_mesh(cut_it->second.id);
+                                    cut_it->second.id = render::MeshId::None;
+                                }
+                                if (cut_it->second.seen_id != render::MeshId::None) {
+                                    device_->destroy_mesh(cut_it->second.seen_id);
+                                    cut_it->second.seen_id = render::MeshId::None;
+                                }
+                                cut_it->second.clusters = std::move(chosen);
+                                std::vector<render::Vertex3D>().swap(cut_it->second.vertices);
+                                cut_it->second.cluster_bases.clear();
+                                cut_it->second.seen.clear();
+                                cut_it->second.seen_triangles = 0;
+                                cut_it->second.triangles = 0;
+                                cut_it->second.has_cut = true;
+                                cut_it->second.last_gpu_view.reset();
+                                continue;
+                            }
+                            auto created = device_->create_mesh(next_vertices, indices);
+                            if (!created) {
+                                return created.error();
+                            }
+                            if (cut_it->second.id != render::MeshId::None) {
+                                device_->destroy_mesh(cut_it->second.id);
+                            }
+                            if (cut_it->second.seen_id != render::MeshId::None) {
+                                device_->destroy_mesh(cut_it->second.seen_id);
+                                cut_it->second.seen_id = render::MeshId::None;
+                            }
+                            cut_it->second.id = created.value();
+                            cut_it->second.vertices = std::move(next_vertices);
+                            cut_it->second.cluster_bases = std::move(next_bases);
+                            cut_it->second.seen.clear();
+                            cut_it->second.seen_triangles = 0;
+                            cut_it->second.clusters = std::move(chosen);
+                            cut_it->second.triangles = indices.size() / 3;
                         } else {
-                            made = device_->update_mesh_indices(cut_it->second.id, indices);
+                            const std::vector<std::uint32_t> indices =
+                                cluster_indices(cl_it->second.active(), chosen);
+                            if (indices.empty()) {
+                                cut_it->second.clusters = std::move(chosen);
+                                cut_it->second.triangles = 0;
+                                cut_it->second.has_cut = true;
+                                cut_it->second.last_gpu_view.reset();
+                                continue;
+                            }
+                            Result<void> made;
+                            if (cut_it->second.id == render::MeshId::None) {
+                                auto created =
+                                    device_->create_mesh(cl_it->second.vertices, indices);
+                                if (created) {
+                                    cut_it->second.id = created.value();
+                                } else {
+                                    made = created.error();
+                                }
+                            } else {
+                                made = device_->update_mesh_indices(cut_it->second.id, indices);
+                            }
+                            if (!made) {
+                                return made;
+                            }
+                            cut_it->second.clusters = std::move(chosen);
+                            cut_it->second.triangles = indices.size() / 3;
                         }
-                        if (!made) {
-                            return made;
-                        }
-                        cut_it->second.clusters = std::move(chosen);
-                        cut_it->second.triangles = indices.size() / 3;
                     }
                     cut_it->second.has_cut = true;
                     cut_it->second.last_gpu_view.reset();
@@ -5798,12 +5890,13 @@ void Renderer::keep_clusters(Clustered& clustered, entt::entity entity, ClusterH
     clustered.streamer = nullptr;
     clustered.hierarchy = nullptr;
     if (streaming) {
-        auto file =
-            std::make_shared<const std::vector<std::uint8_t>>(write_cluster_pages(hierarchy));
+        auto file = std::make_shared<const std::vector<std::uint8_t>>(
+            write_cluster_pages(hierarchy, clustered.vertices));
         auto opened =
             ClusterStreamer::open(cluster_pages_in_memory(std::move(file)), cluster_streaming_);
         if (opened) {
             clustered.streamer = std::make_shared<ClusterStreamer>(std::move(opened).value());
+            std::vector<render::Vertex3D>().swap(clustered.vertices);
             return;
         }
         problems_.push_back({entity, std::string(kMeshField), opened.error().message});
@@ -5973,37 +6066,107 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
         return;
     }
     draw.cluster_mesh = render::ClusterMeshId::None;
+    const bool paged = clustered.streamer != nullptr && clustered.streamer->paged_vertices();
     std::vector<std::uint32_t> chosen = clustered.streamer != nullptr
                                             ? clustered.streamer->select(view)
                                             : select_clusters(*clustered.hierarchy, view);
     if (cut.id == render::MeshId::None || chosen != cut.clusters) {
-        const std::vector<std::uint32_t> indices = cluster_indices(clustered.active(), chosen);
-        if (indices.empty()) {
-            cut.clusters = std::move(chosen);
-            cut.triangles = 0;
-            cut.has_cut = true;
-            cut.last_gpu_view.reset();
-            draw.hidden = true;
-            return;
-        }
-        Result<void> made;
-        if (cut.id == render::MeshId::None) {
-            auto created = device_->create_mesh(clustered.vertices, indices);
+        if (paged) {
+            std::vector<render::Vertex3D> next_vertices;
+            std::unordered_map<std::uint32_t, std::uint32_t> next_bases;
+            std::vector<std::uint32_t> indices;
+            const ClusterHierarchy& active = clustered.active();
+            std::size_t total_vertices = 0;
+            std::size_t total_indices = 0;
+            for (const std::uint32_t c : chosen) {
+                const Cluster& cluster = active.clusters.at(c);
+                total_vertices += cluster.vertices.size();
+                total_indices += cluster.indices.size();
+            }
+            next_vertices.reserve(total_vertices);
+            next_bases.reserve(chosen.size());
+            indices.reserve(total_indices);
+            for (const std::uint32_t c : chosen) {
+                const Cluster& cluster = active.clusters.at(c);
+                const auto base = static_cast<std::uint32_t>(next_vertices.size());
+                next_bases.emplace(c, base);
+                next_vertices.insert(next_vertices.end(), cluster.vertices.begin(),
+                                     cluster.vertices.end());
+                for (const std::uint32_t local_idx : cluster.indices) {
+                    indices.push_back(base + local_idx);
+                }
+            }
+            if (indices.empty()) {
+                if (cut.id != render::MeshId::None) {
+                    device_->destroy_mesh(cut.id);
+                    cut.id = render::MeshId::None;
+                }
+                if (cut.seen_id != render::MeshId::None) {
+                    device_->destroy_mesh(cut.seen_id);
+                    cut.seen_id = render::MeshId::None;
+                }
+                cut.clusters = std::move(chosen);
+                std::vector<render::Vertex3D>().swap(cut.vertices);
+                cut.cluster_bases.clear();
+                cut.seen.clear();
+                cut.seen_triangles = 0;
+                cut.triangles = 0;
+                cut.has_cut = true;
+                cut.last_gpu_view.reset();
+                draw.hidden = true;
+                return;
+            }
+            auto created = device_->create_mesh(next_vertices, indices);
             if (created) {
+                if (cut.id != render::MeshId::None) {
+                    device_->destroy_mesh(cut.id);
+                }
+                if (cut.seen_id != render::MeshId::None) {
+                    device_->destroy_mesh(cut.seen_id);
+                    cut.seen_id = render::MeshId::None;
+                }
                 cut.id = created.value();
+                cut.vertices = std::move(next_vertices);
+                cut.cluster_bases = std::move(next_bases);
+                cut.seen.clear();
+                cut.seen_triangles = 0;
+                cut.clusters = std::move(chosen);
+                cut.triangles = indices.size() / 3;
+                cut.has_cut = true;
+                cut.last_gpu_view.reset();
             } else {
-                made = created.error();
+                problems_.push_back(
+                    {draw.entity, std::string(kMeshField), created.error().message});
             }
         } else {
-            made = device_->update_mesh_indices(cut.id, indices);
-        }
-        if (made) {
-            cut.clusters = std::move(chosen);
-            cut.triangles = indices.size() / 3;
-            cut.has_cut = true;
-            cut.last_gpu_view.reset();
-        } else {
-            problems_.push_back({draw.entity, std::string(kMeshField), made.error().message});
+            const std::vector<std::uint32_t> indices = cluster_indices(clustered.active(), chosen);
+            if (indices.empty()) {
+                cut.clusters = std::move(chosen);
+                cut.triangles = 0;
+                cut.has_cut = true;
+                cut.last_gpu_view.reset();
+                draw.hidden = true;
+                return;
+            }
+            Result<void> made;
+            if (cut.id == render::MeshId::None) {
+                auto created = device_->create_mesh(clustered.vertices, indices);
+                if (created) {
+                    cut.id = created.value();
+                } else {
+                    made = created.error();
+                }
+            } else {
+                made = device_->update_mesh_indices(cut.id, indices);
+            }
+            if (made) {
+                cut.clusters = std::move(chosen);
+                cut.triangles = indices.size() / 3;
+                cut.has_cut = true;
+                cut.last_gpu_view.reset();
+            } else {
+                problems_.push_back({draw.entity, std::string(kMeshField), made.error().message});
+            }
         }
     } else {
         cut.has_cut = true;
@@ -6085,10 +6248,27 @@ void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_vi
         return;
     }
     if (cut.seen_id == render::MeshId::None || seen != cut.seen) {
-        const std::vector<std::uint32_t> indices = cluster_indices(hierarchy, seen);
+        const Clustered& clustered = clustered_.at(cut.clustered);
+        const bool paged = clustered.streamer != nullptr && clustered.streamer->paged_vertices();
+        std::vector<std::uint32_t> indices;
+        if (paged) {
+            std::size_t total = 0;
+            for (const std::uint32_t c : seen) {
+                total += hierarchy.clusters.at(c).indices.size();
+            }
+            indices.reserve(total);
+            for (const std::uint32_t c : seen) {
+                const auto base = cut.cluster_bases.at(c);
+                for (const std::uint32_t local_idx : hierarchy.clusters.at(c).indices) {
+                    indices.push_back(base + local_idx);
+                }
+            }
+        } else {
+            indices = cluster_indices(hierarchy, seen);
+        }
         Result<void> made;
         if (cut.seen_id == render::MeshId::None) {
-            auto created = device_->create_mesh(clustered_.at(cut.clustered).vertices, indices);
+            auto created = device_->create_mesh(paged ? cut.vertices : clustered.vertices, indices);
             if (created) {
                 cut.seen_id = created.value();
             } else {

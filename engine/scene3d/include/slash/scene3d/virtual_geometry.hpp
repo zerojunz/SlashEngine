@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace slash::scene3d {
@@ -24,6 +25,7 @@ struct ClusterCone {
 };
 
 struct Cluster {
+    std::vector<render::Vertex3D> vertices;
     std::vector<std::uint32_t> indices;
     ClusterBounds bounds;
     ClusterCone cone;
@@ -86,6 +88,14 @@ struct ClusterCullParams {
 
 [[nodiscard]] bool cluster_culled(const Cluster& cluster, const ClusterView& view,
                                   const ClusterCulling& culling);
+
+struct ClusterGeometry {
+    std::vector<render::Vertex3D> vertices;
+    std::vector<std::uint32_t> indices;
+};
+
+[[nodiscard]] ClusterGeometry cluster_geometry(const ClusterHierarchy& hierarchy,
+                                               std::span<const std::uint32_t> clusters);
 
 [[nodiscard]] std::vector<std::uint32_t>
 cluster_indices(const ClusterHierarchy& hierarchy, const std::vector<std::uint32_t>& clusters);

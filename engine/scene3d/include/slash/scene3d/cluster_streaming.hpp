@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace slash::scene3d {
@@ -15,15 +16,22 @@ namespace slash::scene3d {
 struct ClusterPage {
     std::uint64_t offset = 0;
     std::uint32_t bytes = 0;
+    std::uint32_t decoded_bytes = 0;
 };
 
 struct ClusterPageIndex {
+    std::uint32_t version = 0;
     ClusterHierarchy hierarchy;
     std::vector<std::uint32_t> index_counts;
+    std::vector<std::uint32_t> vertex_counts;
+    std::vector<std::uint32_t> encoded_vertex_bytes;
+    std::vector<std::uint32_t> encoded_index_bytes;
     std::vector<ClusterPage> pages;
 };
 
 [[nodiscard]] std::vector<std::uint8_t> write_cluster_pages(const ClusterHierarchy& hierarchy);
+[[nodiscard]] std::vector<std::uint8_t>
+write_cluster_pages(const ClusterHierarchy& hierarchy, std::span<const render::Vertex3D> vertices);
 
 using ClusterPageReader =
     std::function<Result<std::vector<std::uint8_t>>(std::uint64_t offset, std::size_t bytes)>;
@@ -44,6 +52,7 @@ struct ClusterStreamingSettings {
 struct ClusterStreamingStats {
     std::size_t resident_pages = 0;
     std::size_t resident_bytes = 0;
+    std::size_t compressed_bytes = 0;
     std::size_t pending_pages = 0;
     std::size_t loads = 0;
     std::size_t evictions = 0;
@@ -61,6 +70,7 @@ public:
     void set_settings(const ClusterStreamingSettings& settings) { settings_ = settings; }
 
     [[nodiscard]] const ClusterHierarchy& hierarchy() const noexcept { return index_.hierarchy; }
+    [[nodiscard]] bool paged_vertices() const noexcept { return index_.version >= 2; }
     [[nodiscard]] bool resident(std::size_t group) const { return resident_.at(group) != 0; }
     [[nodiscard]] ClusterStreamingStats stats() const;
 

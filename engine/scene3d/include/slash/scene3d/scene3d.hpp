@@ -330,6 +330,8 @@ private:
         world::Affine3D place;
         Bounds box;
         std::vector<std::uint32_t> clusters;
+        std::vector<render::Vertex3D> vertices;
+        std::unordered_map<std::uint32_t, std::uint32_t> cluster_bases;
         std::size_t triangles = 0;
         render::MeshId id = render::MeshId::None;
         std::uint64_t used = 0;
