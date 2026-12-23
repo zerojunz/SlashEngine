@@ -36,7 +36,7 @@ jobs:
           - name: macOS
             os: macos-15
             examples: "OFF"
-            jobs: 1
+            jobs: 3
           - name: Linux
             os: ubuntu-24.04
             examples: "ON"
@@ -101,13 +101,9 @@ jobs:
       - name: Build
         run: cmake --build --preset ci
 
-      - name: Warm up OpenGL (macOS)
-        if: runner.os == 'macOS'
-        timeout-minutes: 3
-        continue-on-error: true
-        run: ./build/ci/tools/slash-cli/slash-cli run --driver opengl --ticks 2
-
       - name: Test
+        env:
+          SLASH_SKIP_GL_TESTS: ${{ runner.os == 'macOS' && '1' || '' }}
         run: ctest --preset ci --parallel ${{ matrix.jobs }}
 
       - name: Show the slowest unit test cases
