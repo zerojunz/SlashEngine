@@ -36,7 +36,7 @@ jobs:
           - name: macOS
             os: macos-15
             examples: "OFF"
-            jobs: 3
+            jobs: 1
           - name: Linux
             os: ubuntu-24.04
             examples: "ON"
@@ -49,7 +49,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Free disk space (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet
 
       - name: Cache fetched dependencies
@@ -93,7 +93,9 @@ jobs:
 
       - name: Configure
         run: >-
-          cmake --preset ci -DSLASH_BUILD_EXAMPLES=${{ matrix.examples }} ${{ env.CCACHE_CMAKE_ARGS }}
+          cmake --preset ci
+          -DSLASH_BUILD_EXAMPLES=${{ matrix.examples == 'ON' && github.event_name != 'pull_request' && 'ON' || 'OFF' }}
+          ${{ env.CCACHE_CMAKE_ARGS }}
           ${{ runner.os == 'Windows' && '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded' || '' }}
 
       - name: Build
