@@ -3600,3 +3600,126 @@ TEST_CASE("orthogonal camera selects depth-0 triangles for virtualized geometry"
         CHECK(hierarchy.clusters.at(c).depth == 0);
     }
 }
+
+TEST_CASE("enabling streaming during ray re-entry preserves previous GPU cut for probe") {
+    namespace render = slash::render;
+    std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    const auto lit_pixels = [](const render::Image& img) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4U) {
+            if (img.pixels[i] > 4U || img.pixels[i + 1U] > 4U || img.pixels[i + 2U] > 4U) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    const auto run_mode = [&](render::RenderDevice& device, std::string_view update_mode,
+                              std::uint64_t expected_second, std::uint64_t expected_third) {
+        auto components = std::make_shared<slash::world::ComponentRegistry>();
+        slash::world::register_builtin_components(*components);
+        slash::world::World world(*components);
+        slash::canvas::install(world, assets);
+        slash::ui::Settings ui;
+        ui.viewport = {96.0F, 96.0F};
+        slash::ui::set_settings(world, ui);
+
+        slash::canvas::Settings s = slash::canvas::settings(world);
+        s.mesh_lod_threshold = 1.0F;
+        s.ray_tracing.shadows = false;
+        s.reflection_atlas.reflection_size = 64;
+        s.cluster_streaming = {};
+        slash::canvas::set_settings(world, s);
+
+        const entt::entity camera = world.create("camera").value();
+        world.ecs().emplace<slash::world::Transform3D>(camera).position = {0.0F, 1.5F, 0.0F};
+        world.ecs().emplace<slash::world::Camera3D>(camera);
+        const entt::entity sun = world.create("sun").value();
+        world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+        auto& light = world.ecs().emplace<slash::world::SunLight3D>(sun);
+        light.light_energy = 2.0F;
+        light.shadow_enabled = true;
+        const entt::entity g1 = world.create("ground").value();
+        world.ecs().emplace<slash::world::Transform3D>(g1).position = {0.0F, -2.5F, -20.0F};
+        auto& m1 = world.ecs().emplace<slash::world::Model3D>(g1);
+        m1.mesh = "ground.gltf";
+        m1.virtualized = true;
+        const entt::entity g2 = world.create("ground2").value();
+        world.ecs().emplace<slash::world::Transform3D>(g2).position = {12.0F, -2.5F, -20.0F};
+        auto& m2 = world.ecs().emplace<slash::world::Model3D>(g2);
+        m2.mesh = "ground.gltf";
+        m2.virtualized = true;
+        const entt::entity probe_e = world.create("probe").value();
+        world.ecs().emplace<slash::world::Transform3D>(probe_e).position = {0.0F, 0.0F, -10.0F};
+        auto& probe = world.ecs().emplace<slash::world::ReflectionProbe>(probe_e);
+        probe.update_mode = std::string(update_mode);
+        probe.enable_shadows = true;
+        probe.size = {40.0F, 40.0F, 40.0F};
+
+        slash::canvas::CanvasRenderer renderer(device, assets);
+        auto target = device.create_texture({.width = 96, .height = 96, .render_target = true});
+        REQUIRE(target.ok());
+
+        const auto draw_once = [&](std::uint64_t expected_draws) {
+            slash::canvas::FrameContents contents;
+            slash::canvas::CanvasOptions opts;
+            opts.target = target.value();
+            opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            opts.pixel_width = 96;
+            opts.pixel_height = 96;
+            opts.contents = &contents;
+            const std::uint64_t before = device.stats().draws;
+            REQUIRE(renderer.draw(world, opts).ok());
+            const std::uint64_t delta = device.stats().draws - before;
+            CHECK(contents.problems.empty());
+            CHECK(delta == expected_draws);
+            auto img = device.read_texture(target.value());
+            REQUIRE(img.ok());
+            const std::size_t lit = lit_pixels(img.value());
+            CHECK(lit > 100U);
+            CHECK(lit < 96U * 96U);
+        };
+
+        CAPTURE(update_mode);
+        draw_once(device.backend() == render::Backend::Software ? 16U : 14U);
+        s.ray_tracing.shadows = true;
+        s.cluster_streaming = {.pool_bytes = 4U * 1024U * 1024U, .max_page_loads = 4U};
+        if (update_mode == "once") {
+            s.reflection_atlas.reflection_size = 128;
+        }
+        slash::canvas::set_settings(world, s);
+        draw_once(expected_second);
+        draw_once(expected_third);
+        device.destroy_texture(target.value());
+    };
+
+    bool saw_software = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        } else if (!device->ray_tracing()) {
+            continue;
+        }
+        run_mode(*device, "once", 14U, 2U);
+        run_mode(*device, "always", 14U, 14U);
+    }
+    CHECK(saw_software);
+}

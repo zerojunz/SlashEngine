@@ -5580,7 +5580,8 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                         continue;
                     }
                     const auto cl_it = clustered_.find(cut_it->second.clustered);
-                    if (cl_it == clustered_.end() || cl_it->second.hierarchy == nullptr) {
+                    if (cl_it == clustered_.end() ||
+                        (cl_it->second.hierarchy == nullptr && cl_it->second.streamer == nullptr)) {
                         cut_it->second.last_gpu_view.reset();
                         continue;
                     }
