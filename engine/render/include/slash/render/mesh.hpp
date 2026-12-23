@@ -33,6 +33,51 @@ struct Vertex3D {
 inline constexpr std::uint32_t kMaxMeshVertices = 1U << 24U;
 inline constexpr std::uint32_t kMaxMeshIndices = 1U << 26U;
 
+// NOLINTNEXTLINE(performance-enum-size)
+enum class ClusterMeshId : std::uint32_t { None = 0 };
+
+struct ClusterGroupDesc {
+    std::array<float, 3> center{};
+    float radius = 0.0F;
+    float error = 0.0F;
+};
+
+struct ClusterDesc {
+    std::uint32_t first_index = 0;
+    std::uint32_t index_count = 0;
+    std::array<float, 3> center{};
+    float radius = 0.0F;
+    std::array<float, 3> cone_apex{};
+    std::array<float, 3> cone_axis{};
+    float cone_cutoff = 1.0F;
+    std::int32_t refined = -1;
+    std::int32_t group = -1;
+};
+
+struct ClusterMeshDesc {
+    // NOLINTBEGIN(readability-redundant-member-init)
+    std::span<const Vertex3D> vertices{};
+    std::span<const std::uint32_t> indices{};
+    std::span<const ClusterGroupDesc> groups{};
+    std::span<const ClusterDesc> clusters{};
+    // NOLINTEND(readability-redundant-member-init)
+    std::array<float, 3> low{};
+    std::array<float, 3> high{};
+};
+
+struct ClusterDrawView {
+    std::array<float, 3> camera{};
+    float projection = 1.0F;
+    float height = 1080.0F;
+    float near = 0.05F;
+    float threshold = 1.0F;
+    float scale = 1.0F;
+    std::array<std::array<float, 4>, 6> planes{};
+    std::uint32_t plane_count = 0;
+    bool cull_back_faces = false;
+    bool enable_culling = false;
+};
+
 // A skin on the device (RenderDevice::create_skin). NOLINTNEXTLINE(performance-enum-size)
 enum class SkinId : std::uint32_t { None = 0 };
 

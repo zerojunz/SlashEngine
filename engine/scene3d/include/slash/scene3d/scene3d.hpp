@@ -235,7 +235,7 @@ public:
             render::DecalFilter decal_filter = render::DecalFilter::LinearMipmaps,
             const render::VolumetricFogSettings& volumetric_fog = {},
             float mesh_lod_threshold = 1.0F, const render::OcclusionCulling& occlusion = {},
-            const render::RayTracing3D& ray_tracing = {});
+            const render::RayTracing3D& ray_tracing = {}, bool path_traced = false);
     void set_particle_processes(ParticleProcessSource processes) {
         processes_ = std::move(processes);
     }
@@ -308,15 +308,18 @@ private:
         std::uint32_t lod = 0;
         std::string cut;
         render::MeshId shadow_mesh = render::MeshId::None;
+        render::ClusterMeshId cluster_mesh = render::ClusterMeshId::None;
+        render::ClusterDrawView cluster_view{};
         bool hidden = false;
     };
     void pick_lods(const Vec3& camera_position, const std::array<float, 16>& projection,
                    bool orthogonal, float width, float threshold_pixels, bool cut = true,
-                   const CameraView* culled = nullptr);
+                   const CameraView* culled = nullptr, bool allow_gpu_clusters = true);
     struct Clustered {
         std::shared_ptr<const ClusterHierarchy> hierarchy;
         std::shared_ptr<ClusterStreamer> streamer;
         std::vector<render::Vertex3D> vertices;
+        render::ClusterMeshId gpu_mesh = render::ClusterMeshId::None;
         std::uint64_t used = 0;
         [[nodiscard]] const ClusterHierarchy& active() const {
             return streamer != nullptr ? streamer->hierarchy() : *hierarchy;
@@ -334,6 +337,8 @@ private:
         std::size_t seen_triangles = 0;
         render::MeshId seen_id = render::MeshId::None;
         std::unordered_map<std::uint32_t, std::uint64_t> timeouts;
+        std::optional<render::ClusterDrawView> last_gpu_view;
+        bool has_cut = false;
         bool ignore_occlusion = false;
     };
     void keep_clusters(Clustered& clustered, entt::entity entity, ClusterHierarchy hierarchy,
@@ -341,7 +346,8 @@ private:
     void stream_clusters();
     void destroy_cuts(bool unused_only);
     void cut_clusters(Draw& draw, const Vec3& camera_position, float pixels_per_unit,
-                      float threshold_pixels, const CameraView* culled);
+                      float threshold_pixels, const CameraView* culled,
+                      bool allow_gpu_clusters = true);
     void cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_view,
                        const CameraView& camera);
     void hide_out_of_range(const world::World& world, const Vec3& camera_position,
@@ -369,7 +375,7 @@ private:
     [[nodiscard]] Result<void> reflect(const world::World& world, Frame3D& frame,
                                        render::Color clear,
                                        const render::ReflectionAtlasSettings& settings,
-                                       render::RenderMethod method);
+                                       render::RenderMethod method, bool force_cpu_cuts = false);
 
     struct Embedded {
         render::TextureId id = render::TextureId::None;

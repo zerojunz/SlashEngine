@@ -2,6 +2,7 @@
 #include "gl_device.hpp"
 
 #include "checks.hpp"
+#include "cluster_cull.hpp"
 #include "compositor.hpp"
 #include "cpu_particles.hpp"
 #include "gpu_device.hpp"
@@ -520,6 +521,9 @@ public:
                 }
                 for (const auto& [id, mesh] : meshes_) {
                     delete_mesh(mesh);
+                }
+                for (const auto& [id, mesh] : cluster_meshes_) {
+                    gl_.delete_buffers(1, &mesh.vertices);
                 }
                 for (const GLuint program : {mesh_program_, hashed_mesh_program_, shadow_program_,
                                              hashed_shadow_program_}) {
@@ -1604,6 +1608,193 @@ public:
         meshes_.erase(it);
     }
 
+    Result<ClusterMeshId> create_cluster_mesh(const ClusterMeshDesc& desc) override {
+        if (in_frame_) {
+            return frame_in_progress("create_cluster_mesh");
+        }
+        if (auto checked = validate_cluster_mesh_desc(desc); !checked) {
+            return checked.error();
+        }
+        const Bounds bounds = resolve_cluster_mesh_bounds(desc);
+        GlClusterMesh mesh{
+            .vertices = 0,
+            .indices = {desc.indices.begin(), desc.indices.end()},
+            .groups = pack_cluster_groups(desc.groups),
+            .clusters = pack_cluster_descs(desc.clusters),
+            .group_count = static_cast<std::uint32_t>(desc.groups.size()),
+            .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
+            .bounds = bounds,
+            .max_extent = cluster_mesh_max_extent(desc),
+        };
+        make_current();
+        gl_.gen_buffers(1, &mesh.vertices);
+        gl_.bind_buffer(gl::kArrayBuffer, mesh.vertices);
+        gl_.buffer_data(gl::kArrayBuffer, static_cast<GLsizeiptr>(desc.vertices.size_bytes()),
+                        desc.vertices.data(), gl::kStaticDraw);
+        gl_.bind_buffer(gl::kArrayBuffer, 0);
+        if (auto checked = check_errors("creating a cluster mesh"); !checked) {
+            gl_.delete_buffers(1, &mesh.vertices);
+            return checked.error();
+        }
+        const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
+        cluster_meshes_[id] = std::move(mesh);
+        return id;
+    }
+
+    void destroy_cluster_mesh(ClusterMeshId mesh) override {
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return;
+        }
+        if (in_frame_) {
+            pending_cluster_meshes_.push_back(it->second.vertices);
+        } else {
+            make_current();
+            gl_.delete_buffers(1, &it->second.vertices);
+        }
+        cluster_meshes_.erase(it);
+    }
+
+    Result<void> draw_cluster_mesh(ClusterMeshId mesh, const Mat4& transform,
+                                   const Material3D& given, const ClusterDrawView& view,
+                                   std::uint32_t layers, ShadowCasting shadows,
+                                   const std::optional<Mat4>& previous) override {
+        if (!in_frame_) {
+            return no_frame("draw_cluster_mesh");
+        }
+        if (!frame_.scene.has_value()) {
+            return no_scene();
+        }
+        const Material3D material = without_virtual_ground(given);
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return unknown_cluster_mesh(mesh);
+        }
+        if (!std::ranges::all_of(transform, [](float value) { return std::isfinite(value); })) {
+            return make_error(ErrorCode::InvalidArgument, "a mesh's transform is finite");
+        }
+        if (auto checked = check_material_3d(material, frame_.target,
+                                             [&](TextureId id) { return textures_.contains(id); });
+            !checked) {
+            return checked;
+        }
+        if (auto checked = check_previous_transform(previous); !checked) {
+            return checked;
+        }
+        if (auto checked = check_cluster_draw_view(view); !checked) {
+            return checked;
+        }
+        if (material.shader != ShaderId::None && !spatial_programs_.contains(material.shader)) {
+            return not_spatial_shader(material.shader);
+        }
+        if (frame_width_ == 0) {
+            return {};
+        }
+        const GlClusterMesh& data = it->second;
+        ClusterDrawView effective = view;
+        if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided ||
+            material.shader != ShaderId::None) {
+            effective.enable_culling = false;
+            effective.cull_back_faces = false;
+            effective.plane_count = 0;
+        }
+        const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
+        const auto capacity = static_cast<std::uint32_t>(data.indices.size());
+        const bool want_cut = shadows == ShadowCasting::On && effective.enable_culling;
+        const std::uint32_t vis_base = want_cut ? capacity : 0U;
+        const ClusterCullUniforms uniforms =
+            make_cluster_cull_uniforms(data.group_count, data.cluster_count, capacity, 0U, vis_base,
+                                       0U, want_cut, max_extent, effective);
+        const ClusterCullOutput culled =
+            cull_clusters(data.groups, data.clusters, data.indices, uniforms);
+
+        const bool any_culled = culled.clusters_culled > 0U;
+        const bool has_vis = culled.vis_args[0] > 0U;
+        const bool has_cut = any_culled && shadows == ShadowCasting::On && culled.cut_args[0] > 0U;
+        if (!has_vis && !has_cut) {
+            stats_.clusters_drawn += culled.clusters_drawn;
+            stats_.clusters_culled += culled.clusters_culled;
+            return {};
+        }
+        make_current();
+        if (auto ready = prepare_mesh_state(*frame_.scene, material); !ready) {
+            return ready;
+        }
+        struct StagedClusterDraw {
+            GlClusterBatch owned;
+            MeshBatch batch;
+            ShadowCasting draw_shadows = ShadowCasting::Off;
+            std::uint32_t count = 0;
+        };
+        std::vector<StagedClusterDraw> staged;
+        staged.reserve(2);
+        const auto release_staged = [&] {
+            for (const StagedClusterDraw& s : staged) {
+                gl_.delete_vertex_arrays(1, &s.owned.vertex_array);
+                gl_.delete_buffers(1, &s.owned.indices);
+            }
+            staged.clear();
+        };
+        const auto stage_draw = [&](std::uint32_t base, std::uint32_t count,
+                                    ShadowCasting draw_shadows) -> Result<void> {
+            GlClusterBatch owned;
+            gl_.gen_vertex_arrays(1, &owned.vertex_array);
+            gl_.gen_buffers(1, &owned.indices);
+            gl_.bind_vertex_array(owned.vertex_array);
+            gl_.bind_buffer(gl::kArrayBuffer, data.vertices);
+            bind_mesh_attributes();
+            gl_.bind_buffer(gl::kElementArrayBuffer, owned.indices);
+            gl_.buffer_data(gl::kElementArrayBuffer,
+                            static_cast<GLsizeiptr>(std::size_t{count} * sizeof(std::uint32_t)),
+                            culled.out_indices.data() + base, gl::kStreamDraw);
+            gl_.bind_vertex_array(0);
+            if (auto checked = check_errors("preparing a cluster draw"); !checked) {
+                gl_.delete_vertex_arrays(1, &owned.vertex_array);
+                gl_.delete_buffers(1, &owned.indices);
+                release_staged();
+                return checked;
+            }
+            MeshBatch batch{.vertex_array = owned.vertex_array,
+                            .bounds = data.bounds,
+                            .range = {.first = 0, .count = count},
+                            .units = {}};
+            fill_mesh_batch(material, batch);
+            staged.push_back(
+                {.owned = owned, .batch = batch, .draw_shadows = draw_shadows, .count = count});
+            return {};
+        };
+        if (has_vis) {
+            if (auto pushed = stage_draw(
+                    vis_base, culled.vis_args[0],
+                    (any_culled && shadows == ShadowCasting::On) ? ShadowCasting::Off : shadows);
+                !pushed) {
+                return pushed;
+            }
+        }
+        if (has_cut) {
+            if (auto pushed = stage_draw(0U, culled.cut_args[0], ShadowCasting::ShadowsOnly);
+                !pushed) {
+                return pushed;
+            }
+        }
+        for (const StagedClusterDraw& s : staged) {
+            frame_cluster_batches_.push_back(s.owned);
+            mesh_draws_.push_back({.mesh = MeshId::None,
+                                   .transform = transform,
+                                   .material = material,
+                                   .layers = layers,
+                                   .shadows = s.draw_shadows,
+                                   .previous = previous.value_or(transform),
+                                   .lod = 0});
+            mesh_batches_.push_back(s.batch);
+            ++stats_.draws;
+            stats_.triangles += std::uint64_t{s.count / 3};
+        }
+        stats_.clusters_drawn += culled.clusters_drawn;
+        stats_.clusters_culled += culled.clusters_culled;
+        return {};
+    }
+
     Result<void> draw_mesh(MeshId mesh, const Mat4& transform, const Material3D& given,
                            std::uint32_t layers, ShadowCasting shadows,
                            const std::optional<Mat4>& previous, std::uint32_t lod) override {
@@ -2146,6 +2337,52 @@ private:
         GLsizei count = 0;
     };
 
+    void bind_mesh_attributes() const {
+        constexpr auto kStride = static_cast<GLsizei>(sizeof(Vertex3D));
+        gl_.vertex_attrib_pointer(0, 3, gl::kFloat, gl::kFalse, kStride,
+                                  offset(offsetof(Vertex3D, position)));
+        gl_.vertex_attrib_pointer(1, 3, gl::kFloat, gl::kFalse, kStride,
+                                  offset(offsetof(Vertex3D, normal)));
+        gl_.vertex_attrib_pointer(2, 4, gl::kFloat, gl::kFalse, kStride,
+                                  offset(offsetof(Vertex3D, tangent)));
+        gl_.vertex_attrib_pointer(3, 2, gl::kFloat, gl::kFalse, kStride,
+                                  offset(offsetof(Vertex3D, uv)));
+        gl_.vertex_attrib_pointer(4, 4, gl::kUnsignedByte, gl::kTrue, kStride,
+                                  offset(offsetof(Vertex3D, rgba)));
+        gl_.vertex_attrib_pointer(5, 2, gl::kFloat, gl::kFalse, kStride,
+                                  offset(offsetof(Vertex3D, uv2)));
+        for (GLuint location = 0; location < 6; ++location) {
+            gl_.enable_vertex_attrib_array(location);
+        }
+    }
+
+    Result<void> prepare_mesh_state(const Scene3D& scene, const Material3D& material) {
+        if (auto program = mesh_program(); !program) {
+            return program.error();
+        }
+        if (auto depth = depth_buffer(frame_width_, frame_height_); !depth) {
+            return depth.error();
+        }
+        if (auto ready = prepare_shadows(scene); !ready) {
+            return ready;
+        }
+        if (alpha_hashed(material)) {
+            if (auto program = hashed_mesh_program(); !program) {
+                return program.error();
+            }
+            if (shadow_plan_ && !shadow_plan_->passes.empty() && hashed_shadow_program_ == 0) {
+                auto program = link(at_w1_vertex(shaders::kShadowVertexGlsl),
+                                    at_w1_fragment(shaders::kShadowFragmentGlsl), kShadowSamplers,
+                                    "the alpha hash shadow shader");
+                if (!program) {
+                    return program.error();
+                }
+                hashed_shadow_program_ = program.value();
+            }
+        }
+        return prepare_radiance(scene);
+    }
+
     struct GlMesh {
         GLuint vertex_array = 0;
         GLuint vertices = 0;
@@ -2154,6 +2391,22 @@ private:
         Bounds bounds;
         std::vector<IndexRange> ranges{}; // NOLINT(readability-redundant-member-init)
         std::size_t index_capacity = 0;
+    };
+
+    struct GlClusterMesh {
+        GLuint vertices = 0;
+        std::vector<std::uint32_t> indices;
+        std::vector<std::uint32_t> groups;
+        std::vector<std::uint32_t> clusters;
+        std::uint32_t group_count = 0;
+        std::uint32_t cluster_count = 0;
+        Bounds bounds;
+        double max_extent = 0.0;
+    };
+
+    struct GlClusterBatch {
+        GLuint vertex_array = 0;
+        GLuint indices = 0;
     };
 
     struct GlShadowAtlas {
@@ -2169,6 +2422,20 @@ private:
         GLuint program = 0;
         GLuint shadow_program = 0;
     };
+
+    void fill_mesh_batch(const Material3D& material, MeshBatch& batch) {
+        const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(material);
+        for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
+            batch.units.at(slot) = binding(slots.at(slot).texture, slots.at(slot).repeat);
+        }
+        if (material.shader != ShaderId::None) {
+            batch.program = spatial_programs_.at(material.shader);
+            if (const auto shadow = spatial_shadow_programs_.find(material.shader);
+                shadow != spatial_shadow_programs_.end()) {
+                batch.shadow_program = shadow->second;
+            }
+        }
+    }
 
     void draw_triangles(const MeshBatch& batch) const {
         gl_.draw_elements(gl::kTriangles, static_cast<GLsizei>(batch.range.count), gl::kUnsignedInt,
@@ -3429,7 +3696,8 @@ private:
         shadow_plan_.reset();
         radiance_prepared_ = false;
         radiance_draws_ = false;
-        if (!pending_release_.empty() || !pending_programs_.empty() || !pending_meshes_.empty()) {
+        if (!pending_release_.empty() || !pending_programs_.empty() || !pending_meshes_.empty() ||
+            !pending_cluster_meshes_.empty() || !frame_cluster_batches_.empty()) {
             make_current();
             release_pending();
         }
@@ -3448,6 +3716,15 @@ private:
             delete_mesh(mesh);
         }
         pending_meshes_.clear();
+        for (const GLuint buffer : pending_cluster_meshes_) {
+            gl_.delete_buffers(1, &buffer);
+        }
+        pending_cluster_meshes_.clear();
+        for (const GlClusterBatch& batch : frame_cluster_batches_) {
+            gl_.delete_vertex_arrays(1, &batch.vertex_array);
+            gl_.delete_buffers(1, &batch.indices);
+        }
+        frame_cluster_batches_.clear();
     }
 
     SDL_Window* window_;
@@ -3481,6 +3758,10 @@ private:
     std::unordered_map<MeshId, GlMesh> meshes_;
     std::uint32_t next_mesh_ = 1;
     std::vector<GlMesh> pending_meshes_;
+    std::unordered_map<ClusterMeshId, GlClusterMesh> cluster_meshes_;
+    std::uint32_t next_cluster_mesh_ = 1;
+    std::vector<GLuint> pending_cluster_meshes_;
+    std::vector<GlClusterBatch> frame_cluster_batches_;
     GLuint mesh_program_ = 0;
     GLuint depth_ = 0;
     std::optional<ShadowPlan> shadow_plan_;

@@ -3,6 +3,8 @@
 #include "webgpu_device.hpp"
 
 #include "checks.hpp"
+#include "cluster_cull.hpp"
+#include "cluster_cull_shaders.hpp"
 #include "compositor.hpp"
 #include "decal.hpp"
 #include "forward_post.hpp"
@@ -525,6 +527,7 @@ public:
             wgpuTextureViewRelease(frame_view_);
             wgpuTextureRelease(frame_texture_);
         }
+        cancel_buffer_watches();
         release_pending();
         clear_texture_groups();
         for (const auto& [id, texture] : textures_) {
@@ -663,9 +666,18 @@ public:
         while (!sdfgi_frames_.empty()) {
             forget_sdfgi_frames(sdfgi_frames_.back().first);
         }
+        if (cluster_cull_async_) {
+            cluster_cull_async_->alive = false;
+            if (cluster_cull_async_->pipeline != nullptr) {
+                wgpuComputePipelineRelease(std::exchange(cluster_cull_async_->pipeline, nullptr));
+            }
+            if (cluster_cull_async_->module != nullptr) {
+                wgpuShaderModuleRelease(std::exchange(cluster_cull_async_->module, nullptr));
+            }
+        }
         for (WGPUComputePipeline pipeline :
              {sdfgi_pipeline_, sdfgi_voxelize_pipeline_, skin_pipeline_, cull_pipeline_,
-              graph_pipeline_, grains_pipeline_}) {
+              cluster_cull_pipeline_, graph_pipeline_, grains_pipeline_}) {
             if (pipeline != nullptr) {
                 wgpuComputePipelineRelease(pipeline);
             }
@@ -676,12 +688,16 @@ public:
             }
         }
         destroy_buffer(skin_poses_buffer_);
-        for (StorageBuffer* storage : {&cull_records_, &cull_outputs_, &mesh_instances_}) {
+        for (auto& [id, mesh] : cluster_meshes_) {
+            release_cluster_mesh(mesh);
+        }
+        cancel_buffer_watches();
+        for (StorageBuffer* storage :
+             {&cull_records_, &cull_outputs_, &mesh_instances_, &cluster_scratch_,
+              &cluster_indices_, &cluster_indices_stage_}) {
             destroy_buffer(storage->buffer);
         }
-        if (mesh_instances_group_ != nullptr) {
-            wgpuBindGroupRelease(mesh_instances_group_);
-        }
+        release_mesh_instances_group();
         if (sdfgi_gather_pipeline_ != nullptr) {
             wgpuRenderPipelineRelease(sdfgi_gather_pipeline_);
         }
@@ -764,9 +780,7 @@ public:
             wgpuBindGroupLayoutRelease(yuv_mip_layout_);
         }
         release_uniform_groups();
-        if (cluster_group_ != nullptr) {
-            wgpuBindGroupRelease(cluster_group_);
-        }
+        release_cluster_group();
         for (WGPUBindGroupLayout layout : {empty_layout_,
                                            vertex_uniforms_layout_,
                                            sprite_textures_layout_,
@@ -839,6 +853,9 @@ public:
                                            skin_uniforms_layout_,
                                            cull_inputs_layout_,
                                            cull_uniforms_layout_,
+                                           cluster_cull_inputs_layout_,
+                                           cluster_cull_outputs_layout_,
+                                           cluster_cull_uniforms_layout_,
                                            graph_inputs_layout_,
                                            graph_uniforms_layout_,
                                            grains_uniforms_layout_,
@@ -1400,6 +1417,14 @@ public:
             }
             return;
         }
+        release_shader(shader);
+    }
+
+    void release_shader(ShaderId shader) {
+        const auto it = game_shaders_.find(shader);
+        if (it == game_shaders_.end()) {
+            return;
+        }
         const auto release = [&](WGPURenderPipeline pipeline) {
             wgpuRenderPipelineRelease(pipeline);
         };
@@ -1453,7 +1478,7 @@ public:
             if (particle_jobs_.empty()) {
                 destroy_buffer(buffer);
             } else {
-                pending_buffers_.push_back(buffer);
+                retire_buffer(buffer);
             }
         }
         particle_systems_.erase(it);
@@ -1641,7 +1666,7 @@ public:
             if (particle_jobs_.empty()) {
                 destroy_buffer(buffer);
             } else {
-                pending_buffers_.push_back(buffer);
+                retire_buffer(buffer);
             }
         }
         particle_systems_3d_.erase(it);
@@ -1912,12 +1937,109 @@ public:
                 continue;
             }
             if (in_frame_) {
-                pending_buffers_.push_back(buffer);
+                retire_buffer(buffer);
             } else {
                 destroy_buffer(buffer);
             }
         }
         meshes_.erase(it);
+    }
+
+    bool gpu_cluster_culling() const override { return true; }
+
+    Result<ClusterMeshId> create_cluster_mesh(const ClusterMeshDesc& desc) override {
+        if (in_frame_) {
+            return frame_in_progress("create_cluster_mesh");
+        }
+        if (auto checked = detail::validate_cluster_mesh_desc(desc); !checked) {
+            return checked.error();
+        }
+        std::uint64_t total_indices = 0;
+        for (const ClusterDesc& cluster : desc.clusters) {
+            total_indices += cluster.index_count;
+        }
+        if (total_indices > std::numeric_limits<std::uint32_t>::max()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a cluster mesh's aggregate index count exceeds 32-bit indexing");
+        }
+        std::vector<std::uint32_t> groups = detail::pack_cluster_groups(desc.groups);
+        std::vector<std::uint32_t> clusters = detail::pack_cluster_descs(desc.clusters);
+        std::vector<std::uint32_t> src_indices(desc.indices.begin(), desc.indices.end());
+        const std::uint64_t limit = std::min<std::uint64_t>(
+            std::min(max_storage_binding_, max_buffer_), std::numeric_limits<std::size_t>::max());
+        const std::uint64_t max_vertex =
+            std::min<std::uint64_t>(max_buffer_, std::numeric_limits<std::size_t>::max());
+        const std::uint64_t vertex_bytes = desc.vertices.size_bytes();
+        const std::uint64_t groups_bytes =
+            static_cast<std::uint64_t>(groups.size()) * sizeof(std::uint32_t);
+        const std::uint64_t clusters_bytes =
+            static_cast<std::uint64_t>(clusters.size()) * sizeof(std::uint32_t);
+        const std::uint64_t src_indices_bytes =
+            static_cast<std::uint64_t>(src_indices.size()) * sizeof(std::uint32_t);
+        if (vertex_bytes > max_vertex || groups_bytes > limit || clusters_bytes > limit ||
+            src_indices_bytes > limit) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a cluster mesh exceeds WebGPU buffer binding limits");
+        }
+        WebGpuClusterMesh mesh;
+        mesh.vertex_count = desc.vertices.size();
+        mesh.group_count = static_cast<std::uint32_t>(desc.groups.size());
+        mesh.cluster_count = static_cast<std::uint32_t>(desc.clusters.size());
+        mesh.total_cluster_indices = static_cast<std::uint32_t>(total_indices);
+        mesh.bounds = detail::resolve_cluster_mesh_bounds(desc);
+        mesh.max_extent = detail::cluster_mesh_max_extent(desc);
+        mesh.vertices =
+            create_buffer(WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst, vertex_bytes);
+        mesh.groups_buf =
+            create_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, groups_bytes);
+        mesh.clusters_buf =
+            create_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, clusters_bytes);
+        mesh.source_indices_buf =
+            create_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, src_indices_bytes);
+        if (mesh.vertices == nullptr || mesh.groups_buf == nullptr ||
+            mesh.clusters_buf == nullptr || mesh.source_indices_buf == nullptr) {
+            release_cluster_mesh(mesh);
+            return make_error(ErrorCode::PlatformFailure, "making room for a cluster mesh failed");
+        }
+        wgpuQueueWriteBuffer(queue_, mesh.vertices, 0, desc.vertices.data(),
+                             static_cast<std::size_t>(vertex_bytes));
+        wgpuQueueWriteBuffer(queue_, mesh.groups_buf, 0, groups.data(),
+                             static_cast<std::size_t>(groups_bytes));
+        wgpuQueueWriteBuffer(queue_, mesh.clusters_buf, 0, clusters.data(),
+                             static_cast<std::size_t>(clusters_bytes));
+        wgpuQueueWriteBuffer(queue_, mesh.source_indices_buf, 0, src_indices.data(),
+                             static_cast<std::size_t>(src_indices_bytes));
+        const std::array entries{buffer_entry(0, mesh.groups_buf, groups_bytes),
+                                 buffer_entry(1, mesh.clusters_buf, clusters_bytes),
+                                 buffer_entry(2, mesh.source_indices_buf, src_indices_bytes)};
+        mesh.input_group = bind_group(cluster_cull_inputs_layout_, entries);
+        mesh.fallback = std::make_shared<ClusterFallback>(ClusterFallback{
+            .groups = std::move(groups),
+            .clusters = std::move(clusters),
+            .source_indices = std::move(src_indices),
+        });
+        const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
+        cluster_meshes_.emplace(id, std::move(mesh));
+        return id;
+    }
+
+    void destroy_cluster_mesh(ClusterMeshId mesh) override {
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return;
+        }
+        if (in_frame_) {
+            if (it->second.input_group != nullptr) {
+                pending_bind_groups_.push_back(it->second.input_group);
+            }
+            for (WGPUBuffer buffer : {it->second.vertices, it->second.groups_buf,
+                                      it->second.clusters_buf, it->second.source_indices_buf}) {
+                retire_buffer(buffer);
+            }
+        } else {
+            release_cluster_mesh(it->second);
+        }
+        cluster_meshes_.erase(it);
     }
 
     bool gpu_texture_graphs() const override { return can_wait_; }
@@ -2201,7 +2323,7 @@ public:
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.skin == skin; });
         for (WGPUBuffer buffer : it->second.buffers) {
             if (in_frame_) {
-                pending_buffers_.push_back(buffer);
+                retire_buffer(buffer);
             } else {
                 destroy_buffer(buffer);
             }
@@ -2649,11 +2771,152 @@ public:
         return {};
     }
 
+    Result<void> draw_cluster_mesh(ClusterMeshId mesh, const Mat4& transform,
+                                   const Material3D& material, const ClusterDrawView& view,
+                                   std::uint32_t layers, ShadowCasting shadows,
+                                   const std::optional<Mat4>& previous) override {
+        if (!in_frame_) {
+            return no_frame("draw_cluster_mesh");
+        }
+        if (!frame_.scene.has_value()) {
+            return detail::no_scene();
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        if (!std::ranges::all_of(transform, [](float value) { return std::isfinite(value); })) {
+            return make_error(ErrorCode::InvalidArgument, "a mesh's transform is finite");
+        }
+        if (auto checked = detail::check_material_3d(material, frame_.target,
+                                                     [&](TextureId id) { return usable(id); });
+            !checked) {
+            return checked;
+        }
+        if (auto checked = check_previous_transform(previous); !checked) {
+            return checked;
+        }
+        if (auto checked = detail::check_cluster_draw_view(view); !checked) {
+            return checked;
+        }
+        if (material.shader != ShaderId::None) {
+            const auto found = game_shaders_.find(material.shader);
+            if (found == game_shaders_.end() || found->second.retired ||
+                found->second.type != ShaderType::Spatial) {
+                return not_spatial_shader(material.shader);
+            }
+        }
+        if (uses_sdfgi(*frame_.scene) || frame_.scene->path_trace.has_value() ||
+            frame_.scene->ray_tracing.shadows || frame_.scene->ray_tracing.ambient_occlusion ||
+            frame_.scene->ray_tracing.reflections ||
+            frame_.scene->ray_tracing.global_illumination) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "direct cluster mesh draws are not supported with SDFGI, "
+                              "ray-traced effects, or path tracing; draw a selected mesh instead");
+        }
+        if (!frame_drawn_) {
+            return {};
+        }
+        const WebGpuClusterMesh& data = it->second;
+        ClusterDrawView effective = view;
+        if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided ||
+            material.shader != ShaderId::None) {
+            effective.enable_culling = false;
+            effective.cull_back_faces = false;
+            effective.plane_count = 0;
+        }
+        const bool want_cut = shadows == ShadowCasting::On && effective.enable_culling;
+        const std::uint32_t scratch_words =
+            detail::cluster_scratch_words(data.group_count, data.cluster_count);
+        const std::uint64_t limit =
+            std::min<std::uint64_t>(std::min(max_storage_binding_, max_buffer_), kMaxStorageBytes) /
+            sizeof(std::uint32_t);
+        const std::uint64_t new_scratch_words =
+            static_cast<std::uint64_t>(cluster_scratch_words_) + scratch_words;
+        const std::uint64_t index_slots =
+            want_cut ? (2ULL * data.total_cluster_indices) : data.total_cluster_indices;
+        const std::uint64_t new_out_indices =
+            static_cast<std::uint64_t>(cluster_out_indices_) + index_slots;
+        if (new_scratch_words > limit || new_out_indices > limit) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "frame cluster culling buffers exceeded WebGPU storage limits");
+        }
+        make_depth_target(scene_width_, scene_height_);
+        prepare_shadows(*frame_.scene);
+        prepare_radiance(*frame_.scene);
+        MeshBatch batch{.vertices = data.vertices,
+                        .indices = nullptr,
+                        .range = {.first = 0, .count = data.total_cluster_indices},
+                        .bounds = data.bounds,
+                        .pipeline =
+                            mesh_pipeline_for(world_format(*frame_.scene, frame_format_), material,
+                                              frame_.scene->method == RenderMethod::ForwardPlus),
+                        .normal_pipeline = nullptr,
+                        .bindings = {},
+                        .previous_vertices = data.vertices,
+                        .version = 0,
+                        .cluster_job = kNoClusterJob};
+        if ((uses_prepass(*frame_.scene) || uses_sdfgi(*frame_.scene)) &&
+            material.transparency != Transparency::Alpha) {
+            batch.normal_pipeline = uses_motion_vectors(*frame_.scene)
+                                        ? motion_pipeline_for(material.cull, material.shader)
+                                        : normal_pipeline_for(material.cull, material.shader);
+        }
+        if (uses_subsurface(*frame_.scene) && draws_subsurface(material)) {
+            prepare_subsurface(scene_width_, scene_height_);
+            batch.subsurface_pipeline = subsurface_pipeline_for(material.cull);
+        }
+        if (uses_mesh_blend(*frame_.scene) && draws_mesh_blend(material) &&
+            (material.shader == ShaderId::None ||
+             game_shaders_.at(material.shader).vertex == nullptr)) {
+            make_depth_target(scene_width_, scene_height_);
+            batch.blend_pipeline = mesh_blend_id_pipeline_for(material.cull);
+        }
+        const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(material);
+        for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
+            batch.bindings.at(slot) = binding(slots.at(slot).texture, slots.at(slot).repeat);
+        }
+        const std::uint32_t scratch_base = cluster_scratch_words_;
+        const std::uint32_t cut_index_base = cluster_out_indices_;
+        const std::uint32_t vis_index_base =
+            want_cut ? (cluster_out_indices_ + data.total_cluster_indices) : cluster_out_indices_;
+        const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
+        ClusterCullJob job{
+            .input_group = data.input_group,
+            .fallback = data.fallback,
+            .uniforms = detail::make_cluster_cull_uniforms(
+                data.group_count, data.cluster_count, data.total_cluster_indices, cut_index_base,
+                vis_index_base, scratch_base, want_cut, max_extent, effective),
+            .scratch_base = scratch_base,
+            .cut_index_base = cut_index_base,
+            .vis_index_base = vis_index_base,
+            .out_index_capacity = data.total_cluster_indices,
+            .cut_args_byte_offset = detail::cluster_cut_args_at(scratch_base) *
+                                    static_cast<std::uint32_t>(sizeof(std::uint32_t)),
+            .vis_args_byte_offset = detail::cluster_vis_args_at(scratch_base) *
+                                    static_cast<std::uint32_t>(sizeof(std::uint32_t)),
+            .write_cut = want_cut,
+        };
+        batch.cluster_job = cluster_jobs_.size();
+        cluster_jobs_.push_back(std::move(job));
+        cluster_scratch_words_ = static_cast<std::uint32_t>(new_scratch_words);
+        cluster_out_indices_ = static_cast<std::uint32_t>(new_out_indices);
+        mesh_draws_.push_back({.mesh = MeshId::None,
+                               .transform = transform,
+                               .material = material,
+                               .layers = layers,
+                               .shadows = shadows,
+                               .previous = previous.value_or(transform),
+                               .lod = 0});
+        mesh_batches_.push_back(batch);
+        ++stats_.draws;
+        return {};
+    }
+
     Result<void> end_frame() override {
         if (!in_frame_) {
             return no_frame("end_frame");
         }
-        in_frame_ = false;
         if (!frame_drawn_) {
             Result<void> flushed = flush_particle_jobs();
             finish_frame();
@@ -2703,6 +2966,12 @@ public:
             jitter = camera_jitter(fsr2->clock.frames, phases, scene_width_, scene_height_);
         }
         const MeshUniforms mesh_uniforms = add_mesh_uniforms(fsr2, jitter);
+        if (cluster_cull_error_.has_value()) {
+            Error err = std::move(*cluster_cull_error_);
+            cluster_cull_error_.reset();
+            finish_frame();
+            return err;
+        }
         const std::optional<ProbeCapture> capture =
             frame_.scene ? frame_.scene->capture : std::nullopt;
         const bool post = !forward && frame_.scene && post_processes(frame_.scene->post);
@@ -2873,6 +3142,7 @@ public:
         encode_particle_jobs(encoder, job_uniforms);
         if (!mesh_draws_.empty()) {
             encode_cull(encoder, mesh_uniforms);
+            encode_cluster_cull(encoder, mesh_uniforms);
         }
         if (!mesh_draws_.empty()) {
             encode_shadows(encoder, mesh_uniforms);
@@ -3200,6 +3470,63 @@ private:
         std::uint64_t index_capacity = 0;
     };
 
+    static constexpr std::size_t kNoClusterJob = std::numeric_limits<std::size_t>::max();
+
+    struct ClusterFallback {
+        std::vector<std::uint32_t> groups;
+        std::vector<std::uint32_t> clusters;
+        std::vector<std::uint32_t> source_indices;
+    };
+
+    struct WebGpuClusterMesh {
+        WGPUBuffer vertices = nullptr;
+        WGPUBuffer groups_buf = nullptr;
+        WGPUBuffer clusters_buf = nullptr;
+        WGPUBuffer source_indices_buf = nullptr;
+        WGPUBindGroup input_group = nullptr;
+        std::size_t vertex_count = 0;
+        std::uint32_t group_count = 0;
+        std::uint32_t cluster_count = 0;
+        std::uint32_t total_cluster_indices = 0;
+        Bounds bounds;
+        double max_extent = 0.0;
+        std::shared_ptr<ClusterFallback> fallback;
+    };
+
+    struct ClusterCullJob {
+        WGPUBindGroup input_group = nullptr;
+        std::shared_ptr<ClusterFallback> fallback;
+        detail::ClusterCullUniforms uniforms{};
+        std::uint32_t scratch_base = 0;
+        std::uint32_t cut_index_base = 0;
+        std::uint32_t vis_index_base = 0;
+        std::uint32_t out_index_capacity = 0;
+        std::uint32_t cut_args_byte_offset = 0;
+        std::uint32_t vis_args_byte_offset = 0;
+        bool write_cut = false;
+    };
+
+    struct AsyncClusterPipeline {
+        bool alive = true;
+        bool module_checked = false;
+        bool pipeline_done = false;
+        bool failed = false;
+        WGPUShaderModule module = nullptr;
+        WGPUComputePipeline pipeline = nullptr;
+        std::string error;
+    };
+
+    void release_cluster_mesh(WebGpuClusterMesh& mesh) {
+        if (mesh.input_group != nullptr) {
+            wgpuBindGroupRelease(mesh.input_group);
+            mesh.input_group = nullptr;
+        }
+        destroy_buffer(mesh.vertices);
+        destroy_buffer(mesh.groups_buf);
+        destroy_buffer(mesh.clusters_buf);
+        destroy_buffer(mesh.source_indices_buf);
+    }
+
     struct MeshBatch {
         WGPUBuffer vertices = nullptr;
         WGPUBuffer indices = nullptr;
@@ -3213,6 +3540,7 @@ private:
         std::uint32_t blend_slot = 0;
         WGPUBuffer previous_vertices = nullptr;
         std::uint64_t version = 0;
+        std::size_t cluster_job = kNoClusterJob;
     };
 
     enum class MeshPass : std::uint8_t { Color, Normal, Motion, Subsurface, MeshBlend };
@@ -3228,9 +3556,27 @@ private:
         WGPURenderPipeline pipeline = nullptr;
     };
 
+    struct StorageBuffer;
+
+    struct AsyncBufferWatch {
+        bool alive = true;
+        bool superseded = false;
+        bool check_inline = false;
+        bool failed = false;
+        bool evicted = false;
+        bool reported = false;
+        int remaining = 2;
+        WebGpuDevice* owner = nullptr;
+        StorageBuffer* slot = nullptr;
+        WGPUBuffer handle = nullptr;
+        std::string label;
+        std::string error;
+    };
+
     struct StorageBuffer {
         WGPUBuffer buffer = nullptr;
         std::uint64_t capacity = 0;
+        std::shared_ptr<AsyncBufferWatch> watch;
     };
 
     struct FogFrames {
@@ -3302,6 +3648,7 @@ private:
         std::vector<CullRun> runs;
         std::vector<std::uint32_t> bases;
         std::array<std::uint32_t, 2> cull{};
+        std::vector<std::array<std::uint32_t, 4>> cluster_cull;
         std::vector<std::pair<std::uint32_t, std::uint32_t>> blend_draws;
         std::optional<std::array<std::uint32_t, 2>> mesh_blend;
     };
@@ -3579,6 +3926,18 @@ private:
             log::error("WebGPU reported an error", {{"error", text}});
             message += (message.empty() ? "" : "; ") + text;
         }
+        if (!can_wait_ && !message.empty()) {
+            evict_unresolved_watched_storage();
+        }
+        if (pending_buffer_error_.has_value()) {
+            Error err = std::move(*pending_buffer_error_);
+            pending_buffer_error_.reset();
+            if (message.empty()) {
+                return err;
+            }
+            return make_error(ErrorCode::PlatformFailure,
+                              err.message + "; WebGPU reported: " + message);
+        }
         if (message.empty()) {
             return {};
         }
@@ -3592,10 +3951,75 @@ private:
         return wgpuDeviceCreateBuffer(device_, &info);
     }
 
-    static void destroy_buffer(WGPUBuffer buffer) {
+    Result<WGPUBuffer> create_validated_buffer(WGPUBufferUsage usage, std::uint64_t size,
+                                               std::string_view label) {
+        if (!can_wait_) {
+            WGPUBuffer buffer = create_buffer(usage, size);
+            if (buffer == nullptr) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  std::string("allocating ") + std::string(label) + " failed");
+            }
+            return buffer;
+        }
+        wgpuDevicePushErrorScope(device_, WGPUErrorFilter_Validation);
+        wgpuDevicePushErrorScope(device_, WGPUErrorFilter_OutOfMemory);
+        WGPUBuffer buffer = create_buffer(usage, size);
+        const auto pop_one = [&]() {
+            struct Popped {
+                WGPUErrorType type = WGPUErrorType_Unknown;
+                std::string message;
+            } popped;
+            WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+            callback.mode = WGPUCallbackMode_WaitAnyOnly;
+            callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                                   WGPUStringView text, void* userdata, void* /*unused*/) {
+                auto* out = static_cast<Popped*>(userdata);
+                out->type =
+                    status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
+                out->message = view_string(text);
+            };
+            callback.userdata1 = &popped;
+            WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
+            wait.future = wgpuDevicePopErrorScope(device_, callback);
+            if (wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX) != WGPUWaitStatus_Success) {
+                return std::pair{false, std::string("waiting for WebGPU buffer validation failed")};
+            }
+            if (popped.type != WGPUErrorType_NoError) {
+                return std::pair{false, popped.message};
+            }
+            return std::pair{true, std::string{}};
+        };
+        const auto oom = pop_one();
+        const auto validation = pop_one();
+        if (buffer == nullptr || !oom.first || !validation.first) {
+            destroy_raw_buffer(buffer);
+            std::string msg = validation.first ? oom.second : validation.second;
+            if (msg.empty()) {
+                msg = std::string("allocating ") + std::string(label) + " failed";
+            }
+            return make_error(ErrorCode::PlatformFailure, msg);
+        }
+        return buffer;
+    }
+
+    static void destroy_raw_buffer(WGPUBuffer buffer) {
         if (buffer != nullptr) {
             wgpuBufferDestroy(buffer);
             wgpuBufferRelease(buffer);
+        }
+    }
+
+    void destroy_buffer(WGPUBuffer buffer) {
+        if (buffer != nullptr) {
+            invalidate_buffer_bind_groups(buffer);
+            destroy_raw_buffer(buffer);
+        }
+    }
+
+    void retire_buffer(WGPUBuffer buffer) {
+        if (buffer != nullptr) {
+            invalidate_buffer_bind_groups(buffer);
+            pending_buffers_.push_back(buffer);
         }
     }
 
@@ -4017,6 +4441,14 @@ private:
         const std::array cull_entries{
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(CullUniforms))};
         cull_uniforms_layout_ = layout(cull_entries);
+        const std::array cluster_cull_inputs{storage_entry(0, true), storage_entry(1, true),
+                                             storage_entry(2, true)};
+        cluster_cull_inputs_layout_ = layout(cluster_cull_inputs);
+        const std::array cluster_cull_outputs{storage_entry(0, false), storage_entry(1, false)};
+        cluster_cull_outputs_layout_ = layout(cluster_cull_outputs);
+        const std::array cluster_cull_entries{
+            uniform_entry(0, WGPUShaderStage_Compute, sizeof(detail::ClusterCullUniforms))};
+        cluster_cull_uniforms_layout_ = layout(cluster_cull_entries);
 
         const auto pipeline_layout = [&](std::initializer_list<WGPUBindGroupLayout> groups) {
             const std::vector<WGPUBindGroupLayout> list(groups);
@@ -4121,6 +4553,9 @@ private:
             pipeline_layout({skin_inputs_layout_, skin_output_layout_, skin_uniforms_layout_});
         pipeline_layouts_.at(kCullLayout) =
             pipeline_layout({cull_inputs_layout_, skin_output_layout_, cull_uniforms_layout_});
+        pipeline_layouts_.at(kClusterCullLayout) =
+            pipeline_layout({cluster_cull_inputs_layout_, cluster_cull_outputs_layout_,
+                             cluster_cull_uniforms_layout_});
         pipeline_layouts_.at(kGraphLayout) =
             pipeline_layout({graph_inputs_layout_, skin_output_layout_, graph_uniforms_layout_});
         pipeline_layouts_.at(kGrainsLayout) =
@@ -4453,6 +4888,9 @@ private:
         skin_uniforms_group_ = bind_group(skin_uniforms_layout_, skin);
         const std::array cull{buffer_entry(0, uniform_buffer_, sizeof(CullUniforms))};
         cull_uniforms_group_ = bind_group(cull_uniforms_layout_, cull);
+        const std::array cluster_cull{
+            buffer_entry(0, uniform_buffer_, sizeof(detail::ClusterCullUniforms))};
+        cluster_cull_uniforms_group_ = bind_group(cluster_cull_uniforms_layout_, cluster_cull);
         const std::array graph{buffer_entry(0, uniform_buffer_, sizeof(detail::GraphUniforms))};
         graph_uniforms_group_ = bind_group(graph_uniforms_layout_, graph);
         const std::array grains{buffer_entry(0, uniform_buffer_, sizeof(detail::GrainsUniforms))};
@@ -4496,6 +4934,7 @@ private:
                                      &sdfgi_gather_uniforms_group_,
                                      &skin_uniforms_group_,
                                      &cull_uniforms_group_,
+                                     &cluster_cull_uniforms_group_,
                                      &graph_uniforms_group_,
                                      &grains_uniforms_group_,
                                      &compositor_uniforms_group_}) {
@@ -4616,7 +5055,8 @@ private:
 
     void release_pending_buffers() {
         for (WGPUBuffer buffer : pending_buffers_) {
-            destroy_buffer(buffer);
+            invalidate_buffer_bind_groups(buffer);
+            destroy_raw_buffer(buffer);
         }
         pending_buffers_.clear();
     }
@@ -5253,6 +5693,10 @@ private:
                     if (!shadow_pass_draws(pass, draw, batch.bounds)) {
                         continue;
                     }
+                    const bool clustered_draw = batch.cluster_job != kNoClusterJob;
+                    if (clustered_draw && !cluster_cull_ready_) {
+                        continue;
+                    }
                     const std::uint32_t game = at.shadow_games.at((p * mesh_draws_.size()) + i);
                     WGPURenderPipeline pipeline =
                         game != 0
@@ -5277,10 +5721,17 @@ private:
                         game != 0 ? 2 : 1, fragment_offsets.data());
                     wgpuRenderPassEncoderSetVertexBuffer(render, 0, batch.vertices, 0,
                                                          WGPU_WHOLE_SIZE);
-                    wgpuRenderPassEncoderSetIndexBuffer(render, batch.indices,
-                                                        WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
-                    wgpuRenderPassEncoderDrawIndexed(render, batch.range.count, 1,
-                                                     batch.range.first, 0, 0);
+                    wgpuRenderPassEncoderSetIndexBuffer(
+                        render, clustered_draw ? cluster_indices_.buffer : batch.indices,
+                        WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+                    if (clustered_draw) {
+                        wgpuRenderPassEncoderDrawIndexedIndirect(
+                            render, cluster_scratch_.buffer,
+                            cluster_jobs_[batch.cluster_job].cut_args_byte_offset);
+                    } else {
+                        wgpuRenderPassEncoderDrawIndexed(render, batch.range.count, 1,
+                                                         batch.range.first, 0, 0);
+                    }
                 }
             }
             wgpuRenderPassEncoderEnd(render);
@@ -5433,12 +5884,20 @@ private:
         FogFrames* fog = scene.method == RenderMethod::ForwardPlus && uses_volumetric_fog(scene)
                              ? find_fog_frames(frame_.target)
                              : nullptr;
-        const bool instances_grew = prepare_cull(at, view_projection);
+        auto instances_grew = prepare_cull(at, view_projection);
+        if (!instances_grew) {
+            cluster_cull_error_ = instances_grew.error();
+            return at;
+        }
+        prepare_cluster_cull(at);
+        if (cluster_cull_error_.has_value()) {
+            return at;
+        }
         if (scene.method == RenderMethod::ForwardPlus) {
             if (no_fog_ == nullptr) {
                 no_fog_ = create_buffer(WGPUBufferUsage_Storage, sizeof(Float4));
             }
-            upload_clusters(fog != nullptr ? fog->fog : no_fog_, instances_grew);
+            upload_clusters(fog != nullptr ? fog->fog : no_fog_, instances_grew.value());
             set_cluster_uniforms(*lights, clusters_, &decal_atlas_.atlas(), scene.decals.filter);
         }
         if (fog != nullptr) {
@@ -5555,13 +6014,16 @@ private:
                 upload_storage(decal_atlas_buffer_, std::as_bytes(std::span(atlas.texels)));
             decal_atlas_uploaded_ = atlas.generation;
         }
+        const std::array<WGPUBuffer, 8> current_buffers{
+            cluster_lights_.buffer, cluster_cells_.buffer,      probe_buffer_.buffer,
+            decal_buffer_.buffer,   decal_atlas_buffer_.buffer, fog,
+            mesh_instances_.buffer, cull_outputs_.buffer};
         if (cluster_group_ != nullptr && !lights_grew && !cells_grew && !probes_grew &&
-            !decals_grew && !atlas_grew && !instances_grew && cluster_fog_ == fog) {
+            !decals_grew && !atlas_grew && !instances_grew &&
+            cluster_group_buffers_ == current_buffers) {
             return;
         }
-        if (cluster_group_ != nullptr) {
-            wgpuBindGroupRelease(cluster_group_);
-        }
+        release_cluster_group();
         std::array<WGPUBindGroupEntry, 8> entries{};
         const std::array<const StorageBuffer*, 7> buffers{
             &cluster_lights_,     &cluster_cells_, &probe_buffer_,  &decal_buffer_,
@@ -5574,13 +6036,45 @@ private:
         entries[5] = buffer_entry(5, fog);
         entries[7] = buffer_entry(7, cull_outputs_.buffer, cull_outputs_.capacity);
         cluster_group_ = bind_group(mesh_clusters_layout_, entries);
-        cluster_fog_ = fog;
+        cluster_group_buffers_ = current_buffers;
+    }
+
+    void release_mesh_instances_group() {
+        if (mesh_instances_group_ != nullptr) {
+            wgpuBindGroupRelease(mesh_instances_group_);
+            mesh_instances_group_ = nullptr;
+        }
+        mesh_instances_group_instances_ = nullptr;
+        mesh_instances_group_cull_ = nullptr;
+    }
+
+    void release_cluster_group() {
+        if (cluster_group_ != nullptr) {
+            wgpuBindGroupRelease(cluster_group_);
+            cluster_group_ = nullptr;
+        }
+        cluster_group_buffers_.fill(nullptr);
+    }
+
+    void invalidate_buffer_bind_groups(WGPUBuffer buffer) {
+        if (buffer == nullptr) {
+            return;
+        }
+        if (mesh_instances_group_ != nullptr &&
+            (mesh_instances_group_instances_ == buffer || mesh_instances_group_cull_ == buffer)) {
+            release_mesh_instances_group();
+        }
+        if (cluster_group_ != nullptr &&
+            std::ranges::find(cluster_group_buffers_, buffer) != cluster_group_buffers_.end()) {
+            release_cluster_group();
+        }
     }
 
     bool upload_storage(StorageBuffer& storage, std::span<const std::byte> bytes) {
         const std::uint64_t size = bytes.size();
         const bool grows = size > storage.capacity;
         if (grows) {
+            invalidate_buffer_bind_groups(storage.buffer);
             destroy_buffer(storage.buffer);
             storage.capacity =
                 std::max({size, std::min(storage.capacity * 2, std::uint64_t{kMaxStorageBytes}),
@@ -6217,7 +6711,9 @@ private:
                 pipeline = batch.blend_slot != 0 ? batch.blend_pipeline : nullptr;
             }
             const bool blended = mesh_draws_[i].material.transparency == Transparency::Alpha;
+            const bool clustered_draw = batch.cluster_job != kNoClusterJob;
             if (mesh_draws_[i].shadows == ShadowCasting::ShadowsOnly || pipeline == nullptr ||
+                (clustered_draw && !cluster_cull_ready_) ||
                 (draws == MeshDraws::Opaque && blended) ||
                 (draws == MeshDraws::Blended && !blended)) {
                 continue;
@@ -6269,22 +6765,196 @@ private:
                 wgpuRenderPassEncoderSetVertexBuffer(pass, 1, batch.previous_vertices, 0,
                                                      WGPU_WHOLE_SIZE);
             }
-            wgpuRenderPassEncoderSetIndexBuffer(pass, batch.indices, WGPUIndexFormat_Uint32, 0,
-                                                WGPU_WHOLE_SIZE);
-            wgpuRenderPassEncoderDrawIndexedIndirect(pass, cull_outputs_.buffer,
-                                                     r * kCullArgsWords * sizeof(std::uint32_t));
+            wgpuRenderPassEncoderSetIndexBuffer(
+                pass, clustered_draw ? cluster_indices_.buffer : batch.indices,
+                WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+            if (clustered_draw) {
+                wgpuRenderPassEncoderDrawIndexedIndirect(
+                    pass, cluster_scratch_.buffer,
+                    cluster_jobs_[batch.cluster_job].vis_args_byte_offset);
+            } else {
+                wgpuRenderPassEncoderDrawIndexedIndirect(
+                    pass, cull_outputs_.buffer, r * kCullArgsWords * sizeof(std::uint32_t));
+            }
         }
     }
 
-    bool reserve_storage(StorageBuffer& storage, std::uint64_t size, WGPUBufferUsage usage) {
-        if (size <= storage.capacity) {
+    void evict_storage_slot(StorageBuffer& slot, WGPUBuffer expected) {
+        if (slot.buffer != expected || expected == nullptr) {
+            return;
+        }
+        if (in_frame_) {
+            retire_buffer(expected);
+        } else {
+            destroy_buffer(expected);
+        }
+        slot.buffer = nullptr;
+        slot.capacity = 0;
+    }
+
+    void evict_unresolved_watched_storage() {
+        for (StorageBuffer* storage :
+             {&cull_records_, &cull_outputs_, &mesh_instances_, &cluster_scratch_,
+              &cluster_indices_, &cluster_indices_stage_}) {
+            if (!storage->watch) {
+                continue;
+            }
+            WGPUBuffer suspect = storage->watch->handle;
+            storage->watch->evicted = true;
+            storage->watch->superseded = true;
+            storage->watch->slot = nullptr;
+            storage->watch.reset();
+            evict_storage_slot(*storage, suspect);
+        }
+    }
+
+    void cancel_buffer_watches() {
+        for (const std::shared_ptr<AsyncBufferWatch>& watch : active_buffer_watches_) {
+            if (watch) {
+                watch->alive = false;
+                watch->owner = nullptr;
+                watch->slot = nullptr;
+            }
+        }
+        active_buffer_watches_.clear();
+        for (StorageBuffer* storage :
+             {&cull_records_, &cull_outputs_, &mesh_instances_, &cluster_scratch_,
+              &cluster_indices_, &cluster_indices_stage_}) {
+            storage->watch.reset();
+        }
+    }
+
+    void record_buffer_error(const AsyncBufferWatch& watch) {
+        std::string msg =
+            watch.error.empty() ? "allocating " + watch.label + " failed" : watch.error;
+        if (!pending_buffer_error_.has_value()) {
+            pending_buffer_error_ = make_error(ErrorCode::PlatformFailure, std::move(msg));
+        } else {
+            pending_buffer_error_->message += "; " + msg;
+        }
+    }
+
+    static void on_async_buffer_watch(WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                                      WGPUStringView text, void* userdata1, void* /*userdata2*/) {
+        std::unique_ptr<std::shared_ptr<AsyncBufferWatch>> holder(
+            static_cast<std::shared_ptr<AsyncBufferWatch>*>(userdata1));
+        AsyncBufferWatch& watch = **holder;
+        if (status != WGPUPopErrorScopeStatus_Success || type != WGPUErrorType_NoError) {
+            watch.failed = true;
+            if (watch.error.empty()) {
+                watch.error = view_string(text);
+            }
+        }
+        --watch.remaining;
+        if (!watch.alive || watch.owner == nullptr) {
+            return;
+        }
+        WebGpuDevice* owner = watch.owner;
+        if (watch.failed) {
+            if (!watch.evicted && !watch.superseded && watch.slot != nullptr) {
+                owner->evict_storage_slot(*watch.slot, watch.handle);
+                if (watch.slot->watch == *holder) {
+                    watch.slot->watch.reset();
+                }
+                watch.evicted = true;
+            }
+            if (!watch.check_inline && !watch.reported) {
+                watch.reported = true;
+                owner->record_buffer_error(watch);
+            }
+        }
+        if (watch.remaining == 0) {
+            if (watch.slot != nullptr && watch.slot->watch == *holder) {
+                watch.slot->watch.reset();
+            }
+            std::erase(owner->active_buffer_watches_, *holder);
+        }
+    }
+
+    Result<bool> reserve_storage(StorageBuffer& storage, std::uint64_t bytes, WGPUBufferUsage usage,
+                                 std::string_view label = "WebGPU storage buffer") {
+        if (storage.buffer != nullptr && storage.capacity >= bytes) {
             return false;
         }
-        destroy_buffer(storage.buffer);
-        storage.capacity =
-            std::max({size, std::min(storage.capacity * 2, std::uint64_t{kMaxStorageBytes}),
-                      kMinVertexBytes});
-        storage.buffer = create_buffer(usage, storage.capacity);
+        if (bytes > max_buffer_) {
+            return make_error(ErrorCode::PlatformFailure,
+                              std::string(label) + " exceeds WebGPU maxBufferSize");
+        }
+        const bool is_storage = (usage & WGPUBufferUsage_Storage) != 0;
+        if (is_storage && bytes > max_storage_binding_) {
+            return make_error(ErrorCode::PlatformFailure,
+                              std::string(label) + " exceeds WebGPU maxStorageBufferBindingSize");
+        }
+        const std::uint64_t limit =
+            is_storage ? std::min(max_buffer_, max_storage_binding_) : max_buffer_;
+        const std::uint64_t cap = std::min(limit, std::uint64_t{kMaxStorageBytes});
+        const std::uint64_t doubled = storage.capacity > cap / 2 ? cap : storage.capacity * 2;
+        const std::uint64_t size = std::min(std::max({bytes, doubled, kMinVertexBytes}), limit);
+        if (!can_wait_) {
+            wgpuDevicePushErrorScope(device_, WGPUErrorFilter_Validation);
+            wgpuDevicePushErrorScope(device_, WGPUErrorFilter_OutOfMemory);
+            WGPUBuffer candidate = create_buffer(usage, size);
+            if (candidate == nullptr) {
+                WGPUPopErrorScopeCallbackInfo noop = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+                noop.mode = WGPUCallbackMode_AllowSpontaneous;
+                noop.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType, WGPUStringView, void*,
+                                   void*) {};
+                (void)wgpuDevicePopErrorScope(device_, noop);
+                (void)wgpuDevicePopErrorScope(device_, noop);
+                return make_error(ErrorCode::PlatformFailure,
+                                  std::string("allocating ") + std::string(label) + " failed");
+            }
+            if (storage.watch) {
+                storage.watch->superseded = true;
+                storage.watch->slot = nullptr;
+                storage.watch.reset();
+            }
+            retire_buffer(storage.buffer);
+            storage.buffer = candidate;
+            storage.capacity = size;
+            auto watch = std::make_shared<AsyncBufferWatch>();
+            watch->owner = this;
+            watch->slot = &storage;
+            watch->handle = candidate;
+            watch->label = std::string(label);
+            watch->check_inline = true;
+            storage.watch = watch;
+            active_buffer_watches_.push_back(watch);
+            const auto pop = [&](void* userdata) {
+                WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+                cb.mode = WGPUCallbackMode_AllowSpontaneous;
+                cb.userdata1 = userdata;
+                cb.callback = &on_async_buffer_watch;
+                (void)wgpuDevicePopErrorScope(device_, cb);
+            };
+            pop(new std::shared_ptr<AsyncBufferWatch>(watch));
+            pop(new std::shared_ptr<AsyncBufferWatch>(watch));
+            watch->check_inline = false;
+            if (watch->failed) {
+                watch->reported = true;
+                watch->superseded = true;
+                watch->slot = nullptr;
+                if (!watch->evicted) {
+                    evict_storage_slot(storage, candidate);
+                    watch->evicted = true;
+                }
+                if (storage.watch == watch) {
+                    storage.watch.reset();
+                }
+                std::string msg = watch->error.empty()
+                                      ? std::string("allocating ") + std::string(label) + " failed"
+                                      : std::move(watch->error);
+                return make_error(ErrorCode::PlatformFailure, msg);
+            }
+            return true;
+        }
+        auto next = create_validated_buffer(usage, size, label);
+        if (!next) {
+            return next.error();
+        }
+        retire_buffer(storage.buffer);
+        storage.buffer = next.value();
+        storage.capacity = size;
         return true;
     }
 
@@ -6294,6 +6964,9 @@ private:
         const MeshDraw& second = mesh_draws_[b];
         const MeshBatch& x = mesh_batches_[a];
         const MeshBatch& y = mesh_batches_[b];
+        if (x.cluster_job != kNoClusterJob || y.cluster_job != kNoClusterJob) {
+            return false;
+        }
         return first.material.shader == ShaderId::None &&
                second.material.shader == ShaderId::None &&
                (first.shadows == ShadowCasting::ShadowsOnly) ==
@@ -6308,7 +6981,7 @@ private:
                                   std::as_bytes(surfaces.subspan(b, 1)));
     }
 
-    bool prepare_cull(MeshUniforms& at, const Mat4& view_projection) {
+    Result<bool> prepare_cull(MeshUniforms& at, const Mat4& view_projection) {
         at.order = mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), *frame_.scene,
                                    [&](std::size_t draw) { return mesh_batches_[draw].bounds; });
         std::vector<MeshSurfaceUniforms> surfaces;
@@ -6327,7 +7000,8 @@ private:
             const MeshDraw& draw = mesh_draws_[i];
             const MeshBatch& batch = mesh_batches_[i];
             push_cull_record(records, view_projection, draw.transform, batch.bounds, batch.range,
-                             draw.material.shader != ShaderId::None);
+                             draw.material.shader != ShaderId::None ||
+                                 batch.cluster_job != kNoClusterJob);
             push_instance(instances, draw.transform, draw.material, draw.previous);
         }
         push_cull_runs(records, at.runs, at.order);
@@ -6337,17 +7011,23 @@ private:
         bool grew = upload_storage(mesh_instances_, std::as_bytes(std::span(instances)));
         const std::uint64_t outputs =
             std::uint64_t{cull_output_words(draws, runs, draws)} * sizeof(std::uint32_t);
-        grew = reserve_storage(cull_outputs_, outputs,
-                               WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect) ||
-               grew;
-        if (grew || mesh_instances_group_ == nullptr) {
-            if (mesh_instances_group_ != nullptr) {
-                wgpuBindGroupRelease(mesh_instances_group_);
-            }
+        auto outputs_grew = reserve_storage(cull_outputs_, outputs,
+                                            WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect,
+                                            "WebGPU cull output buffer");
+        if (!outputs_grew) {
+            return outputs_grew.error();
+        }
+        grew = outputs_grew.value() || grew;
+        if (mesh_instances_group_ == nullptr ||
+            mesh_instances_group_instances_ != mesh_instances_.buffer ||
+            mesh_instances_group_cull_ != cull_outputs_.buffer) {
+            release_mesh_instances_group();
             const std::array entries{
                 buffer_entry(6, mesh_instances_.buffer, mesh_instances_.capacity),
                 buffer_entry(7, cull_outputs_.buffer, cull_outputs_.capacity)};
             mesh_instances_group_ = bind_group(mesh_instances_layout_, entries);
+            mesh_instances_group_instances_ = mesh_instances_.buffer;
+            mesh_instances_group_cull_ = cull_outputs_.buffer;
         }
         const std::uint32_t list = cull_list_at(draws, runs);
         at.bases.reserve(at.runs.size());
@@ -6359,6 +7039,285 @@ private:
             at.cull.at(step) = uniforms_.add(CullUniforms{.counts = {draws, runs, draws, step}});
         }
         return grew;
+    }
+
+    void prepare_cluster_cull(MeshUniforms& at) {
+        cluster_cull_ready_ = false;
+        cluster_cull_error_.reset();
+        at.cluster_cull.clear();
+        if (cluster_jobs_.empty()) {
+            return;
+        }
+        const std::uint64_t scratch_bytes =
+            std::uint64_t{cluster_scratch_words_} * sizeof(std::uint32_t);
+        const std::uint64_t index_bytes =
+            std::uint64_t{std::max<std::uint32_t>(cluster_out_indices_, 1U)} *
+            sizeof(std::uint32_t);
+        std::optional<Error> first_error;
+        const auto check_room = [&](const Result<bool>& room) {
+            if (first_error.has_value()) {
+                return;
+            }
+            if (!room) {
+                first_error = room.error();
+            }
+        };
+        check_room(reserve_storage(cluster_scratch_, scratch_bytes,
+                                   WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect |
+                                       WGPUBufferUsage_CopyDst,
+                                   "WebGPU cluster scratch buffer"));
+        check_room(reserve_storage(cluster_indices_, index_bytes,
+                                   WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst,
+                                   "WebGPU cluster index buffer"));
+        check_room(reserve_storage(cluster_indices_stage_, index_bytes,
+                                   WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc,
+                                   "WebGPU cluster index stage buffer"));
+        if (first_error.has_value()) {
+            cluster_cull_error_ = std::move(*first_error);
+            return;
+        }
+        if (cluster_scratch_.buffer == nullptr || cluster_scratch_.capacity < scratch_bytes ||
+            cluster_indices_.buffer == nullptr || cluster_indices_.capacity < index_bytes ||
+            cluster_indices_stage_.buffer == nullptr ||
+            cluster_indices_stage_.capacity < index_bytes) {
+            cluster_cull_error_ = make_error(ErrorCode::PlatformFailure,
+                                             "allocating WebGPU cluster culling buffers failed");
+            return;
+        }
+        at.cluster_cull.reserve(cluster_jobs_.size());
+        for (const ClusterCullJob& job : cluster_jobs_) {
+            std::array<std::uint32_t, 4> offsets{};
+            for (std::uint32_t phase = 0; phase < 4; ++phase) {
+                detail::ClusterCullUniforms u = job.uniforms;
+                u.counts[2] = phase;
+                offsets.at(phase) = uniforms_.add(u);
+            }
+            at.cluster_cull.push_back(offsets);
+        }
+        cluster_cull_ready_ = true;
+    }
+
+    void encode_cluster_cull(WGPUCommandEncoder encoder, const MeshUniforms& at) {
+        if (cluster_jobs_.empty() || !cluster_cull_ready_) {
+            return;
+        }
+        if (cluster_cull_pipeline_ == nullptr && !cluster_cull_pipeline_failed_) {
+            if (!can_wait_) {
+                if (!cluster_cull_async_) {
+                    cluster_cull_async_ = std::make_shared<AsyncClusterPipeline>();
+                    wgpuDevicePushErrorScope(device_, WGPUErrorFilter_Validation);
+                    WGPUShaderModule mod = create_module(joined(shaders::kClusterCullComputeWgsl));
+                    auto* pop_state =
+                        new std::shared_ptr<AsyncClusterPipeline>(cluster_cull_async_);
+                    WGPUPopErrorScopeCallbackInfo pop_cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+                    pop_cb.mode = WGPUCallbackMode_AllowSpontaneous;
+                    pop_cb.userdata1 = pop_state;
+                    pop_cb.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                                         WGPUStringView text, void* userdata1,
+                                         void* /*userdata2*/) {
+                        std::unique_ptr<std::shared_ptr<AsyncClusterPipeline>> holder(
+                            static_cast<std::shared_ptr<AsyncClusterPipeline>*>(userdata1));
+                        AsyncClusterPipeline& s = **holder;
+                        if (!s.alive) {
+                            return;
+                        }
+                        s.module_checked = true;
+                        if (status != WGPUPopErrorScopeStatus_Success ||
+                            type != WGPUErrorType_NoError) {
+                            s.failed = true;
+                            if (s.error.empty()) {
+                                s.error = view_string(text);
+                            }
+                            if (s.pipeline != nullptr) {
+                                wgpuComputePipelineRelease(std::exchange(s.pipeline, nullptr));
+                            }
+                        }
+                    };
+                    (void)wgpuDevicePopErrorScope(device_, pop_cb);
+                    if (mod == nullptr) {
+                        cluster_cull_async_->failed = true;
+                        cluster_cull_async_->pipeline_done = true;
+                        cluster_cull_pipeline_failed_ = true;
+                        log::warn(
+                            "creating WebGPU cluster cull shader module failed; using the CPU "
+                            "twin");
+                    } else {
+                        cluster_cull_async_->module = mod;
+                        WGPUComputePipelineDescriptor info = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+                        info.layout = pipeline_layouts_.at(kClusterCullLayout);
+                        info.compute.module = mod;
+                        info.compute.entryPoint = text_view("cs_main");
+                        auto* cb_state =
+                            new std::shared_ptr<AsyncClusterPipeline>(cluster_cull_async_);
+                        WGPUCreateComputePipelineAsyncCallbackInfo async_cb =
+                            WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+                        async_cb.mode = WGPUCallbackMode_AllowSpontaneous;
+                        async_cb.userdata1 = cb_state;
+                        async_cb.callback = [](WGPUCreatePipelineAsyncStatus status,
+                                               WGPUComputePipeline pipeline, WGPUStringView message,
+                                               void* userdata1, void* /*userdata2*/) {
+                            std::unique_ptr<std::shared_ptr<AsyncClusterPipeline>> holder(
+                                static_cast<std::shared_ptr<AsyncClusterPipeline>*>(userdata1));
+                            AsyncClusterPipeline& s = **holder;
+                            if (s.module != nullptr) {
+                                wgpuShaderModuleRelease(std::exchange(s.module, nullptr));
+                            }
+                            s.pipeline_done = true;
+                            if (!s.alive || s.failed ||
+                                status != WGPUCreatePipelineAsyncStatus_Success ||
+                                pipeline == nullptr) {
+                                if (pipeline != nullptr) {
+                                    wgpuComputePipelineRelease(pipeline);
+                                }
+                                if (s.alive && !s.failed) {
+                                    s.failed = true;
+                                    s.error = view_string(message);
+                                }
+                                return;
+                            }
+                            s.pipeline = pipeline;
+                        };
+                        (void)wgpuDeviceCreateComputePipelineAsync(device_, &info, async_cb);
+                    }
+                }
+                if (cluster_cull_async_) {
+                    if (cluster_cull_async_->failed) {
+                        if (cluster_cull_async_->pipeline != nullptr) {
+                            wgpuComputePipelineRelease(
+                                std::exchange(cluster_cull_async_->pipeline, nullptr));
+                        }
+                        cluster_cull_pipeline_failed_ = true;
+                        log::warn("culling clusters on WebGPU failed; using the CPU twin",
+                                  {{"error", cluster_cull_async_->error}});
+                    } else if (cluster_cull_async_->module_checked &&
+                               cluster_cull_async_->pipeline_done &&
+                               cluster_cull_async_->pipeline != nullptr) {
+                        cluster_cull_pipeline_ =
+                            std::exchange(cluster_cull_async_->pipeline, nullptr);
+                    }
+                }
+            } else {
+                wgpuDevicePushErrorScope(device_, WGPUErrorFilter_Validation);
+                WGPUShaderModule mod = create_module(joined(shaders::kClusterCullComputeWgsl));
+                WGPUComputePipeline created = nullptr;
+                if (mod != nullptr) {
+                    WGPUComputePipelineDescriptor info = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+                    info.layout = pipeline_layouts_.at(kClusterCullLayout);
+                    info.compute.module = mod;
+                    info.compute.entryPoint = text_view("cs_main");
+                    created = wgpuDeviceCreateComputePipeline(device_, &info);
+                }
+                struct Popped {
+                    WGPUErrorType type = WGPUErrorType_Unknown;
+                    std::string message;
+                } popped;
+                WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+                callback.mode = WGPUCallbackMode_WaitAnyOnly;
+                callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                                       WGPUStringView text, void* userdata, void* /*unused*/) {
+                    auto* out = static_cast<Popped*>(userdata);
+                    out->type =
+                        status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
+                    out->message = view_string(text);
+                };
+                callback.userdata1 = &popped;
+                WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
+                wait.future = wgpuDevicePopErrorScope(device_, callback);
+                const WGPUWaitStatus waited = wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX);
+                if (mod != nullptr && created != nullptr && waited == WGPUWaitStatus_Success &&
+                    popped.type == WGPUErrorType_NoError) {
+                    cluster_cull_pipeline_ = created;
+                    wgpuShaderModuleRelease(mod);
+                } else {
+                    if (created != nullptr) {
+                        wgpuComputePipelineRelease(created);
+                    }
+                    if (mod != nullptr) {
+                        wgpuShaderModuleRelease(mod);
+                    }
+                    cluster_cull_pipeline_failed_ = true;
+                    log::warn("culling clusters on WebGPU failed; using the CPU twin",
+                              {{"error", popped.message}});
+                }
+            }
+        }
+        if (cluster_cull_pipeline_ == nullptr) {
+            std::vector<std::uint32_t> scratch(cluster_scratch_words_, 0U);
+            std::vector<std::uint32_t> out_indices(
+                std::max<std::uint32_t>(cluster_out_indices_, 1U), 0U);
+            for (const ClusterCullJob& job : cluster_jobs_) {
+                if (!job.fallback) {
+                    continue;
+                }
+                detail::ClusterCullUniforms local_u = job.uniforms;
+                const std::uint32_t local_vis_base = job.write_cut ? job.out_index_capacity : 0U;
+                local_u.bases[0] = 0U;
+                local_u.bases[1] = local_vis_base;
+                local_u.bases[3] = 0U;
+                const detail::ClusterCullOutput result =
+                    detail::cull_clusters(job.fallback->groups, job.fallback->clusters,
+                                          job.fallback->source_indices, local_u);
+                stats_.clusters_drawn += result.clusters_drawn;
+                stats_.clusters_culled += result.clusters_culled;
+                stats_.triangles += result.vis_args[0] / 3U;
+                if (job.write_cut && result.clusters_culled > 0U) {
+                    stats_.triangles += result.cut_args[0] / 3U;
+                }
+                const std::size_t job_words =
+                    detail::cluster_scratch_words(job.uniforms.counts[0], job.uniforms.counts[1]);
+                std::copy_n(result.scratch.begin(), job_words,
+                            scratch.begin() + static_cast<std::ptrdiff_t>(job.scratch_base));
+                scratch.at(job.scratch_base + 2U) = job.cut_index_base;
+                scratch.at(job.scratch_base + detail::kClusterArgsWords + 2U) = job.vis_index_base;
+                if (job.write_cut && job.out_index_capacity > 0U) {
+                    std::copy_n(result.out_indices.begin(), result.cut_args[0],
+                                out_indices.begin() +
+                                    static_cast<std::ptrdiff_t>(job.cut_index_base));
+                }
+                if (job.out_index_capacity > 0U) {
+                    std::copy_n(
+                        result.out_indices.begin() + static_cast<std::ptrdiff_t>(local_vis_base),
+                        result.vis_args[0],
+                        out_indices.begin() + static_cast<std::ptrdiff_t>(job.vis_index_base));
+                }
+            }
+            wgpuQueueWriteBuffer(queue_, cluster_scratch_.buffer, 0, scratch.data(),
+                                 scratch.size() * sizeof(std::uint32_t));
+            wgpuQueueWriteBuffer(queue_, cluster_indices_.buffer, 0, out_indices.data(),
+                                 out_indices.size() * sizeof(std::uint32_t));
+            return;
+        }
+        const std::array output_entries{
+            buffer_entry(0, cluster_scratch_.buffer, cluster_scratch_.capacity),
+            buffer_entry(1, cluster_indices_stage_.buffer, cluster_indices_stage_.capacity)};
+        WGPUBindGroup outputs = bind_group(cluster_cull_outputs_layout_, output_entries);
+        for (std::size_t j = 0; j < cluster_jobs_.size(); ++j) {
+            const ClusterCullJob& job = cluster_jobs_[j];
+            for (std::uint32_t phase = 0; phase < 4; ++phase) {
+                WGPUComputePassEncoder compute =
+                    wgpuCommandEncoderBeginComputePass(encoder, nullptr);
+                wgpuComputePassEncoderSetPipeline(compute, cluster_cull_pipeline_);
+                wgpuComputePassEncoderSetBindGroup(compute, 0, job.input_group, 0, nullptr);
+                wgpuComputePassEncoderSetBindGroup(compute, 1, outputs, 0, nullptr);
+                wgpuComputePassEncoderSetBindGroup(compute, 2, cluster_cull_uniforms_group_, 1,
+                                                   &at.cluster_cull[j].at(phase));
+                std::uint32_t groups_x = 1U;
+                if (phase == 0U) {
+                    groups_x = detail::cluster_cull_groups(job.uniforms.counts[0]);
+                } else if (phase == 1U || phase == 3U) {
+                    groups_x = detail::cluster_cull_groups(job.uniforms.counts[1]);
+                }
+                wgpuComputePassEncoderDispatchWorkgroups(compute, groups_x, 1, 1);
+                wgpuComputePassEncoderEnd(compute);
+                wgpuComputePassEncoderRelease(compute);
+            }
+        }
+        wgpuBindGroupRelease(outputs);
+        if (cluster_out_indices_ > 0U) {
+            wgpuCommandEncoderCopyBufferToBuffer(
+                encoder, cluster_indices_stage_.buffer, 0, cluster_indices_.buffer, 0,
+                std::uint64_t{cluster_out_indices_} * sizeof(std::uint32_t));
+        }
     }
 
     void encode_cull(WGPUCommandEncoder encoder, const MeshUniforms& at) {
@@ -7071,9 +8030,7 @@ private:
 
     void release_generation_frames(GenerationFrames& frames) {
         for (WGPUBuffer* buffer : {&frames.words, &frames.atoms}) {
-            if (*buffer != nullptr) {
-                pending_buffers_.push_back(std::exchange(*buffer, nullptr));
-            }
+            retire_buffer(std::exchange(*buffer, nullptr));
         }
         release_pass_texture(frames.velocity);
     }
@@ -7157,9 +8114,7 @@ private:
             return;
         }
         for (WGPUBuffer* buffer : {&frames.words, &frames.atoms}) {
-            if (*buffer != nullptr) {
-                pending_buffers_.push_back(std::exchange(*buffer, nullptr));
-            }
+            retire_buffer(std::exchange(*buffer, nullptr));
         }
         frames.layout = frame_generation_layout(render[0], render[1], display[0], display[1]);
         frames.fresh = true;
@@ -7279,9 +8234,7 @@ private:
 
     void release_sdfgi_buffers(SdfgiFrames& frames) {
         for (WGPUBuffer& buffer : frames.buffers) {
-            if (buffer != nullptr) {
-                pending_buffers_.push_back(std::exchange(buffer, nullptr));
-            }
+            retire_buffer(std::exchange(buffer, nullptr));
         }
         frames.layout = {};
     }
@@ -7452,9 +8405,12 @@ private:
             }
             for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
                 const MeshDraw& draw = mesh_draws_[i];
-                const IndexRange& range = mesh_batches_[i].range;
+                const MeshBatch& batch = mesh_batches_[i];
+                const IndexRange& range = batch.range;
                 const std::uint64_t threads = std::uint64_t{range.count / 3} * layout.size;
-                if (draw.shadows == ShadowCasting::ShadowsOnly || threads == 0 ||
+                if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                    batch.cluster_job != kNoClusterJob || batch.vertices == nullptr ||
+                    batch.indices == nullptr || threads == 0 ||
                     threads > std::numeric_limits<std::uint32_t>::max()) {
                     continue;
                 }
@@ -7664,9 +8620,7 @@ private:
     void release_fog_frames(FogFrames& frames) {
         for (WGPUBuffer* buffer :
              {frames.density.data(), &frames.density[1], &frames.scratch, &frames.fog}) {
-            if (*buffer != nullptr) {
-                pending_buffers_.push_back(std::exchange(*buffer, nullptr));
-            }
+            retire_buffer(std::exchange(*buffer, nullptr));
         }
     }
 
@@ -7831,9 +8785,7 @@ private:
               &t.instability}) {
             release_pass_texture(*texture);
         }
-        if (t.reconstructed != nullptr) {
-            pending_buffers_.push_back(std::exchange(t.reconstructed, nullptr));
-        }
+        retire_buffer(std::exchange(t.reconstructed, nullptr));
         t.reconstructed_bytes = 0;
         t.sizes = {};
     }
@@ -9064,6 +10016,11 @@ private:
         batches_.clear();
         mesh_draws_.clear();
         mesh_batches_.clear();
+        cluster_jobs_.clear();
+        cluster_scratch_words_ = 0;
+        cluster_out_indices_ = 0;
+        cluster_cull_ready_ = false;
+        cluster_cull_error_.reset();
         shadow_plan_.reset();
         radiance_prepared_ = false;
         radiance_draws_ = false;
@@ -9090,14 +10047,20 @@ private:
         batches_.clear();
         mesh_draws_.clear();
         mesh_batches_.clear();
+        cluster_jobs_.clear();
+        cluster_scratch_words_ = 0;
+        cluster_out_indices_ = 0;
+        cluster_cull_ready_ = false;
+        cluster_cull_error_.reset();
         shadow_plan_.reset();
         radiance_prepared_ = false;
         radiance_draws_ = false;
         particle_vertices_ = 0;
         clear_particle_jobs();
+        in_frame_ = false;
         release_pending();
         for (const ShaderId shader : std::exchange(retired_shaders_, {})) {
-            destroy_shader(shader);
+            release_shader(shader);
         }
     }
 
@@ -9114,6 +10077,10 @@ private:
             wgpuRenderPipelineRelease(pipeline);
         }
         pending_pipelines_.clear();
+        for (WGPUBindGroup group : pending_bind_groups_) {
+            wgpuBindGroupRelease(group);
+        }
+        pending_bind_groups_.clear();
         release_pending_buffers();
     }
 
@@ -9177,7 +10144,8 @@ private:
     static constexpr std::size_t kMeshBlendIdFragmentModule = kGrainsModule + 1;
     static constexpr std::size_t kMeshBlendVertexModule = kMeshBlendIdFragmentModule + 1;
     static constexpr std::size_t kMeshBlendFragmentModule = kMeshBlendVertexModule + 1;
-    static constexpr std::size_t kYuvVertexModule = kMeshBlendFragmentModule + 1;
+    static constexpr std::size_t kClusterCullModule = kMeshBlendFragmentModule + 1;
+    static constexpr std::size_t kYuvVertexModule = kClusterCullModule + 1;
     static constexpr std::size_t kYuvFragmentModule = kYuvVertexModule + 1;
     static constexpr std::size_t kYuvMipVertexModule = kYuvFragmentModule + 1;
     static constexpr std::size_t kYuvMipFragmentModule = kYuvMipVertexModule + 1;
@@ -9220,6 +10188,7 @@ private:
     static constexpr std::size_t kGrainsLayout = kGraphLayout + 1;
     static constexpr std::size_t kMeshBlendLayout = kGrainsLayout + 1;
     static constexpr std::size_t kMeshBlendIdLayout = kMeshBlendLayout + 1;
+    static constexpr std::size_t kClusterCullLayout = kMeshBlendIdLayout + 1;
 
     WGPUInstance instance_;
     WGPUDevice device_;
@@ -9485,9 +10454,12 @@ private:
     WGPUBindGroupLayout grains_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout cull_inputs_layout_ = nullptr;
     WGPUBindGroupLayout cull_uniforms_layout_ = nullptr;
+    WGPUBindGroupLayout cluster_cull_inputs_layout_ = nullptr;
+    WGPUBindGroupLayout cluster_cull_outputs_layout_ = nullptr;
+    WGPUBindGroupLayout cluster_cull_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout compositor_textures_layout_ = nullptr;
     WGPUBindGroupLayout compositor_uniforms_layout_ = nullptr;
-    std::array<WGPUPipelineLayout, kMeshBlendIdLayout + 1> pipeline_layouts_{};
+    std::array<WGPUPipelineLayout, kClusterCullLayout + 1> pipeline_layouts_{};
     mutable std::map<SamplerKey, WGPUSampler> samplers_;
     GpuTexture white_;
     std::unordered_map<TextureId, Texture> textures_;
@@ -9536,10 +10508,12 @@ private:
     WGPUBindGroup graph_uniforms_group_ = nullptr;
     WGPUBindGroup grains_uniforms_group_ = nullptr;
     WGPUBindGroup cull_uniforms_group_ = nullptr;
+    WGPUBindGroup cluster_cull_uniforms_group_ = nullptr;
     WGPUBindGroup compositor_uniforms_group_ = nullptr;
     std::unordered_map<ParticlesId, ParticleSystem> particle_systems_;
     std::uint32_t next_particles_ = 1;
     std::vector<WGPUBuffer> pending_buffers_;
+    std::vector<WGPUBindGroup> pending_bind_groups_;
     std::vector<ParticleJob> particle_jobs_;
     std::vector<Word> particle_words_;
     std::optional<std::pair<ParticleProcess, std::uint32_t>> last_material_;
@@ -9562,7 +10536,7 @@ private:
     StorageBuffer decal_buffer_;
     StorageBuffer decal_atlas_buffer_;
     WGPUBindGroup cluster_group_ = nullptr;
-    WGPUBuffer cluster_fog_ = nullptr;
+    std::array<WGPUBuffer, 8> cluster_group_buffers_{};
     GpuTexture depth_;
     std::uint32_t depth_width_ = 0;
     std::uint32_t depth_height_ = 0;
@@ -9670,7 +10644,24 @@ private:
     StorageBuffer cull_records_;
     StorageBuffer cull_outputs_;
     StorageBuffer mesh_instances_;
+    std::unordered_map<ClusterMeshId, WebGpuClusterMesh> cluster_meshes_;
+    std::uint32_t next_cluster_mesh_ = 1;
+    std::vector<ClusterCullJob> cluster_jobs_;
+    std::uint32_t cluster_scratch_words_ = 0;
+    std::uint32_t cluster_out_indices_ = 0;
+    bool cluster_cull_ready_ = false;
+    bool cluster_cull_pipeline_failed_ = false;
+    std::optional<Error> cluster_cull_error_;
+    std::optional<Error> pending_buffer_error_;
+    std::vector<std::shared_ptr<AsyncBufferWatch>> active_buffer_watches_;
+    std::shared_ptr<AsyncClusterPipeline> cluster_cull_async_;
+    WGPUComputePipeline cluster_cull_pipeline_ = nullptr;
+    StorageBuffer cluster_scratch_;
+    StorageBuffer cluster_indices_;
+    StorageBuffer cluster_indices_stage_;
     WGPUBindGroup mesh_instances_group_ = nullptr;
+    WGPUBuffer mesh_instances_group_instances_ = nullptr;
+    WGPUBuffer mesh_instances_group_cull_ = nullptr;
     std::uint64_t max_storage_binding_ = 128U << 20U;
     std::uint64_t max_buffer_ = 256U << 20U;
     WGPUBuffer no_fog_ = nullptr;

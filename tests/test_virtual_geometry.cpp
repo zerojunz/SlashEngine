@@ -1,4 +1,6 @@
 
+#include "../engine/render/src/cluster_cull.hpp"
+#include "devices.hpp"
 #include "gltf.hpp"
 
 #include "slash/asset/assets.hpp"
@@ -6,11 +8,13 @@
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/math.hpp"
+#include "slash/render/cluster_cull.hpp"
 #include "slash/render/device.hpp"
 #include "slash/scene3d/cluster_streaming.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/primitive.hpp"
 #include "slash/scene3d/virtual_geometry.hpp"
+#include "slash/shader_compiler/shader_compiler.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
@@ -984,4 +988,2751 @@ TEST_CASE("a cluster page file whose cluster refines its own group is refused") 
     const auto file = std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
     CHECK_FALSE(scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file)).ok());
     CHECK_FALSE(scene3d::ClusterStreamer::open(scene3d::cluster_pages_in_memory(file), {}).ok());
+}
+
+namespace {
+
+struct PackedClusterMesh {
+    std::vector<slash::render::Vertex3D> vertices;
+    std::vector<std::uint32_t> indices;
+    std::vector<slash::render::ClusterGroupDesc> groups;
+    std::vector<slash::render::ClusterDesc> clusters;
+    std::array<float, 3> low{};
+    std::array<float, 3> high{};
+
+    [[nodiscard]] slash::render::ClusterMeshDesc desc() const {
+        return {.vertices = vertices,
+                .indices = indices,
+                .groups = groups,
+                .clusters = clusters,
+                .low = low,
+                .high = high};
+    }
+};
+
+PackedClusterMesh pack_hierarchy(const scene3d::ModelSurface& surface,
+                                 const scene3d::ClusterHierarchy& hierarchy) {
+    PackedClusterMesh out;
+    out.vertices = surface.vertices;
+    if (!surface.vertices.empty()) {
+        out.low = surface.vertices.front().position;
+        out.high = surface.vertices.front().position;
+        for (const slash::render::Vertex3D& v : surface.vertices) {
+            for (std::size_t i = 0; i < 3; ++i) {
+                out.low.at(i) = std::min(out.low.at(i), v.position.at(i));
+                out.high.at(i) = std::max(out.high.at(i), v.position.at(i));
+            }
+        }
+    }
+    out.groups.reserve(hierarchy.groups.size());
+    for (const scene3d::ClusterGroup& g : hierarchy.groups) {
+        out.groups.push_back(
+            {.center = {g.simplified.center.x, g.simplified.center.y, g.simplified.center.z},
+             .radius = g.simplified.radius,
+             .error = g.simplified.error});
+    }
+    out.clusters.reserve(hierarchy.clusters.size());
+    for (const scene3d::Cluster& c : hierarchy.clusters) {
+        const auto first = static_cast<std::uint32_t>(out.indices.size());
+        out.indices.insert(out.indices.end(), c.indices.begin(), c.indices.end());
+        out.clusters.push_back({
+            .first_index = first,
+            .index_count = static_cast<std::uint32_t>(c.indices.size()),
+            .center = {c.bounds.center.x, c.bounds.center.y, c.bounds.center.z},
+            .radius = c.bounds.radius,
+            .cone_apex = {c.cone.apex.x, c.cone.apex.y, c.cone.apex.z},
+            .cone_axis = {c.cone.axis.x, c.cone.axis.y, c.cone.axis.z},
+            .cone_cutoff = c.cone.cutoff,
+            .refined = c.refined,
+            .group = c.group,
+        });
+    }
+    return out;
+}
+
+slash::render::Mat4 translation_mat(float x, float y, float z) {
+    return {1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, x, y, z, 1.0F};
+}
+
+slash::render::ClusterDrawView local_view_from(const slash::render::Scene3D& scene,
+                                               const std::array<float, 3>& camera_world,
+                                               const slash::render::Mat4& transform, float height,
+                                               float threshold, bool back_faces,
+                                               bool enable_culling) {
+    const float tx = transform[12];
+    const float ty = transform[13];
+    const float tz = transform[14];
+    const slash::render::Mat4 clip = slash::render::multiply(scene.projection, scene.camera);
+    const auto row_of = [&](std::size_t row) {
+        return std::array<float, 4>{clip.at(row), clip.at(4 + row), clip.at(8 + row),
+                                    clip.at(12 + row)};
+    };
+    const std::array<float, 4> x = row_of(0);
+    const std::array<float, 4> y = row_of(1);
+    const std::array<float, 4> w = row_of(3);
+    const std::array<std::array<float, 4>, 5> world_planes{{
+        {w[0] + x[0], w[1] + x[1], w[2] + x[2], w[3] + x[3]},
+        {w[0] - x[0], w[1] - x[1], w[2] - x[2], w[3] - x[3]},
+        {w[0] + y[0], w[1] + y[1], w[2] + y[2], w[3] + y[3]},
+        {w[0] - y[0], w[1] - y[1], w[2] - y[2], w[3] - y[3]},
+        w,
+    }};
+    slash::render::ClusterDrawView view;
+    view.camera = {camera_world[0] - tx, camera_world[1] - ty, camera_world[2] - tz};
+    view.projection = scene.projection[5];
+    view.height = height;
+    view.near = 0.05F;
+    view.threshold = threshold;
+    view.scale = 1.0F;
+    view.cull_back_faces = back_faces;
+    view.enable_culling = enable_culling;
+    for (const std::array<float, 4>& plane : world_planes) {
+        const float len =
+            std::sqrt((plane[0] * plane[0]) + (plane[1] * plane[1]) + (plane[2] * plane[2]));
+        if (len <= 0.0F) {
+            continue;
+        }
+        std::array<float, 4> local{};
+        for (std::size_t col = 0; col < 4; ++col) {
+            local.at(col) =
+                ((transform.at(col * 4) * plane[0]) + (transform.at((col * 4) + 1) * plane[1]) +
+                 (transform.at((col * 4) + 2) * plane[2]) +
+                 (transform.at((col * 4) + 3) * plane[3])) /
+                len;
+        }
+        view.planes.at(view.plane_count++) = local;
+    }
+    return view;
+}
+
+std::size_t max_pixel_diff(const slash::render::Image& a, const slash::render::Image& b) {
+    REQUIRE(a.width == b.width);
+    REQUIRE(a.height == b.height);
+    REQUIRE(a.pixels.size() == b.pixels.size());
+    std::size_t worst = 0;
+    for (std::size_t i = 0; i < a.pixels.size(); ++i) {
+        const int diff = static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i]);
+        worst = std::max(worst, static_cast<std::size_t>(std::abs(diff)));
+    }
+    return worst;
+}
+
+}
+
+TEST_CASE("fixed-point cluster math handles 64-bit arithmetic and edge cases") {
+    namespace render = slash::render;
+    const auto i64_val = [](render::ClusterU64 v) {
+        return static_cast<std::int64_t>((static_cast<std::uint64_t>(v.hi) << 32U) | v.lo);
+    };
+
+    CHECK(i64_val(render::cluster_i64_mul(std::numeric_limits<std::int32_t>::min(), 1)) ==
+          static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::min()));
+    CHECK(i64_val(render::cluster_i64_mul(-3, 7)) == -21);
+    CHECK(i64_val(render::cluster_i64_mul(-3, -7)) == 21);
+    CHECK(render::cluster_i64_lt(render::cluster_i64_mul(-1, 1), {0U, 0U}));
+    CHECK_FALSE(render::cluster_i64_lt({0U, 0U}, render::cluster_i64_mul(-1, 1)));
+    CHECK(render::cluster_u64_ge({10U, 2U}, {10U, 2U}));
+    CHECK(render::cluster_u64_le({9U, 2U}, {10U, 2U}));
+
+    const std::array<float, 3> origin{0.0F, 0.0F, 0.0F};
+    const render::ClusterFixedParams base =
+        render::make_cluster_fixed_params(origin, 1.5F, 720.0F, 0.05F, 1.0F, 1.0F, 100.0F);
+    CHECK_FALSE(
+        render::cluster_group_fine(origin, 1.0F, std::numeric_limits<float>::max(), origin, base));
+    CHECK(render::cluster_group_fine(origin, 1.0F, 0.0F, origin, base));
+    CHECK(render::cluster_group_fine(origin, 1.0F, -1.0F, origin, base));
+    CHECK_FALSE(render::cluster_group_fine({1000.0F, 0.0F, 0.0F}, 1.0F, 1e20F, origin, base));
+
+    const render::ClusterFixedParams zero_proj =
+        render::make_cluster_fixed_params(origin, 0.0F, 720.0F, 0.05F, 1.0F, 1.0F, 100.0F);
+    CHECK(render::cluster_group_fine(origin, 1.0F, 1.0F, origin, zero_proj));
+
+    const render::ClusterFixedParams zero_thresh =
+        render::make_cluster_fixed_params(origin, 1.5F, 720.0F, 0.05F, 0.0F, 1.0F, 100.0F);
+    CHECK_FALSE(render::cluster_group_fine({100.0F, 0.0F, 0.0F}, 1.0F, 0.01F, origin, zero_thresh));
+
+    const render::ClusterFixedParams zero_scale =
+        render::make_cluster_fixed_params(origin, 1.5F, 720.0F, 0.05F, 1.0F, 0.0F, 100.0F);
+    CHECK(render::cluster_group_fine(origin, 1.0F, 1.0F, origin, zero_scale));
+
+    const render::ClusterFixedParams near_p =
+        render::make_cluster_fixed_params(origin, 1.5F, 720.0F, 500.0F, 1.0F, 1.0F, 100.0F);
+    CHECK(render::cluster_group_fine(origin, 1.0F, 0.5F, origin, near_p));
+
+    for (const float coord : {-1e6F, -12.5F, 0.0F, 0.001F, 1e6F}) {
+        const std::array<float, 3> cam{coord, -coord * 0.5F, coord * 0.25F};
+        const double extent = render::cluster_draw_max_extent(
+            std::max(std::abs(static_cast<double>(coord)) * 2.0, 10.0), cam);
+        const render::ClusterFixedParams p =
+            render::make_cluster_fixed_params(cam, 1.2F, 720.0F, 0.05F, 1.0F, 1.0F, extent);
+        CHECK_FALSE(render::cluster_sphere_cone_culled(cam, 1.0F, cam, {0.0F, 0.0F, 1.0F}, -0.5F,
+                                                       cam, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(cam, 1.0F, {cam[0], cam[1], cam[2] - 10.0F},
+                                                       {0.0F, 0.0F, 1.0F}, 1.0F, cam, p, true));
+        CHECK(render::cluster_sphere_cone_culled(cam, 1.0F, {cam[0], cam[1], cam[2] + 10.0F},
+                                                 {0.0F, 0.0F, 1.0F}, 0.5F, cam, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(cam, 1.0F, {cam[0], cam[1], cam[2] - 10.0F},
+                                                       {0.0F, 0.0F, 1.0F}, 0.5F, cam, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(cam, 1.0F, {cam[0], cam[1], cam[2] - 10.0F},
+                                                       {0.0F, 0.0F, 1.0F}, -1.0F, cam, p, true));
+        CHECK(render::cluster_sphere_cone_culled(cam, 1.0F,
+                                                 {cam[0] + 10.0F, cam[1], cam[2] - 10.0F},
+                                                 {0.0F, 0.0F, 1.0F}, -1.0F, cam, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(cam, 1.0F, {cam[0], cam[1], cam[2] - 10.0F},
+                                                       {0.0F, 0.0F, 1.0F}, -0.99F, cam, p, true));
+        CHECK(render::cluster_sphere_cone_culled(cam, 1.0F, {cam[0], cam[1], cam[2] + 10.0F},
+                                                 {0.0F, 0.0F, 1.0F}, -0.5F, cam, p, true));
+    }
+
+    const std::array<std::array<float, 4>, 1> plane{{{1.0F, 0.0F, 0.0F, 0.0F}}};
+    const render::ClusterFixedParams pp =
+        render::make_cluster_fixed_params(origin, 1.2F, 720.0F, 0.05F, 1.0F, 1.0F, 100.0F, plane);
+    CHECK_FALSE(render::cluster_sphere_cone_culled({-1.0F, 0.0F, 0.0F}, 1.0F, origin,
+                                                   {0.0F, 1.0F, 0.0F}, 1.0F, origin, pp, false));
+    CHECK(render::cluster_sphere_cone_culled({-1.01F, 0.0F, 0.0F}, 1.0F, origin, {0.0F, 1.0F, 0.0F},
+                                             1.0F, origin, pp, false));
+}
+
+TEST_CASE("cluster_cull CPU twin matches scene3d select_clusters and cluster_culled") {
+    namespace render = slash::render;
+    const scene3d::ModelSurface sphere = big_ball();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    const PackedClusterMesh packed = pack_hierarchy(sphere, hierarchy);
+    const std::vector<std::uint32_t> gpu_groups =
+        render::detail::pack_cluster_groups(packed.groups);
+    const std::vector<std::uint32_t> gpu_clusters =
+        render::detail::pack_cluster_descs(packed.clusters);
+    const double mesh_extent = render::detail::cluster_mesh_max_extent(packed.desc());
+    const auto capacity = static_cast<std::uint32_t>(packed.indices.size());
+
+    const std::array<std::array<float, 4>, 2> planes{{
+        {1.0F, 0.0F, 0.0F, 2.0F},
+        {0.0F, 1.0F, 0.0F, 1.0F},
+    }};
+    for (const float distance : {0.0F, 15.0F, 30.0F, 120.0F, 600.0F, 5000.0F}) {
+        for (const float scale : {0.25F, 1.0F, 4.0F}) {
+            for (const bool back_faces : {false, true}) {
+                CAPTURE(distance);
+                CAPTURE(scale);
+                CAPTURE(back_faces);
+                scene3d::ClusterView view = view_from(distance);
+                view.camera = {0.0F, 0.0F, distance};
+                view.scale = scale;
+                const scene3d::ClusterCulling culling{.planes = {planes.begin(), planes.end()},
+                                                      .back_faces = back_faces};
+
+                const std::vector<std::uint32_t> ref_cut =
+                    scene3d::select_clusters(hierarchy, view);
+                std::vector<std::uint32_t> ref_cut_indices;
+                std::vector<std::uint32_t> ref_vis_indices;
+                std::uint64_t ref_drawn = 0;
+                std::uint64_t ref_culled = 0;
+                for (const std::uint32_t c : ref_cut) {
+                    const scene3d::Cluster& cluster = hierarchy.clusters.at(c);
+                    if (cluster.indices.empty()) {
+                        continue;
+                    }
+                    ref_cut_indices.insert(ref_cut_indices.end(), cluster.indices.begin(),
+                                           cluster.indices.end());
+                    if (scene3d::cluster_culled(cluster, view, culling)) {
+                        ++ref_culled;
+                    } else {
+                        ++ref_drawn;
+                        ref_vis_indices.insert(ref_vis_indices.end(), cluster.indices.begin(),
+                                               cluster.indices.end());
+                    }
+                }
+
+                render::ClusterDrawView draw_view;
+                draw_view.camera = {view.camera.x, view.camera.y, view.camera.z};
+                draw_view.projection = view.projection;
+                draw_view.height = view.height;
+                draw_view.near = view.near;
+                draw_view.threshold = view.threshold;
+                draw_view.scale = view.scale;
+                draw_view.planes[0] = planes[0];
+                draw_view.planes[1] = planes[1];
+                draw_view.plane_count = 2;
+                draw_view.cull_back_faces = back_faces;
+                draw_view.enable_culling = true;
+
+                const double max_extent =
+                    render::cluster_draw_max_extent(mesh_extent, draw_view.camera);
+                const render::detail::ClusterCullUniforms uniforms =
+                    render::detail::make_cluster_cull_uniforms(
+                        static_cast<std::uint32_t>(packed.groups.size()),
+                        static_cast<std::uint32_t>(packed.clusters.size()), capacity, 0U, capacity,
+                        0U, true, max_extent, draw_view);
+                const render::detail::ClusterCullOutput out = render::detail::cull_clusters(
+                    gpu_groups, gpu_clusters, packed.indices, uniforms);
+
+                CHECK(out.clusters_drawn == ref_drawn);
+                CHECK(out.clusters_culled == ref_culled);
+                CHECK(out.cut_args[0] == ref_cut_indices.size());
+                CHECK(out.cut_args[1] == (ref_cut_indices.empty() ? 0U : 1U));
+                CHECK(out.cut_args[2] == 0U);
+                CHECK(out.vis_args[0] == ref_vis_indices.size());
+                CHECK(out.vis_args[1] == (ref_vis_indices.empty() ? 0U : 1U));
+                CHECK(out.vis_args[2] == capacity);
+                for (std::size_t k = 0; k < ref_cut_indices.size(); ++k) {
+                    CHECK(out.out_indices.at(k) == ref_cut_indices[k]);
+                }
+                for (std::size_t k = 0; k < ref_vis_indices.size(); ++k) {
+                    CHECK(out.out_indices.at(capacity + k) == ref_vis_indices[k]);
+                }
+            }
+        }
+    }
+
+    render::ClusterDrawView inside;
+    inside.camera = {0.0F, 0.0F, 0.0F};
+    inside.projection = 1.3F;
+    inside.height = 720.0F;
+    inside.near = 0.05F;
+    inside.threshold = 1.0F;
+    inside.scale = 1.0F;
+    inside.cull_back_faces = true;
+    inside.enable_culling = true;
+    const render::detail::ClusterCullUniforms no_write_cut =
+        render::detail::make_cluster_cull_uniforms(
+            static_cast<std::uint32_t>(packed.groups.size()),
+            static_cast<std::uint32_t>(packed.clusters.size()), capacity, 0U, 0U, 0U, false,
+            mesh_extent, inside);
+    const render::detail::ClusterCullOutput all_culled =
+        render::detail::cull_clusters(gpu_groups, gpu_clusters, packed.indices, no_write_cut);
+    CHECK(all_culled.clusters_drawn == 0U);
+    CHECK(all_culled.clusters_culled > 0U);
+    CHECK(all_culled.cut_args[0] > 0U);
+    CHECK(all_culled.vis_args[0] == 0U);
+    CHECK(all_culled.vis_args[1] == 0U);
+
+    const render::detail::ClusterCullUniforms capped = render::detail::make_cluster_cull_uniforms(
+        static_cast<std::uint32_t>(packed.groups.size()),
+        static_cast<std::uint32_t>(packed.clusters.size()), 9U, 0U, 9U, 0U, true, mesh_extent,
+        {.camera = {0.0F, 0.0F, 30.0F},
+         .projection = 1.3F,
+         .height = 720.0F,
+         .near = 0.05F,
+         .threshold = 1.0F,
+         .scale = 1.0F});
+    const render::detail::ClusterCullOutput capped_out =
+        render::detail::cull_clusters(gpu_groups, gpu_clusters, packed.indices, capped);
+    CHECK(capped_out.cut_args[0] <= 9U);
+    CHECK(capped_out.vis_args[0] <= 9U);
+    CHECK(capped_out.out_indices.size() <= 18U);
+}
+
+TEST_CASE("cluster mesh API validates arguments and frame lifetime") {
+    namespace render = slash::render;
+    const scene3d::ModelSurface sphere = big_ball();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    const PackedClusterMesh packed = pack_hierarchy(sphere, hierarchy);
+
+    std::vector<std::unique_ptr<render::RenderDevice>> devices;
+    devices.push_back(render::create_null_device());
+    devices.push_back(render::create_software_device());
+    for (auto& device : devices) {
+        CAPTURE(render::backend_name(device->backend()));
+        CHECK_FALSE(device->gpu_cluster_culling());
+
+        render::ClusterMeshDesc bad = packed.desc();
+        bad.vertices = {};
+        CHECK_FALSE(device->create_cluster_mesh(bad).ok());
+        bad = packed.desc();
+        bad.indices = {};
+        CHECK_FALSE(device->create_cluster_mesh(bad).ok());
+        bad = packed.desc();
+        bad.groups = {};
+        CHECK_FALSE(device->create_cluster_mesh(bad).ok());
+        bad = packed.desc();
+        bad.clusters = {};
+        CHECK_FALSE(device->create_cluster_mesh(bad).ok());
+
+        std::vector<render::ClusterDesc> bad_clusters = packed.clusters;
+        bad_clusters[0].first_index = static_cast<std::uint32_t>(packed.indices.size());
+        bad_clusters[0].index_count = 3;
+        bad = packed.desc();
+        bad.clusters = bad_clusters;
+        CHECK_FALSE(device->create_cluster_mesh(bad).ok());
+
+        bad_clusters = packed.clusters;
+        bad_clusters[0].group = static_cast<std::int32_t>(packed.groups.size());
+        bad = packed.desc();
+        bad.clusters = bad_clusters;
+        CHECK_FALSE(device->create_cluster_mesh(bad).ok());
+
+        bad_clusters = packed.clusters;
+        bad_clusters[0].refined = static_cast<std::int32_t>(packed.groups.size());
+        bad = packed.desc();
+        bad.clusters = bad_clusters;
+        CHECK_FALSE(device->create_cluster_mesh(bad).ok());
+
+        auto mesh = device->create_cluster_mesh(packed.desc());
+        REQUIRE(mesh.ok());
+
+        auto target = device->create_texture(
+            {.width = 64, .height = 64, .filter = render::Filter::Linear, .render_target = true});
+        REQUIRE(target.ok());
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 0.0F, 30.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.05F, 500.0F);
+        render::Material3D material;
+        const render::Mat4 identity = translation_mat(0.0F, 0.0F, 0.0F);
+        const render::ClusterDrawView view =
+            local_view_from(scene, {0.0F, 0.0F, 30.0F}, identity, 64.0F, 1.0F, true, true);
+
+        CHECK_FALSE(device->draw_cluster_mesh(mesh.value(), identity, material, view).ok());
+
+        REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        CHECK_FALSE(device->create_cluster_mesh(packed.desc()).ok());
+        CHECK_FALSE(device
+                        ->draw_cluster_mesh(static_cast<render::ClusterMeshId>(999), identity,
+                                            material, view)
+                        .ok());
+        render::ClusterDrawView bad_view = view;
+        bad_view.plane_count = 7;
+        CHECK_FALSE(device->draw_cluster_mesh(mesh.value(), identity, material, bad_view).ok());
+
+        REQUIRE(device->draw_cluster_mesh(mesh.value(), identity, material, view).ok());
+        device->destroy_cluster_mesh(mesh.value());
+        REQUIRE(device->end_frame().ok());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("SoftwareDevice and GlDevice draw_cluster_mesh match draw_mesh pixels") {
+    namespace render = slash::render;
+    const scene3d::ModelSurface sphere = big_ball();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    const PackedClusterMesh packed = pack_hierarchy(sphere, hierarchy);
+
+    render::Scene3D scene;
+    const std::array<float, 3> eye{0.0F, 0.0F, 28.0F};
+    scene.camera = render::look_at(eye, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 160.0F / 120.0F, 0.05F, 1000.0F);
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.direction = {-0.3F, -0.5F, -0.8F};
+    sun.energy = 2.0F;
+    sun.shadow = true;
+    scene.lights.push_back(sun);
+
+    const render::Mat4 near_xform = translation_mat(-8.0F, 0.0F, 0.0F);
+    const render::Mat4 far_xform = translation_mat(22.0F, 0.0F, -120.0F);
+    const render::ClusterDrawView near_view =
+        local_view_from(scene, eye, near_xform, 120.0F, 1.0F, true, true);
+    const render::ClusterDrawView far_view =
+        local_view_from(scene, eye, far_xform, 120.0F, 1.0F, true, true);
+    const render::ClusterDrawView near_whole_view =
+        local_view_from(scene, eye, near_xform, 120.0F, 1.0F, false, false);
+    const render::ClusterDrawView far_whole_view =
+        local_view_from(scene, eye, far_xform, 120.0F, 1.0F, false, false);
+
+    render::Material3D material;
+    material.albedo = {0.8F, 0.5F, 0.3F, 1.0F};
+    material.cull = render::CullMode::Back;
+
+    const auto indices_for = [&](const render::ClusterDrawView& view) {
+        scene3d::ClusterView sv;
+        sv.camera = {view.camera[0], view.camera[1], view.camera[2]};
+        sv.projection = view.projection;
+        sv.height = view.height;
+        sv.near = view.near;
+        sv.threshold = view.threshold;
+        sv.scale = view.scale;
+        return scene3d::cluster_indices(hierarchy, scene3d::select_clusters(hierarchy, sv));
+    };
+
+    const auto render_ref = [&](render::RenderDevice& dev, const render::Scene3D& sc,
+                                const std::vector<std::uint32_t>& near_idx,
+                                const std::vector<std::uint32_t>& far_idx) {
+        auto target = dev.create_texture(
+            {.width = 160, .height = 120, .filter = render::Filter::Linear, .render_target = true});
+        REQUIRE(target.ok());
+        auto m_near = dev.create_mesh(packed.vertices, near_idx);
+        auto m_far = dev.create_mesh(packed.vertices, far_idx);
+        REQUIRE(m_near.ok());
+        REQUIRE(m_far.ok());
+        REQUIRE(dev.begin_frame(
+                       {.target = target.value(), .clear = {0.1F, 0.1F, 0.15F, 1.0F}, .scene = sc})
+                    .ok());
+        REQUIRE(dev.draw_mesh(m_near.value(), near_xform, material).ok());
+        REQUIRE(dev.draw_mesh(m_far.value(), far_xform, material).ok());
+        REQUIRE(dev.end_frame().ok());
+        auto img = dev.read_texture(target.value());
+        REQUIRE(img.ok());
+        dev.destroy_mesh(m_near.value());
+        dev.destroy_mesh(m_far.value());
+        dev.destroy_texture(target.value());
+        return std::move(img).value();
+    };
+
+    auto software = render::create_software_device();
+    const render::Image ref_pixels =
+        render_ref(*software, scene, indices_for(near_whole_view), indices_for(far_whole_view));
+
+    bool saw_software = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        if (backend != render::Backend::Software && backend != render::Backend::OpenGl &&
+            backend != render::Backend::OpenGlEs) {
+            continue;
+        }
+        CAPTURE(render::backend_name(backend));
+        auto target = device->create_texture(
+            {.width = 160, .height = 120, .filter = render::Filter::Linear, .render_target = true});
+        REQUIRE(target.ok());
+        auto cm = device->create_cluster_mesh(packed.desc());
+        REQUIRE(cm.ok());
+
+        const render::Stats before = device->stats();
+        REQUIRE(
+            device
+                ->begin_frame(
+                    {.target = target.value(), .clear = {0.1F, 0.1F, 0.15F, 1.0F}, .scene = scene})
+                .ok());
+        REQUIRE(device->draw_cluster_mesh(cm.value(), near_xform, material, near_view).ok());
+        REQUIRE(device->draw_cluster_mesh(cm.value(), far_xform, material, far_view).ok());
+        REQUIRE(device->end_frame().ok());
+        const render::Stats after = device->stats();
+        CHECK(after.clusters_drawn > before.clusters_drawn);
+        CHECK(after.clusters_culled > before.clusters_culled);
+
+        auto img = device->read_texture(target.value());
+        REQUIRE(img.ok());
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+            CHECK(img.value().pixels == ref_pixels.pixels);
+        } else {
+            const render::Image own_ref = render_ref(*device, scene, indices_for(near_whole_view),
+                                                     indices_for(far_whole_view));
+            CHECK(img.value().pixels == own_ref.pixels);
+            CHECK(max_pixel_diff(img.value(), ref_pixels) <= 24);
+        }
+
+        const render::Stats before_ds = device->stats();
+        REQUIRE(
+            device
+                ->begin_frame(
+                    {.target = target.value(), .clear = {0.1F, 0.1F, 0.15F, 1.0F}, .scene = scene})
+                .ok());
+        REQUIRE(device
+                    ->draw_cluster_mesh(cm.value(), near_xform, material, near_view, 1,
+                                        render::ShadowCasting::DoubleSided)
+                    .ok());
+        REQUIRE(device->end_frame().ok());
+        const render::Stats after_ds = device->stats();
+        CHECK(after_ds.clusters_culled == before_ds.clusters_culled);
+        CHECK(after_ds.clusters_drawn > before_ds.clusters_drawn);
+
+        render::Scene3D inside_scene = scene;
+        const std::array<float, 3> inside_eye{0.0F, 0.0F, 0.0F};
+        inside_scene.camera = render::look_at(inside_eye, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+        const render::Mat4 centered = translation_mat(0.0F, 0.0F, 0.0F);
+        const render::ClusterDrawView inside_view =
+            local_view_from(inside_scene, inside_eye, centered, 120.0F, 1.0F, true, true);
+        const render::Stats before_in = device->stats();
+        REQUIRE(device
+                    ->begin_frame({.target = target.value(),
+                                   .clear = {0.1F, 0.1F, 0.15F, 1.0F},
+                                   .scene = inside_scene})
+                    .ok());
+        REQUIRE(device->draw_cluster_mesh(cm.value(), centered, material, inside_view).ok());
+        REQUIRE(device->end_frame().ok());
+        const render::Stats after_in = device->stats();
+        CHECK(after_in.clusters_drawn == before_in.clusters_drawn);
+        CHECK(after_in.clusters_culled > before_in.clusters_culled);
+
+        device->destroy_cluster_mesh(cm.value());
+        device->destroy_texture(target.value());
+    }
+    CHECK(saw_software);
+}
+
+TEST_CASE("cluster culling regression tests cover C1, I1-I7, M2, and receiver shadows") {
+    namespace render = slash::render;
+    const std::array<float, 3> origin{0.0F, 0.0F, 0.0F};
+
+    SUBCASE("I1: all 8 sign combinations of (+-32767, +-32767, +-32767) avoid overflow") {
+        const render::ClusterFixedParams p =
+            render::make_cluster_fixed_params(origin, 1.2F, 720.0F, 0.05F, 1.0F, 1.0F, 67108864.0);
+        REQUIRE(p.quant_scale == 1.0F);
+        for (const float sx : {-32767.0F, 32767.0F}) {
+            for (const float sy : {-32767.0F, 32767.0F}) {
+                for (const float sz : {-32767.0F, 32767.0F}) {
+                    const float inv_len = 1.0F / std::sqrt(3.0F);
+                    const std::array<float, 3> axis_same{
+                        (sx > 0.0F ? inv_len : -inv_len),
+                        (sy > 0.0F ? inv_len : -inv_len),
+                        (sz > 0.0F ? inv_len : -inv_len),
+                    };
+                    const std::array<float, 3> axis_opp{-axis_same[0], -axis_same[1],
+                                                        -axis_same[2]};
+                    CHECK(render::cluster_sphere_cone_culled(origin, 1.0F, {sx, sy, sz}, axis_same,
+                                                             0.5F, origin, p, true));
+                    CHECK_FALSE(render::cluster_sphere_cone_culled(
+                        origin, 1.0F, {sx, sy, sz}, axis_opp, 0.5F, origin, p, true));
+                }
+            }
+        }
+    }
+
+    SUBCASE("M2: 4-step branchless cone normalization handles powers of two and neighbors") {
+        const auto norm_shift = [](std::uint32_t m) {
+            std::uint32_t sh = 0;
+            std::uint32_t s = (m >= 0x00400000U) ? 8U : 0U;
+            m >>= s;
+            sh += s;
+            s = (m >= 0x00040000U) ? 4U : 0U;
+            m >>= s;
+            sh += s;
+            s = (m >= 0x00010000U) ? 2U : 0U;
+            m >>= s;
+            sh += s;
+            s = (m >= 0x00008000U) ? 1U : 0U;
+            sh += s;
+            return sh;
+        };
+        for (std::uint32_t bit = 0; bit < 30; ++bit) {
+            const std::uint32_t p2 = 1U << bit;
+            for (const std::int64_t delta : {-1LL, 0LL, 1LL}) {
+                const std::int64_t val = static_cast<std::int64_t>(p2) + delta;
+                if (val <= 0 || val >= (1LL << 30)) {
+                    continue;
+                }
+                const auto m = static_cast<std::uint32_t>(val);
+                const std::uint32_t sh = norm_shift(m);
+                const std::uint32_t shifted = m >> sh;
+                CHECK(shifted <= 32767U);
+                if (m >= 32768U) {
+                    CHECK(shifted >= 16384U);
+                } else {
+                    CHECK(sh == 0U);
+                }
+            }
+        }
+    }
+
+    SUBCASE("I3: tilted plane error bound and extreme finite coordinates do not false-cull") {
+        const std::array<std::array<float, 4>, 1> tilted{{{0.6F, 0.8F, 0.0F, -5999.9F}}};
+        const std::array<float, 3> c_tilted{10000.0F, 0.0F, 0.0F};
+        const double ext_tilted = render::cluster_draw_max_extent(10000.1, origin);
+        const render::ClusterFixedParams p_tilted = render::make_cluster_fixed_params(
+            origin, 1.0F, 720.0F, 0.05F, 1.0F, 1.0F, ext_tilted, tilted);
+        CHECK_FALSE(render::cluster_sphere_cone_culled(c_tilted, 0.1F, origin, {0.0F, 1.0F, 0.0F},
+                                                       1.0F, origin, p_tilted, false));
+
+        const std::array<std::array<float, 4>, 1> extreme_plane{{{1.0F, 0.0F, 0.0F, -5e29F}}};
+        const std::array<float, 3> c_extreme{1e30F, 0.0F, 0.0F};
+        const double ext_extreme = render::cluster_draw_max_extent(1e30, origin);
+        const render::ClusterFixedParams p_extreme = render::make_cluster_fixed_params(
+            origin, 1.0F, 720.0F, 0.05F, 1.0F, 1.0F, ext_extreme, extreme_plane);
+        CHECK_FALSE(render::cluster_sphere_cone_culled(c_extreme, 1.0F, origin, {0.0F, 1.0F, 0.0F},
+                                                       1.0F, origin, p_extreme, false));
+
+        const float huge = std::numeric_limits<float>::max();
+        const double ext_huge = render::cluster_draw_max_extent(huge, {huge, 0.0F, 0.0F});
+        CHECK(std::isfinite(ext_huge));
+        CHECK(render::choose_cluster_quant_scale(ext_huge) < 1.0F);
+
+        const render::ClusterFixedParams p_unrep = render::make_cluster_fixed_params(
+            origin, 1.0F, 720.0F, 0.05F, 1.0F, 1e-30F, 100.0, extreme_plane);
+        CHECK(p_unrep.plane_count == 0U);
+    }
+
+    SUBCASE("I2 and I7: canonical extent and prepared culling match packed device path") {
+        scene3d::ClusterHierarchy h1;
+        h1.groups.push_back(
+            {.simplified = {.center = {1000.0F, 0.0F, 0.0F}, .radius = 0.25F, .error = 0.75001F},
+             .depth = 0,
+             .clusters = {0}});
+        h1.clusters.push_back(
+            {.indices = {0, 1, 2},
+             .bounds = {.center = {1000.0F, 0.0F, 0.0F}, .radius = 0.25F, .error = 0.0F},
+             .cone = {.apex = {1000.0F, 0.0F, 0.0F}, .axis = {0.0F, 1.0F, 0.0F}, .cutoff = 1.0F},
+             .refined = -1,
+             .group = 0,
+             .depth = 0});
+        const scene3d::ClusterView v1{.camera = {999.0F, 0.0F, 0.0F},
+                                      .projection = 1.0F,
+                                      .height = 2.0F,
+                                      .near = 0.05F,
+                                      .threshold = 1.0F,
+                                      .scale = 1.0F};
+        const std::vector<std::uint32_t> sel1 = scene3d::select_clusters(h1, v1);
+
+        const std::vector<render::ClusterGroupDesc> g1{
+            {.center = {1000.0F, 0.0F, 0.0F}, .radius = 0.25F, .error = 0.75001F}};
+        const std::vector<render::ClusterDesc> c1{{.first_index = 0,
+                                                   .index_count = 3,
+                                                   .center = {1000.0F, 0.0F, 0.0F},
+                                                   .radius = 0.25F,
+                                                   .cone_apex = {1000.0F, 0.0F, 0.0F},
+                                                   .cone_axis = {0.0F, 1.0F, 0.0F},
+                                                   .cone_cutoff = 1.0F,
+                                                   .refined = -1,
+                                                   .group = 0}};
+        const std::vector<std::uint32_t> idx1{0, 1, 2};
+        const render::ClusterDrawView dv1{.camera = {999.0F, 0.0F, 0.0F},
+                                          .projection = 1.0F,
+                                          .height = 2.0F,
+                                          .near = 0.05F,
+                                          .threshold = 1.0F,
+                                          .scale = 1.0F,
+                                          .enable_culling = false};
+        const double ext1 = render::cluster_draw_max_extent(1000.25, dv1.camera);
+        const render::detail::ClusterCullOutput out1 = render::detail::cull_clusters(
+            render::detail::pack_cluster_groups(g1), render::detail::pack_cluster_descs(c1), idx1,
+            render::detail::make_cluster_cull_uniforms(1U, 1U, 3U, 0U, 0U, 0U, false, ext1, dv1));
+        CHECK(out1.clusters_drawn == sel1.size());
+
+        scene3d::ClusterHierarchy h2;
+        h2.groups.push_back(
+            {.simplified = {.center = {0.0F, 0.0F, 0.0F}, .radius = 4096.0F, .error = 1.0F},
+             .depth = 0,
+             .clusters = {0}});
+        h2.clusters.push_back(
+            {.indices = {0, 1, 2},
+             .bounds = {.center = {-1.00001F, 0.0F, 0.0F}, .radius = 1.0F, .error = 0.0F},
+             .cone = {.apex = {-1.00001F, 0.0F, 0.0F}, .axis = {0.0F, 1.0F, 0.0F}, .cutoff = 1.0F},
+             .refined = -1,
+             .group = 0,
+             .depth = 0});
+        const scene3d::ClusterView v2{.camera = {0.0F, 0.0F, 0.0F},
+                                      .projection = 1.0F,
+                                      .height = 720.0F,
+                                      .near = 0.05F,
+                                      .threshold = 1.0F,
+                                      .scale = 1.0F};
+        const scene3d::ClusterCulling cull2{.planes = {{1.0F, 0.0F, 0.0F, 0.0F}},
+                                            .back_faces = false};
+        const scene3d::ClusterCullParams prep2 = scene3d::prepare_cluster_culling(h2, v2, cull2);
+        const bool scene_culled2 = scene3d::cluster_culled(h2.clusters[0], prep2);
+
+        const std::vector<render::ClusterGroupDesc> g2{
+            {.center = {0.0F, 0.0F, 0.0F}, .radius = 4096.0F, .error = 1.0F}};
+        const std::vector<render::ClusterDesc> c2{{.first_index = 0,
+                                                   .index_count = 3,
+                                                   .center = {-1.00001F, 0.0F, 0.0F},
+                                                   .radius = 1.0F,
+                                                   .cone_apex = {-1.00001F, 0.0F, 0.0F},
+                                                   .cone_axis = {0.0F, 1.0F, 0.0F},
+                                                   .cone_cutoff = 1.0F,
+                                                   .refined = -1,
+                                                   .group = 0}};
+        render::ClusterDrawView dv2;
+        dv2.camera = origin;
+        dv2.projection = 1.0F;
+        dv2.height = 720.0F;
+        dv2.near = 0.05F;
+        dv2.threshold = 1.0F;
+        dv2.scale = 1.0F;
+        dv2.planes[0] = {1.0F, 0.0F, 0.0F, 0.0F};
+        dv2.plane_count = 1;
+        dv2.enable_culling = true;
+        const double ext2 = render::cluster_draw_max_extent(4096.0, dv2.camera);
+        const render::detail::ClusterCullOutput out2 = render::detail::cull_clusters(
+            render::detail::pack_cluster_groups(g2), render::detail::pack_cluster_descs(c2), idx1,
+            render::detail::make_cluster_cull_uniforms(1U, 1U, 3U, 0U, 0U, 0U, false, ext2, dv2));
+        CHECK_FALSE(scene_culled2);
+        CHECK(out2.clusters_drawn == 1U);
+        CHECK(out2.clusters_culled == 0U);
+    }
+
+    SUBCASE("C1: scan handles 1, 63, 64, 65, and 129 clusters with minimal scratch") {
+        for (const std::uint32_t count : {1U, 63U, 64U, 65U, 129U}) {
+            CAPTURE(count);
+            std::vector<render::ClusterGroupDesc> groups{
+                {.center = origin, .radius = 1.0F, .error = 1.0F}};
+            std::vector<render::ClusterDesc> clusters;
+            std::vector<std::uint32_t> indices;
+            clusters.reserve(count);
+            indices.reserve(std::size_t{count} * 3);
+            for (std::uint32_t c = 0; c < count; ++c) {
+                clusters.push_back({.first_index = c * 3U,
+                                    .index_count = 3U,
+                                    .center = origin,
+                                    .radius = 1.0F,
+                                    .cone_apex = origin,
+                                    .cone_axis = {0.0F, 1.0F, 0.0F},
+                                    .cone_cutoff = 1.0F,
+                                    .refined = -1,
+                                    .group = 0});
+                indices.push_back(c * 3U);
+                indices.push_back((c * 3U) + 1U);
+                indices.push_back((c * 3U) + 2U);
+            }
+            const std::uint32_t cap = count * 3U;
+            const std::uint32_t scratch_words = render::detail::cluster_scratch_words(1U, count);
+            const render::ClusterDrawView dv{.camera = origin,
+                                             .projection = 1.0F,
+                                             .height = 720.0F,
+                                             .near = 0.05F,
+                                             .threshold = 1.0F,
+                                             .scale = 1.0F};
+            const render::detail::ClusterCullUniforms u0 =
+                render::detail::make_cluster_cull_uniforms(1U, count, cap, 0U, cap, 0U, true, 1.0,
+                                                           dv);
+            const render::detail::ClusterCullOutput o0 = render::detail::cull_clusters(
+                render::detail::pack_cluster_groups(groups),
+                render::detail::pack_cluster_descs(clusters), indices, u0);
+            CHECK(o0.scratch.size() == scratch_words);
+            CHECK(o0.clusters_drawn == count);
+            CHECK(o0.cut_args[0] == cap);
+            CHECK(o0.vis_args[0] == cap);
+
+            const render::detail::ClusterCullUniforms u1 =
+                render::detail::make_cluster_cull_uniforms(1U, count, cap, 0U, cap, scratch_words,
+                                                           true, 1.0, dv);
+            const render::detail::ClusterCullOutput o1 = render::detail::cull_clusters(
+                render::detail::pack_cluster_groups(groups),
+                render::detail::pack_cluster_descs(clusters), indices, u1);
+            CHECK(o1.scratch.size() == static_cast<std::size_t>(scratch_words) * 2);
+            CHECK(o1.vis_args[0] == cap);
+            for (std::size_t k = 0; k < cap; ++k) {
+                CHECK(o1.out_indices.at(cap + k) == indices[k]);
+            }
+        }
+    }
+
+    SUBCASE("I4: overlapping and over-budget cluster index ranges are rejected") {
+        std::vector<render::Vertex3D> verts(3);
+        verts[0].position = {0.0F, 0.0F, 0.0F};
+        verts[1].position = {1.0F, 0.0F, 0.0F};
+        verts[2].position = {0.0F, 1.0F, 0.0F};
+        const std::vector<std::uint32_t> indices{0, 1, 2};
+        const std::vector<render::ClusterGroupDesc> groups{
+            {.center = origin, .radius = 1.0F, .error = 1.0F}};
+        const std::vector<render::ClusterDesc> overlapping{
+            {.first_index = 0, .index_count = 3, .group = 0},
+            {.first_index = 0, .index_count = 3, .group = 0},
+        };
+        const render::ClusterMeshDesc bad_overlap{
+            .vertices = verts, .indices = indices, .groups = groups, .clusters = overlapping};
+        auto sw = render::create_software_device();
+        CHECK_FALSE(sw->create_cluster_mesh(bad_overlap).ok());
+        auto null_dev = render::create_null_device();
+        CHECK_FALSE(null_dev->create_cluster_mesh(bad_overlap).ok());
+    }
+
+    SUBCASE("I5: default and undersized bounds still render, inverted bounds are rejected") {
+        const auto make_cube = [](float cx) {
+            std::vector<render::Vertex3D> verts;
+            std::vector<std::uint32_t> indices;
+            const auto quad = [&](std::array<float, 3> a, std::array<float, 3> b,
+                                  std::array<float, 3> c, std::array<float, 3> d,
+                                  std::array<float, 3> n) {
+                const auto base = static_cast<std::uint32_t>(verts.size());
+                verts.push_back({.position = {a[0] + cx, a[1], a[2]}, .normal = n});
+                verts.push_back({.position = {b[0] + cx, b[1], b[2]}, .normal = n});
+                verts.push_back({.position = {c[0] + cx, c[1], c[2]}, .normal = n});
+                verts.push_back({.position = {d[0] + cx, d[1], d[2]}, .normal = n});
+                indices.insert(indices.end(), {base, base + 2, base + 1, base, base + 3, base + 2});
+            };
+            quad({-1, -1, 1}, {1, -1, 1}, {1, 1, 1}, {-1, 1, 1}, {0, 0, 1});
+            quad({1, -1, -1}, {-1, -1, -1}, {-1, 1, -1}, {1, 1, -1}, {0, 0, -1});
+            quad({-1, -1, -1}, {-1, -1, 1}, {-1, 1, 1}, {-1, 1, -1}, {-1, 0, 0});
+            quad({1, -1, 1}, {1, -1, -1}, {1, 1, -1}, {1, 1, 1}, {1, 0, 0});
+            quad({-1, 1, 1}, {1, 1, 1}, {1, 1, -1}, {-1, 1, -1}, {0, 1, 0});
+            quad({-1, -1, -1}, {1, -1, -1}, {1, -1, 1}, {-1, -1, 1}, {0, -1, 0});
+            return std::pair{verts, indices};
+        };
+        const auto [verts, indices] = make_cube(-100.0F);
+        const std::vector<render::ClusterGroupDesc> groups{
+            {.center = {-100.0F, 0.0F, 0.0F}, .radius = 2.0F, .error = 1.0F}};
+        const std::vector<render::ClusterDesc> clusters{
+            {.first_index = 0,
+             .index_count = static_cast<std::uint32_t>(indices.size()),
+             .center = {-100.0F, 0.0F, 0.0F},
+             .radius = 2.0F,
+             .cone_apex = {-100.0F, 0.0F, 0.0F},
+             .cone_axis = {0.0F, 0.0F, 1.0F},
+             .cone_cutoff = 1.0F,
+             .refined = -1,
+             .group = 0}};
+
+        render::ClusterMeshDesc inverted{.vertices = verts,
+                                         .indices = indices,
+                                         .groups = groups,
+                                         .clusters = clusters,
+                                         .low = {1.0F, 0.0F, 0.0F},
+                                         .high = {-1.0F, 0.0F, 0.0F}};
+        auto sw = render::create_software_device();
+        CHECK_FALSE(sw->create_cluster_mesh(inverted).ok());
+
+        render::ClusterMeshDesc omitted{
+            .vertices = verts, .indices = indices, .groups = groups, .clusters = clusters};
+        render::ClusterMeshDesc undersized{.vertices = verts,
+                                           .indices = indices,
+                                           .groups = groups,
+                                           .clusters = clusters,
+                                           .low = {-0.01F, -0.01F, -0.01F},
+                                           .high = {0.01F, 0.01F, 0.01F}};
+        render::ClusterMeshDesc enclosing{.vertices = verts,
+                                          .indices = indices,
+                                          .groups = groups,
+                                          .clusters = clusters,
+                                          .low = {-101.0F, -1.0F, -1.0F},
+                                          .high = {-99.0F, 1.0F, 1.0F}};
+
+        render::Scene3D scene;
+        const std::array<float, 3> eye{0.0F, 0.0F, 6.0F};
+        scene.camera = render::look_at(eye, origin, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+        render::Light3D sun;
+        sun.type = render::LightType::Directional;
+        sun.direction = {0.0F, 0.0F, -1.0F};
+        sun.energy = 2.0F;
+        scene.lights.push_back(sun);
+        render::Material3D mat;
+        mat.albedo = {0.9F, 0.1F, 0.1F, 1.0F};
+        const render::Mat4 xform = translation_mat(100.0F, 0.0F, 0.0F);
+        const render::ClusterDrawView dv =
+            local_view_from(scene, eye, xform, 32.0F, 1.0F, false, false);
+
+        for (auto& device : slash::test::drawing_devices()) {
+            const render::Backend backend = device->backend();
+            if (backend != render::Backend::Software && backend != render::Backend::OpenGl &&
+                backend != render::Backend::OpenGlEs) {
+                continue;
+            }
+            CAPTURE(render::backend_name(backend));
+            const auto render_desc = [&](const render::ClusterMeshDesc& desc) {
+                auto target = device->create_texture({.width = 32,
+                                                      .height = 32,
+                                                      .filter = render::Filter::Nearest,
+                                                      .render_target = true});
+                REQUIRE(target.ok());
+                auto cm = device->create_cluster_mesh(desc);
+                REQUIRE(cm.ok());
+                REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene})
+                            .ok());
+                REQUIRE(device->draw_cluster_mesh(cm.value(), xform, mat, dv).ok());
+                REQUIRE(device->end_frame().ok());
+                auto img = device->read_texture(target.value());
+                REQUIRE(img.ok());
+                device->destroy_cluster_mesh(cm.value());
+                device->destroy_texture(target.value());
+                return std::move(img).value();
+            };
+            const render::Image ref = render_desc(enclosing);
+            const render::Image def = render_desc(omitted);
+            const render::Image small = render_desc(undersized);
+            const std::size_t center_r = ((16U * 32U) + 16U) * 4U;
+            CHECK(ref.pixels[center_r] > 100U);
+            CHECK(def.pixels == ref.pixels);
+            CHECK(small.pixels == ref.pixels);
+        }
+    }
+
+    SUBCASE("I6: SoftwareDevice cleans up cluster resources on capture and error exits") {
+        auto sw = render::create_software_device();
+        std::vector<render::Vertex3D> verts(3);
+        verts[0].position = {-1.0F, -1.0F, 0.0F};
+        verts[1].position = {1.0F, -1.0F, 0.0F};
+        verts[2].position = {0.0F, 1.0F, 0.0F};
+        const std::vector<std::uint32_t> indices{0, 1, 2};
+        const std::vector<render::ClusterGroupDesc> groups{
+            {.center = origin, .radius = 2.0F, .error = 1.0F}};
+        const std::vector<render::ClusterDesc> clusters{{.first_index = 0,
+                                                         .index_count = 3,
+                                                         .center = origin,
+                                                         .radius = 2.0F,
+                                                         .cone_apex = origin,
+                                                         .cone_axis = {0.0F, 0.0F, 1.0F},
+                                                         .cone_cutoff = 1.0F,
+                                                         .refined = -1,
+                                                         .group = 0}};
+        const render::ClusterMeshDesc desc{
+            .vertices = verts, .indices = indices, .groups = groups, .clusters = clusters};
+        auto atlas = sw->create_texture(
+            {.width = 32, .height = 32, .filter = render::Filter::Linear, .cubes = 1});
+        REQUIRE(atlas.ok());
+        render::Scene3D cap_scene;
+        cap_scene.camera = render::look_at({0.0F, 0.0F, 4.0F}, origin, {0.0F, 1.0F, 0.0F});
+        cap_scene.projection = render::perspective(90.0F, 1.0F, 0.05F, 50.0F);
+        cap_scene.capture = render::ProbeCapture{.atlas = atlas.value(), .cube = 0, .face = 0};
+        render::ClusterDrawView dv{.camera = {0.0F, 0.0F, 4.0F},
+                                   .projection = 1.0F,
+                                   .height = 32.0F,
+                                   .near = 0.05F,
+                                   .threshold = 1.0F,
+                                   .scale = 1.0F};
+        for (int i = 0; i < 3; ++i) {
+            auto cm = sw->create_cluster_mesh(desc);
+            REQUIRE(cm.ok());
+            REQUIRE(sw->begin_frame(
+                          {.target = render::TextureId::None, .clear = {}, .scene = cap_scene})
+                        .ok());
+            REQUIRE(
+                sw->draw_cluster_mesh(cm.value(), translation_mat(0.0F, 0.0F, 0.0F), {}, dv).ok());
+            sw->destroy_cluster_mesh(cm.value());
+            REQUIRE(sw->end_frame().ok());
+        }
+        sw->destroy_texture(atlas.value());
+
+        auto target = sw->create_texture(
+            {.width = 32, .height = 32, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        render::Scene3D bad_fsr;
+        bad_fsr.method = render::RenderMethod::ForwardPlus;
+        bad_fsr.camera = render::look_at({0.0F, 0.0F, 4.0F}, origin, {0.0F, 1.0F, 0.0F});
+        bad_fsr.projection = render::perspective(60.0F, 1.0F, 0.05F, 50.0F);
+        bad_fsr.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .upscaler = "no_such_upscaler"};
+        auto cm = sw->create_cluster_mesh(desc);
+        REQUIRE(cm.ok());
+        REQUIRE(sw->begin_frame({.target = target.value(), .clear = {}, .scene = bad_fsr}).ok());
+        REQUIRE(sw->draw_cluster_mesh(cm.value(), translation_mat(0.0F, 0.0F, 0.0F), {}, dv).ok());
+        sw->destroy_cluster_mesh(cm.value());
+        CHECK_FALSE(sw->end_frame().ok());
+        sw->destroy_texture(target.value());
+    }
+
+    SUBCASE("receiver shadow regression: culled On matches ShadowsOnly and differs from Off") {
+        std::vector<render::Vertex3D> floor_v{
+            {.position = {-6.0F, 0.0F, -6.0F}, .normal = {0.0F, 1.0F, 0.0F}},
+            {.position = {6.0F, 0.0F, -6.0F}, .normal = {0.0F, 1.0F, 0.0F}},
+            {.position = {6.0F, 0.0F, 6.0F}, .normal = {0.0F, 1.0F, 0.0F}},
+            {.position = {-6.0F, 0.0F, 6.0F}, .normal = {0.0F, 1.0F, 0.0F}},
+        };
+        const std::vector<std::uint32_t> floor_i{0, 1, 2, 0, 2, 3};
+        std::vector<render::Vertex3D> cube_v;
+        std::vector<std::uint32_t> cube_i;
+        const auto quad = [&](std::array<float, 3> a, std::array<float, 3> b,
+                              std::array<float, 3> c, std::array<float, 3> d,
+                              std::array<float, 3> n) {
+            const auto base = static_cast<std::uint32_t>(cube_v.size());
+            cube_v.push_back({.position = a, .normal = n});
+            cube_v.push_back({.position = b, .normal = n});
+            cube_v.push_back({.position = c, .normal = n});
+            cube_v.push_back({.position = d, .normal = n});
+            cube_i.insert(cube_i.end(), {base, base + 2, base + 1, base, base + 3, base + 2});
+        };
+        quad({-1, 0.5F, 1}, {1, 0.5F, 1}, {1, 2.5F, 1}, {-1, 2.5F, 1}, {0, 0, 1});
+        quad({1, 0.5F, -1}, {-1, 0.5F, -1}, {-1, 2.5F, -1}, {1, 2.5F, -1}, {0, 0, -1});
+        quad({-1, 0.5F, -1}, {-1, 0.5F, 1}, {-1, 2.5F, 1}, {-1, 2.5F, -1}, {-1, 0, 0});
+        quad({1, 0.5F, 1}, {1, 0.5F, -1}, {1, 2.5F, -1}, {1, 2.5F, 1}, {1, 0, 0});
+        quad({-1, 2.5F, 1}, {1, 2.5F, 1}, {1, 2.5F, -1}, {-1, 2.5F, -1}, {0, 1, 0});
+        quad({-1, 0.5F, -1}, {1, 0.5F, -1}, {1, 0.5F, 1}, {-1, 0.5F, 1}, {0, -1, 0});
+
+        const std::vector<render::ClusterGroupDesc> groups{
+            {.center = {0.0F, 1.5F, 0.0F}, .radius = 2.0F, .error = 1.0F}};
+        const std::vector<render::ClusterDesc> clusters{
+            {.first_index = 0,
+             .index_count = static_cast<std::uint32_t>(cube_i.size()),
+             .center = {0.0F, 1.5F, 0.0F},
+             .radius = 2.0F,
+             .cone_apex = {0.0F, 1.5F, 0.0F},
+             .cone_axis = {0.0F, 1.0F, 0.0F},
+             .cone_cutoff = 1.0F,
+             .refined = -1,
+             .group = 0}};
+        const render::ClusterMeshDesc cube_desc{
+            .vertices = cube_v, .indices = cube_i, .groups = groups, .clusters = clusters};
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 6.0F, 6.0F}, origin, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+        render::Light3D sun;
+        sun.type = render::LightType::Directional;
+        sun.direction = {0.0F, -1.0F, -0.05F};
+        sun.energy = 2.0F;
+        sun.shadow = true;
+        scene.lights.push_back(sun);
+        render::Material3D floor_mat;
+        floor_mat.albedo = {0.2F, 0.8F, 0.2F, 1.0F};
+        render::Material3D cube_mat;
+        cube_mat.albedo = {0.8F, 0.2F, 0.2F, 1.0F};
+        render::ClusterDrawView cull_all;
+        cull_all.camera = {0.0F, 6.0F, 6.0F};
+        cull_all.projection = scene.projection[5];
+        cull_all.height = 64.0F;
+        cull_all.near = 0.05F;
+        cull_all.threshold = 1.0F;
+        cull_all.scale = 1.0F;
+        cull_all.planes[0] = {1.0F, 0.0F, 0.0F, -100.0F};
+        cull_all.plane_count = 1;
+        cull_all.enable_culling = true;
+
+        bool saw_software = false;
+        for (auto& device : slash::test::drawing_devices()) {
+            const render::Backend backend = device->backend();
+            CAPTURE(render::backend_name(backend));
+            if (backend == render::Backend::Software) {
+                saw_software = true;
+            }
+            auto floor_m = device->create_mesh(floor_v, floor_i);
+            auto cube_cm = device->create_cluster_mesh(cube_desc);
+            REQUIRE(floor_m.ok());
+            REQUIRE(cube_cm.ok());
+            const auto render_mode = [&](render::ShadowCasting mode) {
+                auto target = device->create_texture({.width = 64,
+                                                      .height = 64,
+                                                      .filter = render::Filter::Nearest,
+                                                      .render_target = true});
+                REQUIRE(target.ok());
+                REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene})
+                            .ok());
+                REQUIRE(
+                    device->draw_mesh(floor_m.value(), translation_mat(0.0F, 0.0F, 0.0F), floor_mat)
+                        .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(cube_cm.value(), translation_mat(0.0F, 0.0F, 0.0F),
+                                                cube_mat, cull_all, 1, mode)
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                auto img = device->read_texture(target.value());
+                REQUIRE(img.ok());
+                device->destroy_texture(target.value());
+                return std::move(img).value();
+            };
+            const render::Image on_img = render_mode(render::ShadowCasting::On);
+            const render::Image only_img = render_mode(render::ShadowCasting::ShadowsOnly);
+            const render::Image off_img = render_mode(render::ShadowCasting::Off);
+            std::size_t receiver_lit = 0;
+            for (std::size_t i = 0; i < off_img.pixels.size(); i += 4U) {
+                if (off_img.pixels[i] > 4U || off_img.pixels[i + 1U] > 4U ||
+                    off_img.pixels[i + 2U] > 4U) {
+                    ++receiver_lit;
+                }
+            }
+            CHECK(receiver_lit > 100U);
+            CHECK(on_img.pixels == only_img.pixels);
+            CHECK(on_img.pixels != off_img.pixels);
+            device->destroy_cluster_mesh(cube_cm.value());
+            device->destroy_mesh(floor_m.value());
+        }
+        CHECK(saw_software);
+    }
+
+    SUBCASE("I2: decision quantization extent ignores explicit bounds and unused vertices") {
+        const auto run_probe_a = [&](const char* label, const std::vector<render::Vertex3D>& verts,
+                                     std::array<float, 3> low, std::array<float, 3> high,
+                                     bool expect_high_1100) {
+            CAPTURE(label);
+            const std::vector<std::uint32_t> tri_idx{0, 1, 2};
+            const std::vector<render::ClusterGroupDesc> groups{
+                {.center = {1000.0F, 0.0F, 0.0F}, .radius = 0.25F, .error = 0.75002F}};
+            const std::vector<render::ClusterDesc> clusters{{.first_index = 0,
+                                                             .index_count = 3,
+                                                             .center = {1000.0F, 0.0F, 0.0F},
+                                                             .radius = 0.25F,
+                                                             .cone_apex = {1000.0F, 0.0F, 0.0F},
+                                                             .cone_axis = {0.0F, 1.0F, 0.0F},
+                                                             .cone_cutoff = 1.0F,
+                                                             .refined = -1,
+                                                             .group = 0}};
+            const render::ClusterMeshDesc desc{.vertices = verts,
+                                               .indices = tri_idx,
+                                               .groups = groups,
+                                               .clusters = clusters,
+                                               .low = low,
+                                               .high = high};
+            REQUIRE(render::detail::validate_cluster_mesh_desc(desc).ok());
+            const render::detail::Bounds resolved =
+                render::detail::resolve_cluster_mesh_bounds(desc);
+            if (expect_high_1100) {
+                CHECK(resolved.high[0] >= 1100.0F);
+            } else {
+                CHECK(resolved.high[0] == doctest::Approx(1000.0F));
+            }
+            const double mesh_ext = render::detail::cluster_mesh_max_extent(desc);
+            CHECK(mesh_ext == doctest::Approx(1000.25));
+
+            scene3d::ClusterHierarchy h;
+            h.groups.push_back({.simplified = {.center = {1000.0F, 0.0F, 0.0F},
+                                               .radius = 0.25F,
+                                               .error = 0.75002F},
+                                .depth = 0,
+                                .clusters = {0}});
+            h.clusters.push_back(
+                {.indices = tri_idx,
+                 .bounds = {.center = {1000.0F, 0.0F, 0.0F}, .radius = 0.25F, .error = 0.0F},
+                 .cone = {.apex = {1000.0F, 0.0F, 0.0F},
+                          .axis = {0.0F, 1.0F, 0.0F},
+                          .cutoff = 1.0F},
+                 .refined = -1,
+                 .group = 0,
+                 .depth = 0});
+            const scene3d::ClusterView sv{.camera = {999.0F, 0.0F, 0.0F},
+                                          .projection = 1.0F,
+                                          .height = 2.0F,
+                                          .near = 0.05F,
+                                          .threshold = 1.0F,
+                                          .scale = 1.0F};
+            const std::vector<std::uint32_t> sel = scene3d::select_clusters(h, sv);
+
+            const render::ClusterDrawView dv{.camera = {999.0F, 0.0F, 0.0F},
+                                             .projection = 1.0F,
+                                             .height = 2.0F,
+                                             .near = 0.05F,
+                                             .threshold = 1.0F,
+                                             .scale = 1.0F,
+                                             .enable_culling = false};
+            const double draw_ext = render::cluster_draw_max_extent(mesh_ext, dv.camera);
+            CHECK(draw_ext == doctest::Approx(1999.25));
+            const render::detail::ClusterCullUniforms u =
+                render::detail::make_cluster_cull_uniforms(1U, 1U, 3U, 0U, 0U, 0U, false, draw_ext,
+                                                           dv);
+            CHECK(u.camera[3] == 65536.0F);
+            const render::detail::ClusterCullOutput out = render::detail::cull_clusters(
+                render::detail::pack_cluster_groups(desc.groups),
+                render::detail::pack_cluster_descs(desc.clusters), desc.indices, u);
+            CHECK(sel.size() == 1U);
+            CHECK(out.clusters_drawn == sel.size());
+
+            auto null_dev = render::create_null_device();
+            auto created = null_dev->create_cluster_mesh(desc);
+            REQUIRE(created.ok());
+            null_dev->destroy_cluster_mesh(created.value());
+        };
+
+        const std::vector<render::Vertex3D> base_verts{
+            {.position = {1000.0F, 0.0F, 0.0F}},
+            {.position = {1000.0F, 0.1F, 0.0F}},
+            {.position = {1000.0F, 0.0F, 0.1F}},
+        };
+        std::vector<render::Vertex3D> unused_verts = base_verts;
+        unused_verts.push_back({.position = {1100.0F, 0.0F, 0.0F}});
+
+        run_probe_a("default bounds", base_verts, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, false);
+        run_probe_a("loose explicit bounds", base_verts, {999.75F, -0.25F, -0.25F},
+                    {1100.0F, 0.25F, 0.25F}, true);
+        run_probe_a("unused vertex at 1100", unused_verts, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F},
+                    true);
+
+        scene3d::ModelSurface surf_b;
+        surf_b.vertices = {
+            {.position = {-1.0F, -1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+            {.position = {0.0F, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+            {.position = {1.0F, -1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+            {.position = {100000000.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+        };
+        surf_b.indices = {0, 1, 2};
+        const scene3d::ClusterHierarchy h_b = scene3d::build_cluster_hierarchy(surf_b);
+        REQUIRE(h_b.clusters.size() == 1U);
+        const PackedClusterMesh packed_b = pack_hierarchy(surf_b, h_b);
+        const render::ClusterMeshDesc desc_b = packed_b.desc();
+        REQUIRE(render::detail::validate_cluster_mesh_desc(desc_b).ok());
+        const render::detail::Bounds resolved_b =
+            render::detail::resolve_cluster_mesh_bounds(desc_b);
+        CHECK(resolved_b.high[0] == 100000000.0F);
+        const double mesh_ext_b = render::detail::cluster_mesh_max_extent(desc_b);
+        CHECK(mesh_ext_b < 10.0);
+
+        const scene3d::ClusterView sv_b{.camera = {0.0F, 0.0F, 0.0F},
+                                        .projection = 1.0F,
+                                        .height = 720.0F,
+                                        .near = 0.05F,
+                                        .threshold = 1.0F,
+                                        .scale = 1.0F};
+        const scene3d::ClusterCulling cull_b{.planes = {{0.0F, 0.0F, 1.0F, -2.0F}},
+                                             .back_faces = false};
+        const scene3d::ClusterCullParams prep_b =
+            scene3d::prepare_cluster_culling(h_b, sv_b, cull_b);
+        REQUIRE(prep_b.batches.size() == 1U);
+        const bool scene_culled_b = scene3d::cluster_culled(h_b.clusters[0], prep_b);
+
+        render::ClusterDrawView dv_b;
+        dv_b.camera = origin;
+        dv_b.projection = 1.0F;
+        dv_b.height = 720.0F;
+        dv_b.near = 0.05F;
+        dv_b.threshold = 1.0F;
+        dv_b.scale = 1.0F;
+        dv_b.planes[0] = {0.0F, 0.0F, 1.0F, -2.0F};
+        dv_b.plane_count = 1;
+        dv_b.cull_back_faces = false;
+        dv_b.enable_culling = true;
+        const double draw_ext_b = render::cluster_draw_max_extent(mesh_ext_b, dv_b.camera);
+        const render::detail::ClusterCullUniforms u_b = render::detail::make_cluster_cull_uniforms(
+            static_cast<std::uint32_t>(desc_b.groups.size()),
+            static_cast<std::uint32_t>(desc_b.clusters.size()),
+            static_cast<std::uint32_t>(desc_b.indices.size()), 0U, 0U, 0U, false, draw_ext_b, dv_b);
+        CHECK(u_b.camera[3] == prep_b.batches[0].quant_scale);
+        CHECK(u_b.camera[3] == 67108864.0F);
+        const render::detail::ClusterCullOutput out_b = render::detail::cull_clusters(
+            render::detail::pack_cluster_groups(desc_b.groups),
+            render::detail::pack_cluster_descs(desc_b.clusters), desc_b.indices, u_b);
+        CHECK(scene_culled_b);
+        CHECK(out_b.clusters_drawn == 0U);
+        CHECK(out_b.clusters_culled == 1U);
+    }
+
+    SUBCASE("I8: long triangle stays visible with conservative cone culling across all devices") {
+        scene3d::ModelSurface surf;
+        surf.vertices = {
+            {.position = {-1.0F, -1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+            {.position = {-1.0F, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+            {.position = {10000.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
+        };
+        surf.indices = {0, 1, 2};
+        const scene3d::ClusterHierarchy h = scene3d::build_cluster_hierarchy(surf);
+        REQUIRE(h.clusters.size() == 1U);
+        const PackedClusterMesh packed = pack_hierarchy(surf, h);
+        const render::ClusterMeshDesc desc = packed.desc();
+        REQUIRE(render::detail::validate_cluster_mesh_desc(desc).ok());
+
+        render::Scene3D scene;
+        const std::array<float, 3> eye{0.0F, 0.0F, 0.1F};
+        scene.camera = render::look_at(eye, origin, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+        render::Light3D sun;
+        sun.type = render::LightType::Directional;
+        sun.direction = {0.0F, 0.0F, -1.0F};
+        sun.energy = 2.0F;
+        scene.lights.push_back(sun);
+        render::Material3D mat;
+        mat.albedo = {0.9F, 0.2F, 0.2F, 1.0F};
+        mat.cull = render::CullMode::Back;
+        const render::Mat4 xform = translation_mat(0.0F, 0.0F, 0.0F);
+
+        const render::ClusterDrawView dv_culled =
+            local_view_from(scene, eye, xform, 64.0F, 1.0F, true, true);
+        const render::ClusterDrawView dv_off =
+            local_view_from(scene, eye, xform, 64.0F, 1.0F, true, false);
+
+        const scene3d::ClusterView sv{.camera = {eye[0], eye[1], eye[2]},
+                                      .projection = dv_culled.projection,
+                                      .height = dv_culled.height,
+                                      .near = dv_culled.near,
+                                      .threshold = dv_culled.threshold,
+                                      .scale = dv_culled.scale};
+        REQUIRE(scene3d::select_clusters(h, sv).size() == 1U);
+        scene3d::ClusterCulling scull;
+        scull.back_faces = true;
+        for (std::uint32_t p = 0; p < dv_culled.plane_count; ++p) {
+            scull.planes.push_back(dv_culled.planes.at(p));
+        }
+        const scene3d::ClusterCullParams sprep = scene3d::prepare_cluster_culling(h, sv, scull);
+        CHECK_FALSE(scene3d::cluster_culled(h.clusters[0], sprep));
+
+        const double draw_ext = render::cluster_draw_max_extent(
+            render::detail::cluster_mesh_max_extent(desc), dv_culled.camera);
+        const render::detail::ClusterCullUniforms u = render::detail::make_cluster_cull_uniforms(
+            static_cast<std::uint32_t>(desc.groups.size()),
+            static_cast<std::uint32_t>(desc.clusters.size()),
+            static_cast<std::uint32_t>(desc.indices.size()), 0U, 0U, 0U, false, draw_ext,
+            dv_culled);
+        const render::detail::ClusterCullOutput out = render::detail::cull_clusters(
+            render::detail::pack_cluster_groups(desc.groups),
+            render::detail::pack_cluster_descs(desc.clusters), desc.indices, u);
+        CHECK(out.clusters_drawn == 1U);
+        CHECK(out.clusters_culled == 0U);
+
+        bool saw_software = false;
+        std::optional<render::Image> ref_img;
+        for (auto& device : slash::test::drawing_devices()) {
+            const render::Backend backend = device->backend();
+            CAPTURE(render::backend_name(backend));
+            auto cm = device->create_cluster_mesh(desc);
+            REQUIRE(cm.ok());
+            const auto render_view = [&](const render::ClusterDrawView& dv) {
+                auto target = device->create_texture({.width = 64,
+                                                      .height = 64,
+                                                      .filter = render::Filter::Nearest,
+                                                      .render_target = true});
+                REQUIRE(target.ok());
+                REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene})
+                            .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(cm.value(), xform, mat, dv, 1,
+                                                render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                auto img = device->read_texture(target.value());
+                REQUIRE(img.ok());
+                device->destroy_texture(target.value());
+                return std::move(img).value();
+            };
+            const render::Image img_on = render_view(dv_culled);
+            const render::Image img_off = render_view(dv_off);
+            std::size_t lit_on = 0;
+            std::size_t lit_off = 0;
+            for (std::size_t i = 0; i < img_on.pixels.size(); i += 4U) {
+                if (img_on.pixels[i] > 0U || img_on.pixels[i + 1U] > 0U ||
+                    img_on.pixels[i + 2U] > 0U) {
+                    ++lit_on;
+                }
+                if (img_off.pixels[i] > 0U || img_off.pixels[i + 1U] > 0U ||
+                    img_off.pixels[i + 2U] > 0U) {
+                    ++lit_off;
+                }
+            }
+            CHECK(lit_off == 4096U);
+            CHECK(lit_on == 4096U);
+            CHECK(img_on.pixels == img_off.pixels);
+            if (backend == render::Backend::Software) {
+                saw_software = true;
+                ref_img = img_on;
+            } else if (ref_img) {
+                std::size_t diff = 0;
+                for (std::size_t i = 0; i < img_on.pixels.size(); i += 4U) {
+                    for (std::size_t c = 0; c < 4U; ++c) {
+                        if (std::abs(int{img_on.pixels[i + c]} - int{ref_img->pixels[i + c]}) > 2) {
+                            ++diff;
+                            break;
+                        }
+                    }
+                }
+                CHECK(diff == 0U);
+            }
+            device->destroy_cluster_mesh(cm.value());
+        }
+        CHECK(saw_software);
+    }
+
+    SUBCASE(
+        "I8: conservative cone error bounds cover positive, zero, negative, and extreme cases") {
+        const render::ClusterFixedParams p =
+            render::make_cluster_fixed_params(origin, 1.0F, 720.0F, 0.05F, 1.0F, 1.0F, 10000.0);
+        const std::array<float, 3> axis_z{0.0F, 0.0F, 1.0F};
+
+        CHECK(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F}, axis_z, 0.5F,
+                                                 origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, -10.0F}, axis_z,
+                                                       0.5F, origin, p, true));
+        const float exact_pos = 10.0F / std::sqrt(3.0F);
+        CHECK_FALSE(render::cluster_sphere_cone_culled(
+            origin, 1.0F, {exact_pos * std::sqrt(3.0F), 0.0F, exact_pos}, axis_z, 0.5F, origin, p,
+            true));
+
+        CHECK(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F}, axis_z, 0.0F,
+                                                 origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, -10.0F}, axis_z,
+                                                       0.0F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {4999.5F, -0.5F, -0.1F},
+                                                       axis_z, 0.0F, origin, p, true));
+
+        CHECK(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F}, axis_z, -0.5F,
+                                                 origin, p, true));
+        CHECK(render::cluster_sphere_cone_culled(origin, 1.0F, {10.0F, 0.0F, -2.0F}, axis_z, -0.5F,
+                                                 origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {10.0F, 0.0F, -8.0F}, axis_z,
+                                                       -0.5F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(
+            origin, 1.0F, {exact_pos * std::sqrt(3.0F), 0.0F, -exact_pos}, axis_z, -0.5F, origin, p,
+            true));
+
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F}, axis_z,
+                                                       0.99999F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, -10.0F}, axis_z,
+                                                       -2.0F, origin, p, true));
+        CHECK(render::cluster_sphere_cone_culled(origin, 1.0F, {10.0F, 0.0F, -10.0F}, axis_z, -2.0F,
+                                                 origin, p, true));
+
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {1.0e9F, 0.0F, 1.0e9F}, axis_z,
+                                                       0.0F, origin, p, true));
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {qnan, 0.0F, 10.0F}, axis_z,
+                                                       0.0F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, inf}, axis_z,
+                                                       0.0F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F},
+                                                       {0.0F, 0.0F, qnan}, 0.0F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F}, axis_z,
+                                                       qnan, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(origin, 1.0F, {0.0F, 0.0F, 10.0F},
+                                                       {2.0F, 0.0F, 1.0F}, 0.0F, origin, p, true));
+        CHECK_FALSE(render::cluster_sphere_cone_culled(
+            origin, 1.0F, {0.0F, 0.0F, 10.0F}, {0.0F, -1.001F, 0.0F}, 0.0F, origin, p, true));
+    }
+
+    SUBCASE("I9: scaled cone axis outside [-1, 1] stays visible across all devices") {
+        scene3d::ModelSurface surf;
+        surf.vertices = {
+            {.position = {-1.0F, -1.0F, 2.0F}, .normal = {0.8944272F, 0.0F, 0.4472136F}},
+            {.position = {-1.0F, 1.0F, 2.0F}, .normal = {0.8944272F, 0.0F, 0.4472136F}},
+            {.position = {1.0F, 0.0F, -2.0F}, .normal = {0.8944272F, 0.0F, 0.4472136F}},
+        };
+        surf.indices = {0, 1, 2};
+        scene3d::ClusterHierarchy h = scene3d::build_cluster_hierarchy(surf);
+        REQUIRE(h.clusters.size() == 1U);
+        h.clusters[0].cone.axis = {2.0F, 0.0F, 1.0F};
+        h.clusters[0].cone.cutoff = 0.0F;
+        const PackedClusterMesh packed = pack_hierarchy(surf, h);
+        const render::ClusterMeshDesc desc = packed.desc();
+        REQUIRE(render::detail::validate_cluster_mesh_desc(desc).ok());
+
+        const std::array<float, 3> eye{h.clusters[0].cone.apex.x + 3.0F, h.clusters[0].cone.apex.y,
+                                       h.clusters[0].cone.apex.z - 4.0F};
+        render::Scene3D scene;
+        scene.camera = render::look_at(eye, origin, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+        render::Light3D sun;
+        sun.type = render::LightType::Directional;
+        sun.direction = {-0.8944272F, 0.0F, -0.4472136F};
+        sun.energy = 2.0F;
+        scene.lights.push_back(sun);
+        render::Material3D mat;
+        mat.albedo = {0.9F, 0.2F, 0.2F, 1.0F};
+        mat.cull = render::CullMode::Back;
+        const render::Mat4 xform = translation_mat(0.0F, 0.0F, 0.0F);
+
+        const render::ClusterDrawView dv_on =
+            local_view_from(scene, eye, xform, 64.0F, 1.0F, true, true);
+        const render::ClusterDrawView dv_off =
+            local_view_from(scene, eye, xform, 64.0F, 1.0F, true, false);
+        const scene3d::ClusterView sv{.camera = {eye[0], eye[1], eye[2]},
+                                      .projection = dv_on.projection,
+                                      .height = dv_on.height,
+                                      .near = dv_on.near,
+                                      .threshold = dv_on.threshold,
+                                      .scale = dv_on.scale};
+        REQUIRE(scene3d::select_clusters(h, sv).size() == 1U);
+        scene3d::ClusterCulling scull;
+        scull.back_faces = true;
+        for (std::uint32_t p = 0; p < dv_on.plane_count; ++p) {
+            scull.planes.push_back(dv_on.planes.at(p));
+        }
+        const scene3d::ClusterCullParams sprep = scene3d::prepare_cluster_culling(h, sv, scull);
+        CHECK_FALSE(scene3d::cluster_culled(h.clusters[0], sprep));
+
+        const double draw_ext = render::cluster_draw_max_extent(
+            render::detail::cluster_mesh_max_extent(desc), dv_on.camera);
+        const render::detail::ClusterCullUniforms u = render::detail::make_cluster_cull_uniforms(
+            static_cast<std::uint32_t>(desc.groups.size()),
+            static_cast<std::uint32_t>(desc.clusters.size()),
+            static_cast<std::uint32_t>(desc.indices.size()), 0U, 0U, 0U, false, draw_ext, dv_on);
+        const render::detail::ClusterCullOutput out = render::detail::cull_clusters(
+            render::detail::pack_cluster_groups(desc.groups),
+            render::detail::pack_cluster_descs(desc.clusters), desc.indices, u);
+        CHECK(out.clusters_drawn == 1U);
+        CHECK(out.clusters_culled == 0U);
+
+        bool saw_software = false;
+        std::optional<render::Image> ref_img;
+        for (auto& device : slash::test::drawing_devices()) {
+            const render::Backend backend = device->backend();
+            CAPTURE(render::backend_name(backend));
+            auto cm = device->create_cluster_mesh(desc);
+            REQUIRE(cm.ok());
+            const auto render_view = [&](const render::ClusterDrawView& dv) {
+                auto target = device->create_texture({.width = 64,
+                                                      .height = 64,
+                                                      .filter = render::Filter::Nearest,
+                                                      .render_target = true});
+                REQUIRE(target.ok());
+                REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene})
+                            .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(cm.value(), xform, mat, dv, 1,
+                                                render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                auto img = device->read_texture(target.value());
+                REQUIRE(img.ok());
+                device->destroy_texture(target.value());
+                return std::move(img).value();
+            };
+            const render::Image img_on = render_view(dv_on);
+            const render::Image img_off = render_view(dv_off);
+            std::size_t lit_on = 0;
+            std::size_t lit_off = 0;
+            for (std::size_t i = 0; i < img_on.pixels.size(); i += 4U) {
+                if (img_on.pixels[i] > 0U || img_on.pixels[i + 1U] > 0U ||
+                    img_on.pixels[i + 2U] > 0U) {
+                    ++lit_on;
+                }
+                if (img_off.pixels[i] > 0U || img_off.pixels[i + 1U] > 0U ||
+                    img_off.pixels[i + 2U] > 0U) {
+                    ++lit_off;
+                }
+            }
+            CHECK(lit_off > 0U);
+            CHECK(lit_on == lit_off);
+            CHECK(img_on.pixels == img_off.pixels);
+            if (backend == render::Backend::Software) {
+                saw_software = true;
+                ref_img = img_on;
+            } else if (ref_img) {
+                std::size_t diff = 0;
+                for (std::size_t i = 0; i < img_on.pixels.size(); i += 4U) {
+                    for (std::size_t c = 0; c < 4U; ++c) {
+                        if (std::abs(int{img_on.pixels[i + c]} - int{ref_img->pixels[i + c]}) > 2) {
+                            ++diff;
+                            break;
+                        }
+                    }
+                }
+                CHECK(diff <= 4U);
+            }
+            device->destroy_cluster_mesh(cm.value());
+        }
+        CHECK(saw_software);
+    }
+}
+
+TEST_CASE("GPU cluster culling matches software pixels across all drawing devices") {
+    namespace render = slash::render;
+    slash::world::SphereGeometry ball;
+    ball.radius = 1.5F;
+    ball.height = 3.0F;
+    ball.radial_segments = 48;
+    ball.rings = 24;
+    scene3d::MeshData made = scene3d::make_mesh(scene3d::Primitive{ball}).value();
+    scene3d::ModelSurface sphere;
+    sphere.vertices = std::move(made.vertices);
+    sphere.indices = std::move(made.indices);
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    REQUIRE(hierarchy.clusters.size() > 4U);
+    const PackedClusterMesh packed = pack_hierarchy(sphere, hierarchy);
+    const render::ClusterMeshDesc desc = packed.desc();
+    REQUIRE(render::detail::validate_cluster_mesh_desc(desc).ok());
+
+    const std::vector<render::Vertex3D> floor_verts{
+        {.position = {-6.0F, 0.0F, -10.0F},
+         .normal = {0.0F, 1.0F, 0.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {0.0F, 0.0F},
+         .rgba = {255, 255, 255, 255}},
+        {.position = {6.0F, 0.0F, -10.0F},
+         .normal = {0.0F, 1.0F, 0.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {1.0F, 0.0F},
+         .rgba = {255, 255, 255, 255}},
+        {.position = {-6.0F, 0.0F, 4.0F},
+         .normal = {0.0F, 1.0F, 0.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {0.0F, 1.0F},
+         .rgba = {255, 255, 255, 255}},
+        {.position = {6.0F, 0.0F, 4.0F},
+         .normal = {0.0F, 1.0F, 0.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {1.0F, 1.0F},
+         .rgba = {255, 255, 255, 255}},
+    };
+    const std::vector<std::uint32_t> floor_indices{0, 1, 2, 1, 3, 2};
+
+    const auto differing = [](const render::Image& a, const render::Image& b) {
+        REQUIRE(a.pixels.size() == b.pixels.size());
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < a.pixels.size(); i += 4U) {
+            for (std::size_t c = 0; c < 4U; ++c) {
+                if (std::abs(int{a.pixels[i + c]} - int{b.pixels[i + c]}) > 2) {
+                    ++count;
+                    break;
+                }
+            }
+        }
+        return count;
+    };
+    const auto lit_pixels = [](const render::Image& img) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4U) {
+            if (img.pixels[i] > 4U || img.pixels[i + 1U] > 4U || img.pixels[i + 2U] > 4U) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    const std::array<float, 3> eye{0.0F, 2.5F, 5.5F};
+    render::Scene3D scene;
+    scene.camera = render::look_at(eye, {0.0F, 0.5F, -2.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+    scene.ambient = {0.25F, 0.25F, 0.25F};
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.direction = {-0.3F, -0.9F, -0.3F};
+    sun.energy = 2.0F;
+    sun.shadow = true;
+    scene.lights.push_back(sun);
+
+    render::Material3D sphere_mat;
+    sphere_mat.albedo = {0.85F, 0.45F, 0.25F, 1.0F};
+    sphere_mat.roughness = 0.6F;
+    sphere_mat.cull = render::CullMode::Back;
+    render::Material3D floor_mat;
+    floor_mat.albedo = {0.75F, 0.75F, 0.75F, 1.0F};
+    floor_mat.roughness = 0.9F;
+    floor_mat.cull = render::CullMode::Back;
+
+    const render::Mat4 near_xform = translation_mat(-1.6F, 1.8F, 0.5F);
+    const render::Mat4 far_xform = translation_mat(2.2F, 1.8F, -6.5F);
+    const render::Mat4 floor_xform = translation_mat(0.0F, 0.0F, 0.0F);
+    const render::Mat4 offscreen_xform = translation_mat(0.0F, 1.8F, 12.0F);
+    const render::Mat4 shadow_caster_xform = translation_mat(0.0F, 2.2F, -1.5F);
+
+    const std::array<float, 3> shadow_eye{0.0F, 4.0F, 4.0F};
+    render::Scene3D shadow_scene = scene;
+    shadow_scene.camera = render::look_at(shadow_eye, {0.0F, 0.0F, -1.5F}, {0.0F, 1.0F, 0.0F});
+
+    std::optional<render::Image> ref_dual_on;
+    std::optional<render::Image> ref_shadow_on;
+    bool saw_software = false;
+    std::size_t devices_tested = 0;
+
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        ++devices_tested;
+        const bool expect_gpu =
+            backend == render::Backend::Vulkan || backend == render::Backend::Metal ||
+            backend == render::Backend::D3D12 || backend == render::Backend::WebGpu;
+        CHECK(device->gpu_cluster_culling() == expect_gpu);
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        }
+
+        auto cm = device->create_cluster_mesh(desc);
+        REQUIRE(cm.ok());
+        auto floor_mesh = device->create_mesh(floor_verts, floor_indices);
+        REQUIRE(floor_mesh.ok());
+
+        const auto render_dual = [&](bool enable_cull) {
+            auto target = device->create_texture({.width = 96,
+                                                  .height = 96,
+                                                  .filter = render::Filter::Nearest,
+                                                  .render_target = true});
+            REQUIRE(target.ok());
+            const render::ClusterDrawView dv_near =
+                local_view_from(scene, eye, near_xform, 96.0F, 1.0F, enable_cull, enable_cull);
+            const render::ClusterDrawView dv_far =
+                local_view_from(scene, eye, far_xform, 96.0F, 1.0F, enable_cull, enable_cull);
+            REQUIRE(
+                device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+            REQUIRE(device
+                        ->draw_cluster_mesh(cm.value(), near_xform, sphere_mat, dv_near, 1,
+                                            render::ShadowCasting::On)
+                        .ok());
+            REQUIRE(device
+                        ->draw_cluster_mesh(cm.value(), far_xform, sphere_mat, dv_far, 1,
+                                            render::ShadowCasting::On)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            device->destroy_texture(target.value());
+            return std::move(img).value();
+        };
+
+        const render::Image dual_on = render_dual(true);
+        const render::Image dual_off = render_dual(false);
+        CHECK(lit_pixels(dual_on) > 100U);
+        CHECK(differing(dual_on, dual_off) == 0U);
+        if (backend == render::Backend::Software) {
+            ref_dual_on = dual_on;
+        } else if (ref_dual_on) {
+            CHECK(differing(dual_on, *ref_dual_on) <= 64U);
+        }
+
+        const auto render_shadow = [&](render::ShadowCasting casting, bool enable_cull,
+                                       const render::Mat4& caster_xform, bool with_floor) {
+            auto target = device->create_texture({.width = 96,
+                                                  .height = 96,
+                                                  .filter = render::Filter::Nearest,
+                                                  .render_target = true});
+            REQUIRE(target.ok());
+            const render::ClusterDrawView dv = local_view_from(
+                shadow_scene, shadow_eye, caster_xform, 96.0F, 1.0F, enable_cull, enable_cull);
+            REQUIRE(
+                device->begin_frame({.target = target.value(), .clear = {}, .scene = shadow_scene})
+                    .ok());
+            if (with_floor) {
+                REQUIRE(device
+                            ->draw_mesh(floor_mesh.value(), floor_xform, floor_mat, 1,
+                                        render::ShadowCasting::Off)
+                            .ok());
+            }
+            REQUIRE(device->draw_cluster_mesh(cm.value(), caster_xform, sphere_mat, dv, 1, casting)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            device->destroy_texture(target.value());
+            return std::move(img).value();
+        };
+
+        const render::Image sh_on =
+            render_shadow(render::ShadowCasting::On, true, shadow_caster_xform, true);
+        const render::Image sh_only =
+            render_shadow(render::ShadowCasting::ShadowsOnly, true, shadow_caster_xform, true);
+        const render::Image sh_off =
+            render_shadow(render::ShadowCasting::Off, true, shadow_caster_xform, true);
+        const render::Image sh_dbl_on =
+            render_shadow(render::ShadowCasting::DoubleSided, true, shadow_caster_xform, true);
+        const render::Image sh_dbl_off =
+            render_shadow(render::ShadowCasting::DoubleSided, false, shadow_caster_xform, true);
+        CHECK(lit_pixels(sh_off) > 100U);
+        CHECK(differing(sh_on, sh_off) > 20U);
+        CHECK(differing(sh_only, sh_off) > 20U);
+        CHECK(differing(sh_dbl_on, sh_dbl_off) == 0U);
+        if (backend == render::Backend::Software) {
+            ref_shadow_on = sh_on;
+        } else if (ref_shadow_on) {
+            CHECK(differing(sh_on, *ref_shadow_on) <= 96U);
+        }
+
+        const render::Image all_culled =
+            render_shadow(render::ShadowCasting::Off, true, offscreen_xform, false);
+        CHECK(lit_pixels(all_culled) == 0U);
+
+        const auto target = device->create_texture(
+            {.width = 32, .height = 32, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        const render::ClusterDrawView dv_destroy =
+            local_view_from(scene, eye, near_xform, 32.0F, 1.0F, true, true);
+        REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        REQUIRE(device
+                    ->draw_cluster_mesh(cm.value(), near_xform, sphere_mat, dv_destroy, 1,
+                                        render::ShadowCasting::Off)
+                    .ok());
+        device->destroy_cluster_mesh(cm.value());
+        CHECK_FALSE(device
+                        ->draw_cluster_mesh(cm.value(), near_xform, sphere_mat, dv_destroy, 1,
+                                            render::ShadowCasting::Off)
+                        .ok());
+        REQUIRE(device->end_frame().ok());
+        device->destroy_texture(target.value());
+        device->destroy_mesh(floor_mesh.value());
+    }
+    CHECK(saw_software);
+    CHECK(devices_tested >= 1U);
+}
+
+TEST_CASE("virtualized Model3D renders matching pixels across all drawing devices") {
+    namespace render = slash::render;
+    std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    slash::world::ComponentRegistry components;
+    slash::world::World world{components};
+    slash::world::register_builtin_components(components);
+    slash::canvas::install(world, assets);
+    slash::ui::Settings ui;
+    ui.viewport = {128.0F, 128.0F};
+    slash::ui::set_settings(world, ui);
+
+    const entt::entity camera = world.create("camera").value();
+    world.ecs().emplace<slash::world::Transform3D>(camera).position = {0.0F, 1.5F, 0.0F};
+    world.ecs().emplace<slash::world::Camera3D>(camera);
+    const entt::entity sun = world.create("sun").value();
+    world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+    auto& light = world.ecs().emplace<slash::world::SunLight3D>(sun);
+    light.light_energy = 2.0F;
+    light.shadow_enabled = true;
+    const entt::entity ground = world.create("ground").value();
+    world.ecs().emplace<slash::world::Transform3D>(ground).position = {0.0F, -2.5F, -20.0F};
+    auto& model = world.ecs().emplace<slash::world::Model3D>(ground);
+    model.mesh = "ground.gltf";
+    model.virtualized = true;
+
+    const auto differing = [](const render::Image& a, const render::Image& b) {
+        REQUIRE(a.pixels.size() == b.pixels.size());
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < a.pixels.size(); i += 4U) {
+            for (std::size_t c = 0; c < 4U; ++c) {
+                if (std::abs(int{a.pixels[i + c]} - int{b.pixels[i + c]}) > 2) {
+                    ++count;
+                    break;
+                }
+            }
+        }
+        return count;
+    };
+
+    std::optional<render::Image> ref_near;
+    std::optional<render::Image> ref_far;
+    bool saw_software = false;
+
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        }
+        slash::canvas::CanvasRenderer renderer(*device, assets);
+        const auto render_at = [&](float z, bool cull_clusters) {
+            world.ecs().get<slash::world::Transform3D>(ground).position = {0.0F, -2.5F, z};
+            auto target = device->create_texture({.width = 128,
+                                                  .height = 128,
+                                                  .filter = render::Filter::Nearest,
+                                                  .render_target = true});
+            REQUIRE(target.ok());
+            slash::canvas::CanvasOptions options;
+            options.target = target.value();
+            options.pixel_width = 128;
+            options.pixel_height = 128;
+            options.cull_clusters = cull_clusters;
+            REQUIRE(renderer.draw(world, options).ok());
+            auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            device->destroy_texture(target.value());
+            return std::move(img).value();
+        };
+
+        const render::Image near_on = render_at(-20.0F, true);
+        const render::Image near_off = render_at(-20.0F, false);
+        const render::Image far_on = render_at(-120.0F, true);
+        CHECK(differing(near_on, near_off) == 0U);
+        if (backend == render::Backend::Software) {
+            ref_near = near_on;
+            ref_far = far_on;
+        } else if (ref_near && ref_far) {
+            CHECK(differing(near_on, *ref_near) <= 128U);
+            CHECK(differing(far_on, *ref_far) <= 128U);
+        }
+    }
+    CHECK(saw_software);
+}
+
+TEST_CASE("virtualized Model3D path traces and transitions reflection probes to ray tracing") {
+    namespace render = slash::render;
+    std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    const auto lit_pixels = [](const render::Image& img) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4U) {
+            if (img.pixels[i] > 4U || img.pixels[i + 1U] > 4U || img.pixels[i + 2U] > 4U) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    const auto make_world = [&](bool virtualized, bool with_probe) {
+        auto components = std::make_shared<slash::world::ComponentRegistry>();
+        slash::world::register_builtin_components(*components);
+        auto world = std::make_unique<slash::world::World>(*components);
+        slash::canvas::install(*world, assets);
+        slash::ui::Settings ui;
+        ui.viewport = {128.0F, 128.0F};
+        slash::ui::set_settings(*world, ui);
+
+        const entt::entity camera = world->create("camera").value();
+        world->ecs().emplace<slash::world::Transform3D>(camera).position = {0.0F, 1.5F, 0.0F};
+        world->ecs().emplace<slash::world::Camera3D>(camera);
+        const entt::entity sun = world->create("sun").value();
+        world->ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+        auto& light = world->ecs().emplace<slash::world::SunLight3D>(sun);
+        light.light_energy = 2.0F;
+        light.shadow_enabled = true;
+        const entt::entity g1 = world->create("ground").value();
+        world->ecs().emplace<slash::world::Transform3D>(g1).position = {0.0F, -2.5F, -20.0F};
+        auto& m1 = world->ecs().emplace<slash::world::Model3D>(g1);
+        m1.mesh = "ground.gltf";
+        m1.virtualized = virtualized;
+        if (with_probe) {
+            const entt::entity g2 = world->create("ground2").value();
+            world->ecs().emplace<slash::world::Transform3D>(g2).position = {12.0F, -2.5F, -20.0F};
+            auto& m2 = world->ecs().emplace<slash::world::Model3D>(g2);
+            m2.mesh = "ground.gltf";
+            m2.virtualized = virtualized;
+            const entt::entity probe_e = world->create("probe").value();
+            world->ecs().emplace<slash::world::Transform3D>(probe_e).position = {0.0F, 0.0F,
+                                                                                 -10.0F};
+            auto& probe = world->ecs().emplace<slash::world::ReflectionProbe>(probe_e);
+            probe.update_mode = "always";
+            probe.enable_shadows = true;
+            probe.size = {40.0F, 40.0F, 40.0F};
+        }
+        return std::pair{components, std::move(world)};
+    };
+
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        if (backend != render::Backend::Software && !device->ray_tracing()) {
+            continue;
+        }
+        {
+            auto [c_virt, w_virt] = make_world(true, false);
+            auto [c_ctrl, w_ctrl] = make_world(false, false);
+            slash::canvas::CanvasRenderer r_virt(*device, assets);
+            slash::canvas::CanvasRenderer r_ctrl(*device, assets);
+            auto t_virt =
+                device->create_texture({.width = 128, .height = 128, .render_target = true});
+            auto t_ctrl =
+                device->create_texture({.width = 128, .height = 128, .render_target = true});
+            REQUIRE(t_virt.ok());
+            REQUIRE(t_ctrl.ok());
+            slash::canvas::CanvasOptions opt_v;
+            opt_v.target = t_virt.value();
+            opt_v.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            opt_v.pixel_width = 128;
+            opt_v.pixel_height = 128;
+            opt_v.path_trace = render::PathTrace3D{.samples = 1, .bounces = 1};
+            slash::canvas::CanvasOptions opt_c = opt_v;
+            opt_c.target = t_ctrl.value();
+            slash::canvas::FrameContents virt_contents;
+            slash::canvas::FrameContents ctrl_contents;
+            opt_v.contents = &virt_contents;
+            opt_c.contents = &ctrl_contents;
+            REQUIRE(r_virt.draw(*w_virt, opt_v).ok());
+            REQUIRE(r_ctrl.draw(*w_ctrl, opt_c).ok());
+            CHECK(virt_contents.problems.empty());
+            CHECK(ctrl_contents.problems.empty());
+            CHECK(device->path_samples(t_virt.value()) > 0U);
+            CHECK(device->path_samples(t_ctrl.value()) > 0U);
+            auto img_v = device->read_texture(t_virt.value());
+            auto img_c = device->read_texture(t_ctrl.value());
+            REQUIRE(img_v.ok());
+            REQUIRE(img_c.ok());
+            const std::size_t lit_v = lit_pixels(img_v.value());
+            CHECK(lit_v > 100U);
+            CHECK(lit_v < 128U * 128U);
+            CHECK(img_v.value().pixels == img_c.value().pixels);
+            device->destroy_texture(t_virt.value());
+            device->destroy_texture(t_ctrl.value());
+        }
+        {
+            auto [c_probe, w_probe] = make_world(true, true);
+            slash::canvas::CanvasRenderer renderer(*device, assets);
+            auto target =
+                device->create_texture({.width = 96, .height = 96, .render_target = true});
+            REQUIRE(target.ok());
+            const auto draw_checked = [&](const char* label) {
+                slash::canvas::FrameContents contents;
+                slash::canvas::CanvasOptions opts;
+                opts.target = target.value();
+                opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+                opts.pixel_width = 96;
+                opts.pixel_height = 96;
+                opts.contents = &contents;
+                const std::uint64_t draws_before = device->stats().draws;
+                CAPTURE(label);
+                REQUIRE(renderer.draw(*w_probe, opts).ok());
+                const std::uint64_t draws_delta = device->stats().draws - draws_before;
+                CHECK(contents.problems.empty());
+                if (backend != render::Backend::Software) {
+                    CHECK(draws_delta == 14U);
+                } else {
+                    CHECK(draws_delta >= 14U);
+                }
+                auto img = device->read_texture(target.value());
+                REQUIRE(img.ok());
+                const std::size_t lit = lit_pixels(img.value());
+                CHECK(lit > 100U);
+                CHECK(lit < 96U * 96U);
+                return std::move(img).value();
+            };
+
+            slash::canvas::Settings s = slash::canvas::settings(*w_probe);
+            s.mesh_lod_threshold = 1.0F;
+            slash::canvas::set_settings(*w_probe, s);
+            (void)draw_checked("raster 1");
+            (void)draw_checked("raster 2");
+
+            s.ray_tracing.shadows = true;
+            s.reflection_atlas.reflection_size = 64;
+            slash::canvas::set_settings(*w_probe, s);
+            const render::Image ray1 = draw_checked("ray 1");
+            (void)draw_checked("ray 2");
+
+            s.ray_tracing.shadows = false;
+            s.mesh_lod_threshold = 0.0F;
+            slash::canvas::set_settings(*w_probe, s);
+            (void)draw_checked("raster threshold 0");
+
+            s.ray_tracing.shadows = true;
+            s.mesh_lod_threshold = 1.0F;
+            slash::canvas::set_settings(*w_probe, s);
+            const render::Image ray_reenter = draw_checked("ray re-enter");
+            CHECK(ray_reenter.pixels == ray1.pixels);
+            device->destroy_texture(target.value());
+        }
+    }
+}
+
+TEST_CASE("virtualized Model3D starting in ray mode draws first reflection probe") {
+    namespace render = slash::render;
+    std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    const auto lit_pixels = [](const render::Image& img) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4U) {
+            if (img.pixels[i] > 4U || img.pixels[i + 1U] > 4U || img.pixels[i + 2U] > 4U) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    const auto run_mode = [&](render::RenderDevice& device, std::string_view update_mode,
+                              std::uint64_t expected_first, std::uint64_t expected_second) {
+        auto components = std::make_shared<slash::world::ComponentRegistry>();
+        slash::world::register_builtin_components(*components);
+        slash::world::World world(*components);
+        slash::canvas::install(world, assets);
+        slash::ui::Settings ui;
+        ui.viewport = {96.0F, 96.0F};
+        slash::ui::set_settings(world, ui);
+
+        slash::canvas::Settings s = slash::canvas::settings(world);
+        s.mesh_lod_threshold = 1.0F;
+        s.ray_tracing.shadows = true;
+        s.reflection_atlas.reflection_size = 64;
+        slash::canvas::set_settings(world, s);
+
+        const entt::entity camera = world.create("camera").value();
+        world.ecs().emplace<slash::world::Transform3D>(camera).position = {0.0F, 1.5F, 0.0F};
+        world.ecs().emplace<slash::world::Camera3D>(camera);
+        const entt::entity sun = world.create("sun").value();
+        world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+        auto& light = world.ecs().emplace<slash::world::SunLight3D>(sun);
+        light.light_energy = 2.0F;
+        light.shadow_enabled = true;
+        const entt::entity g1 = world.create("ground").value();
+        world.ecs().emplace<slash::world::Transform3D>(g1).position = {0.0F, -2.5F, -20.0F};
+        auto& m1 = world.ecs().emplace<slash::world::Model3D>(g1);
+        m1.mesh = "ground.gltf";
+        m1.virtualized = true;
+        const entt::entity g2 = world.create("ground2").value();
+        world.ecs().emplace<slash::world::Transform3D>(g2).position = {12.0F, -2.5F, -20.0F};
+        auto& m2 = world.ecs().emplace<slash::world::Model3D>(g2);
+        m2.mesh = "ground.gltf";
+        m2.virtualized = true;
+        const entt::entity probe_e = world.create("probe").value();
+        world.ecs().emplace<slash::world::Transform3D>(probe_e).position = {0.0F, 0.0F, -10.0F};
+        auto& probe = world.ecs().emplace<slash::world::ReflectionProbe>(probe_e);
+        probe.update_mode = std::string(update_mode);
+        probe.enable_shadows = true;
+        probe.size = {40.0F, 40.0F, 40.0F};
+
+        slash::canvas::CanvasRenderer renderer(device, assets);
+        auto target = device.create_texture({.width = 96, .height = 96, .render_target = true});
+        REQUIRE(target.ok());
+
+        const auto draw_once = [&](std::uint64_t expected_draws) {
+            slash::canvas::FrameContents contents;
+            slash::canvas::CanvasOptions opts;
+            opts.target = target.value();
+            opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            opts.pixel_width = 96;
+            opts.pixel_height = 96;
+            opts.contents = &contents;
+            const std::uint64_t before = device.stats().draws;
+            REQUIRE(renderer.draw(world, opts).ok());
+            const std::uint64_t delta = device.stats().draws - before;
+            CHECK(contents.problems.empty());
+            CHECK(delta == expected_draws);
+            auto img = device.read_texture(target.value());
+            REQUIRE(img.ok());
+            const std::size_t lit = lit_pixels(img.value());
+            CHECK(lit > 100U);
+            CHECK(lit < 96U * 96U);
+        };
+
+        CAPTURE(update_mode);
+        draw_once(expected_first);
+        draw_once(expected_second);
+        device.destroy_texture(target.value());
+    };
+
+    bool saw_software = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        } else if (!device->ray_tracing()) {
+            continue;
+        }
+        run_mode(*device, "once", 14U, 2U);
+        run_mode(*device, "always", 14U, 14U);
+    }
+    CHECK(saw_software);
+}
+
+TEST_CASE("failed main-view index update preserves cached GPU view for probe retry") {
+    namespace render = slash::render;
+    struct FailingUpdateDevice final : render::RenderDevice {
+        explicit FailingUpdateDevice(render::RenderDevice& inner) : inner_(inner) {}
+
+        [[nodiscard]] render::Backend backend() const override { return inner_.backend(); }
+        [[nodiscard]] bool supports(render::TextureFormat format) const override {
+            return inner_.supports(format);
+        }
+        [[nodiscard]] slash::Result<render::TextureId>
+        create_texture(const render::TextureDesc& desc,
+                       std::span<const std::uint8_t> texels = {}) override {
+            return inner_.create_texture(desc, texels);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_texture(render::TextureId texture, std::span<const std::uint8_t> texels) override {
+            return inner_.update_texture(texture, texels);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_texture_region(render::TextureId texture, std::uint32_t x, std::uint32_t y,
+                              std::uint32_t width, std::uint32_t height,
+                              std::span<const std::uint8_t> texels) override {
+            return inner_.update_texture_region(texture, x, y, width, height, texels);
+        }
+        void destroy_texture(render::TextureId texture) override {
+            inner_.destroy_texture(texture);
+        }
+        [[nodiscard]] slash::Result<render::ShaderId>
+        create_shader(const render::CompiledShader& shader) override {
+            return inner_.create_shader(shader);
+        }
+        void destroy_shader(render::ShaderId shader) override { inner_.destroy_shader(shader); }
+        [[nodiscard]] slash::Result<render::ParticlesId>
+        create_particles(std::uint32_t amount, std::uint32_t trail = 1) override {
+            return inner_.create_particles(amount, trail);
+        }
+        void destroy_particles(render::ParticlesId particles) override {
+            inner_.destroy_particles(particles);
+        }
+        [[nodiscard]] slash::Result<void>
+        process_particle_chain(std::span<const render::ParticleRun> chain) override {
+            return inner_.process_particle_chain(chain);
+        }
+        [[nodiscard]] slash::Result<void> draw_particles(render::ParticlesId particles,
+                                                         render::TextureId texture,
+                                                         const render::ParticleDraw& look,
+                                                         const render::Material& mat) override {
+            return inner_.draw_particles(particles, texture, look, mat);
+        }
+        [[nodiscard]] slash::Result<std::vector<render::Particle>>
+        read_particles(render::ParticlesId particles) override {
+            return inner_.read_particles(particles);
+        }
+        [[nodiscard]] slash::Result<render::MeshId>
+        create_mesh(std::span<const render::Vertex3D> vertices,
+                    std::span<const std::uint32_t> indices,
+                    std::span<const std::span<const std::uint32_t>> lods = {}) override {
+            auto created = inner_.create_mesh(vertices, indices, lods);
+            if (created) {
+                mesh_triangles_[created.value()] = indices.size() / 3U;
+            }
+            return created;
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh(render::MeshId mesh, std::span<const render::Vertex3D> v) override {
+            return inner_.update_mesh(mesh, v);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh_indices(render::MeshId mesh, std::span<const std::uint32_t> indices) override {
+            if (fail_updates) {
+                ++failed_updates;
+                return slash::make_error(slash::ErrorCode::PlatformFailure,
+                                         "injected update_mesh_indices failure");
+            }
+            auto updated = inner_.update_mesh_indices(mesh, indices);
+            if (updated) {
+                mesh_triangles_[mesh] = indices.size() / 3U;
+            }
+            return updated;
+        }
+        void destroy_mesh(render::MeshId mesh) override {
+            mesh_triangles_.erase(mesh);
+            inner_.destroy_mesh(mesh);
+        }
+        [[nodiscard]] bool gpu_skinning() const override { return inner_.gpu_skinning(); }
+        [[nodiscard]] bool gpu_culling() const override { return inner_.gpu_culling(); }
+        [[nodiscard]] bool gpu_cluster_culling() const override {
+            return inner_.gpu_cluster_culling();
+        }
+        [[nodiscard]] slash::Result<render::ClusterMeshId>
+        create_cluster_mesh(const render::ClusterMeshDesc& desc) override {
+            return inner_.create_cluster_mesh(desc);
+        }
+        void destroy_cluster_mesh(render::ClusterMeshId mesh) override {
+            inner_.destroy_cluster_mesh(mesh);
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_cluster_mesh(render::ClusterMeshId mesh, const render::Mat4& transform,
+                          const render::Material3D& material, const render::ClusterDrawView& view,
+                          std::uint32_t layers = 1,
+                          render::ShadowCasting shadows = render::ShadowCasting::On,
+                          const std::optional<render::Mat4>& previous = std::nullopt) override {
+            return inner_.draw_cluster_mesh(mesh, transform, material, view, layers, shadows,
+                                            previous);
+        }
+        [[nodiscard]] slash::Result<bool> begin_frame(const render::Frame& frame) override {
+            in_probe_face0_ = frame.scene.has_value() && frame.scene->capture.has_value() &&
+                              frame.scene->capture->face == 0U;
+            return inner_.begin_frame(frame);
+        }
+        [[nodiscard]] slash::Result<void> draw(render::TextureId texture,
+                                               std::span<const render::Vertex2D> vertices,
+                                               const render::Material& material) override {
+            return inner_.draw(texture, vertices, material);
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_mesh(render::MeshId mesh, const render::Mat4& transform,
+                  const render::Material3D& material, std::uint32_t layers = 1,
+                  render::ShadowCasting shadows = render::ShadowCasting::On,
+                  const std::optional<render::Mat4>& previous = std::nullopt,
+                  std::uint32_t lod = 0) override {
+            if (in_probe_face0_) {
+                const auto it = mesh_triangles_.find(mesh);
+                probe_face0_triangles.push_back(it == mesh_triangles_.end() ? 0U : it->second);
+            }
+            return inner_.draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+        }
+        [[nodiscard]] slash::Result<void> end_frame() override {
+            in_probe_face0_ = false;
+            return inner_.end_frame();
+        }
+        [[nodiscard]] slash::Result<render::Image> read_texture(render::TextureId tex) override {
+            return inner_.read_texture(tex);
+        }
+        render::VsyncMode set_vsync(render::VsyncMode mode) override {
+            return inner_.set_vsync(mode);
+        }
+        [[nodiscard]] render::VsyncMode vsync() const override { return inner_.vsync(); }
+        [[nodiscard]] render::Stats stats() const override { return inner_.stats(); }
+        [[nodiscard]] bool ray_tracing() const override { return inner_.ray_tracing(); }
+
+        render::RenderDevice& inner_;
+        bool fail_updates = false;
+        std::size_t failed_updates = 0;
+        std::vector<std::size_t> probe_face0_triangles;
+
+    private:
+        std::unordered_map<render::MeshId, std::size_t> mesh_triangles_;
+        bool in_probe_face0_ = false;
+    };
+
+    const std::size_t full_triangles = bumpy_ground().indices.size() / 3U;
+    REQUIRE(full_triangles == 32768U);
+    std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    const auto run_retry = [&](render::RenderDevice& raw_device, std::string_view update_mode) {
+        FailingUpdateDevice wrapper(raw_device);
+        auto components = std::make_shared<slash::world::ComponentRegistry>();
+        slash::world::register_builtin_components(*components);
+        slash::world::World world(*components);
+        slash::canvas::install(world, assets);
+        slash::ui::Settings ui;
+        ui.viewport = {96.0F, 96.0F};
+        slash::ui::set_settings(world, ui);
+
+        const entt::entity camera = world.create("camera").value();
+        world.ecs().emplace<slash::world::Transform3D>(camera).position = {0.0F, 1.5F, 0.0F};
+        world.ecs().emplace<slash::world::Camera3D>(camera);
+        const entt::entity sun = world.create("sun").value();
+        world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+        auto& light = world.ecs().emplace<slash::world::SunLight3D>(sun);
+        light.light_energy = 2.0F;
+        light.shadow_enabled = true;
+        const entt::entity g1 = world.create("ground").value();
+        world.ecs().emplace<slash::world::Transform3D>(g1).position = {0.0F, -2.5F, -20.0F};
+        auto& m1 = world.ecs().emplace<slash::world::Model3D>(g1);
+        m1.mesh = "ground.gltf";
+        m1.virtualized = true;
+        const entt::entity g2 = world.create("ground2").value();
+        world.ecs().emplace<slash::world::Transform3D>(g2).position = {12.0F, -2.5F, -20.0F};
+        auto& m2 = world.ecs().emplace<slash::world::Model3D>(g2);
+        m2.mesh = "ground.gltf";
+        m2.virtualized = true;
+        const entt::entity probe_e = world.create("probe").value();
+        world.ecs().emplace<slash::world::Transform3D>(probe_e).position = {0.0F, 0.0F, -10.0F};
+        auto& probe = world.ecs().emplace<slash::world::ReflectionProbe>(probe_e);
+        probe.update_mode = std::string(update_mode);
+        probe.enable_shadows = true;
+        probe.size = {40.0F, 40.0F, 40.0F};
+
+        slash::canvas::CanvasRenderer renderer(wrapper, assets);
+        auto target = wrapper.create_texture({.width = 96, .height = 96, .render_target = true});
+        REQUIRE(target.ok());
+
+        const auto draw_frame = [&]() {
+            slash::canvas::FrameContents contents;
+            slash::canvas::CanvasOptions opts;
+            opts.target = target.value();
+            opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            opts.pixel_width = 96;
+            opts.pixel_height = 96;
+            opts.contents = &contents;
+            wrapper.probe_face0_triangles.clear();
+            const std::uint64_t before = wrapper.stats().draws;
+            REQUIRE(renderer.draw(world, opts).ok());
+            return std::pair{wrapper.stats().draws - before, std::move(contents)};
+        };
+
+        CAPTURE(update_mode);
+        slash::canvas::Settings s = slash::canvas::settings(world);
+        s.mesh_lod_threshold = 1.0F;
+        s.reflection_atlas.reflection_size = 64;
+        slash::canvas::set_settings(world, s);
+        REQUIRE(draw_frame().second.problems.empty());
+
+        s.ray_tracing.shadows = true;
+        if (update_mode == "once") {
+            s.reflection_atlas.reflection_size = 128;
+        }
+        slash::canvas::set_settings(world, s);
+        auto [ray_draws, ray_contents] = draw_frame();
+        CHECK(ray_contents.problems.empty());
+        CHECK(ray_draws == 14U);
+        REQUIRE(wrapper.probe_face0_triangles.size() == 2U);
+        CHECK(wrapper.probe_face0_triangles[0] < full_triangles);
+        CHECK(wrapper.probe_face0_triangles[1] < full_triangles);
+
+        s.ray_tracing.shadows = false;
+        s.mesh_lod_threshold = 0.0F;
+        slash::canvas::set_settings(world, s);
+        REQUIRE(draw_frame().second.problems.empty());
+
+        s.ray_tracing.shadows = true;
+        s.mesh_lod_threshold = 0.0F;
+        if (update_mode == "once") {
+            s.reflection_atlas.reflection_size = 64;
+        }
+        slash::canvas::set_settings(world, s);
+        wrapper.fail_updates = true;
+        wrapper.failed_updates = 0;
+        auto [failed_draws, failed_contents] = draw_frame();
+        (void)failed_draws;
+        CHECK(wrapper.failed_updates >= 3U);
+        CHECK(failed_contents.problems.size() >= 3U);
+
+        wrapper.fail_updates = false;
+        auto [retry_draws, retry_contents] = draw_frame();
+        CHECK(retry_contents.problems.empty());
+        CHECK(retry_draws == 14U);
+        REQUIRE(wrapper.probe_face0_triangles.size() == 2U);
+        CHECK(wrapper.probe_face0_triangles[0] == full_triangles);
+        CHECK(wrapper.probe_face0_triangles[1] == full_triangles);
+        if (update_mode == "once") {
+            auto [cached_draws, cached_contents] = draw_frame();
+            CHECK(cached_contents.problems.empty());
+            CHECK(cached_draws == 2U);
+        }
+        wrapper.destroy_texture(target.value());
+    };
+
+    for (auto& device : slash::test::drawing_devices()) {
+        if (!device->gpu_cluster_culling() || !device->ray_tracing()) {
+            continue;
+        }
+        CAPTURE(render::backend_name(device->backend()));
+        run_retry(*device, "always");
+        run_retry(*device, "once");
+    }
+}
+
+TEST_CASE("custom vertex shader displacement disables cluster culling across devices") {
+    namespace render = slash::render;
+    render::ShaderSource src;
+    src.path = "shaders/shift_left.hlsl";
+    src.type = render::ShaderType::Spatial;
+    src.code = R"(
+void vertex() {
+    VERTEX.x -= 8.0;
+}
+void fragment() {
+    ALBEDO = float3(1.0, 1.0, 1.0);
+}
+)";
+    auto compiled = slash::shader_compiler::compile(src);
+    REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
+
+    const std::vector<render::Vertex3D> verts{
+        {.position = {-1.0F, -1.0F, 0.0F},
+         .normal = {0.0F, 0.0F, 1.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {0.0F, 0.0F},
+         .rgba = {255, 255, 255, 255}},
+        {.position = {1.0F, -1.0F, 0.0F},
+         .normal = {0.0F, 0.0F, 1.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {1.0F, 0.0F},
+         .rgba = {255, 255, 255, 255}},
+        {.position = {0.0F, 1.0F, 0.0F},
+         .normal = {0.0F, 0.0F, 1.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {0.5F, 1.0F},
+         .rgba = {255, 255, 255, 255}},
+    };
+    const std::vector<std::uint32_t> idx{0, 1, 2};
+    const std::vector<render::ClusterGroupDesc> groups{
+        {.center = {0.0F, 0.0F, 0.0F}, .radius = 1.5F, .error = std::numeric_limits<float>::max()}};
+    const std::vector<render::ClusterDesc> clusters{{.first_index = 0,
+                                                     .index_count = 3,
+                                                     .center = {0.0F, 0.0F, 0.0F},
+                                                     .radius = 1.5F,
+                                                     .cone_apex = {0.0F, 0.0F, 0.0F},
+                                                     .cone_axis = {0.0F, 0.0F, -1.0F},
+                                                     .cone_cutoff = 1.0F,
+                                                     .refined = -1,
+                                                     .group = 0}};
+    const render::ClusterMeshDesc desc{
+        .vertices = verts, .indices = idx, .groups = groups, .clusters = clusters};
+
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 0.0F, 3.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+    scene.ambient = {1.0F, 1.0F, 1.0F};
+    const render::Mat4 xform = translation_mat(8.0F, 0.0F, 0.0F);
+    const render::ClusterDrawView dv_culled =
+        local_view_from(scene, {0.0F, 0.0F, 3.0F}, xform, 96.0F, 1.0F, true, true);
+    render::ClusterDrawView dv_unculled = dv_culled;
+    dv_unculled.enable_culling = false;
+    dv_unculled.plane_count = 0;
+
+    const auto lit_pixels = [](const render::Image& img) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4U) {
+            if (img.pixels[i] > 4U || img.pixels[i + 1U] > 4U || img.pixels[i + 2U] > 4U) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    bool saw_software = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        }
+        auto shader = device->create_shader(compiled.value());
+        REQUIRE(shader.ok());
+        auto cm = device->create_cluster_mesh(desc);
+        auto mesh = device->create_mesh(verts, idx);
+        REQUIRE(cm.ok());
+        REQUIRE(mesh.ok());
+        render::Material3D mat;
+        mat.shader = shader.value();
+        mat.cull = render::CullMode::Disabled;
+
+        const auto draw_cluster = [&](const render::ClusterDrawView& dv) {
+            auto target =
+                device->create_texture({.width = 96, .height = 96, .render_target = true});
+            REQUIRE(target.ok());
+            REQUIRE(
+                device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+            REQUIRE(
+                device->draw_cluster_mesh(cm.value(), xform, mat, dv, 1, render::ShadowCasting::Off)
+                    .ok());
+            REQUIRE(device->end_frame().ok());
+            auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            device->destroy_texture(target.value());
+            return std::move(img).value();
+        };
+        const auto draw_plain = [&]() {
+            auto target =
+                device->create_texture({.width = 96, .height = 96, .render_target = true});
+            REQUIRE(target.ok());
+            REQUIRE(
+                device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+            REQUIRE(
+                device->draw_mesh(mesh.value(), xform, mat, 1, render::ShadowCasting::Off).ok());
+            REQUIRE(device->end_frame().ok());
+            auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            device->destroy_texture(target.value());
+            return std::move(img).value();
+        };
+
+        const render::Image culled_img = draw_cluster(dv_culled);
+        const render::Image unculled_img = draw_cluster(dv_unculled);
+        const render::Image plain_img = draw_plain();
+        CHECK(lit_pixels(plain_img) > 100U);
+        CHECK(culled_img.pixels == unculled_img.pixels);
+        CHECK(culled_img.pixels == plain_img.pixels);
+
+        device->destroy_mesh(mesh.value());
+        device->destroy_cluster_mesh(cm.value());
+        device->destroy_shader(shader.value());
+    }
+    CHECK(saw_software);
+}
+
+TEST_CASE("orthogonal camera selects depth-0 triangles for virtualized geometry") {
+    const scene3d::ModelSurface ground = bumpy_ground();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(ground);
+    REQUIRE(hierarchy.source_triangles > 0U);
+    const scene3d::ClusterView ortho_view{.camera = {0.0F, 4.0F, 20.0F},
+                                          .projection = 1.0F,
+                                          .height = 2.0F,
+                                          .near = 0.05F,
+                                          .threshold = 0.0F,
+                                          .scale = 1.0F};
+    const std::vector<std::uint32_t> chosen = scene3d::select_clusters(hierarchy, ortho_view);
+    const std::vector<std::uint32_t> indices = scene3d::cluster_indices(hierarchy, chosen);
+    CHECK(indices.size() / 3U == hierarchy.source_triangles);
+    for (const std::uint32_t c : chosen) {
+        CHECK(hierarchy.clusters.at(c).depth == 0);
+    }
+}
+
+TEST_CASE("enabling streaming during ray re-entry preserves previous GPU cut for probe") {
+    namespace render = slash::render;
+    std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    const auto lit_pixels = [](const render::Image& img) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4U) {
+            if (img.pixels[i] > 4U || img.pixels[i + 1U] > 4U || img.pixels[i + 2U] > 4U) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    const auto run_mode = [&](render::RenderDevice& device, std::string_view update_mode,
+                              std::uint64_t expected_second, std::uint64_t expected_third) {
+        auto components = std::make_shared<slash::world::ComponentRegistry>();
+        slash::world::register_builtin_components(*components);
+        slash::world::World world(*components);
+        slash::canvas::install(world, assets);
+        slash::ui::Settings ui;
+        ui.viewport = {96.0F, 96.0F};
+        slash::ui::set_settings(world, ui);
+
+        slash::canvas::Settings s = slash::canvas::settings(world);
+        s.mesh_lod_threshold = 1.0F;
+        s.ray_tracing.shadows = false;
+        s.reflection_atlas.reflection_size = 64;
+        s.cluster_streaming = {};
+        slash::canvas::set_settings(world, s);
+
+        const entt::entity camera = world.create("camera").value();
+        world.ecs().emplace<slash::world::Transform3D>(camera).position = {0.0F, 1.5F, 0.0F};
+        world.ecs().emplace<slash::world::Camera3D>(camera);
+        const entt::entity sun = world.create("sun").value();
+        world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+        auto& light = world.ecs().emplace<slash::world::SunLight3D>(sun);
+        light.light_energy = 2.0F;
+        light.shadow_enabled = true;
+        const entt::entity g1 = world.create("ground").value();
+        world.ecs().emplace<slash::world::Transform3D>(g1).position = {0.0F, -2.5F, -20.0F};
+        auto& m1 = world.ecs().emplace<slash::world::Model3D>(g1);
+        m1.mesh = "ground.gltf";
+        m1.virtualized = true;
+        const entt::entity g2 = world.create("ground2").value();
+        world.ecs().emplace<slash::world::Transform3D>(g2).position = {12.0F, -2.5F, -20.0F};
+        auto& m2 = world.ecs().emplace<slash::world::Model3D>(g2);
+        m2.mesh = "ground.gltf";
+        m2.virtualized = true;
+        const entt::entity probe_e = world.create("probe").value();
+        world.ecs().emplace<slash::world::Transform3D>(probe_e).position = {0.0F, 0.0F, -10.0F};
+        auto& probe = world.ecs().emplace<slash::world::ReflectionProbe>(probe_e);
+        probe.update_mode = std::string(update_mode);
+        probe.enable_shadows = true;
+        probe.size = {40.0F, 40.0F, 40.0F};
+
+        slash::canvas::CanvasRenderer renderer(device, assets);
+        auto target = device.create_texture({.width = 96, .height = 96, .render_target = true});
+        REQUIRE(target.ok());
+
+        const auto draw_once = [&](std::uint64_t expected_draws) {
+            slash::canvas::FrameContents contents;
+            slash::canvas::CanvasOptions opts;
+            opts.target = target.value();
+            opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            opts.pixel_width = 96;
+            opts.pixel_height = 96;
+            opts.contents = &contents;
+            const std::uint64_t before = device.stats().draws;
+            REQUIRE(renderer.draw(world, opts).ok());
+            const std::uint64_t delta = device.stats().draws - before;
+            CHECK(contents.problems.empty());
+            CHECK(delta == expected_draws);
+            auto img = device.read_texture(target.value());
+            REQUIRE(img.ok());
+            const std::size_t lit = lit_pixels(img.value());
+            CHECK(lit > 100U);
+            CHECK(lit < 96U * 96U);
+        };
+
+        CAPTURE(update_mode);
+        draw_once(device.backend() == render::Backend::Software ? 16U : 14U);
+        s.ray_tracing.shadows = true;
+        s.cluster_streaming = {.pool_bytes = 4U * 1024U * 1024U, .max_page_loads = 4U};
+        if (update_mode == "once") {
+            s.reflection_atlas.reflection_size = 128;
+        }
+        slash::canvas::set_settings(world, s);
+        draw_once(expected_second);
+        draw_once(expected_third);
+        device.destroy_texture(target.value());
+    };
+
+    bool saw_software = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        } else if (!device->ray_tracing()) {
+            continue;
+        }
+        run_mode(*device, "once", 14U, 2U);
+        run_mode(*device, "always", 14U, 14U);
+    }
+    CHECK(saw_software);
 }
