@@ -1,5 +1,6 @@
 
 #include "checks.hpp"
+#include "cluster_cull.hpp"
 #include "compositor.hpp"
 #include "cpu_particles.hpp"
 #include "decal.hpp"
@@ -85,16 +86,32 @@ struct ScreenVertex {
 
 struct SoftwareMesh {
     std::vector<Vertex3D> vertices;
+    std::shared_ptr<const std::vector<Vertex3D>> shared_vertices;
     std::vector<std::uint32_t> indices;
     std::vector<detail::IndexRange> ranges;
     detail::Bounds bounds;
     std::vector<Vertex3D> previous;
     bool moved = false;
 
+    [[nodiscard]] const std::vector<Vertex3D>& vertex_list() const {
+        return shared_vertices ? *shared_vertices : vertices;
+    }
+
     [[nodiscard]] std::span<const std::uint32_t> triangles(std::uint32_t lod) const {
         const detail::IndexRange range = ranges.at(lod);
         return std::span(indices).subspan(range.first, range.count);
     }
+};
+
+struct SoftwareClusterMesh {
+    std::shared_ptr<const std::vector<Vertex3D>> vertices;
+    std::vector<std::uint32_t> indices;
+    std::vector<std::uint32_t> groups;
+    std::vector<std::uint32_t> clusters;
+    std::uint32_t group_count = 0;
+    std::uint32_t cluster_count = 0;
+    detail::Bounds bounds;
+    float max_extent = 0.0F;
 };
 
 struct ClipVertex {
@@ -581,6 +598,126 @@ public:
         meshes_.erase(it);
     }
 
+    Result<ClusterMeshId> create_cluster_mesh(const ClusterMeshDesc& desc) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("create_cluster_mesh");
+        }
+        if (auto checked = detail::validate_cluster_mesh_desc(desc); !checked) {
+            return checked.error();
+        }
+        const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
+        cluster_meshes_[id] = SoftwareClusterMesh{
+            .vertices =
+                std::make_shared<std::vector<Vertex3D>>(desc.vertices.begin(), desc.vertices.end()),
+            .indices = {desc.indices.begin(), desc.indices.end()},
+            .groups = detail::pack_cluster_groups(desc.groups),
+            .clusters = detail::pack_cluster_descs(desc.clusters),
+            .group_count = static_cast<std::uint32_t>(desc.groups.size()),
+            .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
+            .bounds = {.low = desc.low, .high = desc.high},
+            .max_extent = detail::cluster_mesh_max_extent(desc),
+        };
+        return id;
+    }
+
+    void destroy_cluster_mesh(ClusterMeshId mesh) override {
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return;
+        }
+        if (in_frame_) {
+            retired_cluster_meshes_[mesh] = std::move(it->second);
+        }
+        cluster_meshes_.erase(it);
+    }
+
+    Result<void> draw_cluster_mesh(ClusterMeshId mesh, const Mat4& transform,
+                                   const Material3D& material, const ClusterDrawView& view,
+                                   std::uint32_t layers, ShadowCasting shadows,
+                                   const std::optional<Mat4>& previous) override {
+        if (!in_frame_) {
+            return detail::no_frame("draw_cluster_mesh");
+        }
+        if (!frame_.scene.has_value()) {
+            return detail::no_scene();
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        if (!std::ranges::all_of(transform, [](float value) { return std::isfinite(value); })) {
+            return make_error(ErrorCode::InvalidArgument, "a mesh's transform is finite");
+        }
+        if (auto checked = detail::check_material_3d(material, frame_.target,
+                                                     [&](TextureId id) { return usable(id); });
+            !checked) {
+            return checked;
+        }
+        if (auto checked = detail::check_previous_transform(previous); !checked) {
+            return checked;
+        }
+        if (auto checked = detail::check_cluster_draw_view(view); !checked) {
+            return checked;
+        }
+        if (material.shader != ShaderId::None) {
+            const auto found = shaders_.find(material.shader);
+            if (found == shaders_.end() || found->second->type != ShaderType::Spatial) {
+                return detail::not_spatial_shader(material.shader);
+            }
+        }
+        const SoftwareClusterMesh& data = it->second;
+        ClusterDrawView effective = view;
+        if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided) {
+            effective.enable_culling = false;
+        }
+        const float max_extent = detail::cluster_draw_max_extent(
+            data.max_extent, data.bounds.low, data.bounds.high, effective.camera);
+        const auto capacity = static_cast<std::uint32_t>(data.indices.size());
+        const bool want_cut = shadows == ShadowCasting::On && effective.enable_culling;
+        const std::uint32_t vis_base = want_cut ? capacity : 0U;
+        const detail::ClusterCullUniforms uniforms =
+            detail::make_cluster_cull_uniforms(data.group_count, data.cluster_count, capacity, 0U,
+                                               vis_base, 0U, want_cut, max_extent, effective);
+        const detail::ClusterCullOutput culled =
+            detail::cull_clusters(data.groups, data.clusters, data.indices, uniforms);
+        stats_.clusters_drawn += culled.clusters_drawn;
+        stats_.clusters_culled += culled.clusters_culled;
+
+        const bool any_culled = culled.clusters_culled > 0U;
+        const auto push_draw = [&](std::uint32_t base, std::uint32_t count,
+                                   ShadowCasting draw_shadows) {
+            const auto sub_id = static_cast<MeshId>(0x80000000U | next_frame_cluster_mesh_++);
+            SoftwareMesh sub{
+                .vertices = {},
+                .shared_vertices = data.vertices,
+                .indices = {culled.out_indices.begin() + static_cast<std::ptrdiff_t>(base),
+                            culled.out_indices.begin() + static_cast<std::ptrdiff_t>(base + count)},
+                .ranges = {{.first = 0, .count = count}},
+                .bounds = data.bounds,
+                .previous = {},
+                .moved = false};
+            frame_cluster_meshes_[sub_id] = std::move(sub);
+            mesh_draws_.push_back({.mesh = sub_id,
+                                   .transform = transform,
+                                   .material = material,
+                                   .layers = layers,
+                                   .shadows = draw_shadows,
+                                   .previous = previous.value_or(transform),
+                                   .lod = 0});
+            ++stats_.draws;
+            stats_.triangles += count / 3;
+        };
+
+        if (culled.vis_args[0] > 0U) {
+            push_draw(vis_base, culled.vis_args[0],
+                      (any_culled && shadows == ShadowCasting::On) ? ShadowCasting::Off : shadows);
+        }
+        if (any_culled && shadows == ShadowCasting::On && culled.cut_args[0] > 0U) {
+            push_draw(0U, culled.cut_args[0], ShadowCasting::ShadowsOnly);
+        }
+        return {};
+    }
+
     Result<bool> begin_frame(const Frame& frame) override {
         if (in_frame_) {
             return detail::frame_in_progress("begin_frame");
@@ -648,6 +785,8 @@ public:
             vertices_.clear();
             batches_.clear();
             mesh_draws_.clear();
+            frame_cluster_meshes_.clear();
+            next_frame_cluster_mesh_ = 0U;
             return true;
         }
         const auto it = textures_.find(frame.target);
@@ -690,6 +829,8 @@ public:
         vertices_.clear();
         batches_.clear();
         mesh_draws_.clear();
+        frame_cluster_meshes_.clear();
+        next_frame_cluster_mesh_ = 0U;
         return true;
     }
 
@@ -898,6 +1039,9 @@ public:
         retired_.clear();
         retired_shaders_.clear();
         retired_meshes_.clear();
+        retired_cluster_meshes_.clear();
+        frame_cluster_meshes_.clear();
+        next_frame_cluster_mesh_ = 0U;
         mesh_draws_.clear();
         return {};
     }
@@ -1746,6 +1890,9 @@ private:
 
     const SoftwareMesh& find_mesh(MeshId mesh) const {
         if (const auto it = meshes_.find(mesh); it != meshes_.end()) {
+            return it->second;
+        }
+        if (const auto it = frame_cluster_meshes_.find(mesh); it != frame_cluster_meshes_.end()) {
             return it->second;
         }
         return retired_meshes_.at(mesh);
@@ -2887,8 +3034,9 @@ private:
         meshes.reserve(mesh_draws_.size());
         for (const detail::MeshDraw& draw : mesh_draws_) {
             const SoftwareMesh& mesh = find_mesh(draw.mesh);
-            meshes.push_back(
-                {.draw = &draw, .vertices = mesh.vertices, .triangles = mesh.triangles(draw.lod)});
+            meshes.push_back({.draw = &draw,
+                              .vertices = mesh.vertex_list(),
+                              .triangles = mesh.triangles(draw.lod)});
         }
         return meshes;
     }
@@ -3043,15 +3191,16 @@ private:
         const detail::MeshInstanceUniforms instance =
             detail::mesh_instance_uniforms(draw.transform, material, draw.previous);
         corners.clear();
-        const bool moved = mesh.moved && mesh.previous.size() == mesh.vertices.size();
+        const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
+        const bool moved = mesh.moved && mesh.previous.size() == mesh_vertices.size();
         const bool game_vertex = shader.game != nullptr && shader.game->vertex.has_value();
         std::vector<detail::GameCorner> game_now;
         std::vector<detail::Float3> game_before;
         if (game_vertex) {
             game_corners(shader, mesh, moved, game_now, game_before);
         }
-        for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
-            const Vertex3D& vertex = mesh.vertices[i];
+        for (std::size_t i = 0; i < mesh_vertices.size(); ++i) {
+            const Vertex3D& vertex = mesh_vertices[i];
             const detail::MeshCorner corner =
                 game_vertex
                     ? detail::mesh_vertex(camera, instance, game_now[i], game_before[i])
@@ -3121,8 +3270,9 @@ private:
                 game_corners(shader, mesh, false, game_now, game_before);
             }
             corners.clear();
-            for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
-                const Vertex3D& vertex = mesh.vertices[i];
+            const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
+            for (std::size_t i = 0; i < mesh_vertices.size(); ++i) {
+                const Vertex3D& vertex = mesh_vertices[i];
                 ClipVertex& out = corners.emplace_back();
                 if (shader.game == nullptr) {
                     out.clip = detail::shadow_vertex(pass.uniforms, instance, vertex);
@@ -3463,7 +3613,8 @@ private:
         const std::array<std::span<const std::byte>, 1> uniforms{
             std::as_bytes(std::span(&shader.game_uniforms, 1))};
         const ShaderVm::Textures textures = game_textures(shader);
-        const std::size_t count = mesh.vertices.size();
+        const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
+        const std::size_t count = mesh_vertices.size();
         now.assign(count, {});
         before.assign(count, {});
         for (const bool previous : {false, true}) {
@@ -3471,7 +3622,7 @@ private:
                 ShaderVm::Lanes lanes;
                 lanes.count = static_cast<std::uint32_t>(std::min(ShaderVm::kLanes, count - first));
                 for (std::size_t lane = 0; lane < lanes.count; ++lane) {
-                    const Vertex3D& vertex = mesh.vertices[first + lane];
+                    const Vertex3D& vertex = mesh_vertices[first + lane];
                     const std::array<float, 3>& p =
                         previous && moved ? mesh.previous[first + lane].position : vertex.position;
                     auto& in = lanes.inputs.at(lane);
@@ -3660,7 +3811,12 @@ private:
     std::uint32_t next_texture_ = 1;
     std::unordered_map<MeshId, SoftwareMesh> meshes_;
     std::unordered_map<MeshId, SoftwareMesh> retired_meshes_;
+    std::unordered_map<MeshId, SoftwareMesh> frame_cluster_meshes_;
+    std::uint32_t next_frame_cluster_mesh_ = 0;
     std::uint32_t next_mesh_ = 1;
+    std::unordered_map<ClusterMeshId, SoftwareClusterMesh> cluster_meshes_;
+    std::unordered_map<ClusterMeshId, SoftwareClusterMesh> retired_cluster_meshes_;
+    std::uint32_t next_cluster_mesh_ = 1;
     std::vector<detail::MeshDraw> mesh_draws_;
     std::optional<detail::RadianceKey> radiance_key_;
     detail::CubeImage radiance_;

@@ -419,6 +419,8 @@ struct Stats {
     std::uint64_t draws = 0;
     std::uint64_t triangles = 0;
     std::uint64_t meshes_culled = 0;
+    std::uint64_t clusters_drawn = 0;
+    std::uint64_t clusters_culled = 0;
     std::uint32_t textures = 0;
     std::uint64_t texture_bytes = 0;
     std::uint32_t graph_passes = 0;
@@ -539,6 +541,19 @@ public:
 
     [[nodiscard]] virtual bool gpu_skinning() const { return false; }
     [[nodiscard]] virtual bool gpu_culling() const { return false; }
+    [[nodiscard]] virtual bool gpu_cluster_culling() const { return false; }
+    [[nodiscard]] virtual Result<ClusterMeshId>
+    create_cluster_mesh(const ClusterMeshDesc& /*desc*/) {
+        return Error{ErrorCode::NotFound, "this device doesn't support cluster meshes"};
+    }
+    virtual void destroy_cluster_mesh(ClusterMeshId /*mesh*/) {}
+    [[nodiscard]] virtual Result<void>
+    draw_cluster_mesh(ClusterMeshId /*mesh*/, const Mat4& /*transform*/,
+                      const Material3D& /*material*/, const ClusterDrawView& /*view*/,
+                      std::uint32_t /*layers*/ = 1, ShadowCasting /*shadows*/ = ShadowCasting::On,
+                      const std::optional<Mat4>& /*previous*/ = std::nullopt) {
+        return Error{ErrorCode::NotFound, "this device doesn't support cluster meshes"};
+    }
     [[nodiscard]] virtual Result<SkinId> create_skin(const SkinDesc& /*desc*/) {
         return Error{ErrorCode::NotFound, "this device skins on the CPU"};
     }
