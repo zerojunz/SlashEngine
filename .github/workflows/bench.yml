@@ -33,10 +33,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cpm-cache
-          key: cpm-ubuntu-24.04-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/dependencies.json') }}
+          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/dependencies.json') }}
+          restore-keys: cpm-
 
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y $LINUX_SDL_DEPS jq
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_SDL_DEPS jq
 
       - name: Build slash-cli
         run: |
