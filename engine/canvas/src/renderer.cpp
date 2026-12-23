@@ -389,7 +389,7 @@ struct UiScissorConfig {
 UiScissorConfig
 resolve_ui_scissor_config(const CanvasOptions& options,
                           std::pair<std::uint32_t, std::uint32_t> target_px,
-                          const ProjectionExtent& ui_extent, bool ui_upscaled,
+                          const ProjectionExtent& ui_extent, bool ui_intermediate,
                           const std::vector<std::optional<render::Mat4>>& control_matrices) {
     const bool has_target_texture = options.target != render::TextureId::None;
     const std::uint32_t scissor_w = has_target_texture ? target_px.first : options.pixel_width;
@@ -398,15 +398,25 @@ resolve_ui_scissor_config(const CanvasOptions& options,
         ui_extent.has_logical_view ? options.width : static_cast<float>(scissor_w);
     const float scissor_view_h =
         ui_extent.has_logical_view ? options.height : static_cast<float>(scissor_h);
-    const bool target_known = scissor_w > 0 && scissor_h > 0 && !ui_upscaled;
-    const auto pad_base_x = scissor_w > 0 && scissor_view_w > 0.0F
-                                ? static_cast<real_t>(static_cast<double>(scissor_view_w) /
-                                                      static_cast<double>(scissor_w))
-                                : real_t{1.0};
-    const auto pad_base_y = scissor_h > 0 && scissor_view_h > 0.0F
-                                ? static_cast<real_t>(static_cast<double>(scissor_view_h) /
-                                                      static_cast<double>(scissor_h))
-                                : real_t{1.0};
+    const bool target_known = scissor_w > 0 && scissor_h > 0 && !ui_intermediate;
+    real_t pad_base_x = scissor_w > 0 && scissor_view_w > 0.0F
+                            ? static_cast<real_t>(static_cast<double>(scissor_view_w) /
+                                                  static_cast<double>(scissor_w))
+                            : real_t{1.0};
+    real_t pad_base_y = scissor_h > 0 && scissor_view_h > 0.0F
+                            ? static_cast<real_t>(static_cast<double>(scissor_view_h) /
+                                                  static_cast<double>(scissor_h))
+                            : real_t{1.0};
+    if (ui_intermediate && scissor_w > 0 && ui_extent.view_width > 0.0F) {
+        pad_base_x =
+            std::max(pad_base_x, static_cast<real_t>(static_cast<double>(ui_extent.view_width) /
+                                                     static_cast<double>(scissor_w)));
+    }
+    if (ui_intermediate && scissor_h > 0 && ui_extent.view_height > 0.0F) {
+        pad_base_y =
+            std::max(pad_base_y, static_cast<real_t>(static_cast<double>(ui_extent.view_height) /
+                                                     static_cast<double>(scissor_h)));
+    }
     Vec2 ui_pad{pad_base_x, pad_base_y};
     for (const std::optional<render::Mat4>& mat : control_matrices) {
         if (!mat) {
@@ -428,28 +438,6 @@ resolve_ui_scissor_config(const CanvasOptions& options,
             .view_height = scissor_view_h,
             .base_pad = {pad_base_x, pad_base_y},
             .pad = ui_pad};
-}
-
-std::pair<float, float> coalesce_screen_scale(const CanvasOptions& options,
-                                              std::pair<std::uint32_t, std::uint32_t> target_px,
-                                              const ProjectionExtent& extent,
-                                              const render::Scaling& scaling,
-                                              const render::RenderDevice& device) {
-    const bool has_target_texture = options.target != render::TextureId::None;
-    std::uint32_t eff_w = has_target_texture ? target_px.first : extent.output_width;
-    std::uint32_t eff_h = has_target_texture ? target_px.second : extent.output_height;
-    if (eff_w > 0 && eff_h > 0 && !render::choose_upscaler(scaling, device).empty() &&
-        extent.output_width > 0 && extent.output_height > 0) {
-        eff_w = std::min(eff_w, render::render_size(extent.output_width, scaling.scale));
-        eff_h = std::min(eff_h, render::render_size(extent.output_height, scaling.scale));
-    }
-    const float scale_x = eff_w > 0 && extent.view_width > 0.0F
-                              ? static_cast<float>(eff_w) / extent.view_width
-                              : 1.0F;
-    const float scale_y = eff_h > 0 && extent.view_height > 0.0F
-                              ? static_cast<float>(eff_h) / extent.view_height
-                              : 1.0F;
-    return {scale_x, scale_y};
 }
 
 render::Mat4 matrix(const world::Affine2D& t) {
@@ -537,6 +525,10 @@ struct ReflectionPass {
     int z_index = 0;
     std::uint64_t order = 0;
     render::TextureId target = render::TextureId::None;
+    std::uint32_t target_width = 0;
+    std::uint32_t target_height = 0;
+    float view_width = 0.0F;
+    float view_height = 0.0F;
     render::Mat4 view{};
 };
 
@@ -546,6 +538,72 @@ bool reflected(const Item& item, const ReflectionPass& pass) {
         return false;
     }
     return item.z_index != pass.z_index ? item.z_index < pass.z_index : item.order < pass.order;
+}
+
+std::optional<std::pair<float, float>> coalesce_screen_scale(
+    const CanvasOptions& options, std::pair<std::uint32_t, std::uint32_t> target_px,
+    const ProjectionExtent& extent, const render::Scaling& scaling,
+    const render::RenderDevice& device, std::span<const Item> items,
+    std::span<const ReflectionPass> reflections, bool has_distortion, bool has_generate) {
+    const bool has_target_texture = options.target != render::TextureId::None;
+    const std::uint32_t direct_w = has_target_texture ? target_px.first : options.pixel_width;
+    const std::uint32_t direct_h = has_target_texture ? target_px.second : options.pixel_height;
+    if (direct_w == 0 || direct_h == 0) {
+        return std::nullopt;
+    }
+    const float direct_view_w =
+        extent.has_logical_view ? options.width : static_cast<float>(direct_w);
+    const float direct_view_h =
+        extent.has_logical_view ? options.height : static_cast<float>(direct_h);
+    if (!(direct_view_w > 0.0F) || !(direct_view_h > 0.0F) || !std::isfinite(direct_view_w) ||
+        !std::isfinite(direct_view_h)) {
+        return std::nullopt;
+    }
+    float scale_x = static_cast<float>(direct_w) / direct_view_w;
+    float scale_y = static_cast<float>(direct_h) / direct_view_h;
+    const auto fold = [&](std::uint32_t pass_w, std::uint32_t pass_h, float pass_view_w,
+                          float pass_view_h) -> bool {
+        if (pass_w == 0 || pass_h == 0 || !(pass_view_w > 0.0F) || !(pass_view_h > 0.0F) ||
+            !std::isfinite(pass_view_w) || !std::isfinite(pass_view_h)) {
+            return false;
+        }
+        const float px = static_cast<float>(pass_w) / pass_view_w;
+        const float py = static_cast<float>(pass_h) / pass_view_h;
+        if (!(px > 0.0F) || !(py > 0.0F) || !std::isfinite(px) || !std::isfinite(py)) {
+            return false;
+        }
+        scale_x = std::min(scale_x, px);
+        scale_y = std::min(scale_y, py);
+        return true;
+    };
+    const bool has_upscaler = !render::choose_upscaler(scaling, device).empty() &&
+                              extent.output_width > 0 && extent.output_height > 0;
+    if (has_upscaler) {
+        const std::uint32_t render_w = render::render_size(extent.output_width, scaling.scale);
+        const std::uint32_t render_h = render::render_size(extent.output_height, scaling.scale);
+        if (!fold(render_w, render_h, extent.view_width, extent.view_height)) {
+            return std::nullopt;
+        }
+    }
+    if (has_distortion || has_generate) {
+        if (!fold(extent.output_width, extent.output_height, extent.view_width,
+                  extent.view_height)) {
+            return std::nullopt;
+        }
+    }
+    for (const ReflectionPass& pass : reflections) {
+        if (!std::ranges::any_of(items, [&](const Item& item) { return reflected(item, pass); })) {
+            continue;
+        }
+        if (!fold(pass.target_width, pass.target_height, pass.view_width, pass.view_height)) {
+            return std::nullopt;
+        }
+    }
+    if (!(scale_x > 0.0F) || !(scale_y > 0.0F) || !std::isfinite(scale_x) ||
+        !std::isfinite(scale_y)) {
+        return std::nullopt;
+    }
+    return std::pair{scale_x, scale_y};
 }
 
 constexpr std::size_t kMaxBatchLookback = 64;
@@ -3933,6 +3991,10 @@ void CanvasRenderer::gather_reflections(DrawState& state) {
              .z_index = z,
              .order = tree.draw_key(entity),
              .target = target.id,
+             .target_width = target.size[0],
+             .target_height = target.size[1],
+             .view_width = width,
+             .view_height = height,
              .view = render::multiply(render::pixel_projection(width, height), mirror)});
 
         const bool ripples = reflection.ripple_amplitude > 0.0F;
@@ -4820,10 +4882,28 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     for (Item& item : items) {
         item.material.transform = matrices[item.canvas];
     }
+    const bool need_submit =
+        options.target != render::TextureId::None || device_->backend() != render::Backend::Null;
+    const Vec2f distortion_view_size{
+        options.width > 0.0F ? options.width : static_cast<float>(options.pixel_width),
+        options.height > 0.0F ? options.height : static_cast<float>(options.pixel_height)};
+    const std::vector<Distortion> bending =
+        need_submit ? distortions(world, distortion_view_size, !options.view3d)
+                    : std::vector<Distortion>{};
+    const std::vector<render::Vertex2D> bent =
+        need_submit ? distortion_mesh(bending, distortion_view_size, options.time)
+                    : std::vector<render::Vertex2D>{};
+    const bool has_distortion =
+        !bent.empty() && tile_extent.output_width > 0 && tile_extent.output_height > 0;
+    const bool has_generate =
+        generate && tile_extent.output_width > 0 && tile_extent.output_height > 0;
     if (contents == nullptr) {
-        const auto [scale_x, scale_y] = coalesce_screen_scale(options, tile_target_px, tile_extent,
-                                                              settings(world).scaling, *device_);
-        coalesce_items(items, vertices, reflections, scale_x, scale_y);
+        if (const auto scale =
+                coalesce_screen_scale(options, tile_target_px, tile_extent, settings(world).scaling,
+                                      *device_, items, reflections, has_distortion, has_generate);
+            scale) {
+            coalesce_items(items, vertices, reflections, scale->first, scale->second);
+        }
     }
 
     CollisionShapes shapes;
@@ -4871,8 +4951,9 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         const bool ui_upscaled =
             !render::choose_upscaler(settings(world).scaling, *device_).empty() &&
             ui_extent.output_width > 0 && ui_extent.output_height > 0;
-        const UiScissorConfig scissor_cfg =
-            resolve_ui_scissor_config(options, target_px, ui_extent, ui_upscaled, control_matrices);
+        const bool ui_intermediate = ui_upscaled || has_distortion || has_generate;
+        const UiScissorConfig scissor_cfg = resolve_ui_scissor_config(
+            options, target_px, ui_extent, ui_intermediate, control_matrices);
         const bool hw_scissor =
             scissor_cfg.target_known &&
             ui_hw_scissor_allowed(contents, layout.canvases, control_matrices) &&
@@ -5006,8 +5087,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
 
         const auto shadows = static_cast<std::size_t>(std::ranges::count_if(
             lights.lights, [](const render::Light& l) { return l.shadow_row >= 0; }));
-        if (options.target == render::TextureId::None &&
-            device_->backend() == render::Backend::Null) {
+        if (!need_submit) {
             if (auto ran = run_particle_jobs(particle_jobs); !ran) {
                 result = ran.error();
             } else {
@@ -5029,12 +5109,6 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                 lights_3d_drawn_ = scene ? scene3d_.lights() : 0;
             }
         } else {
-            const Vec2f view_size{
-                options.width > 0.0F ? options.width : static_cast<float>(options.pixel_width),
-                options.height > 0.0F ? options.height : static_cast<float>(options.pixel_height)};
-            const std::vector<Distortion> bending = distortions(world, view_size, !options.view3d);
-            const std::vector<render::Vertex2D> bent =
-                distortion_mesh(bending, view_size, options.time);
             result = submit({.options = options,
                              .lighting = lights,
                              .scaling = settings(world).scaling,

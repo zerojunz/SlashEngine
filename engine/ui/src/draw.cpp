@@ -810,7 +810,22 @@ bool clip_triangles(std::vector<render::Vertex2D>& vertices, Vec4 clip) {
                     next.push_back(a);
                 }
                 if ((da >= 0.0F) != (db >= 0.0F)) {
-                    next.push_back(between(a, b, da / (da - db)));
+                    Corner hit = between(a, b, da / (da - db));
+                    switch (edge) {
+                    case 0:
+                        hit.x = clip.x;
+                        break;
+                    case 1:
+                        hit.x = clip.z;
+                        break;
+                    case 2:
+                        hit.y = clip.y;
+                        break;
+                    default:
+                        hit.y = clip.w;
+                        break;
+                    }
+                    next.push_back(hit);
                 }
             }
             std::swap(polygon, next);

@@ -1903,7 +1903,7 @@ void vertex() {
         } else {
             scene.create("first_red", R"({"Transform2D": {"position": [0, 4]},
                 "Sprite2D": {"texture": "red.png", "texture_filter": "nearest",
-                             "centered": false}})");
+                             "centered": false, "material": "shift.material.json"}})");
             scene.create("mid_blue", R"({"Transform2D": {"position": [24, 4]},
                 "Sprite2D": {"texture": "blue.png", "texture_filter": "nearest",
                              "centered": false}})");
@@ -2018,5 +2018,108 @@ TEST_CASE("sheared view2d prevents subpixel sprite coalescing reordering") {
 
         device->destroy_texture(target_fast.value());
         device->destroy_texture(target_ref.value());
+    }
+}
+
+TEST_CASE("sprite coalescing uses true default projection and minimum mirror pass scale") {
+    const auto populate = [](Scene& scene, bool with_mirror) {
+        scene.files.write("a.png", strip_png({{255, 0, 0, 255}}, 4));
+        scene.files.write("b.png", strip_png({{0, 255, 0, 255}}, 4));
+        scene.create("a_first", R"({"Transform2D": {"position": [2, 2]},
+            "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+        scene.create("b_mid", R"({"Transform2D": {"position": [10, 2]},
+            "Sprite2D": {"texture": "b.png", "texture_filter": "nearest", "centered": false}})");
+        scene.create("a_last", R"({"Transform2D": {"position": [14.75, 2]},
+            "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+        if (with_mirror) {
+            scene.create("mirror", R"({"Transform2D": {"position": [0, 8]},
+                "Reflection2D": {"size": [32, 16], "opacity": 1.0, "fade": 0.0}})");
+        }
+    };
+
+    {
+        Scene scene;
+        populate(scene, true);
+        for (auto& device : drawing_devices()) {
+            CAPTURE(render::backend_name(device->backend()));
+            canvas::CanvasRenderer renderer(*device, scene.assets);
+            auto target_fast = device->create_texture({.width = 64,
+                                                       .height = 48,
+                                                       .filter = render::Filter::Nearest,
+                                                       .render_target = true});
+            auto target_ref = device->create_texture({.width = 64,
+                                                      .height = 48,
+                                                      .filter = render::Filter::Nearest,
+                                                      .render_target = true});
+            REQUIRE(target_fast.ok());
+            REQUIRE(target_ref.ok());
+
+            canvas::CanvasOptions options;
+            options.target = target_fast.value();
+            options.width = 32.0F;
+            options.height = 24.0F;
+            options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            const std::uint64_t draws_before = device->stats().draws;
+            REQUIRE(renderer.draw(scene.world, options).ok());
+            CHECK(device->stats().draws - draws_before == 7);
+
+            canvas::FrameContents contents;
+            canvas::CanvasOptions ref_options = options;
+            ref_options.target = target_ref.value();
+            ref_options.contents = &contents;
+            REQUIRE(renderer.draw(scene.world, ref_options).ok());
+
+            auto fast_img = device->read_texture(target_fast.value());
+            auto ref_img = device->read_texture(target_ref.value());
+            REQUIRE(fast_img.ok());
+            REQUIRE(ref_img.ok());
+            CHECK(fast_img.value().pixels == ref_img.value().pixels);
+
+            device->destroy_texture(target_fast.value());
+            device->destroy_texture(target_ref.value());
+        }
+    }
+
+    {
+        Scene scene;
+        populate(scene, false);
+        for (auto& device : drawing_devices()) {
+            CAPTURE(render::backend_name(device->backend()));
+            canvas::CanvasRenderer renderer(*device, scene.assets);
+            auto target_fast = device->create_texture({.width = 32,
+                                                       .height = 24,
+                                                       .filter = render::Filter::Nearest,
+                                                       .render_target = true});
+            auto target_ref = device->create_texture({.width = 32,
+                                                      .height = 24,
+                                                      .filter = render::Filter::Nearest,
+                                                      .render_target = true});
+            REQUIRE(target_fast.ok());
+            REQUIRE(target_ref.ok());
+
+            canvas::CanvasOptions options;
+            options.target = target_fast.value();
+            options.pixel_width = 16;
+            options.pixel_height = 12;
+            options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            const std::uint64_t draws_before = device->stats().draws;
+            REQUIRE(renderer.draw(scene.world, options).ok());
+            CHECK(device->stats().draws - draws_before == 3);
+
+            canvas::FrameContents contents;
+            canvas::CanvasOptions ref_options = options;
+            ref_options.target = target_ref.value();
+            ref_options.contents = &contents;
+            REQUIRE(renderer.draw(scene.world, ref_options).ok());
+
+            auto fast_img = device->read_texture(target_fast.value());
+            auto ref_img = device->read_texture(target_ref.value());
+            REQUIRE(fast_img.ok());
+            REQUIRE(ref_img.ok());
+            CHECK(fast_img.value().pixels == ref_img.value().pixels);
+
+            device->destroy_texture(target_fast.value());
+            device->destroy_texture(target_ref.value());
+        }
     }
 }

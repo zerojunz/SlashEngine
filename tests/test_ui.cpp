@@ -2824,6 +2824,67 @@ TEST_CASE("overlapping translucent UI panels, tooltips, and over_children preser
     CHECK(std::abs(int{fast_img.value().pixels[at_tooltip + 2]} -
                    static_cast<int>(std::lround(want_under_tooltip[2]))) <= 2);
 
+    const entt::entity scroll_box = scene.world.find("scroll_box");
+    const entt::entity scroll_child = scene.world.find("scroll_child");
+    REQUIRE((scroll_box != entt::null));
+    REQUIRE((scroll_child != entt::null));
+    const ui::Placed* box_placed = built.find(scroll_box);
+    REQUIRE(box_placed != nullptr);
+    constexpr double kBarX = 111.0;
+    constexpr double kBarY = 21.0;
+    const std::array<double, 3> want_no_bar = blend({0.0, 0.0, 0.0}, {255.0, 255.0, 0.0, a});
+    std::array<double, 3> want_bar = want_no_bar;
+    std::array<double, 3> want_bar_early{0.0, 0.0, 0.0};
+    std::size_t covering_boxes = 0;
+    for (const ui::Box& box : built.over_children.at(scroll_box)) {
+        const double x0 = box_placed->position.x + box.position.x;
+        const double y0 = box_placed->position.y + box.position.y;
+        const double x1 = x0 + box.size.x;
+        const double y1 = y0 + box.size.y;
+        if (kBarX >= x0 && kBarX < x1 && kBarY >= y0 && kBarY < y1) {
+            const std::array<double, 4> src{
+                std::round(static_cast<double>(box.style.bg_color.x) * 255.0),
+                std::round(static_cast<double>(box.style.bg_color.y) * 255.0),
+                std::round(static_cast<double>(box.style.bg_color.z) * 255.0),
+                std::round(static_cast<double>(box.style.bg_color.w) * 255.0) / 255.0};
+            want_bar = blend(want_bar, src);
+            want_bar_early = blend(want_bar_early, src);
+            ++covering_boxes;
+        }
+    }
+    want_bar_early = blend(want_bar_early, {255.0, 255.0, 0.0, a});
+    REQUIRE(covering_boxes > 0);
+    const std::size_t at_bar = ((std::size_t{21} * 120) + 111) * 4;
+    CHECK(std::abs(int{fast_img.value().pixels[at_bar]} -
+                   static_cast<int>(std::lround(want_bar[0]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_bar + 1]} -
+                   static_cast<int>(std::lround(want_bar[1]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_bar + 2]} -
+                   static_cast<int>(std::lround(want_bar[2]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_bar + 2]} -
+                   static_cast<int>(std::lround(want_bar_early[2]))) > 10);
+    CHECK(std::abs(int{fast_img.value().pixels[at_bar + 2]} -
+                   static_cast<int>(std::lround(want_no_bar[2]))) > 10);
+
+    const ui::DrawList drawn = ui::draw_calls(built, scene.world, *f, true);
+    const std::size_t none = drawn.spans.size();
+    std::size_t child_span = none;
+    std::size_t bar_span = none;
+    for (std::size_t i = 0; i < drawn.spans.size(); ++i) {
+        if (drawn.spans[i].entity == scroll_child) {
+            child_span = i;
+        } else if (drawn.spans[i].entity == scroll_box) {
+            bar_span = i;
+        }
+    }
+    REQUIRE(child_span < none);
+    REQUIRE(bar_span < none);
+    CHECK(bar_span > child_span);
+    const ui::DrawSpan& child_entry = drawn.spans[child_span];
+    const ui::DrawSpan& bar_entry = drawn.spans[bar_span];
+    CHECK((bar_entry.call > child_entry.call ||
+           (bar_entry.call == child_entry.call && bar_entry.first > child_entry.first)));
+
     device->destroy_texture(target_glyph.value());
     device->destroy_texture(target_fast.value());
     device->destroy_texture(target_ref.value());

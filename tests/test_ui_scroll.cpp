@@ -1183,3 +1183,215 @@ TEST_CASE("fractional scaling preserves UI clip edge and painter order parity") 
     run_case(296.0001F, 320.0F);
     run_case(500.0F, 520.0F);
 }
+
+TEST_CASE("distortion passes preserve UI clipping parity across final, intermediate, and overlay "
+          "layers") {
+    {
+        Gui gui;
+        ui::set_viewport(gui.world, {32.0F, 16.0F});
+        gui.create("blue_wide", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                               "offset_right": 60, "offset_bottom": 16},
+                                    "ColorFill": {"color": [0.0, 0.0, 1.0, 1.0]}})");
+        gui.create("clip_parent", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                                 "offset_right": 16, "offset_bottom": 16,
+                                                 "clip_contents": true,
+                                                 "children": ["blue_wide"]}})");
+        gui.create("lens", R"({"Transform2D": {"position": [1, 1]},
+                               "ScreenDistortion2D": {"mode": "lens", "radius": 1,
+                                                      "strength": 1}})");
+        gui.step();
+
+        Gui overlay;
+        ui::set_viewport(overlay.world, {32.0F, 16.0F});
+        overlay.create("ov_blue", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                                 "offset_right": 60, "offset_bottom": 16},
+                                      "ColorFill": {"color": [0.0, 1.0, 0.0, 1.0]}})");
+        overlay.create("ov_clip", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                                 "offset_right": 16, "offset_bottom": 16,
+                                                 "clip_contents": true,
+                                                 "children": ["ov_blue"]}})");
+        overlay.step();
+
+        for (auto& raw_device : slash::test::drawing_devices()) {
+            ScissorTrackingDevice device(std::move(raw_device));
+            CAPTURE(slash::render::backend_name(device.backend()));
+            for (const bool with_overlay : {false, true}) {
+                CAPTURE(with_overlay);
+                auto target_hw = device.create_texture({.width = 32,
+                                                        .height = 16,
+                                                        .filter = slash::render::Filter::Nearest,
+                                                        .render_target = true});
+                auto target_cpu = device.create_texture({.width = 32,
+                                                         .height = 16,
+                                                         .filter = slash::render::Filter::Nearest,
+                                                         .render_target = true});
+                REQUIRE(target_hw.ok());
+                REQUIRE(target_cpu.ok());
+
+                slash::canvas::CanvasRenderer renderer(device, gui.assets);
+                slash::canvas::CanvasOptions opts;
+                opts.target = target_hw.value();
+                opts.width = 0.0F;
+                opts.height = 0.0F;
+                opts.pixel_width = 64;
+                opts.pixel_height = 16;
+                opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+                if (with_overlay) {
+                    opts.overlay = &overlay.world;
+                }
+                device.scissors.clear();
+                REQUIRE(renderer.draw(gui.world, opts).ok());
+                CHECK(device.scissors.empty());
+
+                slash::canvas::FrameContents contents;
+                slash::canvas::CanvasOptions opts_cpu = opts;
+                opts_cpu.target = target_cpu.value();
+                opts_cpu.contents = &contents;
+                REQUIRE(renderer.draw(gui.world, opts_cpu).ok());
+
+                auto img_hw = device.read_texture(target_hw.value());
+                auto img_cpu = device.read_texture(target_cpu.value());
+                REQUIRE(img_hw.ok());
+                REQUIRE(img_cpu.ok());
+                CHECK(img_hw.value().pixels == img_cpu.value().pixels);
+
+                device.destroy_texture(target_hw.value());
+                device.destroy_texture(target_cpu.value());
+            }
+        }
+    }
+
+    {
+        Gui gui;
+        ui::set_viewport(gui.world, {590.0F, 16.0F});
+        gui.create("blue_wide", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                               "offset_right": 560, "offset_bottom": 16},
+                                    "ColorFill": {"color": [0.0, 0.0, 1.0, 1.0]}})");
+        gui.create("clip_parent", R"({"Widget": {"offset_left": 0, "offset_top": 0,
+                                                 "offset_right": 296, "offset_bottom": 16,
+                                                 "clip_contents": true,
+                                                 "children": ["blue_wide"]}})");
+        gui.create("back", R"({"ScreenLayer": {"layer": -1, "children": ["clip_parent"]}})");
+        gui.create("lens", R"({"Transform2D": {"position": [1, 1]},
+                               "ScreenDistortion2D": {"mode": "lens", "radius": 1,
+                                                      "strength": 1}})");
+        gui.step();
+
+        for (auto& raw_device : slash::test::drawing_devices()) {
+            ScissorTrackingDevice device(std::move(raw_device));
+            CAPTURE(slash::render::backend_name(device.backend()));
+            auto target_hw = device.create_texture({.width = 590,
+                                                    .height = 16,
+                                                    .filter = slash::render::Filter::Nearest,
+                                                    .render_target = true});
+            auto target_cpu = device.create_texture({.width = 590,
+                                                     .height = 16,
+                                                     .filter = slash::render::Filter::Nearest,
+                                                     .render_target = true});
+            REQUIRE(target_hw.ok());
+            REQUIRE(target_cpu.ok());
+
+            slash::canvas::CanvasRenderer renderer(device, gui.assets);
+            slash::canvas::CanvasOptions opts;
+            opts.target = target_hw.value();
+            opts.width = 590.0F;
+            opts.height = 16.0F;
+            opts.pixel_width = 886;
+            opts.pixel_height = 16;
+            opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            device.scissors.clear();
+            REQUIRE(renderer.draw(gui.world, opts).ok());
+            CHECK(device.scissors.empty());
+
+            slash::canvas::FrameContents contents;
+            slash::canvas::CanvasOptions opts_cpu = opts;
+            opts_cpu.target = target_cpu.value();
+            opts_cpu.contents = &contents;
+            REQUIRE(renderer.draw(gui.world, opts_cpu).ok());
+
+            auto img_hw = device.read_texture(target_hw.value());
+            auto img_cpu = device.read_texture(target_cpu.value());
+            REQUIRE(img_hw.ok());
+            REQUIRE(img_cpu.ok());
+            CHECK(img_hw.value().pixels == img_cpu.value().pixels);
+
+            device.destroy_texture(target_hw.value());
+            device.destroy_texture(target_cpu.value());
+        }
+    }
+}
+
+TEST_CASE("exact half-pixel clip edges preserve wide-child parity") {
+    const auto run_case = [](bool vertical) {
+        const std::uint32_t view_w = vertical ? 16 : 1024;
+        const std::uint32_t view_h = vertical ? 1024 : 16;
+        const std::uint32_t target_w = vertical ? 16 : 1536;
+        const std::uint32_t target_h = vertical ? 1536 : 16;
+        const std::uint32_t child_w = vertical ? 16 : 33197;
+        const std::uint32_t child_h = vertical ? 33197 : 16;
+        const std::uint32_t clip_w = vertical ? 16 : 515;
+        const std::uint32_t clip_h = vertical ? 515 : 16;
+
+        Gui gui;
+        ui::set_viewport(gui.world, {static_cast<float>(view_w), static_cast<float>(view_h)});
+        gui.create("blue_wide",
+                   R"({"Widget": {"offset_left": 0, "offset_top": 0, "offset_right": )" +
+                       std::to_string(child_w) + R"(, "offset_bottom": )" +
+                       std::to_string(child_h) +
+                       R"(}, "ColorFill": {"color": [0.0, 0.0, 1.0, 1.0]}})");
+        gui.create("clip_parent",
+                   R"({"Widget": {"offset_left": 0, "offset_top": 0, "offset_right": )" +
+                       std::to_string(clip_w) + R"(, "offset_bottom": )" + std::to_string(clip_h) +
+                       R"(, "clip_contents": true, "children": ["blue_wide"]}})");
+        gui.step();
+
+        for (auto& raw_device : slash::test::drawing_devices()) {
+            ScissorTrackingDevice device(std::move(raw_device));
+            CAPTURE(vertical);
+            CAPTURE(slash::render::backend_name(device.backend()));
+            auto target_hw = device.create_texture({.width = target_w,
+                                                    .height = target_h,
+                                                    .filter = slash::render::Filter::Nearest,
+                                                    .render_target = true});
+            auto target_cpu = device.create_texture({.width = target_w,
+                                                     .height = target_h,
+                                                     .filter = slash::render::Filter::Nearest,
+                                                     .render_target = true});
+            REQUIRE(target_hw.ok());
+            REQUIRE(target_cpu.ok());
+
+            slash::canvas::CanvasRenderer renderer(device, gui.assets);
+            slash::canvas::CanvasOptions opts;
+            opts.target = target_hw.value();
+            opts.width = static_cast<float>(view_w);
+            opts.height = static_cast<float>(view_h);
+            opts.pixel_width = target_w;
+            opts.pixel_height = target_h;
+            opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            device.scissors.clear();
+            REQUIRE(renderer.draw(gui.world, opts).ok());
+
+            slash::canvas::FrameContents contents;
+            slash::canvas::CanvasOptions opts_cpu = opts;
+            opts_cpu.target = target_cpu.value();
+            opts_cpu.contents = &contents;
+            REQUIRE(renderer.draw(gui.world, opts_cpu).ok());
+
+            auto img_hw = device.read_texture(target_hw.value());
+            auto img_cpu = device.read_texture(target_cpu.value());
+            REQUIRE(img_hw.ok());
+            REQUIRE(img_cpu.ok());
+            CHECK(img_hw.value().pixels == img_cpu.value().pixels);
+            const std::uint32_t px = vertical ? 8 : 772;
+            const std::uint32_t py = vertical ? 772 : 8;
+            const std::size_t off = (std::size_t{py} * target_w + px) * 4;
+            CHECK(img_hw.value().pixels[off + 2] == img_cpu.value().pixels[off + 2]);
+
+            device.destroy_texture(target_hw.value());
+            device.destroy_texture(target_cpu.value());
+        }
+    };
+
+    run_case(false);
+    run_case(true);
+}

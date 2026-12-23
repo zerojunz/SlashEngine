@@ -2077,8 +2077,13 @@ TEST_CASE("unshaded custom shader draws with distinct specular colors never merg
 
         auto image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        CHECK(pixel_is(image.value(), 2, 2, {255, 0, 0, 255}).empty());
-        CHECK(pixel_is(image.value(), 18, 2, {0, 0, 255, 255}).empty());
+        const auto exact_pixel = [](const Image& img, std::uint32_t x, std::uint32_t y) {
+            const std::size_t at = (std::size_t{y} * img.width + x) * 4;
+            return std::array<std::uint8_t, 4>{img.pixels.at(at), img.pixels.at(at + 1),
+                                               img.pixels.at(at + 2), img.pixels.at(at + 3)};
+        };
+        CHECK(exact_pixel(image.value(), 2, 2) == std::array<std::uint8_t, 4>{255, 0, 0, 255});
+        CHECK(exact_pixel(image.value(), 18, 2) == std::array<std::uint8_t, 4>{0, 0, 255, 255});
 
         device->destroy_shader(shader.value());
         device->destroy_texture(spec_map.value());
