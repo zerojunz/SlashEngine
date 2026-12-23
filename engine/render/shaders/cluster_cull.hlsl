@@ -29,7 +29,8 @@ cbuffer ClusterParams : UNIFORMS {
     uint4 plane_info;
     float4 view_extra;
     PackedPlane planes[6];
-    float4 hzb_mvp[4];
+    float4 hzb_model[4];
+    float4 hzb_vp[4];
     uint4 hzb_dims;
     uint4 hzb_offsets[4];
 };
@@ -102,6 +103,11 @@ bool is_finite_f32(float v) {
     return (asuint(v) & 0x7F800000u) != 0x7F800000u;
 }
 
+bool is_subnormal_f32(float v) {
+    uint bits = asuint(v) & 0x7FFFFFFFu;
+    return bits != 0u && (bits & 0x7F800000u) == 0u;
+}
+
 bool is_non_pos_or_subnormal(float v) {
     uint b = asuint(v);
     return (b & 0x7F800000u) == 0u || (b & 0x80000000u) != 0u;
@@ -127,10 +133,34 @@ bool hzb_aabb_occluded(float3 low, float3 high) {
     if (w == 0u || h == 0u || levels == 0u) {
         return false;
     }
+    if (!is_finite_f32(low.x) || is_subnormal_f32(low.x) ||
+        !is_finite_f32(low.y) || is_subnormal_f32(low.y) ||
+        !is_finite_f32(low.z) || is_subnormal_f32(low.z) ||
+        !is_finite_f32(high.x) || is_subnormal_f32(high.x) ||
+        !is_finite_f32(high.y) || is_subnormal_f32(high.y) ||
+        !is_finite_f32(high.z) || is_subnormal_f32(high.z)) {
+        return false;
+    }
     if (low.x > high.x || low.y > high.y || low.z > high.z) {
         return false;
     }
+    [unroll] for (uint i = 0u; i < 4u; ++i) {
+        float4 mc = hzb_model[i];
+        float4 vc = hzb_vp[i];
+        if (!is_finite_f32(mc.x) || is_subnormal_f32(mc.x) ||
+            !is_finite_f32(mc.y) || is_subnormal_f32(mc.y) ||
+            !is_finite_f32(mc.z) || is_subnormal_f32(mc.z) ||
+            !is_finite_f32(mc.w) || is_subnormal_f32(mc.w) ||
+            !is_finite_f32(vc.x) || is_subnormal_f32(vc.x) ||
+            !is_finite_f32(vc.y) || is_subnormal_f32(vc.y) ||
+            !is_finite_f32(vc.z) || is_subnormal_f32(vc.z) ||
+            !is_finite_f32(vc.w) || is_subnormal_f32(vc.w)) {
+            return false;
+        }
+    }
     float k_dot_err = 4.0 * 1.1920929e-7;
+    float k_flt_min = 1.17549435e-38;
+    float k_min_cw_lo = 1e-30;
     float min_u = 1.0;
     float max_u = 0.0;
     float min_v = 1.0;
@@ -138,25 +168,63 @@ bool hzb_aabb_occluded(float3 low, float3 high) {
     float z_max = 0.0;
     bool first = true;
     [unroll] for (uint corner = 0u; corner < 8u; ++corner) {
-        float x = (corner & 1u) != 0u ? high.x : low.x;
-        float y = (corner & 2u) != 0u ? high.y : low.y;
-        float z = (corner & 4u) != 0u ? high.z : low.z;
-        float cx0 = hzb_mvp[0].x * x;
-        float cx1 = hzb_mvp[1].x * y;
-        float cx2 = hzb_mvp[2].x * z;
-        float cx3 = hzb_mvp[3].x;
-        float cy0 = hzb_mvp[0].y * x;
-        float cy1 = hzb_mvp[1].y * y;
-        float cy2 = hzb_mvp[2].y * z;
-        float cy3 = hzb_mvp[3].y;
-        float cz0 = hzb_mvp[0].z * x;
-        float cz1 = hzb_mvp[1].z * y;
-        float cz2 = hzb_mvp[2].z * z;
-        float cz3 = hzb_mvp[3].z;
-        float cw0 = hzb_mvp[0].w * x;
-        float cw1 = hzb_mvp[1].w * y;
-        float cw2 = hzb_mvp[2].w * z;
-        float cw3 = hzb_mvp[3].w;
+        float px = (corner & 1u) != 0u ? high.x : low.x;
+        float py = (corner & 2u) != 0u ? high.y : low.y;
+        float pz = (corner & 4u) != 0u ? high.z : low.z;
+        float wx0 = hzb_model[0].x * px;
+        float wx1 = hzb_model[1].x * py;
+        float wx2 = hzb_model[2].x * pz;
+        float wx3 = hzb_model[3].x;
+        float wy0 = hzb_model[0].y * px;
+        float wy1 = hzb_model[1].y * py;
+        float wy2 = hzb_model[2].y * pz;
+        float wy3 = hzb_model[3].y;
+        float wz0 = hzb_model[0].z * px;
+        float wz1 = hzb_model[1].z * py;
+        float wz2 = hzb_model[2].z * pz;
+        float wz3 = hzb_model[3].z;
+        float ww0 = hzb_model[0].w * px;
+        float ww1 = hzb_model[1].w * py;
+        float ww2 = hzb_model[2].w * pz;
+        float ww3 = hzb_model[3].w;
+        float wx = wx0 + wx1 + wx2 + wx3;
+        float wy = wy0 + wy1 + wy2 + wy3;
+        float wz = wz0 + wz1 + wz2 + wz3;
+        float ww = ww0 + ww1 + ww2 + ww3;
+        float wx_abs = abs(wx0) + abs(wx1) + abs(wx2) + abs(wx3);
+        float wy_abs = abs(wy0) + abs(wy1) + abs(wy2) + abs(wy3);
+        float wz_abs = abs(wz0) + abs(wz1) + abs(wz2) + abs(wz3);
+        float ww_abs = abs(ww0) + abs(ww1) + abs(ww2) + abs(ww3);
+        if (!is_finite_f32(wx) || !is_finite_f32(wy) || !is_finite_f32(wz) ||
+            !is_finite_f32(ww) || is_subnormal_f32(wx) || is_subnormal_f32(wy) ||
+            is_subnormal_f32(wz) || is_subnormal_f32(ww) || !is_finite_f32(wx_abs) ||
+            !is_finite_f32(wy_abs) || !is_finite_f32(wz_abs) || !is_finite_f32(ww_abs)) {
+            return false;
+        }
+        float wx_err = k_dot_err * wx_abs + 4.0 * k_flt_min;
+        float wy_err = k_dot_err * wy_abs + 4.0 * k_flt_min;
+        float wz_err = k_dot_err * wz_abs + 4.0 * k_flt_min;
+        float ww_err = k_dot_err * ww_abs + 4.0 * k_flt_min;
+        if (!is_finite_f32(wx_err) || !is_finite_f32(wy_err) || !is_finite_f32(wz_err) ||
+            !is_finite_f32(ww_err)) {
+            return false;
+        }
+        float cx0 = hzb_vp[0].x * wx;
+        float cx1 = hzb_vp[1].x * wy;
+        float cx2 = hzb_vp[2].x * wz;
+        float cx3 = hzb_vp[3].x * ww;
+        float cy0 = hzb_vp[0].y * wx;
+        float cy1 = hzb_vp[1].y * wy;
+        float cy2 = hzb_vp[2].y * wz;
+        float cy3 = hzb_vp[3].y * ww;
+        float cz0 = hzb_vp[0].z * wx;
+        float cz1 = hzb_vp[1].z * wy;
+        float cz2 = hzb_vp[2].z * wz;
+        float cz3 = hzb_vp[3].z * ww;
+        float cw0 = hzb_vp[0].w * wx;
+        float cw1 = hzb_vp[1].w * wy;
+        float cw2 = hzb_vp[2].w * wz;
+        float cw3 = hzb_vp[3].w * ww;
         float cx = cx0 + cx1 + cx2 + cx3;
         float cy = cy0 + cy1 + cy2 + cy3;
         float cz = cz0 + cz1 + cz2 + cz3;
@@ -165,19 +233,33 @@ bool hzb_aabb_occluded(float3 low, float3 high) {
         float cy_abs = abs(cy0) + abs(cy1) + abs(cy2) + abs(cy3);
         float cz_abs = abs(cz0) + abs(cz1) + abs(cz2) + abs(cz3);
         float cw_abs = abs(cw0) + abs(cw1) + abs(cw2) + abs(cw3);
+        float cx_prop = abs(hzb_vp[0].x) * wx_err + abs(hzb_vp[1].x) * wy_err +
+                        abs(hzb_vp[2].x) * wz_err + abs(hzb_vp[3].x) * ww_err;
+        float cy_prop = abs(hzb_vp[0].y) * wx_err + abs(hzb_vp[1].y) * wy_err +
+                        abs(hzb_vp[2].y) * wz_err + abs(hzb_vp[3].y) * ww_err;
+        float cz_prop = abs(hzb_vp[0].z) * wx_err + abs(hzb_vp[1].z) * wy_err +
+                        abs(hzb_vp[2].z) * wz_err + abs(hzb_vp[3].z) * ww_err;
+        float cw_prop = abs(hzb_vp[0].w) * wx_err + abs(hzb_vp[1].w) * wy_err +
+                        abs(hzb_vp[2].w) * wz_err + abs(hzb_vp[3].w) * ww_err;
         if (!is_finite_f32(cx) || !is_finite_f32(cy) || !is_finite_f32(cz) ||
             !is_finite_f32(cw) || !is_finite_f32(cx_abs) || !is_finite_f32(cy_abs) ||
-            !is_finite_f32(cz_abs) || !is_finite_f32(cw_abs)) {
+            !is_finite_f32(cz_abs) || !is_finite_f32(cw_abs) || !is_finite_f32(cx_prop) ||
+            !is_finite_f32(cy_prop) || !is_finite_f32(cz_prop) || !is_finite_f32(cw_prop)) {
             return false;
         }
-        float cx_err = k_dot_err * cx_abs;
-        float cy_err = k_dot_err * cy_abs;
-        float cz_err = k_dot_err * cz_abs;
-        float cw_err = k_dot_err * cw_abs;
+        float cx_err = cx_prop * (1.0 + k_dot_err) + k_dot_err * cx_abs + 4.0 * k_flt_min;
+        float cy_err = cy_prop * (1.0 + k_dot_err) + k_dot_err * cy_abs + 4.0 * k_flt_min;
+        float cz_err = cz_prop * (1.0 + k_dot_err) + k_dot_err * cz_abs + 4.0 * k_flt_min;
+        float cw_err = cw_prop * (1.0 + k_dot_err) + k_dot_err * cw_abs + 4.0 * k_flt_min;
+        if (!is_finite_f32(cx_err) || !is_finite_f32(cy_err) || !is_finite_f32(cz_err) ||
+            !is_finite_f32(cw_err)) {
+            return false;
+        }
         float cw_lo = cw - cw_err;
         float cw_hi = cw + cw_err;
         float cz_hi = cz + cz_err;
-        if (!(cw_lo > 0.0) || !is_finite_f32(cw_hi) || !is_finite_f32(cz_hi) || cz_hi >= cw_lo) {
+        if (!(cw_lo >= k_min_cw_lo) || !is_finite_f32(cw_hi) || !is_finite_f32(cz_hi) ||
+            cz_hi >= cw_lo) {
             return false;
         }
         float cx_lo = cx - cx_err;

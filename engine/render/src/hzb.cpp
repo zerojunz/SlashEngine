@@ -1,12 +1,20 @@
 #include "hzb.hpp"
 
+#include "slash/core/bits.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 
 namespace slash::render::detail {
 
 namespace {
+
+bool is_subnormal_f32(float v) noexcept {
+    const std::uint32_t bits = slash::bit_cast<std::uint32_t>(v) & 0x7FFFFFFFU;
+    return bits != 0U && (bits & 0x7F800000U) == 0U;
+}
 
 float sanitize_hzb_depth(float d) noexcept {
     return std::isfinite(d) ? d : 0.0F;
@@ -74,19 +82,33 @@ void build_hzb_cpu(std::span<const float> depth, std::uint32_t width, std::uint3
     }
 }
 
-bool hzb_aabb_occluded(const Mat4& mvp, const std::array<float, 3>& low,
+bool hzb_aabb_occluded(const Mat4& model, const Mat4& vp, const std::array<float, 3>& low,
                        const std::array<float, 3>& high, const HzbPyramidView& hzb) noexcept {
     if (hzb.width == 0U || hzb.height == 0U || hzb.levels == 0U || hzb.data.empty()) {
         return false;
     }
+    for (std::size_t i = 0; i < 3U; ++i) {
+        if (!std::isfinite(low.at(i)) || is_subnormal_f32(low.at(i)) ||
+            !std::isfinite(high.at(i)) || is_subnormal_f32(high.at(i))) {
+            return false;
+        }
+    }
     if (low[0] > high[0] || low[1] > high[1] || low[2] > high[2]) {
         return false;
+    }
+    for (std::size_t i = 0; i < 16U; ++i) {
+        if (!std::isfinite(model.at(i)) || is_subnormal_f32(model.at(i)) ||
+            !std::isfinite(vp.at(i)) || is_subnormal_f32(vp.at(i))) {
+            return false;
+        }
     }
     const std::uint32_t levels = std::min(hzb.levels, kHzbMaxLevels);
     if (hzb.data.size() < hzb_pyramid_words(hzb.width, hzb.height)) {
         return false;
     }
     constexpr float kDotErr = 4.0F * 1.1920929e-7F;
+    constexpr float kFltMin = 1.17549435e-38F;
+    constexpr float kMinCwLo = 1e-30F;
     float min_u = 1.0F;
     float max_u = 0.0F;
     float min_v = 1.0F;
@@ -94,25 +116,63 @@ bool hzb_aabb_occluded(const Mat4& mvp, const std::array<float, 3>& low,
     float z_max = 0.0F;
     bool first = true;
     for (std::uint32_t corner = 0U; corner < 8U; ++corner) {
-        const float x = (corner & 1U) != 0U ? high[0] : low[0];
-        const float y = (corner & 2U) != 0U ? high[1] : low[1];
-        const float z = (corner & 4U) != 0U ? high[2] : low[2];
-        const float cx0 = mvp[0] * x;
-        const float cx1 = mvp[4] * y;
-        const float cx2 = mvp[8] * z;
-        const float cx3 = mvp[12];
-        const float cy0 = mvp[1] * x;
-        const float cy1 = mvp[5] * y;
-        const float cy2 = mvp[9] * z;
-        const float cy3 = mvp[13];
-        const float cz0 = mvp[2] * x;
-        const float cz1 = mvp[6] * y;
-        const float cz2 = mvp[10] * z;
-        const float cz3 = mvp[14];
-        const float cw0 = mvp[3] * x;
-        const float cw1 = mvp[7] * y;
-        const float cw2 = mvp[11] * z;
-        const float cw3 = mvp[15];
+        const float px = (corner & 1U) != 0U ? high[0] : low[0];
+        const float py = (corner & 2U) != 0U ? high[1] : low[1];
+        const float pz = (corner & 4U) != 0U ? high[2] : low[2];
+        const float wx0 = model[0] * px;
+        const float wx1 = model[4] * py;
+        const float wx2 = model[8] * pz;
+        const float wx3 = model[12];
+        const float wy0 = model[1] * px;
+        const float wy1 = model[5] * py;
+        const float wy2 = model[9] * pz;
+        const float wy3 = model[13];
+        const float wz0 = model[2] * px;
+        const float wz1 = model[6] * py;
+        const float wz2 = model[10] * pz;
+        const float wz3 = model[14];
+        const float ww0 = model[3] * px;
+        const float ww1 = model[7] * py;
+        const float ww2 = model[11] * pz;
+        const float ww3 = model[15];
+        const float wx = wx0 + wx1 + wx2 + wx3;
+        const float wy = wy0 + wy1 + wy2 + wy3;
+        const float wz = wz0 + wz1 + wz2 + wz3;
+        const float ww = ww0 + ww1 + ww2 + ww3;
+        const float wx_abs = std::abs(wx0) + std::abs(wx1) + std::abs(wx2) + std::abs(wx3);
+        const float wy_abs = std::abs(wy0) + std::abs(wy1) + std::abs(wy2) + std::abs(wy3);
+        const float wz_abs = std::abs(wz0) + std::abs(wz1) + std::abs(wz2) + std::abs(wz3);
+        const float ww_abs = std::abs(ww0) + std::abs(ww1) + std::abs(ww2) + std::abs(ww3);
+        if (!std::isfinite(wx) || !std::isfinite(wy) || !std::isfinite(wz) || !std::isfinite(ww) ||
+            is_subnormal_f32(wx) || is_subnormal_f32(wy) || is_subnormal_f32(wz) ||
+            is_subnormal_f32(ww) || !std::isfinite(wx_abs) || !std::isfinite(wy_abs) ||
+            !std::isfinite(wz_abs) || !std::isfinite(ww_abs)) {
+            return false;
+        }
+        const float wx_err = (kDotErr * wx_abs) + (4.0F * kFltMin);
+        const float wy_err = (kDotErr * wy_abs) + (4.0F * kFltMin);
+        const float wz_err = (kDotErr * wz_abs) + (4.0F * kFltMin);
+        const float ww_err = (kDotErr * ww_abs) + (4.0F * kFltMin);
+        if (!std::isfinite(wx_err) || !std::isfinite(wy_err) || !std::isfinite(wz_err) ||
+            !std::isfinite(ww_err)) {
+            return false;
+        }
+        const float cx0 = vp[0] * wx;
+        const float cx1 = vp[4] * wy;
+        const float cx2 = vp[8] * wz;
+        const float cx3 = vp[12] * ww;
+        const float cy0 = vp[1] * wx;
+        const float cy1 = vp[5] * wy;
+        const float cy2 = vp[9] * wz;
+        const float cy3 = vp[13] * ww;
+        const float cz0 = vp[2] * wx;
+        const float cz1 = vp[6] * wy;
+        const float cz2 = vp[10] * wz;
+        const float cz3 = vp[14] * ww;
+        const float cw0 = vp[3] * wx;
+        const float cw1 = vp[7] * wy;
+        const float cw2 = vp[11] * wz;
+        const float cw3 = vp[15] * ww;
         const float cx = cx0 + cx1 + cx2 + cx3;
         const float cy = cy0 + cy1 + cy2 + cy3;
         const float cz = cz0 + cz1 + cz2 + cz3;
@@ -121,19 +181,33 @@ bool hzb_aabb_occluded(const Mat4& mvp, const std::array<float, 3>& low,
         const float cy_abs = std::abs(cy0) + std::abs(cy1) + std::abs(cy2) + std::abs(cy3);
         const float cz_abs = std::abs(cz0) + std::abs(cz1) + std::abs(cz2) + std::abs(cz3);
         const float cw_abs = std::abs(cw0) + std::abs(cw1) + std::abs(cw2) + std::abs(cw3);
+        const float cx_prop = (std::abs(vp[0]) * wx_err) + (std::abs(vp[4]) * wy_err) +
+                              (std::abs(vp[8]) * wz_err) + (std::abs(vp[12]) * ww_err);
+        const float cy_prop = (std::abs(vp[1]) * wx_err) + (std::abs(vp[5]) * wy_err) +
+                              (std::abs(vp[9]) * wz_err) + (std::abs(vp[13]) * ww_err);
+        const float cz_prop = (std::abs(vp[2]) * wx_err) + (std::abs(vp[6]) * wy_err) +
+                              (std::abs(vp[10]) * wz_err) + (std::abs(vp[14]) * ww_err);
+        const float cw_prop = (std::abs(vp[3]) * wx_err) + (std::abs(vp[7]) * wy_err) +
+                              (std::abs(vp[11]) * wz_err) + (std::abs(vp[15]) * ww_err);
         if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz) || !std::isfinite(cw) ||
             !std::isfinite(cx_abs) || !std::isfinite(cy_abs) || !std::isfinite(cz_abs) ||
-            !std::isfinite(cw_abs)) {
+            !std::isfinite(cw_abs) || !std::isfinite(cx_prop) || !std::isfinite(cy_prop) ||
+            !std::isfinite(cz_prop) || !std::isfinite(cw_prop)) {
             return false;
         }
-        const float cx_err = kDotErr * cx_abs;
-        const float cy_err = kDotErr * cy_abs;
-        const float cz_err = kDotErr * cz_abs;
-        const float cw_err = kDotErr * cw_abs;
+        const float cx_err = (cx_prop * (1.0F + kDotErr)) + (kDotErr * cx_abs) + (4.0F * kFltMin);
+        const float cy_err = (cy_prop * (1.0F + kDotErr)) + (kDotErr * cy_abs) + (4.0F * kFltMin);
+        const float cz_err = (cz_prop * (1.0F + kDotErr)) + (kDotErr * cz_abs) + (4.0F * kFltMin);
+        const float cw_err = (cw_prop * (1.0F + kDotErr)) + (kDotErr * cw_abs) + (4.0F * kFltMin);
+        if (!std::isfinite(cx_err) || !std::isfinite(cy_err) || !std::isfinite(cz_err) ||
+            !std::isfinite(cw_err)) {
+            return false;
+        }
         const float cw_lo = cw - cw_err;
         const float cw_hi = cw + cw_err;
         const float cz_hi = cz + cz_err;
-        if (!(cw_lo > 0.0F) || !std::isfinite(cw_hi) || !std::isfinite(cz_hi) || cz_hi >= cw_lo) {
+        if (!(cw_lo >= kMinCwLo) || !std::isfinite(cw_hi) || !std::isfinite(cz_hi) ||
+            cz_hi >= cw_lo) {
             return false;
         }
         const float cx_lo = cx - cx_err;

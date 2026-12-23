@@ -49,11 +49,12 @@ struct ClusterCullUniforms {
     std::array<std::uint32_t, 4> plane_info{};
     std::array<float, 4> view_extra{};
     std::array<PackedClusterUniformPlane, 6> planes{};
-    std::array<float, 16> hzb_mvp{};
+    std::array<float, 16> hzb_model{};
+    std::array<float, 16> hzb_vp{};
     std::array<std::uint32_t, 4> hzb_dims{};
     std::array<std::uint32_t, 16> hzb_offsets{};
 };
-static_assert(sizeof(ClusterCullUniforms) == 432);
+static_assert(sizeof(ClusterCullUniforms) == 496);
 
 [[nodiscard]] constexpr std::uint32_t cluster_cull_groups(std::uint32_t count) noexcept {
     return (count + kClusterCullThreads - 1U) / kClusterCullThreads;
@@ -127,8 +128,9 @@ make_cluster_cull_uniforms(std::uint32_t group_count, std::uint32_t cluster_coun
                            std::uint32_t vis_index_base, std::uint32_t scratch_base, bool write_cut,
                            double max_extent, const ClusterDrawView& view) noexcept;
 
-void set_cluster_cull_hzb(ClusterCullUniforms& uniforms, std::uint32_t mode, const Mat4& mvp,
-                          std::uint32_t width, std::uint32_t height, std::uint32_t levels,
+void set_cluster_cull_hzb(ClusterCullUniforms& uniforms, std::uint32_t mode, const Mat4& model,
+                          const Mat4& vp, std::uint32_t width, std::uint32_t height,
+                          std::uint32_t levels,
                           const std::array<std::uint32_t, kHzbMaxLevels>& offsets,
                           std::uint32_t vis2_index_base) noexcept;
 

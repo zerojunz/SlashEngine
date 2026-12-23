@@ -255,42 +255,42 @@ TEST_CASE("HZB AABB occlusion test handles occluders, edges, near plane, ortho, 
             .offsets = detail::hzb_level_offsets(kW, kH),
         };
     };
+    const render::Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     const render::Mat4 ortho = render::orthogonal(4.0F, 1.0F, 1.0F, 10.0F);
     const detail::HzbPyramidView wall_view = make_view(pyramid);
 
-    CHECK(detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.0F}, wall_view));
-    CHECK_FALSE(
-        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -3.0F}, {0.5F, 0.5F, -2.0F}, wall_view));
-    CHECK_FALSE(
-        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -4.0F}, {0.5F, 0.5F, -3.7F}, wall_view));
-    CHECK_FALSE(
-        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -2.0F}, {0.5F, 0.5F, 0.5F}, wall_view));
-
-    const render::Mat4 scaled_visible = mul(ortho, scale_mat(1.0F, 1.0F, 0.25F));
-    CHECK_FALSE(detail::hzb_aabb_occluded(scaled_visible, {-0.5F, -0.5F, -6.0F},
-                                          {0.5F, 0.5F, -5.0F}, wall_view));
-    const render::Mat4 scaled_occluded = mul(ortho, scale_mat(1.0F, 1.0F, 1.25F));
-    CHECK(detail::hzb_aabb_occluded(scaled_occluded, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.0F},
+    CHECK(detail::hzb_aabb_occluded(identity, ortho, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.0F},
                                     wall_view));
+    CHECK_FALSE(detail::hzb_aabb_occluded(identity, ortho, {-0.5F, -0.5F, -3.0F},
+                                          {0.5F, 0.5F, -2.0F}, wall_view));
+    CHECK_FALSE(detail::hzb_aabb_occluded(identity, ortho, {-0.5F, -0.5F, -4.0F},
+                                          {0.5F, 0.5F, -3.7F}, wall_view));
+    CHECK_FALSE(detail::hzb_aabb_occluded(identity, ortho, {-0.5F, -0.5F, -2.0F},
+                                          {0.5F, 0.5F, 0.5F}, wall_view));
+
+    CHECK_FALSE(detail::hzb_aabb_occluded(scale_mat(1.0F, 1.0F, 0.25F), ortho,
+                                          {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.0F}, wall_view));
+    CHECK(detail::hzb_aabb_occluded(scale_mat(1.0F, 1.0F, 1.25F), ortho, {-0.5F, -0.5F, -6.0F},
+                                    {0.5F, 0.5F, -5.0F}, wall_view));
 
     const render::Mat4 persp = render::perspective(60.0F, 1.0F, 1.0F, 20.0F);
-    CHECK_FALSE(
-        detail::hzb_aabb_occluded(persp, {-0.5F, -0.5F, -2.0F}, {0.5F, 0.5F, 0.5F}, wall_view));
+    CHECK_FALSE(detail::hzb_aabb_occluded(identity, persp, {-0.5F, -0.5F, -2.0F},
+                                          {0.5F, 0.5F, 0.5F}, wall_view));
 
     depth.assign(std::size_t{kW} * kH, 0.5F);
     detail::build_hzb_cpu(depth, kW, kH, pyramid);
     const detail::HzbPyramidView half_view = make_view(pyramid);
-    CHECK_FALSE(
-        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.5F}, half_view));
+    CHECK_FALSE(detail::hzb_aabb_occluded(identity, ortho, {-0.5F, -0.5F, -6.0F},
+                                          {0.5F, 0.5F, -5.5F}, half_view));
 
     depth.assign(std::size_t{kW} * kH, 0.7F);
     depth[(std::size_t{8} * kW) + 8U] = 0.0F;
     detail::build_hzb_cpu(depth, kW, kH, pyramid);
     const detail::HzbPyramidView hole_view = make_view(pyramid);
-    CHECK_FALSE(
-        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.0F}, hole_view));
-    CHECK(
-        detail::hzb_aabb_occluded(ortho, {-1.5F, -1.5F, -6.0F}, {-0.5F, -0.5F, -5.0F}, hole_view));
+    CHECK_FALSE(detail::hzb_aabb_occluded(identity, ortho, {-0.5F, -0.5F, -6.0F},
+                                          {0.5F, 0.5F, -5.0F}, hole_view));
+    CHECK(detail::hzb_aabb_occluded(identity, ortho, {-1.5F, -1.5F, -6.0F}, {-0.5F, -0.5F, -5.0F},
+                                    hole_view));
 }
 
 TEST_CASE("SoftwareDevice two-pass HZB culls occluded clusters and matches no-HZB pixels") {
@@ -874,11 +874,11 @@ TEST_CASE("SoftwareDevice releases HZB history when active target is destroyed m
 }
 
 TEST_CASE("HZB handles near-plane equality, rounding sweep, and nonfinite depth inputs") {
+    const render::Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     const std::array<float, 1> unit_depth{1.0F};
     std::vector<float> pyramid;
-    detail::build_hzb_cpu(unit_depth, 1U, 1U, pyramid);
     const detail::HzbPyramidView unit_view{
-        .data = pyramid,
+        .data = unit_depth,
         .width = 1U,
         .height = 1U,
         .levels = detail::hzb_mip_levels(1U, 1U),
@@ -886,8 +886,8 @@ TEST_CASE("HZB handles near-plane equality, rounding sweep, and nonfinite depth 
     };
     const render::Mat4 near_eq{1,           0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0.209999993F,
                                0.209999993F};
-    CHECK_FALSE(
-        detail::hzb_aabb_occluded(near_eq, {-0.1F, -0.1F, -0.1F}, {0.1F, 0.1F, 0.1F}, unit_view));
+    CHECK_FALSE(detail::hzb_aabb_occluded(identity, near_eq, {-0.1F, -0.1F, -0.1F},
+                                          {0.1F, 0.1F, 0.1F}, unit_view));
 
     render::Mat4 sweep_mvp{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1.72F, 0, 0, 0, -1.02F, 1};
     std::uint32_t rejected = 0;
@@ -905,7 +905,8 @@ TEST_CASE("HZB handles near-plane equality, rounding sweep, and nonfinite depth 
             .levels = detail::hzb_mip_levels(1U, 1U),
             .offsets = detail::hzb_level_offsets(1U, 1U),
         };
-        if (detail::hzb_aabb_occluded(sweep_mvp, {-r, -r, cz - r}, {r, r, cz + r}, sweep_view)) {
+        if (detail::hzb_aabb_occluded(identity, sweep_mvp, {-r, -r, cz - r}, {r, r, cz + r},
+                                      sweep_view)) {
             ++rejected;
         }
     }
@@ -927,8 +928,8 @@ TEST_CASE("HZB handles near-plane equality, rounding sweep, and nonfinite depth 
             .levels = detail::hzb_mip_levels(1U, 1U),
             .offsets = detail::hzb_level_offsets(1U, 1U),
         };
-        if (detail::hzb_aabb_occluded(translated_sweep_mvp, {-r, -r, cz - r}, {r, r, cz + r},
-                                      sweep_view)) {
+        if (detail::hzb_aabb_occluded(identity, translated_sweep_mvp, {-r, -r, cz - r},
+                                      {r, r, cz + r}, sweep_view)) {
             ++translated_rejected;
         }
     }
@@ -938,25 +939,69 @@ TEST_CASE("HZB handles near-plane equality, rounding sweep, and nonfinite depth 
                                            0, 0, 1.72F, 0, 0, 0, -136.6F, 1};
     const float near_r = 0.125F;
     const float near_cz = 80.0F - near_r;
-    CHECK_FALSE(detail::hzb_aabb_occluded(translated_near_mvp, {-near_r, -near_r, near_cz - near_r},
+    CHECK(unit_view.data[0] == 1.0F);
+    CHECK_FALSE(detail::hzb_aabb_occluded(identity, translated_near_mvp,
+                                          {-near_r, -near_r, near_cz - near_r},
                                           {near_r, near_r, near_cz + near_r}, unit_view));
 
-    const render::Mat4 positive_identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    const std::array<float, 1> pos_depth{0.8F};
-    detail::build_hzb_cpu(pos_depth, 1U, 1U, pyramid);
-    const detail::HzbPyramidView pos_view{
-        .data = pyramid,
-        .width = 1U,
-        .height = 1U,
-        .levels = detail::hzb_mip_levels(1U, 1U),
-        .offsets = detail::hzb_level_offsets(1U, 1U),
+    const auto check_unit_depth = [&](const render::Mat4& model, const render::Mat4& vp,
+                                      const std::array<float, 3>& low,
+                                      const std::array<float, 3>& high, float d) {
+        const std::array<float, 1> single{d};
+        const detail::HzbPyramidView view{
+            .data = single,
+            .width = 1U,
+            .height = 1U,
+            .levels = detail::hzb_mip_levels(1U, 1U),
+            .offsets = detail::hzb_level_offsets(1U, 1U),
+        };
+        return detail::hzb_aabb_occluded(model, vp, low, high, view);
     };
-    CHECK(detail::hzb_aabb_occluded(positive_identity, {-0.1F, -0.1F, 0.2F}, {0.1F, 0.1F, 0.4F},
-                                    pos_view));
+
+    const float s125 = std::ldexp(1.0F, -125);
+    const render::Mat4 vp_s125_a{s125, 0, 0,    0, 0, s125, 0,           0,
+                                 0,    0, s125, 0, 0, 0,    0.5F * s125, s125};
+    const render::Mat4 vp_s125_b{s125, 0,    0, 0, 0, s125,         0,   0, 0,
+                                 0,    s125, 0, 0, 0, 0.75F * s125, s125};
+    std::uint32_t s125_rejected = 0U;
+    s125_rejected += check_unit_depth(identity, vp_s125_a, {-0.125F, -0.125F, 0.0F},
+                                      {0.125F, 0.125F, 0.25F}, 0.75F)
+                         ? 1U
+                         : 0U;
+    s125_rejected += check_unit_depth(identity, vp_s125_a, {-0.125F, -0.125F, 0.0F},
+                                      {0.125F, 0.125F, 0.25F}, 0.70F)
+                         ? 1U
+                         : 0U;
+    s125_rejected += check_unit_depth(identity, vp_s125_b, {-0.125F, -0.125F, 0.0F},
+                                      {0.125F, 0.125F, 0.25F}, 1.0F)
+                         ? 1U
+                         : 0U;
+    s125_rejected += check_unit_depth(identity, vp_s125_b, {-0.125F, -0.125F, 0.0F},
+                                      {0.125F, 0.125F, 0.25F}, 0.95F)
+                         ? 1U
+                         : 0U;
+    CHECK(s125_rejected == 0U);
+
+    const float s120 = std::ldexp(1.0F, -120);
+    const render::Mat4 vp_s120_a{s120,          0, 0, 0, 0,    s120, 0, 0, 0, 0,
+                                 s120 / 128.0F, 0, 0, 0, 0.0F, s120};
+    const render::Mat4 vp_s120_b{
+        s120, 0, 0, 0, 0, s120, 0, 0, 0, 0, s120 / 128.0F, 0, 0, 0, 0.375F * s120, s120};
+    std::uint32_t s120_rejected = 0U;
+    s120_rejected += check_unit_depth(identity, vp_s120_a, {-0.125F, -0.125F, 79.75F},
+                                      {0.125F, 0.125F, 80.0F}, 0.625F)
+                         ? 1U
+                         : 0U;
+    s120_rejected += check_unit_depth(identity, vp_s120_b, {-0.125F, -0.125F, 79.75F},
+                                      {0.125F, 0.125F, 80.0F}, 1.0F)
+                         ? 1U
+                         : 0U;
+    CHECK(s120_rejected == 0U);
+
+    CHECK(check_unit_depth(identity, identity, {-0.1F, -0.1F, 0.2F}, {0.1F, 0.1F, 0.4F}, 0.8F));
 
     constexpr std::uint32_t kW = 65;
     constexpr std::uint32_t kH = 49;
-    const render::Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     for (const float bad :
          {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
           -std::numeric_limits<float>::infinity()}) {
@@ -974,8 +1019,8 @@ TEST_CASE("HZB handles near-plane equality, rounding sweep, and nonfinite depth 
         };
         CHECK(pyramid[mid] == 0.0F);
         CHECK(pyramid[bad_view.offsets.at(bad_view.levels - 1U)] == 0.0F);
-        CHECK_FALSE(detail::hzb_aabb_occluded(identity, {-0.1F, -0.1F, 0.2F}, {0.1F, 0.1F, 0.4F},
-                                              bad_view));
+        CHECK_FALSE(detail::hzb_aabb_occluded(identity, identity, {-0.1F, -0.1F, 0.2F},
+                                              {0.1F, 0.1F, 0.4F}, bad_view));
     }
 }
 
@@ -1167,5 +1212,108 @@ TEST_CASE("SoftwareDevice does not let far-plane ties overwrite cleared depth pi
         CHECK(ref_drawn == 1U);
         CHECK(ref_culled == 0U);
         CHECK(diff_bytes(hzb_img, ref_img) == 0U);
+    }
+}
+
+TEST_CASE("SoftwareDevice preserves staged world-space rounding ties under HZB culling") {
+    const auto make_offset_quad = [](float half_size, float local_z, float radius) {
+        QuadClusterMesh mesh(half_size, half_size);
+        for (render::Vertex3D& v : mesh.vertices) {
+            v.position[2] = local_z;
+        }
+        mesh.groups[0].center = {0.0F, 0.0F, local_z};
+        mesh.groups[0].radius = radius;
+        mesh.clusters[0].center = {0.0F, 0.0F, local_z};
+        mesh.clusters[0].radius = radius;
+        return mesh;
+    };
+
+    const render::Mat4 red_model{1, 0, 0, 0,       0, 1, 0, 0, 0, 0, std::ldexp(1.0F, -18),
+                                 0, 0, 0, 1019.0F, 1};
+    const render::Mat4 blue_model = translation_mat(0.0F, 0.0F, std::nextafter(1019.0F, 1024.0F));
+    const render::Mat4 wall_model = translation_mat(0.0F, 0.0F, 1022.0F);
+
+    for (const float local_z : {12.875F, 9.0F}) {
+        CAPTURE(local_z);
+        for (const bool use_taa : {false, true}) {
+            CAPTURE(use_taa);
+            const auto run = [&](bool culling, bool keep_wall) {
+                auto dev = render::create_software_device();
+                REQUIRE(dev != nullptr);
+                const render::TextureId target = make_target(*dev, 65, 49);
+                const render::MeshId wall = make_quad_mesh(*dev, 8.0F, 8.0F);
+                const QuadClusterMesh red_src = make_offset_quad(1.0F, local_z, 1.5F);
+                const QuadClusterMesh blue_src(8.0F, 8.0F);
+                const render::ClusterMeshId red_cluster =
+                    dev->create_cluster_mesh(red_src.desc()).value();
+                const render::ClusterMeshId blue_cluster =
+                    dev->create_cluster_mesh(blue_src.desc()).value();
+                const render::Material3D wall_mat = solid_material({0.2F, 0.2F, 0.2F, 1.0F});
+                const render::Material3D red = solid_material({1.0F, 0.0F, 0.0F, 1.0F});
+                const render::Material3D blue = solid_material({0.0F, 0.0F, 1.0F, 1.0F});
+
+                render::Scene3D scene = base_scene();
+                scene.projection = render::orthogonal(8.0F, 1.0F, 1.0F, 9.0F);
+                scene.camera = translation_mat(0.0F, 0.0F, -1024.0F);
+                scene.use_taa = use_taa;
+                render::ClusterDrawView view = default_view(49, culling);
+                view.camera = {0.0F, 0.0F, 1024.0F};
+                view.near = 1.0F;
+
+                REQUIRE(
+                    dev->begin_frame(
+                           {.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                        .ok());
+                REQUIRE(dev->draw_mesh(wall, wall_model, wall_mat, 1U, render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(dev->draw_cluster_mesh(red_cluster, red_model, red, view, 1U,
+                                               render::ShadowCasting::Off, red_model)
+                            .ok());
+                REQUIRE(dev->draw_cluster_mesh(blue_cluster, blue_model, blue, view, 1U,
+                                               render::ShadowCasting::Off, blue_model)
+                            .ok());
+                REQUIRE(dev->end_frame().ok());
+
+                const auto before = dev->stats();
+                REQUIRE(
+                    dev->begin_frame(
+                           {.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                        .ok());
+                if (keep_wall) {
+                    REQUIRE(
+                        dev->draw_mesh(wall, wall_model, wall_mat, 1U, render::ShadowCasting::Off)
+                            .ok());
+                }
+                REQUIRE(dev->draw_cluster_mesh(red_cluster, red_model, red, view, 1U,
+                                               render::ShadowCasting::Off, red_model)
+                            .ok());
+                REQUIRE(dev->draw_cluster_mesh(blue_cluster, blue_model, blue, view, 1U,
+                                               render::ShadowCasting::Off, blue_model)
+                            .ok());
+                REQUIRE(dev->end_frame().ok());
+                const auto after = dev->stats();
+                return std::tuple{read_target(*dev, target),
+                                  after.clusters_drawn - before.clusters_drawn,
+                                  after.clusters_culled - before.clusters_culled};
+            };
+
+            const auto [hzb_img, hzb_drawn, hzb_culled] = run(true, false);
+            const auto [ref_img, ref_drawn, ref_culled] = run(false, false);
+            CHECK(hzb_drawn == 2U);
+            CHECK(hzb_culled == 0U);
+            CHECK(ref_drawn == 2U);
+            CHECK(ref_culled == 0U);
+            const std::size_t center = ((std::size_t{24} * 65U) + 32U) * 4U;
+            CHECK(hzb_img.pixels[center] > hzb_img.pixels[center + 2U]);
+            CHECK(diff_bytes(hzb_img, ref_img) == 0U);
+
+            const auto [occ_img, occ_drawn, occ_culled] = run(true, true);
+            const auto [occ_ref, occ_ref_drawn, occ_ref_culled] = run(false, true);
+            (void)occ_ref_drawn;
+            (void)occ_ref_culled;
+            CHECK(occ_drawn == 1U);
+            CHECK(occ_culled == 1U);
+            CHECK(diff_bytes(occ_img, occ_ref) == 0U);
+        }
     }
 }

@@ -110,7 +110,8 @@ make_hzb_reduce_uniforms(std::uint32_t width, std::uint32_t height,
 void build_hzb_cpu(std::span<const float> depth, std::uint32_t width, std::uint32_t height,
                    std::vector<float>& out);
 
-[[nodiscard]] bool hzb_aabb_occluded(const Mat4& mvp, const std::array<float, 3>& low,
+[[nodiscard]] bool hzb_aabb_occluded(const Mat4& model, const Mat4& vp,
+                                     const std::array<float, 3>& low,
                                      const std::array<float, 3>& high,
                                      const HzbPyramidView& hzb) noexcept;
 

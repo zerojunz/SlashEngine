@@ -2531,10 +2531,9 @@ private:
                                       job.shadows != ShadowCasting::ShadowsOnly;
             const bool use_prev_hzb = hzb_eligible && hzb_hist->primed;
             if (use_prev_hzb) {
-                const Mat4 prev_mvp = multiply(hzb_hist->prev_jittered_vp, job.previous);
-                detail::set_cluster_cull_hzb(uniforms, 1U, prev_mvp, prev_hzb_view.width,
-                                             prev_hzb_view.height, prev_hzb_view.levels,
-                                             prev_hzb_view.offsets, vis2_base);
+                detail::set_cluster_cull_hzb(
+                    uniforms, 1U, job.previous, hzb_hist->prev_jittered_vp, prev_hzb_view.width,
+                    prev_hzb_view.height, prev_hzb_view.levels, prev_hzb_view.offsets, vis2_base);
             }
             detail::ClusterCullOutput culled =
                 detail::cull_clusters(data.groups, data.clusters, data.indices, uniforms,
@@ -2887,10 +2886,9 @@ private:
                 }
                 const SoftwareClusterMesh& data = *found;
                 const auto capacity = static_cast<std::uint32_t>(data.indices.size());
-                const Mat4 curr_mvp = multiply(camera.view_projection, job.transform);
-                detail::set_cluster_cull_hzb(job.uniforms, 2U, curr_mvp, curr_hzb.width,
-                                             curr_hzb.height, curr_hzb.levels, curr_hzb.offsets,
-                                             job.vis2_base);
+                detail::set_cluster_cull_hzb(
+                    job.uniforms, 2U, job.transform, camera.view_projection, curr_hzb.width,
+                    curr_hzb.height, curr_hzb.levels, curr_hzb.offsets, job.vis2_base);
                 const detail::ClusterCullOutput res =
                     detail::cull_clusters_pass2(data.clusters, data.indices, job.uniforms, curr_hzb,
                                                 job.scratch, job.out_indices);

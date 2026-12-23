@@ -627,11 +627,13 @@ make_cluster_cull_uniforms(std::uint32_t group_count, std::uint32_t cluster_coun
     return out;
 }
 
-void set_cluster_cull_hzb(ClusterCullUniforms& uniforms, std::uint32_t mode, const Mat4& mvp,
-                          std::uint32_t width, std::uint32_t height, std::uint32_t levels,
+void set_cluster_cull_hzb(ClusterCullUniforms& uniforms, std::uint32_t mode, const Mat4& model,
+                          const Mat4& vp, std::uint32_t width, std::uint32_t height,
+                          std::uint32_t levels,
                           const std::array<std::uint32_t, kHzbMaxLevels>& offsets,
                           std::uint32_t vis2_index_base) noexcept {
-    uniforms.hzb_mvp = mvp;
+    uniforms.hzb_model = model;
+    uniforms.hzb_vp = vp;
     uniforms.hzb_dims = {width, height, levels, mode};
     uniforms.hzb_offsets = offsets;
     uniforms.plane_info[2] = vis2_index_base;
@@ -646,7 +648,8 @@ bool cluster_hzb_occluded_words(std::span<const std::uint32_t> clusters, std::ui
     const float cy = float_of(clusters[at + 3]);
     const float cz = float_of(clusters[at + 4]);
     const float r = std::max(float_of(clusters[at + 5]), 0.0F);
-    return hzb_aabb_occluded(u.hzb_mvp, {cx - r, cy - r, cz - r}, {cx + r, cy + r, cz + r}, hzb);
+    return hzb_aabb_occluded(u.hzb_model, u.hzb_vp, {cx - r, cy - r, cz - r},
+                             {cx + r, cy + r, cz + r}, hzb);
 }
 
 }
