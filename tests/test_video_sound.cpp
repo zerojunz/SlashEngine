@@ -626,3 +626,69 @@ TEST_CASE("video: Matroska EBML lace sizes that wrap when added are refused") {
         element(0x1F43B675, join({number(0xE7, 0), block(0xA3, 1, 0x06, lacing, {1, 2, 3, 4})})));
     CHECK(error_of(laced).find("has lace sizes past its end") != std::string::npos);
 }
+
+TEST_CASE("video: RT mode slaves video position to live audio clock and honors explicit seeks") {
+    const std::string root = "video_sound_rt_slave_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", R"({"format": 1, "name": "VideoRTSync",
+        "main_scene": "main.scene.json", "version": "1.0.0"})")
+                .ok());
+    const std::vector<render::Image> frames(10, flat({255, 0, 0}));
+    video::PcmAudio audio = stereo_tone(44100, 16384);
+    audio.sample_rate = 44100;
+    const auto clip = video::encode_matroska(frames, 10, 1, &audio);
+    REQUIRE(clip);
+    REQUIRE(platform::write_file(root + "/clip.mkv",
+                                 std::string(clip.value().begin(), clip.value().end()))
+                .ok());
+    {
+        SoundEngine engine(root);
+        audio::Server* srv = audio::server(engine.session->world());
+        REQUIRE(srv != nullptr);
+        const std::uint64_t token = srv->bind_consumer();
+        REQUIRE(token != 0U);
+        video::set_real_time(engine.session->world(), true);
+
+        const auto pump_rt = [&](std::size_t frames_to_mix) {
+            std::vector<audio::Frame> chunk(audio::Server::kMixStep * 8);
+            std::size_t remaining = frames_to_mix;
+            while (remaining > 0) {
+                const int want =
+                    static_cast<int>(std::min<std::size_t>(remaining, audio::Server::kMixStep));
+                const auto res = srv->mix_realtime_chunk(token, chunk, want);
+                REQUIRE(res.frames > 0);
+                remaining -= res.frames;
+            }
+            srv->pump_events();
+        };
+
+        (void)engine.ok("entity.create", R"({"id": "tv", "components": {"Widget": {},
+            "Video": {"stream": "clip.mkv", "autoplay": true}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        REQUIRE(engine.sound().voices == 1);
+
+        const std::size_t advance_frames = static_cast<std::size_t>(srv->mix_rate()) * 35 / 100;
+        pump_rt(advance_frames);
+        const double audio_pos_before = engine.sound().position;
+        CHECK(audio_pos_before > 0.30);
+        CHECK(audio_pos_before < 0.40);
+
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        const double video_pos_slaved = engine.position();
+        const double audio_pos_after = engine.sound().position;
+        CHECK(video_pos_slaved == doctest::Approx(audio_pos_before).epsilon(0.01));
+        CHECK(audio_pos_after == doctest::Approx(audio_pos_before).epsilon(0.01));
+
+        (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
+            {"stream_position": 0.1}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.001})");
+        pump_rt(512);
+        CHECK(engine.sound().position == doctest::Approx(0.1).epsilon(0.03));
+        CHECK(engine.position() == doctest::Approx(0.1).epsilon(0.01));
+
+        video::set_real_time(engine.session->world(), false);
+        REQUIRE(srv->unbind_consumer(token));
+    }
+    std::filesystem::remove_all(root);
+}

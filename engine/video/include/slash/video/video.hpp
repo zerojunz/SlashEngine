@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -134,22 +135,37 @@ encode_matroska(std::span<const render::Image> frames, std::uint32_t rate, std::
 
 class Decoder {
 public:
-    Decoder();
+    explicit Decoder(int threads = 1);
     ~Decoder();
     Decoder(const Decoder&) = delete;
     Decoder& operator=(const Decoder&) = delete;
 
     Result<void> decode(const VideoFile& video, std::size_t index, render::Image& out);
     [[nodiscard]] std::optional<std::size_t> decoded() const;
+    [[nodiscard]] int threads() const;
+    [[nodiscard]] std::uint64_t context_opens() const;
+    [[nodiscard]] std::uint64_t flushes() const;
 
 private:
     struct State;
     std::unique_ptr<State> state_;
 };
 
+[[nodiscard]] bool simd_enabled();
+
 void add_asset_types(asset::Assets& assets);
 
 void install(world::World& world, asset::Assets& assets);
+void set_real_time(world::World& world, bool enabled);
+[[nodiscard]] bool real_time(const world::World& world);
+
+struct AudioClock {
+    double position = 0.0;
+    bool active = false;
+    bool paused = false;
+};
+using AudioClockFn = std::function<AudioClock(std::string_view entity)>;
+void set_audio_clock(world::World& world, AudioClockFn fn);
 
 struct Shown {
     const render::Image* image = nullptr;
@@ -162,6 +178,7 @@ struct Shown {
 struct Playing {
     std::shared_ptr<const VideoFile> file;
     std::uint64_t version = 0;
+    std::uint64_t seek_serial = 0;
 };
 [[nodiscard]] Playing playing(const world::World& world, std::string_view entity);
 [[nodiscard]] double stream_length(const world::World& world, std::string_view entity);

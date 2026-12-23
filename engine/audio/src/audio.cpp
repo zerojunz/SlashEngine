@@ -104,6 +104,7 @@ struct VideoSound {
     std::string id;
     std::string stream;
     std::uint64_t version = 0;
+    std::uint64_t seek_serial = 0;
     int track = -1;
     std::shared_ptr<const Sound> sound;
     std::shared_ptr<const Stream> playable;
@@ -114,6 +115,7 @@ struct VideoSound {
     float volume_db = 0.0F;
     float pitch = 1.0F;
     bool paused = false;
+    bool finished = false;
     bool seen = false;
 };
 
@@ -1766,6 +1768,8 @@ void play_videos(State& state, world::World& world) {
             stop_video(server, video);
             video.track = track;
             video.version = playing.version;
+            video.seek_serial = playing.seek_serial;
+            video.finished = false;
             video.sound.reset();
             video.playable.reset();
             video.error.clear();
@@ -1786,6 +1790,8 @@ void play_videos(State& state, world::World& world) {
         }
         if (!video.playable || !component.playing) {
             stop_video(server, video);
+            video.finished = false;
+            video.seek_serial = playing.seek_serial;
             continue;
         }
         const float pitch = std::max(component.speed_scale, 0.01F);
@@ -1793,9 +1799,33 @@ void play_videos(State& state, world::World& world) {
         const float gain = db_to_linear(component.volume_db);
         Volumes volume{};
         volume[0] = {gain, gain};
-        const bool restart =
-            !video.playback || server.playback(*video.playback) == nullptr ||
-            std::abs(server.position(*video.playback) - component.stream_position) > kVideoResync;
+        bool restart = false;
+        if (server.real_time()) {
+            const bool explicit_seek = video.seek_serial != playing.seek_serial;
+            const Server::VoiceState voice_state =
+                video.playback ? server.voice_state(*video.playback) : Server::VoiceState::Inactive;
+            const bool voice_live = voice_state == Server::VoiceState::Active ||
+                                    voice_state == Server::VoiceState::Paused;
+            if (explicit_seek) {
+                video.finished = false;
+                restart = true;
+            } else if (!video.playback) {
+                restart = !video.finished;
+            } else if (!voice_live) {
+                if (voice_state == Server::VoiceState::Finished ||
+                    voice_state == Server::VoiceState::Retiring ||
+                    voice_state == Server::VoiceState::Stopping) {
+                    video.finished = true;
+                    stop_video(server, video);
+                } else {
+                    restart = !video.finished;
+                }
+            }
+        } else {
+            restart = !video.playback || server.playback(*video.playback) == nullptr ||
+                      std::abs(server.position(*video.playback) - component.stream_position) >
+                          kVideoResync;
+        }
         bool cache_controls = true;
         if (restart) {
             if (component.stream_position < video.sound->length()) {
@@ -1805,13 +1835,15 @@ void play_videos(State& state, world::World& world) {
                 if (started != 0) {
                     stop_video(server, video);
                     video.playback = started;
+                    video.seek_serial = playing.seek_serial;
                 } else {
                     cache_controls = false;
                 }
             } else {
                 stop_video(server, video);
+                video.seek_serial = playing.seek_serial;
             }
-        } else {
+        } else if (video.playback) {
             if (component.bus != video.bus || component.volume_db != video.volume_db) {
                 server.set_bus_exclusive(*video.playback, component.bus, volume);
             }
@@ -1821,6 +1853,7 @@ void play_videos(State& state, world::World& world) {
             if (paused != video.paused) {
                 server.set_paused(*video.playback, paused);
             }
+            video.seek_serial = playing.seek_serial;
         }
         if (cache_controls) {
             video.bus = component.bus;
@@ -2343,6 +2376,28 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
                 "layout.",
          .priority = 1200});
     world::set_audio_track_sound(world, track_sound());
+    video::set_audio_clock(world, [state](std::string_view entity) -> video::AudioClock {
+        if (!state->server || !state->server->real_time()) {
+            return {};
+        }
+        const std::string key = std::string(kVideoPlayer) + "/" + std::string(entity);
+        const auto found = state->videos.find(key);
+        if (found == state->videos.end() || !found->second.playback) {
+            return {};
+        }
+        const VideoSound& video = found->second;
+        const Server::VoiceState voice_state = state->server->voice_state(*video.playback);
+        if (voice_state == Server::VoiceState::Paused) {
+            return {.position = state->server->position(*video.playback),
+                    .active = true,
+                    .paused = true};
+        }
+        if (voice_state != Server::VoiceState::Active) {
+            return {};
+        }
+        return {
+            .position = state->server->position(*video.playback), .active = true, .paused = false};
+    });
 }
 
 void set_settings(world::World& world, const Settings& settings) {

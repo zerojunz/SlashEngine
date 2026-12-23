@@ -16,6 +16,7 @@
 #include "slash/scene3d/grains.hpp"
 #include "slash/scene3d/scene3d.hpp"
 #include "slash/ui/ui.hpp"
+#include "slash/video/video.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/grains.hpp"
 #include "slash/world/scene.hpp"
@@ -358,6 +359,7 @@ Game::Game(Project project, platform::Platform platform, const std::string& data
     l10n::install(world_, assets_, project_.internationalization, l10n::preferred_locale());
     platform_.set_event_handler([this](const SDL_Event& event) { handle_event(event); });
     if (!platform_.headless()) {
+        video::set_real_time(world_, true);
         auto attach_output = [this](audio::Server& srv) {
             const audio::Settings current = audio::settings(world_);
             auto output = audio::SdlOutput::open(srv, current.output_latency, current.speaker_mode);
@@ -399,6 +401,7 @@ Game::~Game() {
     audio::set_output_binding(world_, {});
     audio::set_sink(world_, nullptr);
     audio_output_.reset();
+    video::set_real_time(world_, false);
     if (audio::Server* srv = audio::server(world_); srv != nullptr) {
         srv->pump_events();
     }

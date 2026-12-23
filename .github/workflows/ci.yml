@@ -20,7 +20,7 @@ env:
     -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
   CCACHE_MAX_SIZE: 1G
   LINUX_SDL_DEPS: >-
-    ninja-build libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev
+    ninja-build nasm libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev
     libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libdrm-dev
     libgbm-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev
 
@@ -70,7 +70,7 @@ jobs:
 
       - name: Install tools (Windows)
         if: runner.os == 'Windows'
-        run: choco install ninja -y
+        run: choco install ninja nasm -y --no-progress
 
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
@@ -309,7 +309,7 @@ jobs:
 
       - name: Install tools (Windows)
         if: runner.os == 'Windows'
-        run: choco install ninja -y
+        run: choco install ninja nasm -y --no-progress
 
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
@@ -624,7 +624,7 @@ jobs:
 
       - name: Install tools (Windows)
         if: runner.os == 'Windows'
-        run: choco install ninja -y
+        run: choco install ninja nasm -y --no-progress
 
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
@@ -716,6 +716,7 @@ jobs:
             libXfixes-devel libXi-devel libXScrnSaver-devel libXtst-devel libxkbcommon-devel \
             wayland-devel mesa-libEGL-devel mesa-libGL-devel libdrm-devel mesa-libgbm-devel \
             alsa-lib-devel pulseaudio-libs-devel systemd-devel dbus-devel perl jq
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then dnf install -y nasm || true; fi
           /opt/python/cp312-cp312/bin/pip install cmake ninja
           echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH"
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
