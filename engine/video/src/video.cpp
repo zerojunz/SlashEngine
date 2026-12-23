@@ -73,6 +73,7 @@ struct PlayerQueue {
     std::atomic<std::uint64_t> cancel_gen{0};
     std::size_t target_frame = 0;
     std::size_t decode_cursor = 0;
+    bool has_cached_frame_target = false;
     bool has_target_time = false;
     double target_seconds = 0.0;
     std::uint64_t resolved_time_gen = 0;
@@ -160,14 +161,27 @@ struct PlayerQueue {
                                      has_target_time && next_seconds >= target_seconds;
         const bool cold_wrap_keep = !file_changed && !is_seek && !backward_jump && is_wrap &&
                                     active_play && has_target_time && cold_no_frames;
+        const bool in_flight_frame_keep =
+            !file_changed && !explicit_discontinuity && active_play && !has_target_time &&
+            in_flight && !in_flight_resolving_time && in_flight_seek_gen == seek_gen;
         bool wake = false;
         if (forward_advance || cold_wrap_keep) {
             target_seconds = next_seconds;
+        } else if (in_flight_frame_keep) {
+            has_target_time = true;
+            has_cached_frame_target = false;
+            target_seconds = next_seconds;
+            resolved_time_gen = 0;
+            resolved_target_frame = kNoFrame;
+            target_time_error_gen = 0;
+            target_time_error.clear();
+            wake = true;
         } else if (file_changed || !same_time) {
             file = next_file;
             file_version = next_version;
             ++seek_gen;
             cancel_gen.fetch_add(1, std::memory_order_release);
+            has_cached_frame_target = false;
             has_target_time = true;
             target_seconds = next_seconds;
             resolved_time_gen = 0;
@@ -195,6 +209,7 @@ struct PlayerQueue {
         const bool in_flight_time_job =
             in_flight && in_flight_resolving_time && in_flight_seek_gen == seek_gen;
         has_target_time = false;
+        has_cached_frame_target = true;
         if (file_changed) {
             file = next_file;
             file_version = next_version;
@@ -210,8 +225,7 @@ struct PlayerQueue {
             error_frame = kNoFrame;
             last_error.clear();
             wake = true;
-        } else if (discontinuity || in_flight_time_job ||
-                   (was_time_job && resolved_time_gen != seek_gen)) {
+        } else if (discontinuity) {
             const bool already_ready_in_ring =
                 !in_flight_time_job && !was_time_job && count > 0 && target >= ring[head].frame &&
                 target <= ring[(head + count - 1) % kDecodeRingCapacity].frame;
@@ -235,18 +249,31 @@ struct PlayerQueue {
                 target_frame = target;
                 wake = true;
             }
-        } else if (was_time_job && resolved_time_gen == seek_gen &&
-                   resolved_target_frame == target) {
+        } else if (in_flight_time_job) {
             target_frame = target;
             wake = true;
-        } else if (target != target_frame || was_time_job) {
+        } else {
             const bool in_ring = count > 0 && target >= ring[head].frame &&
                                  target <= ring[(head + count - 1) % kDecodeRingCapacity].frame;
-            const bool near_ahead = active_play && target >= decode_cursor &&
+            const bool in_flight_compatible =
+                in_flight && in_flight_seek_gen == seek_gen && in_flight_frame != kNoFrame &&
+                (target == in_flight_frame || (active_play && target >= in_flight_frame &&
+                                               target < in_flight_frame + kDecodeRingCapacity));
+            const bool near_ahead = active_play && !was_time_job && target >= decode_cursor &&
                                     target < decode_cursor + kDecodeRingCapacity;
-            if (!in_ring && !near_ahead) {
+            if (in_ring || in_flight_compatible || near_ahead) {
+                while (count > 0 && ring[head].frame < target) {
+                    pop_head_locked();
+                }
+                if (target != target_frame || was_time_job) {
+                    target_frame = target;
+                    wake = true;
+                }
+            } else if (target != target_frame || was_time_job ||
+                       (count == 0 && decode_cursor != target)) {
                 ++seek_gen;
                 cancel_gen.fetch_add(1, std::memory_order_release);
+                target_frame = target;
                 decode_cursor = target;
                 resolved_time_gen = 0;
                 resolved_target_frame = kNoFrame;
@@ -255,13 +282,8 @@ struct PlayerQueue {
                 clear_ring_locked();
                 error_frame = kNoFrame;
                 last_error.clear();
-            } else {
-                while (count > 0 && ring[head].frame < target) {
-                    pop_head_locked();
-                }
+                wake = true;
             }
-            target_frame = target;
-            wake = true;
         }
         if (playing != active_play) {
             playing = active_play;
@@ -728,6 +750,8 @@ private:
 #endif
             const DecodeCancel cancel{.generation = &q->cancel_gen, .expected = cancel_expected};
             bool cancelled = false;
+            bool resolve_failed = false;
+            bool skip_decode = false;
             if (resolve_time) {
                 auto idx_res = detail::resolve_video_frame_at(*file, resolve_seconds, cancel);
                 if (!idx_res) {
@@ -735,6 +759,7 @@ private:
                         cancelled = true;
                     } else {
                         error = idx_res.error().message;
+                        resolve_failed = true;
                     }
                 } else {
                     frame = idx_res.value();
@@ -765,6 +790,7 @@ private:
                                 cancelled = true;
                             } else {
                                 error = idx_res.error().message;
+                                resolve_failed = true;
                             }
                         } else {
                             frame = idx_res.value();
@@ -772,7 +798,44 @@ private:
                     }
                 }
             }
-            if (!cancelled && error.empty()) {
+            if (!cancelled && error.empty() && resolve_time) {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                if (stopping_ || q->removed || q->seek_gen != seek_gen ||
+                    q->file_version != file_version || q->file != file ||
+                    q->cancel_gen.load(std::memory_order_acquire) != cancel_expected) {
+                    cancelled = true;
+                } else {
+                    if (q->has_cached_frame_target) {
+                        frame = q->target_frame;
+                    }
+                    while (q->count > 0 && (q->ring[q->head].file_version != file_version ||
+                                            q->ring[q->head].seek_gen != seek_gen ||
+                                            q->ring[q->head].frame < frame)) {
+                        q->pop_head_locked();
+                    }
+                    const bool in_ring = q->count > 0 && q->ring[q->head].frame == frame &&
+                                         q->ring[q->head].file_version == file_version &&
+                                         q->ring[q->head].seek_gen == seek_gen;
+                    q->in_flight_resolving_time = false;
+                    q->has_target_time = false;
+                    q->resolved_time_gen = seek_gen;
+                    q->resolved_target_frame = frame;
+                    if (!q->has_cached_frame_target) {
+                        q->target_frame = frame;
+                    }
+                    if (in_ring) {
+                        skip_decode = true;
+                        q->in_flight_frame = kNoFrame;
+                    } else {
+                        if (q->count > 0 && q->ring[q->head].frame > frame) {
+                            q->clear_ring_locked();
+                        }
+                        q->in_flight_frame = frame;
+                        q->decode_cursor = frame;
+                    }
+                }
+            }
+            if (!cancelled && error.empty() && !skip_decode) {
                 if (auto decoded = decoder.decode(*file, frame, scratch, cancel); !decoded) {
                     if (cancel.cancelled() || decoded.error().code == ErrorCode::Conflict) {
                         cancelled = true;
@@ -791,19 +854,11 @@ private:
                 if (!stopping_ && !cancelled && !q->removed && q->seek_gen == seek_gen &&
                     q->file_version == file_version && q->file == file &&
                     q->cancel_gen.load(std::memory_order_acquire) == cancel_expected) {
-                    if (resolve_time && !error.empty()) {
+                    if (resolve_failed) {
                         q->has_target_time = false;
                         q->target_time_error_gen = seek_gen;
                         q->target_time_error = std::move(error);
-                    } else {
-                        if (resolve_time) {
-                            q->has_target_time = false;
-                            q->target_frame = frame;
-                            q->resolved_target_frame = frame;
-                            q->resolved_time_gen = seek_gen;
-                            q->decode_cursor = frame;
-                            q->clear_ring_locked();
-                        }
+                    } else if (!skip_decode) {
                         if (!error.empty()) {
                             q->error_frame = frame;
                             q->last_error = error;
@@ -819,7 +874,7 @@ private:
                                 std::swap(slot.image, scratch);
                             }
                             ++q->count;
-                            ++q->decode_cursor;
+                            q->decode_cursor = frame + 1;
                             q->update_metrics_locked();
                         }
                     }

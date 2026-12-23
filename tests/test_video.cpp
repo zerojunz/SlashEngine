@@ -2663,6 +2663,93 @@ TEST_CASE("video: cached discontinuity cancels obsolete distant scan promptly (C
     run_mode(DiscontinuityMode::AudioClockBackward);
 }
 
+TEST_CASE("video: fast index with slow decoder preserves forward work without reopen thrash (C1)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    const auto f1 = video::encode_frame(video::to_yuv420(solid_img({0, 255, 0})));
+    REQUIRE(f0);
+    REQUIRE(f1);
+    const EbmlBytes tracks = ebml_av1_track(1, 32, 16);
+
+    std::vector<EbmlBytes> items;
+    items.reserve(161);
+    for (int i = 0; i < 160; ++i) {
+        const EbmlBytes& payload = (i % 2 == 0) ? f0.value() : f1.value();
+        items.push_back(ebml_block(1, static_cast<std::int16_t>(i * 100), 0x80, payload));
+        if (i == 0) {
+            items.push_back(ebml_elem(0xEC, EbmlBytes(1024, 0x00)));
+        }
+    }
+    const EbmlBytes mkv = ebml_cued_file(tracks, 16000.0, {{0, ebml_cluster(0, items)}});
+
+    auto run_schedule = [&](std::uint32_t read_delay_ms, int open_delay_ms, int zero_ticks) {
+        auto opens = std::make_shared<std::atomic<int>>(0);
+        const auto slow_stats = std::make_shared<ReadStats>();
+        slow_stats->delay_ms.store(read_delay_ms, std::memory_order_relaxed);
+
+        asset::FileSource custom_src;
+        custom_src.open =
+            [mkv, opens, slow_stats, open_delay_ms](
+                std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
+            if (path == "slow_dec.mkv") {
+                const int open_num = opens->fetch_add(1, std::memory_order_relaxed) + 1;
+                if (open_num >= 3) {
+                    if (open_delay_ms > 0) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(open_delay_ms));
+                    }
+                    return make_counting_stream(mkv, slow_stats);
+                }
+                return make_counting_stream(mkv, nullptr);
+            }
+            return make_error(ErrorCode::NotFound, "missing");
+        };
+        custom_src.read = [](std::string_view) -> Result<std::string> {
+            return make_error(ErrorCode::NotFound, "stream only");
+        };
+        custom_src.stamp = [](std::string_view) -> std::optional<asset::FileStamp> {
+            return std::nullopt;
+        };
+
+        world::ComponentRegistry registry;
+        world::register_builtin_components(registry);
+        asset::Assets assets(std::move(custom_src));
+        world::World world(registry);
+        video::install(world, assets);
+        video::set_real_time(world, true);
+
+        const auto e = world.create("tv");
+        REQUIRE(e);
+        auto& v = world.ecs().emplace<world::Video>(e.value());
+        v.stream = "slow_dec.mkv";
+        v.autoplay = true;
+        v.loop = true;
+
+        int first_image_tick = -1;
+        for (int tick = 0; tick < 90; ++tick) {
+            const double dt = (tick < zero_ticks) ? 0.0 : 0.020;
+            world.step(dt);
+            const video::Shown s = video::shown(world, "tv");
+            if (s.image != nullptr) {
+                first_image_tick = tick;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+
+        const int total_opens = opens->load(std::memory_order_relaxed);
+        const video::Shown final_shown = video::shown(world, "tv");
+        CHECK(first_image_tick >= 0);
+        CHECK(first_image_tick < 25);
+        CHECK(total_opens <= 4);
+        CHECK(final_shown.image != nullptr);
+        CHECK(final_shown.version >= 1);
+        video::set_real_time(world, false);
+    };
+
+    run_schedule(40, 0, 3);
+    run_schedule(27, 0, 1);
+    run_schedule(0, 205, 5);
+}
+
 TEST_CASE("video: concurrent scanner wakes waiters on batch publish and prompt cancel (C1)") {
     const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
     REQUIRE(f0);
