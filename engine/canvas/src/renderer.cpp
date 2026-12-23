@@ -4117,6 +4117,50 @@ bool moves_world(const world::CameraView& view, const CanvasOptions& options) {
     return view.camera != entt::null || options.view2d.has_value();
 }
 
+std::optional<render::Fsr2Scaling> prepare_fsr2_scaling(const Settings& canvas_settings,
+                                                        const render::RenderDevice& device,
+                                                        bool traced) {
+    if (traced) {
+        return std::nullopt;
+    }
+    const render::Scaling& scaling = canvas_settings.scaling;
+    if (!render::uses_fsr2(scaling, canvas_settings.rendering_method, device)) {
+        return std::nullopt;
+    }
+    const std::string_view mode = render::scaling_mode_on(scaling, device);
+    return render::Fsr2Scaling{.scale = scaling.scale,
+                               .sharpness = scaling.fsr_sharpness,
+                               .fsr3 = mode == render::kFsr3,
+                               .metalfx = mode == render::kMetalFxTemporal,
+                               .upscaler = render::temporal_upscaler_on(
+                                   scaling, canvas_settings.rendering_method, device)};
+}
+
+UiScissorConfig compute_ui_scissor_config(const CanvasOptions& options,
+                                          const render::Scaling& scaling,
+                                          const render::RenderDevice& device, bool has_distortion,
+                                          bool has_generate,
+                                          const std::vector<std::optional<render::Mat4>>& mats) {
+    const auto target_px = options.target != render::TextureId::None
+                               ? device.texture_size(options.target)
+                               : std::pair<std::uint32_t, std::uint32_t>{0, 0};
+    const ProjectionExtent ui_extent = resolve_projection_extent(options, target_px);
+    const bool ui_upscaled = !render::choose_upscaler(scaling, device).empty() &&
+                             ui_extent.output_width > 0 && ui_extent.output_height > 0;
+    const bool ui_intermediate = ui_upscaled || has_distortion || has_generate;
+    std::uint32_t ui_intermediate_w = 0;
+    std::uint32_t ui_intermediate_h = 0;
+    if (ui_upscaled) {
+        ui_intermediate_w = render::render_size(ui_extent.output_width, scaling.scale);
+        ui_intermediate_h = render::render_size(ui_extent.output_height, scaling.scale);
+    } else if (has_distortion || has_generate) {
+        ui_intermediate_w = ui_extent.output_width;
+        ui_intermediate_h = ui_extent.output_height;
+    }
+    return resolve_ui_scissor_config(options, target_px, ui_extent, ui_intermediate,
+                                     ui_intermediate_w, ui_intermediate_h, mats);
+}
+
 }
 
 Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions& options) {
@@ -4188,21 +4232,9 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     const Vec2 viewport = options.width > 0.0F && options.height > 0.0F
                               ? Vec2{options.width, options.height}
                               : ui::settings(world).viewport;
-    const render::Scaling& scaling = settings(world).scaling;
-    std::optional<render::Fsr2Scaling> fsr2;
-    if (render::uses_fsr2(scaling, settings(world).rendering_method, *device_)) {
-        const std::string_view mode = render::scaling_mode_on(scaling, *device_);
-        fsr2 = render::Fsr2Scaling{.scale = scaling.scale,
-                                   .sharpness = scaling.fsr_sharpness,
-                                   .fsr3 = mode == render::kFsr3,
-                                   .metalfx = mode == render::kMetalFxTemporal,
-                                   .upscaler = render::temporal_upscaler_on(
-                                       scaling, settings(world).rendering_method, *device_)};
-    }
     const bool traced = options.path_trace.has_value();
-    if (traced) {
-        fsr2.reset();
-    }
+    const std::optional<render::Fsr2Scaling> fsr2 =
+        prepare_fsr2_scaling(settings(world), *device_, traced);
     const std::optional<render::FrameGeneratorChoice> generate =
         ready_scene3d(scene3d_, *device_, settings(world), options, traced);
     std::optional<scene3d::Frame3D> scene = scene3d_.prepare(
@@ -4962,28 +4994,9 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                 }
             }
         }
-        const auto target_px = options.target != render::TextureId::None
-                                   ? device_->texture_size(options.target)
-                                   : std::pair<std::uint32_t, std::uint32_t>{0, 0};
-        const ProjectionExtent ui_extent = resolve_projection_extent(options, target_px);
-        const bool ui_upscaled =
-            !render::choose_upscaler(settings(world).scaling, *device_).empty() &&
-            ui_extent.output_width > 0 && ui_extent.output_height > 0;
-        const bool ui_intermediate = ui_upscaled || has_distortion || has_generate;
-        std::uint32_t ui_intermediate_w = 0;
-        std::uint32_t ui_intermediate_h = 0;
-        if (ui_upscaled) {
-            ui_intermediate_w =
-                render::render_size(ui_extent.output_width, settings(world).scaling.scale);
-            ui_intermediate_h =
-                render::render_size(ui_extent.output_height, settings(world).scaling.scale);
-        } else if (has_distortion || has_generate) {
-            ui_intermediate_w = ui_extent.output_width;
-            ui_intermediate_h = ui_extent.output_height;
-        }
         const UiScissorConfig scissor_cfg =
-            resolve_ui_scissor_config(options, target_px, ui_extent, ui_intermediate,
-                                      ui_intermediate_w, ui_intermediate_h, control_matrices);
+            compute_ui_scissor_config(options, settings(world).scaling, *device_, has_distortion,
+                                      has_generate, control_matrices);
         const bool hw_scissor =
             scissor_cfg.target_known &&
             ui_hw_scissor_allowed(contents, layout.canvases, control_matrices) &&
