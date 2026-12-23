@@ -446,6 +446,7 @@ void notify_stream_after_req_gen_for_testing(std::uint64_t gen) noexcept;
 void set_stream_before_fill_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void notify_stream_before_fill_for_testing() noexcept;
 [[nodiscard]] std::size_t server_pending_clip_order_size_for_testing(const Server& server) noexcept;
+[[nodiscard]] Server::PlaybackId latest_video_voice_id_for_testing(const Server& server) noexcept;
 void invoke_sdl_audio_callback_for_testing(SdlOutput& output, SDL_AudioStream* stream,
                                            int additional_amount) noexcept;
 [[nodiscard]] Result<std::unique_ptr<SdlOutput>>

@@ -630,6 +630,7 @@ struct Server::Impl final : MixContext {
         PlaybackId id = 0;
         Playback* playback = nullptr;
         Node* node = nullptr;
+        Server::VoiceCategory category = Server::VoiceCategory::Standard;
     };
 
     enum class CommandKind : std::uint8_t {
@@ -672,6 +673,7 @@ struct Server::Impl final : MixContext {
     struct Node {
         PlaybackId id = 0;
         std::uint16_t slot = kInvalidSlot;
+        Server::VoiceCategory category = Server::VoiceCategory::Standard;
         bool draining_tail = false;
         bool natural_finish = false;
         bool failed = false;
@@ -1864,8 +1866,10 @@ bool Server::set_real_time_impl(bool enabled) {
                     return false;
                 }
                 node->slot = slot;
-                impl_->voice_shadows[slot] = {
-                    .id = node->id, .playback = node->playback.get(), .node = node};
+                impl_->voice_shadows[slot] = {.id = node->id,
+                                              .playback = node->playback.get(),
+                                              .node = node,
+                                              .category = node->category};
             }
             node->pitch_mailbox.store(node->pitch_scale, std::memory_order_relaxed);
             node->playback->set_stream_async(true);
@@ -2068,6 +2072,43 @@ std::size_t Server::voice_buffer_bytes(PlaybackId id) const noexcept {
     }
     const Impl::Node* node = impl_->find(id);
     return (node != nullptr && node->playback != nullptr) ? node->playback->buffer_bytes() : 0;
+}
+
+Server::StreamingMemorySnapshot Server::streaming_memory_snapshot() const noexcept {
+    StreamingMemorySnapshot snap;
+    if (impl_ == nullptr) {
+        return snap;
+    }
+    const auto accumulate = [&](const Playback* pb, VoiceCategory cat) noexcept {
+        if (pb == nullptr) {
+            return;
+        }
+        const std::size_t bytes = pb->buffer_bytes();
+        if (bytes == 0) {
+            return;
+        }
+        if (cat == VoiceCategory::Video) {
+            snap.video_bytes += bytes;
+            ++snap.video_voices;
+        } else {
+            snap.other_bytes += bytes;
+            ++snap.other_voices;
+        }
+    };
+    if (real_time()) {
+        for (const auto& shadow : impl_->voice_shadows) {
+            if (shadow.id != 0) {
+                accumulate(shadow.playback, shadow.category);
+            }
+        }
+        return snap;
+    }
+    for (const Impl::Node* node : impl_->playbacks) {
+        if (node != nullptr) {
+            accumulate(node->playback.get(), node->category);
+        }
+    }
+    return snap;
 }
 
 bool Server::set_speaker_mode(SpeakerMode speakers) {
@@ -2323,7 +2364,7 @@ Frame Server::bus_peak_db(int bus, int channel) const {
 
 Server::PlaybackId Server::start(std::unique_ptr<Playback> playback, const std::string& bus,
                                  const Volumes& volume, double from_seconds, float pitch_scale,
-                                 bool paused) {
+                                 bool paused, VoiceCategory category) {
     const bool rt = real_time();
     std::uint16_t slot = Impl::kInvalidSlot;
     if (rt) {
@@ -2352,6 +2393,7 @@ Server::PlaybackId Server::start(std::unique_ptr<Playback> playback, const std::
     auto node = std::make_unique<Impl::Node>();
     node->id = id;
     node->slot = slot;
+    node->category = category;
     node->state = paused ? Impl::State::Paused : Impl::State::Playing;
     node->playback = std::move(playback);
     node->playback->attach(*this);
@@ -2365,7 +2407,8 @@ Server::PlaybackId Server::start(std::unique_ptr<Playback> playback, const std::
     if (rt) {
         Impl::Node* raw = node.release();
         const bool start_failed = raw->playback != nullptr && raw->playback->has_error();
-        impl_->voice_shadows[slot] = {.id = id, .playback = raw->playback.get(), .node = raw};
+        impl_->voice_shadows[slot] = {
+            .id = id, .playback = raw->playback.get(), .node = raw, .category = category};
         Impl::store_voice_status(impl_->voice_status[slot],
                                  paused ? VoiceState::Paused : VoiceState::Active,
                                  raw->playback->position(), false, start_failed);
@@ -3295,6 +3338,28 @@ struct ServerTestHooksAccess {
     static std::size_t pending_clip_order_size(const Server& server) noexcept {
         return server.impl_->pending_clip_order.size();
     }
+    static Server::PlaybackId latest_video_voice_id(const Server& server) noexcept {
+        if (server.impl_ == nullptr) {
+            return 0;
+        }
+        Server::PlaybackId best = 0;
+        if (server.real_time()) {
+            for (const auto& shadow : server.impl_->voice_shadows) {
+                if (shadow.id != 0 && shadow.category == Server::VoiceCategory::Video &&
+                    shadow.id > best) {
+                    best = shadow.id;
+                }
+            }
+            return best;
+        }
+        for (const Server::Impl::Node* node : server.impl_->playbacks) {
+            if (node != nullptr && node->category == Server::VoiceCategory::Video &&
+                node->id > best) {
+                best = node->id;
+            }
+        }
+        return best;
+    }
     static void set_voice_status_seq(Server& server, Server::PlaybackId id,
                                      std::uint64_t seq) noexcept {
         const std::uint16_t slot = server.impl_->find_shadow_slot(id);
@@ -3364,6 +3429,9 @@ void set_stream_pool_running_for_testing(Server& server, bool value) noexcept {
 }
 std::size_t server_pending_clip_order_size_for_testing(const Server& server) noexcept {
     return ServerTestHooksAccess::pending_clip_order_size(server);
+}
+Server::PlaybackId latest_video_voice_id_for_testing(const Server& server) noexcept {
+    return ServerTestHooksAccess::latest_video_voice_id(server);
 }
 }
 #endif

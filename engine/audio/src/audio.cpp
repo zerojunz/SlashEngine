@@ -306,10 +306,11 @@ struct State {
             part.bytes += bytes;
         }
         part.bytes += (out.capacity() + input_frames.capacity()) * sizeof(Frame);
-        std::uint64_t video_ring_bytes = 0;
-        std::size_t video_stream_voices = 0;
-        if (!videos.empty()) {
-            std::uint64_t bytes = 0;
+        const Server::StreamingMemorySnapshot stream_mem = server != nullptr
+                                                               ? server->streaming_memory_snapshot()
+                                                               : Server::StreamingMemorySnapshot{};
+        if (!videos.empty() || stream_mem.video_bytes > 0) {
+            std::uint64_t bytes = stream_mem.video_bytes;
             for (const auto& [key, video] : videos) {
                 if (video.sound) {
                     bytes += (video.sound->samples.capacity() * sizeof(float)) +
@@ -318,30 +319,16 @@ struct State {
                 if (video.playable) {
                     bytes += video.playable->buffer_bytes();
                 }
-                if (server != nullptr && video.playback) {
-                    const std::size_t vb = server->voice_buffer_bytes(*video.playback);
-                    if (vb > 0) {
-                        video_ring_bytes += vb;
-                        ++video_stream_voices;
-                    }
-                }
             }
-            bytes += video_ring_bytes;
-            part.items.push_back({"video sound", bytes, videos.size()});
+            const std::size_t video_count =
+                !videos.empty() ? videos.size() : stream_mem.video_voices;
+            part.items.push_back({"video sound", bytes, video_count});
             part.bytes += bytes;
         }
-        if (server != nullptr) {
-            const std::uint64_t total_ring_bytes = server->streaming_buffer_bytes();
-            const std::size_t total_stream_voices = server->streaming_voice_count();
-            const std::uint64_t other_ring_bytes =
-                total_ring_bytes > video_ring_bytes ? total_ring_bytes - video_ring_bytes : 0;
-            const std::size_t other_voices = total_stream_voices > video_stream_voices
-                                                 ? total_stream_voices - video_stream_voices
-                                                 : 0;
-            if (other_ring_bytes > 0) {
-                part.items.push_back({"stream buffers", other_ring_bytes, other_voices});
-                part.bytes += other_ring_bytes;
-            }
+        if (stream_mem.other_bytes > 0) {
+            part.items.push_back(
+                {"stream buffers", stream_mem.other_bytes, stream_mem.other_voices});
+            part.bytes += stream_mem.other_bytes;
         }
         part.counts = {{"buses", history.size()},
                        {"players", players.size()},
@@ -1931,9 +1918,9 @@ void play_videos(State& state, world::World& world) {
         bool cache_controls = true;
         if (restart) {
             if (start_position < video.sound->length()) {
-                const Server::PlaybackId started =
-                    server.start(video.playable->instantiate(server.mix_rate(), 0), component.bus,
-                                 volume, start_position, pitch, paused);
+                const Server::PlaybackId started = server.start(
+                    video.playable->instantiate(server.mix_rate(), 0), component.bus, volume,
+                    start_position, pitch, paused, Server::VoiceCategory::Video);
                 if (started != 0) {
                     stop_video(server, video);
                     video.playback = started;

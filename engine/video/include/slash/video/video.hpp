@@ -141,6 +141,7 @@ struct VideoFile {
     [[nodiscard]] double length() const;
     [[nodiscard]] std::size_t frame_at(double seconds) const;
     [[nodiscard]] std::size_t index_bytes() const noexcept;
+    [[nodiscard]] bool is_index_complete() const noexcept;
 };
 
 struct DemuxPacket {

@@ -386,9 +386,19 @@ public:
     [[nodiscard]] std::size_t retired_voice_count() const noexcept;
     [[nodiscard]] std::size_t retired_layout_count() const noexcept;
     [[nodiscard]] std::size_t in_flight_layout_count() const noexcept;
+    enum class VoiceCategory : std::uint8_t { Standard, Video };
+
+    struct StreamingMemorySnapshot {
+        std::size_t video_bytes = 0;
+        std::size_t video_voices = 0;
+        std::size_t other_bytes = 0;
+        std::size_t other_voices = 0;
+    };
+
     [[nodiscard]] std::size_t streaming_buffer_bytes() const noexcept;
     [[nodiscard]] std::size_t streaming_voice_count() const noexcept;
     [[nodiscard]] std::size_t voice_buffer_bytes(PlaybackId id) const noexcept;
+    [[nodiscard]] StreamingMemorySnapshot streaming_memory_snapshot() const noexcept;
 
     [[nodiscard]] int mix_rate() const noexcept { return mix_rate_; }
     [[nodiscard]] SpeakerMode speaker_mode() const noexcept {
@@ -417,7 +427,7 @@ public:
 
     PlaybackId start(std::unique_ptr<Playback> playback, const std::string& bus,
                      const Volumes& volume, double from_seconds, float pitch_scale,
-                     bool paused = false);
+                     bool paused = false, VoiceCategory category = VoiceCategory::Standard);
     bool set_channel_disable(float threshold_db, double seconds);
     bool stop(PlaybackId id);
     bool set_paused(PlaybackId id, bool paused);

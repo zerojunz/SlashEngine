@@ -399,7 +399,7 @@ Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::
     }
     if (video.is_streamed()) {
         if (!state.demux || state.demux_source_id != video.identity) {
-            auto opened = DemuxStream::open(video);
+            auto opened = detail::open_demux_stream(video, cancel);
             if (!opened) {
                 return opened.error();
             }
@@ -409,8 +409,10 @@ Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::
             state.update_buffer_bytes();
         }
         if (!state.demux_next_frame.has_value() || *state.demux_next_frame != send_cursor) {
-            if (auto sought = state.demux->seek_video_frame(send_cursor); !sought) {
+            if (auto sought = detail::demux_seek_video_frame(*state.demux, send_cursor, cancel);
+                !sought) {
                 state.reset_state();
+                state.demux_next_frame = std::nullopt;
                 return sought.error();
             }
             state.demux_next_frame = std::nullopt;
@@ -421,7 +423,8 @@ Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::
                 state.demux_next_frame = std::nullopt;
                 return make_error(ErrorCode::Conflict, "decode cancelled");
             }
-            auto has_pkt = state.demux->read_next_packet(state.packet, PacketFilter::VideoOnly);
+            auto has_pkt = detail::demux_read_next_packet(
+                *state.demux, state.packet, PacketFilter::VideoOnly, std::nullopt, cancel);
             if (!has_pkt) {
                 state.reset_state();
                 state.demux_next_frame = std::nullopt;

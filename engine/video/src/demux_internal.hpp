@@ -99,6 +99,7 @@ struct StreamPacketCursor {
     std::uint64_t next_elem_offset = 0;
     std::size_t lace_index = 0;
     std::int64_t discard_padding = 0;
+    std::int64_t block_discard_padding = 0;
     std::size_t video_frame_index = 0;
     bool video_frame_index_valid = false;
 };
@@ -144,6 +145,8 @@ struct StreamAudioIndex {
 
 [[nodiscard]] std::optional<std::size_t> known_video_frame_count(const VideoFile& video) noexcept;
 
+[[nodiscard]] std::optional<double> known_video_length(const VideoFile& video) noexcept;
+
 [[nodiscard]] Result<std::size_t>
 resolve_video_key_start(const VideoFile& video, std::size_t target_index, DecodeCancel cancel = {});
 
@@ -154,6 +157,17 @@ resolve_video_key_start(const VideoFile& video, std::size_t target_index, Decode
 
 [[nodiscard]] std::optional<double> cached_audio_duration(const VideoFile& video,
                                                           std::size_t track_index) noexcept;
+
+[[nodiscard]] Result<std::unique_ptr<DemuxStream>> open_demux_stream(const VideoFile& video,
+                                                                     DecodeCancel cancel = {});
+
+[[nodiscard]] Result<void> demux_seek_video_frame(DemuxStream& demux, std::size_t index,
+                                                  DecodeCancel cancel = {});
+
+[[nodiscard]] Result<bool> demux_read_next_packet(DemuxStream& demux, DemuxPacket& out,
+                                                  PacketFilter filter,
+                                                  std::optional<std::size_t> audio_track,
+                                                  DecodeCancel cancel = {});
 
 [[nodiscard]] Result<void> demux_restore_cursor(DemuxStream& demux,
                                                 const StreamPacketCursor& cursor);

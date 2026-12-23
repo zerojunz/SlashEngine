@@ -14083,8 +14083,10 @@ TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and sur
     std::atomic<std::size_t> stress_frees{0};
     std::atomic<std::size_t> rt_io_ops{0};
     std::atomic<std::size_t> rt_lock_ops{0};
-    std::atomic<bool> saw_recovery_nonzero{false};
-    std::atomic<std::uint64_t> last_epoch{0};
+    std::atomic<bool> saw_post_switch_nonzero{false};
+    std::atomic<std::uint64_t> last_mixed{0};
+    const audio::Server::PlaybackId initial_voice_id =
+        audio::detail::latest_video_voice_id_for_testing(*srv);
     std::thread audio_thread([&] {
         std::vector<Frame> buf(static_cast<std::size_t>(audio::Server::kMixStep));
 #ifdef SLASH_AUDIO_TEST_HOOKS
@@ -14124,10 +14126,10 @@ TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and sur
 #endif
             for (std::size_t f = 0; f < res.frames; ++f) {
                 if (std::abs(buf[f].left) > 1e-3F || std::abs(buf[f].right) > 1e-3F) {
-                    saw_recovery_nonzero.store(true, std::memory_order_relaxed);
+                    saw_post_switch_nonzero.store(true, std::memory_order_relaxed);
                 }
             }
-            last_epoch.store(srv->mixed_frames(), std::memory_order_relaxed);
+            last_mixed.store(srv->mixed_frames(), std::memory_order_relaxed);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
@@ -14152,13 +14154,40 @@ TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and sur
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 
+    auto& final_v = world.ecs().get<slash::world::Video>(tv);
+    final_v.paused = false;
+    final_v.stream = "a.mkv";
+    final_v.audio_track = 1;
+    final_v.stream_position = 0.0;
+    world.step(0.02);
+    const audio::Server::PlaybackId post_switch_voice_id =
+        audio::detail::latest_video_voice_id_for_testing(*srv);
+    const std::uint64_t post_switch_base_mixed = srv->mixed_frames();
+    saw_post_switch_nonzero.store(false, std::memory_order_release);
+    for (int w = 0; w < 200; ++w) {
+        if (saw_post_switch_nonzero.load(std::memory_order_acquire) &&
+            last_mixed.load(std::memory_order_acquire) > post_switch_base_mixed + 512) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+
     stop_flag.store(true, std::memory_order_release);
     audio_thread.join();
+    std::uint64_t post_switch_reset_epoch = 0;
+    std::uint64_t post_switch_produced_epoch = 0;
+    if (const audio::Playback* pb = srv->playback(post_switch_voice_id); pb != nullptr) {
+        post_switch_reset_epoch = pb->reset_epoch();
+        post_switch_produced_epoch = pb->produced_epoch();
+    }
     CHECK(isolated_track_switches > 0);
+    CHECK(initial_voice_id != 0);
+    CHECK(post_switch_voice_id > initial_voice_id);
+    CHECK(post_switch_produced_epoch >= post_switch_reset_epoch);
     CHECK(rt_io_ops.load() == 0);
     CHECK(rt_lock_ops.load() == 0);
-    CHECK(saw_recovery_nonzero.load());
-    CHECK(last_epoch.load() > 0);
+    CHECK(saw_post_switch_nonzero.load());
+    CHECK(last_mixed.load() > post_switch_base_mixed);
     CHECK(stress_allocs.load() == 0);
     CHECK(stress_frees.load() == 0);
 

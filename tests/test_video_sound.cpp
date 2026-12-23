@@ -1798,6 +1798,48 @@ TEST_CASE("video: Opus and PCM seek_frame uses exact cumulative sample ordinals 
         REQUIRE(pstream.value()->seek_frame(80));
         CHECK(read_all_audio(*pstream.value()).empty());
     }
+
+    {
+        const video::PcmAudio short_pcm = tone_in(1, 0, 1200, 440.0, 10000.0);
+        auto short_opus = video::encode_opus(short_pcm, 64000);
+        REQUIRE(short_opus);
+        REQUIRE(short_opus.value().packets.size() == 2);
+        REQUIRE(short_opus.value().end_padding > 0);
+        const std::int64_t discard_ns =
+            (static_cast<std::int64_t>(short_opus.value().end_padding) * 1000000000LL) / 48000LL;
+        const Bytes laced =
+            make_xiph_lace(short_opus.value().packets[0], short_opus.value().packets[1]);
+        Bytes block_body;
+        block_body.push_back(0x82);
+        block_body.push_back(0x00);
+        block_body.push_back(0x00);
+        block_body.push_back(0x02);
+        block_body.insert(block_body.end(), laced.begin(), laced.end());
+        const Bytes short_tracks = join(
+            {video_track("V_AV1"), audio_track_custom(2, "A_OPUS", 48000, 1, 0,
+                                                      element(0x63A2, short_opus.value().head))});
+        const Bytes short_cluster = element(
+            0x1F43B675,
+            join({number(0xE7, shift_ms), block(0xA3, 1, 0x80, {}, key_frame({255, 0, 0})),
+                  element(0xA0, join({element(0xA1, block_body),
+                                      number(0x75A2, static_cast<std::uint64_t>(discard_ns))}))}));
+        const Bytes short_mkv = file_of(short_tracks, short_cluster);
+        const auto short_mem = video::read_matroska(short_mkv);
+        REQUIRE(short_mem);
+        const auto short_ref = video::decode_audio(short_mem.value(), 0);
+        REQUIRE(short_ref);
+        REQUIRE(short_ref.value().samples.size() == 1200);
+        auto short_stream = video::AudioStream::open(
+            std::make_shared<const video::VideoFile>(short_mem.value()), 0);
+        REQUIRE(short_stream);
+        for (const auto& [seek_f, expected_rem] :
+             std::vector<std::pair<std::uint64_t, std::size_t>>{{0, 1200}, {1199, 1}, {1200, 0}}) {
+            CAPTURE(seek_f);
+            REQUIRE(short_stream.value()->seek_frame(seek_f));
+            const std::vector<float> got = read_all_audio(*short_stream.value());
+            CHECK(got.size() == expected_rem);
+        }
+    }
 }
 
 TEST_CASE("video: audio duration stays exact above 8 MiB and without Duration (I7)") {
@@ -1940,6 +1982,79 @@ TEST_CASE(
         video::set_real_time(engine.session->world(), false);
         REQUIRE(srv->unbind_consumer(token));
     }
+
+    const video::PcmAudio tone_1s = tone_in(1, 0, 48000, 440.0, 12000.0);
+    auto opus_1s = video::encode_opus(tone_1s, 64000);
+    REQUIRE(opus_1s);
+    REQUIRE(opus_1s.value().packets.size() > 36);
+    Bytes late_clusters = element(
+        0x1F43B675, join({number(0xE7, 0), block(0xA3, 1, 0x80, {}, key_frame({255, 0, 0}))}));
+    for (std::size_t pi = 0; pi < opus_1s.value().packets.size(); ++pi) {
+        const Bytes& payload = (pi == 36) ? bad_payload : opus_1s.value().packets[pi];
+        late_clusters =
+            join({late_clusters,
+                  element(0x1F43B675, join({number(0xE7, static_cast<std::uint64_t>(pi * 20)),
+                                            block(0xA3, 2, 0x00, {}, payload)}))});
+    }
+    late_clusters = join(
+        {late_clusters,
+         element(0x1F43B675,
+                 join({number(0xE7, 1000), block(0xA3, 1, 0x80, {}, key_frame({0, 0, 255}))}))});
+    const Bytes late_tracks =
+        join({video_track("V_AV1"),
+              audio_track_custom(2, "A_OPUS", 48000, 1, 0, element(0x63A2, opus_1s.value().head))});
+    const Bytes late_fail_mkv = file_of(late_tracks, late_clusters);
+    REQUIRE(platform::write_file(root + "/bad_pkt36.mkv",
+                                 std::string(late_fail_mkv.begin(), late_fail_mkv.end()))
+                .ok());
+    {
+        SoundEngine engine(root);
+        audio::Server* srv = audio::server(engine.session->world());
+        REQUIRE(srv != nullptr);
+        const std::uint64_t token = srv->bind_consumer();
+        REQUIRE(token != 0U);
+        video::set_real_time(engine.session->world(), true);
+        (void)engine.ok("entity.create", R"({"id": "tv", "components": {"Widget": {},
+            "Video": {"stream": "bad_pkt36.mkv", "autoplay": true}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        std::vector<audio::Frame> blk(static_cast<std::size_t>(audio::Server::kMixStep));
+        bool saw_audible = false;
+        bool saw_failed = false;
+        bool saw_completed = false;
+        for (int i = 0; i < 120 && !saw_failed; ++i) {
+            srv->pump_streams();
+            const auto res = srv->mix_realtime_chunk(token, blk, audio::Server::kMixStep);
+            for (std::size_t f = 0; f < res.frames; ++f) {
+                if (std::abs(blk[f].left) > 1e-3F || std::abs(blk[f].right) > 1e-3F) {
+                    saw_audible = true;
+                }
+            }
+            const auto snap = srv->voice_snapshot(1);
+            if (snap.completed) {
+                saw_completed = true;
+            }
+            if (snap.failed) {
+                saw_failed = true;
+            }
+        }
+        CHECK(saw_audible);
+        CHECK(saw_failed);
+        CHECK_FALSE(saw_completed);
+        srv->pump_events();
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        const audio::PlayerInfo err_info = engine.sound();
+        CHECK_FALSE(err_info.error.empty());
+        CHECK(err_info.error.find("36") != std::string::npos);
+        CHECK(err_info.voices == 0);
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.sound().voices == 0);
+        CHECK(engine.sound().error == err_info.error);
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.sound().voices == 0);
+        CHECK(engine.sound().error == err_info.error);
+        video::set_real_time(engine.session->world(), false);
+        REQUIRE(srv->unbind_consumer(token));
+    }
     std::filesystem::remove_all(root);
 }
 
@@ -1985,6 +2100,30 @@ TEST_CASE("video: memory accounting separates video sound from other stream buff
     }
     CHECK(saw_video_sound);
     CHECK_FALSE(saw_stream_buffers);
+    (void)engine.ok("component.set",
+                    R"({"id": "tv", "components": {"Video": {"stream_position": 0.3}}})");
+    (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+    bool saw_video_sound_retiring = false;
+    bool saw_stream_buffers_retiring = false;
+    std::uint64_t video_bytes_retiring = 0;
+    for (const auto& part : engine.session->world().memory()) {
+        if (part.name == "audio") {
+            for (const auto& item : part.items) {
+                if (item.name == "video sound") {
+                    saw_video_sound_retiring = true;
+                    video_bytes_retiring = item.bytes;
+                }
+                if (item.name == "stream buffers") {
+                    saw_stream_buffers_retiring = true;
+                }
+            }
+        }
+    }
+    const auto stream_snap = srv->streaming_memory_snapshot();
+    CHECK(saw_video_sound_retiring);
+    CHECK_FALSE(saw_stream_buffers_retiring);
+    CHECK(stream_snap.other_bytes == 0);
+    CHECK(video_bytes_retiring >= stream_snap.video_bytes);
     {
         std::vector<audio::Frame> blk(static_cast<std::size_t>(audio::Server::kMixStep));
         for (int i = 0; i < 4; ++i) {
@@ -2084,12 +2223,20 @@ TEST_CASE("video: forced starvation holds position, resumes samples, and complet
     CHECK(saw_resumed);
     CHECK(engine.sound().position > held_pos);
 
+    int completion_count = 0;
+    bool prev_completed = false;
     for (int i = 0; i < 100; ++i) {
         srv->pump_streams();
         static_cast<void>(srv->mix_realtime_chunk(token, chunk, audio::Server::kMixStep));
+        const auto snap = srv->voice_snapshot(1);
+        if (snap.completed && !prev_completed) {
+            ++completion_count;
+            prev_completed = true;
+        }
     }
     srv->pump_events();
     (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+    CHECK(completion_count == 1);
     CHECK(engine.sound().voices == 0);
     CHECK(srv->playback_count() == 0);
 

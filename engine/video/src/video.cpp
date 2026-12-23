@@ -697,6 +697,7 @@ struct VideoSystem {
             if (component.playing && !player.was_playing) {
                 player.fresh = true;
             }
+            std::optional<double> known_length;
             if (component.playing && !component.paused && player.file) {
                 bool slaved = false;
                 bool live_clock = false;
@@ -726,25 +727,40 @@ struct VideoSystem {
                     }
                     player.fresh = false;
                 }
-                const double length = player.file->length();
-                if (component.stream_position >= length) {
+                known_length = detail::known_video_length(*player.file);
+                if (known_length.has_value() && component.stream_position >= *known_length) {
                     if (component.loop) {
                         component.stream_position = 0.0;
                         player.fresh = true;
                         ++player.seek_serial;
                     } else {
                         component.playing = false;
-                        component.stream_position = length;
+                        component.stream_position = *known_length;
                         finished.push_back(key);
                     }
                 }
             }
-            player.last_written_position = component.stream_position;
-            player.have_position = true;
-            player.was_playing = component.playing;
             if (player.file) {
-                const std::size_t index =
-                    player.file->frame_at(std::max(component.stream_position, 0.0));
+                std::size_t index = player.file->frame_at(std::max(component.stream_position, 0.0));
+                if (!known_length.has_value() && component.playing && !component.paused) {
+                    const std::optional<double> discovered =
+                        detail::known_video_length(*player.file);
+                    if (discovered.has_value() && component.stream_position >= *discovered) {
+                        if (component.loop) {
+                            component.stream_position = 0.0;
+                            player.fresh = true;
+                            ++player.seek_serial;
+                            index = player.file->frame_at(0.0);
+                        } else {
+                            component.playing = false;
+                            component.stream_position = *discovered;
+                            finished.push_back(key);
+                        }
+                    }
+                }
+                player.last_written_position = component.stream_position;
+                player.have_position = true;
+                player.was_playing = component.playing;
                 const bool active_play = component.playing && !component.paused;
                 const bool use_pool =
                     use_workers && (active_play || (pool && pool->worker_count() > 0));
@@ -800,6 +816,9 @@ struct VideoSystem {
                     }
                 }
             } else {
+                player.last_written_position = component.stream_position;
+                player.have_position = true;
+                player.was_playing = component.playing;
                 detach_queue(player);
             }
         }
