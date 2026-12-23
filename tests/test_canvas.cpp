@@ -1604,3 +1604,152 @@ TEST_CASE("a sheet of too many frames is refused before its frames are made") {
     REQUIRE(sheet.ok());
     CHECK(sheet.value().animations.at("walk").frames.size() == 65536);
 }
+
+TEST_CASE("2000 sprites on one atlas draw in a single batch") {
+    Scene scene;
+    scene.files.write("atlas.png", strip_png({{255, 0, 0, 255}, {0, 255, 0, 255}}, 4));
+    for (int i = 0; i < 2000; ++i) {
+        const int x = (i % 50) * 4;
+        const int y = (i / 50) * 4;
+        scene.create("s" + std::to_string(i),
+                     R"({"Transform2D": {"position": [)" + std::to_string(x) + ", " +
+                         std::to_string(y) + R"(]},
+                         "Sprite2D": {"texture": "atlas.png", "hframes": 2, "frame": )" +
+                         std::to_string(i % 2) + R"(, "centered": false}})");
+    }
+    const auto device = render::create_null_device();
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    auto target = device->create_texture(
+        {.width = 256, .height = 256, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    CHECK(renderer.sprites_drawn() == 2000);
+    CHECK(device->stats().draws == 1);
+    CHECK(device->stats().triangles == 4000);
+}
+
+TEST_CASE("non-overlapping alternating-texture sprites coalesce into two draws") {
+    Scene scene;
+    scene.files.write("a.png", strip_png({{255, 0, 0, 255}}, 4));
+    scene.files.write("b.png", strip_png({{0, 0, 255, 255}}, 4));
+    for (int i = 0; i < 20; ++i) {
+        const int x = (i * 8) + 2;
+        scene.create("s" + std::to_string(i),
+                     R"({"Transform2D": {"position": [)" + std::to_string(x) + R"(, 4]},
+                         "Sprite2D": {"texture": ")" +
+                         std::string((i % 2 == 0) ? "a.png" : "b.png") +
+                         R"(", "texture_filter": "nearest", "centered": false}})");
+    }
+    for (auto& device : drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        canvas::CanvasRenderer renderer(*device, scene.assets);
+        auto target = device->create_texture(
+            {.width = 168, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        canvas::CanvasOptions options;
+        options.target = target.value();
+        options.width = 168.0F;
+        options.height = 16.0F;
+        options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+        const std::uint64_t draws_before = device->stats().draws;
+        REQUIRE(renderer.draw(scene.world, options).ok());
+        CHECK(device->stats().draws - draws_before == 2);
+        CHECK(renderer.sprites_drawn() == 20);
+        auto img = device->read_texture(target.value());
+        REQUIRE(img.ok());
+        for (int i = 0; i < 20; ++i) {
+            const auto x = static_cast<std::uint32_t>((i * 8) + 3);
+            const Rgba want = (i % 2 == 0) ? Rgba{255, 0, 0, 255} : Rgba{0, 0, 255, 255};
+            CHECK(pixel(img.value(), x, 5) == want);
+        }
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("overlapping translucent alternating-texture sprites preserve painter's order") {
+    Scene scene;
+    scene.files.write("a.png", strip_png({{255, 0, 0, 128}}, 8));
+    scene.files.write("b.png", strip_png({{0, 0, 255, 128}}, 8));
+    scene.create("a1", R"({"Transform2D": {"position": [4, 4]},
+        "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("b1", R"({"Transform2D": {"position": [4, 4]},
+        "Sprite2D": {"texture": "b.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("a2", R"({"Transform2D": {"position": [4, 4]},
+        "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("b2", R"({"Transform2D": {"position": [4, 4]},
+        "Sprite2D": {"texture": "b.png", "texture_filter": "nearest", "centered": false}})");
+
+    const auto blend_over = [](std::array<double, 3> dst, Rgba src) {
+        const double a = static_cast<double>(src[3]) / 255.0;
+        return std::array<double, 3>{
+            (static_cast<double>(src[0]) * a) + (dst[0] * (1.0 - a)),
+            (static_cast<double>(src[1]) * a) + (dst[1] * (1.0 - a)),
+            (static_cast<double>(src[2]) * a) + (dst[2] * (1.0 - a)),
+        };
+    };
+    std::array<double, 3> expected{0.0, 0.0, 0.0};
+    expected = blend_over(expected, {255, 0, 0, 128});
+    expected = blend_over(expected, {0, 0, 255, 128});
+    expected = blend_over(expected, {255, 0, 0, 128});
+    expected = blend_over(expected, {0, 0, 255, 128});
+
+    for (auto& device : drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        canvas::CanvasRenderer renderer(*device, scene.assets);
+        auto target = device->create_texture(
+            {.width = 16, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        canvas::CanvasOptions options;
+        options.target = target.value();
+        options.width = 16.0F;
+        options.height = 16.0F;
+        options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+        const std::uint64_t draws_before = device->stats().draws;
+        REQUIRE(renderer.draw(scene.world, options).ok());
+        CHECK(device->stats().draws - draws_before == 4);
+        auto img = device->read_texture(target.value());
+        REQUIRE(img.ok());
+        const Rgba got = pixel(img.value(), 6, 6);
+        CHECK(std::abs(int{got[0]} - static_cast<int>(std::lround(expected[0]))) <= 2);
+        CHECK(std::abs(int{got[1]} - static_cast<int>(std::lround(expected[1]))) <= 2);
+        CHECK(std::abs(int{got[2]} - static_cast<int>(std::lround(expected[2]))) <= 2);
+        CHECK(got[3] == 255);
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("non-overlapping sprites never reorder across a reflection boundary") {
+    Scene scene;
+    scene.files.write("a.png", strip_png({{255, 0, 0, 255}}, 4));
+    scene.files.write("b.png", strip_png({{0, 255, 0, 255}}, 4));
+    scene.create("before_a", R"({"Transform2D": {"position": [2, 2]},
+        "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("before_b", R"({"Transform2D": {"position": [10, 2]},
+        "Sprite2D": {"texture": "b.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("mirror", R"({"Transform2D": {"position": [0, 8]},
+        "Reflection2D": {"size": [32, 16], "opacity": 1.0, "fade": 0.0}})");
+    scene.create("after_a", R"({"Transform2D": {"position": [18, 2]},
+        "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    auto target = device->create_texture(
+        {.width = 32, .height = 24, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    options.width = 32.0F;
+    options.height = 24.0F;
+    options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    auto img = device->read_texture(target.value());
+    REQUIRE(img.ok());
+    CHECK(pixel(img.value(), 4, 12) == Rgba{255, 0, 0, 255});
+    CHECK(pixel(img.value(), 12, 12) == Rgba{0, 255, 0, 255});
+    CHECK(pixel(img.value(), 20, 12) == Rgba{0, 0, 0, 255});
+    CHECK(pixel(img.value(), 20, 4) == Rgba{255, 0, 0, 255});
+    device->destroy_texture(target.value());
+}

@@ -823,6 +823,212 @@ bool clip_triangles(std::vector<render::Vertex2D>& vertices, Vec4 clip) {
     return cut;
 }
 
+constexpr std::size_t kMaxBatchLookback = 64;
+constexpr std::size_t kMaxGroupBoxes = 64;
+
+struct DrawAabb {
+    float min_x = 0.0F;
+    float min_y = 0.0F;
+    float max_x = 0.0F;
+    float max_y = 0.0F;
+    bool empty = false;
+
+    [[nodiscard]] bool overlaps(const DrawAabb& other) const noexcept {
+        if (empty || other.empty) {
+            return false;
+        }
+        return min_x <= other.max_x && max_x >= other.min_x && min_y <= other.max_y &&
+               max_y >= other.min_y;
+    }
+
+    [[nodiscard]] bool contains(const DrawAabb& other) const noexcept {
+        if (empty) {
+            return false;
+        }
+        if (other.empty) {
+            return true;
+        }
+        return min_x <= other.min_x && max_x >= other.max_x && min_y <= other.min_y &&
+               max_y >= other.max_y;
+    }
+
+    [[nodiscard]] float area() const noexcept {
+        return empty ? 0.0F : (max_x - min_x) * (max_y - min_y);
+    }
+
+    void expand(const DrawAabb& other) noexcept {
+        if (other.empty) {
+            return;
+        }
+        if (empty) {
+            *this = other;
+            return;
+        }
+        min_x = std::min(min_x, other.min_x);
+        min_y = std::min(min_y, other.min_y);
+        max_x = std::max(max_x, other.max_x);
+        max_y = std::max(max_y, other.max_y);
+    }
+};
+
+void record_group_box(std::vector<DrawAabb>& boxes, const DrawAabb& box) {
+    if (box.empty) {
+        return;
+    }
+    for (const DrawAabb& existing : boxes) {
+        if (existing.contains(box)) {
+            return;
+        }
+    }
+    if (boxes.size() < kMaxGroupBoxes) {
+        boxes.push_back(box);
+        return;
+    }
+    std::size_t best = 0;
+    float best_added = FLT_MAX;
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+        DrawAabb merged = boxes[i];
+        merged.expand(box);
+        const float added = merged.area() - boxes[i].area();
+        if (added < best_added) {
+            best_added = added;
+            best = i;
+        }
+    }
+    boxes[best].expand(box);
+}
+
+bool same_draw_state(const DrawCall& a, const DrawCall& b) noexcept {
+    return a.source == b.source && a.texture == b.texture && a.filter == b.filter &&
+           a.page == b.page && a.incarnation == b.incarnation && a.field == b.field &&
+           a.canvas == b.canvas && a.clip == b.clip;
+}
+
+std::optional<DrawAabb> call_aabb(const DrawCall& call) noexcept {
+    if (call.vertices.empty()) {
+        return DrawAabb{.empty = true};
+    }
+    const float x0 = call.vertices[0].x;
+    const float y0 = call.vertices[0].y;
+    if (!std::isfinite(x0) || !std::isfinite(y0)) {
+        return std::nullopt;
+    }
+    DrawAabb box{.min_x = x0, .min_y = y0, .max_x = x0, .max_y = y0};
+    for (std::size_t i = 1; i < call.vertices.size(); ++i) {
+        const float x = call.vertices[i].x;
+        const float y = call.vertices[i].y;
+        if (!std::isfinite(x) || !std::isfinite(y)) {
+            return std::nullopt;
+        }
+        box.min_x = std::min(box.min_x, x);
+        box.min_y = std::min(box.min_y, y);
+        box.max_x = std::max(box.max_x, x);
+        box.max_y = std::max(box.max_y, y);
+    }
+    if (call.clip) {
+        if (!std::isfinite(call.clip->x) || !std::isfinite(call.clip->y) ||
+            !std::isfinite(call.clip->z) || !std::isfinite(call.clip->w)) {
+            return std::nullopt;
+        }
+        box.min_x = std::max(box.min_x, static_cast<float>(call.clip->x));
+        box.min_y = std::max(box.min_y, static_cast<float>(call.clip->y));
+        box.max_x = std::min(box.max_x, static_cast<float>(call.clip->z));
+        box.max_y = std::min(box.max_y, static_cast<float>(call.clip->w));
+        if (box.min_x > box.max_x || box.min_y > box.max_y) {
+            return DrawAabb{.empty = true};
+        }
+    }
+    return box;
+}
+
+void coalesce_draw_list(DrawList& list) {
+    if (list.calls.size() <= 1) {
+        return;
+    }
+    struct BatchGroup {
+        std::size_t out_index = 0;
+        DrawAabb aabb;
+        std::vector<DrawAabb> boxes;
+
+        [[nodiscard]] bool overlaps(const DrawAabb& other) const noexcept {
+            if (!aabb.overlaps(other)) {
+                return false;
+            }
+            return std::ranges::any_of(
+                boxes, [&](const DrawAabb& member) { return member.overlaps(other); });
+        }
+
+        void add_box(const DrawAabb& other) {
+            aabb.expand(other);
+            record_group_box(boxes, other);
+        }
+    };
+    std::vector<DrawCall> out;
+    out.reserve(list.calls.size());
+    std::vector<std::size_t> call_remap(list.calls.size(), 0);
+    std::vector<std::size_t> vertex_offset(list.calls.size(), 0);
+    std::vector<BatchGroup> groups;
+    bool has_canvas = false;
+    std::size_t run_canvas = 0;
+    const auto flush = [&] {
+        groups.clear();
+        has_canvas = false;
+    };
+    for (std::size_t i = 0; i < list.calls.size(); ++i) {
+        DrawCall& call = list.calls[i];
+        const std::optional<DrawAabb> box = call_aabb(call);
+        if (!box) {
+            flush();
+            call_remap[i] = out.size();
+            vertex_offset[i] = 0;
+            out.push_back(std::move(call));
+            continue;
+        }
+        const DrawAabb current_box = *box;
+        if (has_canvas && call.canvas != run_canvas) {
+            flush();
+        }
+        if (!has_canvas) {
+            has_canvas = true;
+            run_canvas = call.canvas;
+        }
+        const std::size_t limit = std::min(groups.size(), kMaxBatchLookback);
+        bool placed = false;
+        for (std::size_t step = 0; step < limit; ++step) {
+            BatchGroup& group = groups[groups.size() - 1 - step];
+            DrawCall& target = out[group.out_index];
+            if (same_draw_state(target, call)) {
+                call_remap[i] = group.out_index;
+                vertex_offset[i] = target.vertices.size();
+                target.vertices.insert(target.vertices.end(), call.vertices.begin(),
+                                       call.vertices.end());
+                group.add_box(current_box);
+                placed = true;
+                break;
+            }
+            if (group.overlaps(current_box)) {
+                break;
+            }
+        }
+        if (!placed) {
+            const std::size_t out_index = out.size();
+            call_remap[i] = out_index;
+            vertex_offset[i] = 0;
+            out.push_back(std::move(call));
+            BatchGroup group{.out_index = out_index, .aabb = current_box, .boxes = {}};
+            if (!current_box.empty) {
+                group.boxes.push_back(current_box);
+            }
+            groups.push_back(std::move(group));
+        }
+    }
+    for (DrawSpan& span : list.spans) {
+        span.first += vertex_offset[span.call];
+        span.call = call_remap[span.call];
+    }
+    list.calls.swap(out);
+}
+
 std::map<std::size_t, std::vector<std::size_t>> over_children_order(const Layout& layout) {
     std::map<std::size_t, std::vector<std::size_t>> order;
     const auto within = [&](entt::entity entity, entt::entity ancestor) {
@@ -1056,6 +1262,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
         finish(placed, calls_before, vertices_before, false, true);
         ++list.controls;
     }
+    coalesce_draw_list(list);
     return list;
 }
 

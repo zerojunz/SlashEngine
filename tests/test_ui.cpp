@@ -2531,3 +2531,141 @@ TEST_CASE("UI layout cache handles deep ScreenLayer chains, overlay worlds, and 
     CHECK(ui::layout_rebuilds(overlay) == 2);
     device->destroy_texture(target.value());
 }
+
+TEST_CASE("non-overlapping repeated UI rows coalesce draw calls with exact span and pixel parity") {
+    Scene scene;
+    ui::set_viewport(scene.world, {640.0F, 960.0F});
+    for (int row = 0; row < 20; ++row) {
+        const auto y = static_cast<float>(row * 44);
+        const std::string p = "p" + std::to_string(row);
+        const std::string l = "l" + std::to_string(row);
+        const std::string b = "b" + std::to_string(row);
+        scene.create(p, R"({"Widget": {"offset_left": 4, "offset_top": )" + std::to_string(y) +
+                            R"(, "offset_right": 84, "offset_bottom": )" + std::to_string(y + 18) +
+                            R"(}, "PanelBox": {}})");
+        scene.create(l, R"({"Widget": {"offset_left": 92, "offset_top": )" + std::to_string(y) +
+                            R"(, "offset_right": 180, "offset_bottom": )" + std::to_string(y + 18) +
+                            R"(}, "Label": {"text": "Row"}})");
+        scene.create(b, R"({"Widget": {"offset_left": 190, "offset_top": )" + std::to_string(y) +
+                            R"(, "offset_right": 280, "offset_bottom": )" + std::to_string(y + 18) +
+                            R"(}, "Button": {"text": "Go"}})");
+    }
+
+    auto* f = ui::fonts(scene.world);
+    const ui::Layout built = ui::layout(scene.world, *f, {640.0F, 960.0F});
+    const ui::DrawList drawn = ui::draw_calls(built, scene.world, *f, true);
+    CHECK(drawn.calls.size() == 2);
+    for (const ui::DrawSpan& span : drawn.spans) {
+        REQUIRE(span.call < drawn.calls.size());
+        CHECK(span.first + span.count <= drawn.calls[span.call].vertices.size());
+    }
+
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    auto target = device->create_texture(
+        {.width = 640, .height = 960, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    canvas::CanvasOptions opts;
+    opts.target = target.value();
+    opts.width = 640.0F;
+    opts.height = 960.0F;
+    opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+    const std::uint64_t draws_before = device->stats().draws;
+    REQUIRE(renderer.draw(scene.world, opts).ok());
+    CHECK(device->stats().draws - draws_before == drawn.calls.size());
+    auto img = device->read_texture(target.value());
+    REQUIRE(img.ok());
+
+    auto target_ref = device->create_texture(
+        {.width = 640, .height = 960, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target_ref.ok());
+    canvas::FrameContents contents;
+    opts.target = target_ref.value();
+    opts.contents = &contents;
+    REQUIRE(renderer.draw(scene.world, opts).ok());
+    auto ref = device->read_texture(target_ref.value());
+    REQUIRE(ref.ok());
+    CHECK(img.value().pixels == ref.value().pixels);
+    device->destroy_texture(target.value());
+    device->destroy_texture(target_ref.value());
+}
+
+TEST_CASE("overlapping translucent UI panels, tooltips, and over_children preserve painter's "
+          "order") {
+    Scene scene;
+    ui::set_viewport(scene.world, {120.0F, 120.0F});
+    scene.create("red_back", R"({"Widget": {"offset_left": 10, "offset_top": 10,
+                                            "offset_right": 70, "offset_bottom": 70},
+                                 "ColorFill": {"color": [1, 0, 0, 0.5]}})");
+    scene.create("mid_label", R"({"Widget": {"offset_left": 20, "offset_top": 20,
+                                             "offset_right": 60, "offset_bottom": 60},
+                                  "Label": {"text": "X"}})");
+    scene.create("blue_front", R"({"Widget": {"offset_left": 10, "offset_top": 10,
+                                              "offset_right": 70, "offset_bottom": 70},
+                                   "ColorFill": {"color": [0, 0, 1, 0.5]}})");
+    const entt::entity tip_owner =
+        scene.create("tip_owner", R"({"Widget": {"offset_left": 10, "offset_top": 10,
+                                    "offset_right": 40, "offset_bottom": 40,
+                                    "tooltip_text": "Tip"},
+                         "ColorFill": {"color": [0, 1, 0, 0.5]}})");
+    ui::show_tooltip(scene.world, tip_owner);
+
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    auto target_fast = device->create_texture(
+        {.width = 120, .height = 120, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target_fast.ok());
+
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    canvas::CanvasOptions opts;
+    opts.target = target_fast.value();
+    opts.width = 120.0F;
+    opts.height = 120.0F;
+    opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+    REQUIRE(renderer.draw(scene.world, opts).ok());
+
+    auto fast_img = device->read_texture(target_fast.value());
+    REQUIRE(fast_img.ok());
+
+    const auto blend = [](std::array<double, 3> dst, std::array<double, 4> src) {
+        return std::array<double, 3>{
+            (src[0] * src[3]) + (dst[0] * (1.0 - src[3])),
+            (src[1] * src[3]) + (dst[1] * (1.0 - src[3])),
+            (src[2] * src[3]) + (dst[2] * (1.0 - src[3])),
+        };
+    };
+    const double a = 128.0 / 255.0;
+    std::array<double, 3> want_over_red{0.0, 0.0, 0.0};
+    want_over_red = blend(want_over_red, {255.0, 0.0, 0.0, a});
+    want_over_red = blend(want_over_red, {0.0, 0.0, 255.0, a});
+    const std::size_t at_rb = ((std::size_t{15} * 120) + 65) * 4;
+    CHECK(std::abs(int{fast_img.value().pixels[at_rb]} -
+                   static_cast<int>(std::lround(want_over_red[0]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_rb + 1]} -
+                   static_cast<int>(std::lround(want_over_red[1]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_rb + 2]} -
+                   static_cast<int>(std::lround(want_over_red[2]))) <= 2);
+
+    std::array<double, 3> want_over_all = want_over_red;
+    want_over_all = blend(want_over_all, {0.0, 255.0, 0.0, a});
+    const std::size_t at_tip = ((std::size_t{15} * 120) + 15) * 4;
+    CHECK(std::abs(int{fast_img.value().pixels[at_tip]} -
+                   static_cast<int>(std::lround(want_over_all[0]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_tip + 1]} -
+                   static_cast<int>(std::lround(want_over_all[1]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_tip + 2]} -
+                   static_cast<int>(std::lround(want_over_all[2]))) <= 2);
+
+    std::array<double, 3> want_under_tooltip = want_over_red;
+    want_under_tooltip = blend(want_under_tooltip, {0.0, 0.0, 0.0, a});
+    const std::size_t at_tooltip = ((std::size_t{55} * 120) + 55) * 4;
+    CHECK(std::abs(int{fast_img.value().pixels[at_tooltip]} -
+                   static_cast<int>(std::lround(want_under_tooltip[0]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_tooltip + 1]} -
+                   static_cast<int>(std::lround(want_under_tooltip[1]))) <= 2);
+    CHECK(std::abs(int{fast_img.value().pixels[at_tooltip + 2]} -
+                   static_cast<int>(std::lround(want_under_tooltip[2]))) <= 2);
+
+    device->destroy_texture(target_fast.value());
+}

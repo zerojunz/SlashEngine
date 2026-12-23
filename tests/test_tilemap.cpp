@@ -854,7 +854,7 @@ TEST_CASE("the canvas draws tile map layers, one draw per run of a texture") {
     options.target = target.value();
     REQUIRE(renderer.draw(scene.world, options).ok());
     CHECK(renderer.tiles_drawn() == 5);
-    CHECK(device->stats().draws == 3);
+    CHECK(device->stats().draws == 2);
     CHECK(device->stats().triangles == 10);
     const auto logged = [&](std::string_view text) {
         return std::ranges::any_of(warnings.lines, [&](const std::string& line) {
@@ -2341,35 +2341,51 @@ TEST_CASE("tilemap culling preserves tiles needed by reflections") {
 TEST_CASE("tilemap culling ignores collapsed reflections") {
     const auto device = render::create_software_device();
     REQUIRE(device != nullptr);
-    Scene scene;
-    const Rgba red{255, 0, 0, 255};
-    const Rgba black{0, 0, 0, 255};
-    scene.files.write("ref.png", grid_png({{red}}, 8));
-    scene.files.write("ref.tileset.json", R"({"format": 1, "tile_size": [8, 8],
-        "sources": {"m": {"texture": "ref.png", "tiles": {"0,0": {"name": "r"}}}}})");
-    const entt::entity map = scene.create("map", R"({"Transform2D": {"position": [0, -12]}})");
-    world::TileLayer2D layer;
-    layer.tile_set = "ref.tileset.json";
-    layer.filter = "nearest";
-    layer.legend = {{"r", "r"}};
-    layer.rows = {"r"};
-    scene.world.ecs().emplace<world::TileLayer2D>(map, std::move(layer));
-    scene.create("mirror", R"({"Transform2D": {"position": [0, 2], "scale": [0, 1]},
-        "Reflection2D": {"size": [32, 24], "sort_order": 1, "opacity": 1.0, "fade": 0.0}})");
-    ui::set_viewport(scene.world, {32.0F, 32.0F});
+    for (const std::string_view mirror_json : {
+             R"({"Transform2D": {"position": [0, 2], "scale": [0, 1]},
+                 "Reflection2D": {"size": [32, 24], "sort_order": 1, "opacity": 1.0, "fade": 0.0}})",
+             R"({"Transform2D": {"position": [0, 2], "rotation": -0.5, "scale": [0, 1]},
+                 "Reflection2D": {"size": [32, 24], "sort_order": 1, "opacity": 1.0, "fade": 0.0}})",
+         }) {
+        CAPTURE(mirror_json);
+        Scene scene;
+        const Rgba red{255, 0, 0, 255};
+        const Rgba black{0, 0, 0, 255};
+        scene.files.write("ref.png", grid_png({{red}}, 8));
+        scene.files.write("ref.tileset.json", R"({"format": 1, "tile_size": [8, 8],
+            "sources": {"m": {"texture": "ref.png", "tiles": {"0,0": {"name": "r"}}}}})");
+        const entt::entity map = scene.create("map", R"({"Transform2D": {"position": [0, -12]}})");
+        world::TileLayer2D layer;
+        layer.tile_set = "ref.tileset.json";
+        layer.filter = "nearest";
+        layer.legend = {{"r", "r"}};
+        layer.rows = {"r"};
+        scene.world.ecs().emplace<world::TileLayer2D>(map, std::move(layer));
+        scene.create("mirror", mirror_json);
+        ui::set_viewport(scene.world, {32.0F, 32.0F});
 
-    auto target = device->create_texture(
-        {.width = 32, .height = 32, .filter = render::Filter::Nearest, .render_target = true});
-    REQUIRE(target.ok());
-    canvas::CanvasRenderer renderer(*device, scene.assets);
-    const render::Image culled =
-        render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F);
-    CHECK(renderer.tile_map_stats().chunks_culled == 1);
-    CHECK(renderer.tile_map_stats().chunks_visible == 0);
-    for (std::uint32_t y = 0; y < culled.height; ++y) {
-        for (std::uint32_t x = 0; x < culled.width; ++x) {
-            CHECK(pixel(culled, x, y) == black);
+        auto target = device->create_texture(
+            {.width = 32, .height = 32, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        canvas::CanvasRenderer renderer(*device, scene.assets);
+        const render::Image culled =
+            render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F);
+        CHECK(renderer.tile_map_stats().chunks_culled == 1);
+        CHECK(renderer.tile_map_stats().chunks_visible == 0);
+        for (std::uint32_t y = 0; y < culled.height; ++y) {
+            for (std::uint32_t x = 0; x < culled.width; ++x) {
+                CHECK(pixel(culled, x, y) == black);
+            }
         }
+        canvas::FrameContents contents;
+        const render::Image ref = render_scene(renderer, scene.world, *device, target.value(),
+                                               32.0F, 32.0F, 0.0, &contents);
+        CHECK(images_equal(culled, ref));
+        const bool has_reflection = std::ranges::any_of(contents.items, [](const auto& item) {
+            return item.kind == canvas::FrameItem::Kind::Reflection;
+        });
+        CHECK_FALSE(has_reflection);
+        device->destroy_texture(target.value());
     }
 }
 

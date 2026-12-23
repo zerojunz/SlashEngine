@@ -178,13 +178,25 @@ std::optional<ReflectionBounds> projected_reflection_bounds(const world::Reflect
     const Vec2 top_left = place.apply({0.0F, 0.0F});
     const Vec2 across = place.apply({reflection.size.x, 0.0F}) - top_left;
     const Vec2 down = place.apply({0.0F, reflection.size.y}) - top_left;
+    const Vec2 p0 = on_screen.apply(top_left);
+    const Vec2 p1 = on_screen.apply(top_left + across);
+    const Vec2 p2 = on_screen.apply(top_left + down);
+    const Vec2 p3 = on_screen.apply(top_left + across + down);
+    const Vec2 s_across = p1 - p0;
+    const Vec2 s_down = p2 - p0;
+    const double cross = (static_cast<double>(s_across.x) * static_cast<double>(s_down.y)) -
+                         (static_cast<double>(s_across.y) * static_cast<double>(s_down.x));
+    if (!std::isfinite(cross) || std::abs(cross) == 0.0) {
+        return std::nullopt;
+    }
     float left = std::numeric_limits<float>::max();
     float right = std::numeric_limits<float>::lowest();
     float top = std::numeric_limits<float>::max();
     float bottom = std::numeric_limits<float>::lowest();
-    for (const Vec2 corner :
-         {top_left, top_left + across, top_left + down, top_left + across + down}) {
-        const Vec2 at = on_screen.apply(corner);
+    for (const Vec2 at : {p0, p1, p2, p3}) {
+        if (!std::isfinite(at.x) || !std::isfinite(at.y)) {
+            return std::nullopt;
+        }
         left = std::min(left, static_cast<float>(at.x));
         right = std::max(right, static_cast<float>(at.x));
         top = std::min(top, static_cast<float>(at.y));
@@ -192,7 +204,7 @@ std::optional<ReflectionBounds> projected_reflection_bounds(const world::Reflect
     }
     const float width = right - left;
     const float height = bottom - top;
-    if (!(width > 0.0F) || !(height > 0.0F)) {
+    if (!(width > 0.0F) || !(height > 0.0F) || !std::isfinite(width) || !std::isfinite(height)) {
         return std::nullopt;
     }
     return ReflectionBounds{.top_left = top_left,
@@ -382,6 +394,185 @@ bool reflected(const Item& item, const ReflectionPass& pass) {
         return false;
     }
     return item.z_index != pass.z_index ? item.z_index < pass.z_index : item.order < pass.order;
+}
+
+constexpr std::size_t kMaxBatchLookback = 64;
+constexpr std::size_t kMaxGroupBoxes = 64;
+
+struct ItemAabb {
+    float min_x = 0.0F;
+    float min_y = 0.0F;
+    float max_x = 0.0F;
+    float max_y = 0.0F;
+
+    [[nodiscard]] bool overlaps(const ItemAabb& other) const noexcept {
+        return min_x <= other.max_x && max_x >= other.min_x && min_y <= other.max_y &&
+               max_y >= other.min_y;
+    }
+
+    [[nodiscard]] bool contains(const ItemAabb& other) const noexcept {
+        return min_x <= other.min_x && max_x >= other.max_x && min_y <= other.min_y &&
+               max_y >= other.max_y;
+    }
+
+    [[nodiscard]] float area() const noexcept { return (max_x - min_x) * (max_y - min_y); }
+
+    void expand(const ItemAabb& other) noexcept {
+        min_x = std::min(min_x, other.min_x);
+        min_y = std::min(min_y, other.min_y);
+        max_x = std::max(max_x, other.max_x);
+        max_y = std::max(max_y, other.max_y);
+    }
+};
+
+void record_group_box(std::vector<ItemAabb>& boxes, const ItemAabb& box) {
+    for (const ItemAabb& existing : boxes) {
+        if (existing.contains(box)) {
+            return;
+        }
+    }
+    if (boxes.size() < kMaxGroupBoxes) {
+        boxes.push_back(box);
+        return;
+    }
+    std::size_t best = 0;
+    float best_added = std::numeric_limits<float>::max();
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+        ItemAabb merged = boxes[i];
+        merged.expand(box);
+        const float added = merged.area() - boxes[i].area();
+        if (added < best_added) {
+            best_added = added;
+            best = i;
+        }
+    }
+    boxes[best].expand(box);
+}
+
+std::optional<ItemAabb> item_aabb(std::span<const render::Vertex2D> verts) noexcept {
+    if (verts.empty()) {
+        return std::nullopt;
+    }
+    const float x0 = verts[0].x;
+    const float y0 = verts[0].y;
+    if (!std::isfinite(x0) || !std::isfinite(y0)) {
+        return std::nullopt;
+    }
+    ItemAabb box{.min_x = x0, .min_y = y0, .max_x = x0, .max_y = y0};
+    for (std::size_t i = 1; i < verts.size(); ++i) {
+        const float x = verts[i].x;
+        const float y = verts[i].y;
+        if (!std::isfinite(x) || !std::isfinite(y)) {
+            return std::nullopt;
+        }
+        box.min_x = std::min(box.min_x, x);
+        box.min_y = std::min(box.min_y, y);
+        box.max_x = std::max(box.max_x, x);
+        box.max_y = std::max(box.max_y, y);
+    }
+    return box;
+}
+
+void coalesce_items(std::vector<Item>& items, std::span<const render::Vertex2D> vertices,
+                    std::span<const ReflectionPass> reflections) {
+    if (items.size() <= 1) {
+        return;
+    }
+    struct BatchGroup {
+        render::TextureId texture = render::TextureId::None;
+        const render::Material* material = nullptr;
+        ItemAabb aabb;
+        std::vector<ItemAabb> boxes;
+        std::vector<std::size_t> indices;
+
+        [[nodiscard]] bool overlaps(const ItemAabb& other) const noexcept {
+            if (!aabb.overlaps(other)) {
+                return false;
+            }
+            return std::ranges::any_of(
+                boxes, [&](const ItemAabb& member) { return member.overlaps(other); });
+        }
+
+        void add_box(const ItemAabb& other) {
+            aabb.expand(other);
+            record_group_box(boxes, other);
+        }
+    };
+    std::vector<Item> reordered;
+    reordered.reserve(items.size());
+    std::vector<BatchGroup> groups;
+    bool has_run = false;
+    std::size_t run_canvas = 0;
+    int run_z = 0;
+    std::uint64_t prev_order = 0;
+    std::optional<render::Mat4> run_transform;
+    const auto flush = [&] {
+        for (const BatchGroup& group : groups) {
+            for (const std::size_t idx : group.indices) {
+                reordered.push_back(items[idx]);
+            }
+        }
+        groups.clear();
+        has_run = false;
+    };
+    const auto reflection_between = [&](std::size_t canvas, int z, std::uint64_t from_order,
+                                        std::uint64_t to_order) noexcept {
+        if (reflections.empty() || from_order >= to_order) {
+            return false;
+        }
+        return std::ranges::any_of(reflections, [&](const ReflectionPass& pass) {
+            return pass.canvas == canvas && pass.z_index == z && from_order < pass.order &&
+                   to_order >= pass.order;
+        });
+    };
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const Item& item = items[i];
+        const bool is_barrier = item.particles != render::ParticlesId::None ||
+                                item.kind == FrameItem::Kind::Reflection || item.count == 0;
+        const std::optional<ItemAabb> box =
+            is_barrier ? std::nullopt : item_aabb(vertices.subspan(item.first, item.count));
+        if (!box) {
+            flush();
+            reordered.push_back(item);
+            continue;
+        }
+        const ItemAabb current_box = *box;
+        if (has_run && (item.canvas != run_canvas || item.z_index != run_z ||
+                        item.material.transform != run_transform ||
+                        reflection_between(run_canvas, run_z, prev_order, item.order))) {
+            flush();
+        }
+        if (!has_run) {
+            has_run = true;
+            run_canvas = item.canvas;
+            run_z = item.z_index;
+            run_transform = item.material.transform;
+        }
+        prev_order = item.order;
+        const std::size_t limit = std::min(groups.size(), kMaxBatchLookback);
+        bool placed = false;
+        for (std::size_t step = 0; step < limit; ++step) {
+            BatchGroup& group = groups[groups.size() - 1 - step];
+            if (group.texture == item.texture && *group.material == item.material) {
+                group.indices.push_back(i);
+                group.add_box(current_box);
+                placed = true;
+                break;
+            }
+            if (group.overlaps(current_box)) {
+                break;
+            }
+        }
+        if (!placed) {
+            groups.push_back({.texture = item.texture,
+                              .material = &item.material,
+                              .aabb = current_box,
+                              .boxes = {current_box},
+                              .indices = {i}});
+        }
+    }
+    flush();
+    items.swap(reordered);
 }
 
 }
@@ -3825,11 +4016,13 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         render::Shading shading;
         if (const CanvasLighting& lit = canvas_lighting_.at(canvas); lit.lit) {
             shading.mode = mode;
-            shading.light_mask = static_cast<std::uint32_t>(std::max(light_mask, 0));
-            shading.z_index = z_index;
-            shading.layer = lit.layer;
-            shading.ambient = lit.ambient;
-            shading.to_lights = lit.to_lights;
+            if (mode != render::LightMode::Unshaded) {
+                shading.light_mask = static_cast<std::uint32_t>(std::max(light_mask, 0));
+                shading.z_index = z_index;
+                shading.layer = lit.layer;
+                shading.ambient = lit.ambient;
+                shading.to_lights = lit.to_lights;
+            }
         }
         return shading;
     };
@@ -4451,6 +4644,9 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     });
     for (Item& item : items) {
         item.material.transform = matrices[item.canvas];
+    }
+    if (contents == nullptr) {
+        coalesce_items(items, vertices, reflections);
     }
 
     CollisionShapes shapes;

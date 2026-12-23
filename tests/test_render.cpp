@@ -1966,3 +1966,48 @@ TEST_CASE("hardware scissor validates, culls, batches, clamps, and matches acros
         device->destroy_texture(target.value());
     }
 }
+
+TEST_CASE("Shading z_index is ignored for Unshaded batching and preserved for Lit draws") {
+    const auto device = slash::render::create_null_device();
+    REQUIRE(device != nullptr);
+    auto target = device->create_texture(
+        {.width = 32, .height = 32, .filter = Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    const auto quad = rect(0.0F, 0.0F, 8.0F, 8.0F, {255, 255, 255, 255});
+
+    REQUIRE(device
+                ->begin_frame({.target = target.value(),
+                               .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                               .view = pixel_projection(32.0F, 32.0F)})
+                .value());
+    const std::uint64_t draws_before = device->stats().draws;
+
+    slash::render::Material unshaded_a;
+    unshaded_a.shading.mode = slash::render::LightMode::Unshaded;
+    unshaded_a.shading.z_index = 0;
+    slash::render::Material unshaded_b = unshaded_a;
+    unshaded_b.shading.z_index = 5;
+    unshaded_b.shading.light_mask = 7;
+    unshaded_b.shading.layer = 3;
+    CHECK(unshaded_a == unshaded_b);
+    REQUIRE(device->draw(TextureId::None, quad, unshaded_a).ok());
+    REQUIRE(device->draw(TextureId::None, quad, unshaded_b).ok());
+    CHECK(device->stats().draws - draws_before == 1);
+
+    slash::render::Material lit_a;
+    lit_a.shading.mode = slash::render::LightMode::Normal;
+    lit_a.shading.z_index = 0;
+    slash::render::Material lit_b = lit_a;
+    lit_b.shading.z_index = 5;
+    CHECK(lit_a != lit_b);
+    REQUIRE(device->draw(TextureId::None, quad, lit_a).ok());
+    REQUIRE(device->draw(TextureId::None, quad, lit_b).ok());
+    CHECK(device->stats().draws - draws_before == 3);
+
+    slash::render::Material normal_a = unshaded_a;
+    normal_a.shading.normal_map = target.value();
+    CHECK(normal_a != unshaded_a);
+
+    REQUIRE(device->end_frame().ok());
+    device->destroy_texture(target.value());
+}

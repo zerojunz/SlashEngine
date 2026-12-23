@@ -216,7 +216,18 @@ struct Shading {
     TextureId specular_map = TextureId::None;
     std::array<float, 4> specular{1.0F, 1.0F, 1.0F, 1.0F};
 
-    bool operator==(const Shading&) const = default;
+    bool operator==(const Shading& other) const noexcept {
+        if (mode != other.mode) {
+            return false;
+        }
+        if (mode == LightMode::Unshaded) {
+            return normal_map == other.normal_map && specular_map == other.specular_map;
+        }
+        return light_mask == other.light_mask && z_index == other.z_index && layer == other.layer &&
+               ambient == other.ambient && to_lights == other.to_lights &&
+               normal_map == other.normal_map && specular_map == other.specular_map &&
+               specular == other.specular;
+    }
 };
 
 struct DistanceField {
