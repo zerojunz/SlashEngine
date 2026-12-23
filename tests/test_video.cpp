@@ -4862,3 +4862,178 @@ TEST_CASE("video: YUV GPU conversion matches video::to_rgba directly across form
         }
     }
 }
+
+#ifdef SLASH_VIDEO_TEST_HOOKS
+TEST_CASE("video: explicit seek clears stale displayed frame while worker is gated (M1)") {
+    struct SeekGate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::atomic<int> calls{0};
+        bool gated_entered = false;
+        bool released = false;
+
+        void on_worker() {
+            const int n = calls.fetch_add(1, std::memory_order_acq_rel);
+            if (n == 0) {
+                return;
+            }
+            std::unique_lock<std::mutex> lock(mutex);
+            gated_entered = true;
+            cv.notify_all();
+            cv.wait_for(lock, std::chrono::seconds(2), [&] { return released; });
+        }
+
+        void wait_entered() {
+            std::unique_lock<std::mutex> lock(mutex);
+            cv.wait_for(lock, std::chrono::seconds(2), [&] { return gated_entered; });
+        }
+
+        void release() {
+            {
+                const std::lock_guard<std::mutex> lock(mutex);
+                released = true;
+            }
+            cv.notify_all();
+        }
+    } gate;
+
+    const video::detail::WorkerInFlightHook hook{
+        .fn = [](void* ctx) { static_cast<SeekGate*>(ctx)->on_worker(); },
+        .ctx = &gate,
+    };
+    struct HookGuard {
+        SeekGate& g;
+        ~HookGuard() noexcept {
+            g.release();
+            video::detail::set_worker_in_flight_hook_for_testing(nullptr);
+        }
+    } const hook_guard{gate};
+    video::detail::set_worker_in_flight_hook_for_testing(&hook);
+
+    const render::Image red = image_of(16, 16, [](std::uint32_t, std::uint32_t) {
+        return std::array<std::uint8_t, 3>{255, 0, 0};
+    });
+    const render::Image blue = image_of(16, 16, [](std::uint32_t, std::uint32_t) {
+        return std::array<std::uint8_t, 3>{0, 0, 255};
+    });
+    const std::array<render::Image, 2> frames{red, blue};
+    auto encoded = video::encode_ivf(frames, 1, 1);
+    REQUIRE_MESSAGE(encoded.ok(), (encoded.ok() ? "" : encoded.error().message));
+
+    struct MemoryFiles {
+        std::map<std::string, std::string> files;
+
+        void write(std::string name, std::string bytes) {
+            files[std::move(name)] = std::move(bytes);
+        }
+        [[nodiscard]] asset::FileSource source() const {
+            return {.read = [this](std::string_view name) -> Result<std::string> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return make_error(ErrorCode::NotFound, "missing file");
+                        }
+                        return it->second;
+                    },
+                    .stamp = [this](std::string_view name) -> std::optional<asset::FileStamp> {
+                        const auto it = files.find(std::string(name));
+                        if (it == files.end()) {
+                            return std::nullopt;
+                        }
+                        return asset::FileStamp{
+                            .modified = 1,
+                            .size = it->second.size(),
+                        };
+                    },
+                    .open = {}};
+        }
+    } files;
+    files.write("seek.ivf", std::string(reinterpret_cast<const char*>(encoded.value().data()),
+                                        encoded.value().size()));
+    asset::Assets assets(files.source());
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    world::World world(components);
+    video::install(world, assets);
+    video::set_real_time(world, true);
+    struct RtGuard {
+        world::World& w;
+        ~RtGuard() { video::set_real_time(w, false); }
+    } const rt_guard{world};
+
+    const auto created = world.create("tv");
+    REQUIRE(created.ok());
+    auto& video_comp = world.ecs().emplace<world::Video>(created.value());
+    video_comp.stream = "seek.ivf";
+    video_comp.autoplay = true;
+    auto& tr = world.ecs().emplace<world::Transform2D>(created.value());
+    tr.position = {8.0F, 8.0F};
+    auto& sp = world.ecs().emplace<world::Sprite2D>(created.value());
+    sp.texture = "video:tv";
+    sp.filter = "nearest";
+
+    auto device = render::create_software_device();
+    auto target = device->create_texture(
+        {.width = 16, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, assets);
+    canvas::CanvasOptions opts;
+    opts.target = target.value();
+    opts.texture_filter = render::Filter::Nearest;
+    opts.clear = {.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F};
+
+    video::Shown s0;
+    for (int i = 0; i < 100; ++i) {
+        world.step(0.02);
+        s0 = video::shown(world, "tv", false);
+        if (s0.has_frame()) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(s0.has_frame());
+    CHECK(s0.frame == 0);
+    REQUIRE(renderer.draw(world, opts).ok());
+    auto img0 = device->read_texture(target.value());
+    REQUIRE(img0.ok());
+    const std::size_t center = ((8U * 16U) + 8U) * 4U;
+    CHECK(img0.value().pixels[center + 0] > 200);
+    CHECK(img0.value().pixels[center + 2] < 50);
+
+    gate.wait_entered();
+    world.step(1.20);
+    const video::Shown held = video::shown(world, "tv", false);
+    CHECK(held.has_frame());
+    CHECK(held.frame == 0);
+
+    world.ecs().get<world::Video>(created.value()).stream_position = 1.250;
+    world.step(0.02);
+    const video::Shown pending = video::shown(world, "tv", false);
+    CHECK_FALSE(pending.has_frame());
+    REQUIRE(renderer.draw(world, opts).ok());
+    auto img_pending = device->read_texture(target.value());
+    REQUIRE(img_pending.ok());
+    CHECK(img_pending.value().pixels[center + 3] == 0);
+
+    world.step(0.02);
+    CHECK_FALSE(video::shown(world, "tv", false).has_frame());
+
+    gate.release();
+    video::Shown s1;
+    for (int i = 0; i < 200; ++i) {
+        world.step(0.02);
+        s1 = video::shown(world, "tv", false);
+        if (s1.has_frame() && s1.frame == 1) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(s1.has_frame());
+    CHECK(s1.frame == 1);
+    REQUIRE(renderer.draw(world, opts).ok());
+    auto img1 = device->read_texture(target.value());
+    REQUIRE(img1.ok());
+    CHECK(img1.value().pixels[center + 2] > 200);
+    CHECK(img1.value().pixels[center + 0] < 50);
+    device->destroy_texture(target.value());
+}
+#endif

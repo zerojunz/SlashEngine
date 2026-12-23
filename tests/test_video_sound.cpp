@@ -2300,3 +2300,88 @@ TEST_CASE("video: forced starvation holds position, resumes samples, and complet
     REQUIRE(srv->unbind_consumer(token));
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("video: live audio clock sync works regardless of audio and video install order (I2)") {
+    const std::string root = "video_sound_clock_order_project";
+    std::filesystem::remove_all(root);
+    struct DirGuard {
+        std::string path;
+        ~DirGuard() { std::filesystem::remove_all(path); }
+    } const dir_guard{root};
+    REQUIRE(platform::create_directories(root).ok());
+    const std::vector<render::Image> frames{flat({255, 0, 0}), flat({0, 0, 255})};
+    const video::PcmAudio tone = tone_in(2, 0, 2 * 48000, 440.0, 8000.0);
+    auto opus = video::encode_opus(tone, 64000);
+    REQUIRE(opus);
+    const auto webm = video::encode_matroska(frames, 1, 1, nullptr, &opus.value());
+    REQUIRE(webm);
+    REQUIRE(platform::write_file(root + "/clock.webm",
+                                 std::string(webm.value().begin(), webm.value().end()))
+                .ok());
+
+    for (const bool video_first : {true, false}) {
+        CAPTURE(video_first);
+        world::ComponentRegistry components;
+        world::register_builtin_components(components);
+        asset::Assets assets(asset::folder_source(root));
+        world::World world(components);
+        if (video_first) {
+            video::install(world, assets);
+            audio::install(world, assets);
+        } else {
+            audio::install(world, assets);
+            video::install(world, assets);
+        }
+        audio::Server* srv = audio::server(world);
+        REQUIRE(srv != nullptr);
+        const std::uint64_t token = srv->bind_consumer();
+        REQUIRE(token != 0U);
+        struct UnbindGuard {
+            audio::Server* s = nullptr;
+            std::uint64_t t = 0;
+            world::World* w = nullptr;
+            ~UnbindGuard() {
+                video::set_real_time(*w, false);
+                static_cast<void>(s->unbind_consumer(t));
+            }
+        } const unbind_guard{srv, token, &world};
+
+        video::set_real_time(world, true);
+        const auto created = world.create("tv");
+        REQUIRE(created);
+        auto& video_comp = world.ecs().emplace<world::Video>(created.value());
+        video_comp.stream = "clock.webm";
+        video_comp.autoplay = true;
+        world.step(0.02);
+
+        std::vector<audio::Frame> chunk(static_cast<std::size_t>(audio::Server::kMixStep));
+        for (int i = 0; i < 20; ++i) {
+            srv->pump_streams();
+            const auto res = srv->mix_realtime_chunk(token, chunk, audio::Server::kMixStep);
+            REQUIRE(res.frames == static_cast<std::size_t>(audio::Server::kMixStep));
+        }
+        srv->pump_events();
+        world.step(0.02);
+
+        double audio_pos = -1.0;
+        for (const audio::PlayerInfo& info : audio::players(world)) {
+            if (info.id == "tv") {
+                audio_pos = info.position;
+                REQUIRE(info.voices == 1);
+            }
+        }
+        REQUIRE(audio_pos > 0.15);
+        const double video_pos = world.ecs().get<world::Video>(created.value()).stream_position;
+        CHECK(video_pos == doctest::Approx(audio_pos).epsilon(1e-6));
+
+        world.ecs().get<world::Video>(created.value()).stream_position = 1.250;
+        world.step(0.02);
+        CHECK(world.ecs().get<world::Video>(created.value()).stream_position ==
+              doctest::Approx(1.250).epsilon(1e-6));
+
+        video::set_audio_clock(world, {});
+        world.step(0.02);
+        CHECK(world.ecs().get<world::Video>(created.value()).stream_position ==
+              doctest::Approx(1.270).epsilon(1e-6));
+    }
+}

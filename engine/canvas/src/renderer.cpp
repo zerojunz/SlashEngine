@@ -2821,7 +2821,7 @@ CanvasRenderer::texture(const std::string& path, render::Filter filter, bool mip
                 entry.id = made.value();
             }
             const render::YuvUpload upload = yuv_upload_of(*shown.yuv, filter);
-            Result<void> converted =
+            const Result<void> converted =
                 wants_direct_rt ? device_->convert_yuv_to_rgba(upload, entry.id)
                                 : device_->convert_yuv_to_sampled(upload, entry.id, key_mode);
             if (!converted) {
@@ -4278,10 +4278,7 @@ UiScissorConfig compute_ui_scissor_config(const CanvasOptions& options,
 
 }
 
-Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions& options) {
-    SLASH_PROFILE_ZONE("CanvasRenderer::draw");
-    const bool world_changed = world_ != &world;
-    world_ = &world;
+void CanvasRenderer::prune_orphaned_video_textures(const world::World& world, bool world_changed) {
     for (auto drop = textures_.begin(); drop != textures_.end();) {
         if (drop->first.path.starts_with(video::kTexturePrefix)) {
             const std::string_view entity_id =
@@ -4298,6 +4295,13 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         }
         ++drop;
     }
+}
+
+Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions& options) {
+    SLASH_PROFILE_ZONE("CanvasRenderer::draw");
+    const bool world_changed = world_ != &world;
+    world_ = &world;
+    prune_orphaned_video_textures(world, world_changed);
     std::vector<ParticleJob> particle_jobs;
     std::vector<Item> items;
     std::vector<render::Vertex2D> vertices;
@@ -4959,6 +4963,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         const Vec4 tint{
             layer.tint.x * from_parents.modulate.x, layer.tint.y * from_parents.modulate.y,
             layer.tint.z * from_parents.modulate.z, layer.tint.w * from_parents.modulate.w};
+        const int layer_light_layers = layer.light_layers;
         std::vector<std::optional<render::Material>> source_materials(cached.source_ptrs.size());
         const auto material_of = [&](std::uint32_t src_idx) -> const render::Material& {
             std::optional<render::Material>& slot_mat = source_materials[src_idx];
@@ -4968,7 +4973,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
             const AtlasSource& source = *cached.source_ptrs[src_idx];
             render::Material made;
             render::Shading& shading = made.shading;
-            shading = shading_for(render::LightMode::Normal, layer.light_layers, z, canvas);
+            shading = shading_for(render::LightMode::Normal, layer_light_layers, z, canvas);
             if (shading.mode != render::LightMode::Unshaded) {
                 for (const auto& [path, slot] :
                      {std::pair{&source.normal_texture, &shading.normal_map},

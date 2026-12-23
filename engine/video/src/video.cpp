@@ -1085,6 +1085,10 @@ struct Player {
     bool fresh = false;
 };
 
+struct AudioClockSlot {
+    AudioClockFn fn;
+};
+
 struct VideoSystem {
     asset::Assets* assets = nullptr;
     bool real_time = false;
@@ -1093,6 +1097,13 @@ struct VideoSystem {
     std::map<std::string, Player, std::less<>> players;
 
     ~VideoSystem() { stop_all_workers(); }
+
+    static void clear_displayed_frame(Player& player) noexcept {
+        player.frame = kNoFrame;
+        player.yuv.clear();
+        player.image.pixels.clear();
+        player.image_version = 0;
+    }
 
     void stop_all_workers() {
         for (auto& [key, player] : players) {
@@ -1284,8 +1295,13 @@ struct VideoSystem {
                                     player.frame = index;
                                     ++player.version;
                                     player.error.clear();
-                                } else if (status == DecodePool::TakeStatus::Error) {
-                                    player.error = std::move(error);
+                                } else {
+                                    if (status == DecodePool::TakeStatus::Error) {
+                                        player.error = std::move(error);
+                                    }
+                                    if (user_seeked) {
+                                        clear_displayed_frame(player);
+                                    }
                                 }
                             }
                         } else {
@@ -1295,6 +1311,9 @@ struct VideoSystem {
                                         player.decoder.decode_yuv(*player.file, index, player.yuv);
                                     !decoded) {
                                     player.error = decoded.error().message;
+                                    if (user_seeked) {
+                                        clear_displayed_frame(player);
+                                    }
                                 } else {
                                     player.frame = index;
                                     ++player.version;
@@ -1317,8 +1336,13 @@ struct VideoSystem {
                                 player.frame = out_frame;
                                 ++player.version;
                                 player.error.clear();
-                            } else if (status == DecodePool::TakeStatus::Error) {
-                                player.error = std::move(error);
+                            } else {
+                                if (status == DecodePool::TakeStatus::Error) {
+                                    player.error = std::move(error);
+                                }
+                                if (user_seeked) {
+                                    clear_displayed_frame(player);
+                                }
                             }
                         } else {
                             detach_queue(player);
@@ -1328,6 +1352,9 @@ struct VideoSystem {
                                         player.decoder.decode_yuv(*player.file, index, player.yuv);
                                     !decoded) {
                                     player.error = decoded.error().message;
+                                    if (user_seeked) {
+                                        clear_displayed_frame(player);
+                                    }
                                 } else {
                                     player.frame = index;
                                     ++player.version;
@@ -1347,6 +1374,9 @@ struct VideoSystem {
                                 player.decoder.decode_yuv(*player.file, index, player.yuv);
                             !decoded) {
                             player.error = decoded.error().message;
+                            if (user_seeked) {
+                                clear_displayed_frame(player);
+                            }
                         } else {
                             player.frame = index;
                             ++player.version;
@@ -1472,6 +1502,9 @@ void install(world::World& world, asset::Assets& assets) {
     }
     auto system = std::make_shared<VideoSystem>();
     system->assets = &assets;
+    if (const auto* slot = world.ecs().ctx().find<AudioClockSlot>(); slot != nullptr) {
+        system->audio_clock = slot->fn;
+    }
     world.ecs().ctx().emplace<std::shared_ptr<VideoSystem>>(system);
     world.add_reset([system](world::World& /*world*/) { system->reset(); });
     world.add_memory_source("video",
@@ -1505,6 +1538,15 @@ bool real_time(const world::World& world) {
 }
 
 void set_audio_clock(world::World& world, AudioClockFn fn) {
+    if (fn) {
+        if (auto* slot = world.ecs().ctx().find<AudioClockSlot>(); slot != nullptr) {
+            slot->fn = fn;
+        } else {
+            world.ecs().ctx().emplace<AudioClockSlot>(AudioClockSlot{fn});
+        }
+    } else {
+        world.ecs().ctx().erase<AudioClockSlot>();
+    }
     if (VideoSystem* system = mutable_system_of(world); system != nullptr) {
         system->audio_clock = std::move(fn);
     }

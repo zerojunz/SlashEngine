@@ -1298,15 +1298,17 @@ private:
                 integer_pcm_ ? static_cast<void*>(ints_.data()) : floats_.data(),
                 static_cast<ma_uint64>(want), got);
             if (integer_pcm_) {
-                for (ma_uint64 k = 0; k < got; ++k) {
-                    Frame& frame = out[done + static_cast<int>(k)];
+                const auto frames_got = static_cast<std::size_t>(got);
+                for (std::size_t k = 0; k < frames_got; ++k) {
+                    Frame& frame = out[static_cast<std::size_t>(done) + k];
                     frame.left = static_cast<float>(ints_[stereo ? k * 2 : k]) * kIntegerScale;
                     frame.right =
                         stereo ? static_cast<float>(ints_[k * 2 + 1]) * kIntegerScale : frame.left;
                 }
             } else {
-                for (ma_uint64 k = 0; k < got; ++k) {
-                    Frame& frame = out[done + static_cast<int>(k)];
+                const auto frames_got = static_cast<std::size_t>(got);
+                for (std::size_t k = 0; k < frames_got; ++k) {
+                    Frame& frame = out[static_cast<std::size_t>(done) + k];
                     frame.left = floats_[stereo ? k * 2 : k];
                     frame.right = stereo ? floats_[k * 2 + 1] : frame.left;
                 }

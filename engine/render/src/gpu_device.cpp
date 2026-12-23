@@ -903,7 +903,7 @@ public:
         for (const auto& [format, pipeline] : yuv_pipelines_) {
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
-        for (YuvPlane& plane : yuv_planes_) {
+        for (const YuvPlane& plane : yuv_planes_) {
             if (plane.texture != nullptr) {
                 SDL_ReleaseGPUTexture(device_, plane.texture);
             }
@@ -916,7 +916,7 @@ public:
         for (const auto& [format, pipeline] : yuv_mip_pipelines_) {
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
-        for (YuvMipScratch& scratch : yuv_mip_scratch_) {
+        for (const YuvMipScratch& scratch : yuv_mip_scratch_) {
             if (scratch.texture != nullptr) {
                 SDL_ReleaseGPUTexture(device_, scratch.texture);
             }
@@ -1385,9 +1385,9 @@ public:
             std::uint32_t src_h = target_desc.height;
             for (std::uint32_t level = 1U; level < target_levels; ++level) {
                 const auto [dst_w, dst_h] = mip_size(target_desc.width, target_desc.height, level);
-                YuvMipScratch& src_scratch =
+                const YuvMipScratch& src_scratch =
                     level == 1U ? yuv_mip_base_ : yuv_mip_scratch_.at((level - 2U) & 1U);
-                YuvMipScratch& dst_scratch = yuv_mip_scratch_.at((level - 1U) & 1U);
+                const YuvMipScratch& dst_scratch = yuv_mip_scratch_.at((level - 1U) & 1U);
                 const YuvMipUniforms down_uniforms{
                     .dims = {src_w, src_h, dst_w, dst_h},
                     .flags = {static_cast<std::uint32_t>(YuvMipPass::Downsample), mode_flag,

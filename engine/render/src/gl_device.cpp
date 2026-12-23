@@ -563,7 +563,7 @@ public:
                 if (yuv_mip_program_ != 0) {
                     gl_.delete_program(yuv_mip_program_);
                 }
-                for (YuvMipScratch& scratch : yuv_mip_scratch_) {
+                for (const YuvMipScratch& scratch : yuv_mip_scratch_) {
                     if (scratch.fbo != 0) {
                         gl_.delete_framebuffers(1, &scratch.fbo);
                     }
@@ -1047,7 +1047,7 @@ public:
     };
 
     Result<void> ensure_yuv_mip_scratch(YuvMipScratch& scratch, std::uint32_t width,
-                                        std::uint32_t height, GLenum internal) {
+                                        std::uint32_t height, GLenum internal) const {
         const bool same_format = scratch.format == internal;
         if (scratch.texture != 0 && scratch.fbo != 0 && same_format && scratch.width >= width &&
             scratch.height >= height) {

@@ -27,7 +27,7 @@ struct YuvMipUniforms {
 
 static_assert(sizeof(YuvMipUniforms) == 32);
 
-enum class YuvMipPass : std::uint32_t {
+enum class YuvMipPass : std::uint8_t {
     Downsample = 0U,
     Publish = 1U,
 };
@@ -57,7 +57,6 @@ struct YuvPlaneSize {
 [[nodiscard]] YuvUniforms yuv_uniforms(const YuvUpload& yuv, bool to_linear = false) noexcept;
 void pack_yuv_plane(const void* plane, std::ptrdiff_t stride, std::uint32_t width,
                     std::uint32_t height, std::size_t bpp, std::vector<std::uint8_t>& out);
-void yuv_to_rgba_cpu(const YuvUpload& yuv, Image& out);
 [[nodiscard]] Result<std::vector<std::uint8_t>>
 yuv_to_sampled_cpu_chain(const YuvUpload& yuv, const TextureDesc& target_desc,
                          bool require_render_target, std::optional<MipMode> mip_mode);

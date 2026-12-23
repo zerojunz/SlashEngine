@@ -158,7 +158,7 @@ YuvUniforms yuv_uniforms(const YuvUpload& yuv, bool to_linear) noexcept {
     const auto max = static_cast<double>((1 << yuv.bits) - 1);
     const double sample_scale = yuv.bits > 8 ? 65535.0 : 255.0;
     const double y_offset = yuv.full_range ? 0.0 : static_cast<double>(16 << extra);
-    const double c_offset = static_cast<double>(128 << extra);
+    const auto c_offset = static_cast<double>(128 << extra);
     const double a_y = yuv.full_range ? (1.0 / max) : (1.0 / static_cast<double>(219 << extra));
     const double a_c = yuv.full_range ? (1.0 / max) : (1.0 / static_cast<double>(224 << extra));
     const double ky_s = sample_scale * a_y;
