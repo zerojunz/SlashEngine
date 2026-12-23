@@ -6,7 +6,7 @@ namespace slash::render::detail {
 
 bool uses_material_shader(const Material& material) {
     return !material.program.code.empty() || material.shading.mode != LightMode::Unshaded ||
-           material.field.pixel_range != 0.0F;
+           material.field.pixel_range != 0.0F || material.coverage;
 }
 
 ProgramUniforms program_uniforms(const Material& material, const std::array<float, 4>& texel) {
@@ -21,7 +21,8 @@ ProgramUniforms program_uniforms(const Material& material, const std::array<floa
                         (shading.normal_map != TextureId::None ? 1 : 0) |
                             (shading.specular_map != TextureId::None ? 2 : 0)};
     uniforms.specular = shading.specular;
-    uniforms.field = {material.field.pixel_range, material.field.outline, 0.0F, 0.0F};
+    uniforms.field = {material.field.pixel_range, material.field.outline,
+                      material.coverage ? 1.0F : 0.0F, 0.0F};
     uniforms.layer = {shading.layer, 0, 0, 0};
     uniforms.ambient = shading.ambient;
     const std::array<float, 6> to_lights =

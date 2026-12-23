@@ -562,6 +562,11 @@ public:
     slash::Result<void> update_texture(Id texture, std::span<const std::uint8_t> texels) override {
         return inner_->update_texture(texture, texels);
     }
+    slash::Result<void> update_texture_region(Id texture, std::uint32_t x, std::uint32_t y,
+                                              std::uint32_t width, std::uint32_t height,
+                                              std::span<const std::uint8_t> texels) override {
+        return inner_->update_texture_region(texture, x, y, width, height, texels);
+    }
     void destroy_texture(Id texture) override { inner_->destroy_texture(texture); }
     slash::Result<render::ShaderId> create_shader(const render::CompiledShader& shader) override {
         return inner_->create_shader(shader);

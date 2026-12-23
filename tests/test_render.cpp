@@ -5,6 +5,9 @@
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
 #include "slash/render/material.hpp"
+#ifndef __EMSCRIPTEN__
+#include "slash/shader_compiler/shader_compiler.hpp"
+#endif
 
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_video.h>
@@ -38,6 +41,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -63,6 +67,7 @@ using slash::render::operand;
 using slash::render::pixel_projection;
 using slash::render::RenderDevice;
 using slash::render::TextureDesc;
+using slash::render::TextureFormat;
 using slash::render::TextureId;
 using slash::render::Vertex2D;
 using slash::render::VsyncMode;
@@ -203,10 +208,83 @@ void check_refusals(RenderDevice& device) {
     material.textures[1].texture = target.value();
     CHECK(error_of(device.draw(TextureId::None, rect(0, 0, 1, 1), material)) ==
           "texture 2 is this frame's target, so it can't be drawn with until the frame ends");
+    Material bad_coverage;
+    bad_coverage.coverage = true;
+    bad_coverage.field.pixel_range = 4.0F;
+    CHECK(error_of(device.draw(TextureId::None, rect(0, 0, 1, 1), bad_coverage)) ==
+          "a coverage material can't draw a distance field too");
+    bad_coverage.field.pixel_range = 0.0F;
+    bad_coverage.program.code = {instruction(Op::Mov, 0, operand(1))};
+    CHECK(error_of(device.draw(TextureId::None, rect(0, 0, 1, 1), bad_coverage)) ==
+          "a material with a program can't use coverage sampling");
+    Material too_many_constants;
+    too_many_constants.coverage = true;
+    too_many_constants.program.constants.assign(33, {});
+    CHECK(error_of(device.draw(TextureId::None, rect(0, 0, 1, 1), too_many_constants)) ==
+          "a material program has at most 32 constants, not 33");
+    too_many_constants.program.constants.assign(32, {});
+    CHECK(device.draw(TextureId::None, rect(0, 0, 1, 1), too_many_constants).ok());
+#ifndef __EMSCRIPTEN__
+    const auto compiled_canvas = slash::shader_compiler::compile({
+        .path = "coverage_check.hlsl",
+        .code = "float4 fragment() { return float4(1.0, 1.0, 1.0, 1.0); }",
+        .type = slash::render::ShaderType::Canvas,
+        .params = {},
+    });
+    REQUIRE_MESSAGE(compiled_canvas.ok(),
+                    (compiled_canvas.ok() ? "" : compiled_canvas.error().message));
+    auto shader_id = device.create_shader(compiled_canvas.value());
+    REQUIRE(shader_id.ok());
+    Material shader_coverage;
+    shader_coverage.shader = shader_id.value();
+    shader_coverage.coverage = true;
+    CHECK(error_of(device.draw(TextureId::None, rect(0, 0, 1, 1), shader_coverage)) ==
+          "a material with a shader can't use coverage sampling");
+    device.destroy_shader(shader_id.value());
+#endif
     CHECK(device.end_frame().ok());
 
     CHECK(error_of(device.update_texture(plain.value(), short_pixels)) ==
           "a 2x2 texture takes 16 bytes of RGBA, not 15");
+    CHECK(error_of(device.update_texture_region(static_cast<TextureId>(99), 0, 0, 1, 1,
+                                                std::vector<std::uint8_t>(4))) == "no texture 99");
+    CHECK(error_of(device.update_texture_region(plain.value(), 0, 0, 0, 1, {})) ==
+          "a texture region is at least 1x1, not 0x1");
+    CHECK(error_of(device.update_texture_region(plain.value(), 0, 0, 1, 0, {})) ==
+          "a texture region is at least 1x1, not 1x0");
+    CHECK(error_of(device.update_texture_region(plain.value(), 2, 0, 1, 1,
+                                                std::vector<std::uint8_t>(4))) ==
+          "region 2,0 1x1 is outside the 2x2 texture");
+    CHECK(error_of(device.update_texture_region(plain.value(),
+                                                std::numeric_limits<std::uint32_t>::max(), 0, 2, 1,
+                                                std::vector<std::uint8_t>(8))) ==
+          "region 4294967295,0 2x1 is outside the 2x2 texture");
+    CHECK(error_of(device.update_texture_region(plain.value(), 0, 0, 2, 2, short_pixels)) ==
+          "a 2x2 region takes 16 bytes of RGBA, not 15");
+    auto bc7_tex = device.create_texture({.width = 4, .height = 4, .format = TextureFormat::Bc7},
+                                         std::vector<std::uint8_t>(16));
+    REQUIRE(bc7_tex.ok());
+    CHECK(error_of(device.update_texture_region(bc7_tex.value(), 0, 0, 4, 4,
+                                                std::vector<std::uint8_t>(16))) ==
+          "a bc7 texture can't update a region; upload the whole texture");
+    device.destroy_texture(bc7_tex.value());
+    CHECK(error_of(device.create_texture(
+              {.width = 3, .height = 2, .render_target = true, .format = TextureFormat::R8})) ==
+          "only RGBA8 textures are render targets, not r8 ones");
+    CHECK(error_of(device.create_texture(
+              {.width = 3, .height = 2, .format = TextureFormat::R8, .srgb = true})) ==
+          "sRGB sampling is only supported on sampled RGBA8, BC7 and ASTC 4x4 2D textures");
+    auto r8 = device.create_texture({.width = 3, .height = 2, .format = TextureFormat::R8});
+    REQUIRE(r8.ok());
+    CHECK(error_of(device.update_texture(r8.value(), std::vector<std::uint8_t>(5))) ==
+          "a 3x2 texture takes 6 bytes of single-channel, not 5");
+    CHECK(error_of(
+              device.update_texture_region(r8.value(), 0, 0, 2, 2, std::vector<std::uint8_t>(3))) ==
+          "a 2x2 region takes 4 bytes of single-channel, not 3");
+    CHECK(error_of(
+              device.update_texture_region(r8.value(), 0, 2, 1, 1, std::vector<std::uint8_t>(1))) ==
+          "region 0,2 1x1 is outside the 3x2 texture");
+    device.destroy_texture(r8.value());
     device.destroy_texture(plain.value());
     CHECK(error_of(device.update_texture(plain.value(), {})) == "no texture 1");
     auto aniso_one = device.create_texture({.width = 4, .height = 4, .max_anisotropy = 1});
@@ -1189,3 +1267,829 @@ TEST_CASE("GPU devices sample lower mip levels on multi-level textures") {
         device->destroy_texture(target2.value());
     }
 }
+
+TEST_CASE("R8 textures create, update odd-width regions, and account bytes identically") {
+    const auto check_odd_r8 = [](RenderDevice& device, std::uint32_t width, std::uint32_t height,
+                                 std::uint32_t rx, std::uint32_t ry, std::uint32_t rw,
+                                 std::uint32_t rh) {
+        std::vector<std::uint8_t> initial(std::size_t{width} * height);
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t x = 0; x < width; ++x) {
+                initial[(std::size_t{y} * width) + x] =
+                    static_cast<std::uint8_t>(((y * 37U) + (x * 23U) + 17U) & 0xFFU);
+            }
+        }
+        const std::uint64_t before_bytes = device.stats().texture_bytes;
+        auto texture = device.create_texture({.width = width,
+                                              .height = height,
+                                              .filter = Filter::Nearest,
+                                              .format = TextureFormat::R8},
+                                             initial);
+        REQUIRE(texture.ok());
+        CHECK(device.stats().texture_bytes - before_bytes == std::uint64_t{width} * height);
+
+        auto target = device.create_texture(
+            {.width = width, .height = height, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        const Frame frame{
+            .clear = {0.0F, 0.0F, 0.0F, 0.0F},
+            .view = pixel_projection(static_cast<float>(width), static_cast<float>(height))};
+        const Image first = render(
+            device, target.value(), frame,
+            {{texture.value(), rect(0, 0, static_cast<float>(width), static_cast<float>(height))}});
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t x = 0; x < width; ++x) {
+                const std::uint8_t v = initial[(std::size_t{y} * width) + x];
+                CHECK(pixel_is(first, x, y, {v, 0, 0, 255}).empty());
+            }
+        }
+
+        std::vector<std::uint8_t> patch(std::size_t{rw} * rh);
+        std::vector<std::uint8_t> expected = initial;
+        for (std::uint32_t py = 0; py < rh; ++py) {
+            for (std::uint32_t px = 0; px < rw; ++px) {
+                const auto v = static_cast<std::uint8_t>((250U - (py * 40U) - (px * 31U)) & 0xFFU);
+                patch[(std::size_t{py} * rw) + px] = v;
+                expected[(std::size_t{ry + py} * width) + (rx + px)] = v;
+            }
+        }
+        const std::uint64_t before_update = device.stats().texture_bytes;
+        REQUIRE(device.update_texture_region(texture.value(), rx, ry, rw, rh, patch).ok());
+        CHECK(device.stats().texture_bytes == before_update);
+
+        const Image second = render(
+            device, target.value(), frame,
+            {{texture.value(), rect(0, 0, static_cast<float>(width), static_cast<float>(height))}});
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t x = 0; x < width; ++x) {
+                const std::uint8_t v = expected[(std::size_t{y} * width) + x];
+                CHECK(pixel_is(second, x, y, {v, 0, 0, 255}).empty());
+            }
+        }
+
+        std::vector<std::uint8_t> replaced(std::size_t{width} * height);
+        for (std::size_t i = 0; i < replaced.size(); ++i) {
+            replaced[i] = static_cast<std::uint8_t>((i * 41U + 9U) & 0xFFU);
+        }
+        REQUIRE(device.update_texture(texture.value(), replaced).ok());
+        const Image third = render(
+            device, target.value(), frame,
+            {{texture.value(), rect(0, 0, static_cast<float>(width), static_cast<float>(height))}});
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t x = 0; x < width; ++x) {
+                const std::uint8_t v = replaced[(std::size_t{y} * width) + x];
+                CHECK(pixel_is(third, x, y, {v, 0, 0, 255}).empty());
+            }
+        }
+
+        device.destroy_texture(target.value());
+        device.destroy_texture(texture.value());
+    };
+
+    for (const auto& device : drawing_devices()) {
+        CAPTURE(slash::render::backend_name(device->backend()));
+        CHECK(device->supports(TextureFormat::R8));
+        check_odd_r8(*device, 5, 3, 1, 1, 3, 1);
+        check_odd_r8(*device, 7, 5, 2, 1, 3, 3);
+
+        auto empty_r8 = device->create_texture(
+            {.width = 3, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::R8});
+        REQUIRE(empty_r8.ok());
+        auto target = device->create_texture(
+            {.width = 3, .height = 2, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        const Image cleared =
+            render(*device, target.value(),
+                   {.clear = {0.0F, 0.0F, 0.0F, 0.0F}, .view = pixel_projection(3.0F, 2.0F)},
+                   {{empty_r8.value(), rect(0, 0, 3, 2)}});
+        for (std::uint32_t y = 0; y < 2; ++y) {
+            for (std::uint32_t x = 0; x < 3; ++x) {
+                CHECK(pixel_is(cleared, x, y, {0, 0, 0, 255}).empty());
+            }
+        }
+        device->destroy_texture(target.value());
+        device->destroy_texture(empty_r8.value());
+    }
+}
+
+TEST_CASE("R8 coverage sampling matches RGBA8 alpha masks on every drawing device") {
+    constexpr std::uint32_t kW = 5;
+    constexpr std::uint32_t kH = 3;
+    const std::vector<std::uint8_t> cov{
+        0, 64, 128, 191, 255, 255, 191, 128, 64, 0, 32, 96, 160, 224, 255,
+    };
+    std::vector<std::uint8_t> rgba;
+    rgba.reserve(cov.size() * 4);
+    for (const std::uint8_t a : cov) {
+        rgba.insert(rgba.end(), {255, 255, 255, a});
+    }
+    const Rgba tint{200, 100, 50, 180};
+    const Color bg{.r = 20.0F / 255.0F, .g = 40.0F / 255.0F, .b = 60.0F / 255.0F, .a = 1.0F};
+
+    for (const auto& device : drawing_devices()) {
+        CAPTURE(slash::render::backend_name(device->backend()));
+        auto r8 = device->create_texture(
+            {.width = kW, .height = kH, .filter = Filter::Nearest, .format = TextureFormat::R8},
+            cov);
+        REQUIRE(r8.ok());
+        auto mask = device->create_texture(
+            {.width = kW, .height = kH, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            rgba);
+        REQUIRE(mask.ok());
+        auto target_r8 = device->create_texture(
+            {.width = kW, .height = kH, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target_r8.ok());
+        auto target_rgba = device->create_texture(
+            {.width = kW, .height = kH, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target_rgba.ok());
+
+        const Frame frame{.clear = bg,
+                          .view = pixel_projection(static_cast<float>(kW), static_cast<float>(kH))};
+        const std::vector<Vertex2D> quad =
+            rect(0, 0, static_cast<float>(kW), static_cast<float>(kH), tint);
+
+        Material coverage_mat;
+        coverage_mat.coverage = true;
+        Frame r8_frame = frame;
+        r8_frame.target = target_r8.value();
+        REQUIRE(device->begin_frame(r8_frame).ok());
+        REQUIRE(device->draw(r8.value(), quad, coverage_mat).ok());
+        REQUIRE(device->end_frame().ok());
+        auto img_r8 = device->read_texture(target_r8.value());
+        REQUIRE(img_r8.ok());
+
+        Frame rgba_frame = frame;
+        rgba_frame.target = target_rgba.value();
+        REQUIRE(device->begin_frame(rgba_frame).ok());
+        REQUIRE(device->draw(mask.value(), quad, Material{}).ok());
+        REQUIRE(device->end_frame().ok());
+        auto img_rgba = device->read_texture(target_rgba.value());
+        REQUIRE(img_rgba.ok());
+
+        for (std::uint32_t y = 0; y < kH; ++y) {
+            for (std::uint32_t x = 0; x < kW; ++x) {
+                const std::size_t at = ((std::size_t{y} * kW) + x) * 4;
+                const Rgba expected{img_rgba.value().pixels[at], img_rgba.value().pixels[at + 1],
+                                    img_rgba.value().pixels[at + 2],
+                                    img_rgba.value().pixels[at + 3]};
+                CHECK(pixel_is(img_r8.value(), x, y, expected).empty());
+            }
+        }
+
+        const std::uint64_t draws_before = device->stats().draws;
+        REQUIRE(device->begin_frame(r8_frame).ok());
+        REQUIRE(device->draw(r8.value(), quad, Material{}).ok());
+        REQUIRE(device->draw(r8.value(), quad, coverage_mat).ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().draws - draws_before == 2);
+
+        device->destroy_texture(target_rgba.value());
+        device->destroy_texture(target_r8.value());
+        device->destroy_texture(mask.value());
+        device->destroy_texture(r8.value());
+    }
+}
+
+TEST_CASE("update_texture_region updates RGBA8 and RGBA16F sub-rects without touching borders") {
+    const auto pack_half_rgba = [](const std::array<float, 4>& color) {
+        std::array<std::uint8_t, 8> out{};
+        for (std::size_t i = 0; i < 4; ++i) {
+            const std::uint16_t bits = slash::render::float_to_half(color.at(i));
+            out.at(i * 2) = static_cast<std::uint8_t>(bits & 0xFFU);
+            out.at((i * 2) + 1) = static_cast<std::uint8_t>(bits >> 8U);
+        }
+        return out;
+    };
+
+    for (const auto& device : drawing_devices()) {
+        CAPTURE(slash::render::backend_name(device->backend()));
+        auto target = device->create_texture(
+            {.width = 4, .height = 4, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        const Frame frame{.clear = {}, .view = pixel_projection(4.0F, 4.0F)};
+
+        std::vector<std::uint8_t> base_rgba;
+        for (int i = 0; i < 16; ++i) {
+            base_rgba.insert(base_rgba.end(), {10, 20, 30, 255});
+        }
+        auto rgba_tex = device->create_texture(
+            {.width = 4, .height = 4, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            base_rgba);
+        REQUIRE(rgba_tex.ok());
+        const std::vector<std::uint8_t> patch_rgba{
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+        };
+        REQUIRE(device->update_texture_region(rgba_tex.value(), 1, 1, 2, 2, patch_rgba).ok());
+        const Image rgba_out =
+            render(*device, target.value(), frame, {{rgba_tex.value(), rect(0, 0, 4, 4)}});
+        CHECK(pixel_is(rgba_out, 0, 0, {10, 20, 30, 255}).empty());
+        CHECK(pixel_is(rgba_out, 3, 3, {10, 20, 30, 255}).empty());
+        CHECK(pixel_is(rgba_out, 1, 1, {255, 0, 0, 255}).empty());
+        CHECK(pixel_is(rgba_out, 2, 1, {0, 255, 0, 255}).empty());
+        CHECK(pixel_is(rgba_out, 1, 2, {0, 0, 255, 255}).empty());
+        CHECK(pixel_is(rgba_out, 2, 2, {255, 255, 0, 255}).empty());
+        device->destroy_texture(rgba_tex.value());
+
+        const auto base_half = pack_half_rgba({0.0F, 0.25F, 0.5F, 1.0F});
+        std::vector<std::uint8_t> base_f16;
+        for (int i = 0; i < 16; ++i) {
+            base_f16.insert(base_f16.end(), base_half.begin(), base_half.end());
+        }
+        auto f16_tex = device->create_texture(
+            {.width = 4, .height = 4, .filter = Filter::Nearest, .format = TextureFormat::Rgba16F},
+            base_f16);
+        REQUIRE(f16_tex.ok());
+        const auto patch_half = pack_half_rgba({1.0F, 0.0F, 0.5F, 1.0F});
+        std::vector<std::uint8_t> patch_f16;
+        for (int i = 0; i < 4; ++i) {
+            patch_f16.insert(patch_f16.end(), patch_half.begin(), patch_half.end());
+        }
+        REQUIRE(device->update_texture_region(f16_tex.value(), 1, 1, 2, 2, patch_f16).ok());
+        const Image f16_out =
+            render(*device, target.value(), frame, {{f16_tex.value(), rect(0, 0, 4, 4)}});
+        CHECK(pixel_is(f16_out, 0, 0, {0, 64, 128, 255}).empty());
+        CHECK(pixel_is(f16_out, 3, 3, {0, 64, 128, 255}).empty());
+        CHECK(pixel_is(f16_out, 1, 1, {255, 0, 128, 255}).empty());
+        CHECK(pixel_is(f16_out, 2, 2, {255, 0, 128, 255}).empty());
+        device->destroy_texture(f16_tex.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("minified mipmapped R8 coverage matches RGBA8 and region updates keep lower mips") {
+    const auto fill_r8 = [](std::vector<std::uint8_t>& out, std::uint32_t w, std::uint32_t h,
+                            std::uint8_t value) {
+        out.insert(out.end(), std::size_t{w} * h, value);
+    };
+    const auto fill_rgba = [](std::vector<std::uint8_t>& out, std::uint32_t w, std::uint32_t h,
+                              std::array<std::uint8_t, 4> value) {
+        for (std::size_t i = 0; i < std::size_t{w} * h; ++i) {
+            out.insert(out.end(), value.begin(), value.end());
+        }
+    };
+
+    std::vector<std::uint8_t> r8_chain;
+    fill_r8(r8_chain, 8, 8, 255);
+    fill_r8(r8_chain, 4, 4, 128);
+    fill_r8(r8_chain, 2, 2, 0);
+    fill_r8(r8_chain, 1, 1, 64);
+
+    std::vector<std::uint8_t> rgba_chain;
+    fill_rgba(rgba_chain, 8, 8, {255, 255, 255, 255});
+    fill_rgba(rgba_chain, 4, 4, {255, 255, 255, 128});
+    fill_rgba(rgba_chain, 2, 2, {255, 255, 255, 0});
+    fill_rgba(rgba_chain, 1, 1, {255, 255, 255, 64});
+
+    std::vector<std::uint8_t> r8_levels;
+    fill_r8(r8_levels, 8, 8, 255);
+    fill_r8(r8_levels, 4, 4, 128);
+    fill_r8(r8_levels, 2, 2, 64);
+    fill_r8(r8_levels, 1, 1, 32);
+
+    std::vector<std::uint8_t> normal_chain;
+    fill_rgba(normal_chain, 8, 8, {128, 128, 255, 255});
+    fill_rgba(normal_chain, 4, 4, {128, 128, 255, 255});
+    fill_rgba(normal_chain, 2, 2, {192, 128, 210, 255});
+    fill_rgba(normal_chain, 1, 1, {64, 128, 210, 255});
+
+    std::vector<std::uint8_t> spec_chain;
+    fill_rgba(spec_chain, 8, 8, {0, 0, 0, 255});
+    fill_rgba(spec_chain, 4, 4, {128, 128, 128, 255});
+    fill_rgba(spec_chain, 2, 2, {180, 100, 60, 255});
+    fill_rgba(spec_chain, 1, 1, {0, 255, 0, 255});
+
+    std::vector<std::uint8_t> lit_r8_chain;
+    fill_r8(lit_r8_chain, 8, 8, 64);
+    fill_r8(lit_r8_chain, 4, 4, 128);
+    fill_r8(lit_r8_chain, 2, 2, 192);
+    fill_r8(lit_r8_chain, 1, 1, 32);
+
+    std::vector<std::uint8_t> lit_rgba_chain;
+    fill_rgba(lit_rgba_chain, 8, 8, {255, 255, 255, 64});
+    fill_rgba(lit_rgba_chain, 4, 4, {255, 255, 255, 128});
+    fill_rgba(lit_rgba_chain, 2, 2, {255, 255, 255, 192});
+    fill_rgba(lit_rgba_chain, 1, 1, {255, 255, 255, 32});
+
+    std::vector<std::uint8_t> ref_base_mip2;
+    fill_rgba(ref_base_mip2, 2, 2, {255, 255, 255, 192});
+    std::vector<std::uint8_t> ref_base_mip0;
+    fill_rgba(ref_base_mip0, 2, 2, {255, 255, 255, 64});
+    std::vector<std::uint8_t> ref_normal_mip2;
+    fill_rgba(ref_normal_mip2, 2, 2, {192, 128, 210, 255});
+    std::vector<std::uint8_t> ref_normal_mip0;
+    fill_rgba(ref_normal_mip0, 2, 2, {128, 128, 255, 255});
+    std::vector<std::uint8_t> ref_spec_mip2;
+    fill_rgba(ref_spec_mip2, 2, 2, {180, 100, 60, 255});
+    std::vector<std::uint8_t> ref_spec_mip0;
+    fill_rgba(ref_spec_mip0, 2, 2, {0, 0, 0, 255});
+
+    for (const auto& device : drawing_devices()) {
+        CAPTURE(slash::render::backend_name(device->backend()));
+        auto target2 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .render_target = true});
+        auto target8 = device->create_texture(
+            {.width = 8, .height = 8, .filter = Filter::Nearest, .render_target = true});
+        auto r8 = device->create_texture({.width = 8,
+                                          .height = 8,
+                                          .filter = Filter::Nearest,
+                                          .format = TextureFormat::R8,
+                                          .mip_levels = 4},
+                                         r8_chain);
+        auto rgba = device->create_texture({.width = 8,
+                                            .height = 8,
+                                            .filter = Filter::Nearest,
+                                            .format = TextureFormat::Rgba8,
+                                            .mip_levels = 4},
+                                           rgba_chain);
+        REQUIRE(target2.ok());
+        REQUIRE(target8.ok());
+        REQUIRE(r8.ok());
+        REQUIRE(rgba.ok());
+
+        const std::vector<Vertex2D> quad2 = rect(0, 0, 2, 2, {255, 255, 255, 255});
+        Material coverage;
+        coverage.coverage = true;
+
+        Frame frame2{.target = target2.value(),
+                     .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                     .view = pixel_projection(2.0F, 2.0F)};
+        REQUIRE(device->begin_frame(frame2).ok());
+        REQUIRE(device->draw(r8.value(), quad2, coverage).ok());
+        REQUIRE(device->end_frame().ok());
+        auto cov_img = device->read_texture(target2.value());
+        REQUIRE(cov_img.ok());
+
+        REQUIRE(device->begin_frame(frame2).ok());
+        REQUIRE(device->draw(rgba.value(), quad2, Material{}).ok());
+        REQUIRE(device->end_frame().ok());
+        auto ref_img = device->read_texture(target2.value());
+        REQUIRE(ref_img.ok());
+
+        CHECK(pixel_is(cov_img.value(), 0, 0, {0, 0, 0, 255}).empty());
+        CHECK(pixel_is(ref_img.value(), 0, 0, {0, 0, 0, 255}).empty());
+
+        auto lit_r8 = device->create_texture({.width = 8,
+                                              .height = 8,
+                                              .filter = Filter::Nearest,
+                                              .format = TextureFormat::R8,
+                                              .mip_levels = 4},
+                                             lit_r8_chain);
+        auto lit_rgba = device->create_texture({.width = 8,
+                                                .height = 8,
+                                                .filter = Filter::Nearest,
+                                                .format = TextureFormat::Rgba8,
+                                                .mip_levels = 4},
+                                               lit_rgba_chain);
+        auto normal = device->create_texture({.width = 8,
+                                              .height = 8,
+                                              .filter = Filter::Nearest,
+                                              .format = TextureFormat::Rgba8,
+                                              .mip_levels = 4},
+                                             normal_chain);
+        auto spec = device->create_texture({.width = 8,
+                                            .height = 8,
+                                            .filter = Filter::Nearest,
+                                            .format = TextureFormat::Rgba8,
+                                            .mip_levels = 4},
+                                           spec_chain);
+        auto base_mip2 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_base_mip2);
+        auto base_mip0 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_base_mip0);
+        auto normal_mip2 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_normal_mip2);
+        auto normal_mip0 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_normal_mip0);
+        auto spec_mip2 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_spec_mip2);
+        auto spec_mip0 = device->create_texture(
+            {.width = 2, .height = 2, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            ref_spec_mip0);
+        REQUIRE(lit_r8.ok());
+        REQUIRE(lit_rgba.ok());
+        REQUIRE(normal.ok());
+        REQUIRE(spec.ok());
+        REQUIRE(base_mip2.ok());
+        REQUIRE(base_mip0.ok());
+        REQUIRE(normal_mip2.ok());
+        REQUIRE(normal_mip0.ok());
+        REQUIRE(spec_mip2.ok());
+        REQUIRE(spec_mip0.ok());
+
+        slash::render::Light light;
+        light.position = {4.0F, 1.0F};
+        light.height = 1.0F;
+        light.color = {0.7F, 0.7F, 0.7F, 1.0F};
+        light.blend = BlendMode::Add;
+        Frame lit_frame = frame2;
+        lit_frame.lighting.lights = {light};
+
+        Material lit_cov;
+        lit_cov.coverage = true;
+        lit_cov.shading.mode = slash::render::LightMode::Normal;
+        lit_cov.shading.ambient = {0.1F, 0.1F, 0.1F, 1.0F};
+        lit_cov.shading.normal_map = normal.value();
+        lit_cov.shading.specular_map = spec.value();
+        lit_cov.shading.specular = {1.0F, 1.0F, 1.0F, 0.25F};
+
+        const auto draw_lit = [&](TextureId tex, const Material& mat) -> Image {
+            REQUIRE(device->begin_frame(lit_frame).ok());
+            REQUIRE(device->draw(tex, quad2, mat).ok());
+            REQUIRE(device->end_frame().ok());
+            auto out = device->read_texture(target2.value());
+            REQUIRE(out.ok());
+            return std::move(out).value();
+        };
+        const auto max_diff = [](const Image& a, const Image& b) -> int {
+            int worst = 0;
+            for (std::size_t i = 0; i < a.pixels.size(); ++i) {
+                worst = std::max(worst, std::abs(int{a.pixels[i]} - int{b.pixels[i]}));
+            }
+            return worst;
+        };
+
+        const Image lit_cov_img = draw_lit(lit_r8.value(), lit_cov);
+
+        Material lit_ref = lit_cov;
+        lit_ref.coverage = false;
+        lit_ref.shading.normal_map = normal_mip2.value();
+        lit_ref.shading.specular_map = spec_mip2.value();
+        const Image lit_ref_img = draw_lit(base_mip2.value(), lit_ref);
+
+        for (std::uint32_t y = 0; y < 2; ++y) {
+            for (std::uint32_t x = 0; x < 2; ++x) {
+                const std::size_t at = ((std::size_t{y} * 2) + x) * 4;
+                const Rgba want{lit_ref_img.pixels[at], lit_ref_img.pixels[at + 1],
+                                lit_ref_img.pixels[at + 2], lit_ref_img.pixels[at + 3]};
+                CHECK(pixel_is(lit_cov_img, x, y, want).empty());
+            }
+        }
+
+        const Image diff_base = draw_lit(base_mip0.value(), lit_ref);
+        CHECK(max_diff(lit_ref_img, diff_base) > 4);
+
+        Material lit_normal_mip0 = lit_ref;
+        lit_normal_mip0.shading.normal_map = normal_mip0.value();
+        const Image diff_normal = draw_lit(base_mip2.value(), lit_normal_mip0);
+        CHECK(max_diff(lit_ref_img, diff_normal) > 4);
+
+        Material lit_spec_mip0 = lit_ref;
+        lit_spec_mip0.shading.specular_map = spec_mip0.value();
+        const Image diff_spec = draw_lit(base_mip2.value(), lit_spec_mip0);
+        CHECK(max_diff(lit_ref_img, diff_spec) > 4);
+
+        if (device->backend() != slash::render::Backend::Software) {
+            Material lit_mipped_level0 = lit_cov;
+            lit_mipped_level0.coverage = false;
+            const Image mipped_level0_img = draw_lit(lit_rgba.value(), lit_mipped_level0);
+            CHECK(max_diff(lit_cov_img, mipped_level0_img) > 4);
+        }
+
+        auto mipped = device->create_texture({.width = 8,
+                                              .height = 8,
+                                              .filter = Filter::Nearest,
+                                              .format = TextureFormat::R8,
+                                              .mip_levels = 4},
+                                             r8_levels);
+        REQUIRE(mipped.ok());
+        const std::vector<std::uint8_t> zeros(64, 0);
+        REQUIRE(device->update_texture_region(mipped.value(), 0, 0, 8, 8, zeros).ok());
+
+        const Image level0 =
+            render(*device, target8.value(),
+                   {.clear = {0.0F, 0.0F, 0.0F, 0.0F}, .view = pixel_projection(8.0F, 8.0F)},
+                   {{mipped.value(), rect(0, 0, 8, 8)}});
+        CHECK(pixel_is(level0, 0, 0, {0, 0, 0, 255}).empty());
+        CHECK(pixel_is(level0, 7, 7, {0, 0, 0, 255}).empty());
+
+        const Image level2 =
+            render(*device, target2.value(),
+                   {.clear = {0.0F, 0.0F, 0.0F, 0.0F}, .view = pixel_projection(2.0F, 2.0F)},
+                   {{mipped.value(), rect(0, 0, 2, 2)}});
+        CHECK(pixel_is(level2, 0, 0, {64, 0, 0, 255}).empty());
+
+        device->destroy_texture(mipped.value());
+        device->destroy_texture(spec_mip0.value());
+        device->destroy_texture(spec_mip2.value());
+        device->destroy_texture(normal_mip0.value());
+        device->destroy_texture(normal_mip2.value());
+        device->destroy_texture(base_mip0.value());
+        device->destroy_texture(base_mip2.value());
+        device->destroy_texture(spec.value());
+        device->destroy_texture(normal.value());
+        device->destroy_texture(lit_rgba.value());
+        device->destroy_texture(lit_r8.value());
+        device->destroy_texture(rgba.value());
+        device->destroy_texture(r8.value());
+        device->destroy_texture(target8.value());
+        device->destroy_texture(target2.value());
+    }
+}
+
+TEST_CASE("hardware scissor validates, culls, batches, clamps, and matches across backends") {
+    constexpr std::uint32_t kW = 64;
+    constexpr std::uint32_t kH = 48;
+    const auto full_quad =
+        rect(0.0F, 0.0F, static_cast<float>(kW), static_cast<float>(kH), {255, 0, 0, 255});
+    const auto green_quad =
+        rect(0.0F, 0.0F, static_cast<float>(kW), static_cast<float>(kH), {0, 255, 0, 255});
+    const auto blue_quad =
+        rect(0.0F, 0.0F, static_cast<float>(kW), static_cast<float>(kH), {0, 0, 255, 255});
+    const auto white_quad =
+        rect(0.0F, 0.0F, static_cast<float>(kW), static_cast<float>(kH), {255, 255, 255, 255});
+
+    {
+        auto null_dev = create_device({.window = nullptr, .driver = "null", .debug = false});
+        REQUIRE(null_dev.ok());
+        auto target = null_dev.value()->create_texture(
+            {.width = kW, .height = kH, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        REQUIRE(null_dev.value()
+                    ->begin_frame(
+                        {.target = target.value(),
+                         .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                         .view = pixel_projection(static_cast<float>(kW), static_cast<float>(kH))})
+                    .value());
+        slash::render::Material bad_w;
+        bad_w.scissor = std::array<std::int32_t, 4>{0, 0, -1, 10};
+        CHECK_FALSE(null_dev.value()->draw(TextureId::None, full_quad, bad_w).ok());
+        slash::render::Material bad_h;
+        bad_h.scissor = std::array<std::int32_t, 4>{0, 0, 10, -2};
+        CHECK_FALSE(null_dev.value()->draw(TextureId::None, full_quad, bad_h).ok());
+
+        const std::uint64_t draws_before = null_dev.value()->stats().draws;
+        const std::uint64_t tris_before = null_dev.value()->stats().triangles;
+        slash::render::Material empty_s;
+        empty_s.scissor = std::array<std::int32_t, 4>{80, 10, 16, 16};
+        REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, empty_s).ok());
+        slash::render::Material zero_s;
+        zero_s.scissor = std::array<std::int32_t, 4>{4, 4, 0, 10};
+        REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, zero_s).ok());
+        CHECK(null_dev.value()->stats().draws == draws_before);
+        CHECK(null_dev.value()->stats().triangles == tris_before);
+
+        slash::render::Material extrema_lo;
+        extrema_lo.scissor = std::array<std::int32_t, 4>{
+            std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::min(),
+            std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::max()};
+        REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, extrema_lo).ok());
+        slash::render::Material extrema_hi;
+        extrema_hi.scissor = std::array<std::int32_t, 4>{
+            std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::max(),
+            std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::max()};
+        REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, extrema_hi).ok());
+        CHECK(null_dev.value()->stats().draws == draws_before);
+        CHECK(null_dev.value()->stats().triangles == tris_before);
+
+        auto particles = null_dev.value()->create_particles(4);
+        REQUIRE(particles.ok());
+        slash::render::Material s1;
+        s1.scissor = std::array<std::int32_t, 4>{2, 3, 10, 8};
+        REQUIRE(null_dev.value()->draw(TextureId::None, full_quad, s1).ok());
+        REQUIRE(
+            null_dev.value()->draw_particles(particles.value(), TextureId::None, {}, empty_s).ok());
+        REQUIRE(null_dev.value()->draw(TextureId::None, green_quad, s1).ok());
+        CHECK(null_dev.value()->stats().draws == draws_before + 1);
+        CHECK(null_dev.value()->stats().triangles == tris_before + 4);
+        slash::render::Material s2;
+        s2.scissor = std::array<std::int32_t, 4>{40, 30, 12, 10};
+        REQUIRE(null_dev.value()->draw(TextureId::None, blue_quad, s2).ok());
+        CHECK(null_dev.value()->stats().draws == draws_before + 2);
+        CHECK(null_dev.value()->stats().triangles == tris_before + 6);
+        null_dev.value()->destroy_particles(particles.value());
+        REQUIRE(null_dev.value()->end_frame().ok());
+        null_dev.value()->destroy_texture(target.value());
+    }
+
+    {
+        auto sw = slash::render::create_software_device();
+        auto target = sw->create_texture(
+            {.width = kW, .height = kH, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        auto particles = sw->create_particles(4);
+        REQUIRE(particles.ok());
+        REQUIRE(sw->begin_frame(
+                      {.target = target.value(),
+                       .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                       .view = pixel_projection(static_cast<float>(kW), static_cast<float>(kH))})
+                    .value());
+        const std::uint64_t draws_before = sw->stats().draws;
+        const std::uint64_t tris_before = sw->stats().triangles;
+        slash::render::Material s1;
+        s1.scissor = std::array<std::int32_t, 4>{2, 3, 10, 8};
+        slash::render::Material empty_s;
+        empty_s.scissor = std::array<std::int32_t, 4>{80, 10, 16, 16};
+        slash::render::Material bad_s;
+        bad_s.scissor = std::array<std::int32_t, 4>{0, 0, -1, 10};
+        CHECK_FALSE(sw->draw_particles(particles.value(), TextureId::None, {}, bad_s).ok());
+        REQUIRE(sw->draw(TextureId::None, full_quad, s1).ok());
+        REQUIRE(sw->draw_particles(particles.value(), TextureId::None, {}, empty_s).ok());
+        REQUIRE(sw->draw(TextureId::None, green_quad, s1).ok());
+        CHECK(sw->stats().draws == draws_before + 1);
+        CHECK(sw->stats().triangles == tris_before + 4);
+        REQUIRE(sw->end_frame().ok());
+        sw->destroy_particles(particles.value());
+        sw->destroy_texture(target.value());
+    }
+
+    std::optional<Image> reference;
+    for (const int kind : {2, 0, 1}) {
+        std::unique_ptr<RenderDevice> device;
+        if (kind == 0) {
+            device = gpu_device();
+        } else if (kind == 1) {
+            device = gl_device();
+        } else {
+            device = slash::render::create_software_device();
+        }
+        if (device == nullptr) {
+            continue;
+        }
+        CAPTURE(slash::render::backend_name(device->backend()));
+        auto target = device->create_texture(
+            {.width = kW, .height = kH, .filter = Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        const Mat4 view = pixel_projection(static_cast<float>(kW), static_cast<float>(kH));
+        REQUIRE(device
+                    ->begin_frame(
+                        {.target = target.value(), .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .view = view})
+                    .value());
+
+        slash::render::Material top_left;
+        top_left.scissor = std::array<std::int32_t, 4>{-4, -3, 14, 11};
+        REQUIRE(device->draw(TextureId::None, full_quad, top_left).ok());
+
+        slash::render::Material bottom_right;
+        bottom_right.scissor = std::array<std::int32_t, 4>{50, 34, 24, 20};
+        REQUIRE(device->draw(TextureId::None, green_quad, bottom_right).ok());
+
+        slash::render::Material offscreen;
+        offscreen.scissor = std::array<std::int32_t, 4>{-30, 10, 20, 20};
+        REQUIRE(device->draw(TextureId::None, blue_quad, offscreen).ok());
+
+        slash::render::Material full;
+        REQUIRE(device
+                    ->draw(TextureId::None, rect(24.0F, 18.0F, 32.0F, 26.0F, {255, 255, 255, 255}),
+                           full)
+                    .ok());
+
+        slash::render::Material bad;
+        bad.scissor = std::array<std::int32_t, 4>{0, 0, 5, -1};
+        CHECK_FALSE(device->draw(TextureId::None, white_quad, bad).ok());
+        REQUIRE(device->end_frame().ok());
+
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        CHECK(pixel_is(image.value(), 0, 0, {255, 0, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 9, 7, {255, 0, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 10, 7, {0, 0, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 9, 8, {0, 0, 0, 255}).empty());
+
+        CHECK(pixel_is(image.value(), 50, 34, {0, 255, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 63, 47, {0, 255, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 49, 34, {0, 0, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 50, 33, {0, 0, 0, 255}).empty());
+
+        CHECK(pixel_is(image.value(), 28, 22, {255, 255, 255, 255}).empty());
+        CHECK(pixel_is(image.value(), 0, 47, {0, 0, 0, 255}).empty());
+        CHECK(pixel_is(image.value(), 63, 0, {0, 0, 0, 255}).empty());
+
+        if (!reference) {
+            reference = image.value();
+        } else {
+            CHECK(image.value().pixels == reference->pixels);
+        }
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("Shading z_index is ignored for Unshaded batching and preserved for Lit draws") {
+    const auto device = slash::render::create_null_device();
+    REQUIRE(device != nullptr);
+    auto target = device->create_texture(
+        {.width = 32, .height = 32, .filter = Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    const auto quad = rect(0.0F, 0.0F, 8.0F, 8.0F, {255, 255, 255, 255});
+
+    REQUIRE(device
+                ->begin_frame({.target = target.value(),
+                               .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                               .view = pixel_projection(32.0F, 32.0F)})
+                .value());
+    const std::uint64_t draws_before = device->stats().draws;
+
+    slash::render::Material unshaded_a;
+    unshaded_a.shading.mode = slash::render::LightMode::Unshaded;
+    unshaded_a.shading.z_index = 0;
+    slash::render::Material unshaded_b = unshaded_a;
+    unshaded_b.shading.z_index = 5;
+    unshaded_b.shading.light_mask = 7;
+    unshaded_b.shading.layer = 3;
+    CHECK(unshaded_a == unshaded_b);
+    REQUIRE(device->draw(TextureId::None, quad, unshaded_a).ok());
+    REQUIRE(device->draw(TextureId::None, quad, unshaded_b).ok());
+    CHECK(device->stats().draws - draws_before == 1);
+
+    slash::render::Material lit_a;
+    lit_a.shading.mode = slash::render::LightMode::Normal;
+    lit_a.shading.z_index = 0;
+    slash::render::Material lit_b = lit_a;
+    lit_b.shading.z_index = 5;
+    CHECK(lit_a != lit_b);
+    REQUIRE(device->draw(TextureId::None, quad, lit_a).ok());
+    REQUIRE(device->draw(TextureId::None, quad, lit_b).ok());
+    CHECK(device->stats().draws - draws_before == 3);
+
+    slash::render::Material normal_a = unshaded_a;
+    normal_a.shading.normal_map = target.value();
+    CHECK(normal_a != unshaded_a);
+
+    slash::render::Material unshaded_spec_a = unshaded_a;
+    unshaded_spec_a.shading.specular = {1.0F, 0.0F, 0.0F, 1.0F};
+    slash::render::Material unshaded_spec_b = unshaded_a;
+    unshaded_spec_b.shading.specular = {0.0F, 0.0F, 1.0F, 1.0F};
+    CHECK(unshaded_spec_a != unshaded_spec_b);
+
+    REQUIRE(device->end_frame().ok());
+    device->destroy_texture(target.value());
+}
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("unshaded custom shader draws with distinct specular colors never merge") {
+    const auto compiled = slash::shader_compiler::compile({
+        .path = "unshaded_specular.hlsl",
+        .code = "void fragment() { COLOR = SPECULAR_SHININESS; }",
+        .type = slash::render::ShaderType::Canvas,
+        .params = {},
+    });
+    REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
+    const std::vector<std::uint8_t> white_px{255, 255, 255, 255};
+    const std::vector<Vertex2D> left_tri{
+        {.x = 0.0F, .y = 0.0F, .u = 0.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 16.0F, .y = 0.0F, .u = 1.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 0.0F, .y = 16.0F, .u = 0.0F, .v = 1.0F, .rgba = {255, 255, 255, 255}},
+    };
+    const std::vector<Vertex2D> right_tri{
+        {.x = 16.0F, .y = 0.0F, .u = 0.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 32.0F, .y = 0.0F, .u = 1.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}},
+        {.x = 16.0F, .y = 16.0F, .u = 0.0F, .v = 1.0F, .rgba = {255, 255, 255, 255}},
+    };
+
+    for (const auto& device : drawing_devices()) {
+        CAPTURE(slash::render::backend_name(device->backend()));
+        auto target = device->create_texture(
+            {.width = 32, .height = 16, .filter = Filter::Nearest, .render_target = true});
+        auto tex = device->create_texture(
+            {.width = 1, .height = 1, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            white_px);
+        auto spec_map = device->create_texture(
+            {.width = 1, .height = 1, .filter = Filter::Nearest, .format = TextureFormat::Rgba8},
+            white_px);
+        auto shader = device->create_shader(compiled.value());
+        REQUIRE(target.ok());
+        REQUIRE(tex.ok());
+        REQUIRE(spec_map.ok());
+        REQUIRE(shader.ok());
+
+        slash::render::Material first;
+        first.shader = shader.value();
+        first.shading.mode = slash::render::LightMode::Unshaded;
+        first.shading.specular_map = spec_map.value();
+        first.shading.specular = {1.0F, 0.0F, 0.0F, 1.0F};
+
+        slash::render::Material second = first;
+        second.shading.specular = {0.0F, 0.0F, 1.0F, 1.0F};
+
+        const std::uint64_t draws_before = device->stats().draws;
+        REQUIRE(device
+                    ->begin_frame({.target = target.value(),
+                                   .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                   .view = pixel_projection(32.0F, 16.0F)})
+                    .value());
+        REQUIRE(device->draw(tex.value(), left_tri, first).ok());
+        REQUIRE(device->draw(tex.value(), right_tri, second).ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().draws - draws_before == 2);
+
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        const auto exact_pixel = [](const Image& img, std::uint32_t x, std::uint32_t y) {
+            const std::size_t at = (std::size_t{y} * img.width + x) * 4;
+            return std::array<std::uint8_t, 4>{img.pixels.at(at), img.pixels.at(at + 1),
+                                               img.pixels.at(at + 2), img.pixels.at(at + 3)};
+        };
+        CHECK(exact_pixel(image.value(), 2, 2) == std::array<std::uint8_t, 4>{255, 0, 0, 255});
+        CHECK(exact_pixel(image.value(), 18, 2) == std::array<std::uint8_t, 4>{0, 0, 255, 255});
+
+        device->destroy_shader(shader.value());
+        device->destroy_texture(spec_map.value());
+        device->destroy_texture(tex.value());
+        device->destroy_texture(target.value());
+    }
+}
+#endif

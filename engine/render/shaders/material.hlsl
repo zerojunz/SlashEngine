@@ -88,11 +88,15 @@ float4 fs_main(VertexOutput input) : SV_Target0 {
         registers[(instruction.x >> 8u) & 31u] = o;
     }
     if (counts.x == 0u) {
-        float4 sampled = texture0.SampleLevel(sampler0, input.uv, 0.0);
         if (field.x > 0.0) {
+            float4 sampled = texture0.SampleLevel(sampler0, input.uv, 0.0);
             float coverage = field_coverage(sampled, pixel.uv_dx, pixel.uv_dy);
             registers[0] = float4(input.color.rgb, input.color.a * coverage);
+        } else if (field.z > 0.0) {
+            float4 sampled = texture0.Sample(sampler0, input.uv);
+            registers[0] = float4(input.color.rgb, input.color.a * sampled.r);
         } else {
+            float4 sampled = texture0.SampleLevel(sampler0, input.uv, 0.0);
             registers[0] = sampled * input.color;
         }
     }
@@ -100,11 +104,19 @@ float4 fs_main(VertexOutput input) : SV_Target0 {
     bool shine_used = (shading.w & 2) != 0;
     float3 normal_texel = float3(0.5, 0.5, 1.0);
     if (normal_used) {
-        normal_texel = normal_map.SampleLevel(normal_sampler, input.uv, 0.0).rgb;
+        if (field.z > 0.0) {
+            normal_texel = normal_map.Sample(normal_sampler, input.uv).rgb;
+        } else {
+            normal_texel = normal_map.SampleLevel(normal_sampler, input.uv, 0.0).rgb;
+        }
     }
     float4 shine = float4(0.0, 0.0, 0.0, 0.0);
     if (shine_used) {
-        shine = specular_map.SampleLevel(specular_sampler, input.uv, 0.0) * specular;
+        if (field.z > 0.0) {
+            shine = specular_map.Sample(specular_sampler, input.uv) * specular;
+        } else {
+            shine = specular_map.SampleLevel(specular_sampler, input.uv, 0.0) * specular;
+        }
     }
     return shade_canvas_pixel(pixel, registers[0], normal_texel, normal_used, shine, shine_used);
 }

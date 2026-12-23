@@ -122,7 +122,9 @@ TEST_CASE("texture formats have names") {
     CHECK(render::texture_format_name(TextureFormat::Rgba8) == "rgba8");
     CHECK(render::texture_format_name(TextureFormat::Bc7) == "bc7");
     CHECK(render::texture_format_name(TextureFormat::Astc4x4) == "astc_4x4");
+    CHECK(render::texture_format_name(TextureFormat::R8) == "r8");
     CHECK(render::parse_texture_format("astc_4x4") == TextureFormat::Astc4x4);
+    CHECK(render::parse_texture_format("r8") == TextureFormat::R8);
     CHECK_FALSE(render::parse_texture_format("etc2").has_value());
     CHECK(render::texture_bytes({.width = 8,
                                  .height = 4,
@@ -131,6 +133,17 @@ TEST_CASE("texture formats have names") {
                                  .format = TextureFormat::Bc7}) == 32);
     CHECK(render::texture_bytes(
               {.width = 8, .height = 4, .filter = Filter::Linear, .render_target = false}) == 128);
+    CHECK(render::texture_bytes({.width = 5,
+                                 .height = 3,
+                                 .filter = Filter::Nearest,
+                                 .render_target = false,
+                                 .format = TextureFormat::R8}) == 15);
+    CHECK(render::texture_bytes({.width = 4,
+                                 .height = 4,
+                                 .filter = Filter::Linear,
+                                 .render_target = false,
+                                 .format = TextureFormat::R8,
+                                 .mip_levels = 0}) == 21);
 }
 
 TEST_CASE("BC7 and ASTC blocks decode as their formats specify") {
@@ -777,6 +790,7 @@ TEST_CASE("is_srgb_compatible and create_texture validate sRGB textures") {
     CHECK(render::is_srgb_compatible(TextureFormat::Bc7));
     CHECK(render::is_srgb_compatible(TextureFormat::Astc4x4));
     CHECK_FALSE(render::is_srgb_compatible(TextureFormat::Rgba16F));
+    CHECK_FALSE(render::is_srgb_compatible(TextureFormat::R8));
 
     auto null = render::create_null_device();
     CHECK(null->create_texture(
@@ -784,6 +798,9 @@ TEST_CASE("is_srgb_compatible and create_texture validate sRGB textures") {
               .ok());
     CHECK(error_of(null->create_texture(
               {.width = 4, .height = 4, .format = TextureFormat::Rgba16F, .srgb = true})) ==
+          "sRGB sampling is only supported on sampled RGBA8, BC7 and ASTC 4x4 2D textures");
+    CHECK(error_of(null->create_texture(
+              {.width = 4, .height = 4, .format = TextureFormat::R8, .srgb = true})) ==
           "sRGB sampling is only supported on sampled RGBA8, BC7 and ASTC 4x4 2D textures");
     CHECK(error_of(null->create_texture({.width = 4,
                                          .height = 4,

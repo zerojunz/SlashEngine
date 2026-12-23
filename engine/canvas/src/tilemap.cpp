@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/canvas/tilemap.hpp"
 
+#include "tilemap_decode.hpp"
+
 #include "slash/canvas/debug_draw.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
@@ -986,73 +988,24 @@ private:
 void decode(const world::TileLayer2D& layer, const TileSet& set, Cells* out,
             std::vector<json::ValidationError>& errors, bool first_only) {
     const auto stop = [&] { return first_only && !errors.empty(); };
-    std::string_view first_key;
-    std::map<std::string, std::optional<TileRef>, std::less<>> keys;
-    bool lengths_ok = true;
-    for (const auto& [key, value] : layer.legend) {
-        const std::string at = "/legend/" + json::pointer_escape(key);
-        if (!world::valid_legend_key(key)) {
-            errors.push_back({at, "a key is one to three letters, digits or punctuation marks "
-                                  "other than '.', '\"' and backslash"});
-            lengths_ok = false;
-        } else if (first_key.empty()) {
-            first_key = key;
-        } else if (key.size() != first_key.size()) {
-            errors.push_back({at, "keys are all the same length: " + quoted(key) + " is " +
-                                      std::to_string(key.size()) + " characters, " +
-                                      quoted(first_key) + " " + std::to_string(first_key.size())});
-            lengths_ok = false;
-        }
-        auto tile = find_tile(set, value);
-        if (!tile) {
-            errors.push_back({at, tile.error().message});
-            keys.emplace(key, std::nullopt);
-        } else {
-            keys.emplace(key, std::move(tile).value());
-        }
-        if (stop()) {
-            return;
-        }
-    }
-    if (!lengths_ok) {
+    detail::LegendTable table;
+    detail::prepare_legend(layer, set, table, errors, first_only);
+    if (stop() || !table.lengths_ok) {
         return;
     }
-    const std::size_t length = std::max<std::size_t>(first_key.size(), 1);
     if (layer.origin.x < kMinCell || layer.origin.x > kMaxCell || layer.origin.y < kMinCell ||
         layer.origin.y > kMaxCell) {
         errors.push_back({"/origin", "cells are from -32768 to 32767 in each direction"});
         return;
     }
+    std::vector<std::pair<int, TileRef>> row_cells;
     for (std::size_t i = 0; i < layer.rows.size(); ++i) {
-        const std::string& row = layer.rows[i];
-        const std::string at = "/rows/" + std::to_string(i);
-        if (row.size() % length != 0) {
-            errors.push_back({at, "is " + std::to_string(row.size()) +
-                                      " characters, not a whole number of " +
-                                      std::to_string(length) + "-character keys"});
-        } else if (static_cast<std::int64_t>(layer.origin.y) + static_cast<std::int64_t>(i) >
-                       kMaxCell ||
-                   static_cast<std::int64_t>(layer.origin.x) +
-                           static_cast<std::int64_t>(row.size() / length) - 1 >
-                       kMaxCell) {
-            errors.push_back({at, "reaches past 32767, the last column or row cells can be in"});
-        } else {
-            for (std::size_t column = 0; column * length < row.size(); ++column) {
-                const std::string_view key = std::string_view(row).substr(column * length, length);
-                if (world::empty_legend_key(key)) {
-                    continue;
-                }
-                const auto it = keys.find(key);
-                if (it == keys.end()) {
-                    errors.push_back({at, "column " + std::to_string(column) + ": " + quoted(key) +
-                                              " is not in the legend"});
-                    break;
-                }
-                if (out != nullptr && it->second) {
-                    out->insert_or_assign(layer.origin +
-                                              Vec2i{static_cast<int>(column), static_cast<int>(i)},
-                                          *it->second);
-                }
+        row_cells.clear();
+        detail::decode_row(layer, table, i, out != nullptr ? &row_cells : nullptr, errors);
+        if (out != nullptr) {
+            const int y = layer.origin.y + static_cast<int>(i);
+            for (auto& [x, tile] : row_cells) {
+                out->insert_or_assign(Vec2i{x, y}, std::move(tile));
             }
         }
         if (stop()) {
@@ -1060,6 +1013,85 @@ void decode(const world::TileLayer2D& layer, const TileSet& set, Cells* out,
         }
     }
 }
+
+}
+
+namespace detail {
+
+void prepare_legend(const world::TileLayer2D& layer, const TileSet& set, LegendTable& table,
+                    std::vector<json::ValidationError>& errors, bool first_only) {
+    table = {};
+    const auto stop = [&] { return first_only && !errors.empty(); };
+    std::string_view first_key;
+    for (const auto& [key, value] : layer.legend) {
+        const std::string at = "/legend/" + json::pointer_escape(key);
+        if (!world::valid_legend_key(key)) {
+            errors.push_back({at, "a key is one to three letters, digits or punctuation marks "
+                                  "other than '.', '\"' and backslash"});
+            table.lengths_ok = false;
+        } else if (first_key.empty()) {
+            first_key = key;
+        } else if (key.size() != first_key.size()) {
+            errors.push_back({at, "keys are all the same length: " + quoted(key) + " is " +
+                                      std::to_string(key.size()) + " characters, " +
+                                      quoted(first_key) + " " + std::to_string(first_key.size())});
+            table.lengths_ok = false;
+        }
+        auto tile = find_tile(set, value);
+        if (!tile) {
+            errors.push_back({at, tile.error().message});
+            table.keys.emplace(key, std::nullopt);
+        } else {
+            table.keys.emplace(key, std::move(tile).value());
+        }
+        if (stop()) {
+            return;
+        }
+    }
+    table.key_length = std::max<std::size_t>(first_key.size(), 1);
+}
+
+void decode_row(const world::TileLayer2D& layer, const LegendTable& table, std::size_t row_index,
+                std::vector<std::pair<int, TileRef>>* row_cells,
+                std::vector<json::ValidationError>& errors) {
+    const std::size_t length = table.key_length;
+    const std::string& row = layer.rows[row_index];
+    const std::string at = "/rows/" + std::to_string(row_index);
+    if (row.size() % length != 0) {
+        errors.push_back({at, "is " + std::to_string(row.size()) +
+                                  " characters, not a whole number of " + std::to_string(length) +
+                                  "-character keys"});
+        return;
+    }
+    if (static_cast<std::int64_t>(layer.origin.y) + static_cast<std::int64_t>(row_index) >
+            kMaxCell ||
+        static_cast<std::int64_t>(layer.origin.x) + static_cast<std::int64_t>(row.size() / length) -
+                1 >
+            kMaxCell) {
+        errors.push_back({at, "reaches past 32767, the last column or row cells can be in"});
+        return;
+    }
+    for (std::size_t column = 0; column * length < row.size(); ++column) {
+        const std::string_view key = std::string_view(row).substr(column * length, length);
+        if (world::empty_legend_key(key)) {
+            continue;
+        }
+        const auto it = table.keys.find(key);
+        if (it == table.keys.end()) {
+            errors.push_back({at, "column " + std::to_string(column) + ": " + quoted(key) +
+                                      " is not in the legend"});
+            break;
+        }
+        if (const std::optional<TileRef>& ref = it->second;
+            row_cells != nullptr && ref.has_value()) {
+            row_cells->emplace_back(layer.origin.x + static_cast<int>(column), *ref);
+        }
+    }
+}
+
+}
+
+namespace {
 
 std::uint64_t cell_bits(Vec2i cell) {
     return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cell.x)) << 32U) |

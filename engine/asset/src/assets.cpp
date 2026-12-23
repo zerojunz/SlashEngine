@@ -125,6 +125,7 @@ Result<void> Assets::put_record(std::string_view path, entt::id_type id, detail:
         it->second.record->value = std::move(value);
         it->second.record->bytes = bytes;
         ++it->second.record->version;
+        bump_revision();
         return {};
     }
     const std::uint64_t version = it != made_.end() ? it->second.record->version + 1 : 1;
@@ -137,6 +138,7 @@ Result<void> Assets::put_record(std::string_view path, entt::id_type id, detail:
         .bytes = bytes,
     });
     made_.insert_or_assign(std::string(path), Made{std::move(record), id});
+    bump_revision();
     return {};
 }
 
@@ -146,6 +148,7 @@ bool Assets::drop(std::string_view path) {
         return false;
     }
     made_.erase(it);
+    bump_revision();
     return true;
 }
 
@@ -190,12 +193,21 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
         return make_error(ErrorCode::InvalidArgument,
                           quoted(path) + " is a " + type->name + " asset, not the type asked for");
     }
-    if (const auto it = loaded_.find(loaded_key(path, type->name)); it != loaded_.end()) {
-        if (auto record = it->second.lock(); record != nullptr) {
+    const std::string key = loaded_key(path, type->name);
+    if (const auto it = loaded_.find(key); it != loaded_.end()) {
+        if (auto record = it->second.record.lock(); record != nullptr) {
             return record;
         }
     }
     const std::optional<FileStamp> stamp = source_.stamp(file);
+    if (const auto seen = seen_stamps_.find(file); seen != seen_stamps_.end()) {
+        if (seen->second != stamp) {
+            seen->second = stamp;
+            bump_revision();
+        }
+    } else {
+        seen_stamps_.emplace(std::string(file), stamp);
+    }
     auto text = source_.read(file);
     if (!text) {
         return make_error(ErrorCode::NotFound,
@@ -214,7 +226,14 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
         .stamp = stamp,
         .bytes = loaded.value().bytes,
     });
-    loaded_[loaded_key(path, type->name)] = record;
+    if (const auto it = loaded_.find(key); it != loaded_.end()) {
+        if (it->second.retained_after_error) {
+            bump_revision();
+        }
+        it->second = LoadedEntry{.record = record};
+    } else {
+        loaded_.emplace(key, LoadedEntry{.record = record});
+    }
     return record;
 }
 
@@ -233,6 +252,14 @@ Result<std::string> Assets::read(std::string_view path, std::string_view type) {
                               quoted(path));
     }
     const std::optional<FileStamp> stamp = source_.stamp(path);
+    if (const auto seen = seen_stamps_.find(path); seen != seen_stamps_.end()) {
+        if (seen->second != stamp) {
+            seen->second = stamp;
+            bump_revision();
+        }
+    } else {
+        seen_stamps_.emplace(std::string(path), stamp);
+    }
     auto text = source_.read(path);
     if (!text) {
         return text;
@@ -252,6 +279,14 @@ Result<std::string> Assets::read(std::string_view path, std::string_view type) {
 
 std::vector<Assets::Change> Assets::poll() {
     std::vector<Change> changes;
+    bool bumped = false;
+    for (auto& [path, prev_stamp] : seen_stamps_) {
+        const std::optional<FileStamp> current = source_.stamp(path);
+        if (current != prev_stamp) {
+            prev_stamp = current;
+            bumped = true;
+        }
+    }
     for (auto& [path, watched] : watched_) {
         const std::optional<FileStamp> stamp = source_.stamp(path);
         if (stamp == watched.stamp && !watched.changed) {
@@ -259,6 +294,7 @@ std::vector<Assets::Change> Assets::poll() {
         }
         watched.stamp = stamp;
         watched.changed = false;
+        bumped = true;
         for (const std::string& reader : watched.readers) {
             mark_changed(reader);
         }
@@ -266,8 +302,12 @@ std::vector<Assets::Change> Assets::poll() {
                            stamp ? std::string() : std::string("the file is missing")});
     }
     for (auto it = loaded_.begin(); it != loaded_.end();) {
-        const std::shared_ptr<detail::Record> record = it->second.lock();
+        LoadedEntry& entry = it->second;
+        const std::shared_ptr<detail::Record> record = entry.record.lock();
         if (record == nullptr) {
+            if (entry.retained_after_error) {
+                bumped = true;
+            }
             it = loaded_.erase(it);
             continue;
         }
@@ -279,42 +319,60 @@ std::vector<Assets::Change> Assets::poll() {
         }
         record->stamp = stamp;
         record->changed = false;
+        bumped = true;
         Change change{record->path, record->type, record->version, {}};
         if (!stamp) {
             change.error = "the file is missing";
+            entry.retained_after_error = true;
         } else if (auto text = source_.read(file); !text) {
             change.error = text.error().message;
+            entry.retained_after_error = true;
         } else if (const Type* type = type_named(record->type); type == nullptr) {
             change.error = "no asset type " + record->type + " loads it any more";
+            entry.retained_after_error = true;
         } else if (auto loaded = run_loader(*type, text.value(), record->path); !loaded) {
             change.error = loaded.error().message;
+            entry.retained_after_error = true;
         } else {
             record->value = std::move(loaded.value().value);
             record->bytes = loaded.value().bytes;
             change.version = ++record->version;
+            entry.retained_after_error = false;
         }
         changes.push_back(std::move(change));
+    }
+    if (bumped) {
+        bump_revision();
     }
     std::ranges::sort(changes, {}, &Change::path);
     return changes;
 }
 
 void Assets::mark_changed(std::string_view path) {
-    for (const auto& [key, weak] : loaded_) {
-        const std::shared_ptr<detail::Record> record = weak.lock();
+    bool hit = false;
+    for (const auto& [key, entry] : loaded_) {
+        const std::shared_ptr<detail::Record> record = entry.record.lock();
         if (record != nullptr && (record->path == path || file_of(record->path) == path)) {
             record->changed = true;
+            hit = true;
         }
     }
     if (const auto it = watched_.find(path); it != watched_.end()) {
         it->second.changed = true;
+        hit = true;
+    }
+    if (seen_stamps_.contains(path)) {
+        hit = true;
+    }
+    if (hit) {
+        bump_revision();
     }
 }
 
 std::vector<Assets::Info> Assets::list() const {
     std::vector<Info> infos;
-    for (const auto& [key, weak] : loaded_) {
-        if (const std::shared_ptr<detail::Record> record = weak.lock(); record != nullptr) {
+    for (const auto& [key, entry] : loaded_) {
+        if (const std::shared_ptr<detail::Record> record = entry.record.lock(); record != nullptr) {
             infos.push_back({record->path, record->type,
                              static_cast<std::size_t>(record.use_count() - 1), record->version,
                              record->bytes});

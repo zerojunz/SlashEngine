@@ -75,6 +75,7 @@ Snapshot snapshot(const ui::AccessTree& tree, std::string_view name, double scal
         node.color = element.color;
         const auto& [x, y, w, h] = element.rect;
         node.bounds = std::array<double, 4>{x * scale, y * scale, (x + w) * scale, (y + h) * scale};
+        node.selection = element.selection;
         node.selected = element.selected;
         node.flags.assign(element.flags.begin(), element.flags.end());
         if (!element.menu && element.item < 0) {
@@ -102,8 +103,9 @@ Snapshot snapshot(const world::World& world, std::string_view name, double scale
     if (fonts == nullptr) {
         return snapshot(ui::AccessTree{}, name, scale);
     }
-    const ui::Layout layout = ui::layout(world, *fonts, ui::settings(world).viewport);
-    return snapshot(ui::accessibility_tree(world, layout), name, scale);
+    const std::shared_ptr<const ui::Layout> layout =
+        ui::cached_layout(world, *fonts, ui::settings(world).viewport);
+    return snapshot(ui::accessibility_tree(world, *layout), name, scale);
 }
 
 std::vector<std::size_t> changed(const Snapshot& before, const Snapshot& now) {

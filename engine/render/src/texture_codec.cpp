@@ -232,13 +232,16 @@ std::string_view texture_format_name(TextureFormat format) {
         return "astc_4x4";
     case TextureFormat::Rgba16F:
         return "rgba16f";
+    case TextureFormat::R8:
+        return "r8";
     }
     return "rgba8";
 }
 
 std::optional<TextureFormat> parse_texture_format(std::string_view name) {
-    for (const TextureFormat format : {TextureFormat::Rgba8, TextureFormat::Bc7,
-                                       TextureFormat::Astc4x4, TextureFormat::Rgba16F}) {
+    for (const TextureFormat format :
+         {TextureFormat::Rgba8, TextureFormat::Bc7, TextureFormat::Astc4x4, TextureFormat::Rgba16F,
+          TextureFormat::R8}) {
         if (name == texture_format_name(format)) {
             return format;
         }
@@ -280,6 +283,8 @@ Result<std::vector<std::uint8_t>> decode_mip_texels(TextureFormat format, std::u
             what = std::string(texture_format_name(format)) + " blocks";
         } else if (format == TextureFormat::Rgba16F) {
             what = "half-float RGBA";
+        } else if (format == TextureFormat::R8) {
+            what = "single-channel";
         }
         return make_error(ErrorCode::InvalidArgument,
                           "a " + std::to_string(width) + "x" + std::to_string(height) +
@@ -295,6 +300,14 @@ Result<std::vector<std::uint8_t>> decode_mip_texels(TextureFormat format, std::u
         return decode_astc(width, height, texels, srgb);
     case TextureFormat::Rgba16F:
         return decode_half(texels);
+    case TextureFormat::R8: {
+        std::vector<std::uint8_t> rgba(texels.size() * 4);
+        for (std::size_t i = 0; i < texels.size(); ++i) {
+            rgba[i * 4] = texels[i];
+            rgba[(i * 4) + 3] = 255;
+        }
+        return rgba;
+    }
     }
     return std::vector<std::uint8_t>(texels.begin(), texels.end());
 }

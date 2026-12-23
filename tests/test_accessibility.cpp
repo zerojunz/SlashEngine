@@ -1,3 +1,4 @@
+#include "slash/accessibility/accessibility.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -14,6 +15,7 @@
 #include <string_view>
 #include <utility>
 
+namespace accessibility = slash::accessibility;
 namespace command = slash::command;
 namespace json = slash::json;
 namespace ui = slash::ui;
@@ -275,4 +277,67 @@ TEST_CASE("ui.accessibility_action scrolls a ScrollBox by pages and into view") 
     CHECK(scrolled() == 0);
     s.ok("ui.accessibility_action", R"({"id": "b", "action": "scroll_into_view"})");
     CHECK(scrolled() == 0);
+}
+
+TEST_CASE("accessibility::Node preserves AccessElement::selection and detects selection edits") {
+    Session s;
+    make_menu(s);
+    const entt::entity player = s.session->world().find("player");
+    REQUIRE(s.session->world().valid(player));
+    const entt::entity resume = s.session->world().find("resume");
+    REQUIRE(s.session->world().valid(resume));
+
+    const auto find_node = [](const accessibility::Snapshot& snap,
+                              std::uint64_t id) -> const accessibility::Node& {
+        for (const auto& [node_id, node] : snap.nodes) {
+            if (node_id == id) {
+                return node;
+            }
+        }
+        FAIL("missing node in snapshot");
+        return snap.nodes.front().second;
+    };
+
+    const accessibility::Snapshot initial = accessibility::snapshot(s.session->world(), "Menu");
+    CHECK(find_node(initial, accessibility::node_id(resume)).selection == std::nullopt);
+    CHECK(find_node(initial, accessibility::node_id(player)).selection ==
+          std::optional<std::array<int, 2>>{{0, 0}});
+
+    s.ok("ui.accessibility_action", R"({"id": "player", "action": "set_value", "value": "Hello"})");
+    auto& field = s.session->world().ecs().get<world::TextField>(player);
+    field.caret_column = 3;
+    const accessibility::Snapshot caret_moved = accessibility::snapshot(s.session->world(), "Menu");
+    CHECK(find_node(caret_moved, accessibility::node_id(player)).selection ==
+          std::optional<std::array<int, 2>>{{3, 3}});
+
+    accessibility::Node a = find_node(caret_moved, accessibility::node_id(player));
+    accessibility::Node b = a;
+    b.selection = std::array<int, 2>{1, 4};
+    CHECK_FALSE(a == b);
+
+    accessibility::Snapshot selected = caret_moved;
+    for (auto& [node_id, node] : selected.nodes) {
+        if (node_id == accessibility::node_id(player)) {
+            node.selection = std::array<int, 2>{1, 4};
+        }
+    }
+    const std::vector<std::size_t> diff = accessibility::changed(caret_moved, selected);
+    REQUIRE(diff.size() == 1);
+    CHECK(selected.nodes[diff[0]].first == accessibility::node_id(player));
+    CHECK(selected.nodes[diff[0]].second.selection == std::optional<std::array<int, 2>>{{1, 4}});
+
+    ui::AccessTree tree;
+    ui::AccessElement empty;
+    empty.entity = resume;
+    empty.role = "button";
+    ui::AccessElement with_range;
+    with_range.entity = player;
+    with_range.role = "text_field";
+    with_range.selection = std::array<int, 2>{2, 5};
+    tree.elements = {empty, with_range};
+    tree.roots = {0, 1};
+    const accessibility::Snapshot from_tree = accessibility::snapshot(tree, "Menu");
+    CHECK(find_node(from_tree, accessibility::node_id(resume)).selection == std::nullopt);
+    CHECK(find_node(from_tree, accessibility::node_id(player)).selection ==
+          std::optional<std::array<int, 2>>{{2, 5}});
 }
