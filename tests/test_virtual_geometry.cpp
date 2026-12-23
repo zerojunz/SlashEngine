@@ -3864,8 +3864,46 @@ TEST_CASE("scene3d Renderer advances HZB origin revision across floating-origin 
         revs.push_back(prepared->scene.hzb_origin_revision);
     }
     if constexpr (std::is_same_v<slash::real_t, double>) {
-        CHECK(revs == std::vector<std::uint64_t>{0U, 0U, 1U, 1U, 2U});
+        CHECK(revs[0] != 0U);
+        CHECK(revs[0] == revs[1]);
+        CHECK(revs[2] != revs[1]);
+        CHECK(revs[2] == revs[3]);
+        CHECK(revs[4] != revs[3]);
+        CHECK(revs[4] != revs[0]);
     } else {
-        CHECK(revs == std::vector<std::uint64_t>{0U, 0U, 0U, 0U, 0U});
+        CHECK(revs[0] != 0U);
+        CHECK(revs[0] == revs[1]);
+        CHECK(revs[1] == revs[2]);
+        CHECK(revs[2] == revs[3]);
+        CHECK(revs[3] == revs[4]);
     }
+
+    std::uint64_t r1_rev = 0U;
+    {
+        slash::scene3d::Renderer r1(*device, {});
+        world.ecs().get<slash::world::Transform3D>(cam).position.x = slash::real_t{1535};
+        auto f1 = r1.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+        auto f2 = r1.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+        REQUIRE(f1.has_value());
+        REQUIRE(f2.has_value());
+        CHECK(f1->scene.hzb_origin_revision == f2->scene.hzb_origin_revision);
+        r1_rev = f2->scene.hzb_origin_revision;
+
+        slash::scene3d::Renderer r2_live(*device, {});
+        world.ecs().get<slash::world::Transform3D>(cam).position.x = slash::real_t{1537};
+        auto f3 = r2_live.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+        auto f4 = r2_live.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+        REQUIRE(f3.has_value());
+        REQUIRE(f4.has_value());
+        CHECK(f3->scene.hzb_origin_revision != r1_rev);
+        CHECK(f3->scene.hzb_origin_revision == f4->scene.hzb_origin_revision);
+    }
+    slash::scene3d::Renderer r2_replaced(*device, {});
+    world.ecs().get<slash::world::Transform3D>(cam).position.x = slash::real_t{1537};
+    auto f5 = r2_replaced.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+    auto f6 = r2_replaced.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+    REQUIRE(f5.has_value());
+    REQUIRE(f6.has_value());
+    CHECK(f5->scene.hzb_origin_revision != r1_rev);
+    CHECK(f5->scene.hzb_origin_revision == f6->scene.hzb_origin_revision);
 }
