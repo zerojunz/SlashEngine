@@ -27,6 +27,23 @@ struct YuvMipUniforms {
 
 static_assert(sizeof(YuvMipUniforms) == 32);
 
+enum class YuvMipPass : std::uint32_t {
+    Downsample = 0U,
+    Publish = 1U,
+};
+
+[[nodiscard]] constexpr std::uint32_t yuv_mip_mode_flag(MipMode mode) noexcept {
+    switch (mode) {
+    case MipMode::Linear:
+        return 0U;
+    case MipMode::Srgb:
+        return 1U;
+    case MipMode::Normal:
+        return 2U;
+    }
+    return 0U;
+}
+
 struct YuvPlaneSize {
     std::uint32_t width = 0;
     std::uint32_t height = 0;

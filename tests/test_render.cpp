@@ -2994,5 +2994,361 @@ TEST_CASE("convert_yuv_to_sampled matches generate_mip_chain across modes, bits,
             device->destroy_texture(ref_tex.value());
             device->destroy_texture(got_tex.value());
         }
+
+        for (const int bits : {8, 10}) {
+            CAPTURE(bits);
+            const std::uint32_t w = 8;
+            const std::uint32_t h = 8;
+            std::vector<std::uint8_t> y8(std::size_t{w} * h);
+            std::vector<std::uint8_t> u8(std::size_t{w} * h);
+            std::vector<std::uint8_t> v8(std::size_t{w} * h);
+            std::vector<std::uint16_t> y10(std::size_t{w} * h);
+            std::vector<std::uint16_t> u10(std::size_t{w} * h);
+            std::vector<std::uint16_t> v10(std::size_t{w} * h);
+            for (std::uint32_t y = 0; y < h; ++y) {
+                for (std::uint32_t x = 0; x < w; ++x) {
+                    const std::size_t idx = (std::size_t{y} * w) + x;
+                    const bool high_v = ((x / 2U) & 1U) == 0U;
+                    const bool odd_y = (y & 1U) != 0U;
+                    v8[idx] = high_v ? 255 : 0;
+                    y8[idx] = odd_y ? 128 : 127;
+                    u8[idx] = 128;
+                    v10[idx] = static_cast<std::uint16_t>(high_v ? 1023 : 0);
+                    y10[idx] = static_cast<std::uint16_t>(odd_y ? 513 : 510);
+                    u10[idx] = 514;
+                }
+            }
+            slash::render::YuvUpload yuv;
+            yuv.width = w;
+            yuv.height = h;
+            yuv.bits = bits;
+            yuv.ss_x = false;
+            yuv.ss_y = false;
+            yuv.monochrome = false;
+            yuv.full_range = true;
+            yuv.matrix = slash::render::YuvMatrix::Identity;
+            yuv.chroma_filter = Filter::Nearest;
+            if (bits == 8) {
+                yuv.planes[0] = y8.data();
+                yuv.planes[1] = u8.data();
+                yuv.planes[2] = v8.data();
+                yuv.strides[0] = static_cast<std::ptrdiff_t>(w);
+                yuv.strides[1] = static_cast<std::ptrdiff_t>(w);
+            } else {
+                yuv.planes[0] = y10.data();
+                yuv.planes[1] = u10.data();
+                yuv.planes[2] = v10.data();
+                yuv.strides[0] = static_cast<std::ptrdiff_t>(w * 2U);
+                yuv.strides[1] = static_cast<std::ptrdiff_t>(w * 2U);
+            }
+
+            Image base;
+            slash::render::detail::yuv_to_rgba_cpu(yuv, base);
+            const auto levels = slash::render::full_mip_count(w, h);
+            auto ref_chain =
+                slash::render::generate_mip_chain(base, {.mode = slash::render::MipMode::Normal,
+                                                         .premultiply_alpha = false,
+                                                         .max_levels = levels});
+            REQUIRE(ref_chain.ok());
+            const slash::render::TextureDesc desc{.width = w,
+                                                  .height = h,
+                                                  .filter = Filter::Linear,
+                                                  .mip_levels = levels,
+                                                  .srgb = false};
+            auto ref_tex = device->create_texture(desc, ref_chain.value());
+            REQUIRE(ref_tex.ok());
+            auto got_tex = device->create_texture(desc);
+            REQUIRE(got_tex.ok());
+            auto conv = device->convert_yuv_to_sampled(yuv, got_tex.value(),
+                                                       slash::render::MipMode::Normal);
+            REQUIRE_MESSAGE(conv.ok(), (conv.ok() ? "" : conv.error().message));
+
+            for (const std::uint32_t dim : {4U, 2U}) {
+                CAPTURE(dim);
+                auto ref_img = draw_minified(*device, ref_tex.value(), dim, dim);
+                auto got_img = draw_minified(*device, got_tex.value(), dim, dim);
+                REQUIRE(ref_img.ok());
+                REQUIRE(got_img.ok());
+                const int diff = max_channel_diff(ref_img.value(), got_img.value());
+                INFO("normal_cancel ref=(", int{ref_img.value().pixels[0]}, ",",
+                     int{ref_img.value().pixels[1]}, ",", int{ref_img.value().pixels[2]}, ") got=(",
+                     int{got_img.value().pixels[0]}, ",", int{got_img.value().pixels[1]}, ",",
+                     int{got_img.value().pixels[2]}, ") max_diff=", diff);
+                CHECK(diff <= 1);
+            }
+            device->destroy_texture(ref_tex.value());
+            device->destroy_texture(got_tex.value());
+        }
+
+        {
+            const std::uint32_t w = 8;
+            const std::uint32_t h = 8;
+            std::vector<std::uint8_t> y8(std::size_t{w} * h);
+            Image base;
+            base.width = w;
+            base.height = h;
+            base.pixels.resize(std::size_t{w} * h * 4U);
+            for (std::uint32_t y = 0; y < h; ++y) {
+                for (std::uint32_t x = 0; x < w; ++x) {
+                    const std::uint8_t c = ((x + y) & 1U) == 0U ? 255 : 0;
+                    const std::size_t idx = (std::size_t{y} * w) + x;
+                    y8[idx] = c;
+                    base.pixels[(idx * 4U) + 0U] = c;
+                    base.pixels[(idx * 4U) + 1U] = c;
+                    base.pixels[(idx * 4U) + 2U] = c;
+                    base.pixels[(idx * 4U) + 3U] = 255;
+                }
+            }
+            slash::render::YuvUpload yuv;
+            yuv.width = w;
+            yuv.height = h;
+            yuv.bits = 8;
+            yuv.monochrome = true;
+            yuv.full_range = true;
+            yuv.matrix = slash::render::YuvMatrix::Bt709;
+            yuv.chroma_filter = Filter::Nearest;
+            yuv.planes[0] = y8.data();
+            yuv.strides[0] = static_cast<std::ptrdiff_t>(w);
+
+            const auto levels = slash::render::full_mip_count(w, h);
+            const auto run_seq = [&](const slash::render::TextureDesc& desc,
+                                     slash::render::MipMode mode) {
+                auto tex = device->create_texture(desc);
+                REQUIRE(tex.ok());
+                auto conv = device->convert_yuv_to_sampled(yuv, tex.value(), mode);
+                REQUIRE_MESSAGE(conv.ok(), (conv.ok() ? "" : conv.error().message));
+                return tex.value();
+            };
+
+            const TextureId t1 = run_seq({.width = w,
+                                          .height = h,
+                                          .filter = Filter::Linear,
+                                          .mip_levels = levels,
+                                          .srgb = false},
+                                         slash::render::MipMode::Linear);
+            const TextureId t2 = run_seq(
+                {.width = w, .height = h, .filter = Filter::Linear, .mip_levels = 2U, .srgb = true},
+                slash::render::MipMode::Srgb);
+            const slash::render::TextureDesc srgb4_desc{.width = w,
+                                                        .height = h,
+                                                        .filter = Filter::Linear,
+                                                        .mip_levels = levels,
+                                                        .srgb = true};
+            const TextureId t3 = run_seq(srgb4_desc, slash::render::MipMode::Srgb);
+            auto ref_chain =
+                slash::render::generate_mip_chain(base, {.mode = slash::render::MipMode::Srgb,
+                                                         .premultiply_alpha = false,
+                                                         .max_levels = levels});
+            REQUIRE(ref_chain.ok());
+            auto ref_tex = device->create_texture(srgb4_desc, ref_chain.value());
+            REQUIRE(ref_tex.ok());
+            auto ref_img = draw_minified(*device, ref_tex.value(), 2U, 2U);
+            auto got_img = draw_minified(*device, t3, 2U, 2U);
+            REQUIRE(ref_img.ok());
+            REQUIRE(got_img.ok());
+            const int diff = max_channel_diff(ref_img.value(), got_img.value());
+            INFO("scratch_seq_a ref_r=", int{ref_img.value().pixels[0]},
+                 " got_r=", int{got_img.value().pixels[0]}, " max_diff=", diff);
+            CHECK(diff <= 1);
+            device->destroy_texture(ref_tex.value());
+            device->destroy_texture(t1);
+            device->destroy_texture(t2);
+            device->destroy_texture(t3);
+
+            const std::uint32_t big = 64;
+            std::vector<std::uint8_t> gray(std::size_t{big} * big, 190);
+            Image gray_base;
+            gray_base.width = big;
+            gray_base.height = big;
+            gray_base.pixels.resize(std::size_t{big} * big * 4U);
+            for (std::size_t i = 0; i < std::size_t{big} * big; ++i) {
+                gray_base.pixels[(i * 4U) + 0U] = 190;
+                gray_base.pixels[(i * 4U) + 1U] = 190;
+                gray_base.pixels[(i * 4U) + 2U] = 190;
+                gray_base.pixels[(i * 4U) + 3U] = 255;
+            }
+            slash::render::YuvUpload big_yuv = yuv;
+            big_yuv.width = big;
+            big_yuv.height = big;
+            big_yuv.planes[0] = gray.data();
+            big_yuv.strides[0] = static_cast<std::ptrdiff_t>(big);
+            const TextureId b1 = run_seq({.width = w,
+                                          .height = h,
+                                          .filter = Filter::Linear,
+                                          .mip_levels = levels,
+                                          .srgb = false},
+                                         slash::render::MipMode::Linear);
+            auto b2 = device->create_texture({.width = big,
+                                              .height = big,
+                                              .filter = Filter::Linear,
+                                              .mip_levels = 2U,
+                                              .srgb = false});
+            REQUIRE(b2.ok());
+            auto c2 =
+                device->convert_yuv_to_sampled(big_yuv, b2.value(), slash::render::MipMode::Linear);
+            REQUIRE_MESSAGE(c2.ok(), (c2.ok() ? "" : c2.error().message));
+            const auto big_levels = slash::render::full_mip_count(big, big);
+            const slash::render::TextureDesc big_desc{.width = big,
+                                                      .height = big,
+                                                      .filter = Filter::Linear,
+                                                      .mip_levels = big_levels,
+                                                      .srgb = false};
+            auto b3 = device->create_texture(big_desc);
+            REQUIRE(b3.ok());
+            auto c3 =
+                device->convert_yuv_to_sampled(big_yuv, b3.value(), slash::render::MipMode::Linear);
+            REQUIRE_MESSAGE(c3.ok(), (c3.ok() ? "" : c3.error().message));
+            auto big_ref = slash::render::generate_mip_chain(
+                gray_base, {.mode = slash::render::MipMode::Linear,
+                            .premultiply_alpha = false,
+                            .max_levels = big_levels});
+            REQUIRE(big_ref.ok());
+            auto big_ref_tex = device->create_texture(big_desc, big_ref.value());
+            REQUIRE(big_ref_tex.ok());
+            auto big_ref_img = draw_minified(*device, big_ref_tex.value(), 4U, 4U);
+            auto big_got_img = draw_minified(*device, b3.value(), 4U, 4U);
+            REQUIRE(big_ref_img.ok());
+            REQUIRE(big_got_img.ok());
+            const int big_diff = max_channel_diff(big_ref_img.value(), big_got_img.value());
+            INFO("scratch_seq_b ref_r=", int{big_ref_img.value().pixels[0]},
+                 " got_r=", int{big_got_img.value().pixels[0]}, " max_diff=", big_diff);
+            CHECK(big_diff <= 1);
+            device->destroy_texture(big_ref_tex.value());
+            device->destroy_texture(b1);
+            device->destroy_texture(b2.value());
+            device->destroy_texture(b3.value());
+        }
+
+        {
+            const std::uint32_t w = 8;
+            const std::uint32_t h = 8;
+            std::vector<std::uint8_t> y8(std::size_t{w} * h);
+            Image base;
+            base.width = w;
+            base.height = h;
+            base.pixels.resize(std::size_t{w} * h * 4U);
+            for (std::uint32_t y = 0; y < h; ++y) {
+                for (std::uint32_t x = 0; x < w; ++x) {
+                    const std::uint8_t c = ((x + y) & 1U) == 0U ? 255 : 0;
+                    const std::size_t idx = (std::size_t{y} * w) + x;
+                    y8[idx] = c;
+                    base.pixels[(idx * 4U) + 0U] = c;
+                    base.pixels[(idx * 4U) + 1U] = c;
+                    base.pixels[(idx * 4U) + 2U] = c;
+                    base.pixels[(idx * 4U) + 3U] = 255;
+                }
+            }
+            slash::render::YuvUpload yuv;
+            yuv.width = w;
+            yuv.height = h;
+            yuv.bits = 8;
+            yuv.monochrome = true;
+            yuv.full_range = true;
+            yuv.matrix = slash::render::YuvMatrix::Bt709;
+            yuv.chroma_filter = Filter::Nearest;
+            yuv.planes[0] = y8.data();
+            yuv.strides[0] = static_cast<std::ptrdiff_t>(w);
+            const auto levels = slash::render::full_mip_count(w, h);
+            for (const bool srgb : {false, true}) {
+                for (const auto mode :
+                     {slash::render::MipMode::Linear, slash::render::MipMode::Srgb}) {
+                    CAPTURE(srgb);
+                    CAPTURE(mode);
+                    auto ref_chain = slash::render::generate_mip_chain(
+                        base, {.mode = mode, .premultiply_alpha = false, .max_levels = levels});
+                    REQUIRE(ref_chain.ok());
+                    const slash::render::TextureDesc desc{.width = w,
+                                                          .height = h,
+                                                          .filter = Filter::Linear,
+                                                          .mip_levels = levels,
+                                                          .srgb = srgb};
+                    auto ref_tex = device->create_texture(desc, ref_chain.value());
+                    REQUIRE(ref_tex.ok());
+                    auto got_tex = device->create_texture(desc);
+                    REQUIRE(got_tex.ok());
+                    auto conv = device->convert_yuv_to_sampled(yuv, got_tex.value(), mode);
+                    REQUIRE_MESSAGE(conv.ok(), (conv.ok() ? "" : conv.error().message));
+                    auto ref_img = draw_minified(*device, ref_tex.value(), 2U, 2U);
+                    auto got_img = draw_minified(*device, got_tex.value(), 2U, 2U);
+                    REQUIRE(ref_img.ok());
+                    REQUIRE(got_img.ok());
+                    const int diff = max_channel_diff(ref_img.value(), got_img.value());
+                    INFO("mode_pair srgb=", srgb, " mode=", static_cast<int>(mode),
+                         " ref_r=", int{ref_img.value().pixels[0]},
+                         " got_r=", int{got_img.value().pixels[0]}, " max_diff=", diff);
+                    CHECK(diff <= 1);
+                    device->destroy_texture(ref_tex.value());
+                    device->destroy_texture(got_tex.value());
+                }
+            }
+        }
+
+        {
+            const std::uint32_t w = 8;
+            const std::uint32_t h = 8;
+            std::vector<std::uint8_t> y_plane(std::size_t{w} * h);
+            std::vector<std::uint8_t> u_plane(std::size_t{w} * h);
+            std::vector<std::uint8_t> v_plane(std::size_t{w} * h);
+            for (std::uint32_t y = 0; y < h; ++y) {
+                for (std::uint32_t x = 0; x < w; ++x) {
+                    const std::size_t idx = (std::size_t{y} * w) + x;
+                    v_plane[idx] = (x & 1U) == 0U ? 235 : 20;
+                    y_plane[idx] = 128;
+                    u_plane[idx] = 160;
+                }
+            }
+            slash::render::YuvUpload yuv;
+            yuv.width = w;
+            yuv.height = h;
+            yuv.bits = 8;
+            yuv.ss_x = false;
+            yuv.ss_y = false;
+            yuv.monochrome = false;
+            yuv.full_range = true;
+            yuv.matrix = slash::render::YuvMatrix::Identity;
+            yuv.chroma_filter = Filter::Nearest;
+            yuv.planes[0] = y_plane.data();
+            yuv.planes[1] = u_plane.data();
+            yuv.planes[2] = v_plane.data();
+            yuv.strides[0] = static_cast<std::ptrdiff_t>(w);
+            yuv.strides[1] = static_cast<std::ptrdiff_t>(w);
+
+            Image base;
+            slash::render::detail::yuv_to_rgba_cpu(yuv, base);
+            const auto full_levels = slash::render::full_mip_count(w, h);
+            for (const std::uint32_t levels : {1U, full_levels}) {
+                CAPTURE(levels);
+                auto ref_chain =
+                    slash::render::generate_mip_chain(base, {.mode = slash::render::MipMode::Normal,
+                                                             .premultiply_alpha = false,
+                                                             .max_levels = levels});
+                REQUIRE(ref_chain.ok());
+                const slash::render::TextureDesc desc{.width = w,
+                                                      .height = h,
+                                                      .filter = Filter::Linear,
+                                                      .mip_levels = levels,
+                                                      .srgb = true};
+                auto ref_tex = device->create_texture(desc, ref_chain.value());
+                REQUIRE(ref_tex.ok());
+                auto got_tex = device->create_texture(desc);
+                REQUIRE(got_tex.ok());
+                auto conv = device->convert_yuv_to_sampled(yuv, got_tex.value(),
+                                                           slash::render::MipMode::Normal);
+                REQUIRE_MESSAGE(conv.ok(), (conv.ok() ? "" : conv.error().message));
+                const std::uint32_t out_dim = levels == 1U ? 8U : 2U;
+                auto ref_img = draw_minified(*device, ref_tex.value(), out_dim, out_dim);
+                auto got_img = draw_minified(*device, got_tex.value(), out_dim, out_dim);
+                REQUIRE(ref_img.ok());
+                REQUIRE(got_img.ok());
+                const int diff = max_channel_diff(ref_img.value(), got_img.value());
+                INFO("srgb_normal levels=", levels, " ref=(", int{ref_img.value().pixels[0]}, ",",
+                     int{ref_img.value().pixels[1]}, ",", int{ref_img.value().pixels[2]}, ") got=(",
+                     int{got_img.value().pixels[0]}, ",", int{got_img.value().pixels[1]}, ",",
+                     int{got_img.value().pixels[2]}, ") max_diff=", diff);
+                CHECK(diff <= 1);
+                device->destroy_texture(ref_tex.value());
+                device->destroy_texture(got_tex.value());
+            }
+        }
     }
 }
