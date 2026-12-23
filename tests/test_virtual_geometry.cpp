@@ -2248,7 +2248,7 @@ TEST_CASE("cluster culling regression tests cover C1, I1-I7, M2, and receiver sh
         CHECK(out_b.clusters_culled == 1U);
     }
 
-    SUBCASE("I8: long triangle stays visible with conservative cone culling on Software and GL") {
+    SUBCASE("I8: long triangle stays visible with conservative cone culling across all devices") {
         scene3d::ModelSurface surf;
         surf.vertices = {
             {.position = {-1.0F, -1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}},
@@ -2310,16 +2310,10 @@ TEST_CASE("cluster culling regression tests cover C1, I1-I7, M2, and receiver sh
         CHECK(out.clusters_culled == 0U);
 
         bool saw_software = false;
+        std::optional<render::Image> ref_img;
         for (auto& device : slash::test::drawing_devices()) {
             const render::Backend backend = device->backend();
-            if (backend != render::Backend::Software && backend != render::Backend::OpenGl &&
-                backend != render::Backend::OpenGlEs) {
-                continue;
-            }
             CAPTURE(render::backend_name(backend));
-            if (backend == render::Backend::Software) {
-                saw_software = true;
-            }
             auto cm = device->create_cluster_mesh(desc);
             REQUIRE(cm.ok());
             const auto render_view = [&](const render::ClusterDrawView& dv) {
@@ -2357,6 +2351,21 @@ TEST_CASE("cluster culling regression tests cover C1, I1-I7, M2, and receiver sh
             CHECK(lit_off == 4096U);
             CHECK(lit_on == 4096U);
             CHECK(img_on.pixels == img_off.pixels);
+            if (backend == render::Backend::Software) {
+                saw_software = true;
+                ref_img = img_on;
+            } else if (ref_img) {
+                std::size_t diff = 0;
+                for (std::size_t i = 0; i < img_on.pixels.size(); i += 4U) {
+                    for (std::size_t c = 0; c < 4U; ++c) {
+                        if (std::abs(int{img_on.pixels[i + c]} - int{ref_img->pixels[i + c]}) > 2) {
+                            ++diff;
+                            break;
+                        }
+                    }
+                }
+                CHECK(diff == 0U);
+            }
             device->destroy_cluster_mesh(cm.value());
         }
         CHECK(saw_software);
@@ -2419,7 +2428,7 @@ TEST_CASE("cluster culling regression tests cover C1, I1-I7, M2, and receiver sh
             origin, 1.0F, {0.0F, 0.0F, 10.0F}, {0.0F, -1.001F, 0.0F}, 0.0F, origin, p, true));
     }
 
-    SUBCASE("I9: scaled cone axis outside [-1, 1] stays visible on scene, packed twin, and GL") {
+    SUBCASE("I9: scaled cone axis outside [-1, 1] stays visible across all devices") {
         scene3d::ModelSurface surf;
         surf.vertices = {
             {.position = {-1.0F, -1.0F, 2.0F}, .normal = {0.8944272F, 0.0F, 0.4472136F}},
@@ -2482,16 +2491,10 @@ TEST_CASE("cluster culling regression tests cover C1, I1-I7, M2, and receiver sh
         CHECK(out.clusters_culled == 0U);
 
         bool saw_software = false;
+        std::optional<render::Image> ref_img;
         for (auto& device : slash::test::drawing_devices()) {
             const render::Backend backend = device->backend();
-            if (backend != render::Backend::Software && backend != render::Backend::OpenGl &&
-                backend != render::Backend::OpenGlEs) {
-                continue;
-            }
             CAPTURE(render::backend_name(backend));
-            if (backend == render::Backend::Software) {
-                saw_software = true;
-            }
             auto cm = device->create_cluster_mesh(desc);
             REQUIRE(cm.ok());
             const auto render_view = [&](const render::ClusterDrawView& dv) {
@@ -2529,8 +2532,345 @@ TEST_CASE("cluster culling regression tests cover C1, I1-I7, M2, and receiver sh
             CHECK(lit_off > 0U);
             CHECK(lit_on == lit_off);
             CHECK(img_on.pixels == img_off.pixels);
+            if (backend == render::Backend::Software) {
+                saw_software = true;
+                ref_img = img_on;
+            } else if (ref_img) {
+                std::size_t diff = 0;
+                for (std::size_t i = 0; i < img_on.pixels.size(); i += 4U) {
+                    for (std::size_t c = 0; c < 4U; ++c) {
+                        if (std::abs(int{img_on.pixels[i + c]} - int{ref_img->pixels[i + c]}) > 2) {
+                            ++diff;
+                            break;
+                        }
+                    }
+                }
+                CHECK(diff <= 4U);
+            }
             device->destroy_cluster_mesh(cm.value());
         }
         CHECK(saw_software);
     }
+}
+
+TEST_CASE("GPU cluster culling matches software pixels across all drawing devices") {
+    namespace render = slash::render;
+    slash::world::SphereGeometry ball;
+    ball.radius = 1.5F;
+    ball.height = 3.0F;
+    ball.radial_segments = 48;
+    ball.rings = 24;
+    scene3d::MeshData made = scene3d::make_mesh(scene3d::Primitive{ball}).value();
+    scene3d::ModelSurface sphere;
+    sphere.vertices = std::move(made.vertices);
+    sphere.indices = std::move(made.indices);
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    REQUIRE(hierarchy.clusters.size() > 4U);
+    const PackedClusterMesh packed = pack_hierarchy(sphere, hierarchy);
+    const render::ClusterMeshDesc desc = packed.desc();
+    REQUIRE(render::detail::validate_cluster_mesh_desc(desc).ok());
+
+    const std::vector<render::Vertex3D> floor_verts{
+        {.position = {-6.0F, 0.0F, -10.0F},
+         .normal = {0.0F, 1.0F, 0.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {0.0F, 0.0F},
+         .rgba = {255, 255, 255, 255}},
+        {.position = {6.0F, 0.0F, -10.0F},
+         .normal = {0.0F, 1.0F, 0.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {1.0F, 0.0F},
+         .rgba = {255, 255, 255, 255}},
+        {.position = {-6.0F, 0.0F, 4.0F},
+         .normal = {0.0F, 1.0F, 0.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {0.0F, 1.0F},
+         .rgba = {255, 255, 255, 255}},
+        {.position = {6.0F, 0.0F, 4.0F},
+         .normal = {0.0F, 1.0F, 0.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {1.0F, 1.0F},
+         .rgba = {255, 255, 255, 255}},
+    };
+    const std::vector<std::uint32_t> floor_indices{0, 2, 1, 1, 2, 3};
+
+    const auto differing = [](const render::Image& a, const render::Image& b) {
+        REQUIRE(a.pixels.size() == b.pixels.size());
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < a.pixels.size(); i += 4U) {
+            for (std::size_t c = 0; c < 4U; ++c) {
+                if (std::abs(int{a.pixels[i + c]} - int{b.pixels[i + c]}) > 2) {
+                    ++count;
+                    break;
+                }
+            }
+        }
+        return count;
+    };
+    const auto lit_pixels = [](const render::Image& img) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4U) {
+            if (img.pixels[i] > 4U || img.pixels[i + 1U] > 4U || img.pixels[i + 2U] > 4U) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    const std::array<float, 3> eye{0.0F, 2.5F, 5.5F};
+    render::Scene3D scene;
+    scene.camera = render::look_at(eye, {0.0F, 0.5F, -2.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+    scene.ambient = {0.25F, 0.25F, 0.25F};
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.direction = {-0.3F, -0.9F, -0.3F};
+    sun.energy = 2.0F;
+    sun.shadow = true;
+    scene.lights.push_back(sun);
+
+    render::Material3D sphere_mat;
+    sphere_mat.albedo = {0.85F, 0.45F, 0.25F, 1.0F};
+    sphere_mat.roughness = 0.6F;
+    sphere_mat.cull = render::CullMode::Back;
+    render::Material3D floor_mat;
+    floor_mat.albedo = {0.75F, 0.75F, 0.75F, 1.0F};
+    floor_mat.roughness = 0.9F;
+    floor_mat.cull = render::CullMode::Back;
+
+    const render::Mat4 near_xform = translation_mat(-1.6F, 1.8F, 0.5F);
+    const render::Mat4 far_xform = translation_mat(2.2F, 1.8F, -6.5F);
+    const render::Mat4 floor_xform = translation_mat(0.0F, 0.0F, 0.0F);
+    const render::Mat4 offscreen_xform = translation_mat(0.0F, 1.8F, 12.0F);
+    const render::Mat4 shadow_caster_xform = translation_mat(0.0F, 2.2F, -1.5F);
+
+    const std::array<float, 3> shadow_eye{0.0F, 4.0F, 4.0F};
+    render::Scene3D shadow_scene = scene;
+    shadow_scene.camera = render::look_at(shadow_eye, {0.0F, 0.0F, -1.5F}, {0.0F, 1.0F, 0.0F});
+
+    std::optional<render::Image> ref_dual_on;
+    std::optional<render::Image> ref_shadow_on;
+    bool saw_software = false;
+    std::size_t devices_tested = 0;
+
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        ++devices_tested;
+        const bool expect_gpu =
+            backend == render::Backend::Vulkan || backend == render::Backend::Metal ||
+            backend == render::Backend::D3D12 || backend == render::Backend::WebGpu;
+        CHECK(device->gpu_cluster_culling() == expect_gpu);
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        }
+
+        auto cm = device->create_cluster_mesh(desc);
+        REQUIRE(cm.ok());
+        auto floor_mesh = device->create_mesh(floor_verts, floor_indices);
+        REQUIRE(floor_mesh.ok());
+
+        const auto render_dual = [&](bool enable_cull) {
+            auto target = device->create_texture({.width = 96,
+                                                  .height = 96,
+                                                  .filter = render::Filter::Nearest,
+                                                  .render_target = true});
+            REQUIRE(target.ok());
+            const render::ClusterDrawView dv_near =
+                local_view_from(scene, eye, near_xform, 96.0F, 1.0F, enable_cull, enable_cull);
+            const render::ClusterDrawView dv_far =
+                local_view_from(scene, eye, far_xform, 96.0F, 1.0F, enable_cull, enable_cull);
+            REQUIRE(
+                device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+            REQUIRE(device
+                        ->draw_cluster_mesh(cm.value(), near_xform, sphere_mat, dv_near, 1,
+                                            render::ShadowCasting::On)
+                        .ok());
+            REQUIRE(device
+                        ->draw_cluster_mesh(cm.value(), far_xform, sphere_mat, dv_far, 1,
+                                            render::ShadowCasting::On)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            device->destroy_texture(target.value());
+            return std::move(img).value();
+        };
+
+        const render::Image dual_on = render_dual(true);
+        const render::Image dual_off = render_dual(false);
+        CHECK(lit_pixels(dual_on) > 100U);
+        CHECK(differing(dual_on, dual_off) == 0U);
+        if (backend == render::Backend::Software) {
+            ref_dual_on = dual_on;
+        } else if (ref_dual_on) {
+            CHECK(differing(dual_on, *ref_dual_on) <= 64U);
+        }
+
+        const auto render_shadow = [&](render::ShadowCasting casting, bool enable_cull,
+                                       const render::Mat4& caster_xform, bool with_floor) {
+            auto target = device->create_texture({.width = 96,
+                                                  .height = 96,
+                                                  .filter = render::Filter::Nearest,
+                                                  .render_target = true});
+            REQUIRE(target.ok());
+            const render::ClusterDrawView dv = local_view_from(
+                shadow_scene, shadow_eye, caster_xform, 96.0F, 1.0F, enable_cull, enable_cull);
+            REQUIRE(
+                device->begin_frame({.target = target.value(), .clear = {}, .scene = shadow_scene})
+                    .ok());
+            if (with_floor) {
+                REQUIRE(device
+                            ->draw_mesh(floor_mesh.value(), floor_xform, floor_mat, 1,
+                                        render::ShadowCasting::Off)
+                            .ok());
+            }
+            REQUIRE(device->draw_cluster_mesh(cm.value(), caster_xform, sphere_mat, dv, 1, casting)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            device->destroy_texture(target.value());
+            return std::move(img).value();
+        };
+
+        const render::Image sh_on =
+            render_shadow(render::ShadowCasting::On, true, shadow_caster_xform, true);
+        const render::Image sh_only =
+            render_shadow(render::ShadowCasting::ShadowsOnly, true, shadow_caster_xform, true);
+        const render::Image sh_off =
+            render_shadow(render::ShadowCasting::Off, true, shadow_caster_xform, true);
+        CHECK(differing(sh_on, sh_off) > 20U);
+        CHECK(differing(sh_only, sh_off) > 20U);
+        if (backend == render::Backend::Software) {
+            ref_shadow_on = sh_on;
+        } else if (ref_shadow_on) {
+            CHECK(differing(sh_on, *ref_shadow_on) <= 96U);
+        }
+
+        const render::Image all_culled =
+            render_shadow(render::ShadowCasting::Off, true, offscreen_xform, false);
+        CHECK(lit_pixels(all_culled) == 0U);
+
+        const auto target = device->create_texture(
+            {.width = 32, .height = 32, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        const render::ClusterDrawView dv_destroy =
+            local_view_from(scene, eye, near_xform, 32.0F, 1.0F, true, true);
+        REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        REQUIRE(device
+                    ->draw_cluster_mesh(cm.value(), near_xform, sphere_mat, dv_destroy, 1,
+                                        render::ShadowCasting::Off)
+                    .ok());
+        device->destroy_cluster_mesh(cm.value());
+        CHECK_FALSE(device
+                        ->draw_cluster_mesh(cm.value(), near_xform, sphere_mat, dv_destroy, 1,
+                                            render::ShadowCasting::Off)
+                        .ok());
+        REQUIRE(device->end_frame().ok());
+        device->destroy_texture(target.value());
+        device->destroy_mesh(floor_mesh.value());
+    }
+    CHECK(saw_software);
+    CHECK(devices_tested >= 1U);
+}
+
+TEST_CASE("virtualized Model3D renders matching pixels across all drawing devices") {
+    namespace render = slash::render;
+    std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    slash::world::ComponentRegistry components;
+    slash::world::World world{components};
+    slash::world::register_builtin_components(components);
+    slash::canvas::install(world, assets);
+    slash::ui::Settings ui;
+    ui.viewport = {128.0F, 128.0F};
+    slash::ui::set_settings(world, ui);
+
+    const entt::entity camera = world.create("camera").value();
+    world.ecs().emplace<slash::world::Transform3D>(camera).position = {0.0F, 1.5F, 0.0F};
+    world.ecs().emplace<slash::world::Camera3D>(camera);
+    const entt::entity sun = world.create("sun").value();
+    world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+    auto& light = world.ecs().emplace<slash::world::SunLight3D>(sun);
+    light.light_energy = 2.0F;
+    light.shadow_enabled = true;
+    const entt::entity ground = world.create("ground").value();
+    world.ecs().emplace<slash::world::Transform3D>(ground).position = {0.0F, -2.5F, -20.0F};
+    auto& model = world.ecs().emplace<slash::world::Model3D>(ground);
+    model.mesh = "ground.gltf";
+    model.virtualized = true;
+
+    const auto differing = [](const render::Image& a, const render::Image& b) {
+        REQUIRE(a.pixels.size() == b.pixels.size());
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < a.pixels.size(); i += 4U) {
+            for (std::size_t c = 0; c < 4U; ++c) {
+                if (std::abs(int{a.pixels[i + c]} - int{b.pixels[i + c]}) > 2) {
+                    ++count;
+                    break;
+                }
+            }
+        }
+        return count;
+    };
+
+    std::optional<render::Image> ref_near;
+    std::optional<render::Image> ref_far;
+    bool saw_software = false;
+
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        }
+        slash::canvas::CanvasRenderer renderer(*device, assets);
+        const auto render_at = [&](float z, bool cull_clusters) {
+            world.ecs().get<slash::world::Transform3D>(ground).position = {0.0F, -2.5F, z};
+            auto target = device->create_texture({.width = 128,
+                                                  .height = 128,
+                                                  .filter = render::Filter::Nearest,
+                                                  .render_target = true});
+            REQUIRE(target.ok());
+            slash::canvas::CanvasOptions options;
+            options.target = target.value();
+            options.pixel_width = 128;
+            options.pixel_height = 128;
+            options.cull_clusters = cull_clusters;
+            REQUIRE(renderer.draw(world, options).ok());
+            auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            device->destroy_texture(target.value());
+            return std::move(img).value();
+        };
+
+        const render::Image near_on = render_at(-20.0F, true);
+        const render::Image near_off = render_at(-20.0F, false);
+        const render::Image far_on = render_at(-120.0F, true);
+        CHECK(differing(near_on, near_off) == 0U);
+        if (backend == render::Backend::Software) {
+            ref_near = near_on;
+            ref_far = far_on;
+        } else if (ref_near && ref_far) {
+            CHECK(differing(near_on, *ref_near) <= 128U);
+            CHECK(differing(far_on, *ref_far) <= 128U);
+        }
+    }
+    CHECK(saw_software);
 }

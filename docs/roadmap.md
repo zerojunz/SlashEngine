@@ -1080,15 +1080,15 @@ These are UE5-class systems with no committed plan to ship. Work on them happens
 launch rows and the after-launch features above.
 
 - Virtualized geometry in the style of Nanite (meshlet rendering). Spike: cluster hierarchies
-  built with meshoptimizer's cluster LOD builder and cut per camera on the CPU, crack-free,
-  behind `Model3D.virtualized`, with clusters out of view, facing away or occluded culled
-  per cut, its pages streamed within a pool as cuts need them, and a cut change sending only new
-  indices to the device
-  ([virtualized-geometry.md](reference/virtualized-geometry.md)); what remains: cluster
-  selection and culling on the GPU, two-pass occlusion against last frame's depth pyramid,
-  compressed pages that hold their own vertices, streaming driven by GPU feedback, a visibility
-  buffer with a material pass, a software rasterizer for small triangles, and shadows that cut
-  clusters per light and then virtual shadow maps
+  built with meshoptimizer's cluster LOD builder, crack-free, behind `Model3D.virtualized`, with
+  fixed-point cluster selection and culling (frustum planes and backface cones) run in a compute
+  shader (`cluster_cull.hlsl`) with indirect draws on Vulkan, Metal, Direct3D 12 and WebGPU,
+  backed by a bit-exact CPU twin on the software device and the CPU path kept on OpenGL, with
+  occluded clusters culled on the CPU and pages streamed within a pool as cuts need them
+  ([virtualized-geometry.md](reference/virtualized-geometry.md)); what remains: two-pass HZB
+  occlusion against last frame's depth pyramid, page compression and vertex paging, GPU-feedback
+  streaming, a visibility buffer with a material pass, a software rasterizer for small triangles,
+  and per-light cuts and virtual shadow maps
 - Fully dynamic global illumination at Lumen quality, after probe GI ships. Spike: field lighting
   on the CPU (cascades of distance fields that follow the camera, lit cells and
   probes with spherical harmonics history), behind `Environment3D.field_lighting_enabled` on the
@@ -1678,7 +1678,7 @@ are in [design.md](design.md#feature-coverage).
 | Cloth and soft bodies | Jolt soft bodies | After launch | Done: `SoftBody3D` on Jolt, with pins, attachments and pressure |
 | Destruction | Fracture and debris on Jolt | After launch | Done: Voronoi fracture of `Destructible3D` bodies, impact breaking, debris lifetimes and `physics.break` |
 | Mesh blending | Screen-space seam blending between any meshes, by per-entity profiles | After launch | Done: `MeshBlend3D` and `rendering.mesh_blend` on the software, GPU and WebGPU devices |
-| Virtualized geometry | Meshlet rendering research | Research | Research: cluster hierarchies cut per camera on the CPU, culled and streamed (`Model3D.virtualized`); GPU selection and culling and a software rasterizer remain |
+| Virtualized geometry | Meshlet rendering research | Research | Research: cluster hierarchies behind `Model3D.virtualized`, selected and culled on the GPU (Vulkan, Metal, Direct3D 12, WebGPU) with a bit-exact fixed-point CPU twin on Software and CPU path on OpenGL, plus CPU occlusion and streaming; two-pass HZB occlusion, page compression/vertex paging, GPU-feedback streaming, visibility buffer, software rasterizer and per-light cuts/VSM remain |
 | Fully dynamic GI at UE quality | Research after probe GI ships | Research | Research: field lighting on the CPU, the GPU device and WebGPU (`Environment3D.field_lighting_enabled`) |
 | Digital humans | Research; out of scope for releases | Research | Research |
 

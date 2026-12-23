@@ -5,7 +5,7 @@ It follows the approach Brian Karis described for Unreal's Nanite in "Nanite: A 
 Dive" (SIGGRAPH 2021) and builds on meshoptimizer's cluster LOD builder (`demo/clusterlod.h` in
 its MIT source). Read here what it does now, and what it does not do yet.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-12-23
 
 ## What it does
 
@@ -62,11 +62,23 @@ their [LODs](scene-format.md#mesh-lods):
   [`rendering.lod.threshold_pixels`](project-format.md#mesh-lods) (default `1`).
   The pixels are counted across the view's width, as LODs count them, and the entity's largest
   scale grows the errors.
-- Each frame the renderer cuts each virtualized surface for the camera. The cut's mesh is made
-  on the device once, with all the surface's vertices; when the clusters chosen change, only its
-  indices are replaced (`RenderDevice::update_mesh_indices`), and the device grows its index buffer
-  if the cut has more triangles than any before. A cut with no triangles draws nothing and keeps
-  its mesh. Shadow maps draw the camera's cut, and reflection probes draw the last one.
+- Each frame on Vulkan, Metal, Direct3D 12, and WebGPU (`RenderDevice::gpu_cluster_culling()`),
+  non-streaming virtualized surfaces without CPU occlusion, ray tracing, or SDFGI upload their
+  immutable vertices, groups, clusters, and source indices once via
+  `RenderDevice::create_cluster_mesh` and call `RenderDevice::draw_cluster_mesh` every frame. The
+  `cluster_cull.hlsl` compute shader evaluates the fixed-point projected-error cut, frustum planes,
+  and backface cone across four deterministic phases (zero atomics), writes indirect draw arguments
+  to a scratch buffer and compacted indices to a staging buffer, copies them into an index buffer,
+  and draws both the visible cut (camera passes) and the full cut (shadow passes) indirectly. On
+  the software device (and for `frame.capture`), a bit-exact fixed-point CPU twin produces the
+  identical cut and culling decisions. OpenGL keeps the CPU cut path, and streaming, CPU occlusion
+  culling, ray-traced frames, and SDFGI fall back to the CPU cut path.
+- On the CPU cut path, the cut's mesh is made on the device once, with all the surface's vertices;
+  when the clusters chosen change, only its indices are replaced
+  (`RenderDevice::update_mesh_indices`), and the device grows its index buffer if the cut has more
+  triangles than any before. A cut with no triangles draws nothing and keeps its mesh. Shadow maps
+  draw the camera's cut, and reflection probes draw the last one (on the GPU path, reflection
+  probes re-issue the last draw's view with culling disabled).
 - The camera's own draw then leaves out the clusters of the cut it can't see (see
   [Culling](#culling)).
 - An orthogonal camera draws the surface's own triangles.
@@ -147,25 +159,27 @@ In C++, `slash/scene3d/virtual_geometry.hpp` has the parts:
 
 ## Not done yet
 
-This is a spike to measure the idea. It still does these things the simple way:
+This is a spike to measure the idea. Selection, frustum culling, and backface cone culling run on
+the GPU on Vulkan, Metal, Direct3D 12, and WebGPU (`cluster_cull.hlsl` with a bit-exact fixed-point
+CPU twin on Software and the CPU path kept on OpenGL). It still does these things the simple way:
 
-- **The CPU picks the cut.** Each cut is drawn as one ordinary mesh whose indices the CPU sends
-  again when the cut changes (its vertices go up once). Nanite culls and selects clusters on the GPU
-  each frame and draws them in a persistent buffer.
-- **Culling is per cut, on the CPU.** Nanite culls clusters on the GPU against the last frame's
-  depth pyramid, in two passes. Here the camera's culled clusters become a mesh of their own,
-  with its indices sent again whenever the camera turns enough to change them.
+- **No two-pass HZB occlusion culling.** Per-cluster occlusion culling still tests spheres on the
+  CPU against the software occlusion buffer and falls back to the CPU cut path; Nanite culls
+  clusters on the GPU against the last frame's depth pyramid in two passes.
 - **No software rasterizer** for triangles smaller than a pixel. They go to the hardware
   rasterizer like any other.
-- **Streaming reads from memory.** The page file is written in memory when a surface first draws
-  virtualized, standing in for one read from disk, and pages load on the CPU between frames, a
-  frame late. Nanite reads pages from disk asynchronously and installs them on the GPU.
+- **Streaming reads from memory and runs on the CPU.** The page file is written in memory when a
+  surface first draws virtualized, standing in for one read from disk, and pages load on the CPU
+  between frames, a frame late, falling back to the CPU cut path. Nanite reads pages from disk
+  asynchronously with GPU feedback and installs compressed pages (including vertices) on the GPU.
 - **A full pool doesn't trade pages.** When a view's cut doesn't fit, the pages it already uses
   stay, even when a page it asks for would show more. Nanite gives the pool to the most visible
   pages.
 - **Hierarchies are built when a model first draws virtualized.** They are not stored on disk or
   in exports.
 - **Materials stay per surface.** There is no visibility buffer with deferred materials.
+- **Shadows share the camera's cut.** Per-light cluster cuts and virtual shadow maps are not built
+  yet.
 
 These are the questions the spike is meant to answer before any of that: how many triangles a
 cut saves at each distance, how quickly cuts change as the camera moves, and what building a
