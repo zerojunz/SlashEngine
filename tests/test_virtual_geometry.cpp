@@ -3199,6 +3199,12 @@ TEST_CASE("failed main-view index update preserves cached GPU view for probe ret
         update_texture(render::TextureId texture, std::span<const std::uint8_t> texels) override {
             return inner_.update_texture(texture, texels);
         }
+        [[nodiscard]] slash::Result<void>
+        update_texture_region(render::TextureId texture, std::uint32_t x, std::uint32_t y,
+                              std::uint32_t width, std::uint32_t height,
+                              std::span<const std::uint8_t> texels) override {
+            return inner_.update_texture_region(texture, x, y, width, height, texels);
+        }
         void destroy_texture(render::TextureId texture) override {
             inner_.destroy_texture(texture);
         }
