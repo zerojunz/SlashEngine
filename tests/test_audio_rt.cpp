@@ -14009,19 +14009,27 @@ TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and sur
         return img;
     };
     const std::vector<slash::render::Image> frames{make_flat({255, 0, 0}), make_flat({0, 0, 255})};
-    slash::video::PcmAudio tone;
-    tone.sample_rate = 48000;
-    tone.channels = 2;
-    tone.samples.resize(48000ULL * 2ULL * 2ULL);
+    slash::video::PcmAudio tone_440;
+    tone_440.sample_rate = 48000;
+    tone_440.channels = 2;
+    tone_440.samples.resize(48000ULL * 2ULL * 2ULL);
+    slash::video::PcmAudio tone_880;
+    tone_880.sample_rate = 48000;
+    tone_880.channels = 2;
+    tone_880.samples.resize(48000ULL * 2ULL * 2ULL);
     for (std::size_t i = 0; i < 48000ULL * 2ULL; ++i) {
-        const auto s = static_cast<std::int16_t>(std::lround(
+        const auto s440 = static_cast<std::int16_t>(std::lround(
             10000.0 * std::sin(2.0 * std::numbers::pi * 440.0 * static_cast<double>(i) / 48000.0)));
-        tone.samples[i * 2] = s;
-        tone.samples[(i * 2) + 1] = s;
+        const auto s880 = static_cast<std::int16_t>(std::lround(
+            10000.0 * std::sin(2.0 * std::numbers::pi * 880.0 * static_cast<double>(i) / 48000.0)));
+        tone_440.samples[i * 2] = s440;
+        tone_440.samples[(i * 2) + 1] = s440;
+        tone_880.samples[i * 2] = s880;
+        tone_880.samples[(i * 2) + 1] = s880;
     }
-    auto opus = slash::video::encode_opus(tone, 96000);
+    auto opus = slash::video::encode_opus(tone_880, 96000);
     REQUIRE(opus);
-    const auto webm_a = slash::video::encode_matroska(frames, 1, 1, &tone, &opus.value());
+    const auto webm_a = slash::video::encode_matroska(frames, 1, 1, &tone_440, &opus.value());
     REQUIRE(webm_a);
     const auto webm_b = slash::video::encode_matroska(frames, 1, 1, nullptr, &opus.value());
     REQUIRE(webm_b);
@@ -14085,6 +14093,11 @@ TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and sur
     std::atomic<std::size_t> rt_lock_ops{0};
     std::atomic<bool> saw_post_switch_nonzero{false};
     std::atomic<std::uint64_t> last_mixed{0};
+    std::atomic<std::uint64_t> capture_start_frame{std::numeric_limits<std::uint64_t>::max()};
+    std::atomic<bool> capture_armed{false};
+    std::atomic<bool> capture_done{false};
+    std::vector<Frame> capture_buf(4096);
+    std::size_t capture_count = 0;
     const audio::Server::PlaybackId initial_voice_id =
         audio::detail::latest_video_voice_id_for_testing(*srv);
     std::thread audio_thread([&] {
@@ -14124,12 +14137,30 @@ TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and sur
             stress_allocs.fetch_add(scope.allocs(), std::memory_order_relaxed);
             stress_frees.fetch_add(scope.frees(), std::memory_order_relaxed);
 #endif
+            bool chunk_nonzero = false;
             for (std::size_t f = 0; f < res.frames; ++f) {
                 if (std::abs(buf[f].left) > 1e-3F || std::abs(buf[f].right) > 1e-3F) {
                     saw_post_switch_nonzero.store(true, std::memory_order_relaxed);
+                    chunk_nonzero = true;
                 }
             }
-            last_mixed.store(srv->mixed_frames(), std::memory_order_relaxed);
+            const std::uint64_t cur_mixed = srv->mixed_frames();
+            last_mixed.store(cur_mixed, std::memory_order_relaxed);
+            if (!capture_done.load(std::memory_order_relaxed) &&
+                cur_mixed >= capture_start_frame.load(std::memory_order_acquire)) {
+                if (chunk_nonzero) {
+                    capture_armed.store(true, std::memory_order_relaxed);
+                }
+                if (capture_armed.load(std::memory_order_relaxed)) {
+                    const std::size_t take =
+                        std::min(res.frames, capture_buf.size() - capture_count);
+                    std::copy_n(buf.data(), take, capture_buf.data() + capture_count);
+                    capture_count += take;
+                    if (capture_count >= capture_buf.size()) {
+                        capture_done.store(true, std::memory_order_release);
+                    }
+                }
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
@@ -14154,6 +14185,20 @@ TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and sur
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 
+    auto& pre_final_v = world.ecs().get<slash::world::Video>(tv);
+    pre_final_v.paused = false;
+    pre_final_v.stream = "a.mkv";
+    pre_final_v.audio_track = 0;
+    pre_final_v.stream_position = 0.0;
+    world.step(0.02);
+    const std::uint64_t pre_final_mixed = srv->mixed_frames();
+    for (int w = 0; w < 100 && last_mixed.load(std::memory_order_acquire) < pre_final_mixed + 1024;
+         ++w) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    const audio::Server::PlaybackId id_before_final_switch =
+        audio::detail::latest_video_voice_id_for_testing(*srv);
+
     auto& final_v = world.ecs().get<slash::world::Video>(tv);
     final_v.paused = false;
     final_v.stream = "a.mkv";
@@ -14164,9 +14209,10 @@ TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and sur
         audio::detail::latest_video_voice_id_for_testing(*srv);
     const std::uint64_t post_switch_base_mixed = srv->mixed_frames();
     saw_post_switch_nonzero.store(false, std::memory_order_release);
-    for (int w = 0; w < 200; ++w) {
-        if (saw_post_switch_nonzero.load(std::memory_order_acquire) &&
-            last_mixed.load(std::memory_order_acquire) > post_switch_base_mixed + 512) {
+    capture_start_frame.store(post_switch_base_mixed + 4096, std::memory_order_release);
+    for (int w = 0; w < 500; ++w) {
+        if (capture_done.load(std::memory_order_acquire) &&
+            saw_post_switch_nonzero.load(std::memory_order_acquire)) {
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -14174,16 +14220,35 @@ TEST_CASE("audio rt: streaming WebM Opus video audio does zero RT allocs and sur
 
     stop_flag.store(true, std::memory_order_release);
     audio_thread.join();
-    std::uint64_t post_switch_reset_epoch = 0;
-    std::uint64_t post_switch_produced_epoch = 0;
-    if (const audio::Playback* pb = srv->playback(post_switch_voice_id); pb != nullptr) {
-        post_switch_reset_epoch = pb->reset_epoch();
-        post_switch_produced_epoch = pb->produced_epoch();
+    REQUIRE(id_before_final_switch != 0);
+    REQUIRE(post_switch_voice_id > id_before_final_switch);
+    const audio::Playback* pb = srv->playback(post_switch_voice_id);
+    REQUIRE(pb != nullptr);
+    const std::uint64_t post_switch_reset_epoch = pb->reset_epoch();
+    const std::uint64_t post_switch_produced_epoch = pb->produced_epoch();
+    REQUIRE(capture_done.load());
+    double re440 = 0.0;
+    double im440 = 0.0;
+    double re880 = 0.0;
+    double im880 = 0.0;
+    const auto sr = static_cast<double>(srv->mix_rate());
+    for (std::size_t i = 0; i < capture_buf.size(); ++i) {
+        const auto x = static_cast<double>(capture_buf[i].left);
+        const double a440 = 2.0 * std::numbers::pi * 440.0 * static_cast<double>(i) / sr;
+        const double a880 = 2.0 * std::numbers::pi * 880.0 * static_cast<double>(i) / sr;
+        re440 += x * std::cos(a440);
+        im440 -= x * std::sin(a440);
+        re880 += x * std::cos(a880);
+        im880 -= x * std::sin(a880);
     }
+    const double power_440 = (re440 * re440) + (im440 * im440);
+    const double power_880 = (re880 * re880) + (im880 * im880);
     CHECK(isolated_track_switches > 0);
     CHECK(initial_voice_id != 0);
     CHECK(post_switch_voice_id > initial_voice_id);
-    CHECK(post_switch_produced_epoch >= post_switch_reset_epoch);
+    CHECK(post_switch_produced_epoch > 0);
+    CHECK(post_switch_produced_epoch == post_switch_reset_epoch);
+    CHECK(power_880 > power_440 * 10.0);
     CHECK(rt_io_ops.load() == 0);
     CHECK(rt_lock_ops.load() == 0);
     CHECK(saw_post_switch_nonzero.load());

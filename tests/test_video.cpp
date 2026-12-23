@@ -2096,6 +2096,88 @@ TEST_CASE("video: durationless startup, O(N) cursor resume, mid-header cancel, a
         CHECK(elapsed_ms < 250);
         video::set_real_time(world, false);
     }
+    {
+        std::vector<EbmlBytes> slow_blocks;
+        slow_blocks.reserve(10);
+        for (int i = 0; i < 10; ++i) {
+            slow_blocks.push_back(
+                ebml_block(1, static_cast<std::int16_t>(i * 100), 0x80, f0.value()));
+        }
+        const EbmlBytes slow_bytes =
+            ebml_cued_file(tracks, 1000.0, {{0, ebml_cluster(0, slow_blocks)}});
+        const EbmlBytes fast_bytes =
+            ebml_cued_file(tracks, 200.0,
+                           {{0, ebml_cluster(0, {ebml_block(1, 0, 0x80, f0.value()),
+                                                 ebml_block(1, 100, 0x80, f1.value())})}});
+        auto slow_opens = std::make_shared<std::atomic<int>>(0);
+        const auto idx_stats = std::make_shared<ReadStats>();
+        idx_stats->delay_ms.store(50);
+        idx_stats->delay_min_read_size.store(0);
+        const auto fast_stats = std::make_shared<ReadStats>();
+
+        asset::FileSource custom_src;
+        custom_src.open =
+            [slow_bytes, fast_bytes, slow_opens, idx_stats,
+             fast_stats](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
+            if (path == "slow_idx.mkv") {
+                const int open_num = slow_opens->fetch_add(1, std::memory_order_relaxed) + 1;
+                if (open_num == 2) {
+                    return make_counting_stream(slow_bytes, idx_stats);
+                }
+                return make_counting_stream(slow_bytes, nullptr);
+            }
+            if (path == "fast_idx.mkv") {
+                return make_counting_stream(fast_bytes, fast_stats);
+            }
+            return make_error(ErrorCode::NotFound, "missing");
+        };
+        custom_src.read = [](std::string_view) -> Result<std::string> {
+            return make_error(ErrorCode::NotFound, "stream only");
+        };
+        custom_src.stamp = [](std::string_view) -> std::optional<asset::FileStamp> {
+            return std::nullopt;
+        };
+
+        world::ComponentRegistry registry;
+        world::register_builtin_components(registry);
+        asset::Assets assets(std::move(custom_src));
+        world::World world(registry);
+        video::install(world, assets);
+        video::set_real_time(world, true);
+
+        const auto ea = world.create("slow_tv");
+        const auto eb = world.create("fast_tv");
+        REQUIRE(ea);
+        REQUIRE(eb);
+        auto& va = world.ecs().emplace<world::Video>(ea.value());
+        va.stream = "slow_idx.mkv";
+        va.playing = true;
+        va.stream_position = 0.0;
+        auto& vb = world.ecs().emplace<world::Video>(eb.value());
+        vb.stream = "fast_idx.mkv";
+        vb.playing = true;
+        vb.stream_position = 0.0;
+
+        const auto t0 = std::chrono::steady_clock::now();
+        video::Shown shown_b;
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            world.step(0.0);
+            shown_b = video::shown(world, "fast_tv");
+            if (shown_b.image != nullptr) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - t0)
+                                    .count();
+        CHECK(shown_b.image != nullptr);
+        CHECK(shown_b.frame == 0);
+        CHECK(elapsed_ms < 250);
+        video::set_real_time(world, false);
+        CHECK(slow_opens->load() >= 2);
+        CHECK(idx_stats->read_calls.load() > 0);
+    }
 }
 
 TEST_CASE("video: IVF seek_time propagates malformed non-increasing PTS (I1)") {
@@ -2114,6 +2196,14 @@ TEST_CASE("video: IVF seek_time propagates malformed non-increasing PTS (I1)") {
     REQUIRE(dm);
     const auto res = dm.value()->seek_time(1.0);
     CHECK_FALSE(res);
+
+    const auto partial_stats = std::make_shared<ReadStats>();
+    const video::VideoFile partial_bad =
+        make_counted_stream_file(bad_ivf, "partial_bad.ivf", partial_stats);
+    CHECK(partial_bad.frame_at(0.0) == 0);
+    const std::size_t before_bytes = partial_bad.index_bytes();
+    CHECK(partial_bad.total_frames() == 0);
+    CHECK(partial_bad.index_bytes() < before_bytes);
 }
 
 TEST_CASE("video: Matroska 1ns tick scale and tied PTS match reference selection (I3)") {
@@ -2279,4 +2369,17 @@ TEST_CASE("video: DemuxStream index_bytes counts retained Cues and metadata (I9)
     REQUIRE(dm);
     CHECK(dm.value()->header().cues.size() == 1000);
     CHECK(dm.value()->index_bytes() >= 16384);
+
+    const auto f1 = video::encode_frame(video::to_yuv420(solid_img({0, 255, 0})));
+    REQUIRE(f1);
+    const EbmlBytes bad_c =
+        ebml_cluster(0, {ebml_block(1, 0, 0x80, f0.value()), ebml_block(1, 10, 0x80, f1.value()),
+                         ebml_block(1, 5, 0x80, f0.value())});
+    const EbmlBytes bad_mkv = ebml_cued_file(tracks, 0.0, {{0, bad_c}});
+    const auto bad_stats = std::make_shared<ReadStats>();
+    const video::VideoFile bad_stream = make_counted_stream_file(bad_mkv, "bad_i9.mkv", bad_stats);
+    CHECK(bad_stream.frame_at(0.0) == 0);
+    const std::size_t before_bytes = bad_stream.index_bytes();
+    CHECK(bad_stream.total_frames() == 0);
+    CHECK(bad_stream.index_bytes() < before_bytes);
 }

@@ -112,6 +112,11 @@ struct StreamClusterAnchor {
     std::size_t first_video_frame = 0;
 };
 
+struct StreamTimedCluster {
+    std::int64_t ticks = 0;
+    std::uint64_t offset = 0;
+};
+
 struct StreamKeyframeEntry {
     std::size_t frame_index = 0;
     std::uint64_t pts = 0;
@@ -149,6 +154,9 @@ struct StreamAudioIndex {
 
 [[nodiscard]] Result<std::size_t>
 resolve_video_key_start(const VideoFile& video, std::size_t target_index, DecodeCancel cancel = {});
+
+[[nodiscard]] Result<std::size_t> resolve_video_frame_at(const VideoFile& video, double seconds,
+                                                         DecodeCancel cancel = {});
 
 [[nodiscard]] std::optional<Error> video_index_error(const VideoFile& video);
 

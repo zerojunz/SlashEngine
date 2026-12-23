@@ -32,6 +32,8 @@ thread_local void (*g_server_before_retire_hook)(void*) = nullptr;
 thread_local void* g_server_before_retire_ctx = nullptr;
 thread_local void (*g_server_after_retire_hook)(void*) = nullptr;
 thread_local void* g_server_after_retire_ctx = nullptr;
+thread_local void (*g_server_natural_complete_hook)(void*, Server::PlaybackId) = nullptr;
+thread_local void* g_server_natural_complete_ctx = nullptr;
 thread_local void (*g_server_input_active_hook)(void*) = nullptr;
 thread_local void* g_server_input_active_ctx = nullptr;
 thread_local void (*g_server_layout_destroy_hook)(void*) = nullptr;
@@ -1059,6 +1061,11 @@ struct Server::Impl final : MixContext {
             } else {
                 record_completed(node->id, final_pos);
             }
+#ifdef SLASH_AUDIO_TEST_HOOKS
+            if (g_server_natural_complete_hook != nullptr) {
+                g_server_natural_complete_hook(g_server_natural_complete_ctx, node->id);
+            }
+#endif
         } else if (is_tracked) {
             tracked_completion_ids.erase(node->id);
         }
@@ -3392,6 +3399,11 @@ void set_server_before_retire_hook_for_testing(void (*fn)(void*), void* ctx) noe
 void set_server_after_retire_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_server_after_retire_hook = fn;
     g_server_after_retire_ctx = ctx;
+}
+void set_server_natural_complete_hook_for_testing(void (*fn)(void*, Server::PlaybackId),
+                                                  void* ctx) noexcept {
+    g_server_natural_complete_hook = fn;
+    g_server_natural_complete_ctx = ctx;
 }
 void set_server_input_active_hook_for_testing(void (*fn)(void*), void* ctx) noexcept {
     g_server_input_active_hook = fn;

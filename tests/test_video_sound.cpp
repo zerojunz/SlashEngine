@@ -2223,20 +2223,48 @@ TEST_CASE("video: forced starvation holds position, resumes samples, and complet
     CHECK(saw_resumed);
     CHECK(engine.sound().position > held_pos);
 
-    int completion_count = 0;
-    bool prev_completed = false;
-    for (int i = 0; i < 100; ++i) {
+#ifdef SLASH_AUDIO_TEST_HOOKS
+    struct CompletionCounter {
+        audio::Server::PlaybackId target_id = 0;
+        std::size_t target_completions = 0;
+        std::size_t total_completions = 0;
+    } counter{.target_id = audio::detail::latest_video_voice_id_for_testing(*srv)};
+    REQUIRE(counter.target_id != 0U);
+    audio::detail::set_server_natural_complete_hook_for_testing(
+        [](void* raw, audio::Server::PlaybackId id) {
+            auto* c = static_cast<CompletionCounter*>(raw);
+            ++c->total_completions;
+            if (id == c->target_id) {
+                ++c->target_completions;
+            }
+        },
+        &counter);
+    struct ResetCompleteHook {
+        ~ResetCompleteHook() {
+            audio::detail::set_server_natural_complete_hook_for_testing(nullptr, nullptr);
+        }
+    } const reset_complete_hook;
+#endif
+    int extra_pumps_after_done = 0;
+    for (int i = 0; i < 120; ++i) {
         srv->pump_streams();
         static_cast<void>(srv->mix_realtime_chunk(token, chunk, audio::Server::kMixStep));
-        const auto snap = srv->voice_snapshot(1);
-        if (snap.completed && !prev_completed) {
-            ++completion_count;
-            prev_completed = true;
+        srv->pump_events();
+#ifdef SLASH_AUDIO_TEST_HOOKS
+        if (counter.target_completions > 0) {
+            ++extra_pumps_after_done;
+            if (extra_pumps_after_done >= 20) {
+                break;
+            }
         }
+#endif
     }
-    srv->pump_events();
     (void)engine.ok("step", R"({"tick_seconds": 0.02})");
-    CHECK(completion_count == 1);
+#ifdef SLASH_AUDIO_TEST_HOOKS
+    CHECK(extra_pumps_after_done >= 20);
+    CHECK(counter.target_completions == 1);
+    CHECK(counter.total_completions == 1);
+#endif
     CHECK(engine.sound().voices == 0);
     CHECK(srv->playback_count() == 0);
 

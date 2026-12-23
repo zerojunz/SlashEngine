@@ -413,6 +413,8 @@ void set_microphone_refill_hook_for_testing(void (*fn)(void*), void* ctx) noexce
 void set_server_before_mix_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_server_before_retire_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_server_after_retire_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
+void set_server_natural_complete_hook_for_testing(void (*fn)(void*, Server::PlaybackId),
+                                                  void* ctx) noexcept;
 void set_server_input_active_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_server_layout_destroy_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;
 void set_server_input_release_hook_for_testing(void (*fn)(void*), void* ctx) noexcept;

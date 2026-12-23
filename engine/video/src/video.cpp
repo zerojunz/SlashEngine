@@ -73,6 +73,13 @@ struct PlayerQueue {
     std::atomic<std::uint64_t> cancel_gen{0};
     std::size_t target_frame = 0;
     std::size_t decode_cursor = 0;
+    bool has_target_time = false;
+    double target_seconds = 0.0;
+    bool target_time_in_flight = false;
+    std::uint64_t resolved_time_gen = 0;
+    std::size_t resolved_target_frame = kNoFrame;
+    std::uint64_t target_time_error_gen = 0;
+    std::string target_time_error;
     bool playing = false;
     bool removed = false;
     bool in_flight = false;
@@ -119,6 +126,9 @@ struct PlayerQueue {
         if (removed || !file) {
             return false;
         }
+        if (has_target_time) {
+            return target_time_error_gen != seek_gen && resolved_time_gen != seek_gen;
+        }
         const std::optional<std::size_t> known_total = detail::known_video_frame_count(*file);
         if (known_total.has_value() && *known_total == 0) {
             return false;
@@ -133,10 +143,47 @@ struct PlayerQueue {
         return decode_cursor < end && error_frame != decode_cursor;
     }
 
+    bool publish_time_locked(const std::shared_ptr<const VideoFile>& next_file,
+                             std::uint64_t next_version, double next_seconds, bool active_play,
+                             bool is_seek) {
+        const bool file_changed = next_version != file_version || next_file != file;
+        const bool same_time = !file_changed &&
+                               (has_target_time || resolved_time_gen == seek_gen ||
+                                target_time_error_gen == seek_gen) &&
+                               std::abs(next_seconds - target_seconds) <= 1e-9;
+        const bool benign_drift = !file_changed && !is_seek && active_play && has_target_time &&
+                                  target_time_in_flight && next_seconds >= target_seconds &&
+                                  (next_seconds - target_seconds) < 0.25;
+        bool wake = false;
+        if (file_changed || (!same_time && !benign_drift)) {
+            file = next_file;
+            file_version = next_version;
+            ++seek_gen;
+            cancel_gen.fetch_add(1, std::memory_order_release);
+            has_target_time = true;
+            target_seconds = next_seconds;
+            resolved_time_gen = 0;
+            resolved_target_frame = kNoFrame;
+            target_time_error_gen = 0;
+            target_time_error.clear();
+            clear_ring_locked();
+            error_frame = kNoFrame;
+            last_error.clear();
+            wake = true;
+        }
+        if (playing != active_play) {
+            playing = active_play;
+            wake = true;
+        }
+        return wake;
+    }
+
     bool publish_locked(const std::shared_ptr<const VideoFile>& next_file,
                         std::uint64_t next_version, std::size_t target, bool active_play) {
         bool wake = false;
         const bool file_changed = next_version != file_version || next_file != file;
+        const bool was_time_job = has_target_time;
+        has_target_time = false;
         if (file_changed) {
             file = next_file;
             file_version = next_version;
@@ -144,11 +191,19 @@ struct PlayerQueue {
             cancel_gen.fetch_add(1, std::memory_order_release);
             target_frame = target;
             decode_cursor = target;
+            resolved_time_gen = 0;
+            resolved_target_frame = kNoFrame;
+            target_time_error_gen = 0;
+            target_time_error.clear();
             clear_ring_locked();
             error_frame = kNoFrame;
             last_error.clear();
             wake = true;
-        } else if (target != target_frame) {
+        } else if (was_time_job && resolved_time_gen == seek_gen &&
+                   resolved_target_frame == target) {
+            target_frame = target;
+            wake = true;
+        } else if (target != target_frame || was_time_job) {
             const bool in_ring = count > 0 && target >= ring[head].frame &&
                                  target <= ring[(head + count - 1) % kDecodeRingCapacity].frame;
             const bool near_ahead = active_play && target >= decode_cursor &&
@@ -157,6 +212,10 @@ struct PlayerQueue {
                 ++seek_gen;
                 cancel_gen.fetch_add(1, std::memory_order_release);
                 decode_cursor = target;
+                resolved_time_gen = 0;
+                resolved_target_frame = kNoFrame;
+                target_time_error_gen = 0;
+                target_time_error.clear();
                 clear_ring_locked();
                 error_frame = kNoFrame;
                 last_error.clear();
@@ -258,6 +317,95 @@ public:
             cv_.notify_all();
         }
         return ok;
+    }
+
+    bool publish_time(const std::shared_ptr<PlayerQueue>& q,
+                      const std::shared_ptr<const VideoFile>& file, std::uint64_t file_version,
+                      double target_seconds, bool active_play, bool is_seek) {
+        bool wake = false;
+        bool ok = true;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (stopping_ || q->removed) {
+                return false;
+            }
+            wake = q->publish_time_locked(file, file_version, target_seconds, active_play, is_seek);
+            const std::size_t active_need = count_active_needed_locked();
+            const std::size_t total_need = count_needed_locked();
+            std::size_t target_workers = workers_.empty() ? std::size_t{0} : std::size_t{1};
+            if (active_need > 0) {
+                target_workers = std::min(active_need, kMaxPoolWorkers);
+            }
+            if (total_need > 0 && workers_.size() < target_workers) {
+                ok = start_worker_locked() || !workers_.empty();
+            } else if (workers_.empty()) {
+                ok = false;
+            }
+        }
+        if (wake) {
+            cv_.notify_all();
+        }
+        return ok;
+    }
+
+    TakeStatus take_time(const std::shared_ptr<PlayerQueue>& q, std::uint64_t file_version,
+                         render::Image& out, std::string& error, std::size_t& out_frame,
+                         bool allow_wait, std::chrono::steady_clock::time_point deadline) {
+        bool freed = false;
+        TakeStatus status = TakeStatus::Pending;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            const auto inspect = [&]() -> TakeStatus {
+                if (q->target_time_error_gen == q->seek_gen && !q->target_time_error.empty()) {
+                    error = q->target_time_error;
+                    return TakeStatus::Error;
+                }
+                if (q->resolved_time_gen == q->seek_gen && q->resolved_target_frame != kNoFrame) {
+                    const std::size_t target = q->resolved_target_frame;
+                    while (q->count > 0 && (q->ring[q->head].file_version != file_version ||
+                                            q->ring[q->head].seek_gen != q->seek_gen ||
+                                            q->ring[q->head].frame < target)) {
+                        q->pop_head_locked();
+                        freed = true;
+                    }
+                    if (q->count > 0 && q->ring[q->head].frame == target) {
+                        Slot& slot = q->ring[q->head];
+                        if (!slot.error.empty()) {
+                            error = slot.error;
+                            q->pop_head_locked();
+                            freed = true;
+                            return TakeStatus::Error;
+                        }
+                        std::swap(out, slot.image);
+                        out_frame = target;
+                        error.clear();
+                        q->pop_head_locked();
+                        freed = true;
+                        return TakeStatus::Ready;
+                    }
+                }
+                return TakeStatus::Pending;
+            };
+
+            status = inspect();
+            if (status == TakeStatus::Pending && allow_wait && !workers_.empty() &&
+                std::chrono::steady_clock::now() < deadline) {
+                done_cv_.wait_until(lock, deadline, [&] {
+                    if (stopping_ || q->removed) {
+                        return true;
+                    }
+                    status = inspect();
+                    return status != TakeStatus::Pending;
+                });
+                if (status == TakeStatus::Pending) {
+                    status = inspect();
+                }
+            }
+        }
+        if (freed) {
+            cv_.notify_all();
+        }
+        return status;
     }
 
     TakeStatus take(const std::shared_ptr<PlayerQueue>& q, std::size_t target,
@@ -414,7 +562,7 @@ private:
     [[nodiscard]] std::size_t count_active_needed_locked() const noexcept {
         std::size_t needed = 0;
         for (const auto& q : queues_) {
-            if (q->playing && (q->in_flight || q->needs_decode_locked())) {
+            if ((q->playing || q->has_target_time) && (q->in_flight || q->needs_decode_locked())) {
                 ++needed;
             }
         }
@@ -505,6 +653,8 @@ private:
             std::uint64_t seek_gen = 0;
             std::uint64_t cancel_expected = 0;
             std::size_t frame = kNoFrame;
+            bool resolve_time = false;
+            double resolve_seconds = 0.0;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [&] {
@@ -518,7 +668,10 @@ private:
                     return;
                 }
                 q->in_flight = true;
-                q->in_flight_frame = q->decode_cursor;
+                resolve_time = q->has_target_time;
+                resolve_seconds = q->target_seconds;
+                q->target_time_in_flight = resolve_time;
+                q->in_flight_frame = resolve_time ? kNoFrame : q->decode_cursor;
                 file = q->file;
                 file_version = q->file_version;
                 seek_gen = q->seek_gen;
@@ -536,38 +689,67 @@ private:
 #endif
             const DecodeCancel cancel{.generation = &q->cancel_gen, .expected = cancel_expected};
             bool cancelled = false;
-            if (auto decoded = decoder.decode(*file, frame, scratch, cancel); !decoded) {
-                if (cancel.cancelled() || decoded.error().code == ErrorCode::Conflict) {
-                    cancelled = true;
+            if (resolve_time) {
+                auto idx_res = detail::resolve_video_frame_at(*file, resolve_seconds, cancel);
+                if (!idx_res) {
+                    if (cancel.cancelled() || idx_res.error().code == ErrorCode::Conflict) {
+                        cancelled = true;
+                    } else {
+                        error = idx_res.error().message;
+                    }
                 } else {
-                    error = decoded.error().message;
+                    frame = idx_res.value();
+                }
+            }
+            if (!cancelled && error.empty()) {
+                if (auto decoded = decoder.decode(*file, frame, scratch, cancel); !decoded) {
+                    if (cancel.cancelled() || decoded.error().code == ErrorCode::Conflict) {
+                        cancelled = true;
+                    } else {
+                        error = decoded.error().message;
+                    }
                 }
             }
 
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
                 q->in_flight = false;
+                q->target_time_in_flight = false;
                 q->in_flight_frame = kNoFrame;
                 if (!stopping_ && !cancelled && !q->removed && q->seek_gen == seek_gen &&
                     q->file_version == file_version && q->file == file &&
                     q->cancel_gen.load(std::memory_order_acquire) == cancel_expected) {
-                    if (!error.empty()) {
-                        q->error_frame = frame;
-                        q->last_error = error;
-                    }
-                    if (q->count < kDecodeRingCapacity) {
-                        const std::size_t tail = (q->head + q->count) % kDecodeRingCapacity;
-                        Slot& slot = q->ring[tail];
-                        slot.frame = frame;
-                        slot.seek_gen = seek_gen;
-                        slot.file_version = file_version;
-                        slot.error = std::move(error);
-                        if (slot.error.empty()) {
-                            std::swap(slot.image, scratch);
+                    if (resolve_time && !error.empty()) {
+                        q->has_target_time = false;
+                        q->target_time_error_gen = seek_gen;
+                        q->target_time_error = std::move(error);
+                    } else {
+                        if (resolve_time) {
+                            q->has_target_time = false;
+                            q->target_frame = frame;
+                            q->resolved_target_frame = frame;
+                            q->resolved_time_gen = seek_gen;
+                            q->decode_cursor = frame;
+                            q->clear_ring_locked();
                         }
-                        ++q->count;
-                        ++q->decode_cursor;
-                        q->update_metrics_locked();
+                        if (!error.empty()) {
+                            q->error_frame = frame;
+                            q->last_error = error;
+                        }
+                        if (q->count < kDecodeRingCapacity) {
+                            const std::size_t tail = (q->head + q->count) % kDecodeRingCapacity;
+                            Slot& slot = q->ring[tail];
+                            slot.frame = frame;
+                            slot.seek_gen = seek_gen;
+                            slot.file_version = file_version;
+                            slot.error = std::move(error);
+                            if (slot.error.empty()) {
+                                std::swap(slot.image, scratch);
+                            }
+                            ++q->count;
+                            ++q->decode_cursor;
+                            q->update_metrics_locked();
+                        }
                     }
                 }
                 update_scratch_locked(worker_index,
@@ -741,7 +923,13 @@ struct VideoSystem {
                 }
             }
             if (player.file) {
-                std::size_t index = player.file->frame_at(std::max(component.stream_position, 0.0));
+                const double target_pos = std::max(component.stream_position, 0.0);
+                std::optional<std::size_t> cached_index;
+                if (use_workers) {
+                    cached_index = player.file->try_frame_at_cached(target_pos);
+                } else {
+                    cached_index = player.file->frame_at(target_pos);
+                }
                 if (!known_length.has_value() && component.playing && !component.paused) {
                     const std::optional<double> discovered =
                         detail::known_video_length(*player.file);
@@ -750,7 +938,10 @@ struct VideoSystem {
                             component.stream_position = 0.0;
                             player.fresh = true;
                             ++player.seek_serial;
-                            index = player.file->frame_at(0.0);
+                            cached_index =
+                                use_workers
+                                    ? player.file->try_frame_at_cached(0.0)
+                                    : std::optional<std::size_t>(player.file->frame_at(0.0));
                         } else {
                             component.playing = false;
                             component.stream_position = *discovered;
@@ -762,8 +953,8 @@ struct VideoSystem {
                 player.have_position = true;
                 player.was_playing = component.playing;
                 const bool active_play = component.playing && !component.paused;
-                const bool use_pool =
-                    use_workers && (active_play || (pool && pool->worker_count() > 0));
+                const bool use_pool = use_workers && (active_play || !cached_index.has_value() ||
+                                                      (pool && pool->worker_count() > 0));
                 if (use_pool) {
                     if (!pool) {
                         pool = std::make_unique<DecodePool>();
@@ -771,39 +962,80 @@ struct VideoSystem {
                     if (!player.queue) {
                         player.queue = pool->add_queue();
                     }
-                    const bool pool_ok = pool->publish(player.queue, player.file,
-                                                       player.file_version, index, active_play);
-                    if (pool_ok) {
-                        if (index != player.frame) {
+                    if (cached_index.has_value()) {
+                        const std::size_t index = *cached_index;
+                        const bool pool_ok = pool->publish(player.queue, player.file,
+                                                           player.file_version, index, active_play);
+                        if (pool_ok) {
+                            if (index != player.frame) {
+                                const bool cold_start = player.frame == kNoFrame;
+                                std::string error;
+                                const DecodePool::TakeStatus status =
+                                    pool->take(player.queue, index, player.file_version,
+                                               player.image, error, cold_start, wait_deadline);
+                                if (status == DecodePool::TakeStatus::Ready) {
+                                    player.frame = index;
+                                    ++player.version;
+                                    player.error.clear();
+                                } else if (status == DecodePool::TakeStatus::Error) {
+                                    player.error = std::move(error);
+                                }
+                            }
+                        } else {
+                            detach_queue(player);
+                            if (index != player.frame) {
+                                if (auto decoded =
+                                        player.decoder.decode(*player.file, index, player.image);
+                                    !decoded) {
+                                    player.error = decoded.error().message;
+                                } else {
+                                    player.frame = index;
+                                    ++player.version;
+                                    player.error.clear();
+                                }
+                            }
+                        }
+                    } else {
+                        const double resolved_pos = std::max(component.stream_position, 0.0);
+                        const bool pool_ok =
+                            pool->publish_time(player.queue, player.file, player.file_version,
+                                               resolved_pos, active_play, user_seeked);
+                        if (pool_ok) {
                             const bool cold_start = player.frame == kNoFrame;
                             std::string error;
+                            std::size_t out_frame = kNoFrame;
                             const DecodePool::TakeStatus status =
-                                pool->take(player.queue, index, player.file_version, player.image,
-                                           error, cold_start, wait_deadline);
+                                pool->take_time(player.queue, player.file_version, player.image,
+                                                error, out_frame, cold_start, wait_deadline);
                             if (status == DecodePool::TakeStatus::Ready) {
-                                player.frame = index;
+                                player.frame = out_frame;
                                 ++player.version;
                                 player.error.clear();
                             } else if (status == DecodePool::TakeStatus::Error) {
                                 player.error = std::move(error);
                             }
-                        }
-                    } else {
-                        detach_queue(player);
-                        if (index != player.frame) {
-                            if (auto decoded =
-                                    player.decoder.decode(*player.file, index, player.image);
-                                !decoded) {
-                                player.error = decoded.error().message;
-                            } else {
-                                player.frame = index;
-                                ++player.version;
-                                player.error.clear();
+                        } else {
+                            detach_queue(player);
+                            const std::size_t index = player.file->frame_at(resolved_pos);
+                            if (index != player.frame) {
+                                if (auto decoded =
+                                        player.decoder.decode(*player.file, index, player.image);
+                                    !decoded) {
+                                    player.error = decoded.error().message;
+                                } else {
+                                    player.frame = index;
+                                    ++player.version;
+                                    player.error.clear();
+                                }
                             }
                         }
                     }
                 } else {
                     detach_queue(player);
+                    const std::size_t index =
+                        cached_index.has_value()
+                            ? *cached_index
+                            : player.file->frame_at(std::max(component.stream_position, 0.0));
                     if (index != player.frame) {
                         if (auto decoded = player.decoder.decode(*player.file, index, player.image);
                             !decoded) {
