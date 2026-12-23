@@ -166,9 +166,9 @@ struct PlayerQueue {
                                      has_target_time && next_seconds >= target_seconds;
         const bool cold_wrap_keep = !file_changed && !is_seek && !backward_jump && is_wrap &&
                                     active_play && has_target_time && cold_no_frames;
-        const bool in_flight_frame_keep =
-            !file_changed && !explicit_discontinuity && !has_target_time && in_flight &&
-            !in_flight_resolving_time && in_flight_seek_gen == seek_gen;
+        const bool in_flight_frame_keep = !file_changed && !explicit_discontinuity && in_flight &&
+                                          !in_flight_resolving_time &&
+                                          in_flight_seek_gen == seek_gen;
         bool wake = false;
         if (forward_advance || cold_wrap_keep) {
             target_seconds = next_seconds;
@@ -299,7 +299,9 @@ struct PlayerQueue {
             const bool retry_missing_error = target_failed && !retry_budget_exhausted;
             const bool in_flight_for_target =
                 in_flight && in_flight_seek_gen == seek_gen && in_flight_frame == target;
-            if (retry_missing_error && !in_flight_for_target) {
+            const bool has_undelivered_error_slot =
+                count > 0 && ring[head].frame == target && !ring[head].error.empty();
+            if (retry_missing_error && !in_flight_for_target && !has_undelivered_error_slot) {
                 if (retry_frame == target) {
                     ++retry_count;
                 } else {
@@ -933,21 +935,6 @@ private:
                             q->decode_cursor = frame + 1;
                         }
                     } else {
-                        if (q->failed_target_frame == frame) {
-                            if (q->retry_frame == frame) {
-                                ++q->retry_count;
-                            } else {
-                                q->retry_frame = frame;
-                                q->retry_count = 1;
-                            }
-                            q->failed_target_frame = kNoFrame;
-                            q->failed_target_error.clear();
-                        } else if (frame != q->retry_frame) {
-                            q->failed_target_frame = kNoFrame;
-                            q->failed_target_error.clear();
-                            q->retry_frame = kNoFrame;
-                            q->retry_count = 0;
-                        }
                         while (q->count > 0 && (q->ring[q->head].file_version != file_version ||
                                                 q->ring[q->head].seek_gen != seek_gen ||
                                                 q->ring[q->head].frame < frame)) {
@@ -955,7 +942,29 @@ private:
                         }
                         const bool in_ring = q->count > 0 && q->ring[q->head].frame == frame &&
                                              q->ring[q->head].file_version == file_version &&
-                                             q->ring[q->head].seek_gen == seek_gen;
+                                             q->ring[q->head].seek_gen == seek_gen &&
+                                             q->ring[q->head].error.empty();
+                        if (!in_ring) {
+                            if (q->failed_target_frame == frame) {
+                                if (q->retry_frame == frame) {
+                                    ++q->retry_count;
+                                } else {
+                                    q->retry_frame = frame;
+                                    q->retry_count = 1;
+                                }
+                                q->failed_target_frame = kNoFrame;
+                                q->failed_target_error.clear();
+                            } else if (frame != q->retry_frame) {
+                                q->failed_target_frame = kNoFrame;
+                                q->failed_target_error.clear();
+                                q->retry_frame = kNoFrame;
+                                q->retry_count = 0;
+                            }
+                            if (q->count > 0 && q->ring[q->head].frame == frame &&
+                                !q->ring[q->head].error.empty()) {
+                                q->pop_head_locked();
+                            }
+                        }
                         q->in_flight_resolving_time = false;
                         q->has_target_time = false;
                         q->resolved_time_gen = seek_gen;
