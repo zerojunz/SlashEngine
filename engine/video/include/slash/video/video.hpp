@@ -9,6 +9,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#ifdef SLASH_VIDEO_TEST_HOOKS
+#include <mutex>
+#endif
 #include <optional>
 #include <span>
 #include <string>
@@ -374,6 +377,7 @@ void set_worker_launch_fail_mask_for_testing(std::uint32_t mask) noexcept;
 [[nodiscard]] std::uint32_t worker_launch_fail_hits_for_testing() noexcept;
 void set_worker_in_flight_hook_for_testing(const WorkerInFlightHook* hook) noexcept;
 void set_after_send_packet_hook_for_testing(void (*fn)(void*, std::size_t), void* ctx) noexcept;
+[[nodiscard]] std::unique_lock<std::mutex> lock_stream_index_for_testing(const VideoFile& file);
 }
 #endif
 

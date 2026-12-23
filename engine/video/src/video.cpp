@@ -195,9 +195,11 @@ struct PlayerQueue {
             clear_ring_locked();
             error_frame = kNoFrame;
             last_error.clear();
-            failed_target_frame = kNoFrame;
-            retry_frame = kNoFrame;
-            retry_count = 0;
+            if (file_changed || explicit_discontinuity) {
+                failed_target_frame = kNoFrame;
+                retry_frame = kNoFrame;
+                retry_count = 0;
+            }
             wake = true;
         }
         if (playing != active_play) {
@@ -261,6 +263,19 @@ struct PlayerQueue {
                 }
                 target_frame = target;
                 wake = true;
+            }
+        } else if (failed_target_frame == target && retry_frame == target &&
+                   retry_count >= kMaxFrameErrorRetries) {
+            if (in_flight_time_job || (in_flight && in_flight_frame != target)) {
+                ++seek_gen;
+                cancel_gen.fetch_add(1, std::memory_order_release);
+            }
+            if (count > 0 && ring[head].frame != target) {
+                clear_ring_locked();
+            }
+            target_frame = target;
+            if (decode_cursor <= target) {
+                decode_cursor = target + 1;
             }
         } else if (in_flight_time_job) {
             target_frame = target;
@@ -875,30 +890,61 @@ private:
                     if (q->has_cached_frame_target) {
                         frame = q->target_frame;
                     }
-                    while (q->count > 0 && (q->ring[q->head].file_version != file_version ||
-                                            q->ring[q->head].seek_gen != seek_gen ||
-                                            q->ring[q->head].frame < frame)) {
-                        q->pop_head_locked();
-                    }
-                    const bool in_ring = q->count > 0 && q->ring[q->head].frame == frame &&
-                                         q->ring[q->head].file_version == file_version &&
-                                         q->ring[q->head].seek_gen == seek_gen;
-                    q->in_flight_resolving_time = false;
-                    q->has_target_time = false;
-                    q->resolved_time_gen = seek_gen;
-                    q->resolved_target_frame = frame;
-                    if (!q->has_cached_frame_target) {
-                        q->target_frame = frame;
-                    }
-                    if (in_ring) {
+                    const bool frame_exhausted =
+                        q->failed_target_frame == frame && q->retry_frame == frame &&
+                        q->retry_count >= PlayerQueue::kMaxFrameErrorRetries;
+                    if (frame_exhausted) {
+                        q->in_flight_resolving_time = false;
+                        q->has_target_time = false;
+                        q->resolved_time_gen = seek_gen;
+                        q->resolved_target_frame = frame;
+                        if (!q->has_cached_frame_target) {
+                            q->target_frame = frame;
+                        }
                         skip_decode = true;
                         q->in_flight_frame = kNoFrame;
-                    } else {
-                        if (q->count > 0 && q->ring[q->head].frame > frame) {
-                            q->clear_ring_locked();
+                        if (q->decode_cursor <= frame) {
+                            q->decode_cursor = frame + 1;
                         }
-                        q->in_flight_frame = frame;
-                        q->decode_cursor = frame;
+                    } else {
+                        if (q->failed_target_frame == frame) {
+                            if (q->retry_frame == frame) {
+                                ++q->retry_count;
+                            } else {
+                                q->retry_frame = frame;
+                                q->retry_count = 1;
+                            }
+                            q->failed_target_frame = kNoFrame;
+                        } else if (frame != q->retry_frame) {
+                            q->failed_target_frame = kNoFrame;
+                            q->retry_frame = kNoFrame;
+                            q->retry_count = 0;
+                        }
+                        while (q->count > 0 && (q->ring[q->head].file_version != file_version ||
+                                                q->ring[q->head].seek_gen != seek_gen ||
+                                                q->ring[q->head].frame < frame)) {
+                            q->pop_head_locked();
+                        }
+                        const bool in_ring = q->count > 0 && q->ring[q->head].frame == frame &&
+                                             q->ring[q->head].file_version == file_version &&
+                                             q->ring[q->head].seek_gen == seek_gen;
+                        q->in_flight_resolving_time = false;
+                        q->has_target_time = false;
+                        q->resolved_time_gen = seek_gen;
+                        q->resolved_target_frame = frame;
+                        if (!q->has_cached_frame_target) {
+                            q->target_frame = frame;
+                        }
+                        if (in_ring) {
+                            skip_decode = true;
+                            q->in_flight_frame = kNoFrame;
+                        } else {
+                            if (q->count > 0 && q->ring[q->head].frame > frame) {
+                                q->clear_ring_locked();
+                            }
+                            q->in_flight_frame = frame;
+                            q->decode_cursor = frame;
+                        }
                     }
                 }
             }

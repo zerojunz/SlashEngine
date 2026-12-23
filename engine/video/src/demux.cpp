@@ -4202,4 +4202,15 @@ std::size_t VideoFile::frame_at(double seconds) const {
     return 0;
 }
 
+#ifdef SLASH_VIDEO_TEST_HOOKS
+namespace detail {
+std::unique_lock<std::mutex> lock_stream_index_for_testing(const VideoFile& file) {
+    if (!file.stream_index) {
+        return {};
+    }
+    return std::unique_lock<std::mutex>(file.stream_index->mutex);
+}
+}
+#endif
+
 }
