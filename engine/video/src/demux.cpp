@@ -8,7 +8,9 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -25,7 +27,8 @@ class BufferedSource;
 
 struct VideoFile::StreamIndex {
     std::mutex mutex;
-    std::mutex scan_mutex;
+    std::condition_variable scan_cv;
+    bool scan_active = false;
     std::uint32_t rate = 0;
     std::uint32_t scale = 0;
     bool complete = false;
@@ -3080,17 +3083,18 @@ Result<void> scan_video_index_range(const VideoFile& video, std::optional<std::s
         return false;
     };
 
-    {
-        const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
-        if (satisfied(*video.stream_index)) {
-            if (video.stream_index->error) {
-                return *video.stream_index->error;
+    struct ScanOwnerGuard {
+        VideoFile::StreamIndex* index = nullptr;
+        ~ScanOwnerGuard() noexcept {
+            if (index != nullptr) {
+                {
+                    const std::lock_guard<std::mutex> lock(index->mutex);
+                    index->scan_active = false;
+                }
+                index->scan_cv.notify_all();
             }
-            return {};
         }
-    }
-
-    const std::lock_guard<std::mutex> scan_lock(video.stream_index->scan_mutex);
+    };
 
     struct Snapshot {
         std::size_t scanned_frames = 0;
@@ -3103,13 +3107,25 @@ Result<void> scan_video_index_range(const VideoFile& video, std::optional<std::s
         bool has_first_video = false;
     } snap;
 
+    ScanOwnerGuard scan_guard;
     {
-        const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
-        if (satisfied(*video.stream_index)) {
-            if (video.stream_index->error) {
-                return *video.stream_index->error;
+        std::unique_lock<std::mutex> lock(video.stream_index->mutex);
+        for (;;) {
+            if (cancel.cancelled()) {
+                return make_error(ErrorCode::Conflict, "decode cancelled");
             }
-            return {};
+            if (satisfied(*video.stream_index)) {
+                if (video.stream_index->error) {
+                    return *video.stream_index->error;
+                }
+                return {};
+            }
+            if (!video.stream_index->scan_active) {
+                video.stream_index->scan_active = true;
+                scan_guard.index = video.stream_index.get();
+                break;
+            }
+            video.stream_index->scan_cv.wait_for(lock, std::chrono::milliseconds(5));
         }
         snap.scanned_frames = video.stream_index->scanned_frames;
         snap.next_offset = video.stream_index->scanned_next_offset;
@@ -3147,77 +3163,88 @@ Result<void> scan_video_index_range(const VideoFile& video, std::optional<std::s
         if (!final_flush && new_frames.empty() && new_keys.empty() && new_clusters.empty()) {
             return std::nullopt;
         }
-        const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
-        if (final_flush && scan_error) {
-            if (!video.stream_index->error) {
-                video.stream_index->error = *scan_error;
-            }
-            video.stream_index->update_cached_locked();
-            return video.stream_index->error;
-        }
-        if (video.stream_index->error) {
-            video.stream_index->update_cached_locked();
-            return video.stream_index->error;
-        }
-        if (!new_frames.empty()) {
-            if (video.stream_index->scanned_frames == batch_base_frame_count) {
-                video.stream_index->frames.insert(video.stream_index->frames.end(),
-                                                  new_frames.begin(), new_frames.end());
-                video.stream_index->ivf_record_offsets.insert(
-                    video.stream_index->ivf_record_offsets.end(), new_ivf_offsets.begin(),
-                    new_ivf_offsets.end());
-            } else if (batch_base_frame_count + new_frames.size() >
-                       video.stream_index->scanned_frames) {
-                const std::size_t already =
-                    video.stream_index->scanned_frames - batch_base_frame_count;
-                video.stream_index->frames.insert(
-                    video.stream_index->frames.end(),
-                    new_frames.begin() + static_cast<std::ptrdiff_t>(already), new_frames.end());
-                if (already < new_ivf_offsets.size()) {
-                    video.stream_index->ivf_record_offsets.insert(
-                        video.stream_index->ivf_record_offsets.end(),
-                        new_ivf_offsets.begin() + static_cast<std::ptrdiff_t>(already),
-                        new_ivf_offsets.end());
+        const bool published = !new_frames.empty() || !new_keys.empty() || !new_clusters.empty() ||
+                               (final_flush && (hit_eof || scan_error.has_value()));
+        std::optional<Error> flush_err;
+        {
+            const std::lock_guard<std::mutex> lock(video.stream_index->mutex);
+            if (final_flush && scan_error) {
+                if (!video.stream_index->error) {
+                    video.stream_index->error = *scan_error;
                 }
-            }
-            batch_base_frame_count += new_frames.size();
-            video.stream_index->scanned_frames = video.stream_index->frames.size();
-            video.stream_index->scanned_next_offset = next_offset_out;
-            video.stream_index->has_first_video = has_first_video;
-            video.stream_index->first_video_pts_ticks = first_pts_ticks;
-            video.stream_index->first_video_pts_raw = first_pts_raw;
-            video.stream_index->has_last_pts = has_last_pts;
-            video.stream_index->last_pts_ticks = last_pts_ticks;
-            video.stream_index->last_pts_raw = last_pts_raw;
-        }
-        for (const auto& c : new_clusters) {
-            upsert_cluster_anchor(
-                video.stream_index->clusters, c.offset,
-                c.has_ticks ? std::optional<std::int64_t>(c.ticks) : std::nullopt,
-                c.has_first_video ? std::optional<std::size_t>(c.first_video_frame) : std::nullopt);
-            if (c.has_ticks) {
-                upsert_timed_cluster_anchor(video.stream_index->timed_clusters, c.ticks, c.offset);
-            }
-            if (c.has_first_video) {
-                upsert_video_cluster_anchor(video.stream_index->video_clusters, c);
-                if (c.has_ticks) {
-                    upsert_timed_cluster_anchor(video.stream_index->timed_video_clusters, c.ticks,
-                                                c.offset);
+                video.stream_index->update_cached_locked();
+                flush_err = video.stream_index->error;
+            } else if (video.stream_index->error) {
+                video.stream_index->update_cached_locked();
+                flush_err = video.stream_index->error;
+            } else {
+                if (!new_frames.empty()) {
+                    if (video.stream_index->scanned_frames == batch_base_frame_count) {
+                        video.stream_index->frames.insert(video.stream_index->frames.end(),
+                                                          new_frames.begin(), new_frames.end());
+                        video.stream_index->ivf_record_offsets.insert(
+                            video.stream_index->ivf_record_offsets.end(), new_ivf_offsets.begin(),
+                            new_ivf_offsets.end());
+                    } else if (batch_base_frame_count + new_frames.size() >
+                               video.stream_index->scanned_frames) {
+                        const std::size_t already =
+                            video.stream_index->scanned_frames - batch_base_frame_count;
+                        video.stream_index->frames.insert(video.stream_index->frames.end(),
+                                                          new_frames.begin() +
+                                                              static_cast<std::ptrdiff_t>(already),
+                                                          new_frames.end());
+                        if (already < new_ivf_offsets.size()) {
+                            video.stream_index->ivf_record_offsets.insert(
+                                video.stream_index->ivf_record_offsets.end(),
+                                new_ivf_offsets.begin() + static_cast<std::ptrdiff_t>(already),
+                                new_ivf_offsets.end());
+                        }
+                    }
+                    batch_base_frame_count += new_frames.size();
+                    video.stream_index->scanned_frames = video.stream_index->frames.size();
+                    video.stream_index->scanned_next_offset = next_offset_out;
+                    video.stream_index->has_first_video = has_first_video;
+                    video.stream_index->first_video_pts_ticks = first_pts_ticks;
+                    video.stream_index->first_video_pts_raw = first_pts_raw;
+                    video.stream_index->has_last_pts = has_last_pts;
+                    video.stream_index->last_pts_ticks = last_pts_ticks;
+                    video.stream_index->last_pts_raw = last_pts_raw;
                 }
+                for (const auto& c : new_clusters) {
+                    upsert_cluster_anchor(
+                        video.stream_index->clusters, c.offset,
+                        c.has_ticks ? std::optional<std::int64_t>(c.ticks) : std::nullopt,
+                        c.has_first_video ? std::optional<std::size_t>(c.first_video_frame)
+                                          : std::nullopt);
+                    if (c.has_ticks) {
+                        upsert_timed_cluster_anchor(video.stream_index->timed_clusters, c.ticks,
+                                                    c.offset);
+                    }
+                    if (c.has_first_video) {
+                        upsert_video_cluster_anchor(video.stream_index->video_clusters, c);
+                        if (c.has_ticks) {
+                            upsert_timed_cluster_anchor(video.stream_index->timed_video_clusters,
+                                                        c.ticks, c.offset);
+                        }
+                    }
+                }
+                for (const auto& k : new_keys) {
+                    upsert_keyframe(video.stream_index->keyframes, k);
+                }
+                if (final_flush && hit_eof) {
+                    video.stream_index->complete = true;
+                }
+                video.stream_index->update_cached_locked();
+                new_frames.clear();
+                new_ivf_offsets.clear();
+                new_clusters.clear();
+                new_keys.clear();
             }
         }
-        for (const auto& k : new_keys) {
-            upsert_keyframe(video.stream_index->keyframes, k);
+        if (published) {
+            video.stream_index->scan_cv.notify_all();
         }
-        if (final_flush && hit_eof) {
-            video.stream_index->complete = true;
-        }
-        video.stream_index->update_cached_locked();
-        new_frames.clear();
-        new_ivf_offsets.clear();
-        new_clusters.clear();
-        new_keys.clear();
-        return std::nullopt;
+        return flush_err;
     };
 
     if (video.container == VideoFile::Container::Ivf) {
@@ -3668,6 +3695,16 @@ std::optional<std::size_t> known_video_frame_count(const VideoFile& video) noexc
         return video.stream_index->cached_frame_count.load(std::memory_order_acquire);
     }
     return std::nullopt;
+}
+
+bool has_cached_video_frames(const VideoFile& video) noexcept {
+    if (!video.frames.empty()) {
+        return true;
+    }
+    if (!video.stream_index || !video.is_streamed()) {
+        return false;
+    }
+    return video.stream_index->cached_frame_count.load(std::memory_order_acquire) > 0;
 }
 
 std::optional<double> known_video_length(const VideoFile& video) noexcept {

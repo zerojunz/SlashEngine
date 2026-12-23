@@ -150,6 +150,8 @@ struct StreamAudioIndex {
 
 [[nodiscard]] std::optional<std::size_t> known_video_frame_count(const VideoFile& video) noexcept;
 
+[[nodiscard]] bool has_cached_video_frames(const VideoFile& video) noexcept;
+
 [[nodiscard]] std::optional<double> known_video_length(const VideoFile& video) noexcept;
 
 [[nodiscard]] Result<std::size_t>

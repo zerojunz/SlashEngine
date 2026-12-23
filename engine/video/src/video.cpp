@@ -75,7 +75,6 @@ struct PlayerQueue {
     std::size_t decode_cursor = 0;
     bool has_target_time = false;
     double target_seconds = 0.0;
-    bool target_time_in_flight = false;
     std::uint64_t resolved_time_gen = 0;
     std::size_t resolved_target_frame = kNoFrame;
     std::uint64_t target_time_error_gen = 0;
@@ -145,17 +144,22 @@ struct PlayerQueue {
 
     bool publish_time_locked(const std::shared_ptr<const VideoFile>& next_file,
                              std::uint64_t next_version, double next_seconds, bool active_play,
-                             bool is_seek) {
+                             bool is_seek, bool is_wrap) {
         const bool file_changed = next_version != file_version || next_file != file;
         const bool same_time = !file_changed &&
                                (has_target_time || resolved_time_gen == seek_gen ||
                                 target_time_error_gen == seek_gen) &&
                                std::abs(next_seconds - target_seconds) <= 1e-9;
-        const bool benign_drift = !file_changed && !is_seek && active_play && has_target_time &&
-                                  target_time_in_flight && next_seconds >= target_seconds &&
-                                  (next_seconds - target_seconds) < 0.25;
+        const bool forward_advance = !file_changed && !is_seek && !is_wrap && active_play &&
+                                     has_target_time && next_seconds >= target_seconds;
+        const bool cold_no_frames =
+            next_file && next_file->is_streamed() && !detail::has_cached_video_frames(*next_file);
+        const bool cold_wrap_keep = !file_changed && !is_seek && is_wrap && active_play &&
+                                    has_target_time && cold_no_frames;
         bool wake = false;
-        if (file_changed || (!same_time && !benign_drift)) {
+        if (forward_advance || cold_wrap_keep) {
+            target_seconds = next_seconds;
+        } else if (file_changed || !same_time) {
             file = next_file;
             file_version = next_version;
             ++seek_gen;
@@ -321,7 +325,7 @@ public:
 
     bool publish_time(const std::shared_ptr<PlayerQueue>& q,
                       const std::shared_ptr<const VideoFile>& file, std::uint64_t file_version,
-                      double target_seconds, bool active_play, bool is_seek) {
+                      double target_seconds, bool active_play, bool is_seek, bool is_wrap) {
         bool wake = false;
         bool ok = true;
         {
@@ -329,7 +333,8 @@ public:
             if (stopping_ || q->removed) {
                 return false;
             }
-            wake = q->publish_time_locked(file, file_version, target_seconds, active_play, is_seek);
+            wake = q->publish_time_locked(file, file_version, target_seconds, active_play, is_seek,
+                                          is_wrap);
             const std::size_t active_need = count_active_needed_locked();
             const std::size_t total_need = count_needed_locked();
             std::size_t target_workers = workers_.empty() ? std::size_t{0} : std::size_t{1};
@@ -562,7 +567,7 @@ private:
     [[nodiscard]] std::size_t count_active_needed_locked() const noexcept {
         std::size_t needed = 0;
         for (const auto& q : queues_) {
-            if ((q->playing || q->has_target_time) && (q->in_flight || q->needs_decode_locked())) {
+            if (q->playing && (q->in_flight || q->needs_decode_locked())) {
                 ++needed;
             }
         }
@@ -670,7 +675,6 @@ private:
                 q->in_flight = true;
                 resolve_time = q->has_target_time;
                 resolve_seconds = q->target_seconds;
-                q->target_time_in_flight = resolve_time;
                 q->in_flight_frame = resolve_time ? kNoFrame : q->decode_cursor;
                 file = q->file;
                 file_version = q->file_version;
@@ -701,6 +705,38 @@ private:
                     frame = idx_res.value();
                 }
             }
+            if (!cancelled && error.empty() && resolve_time) {
+                bool check_latest = false;
+                double latest_seconds = resolve_seconds;
+                {
+                    const std::lock_guard<std::mutex> lock(mutex_);
+                    if (!stopping_ && !q->removed && q->seek_gen == seek_gen &&
+                        q->file_version == file_version && q->file == file &&
+                        q->cancel_gen.load(std::memory_order_acquire) == cancel_expected &&
+                        q->has_target_time) {
+                        latest_seconds = q->target_seconds;
+                        check_latest = std::abs(latest_seconds - resolve_seconds) > 1e-9;
+                    }
+                }
+                if (check_latest) {
+                    if (auto cached = file->try_frame_at_cached(latest_seconds);
+                        cached.has_value()) {
+                        frame = *cached;
+                    } else if (latest_seconds < resolve_seconds) {
+                        auto idx_res =
+                            detail::resolve_video_frame_at(*file, latest_seconds, cancel);
+                        if (!idx_res) {
+                            if (cancel.cancelled() || idx_res.error().code == ErrorCode::Conflict) {
+                                cancelled = true;
+                            } else {
+                                error = idx_res.error().message;
+                            }
+                        } else {
+                            frame = idx_res.value();
+                        }
+                    }
+                }
+            }
             if (!cancelled && error.empty()) {
                 if (auto decoded = decoder.decode(*file, frame, scratch, cancel); !decoded) {
                     if (cancel.cancelled() || decoded.error().code == ErrorCode::Conflict) {
@@ -714,7 +750,6 @@ private:
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
                 q->in_flight = false;
-                q->target_time_in_flight = false;
                 q->in_flight_frame = kNoFrame;
                 if (!stopping_ && !cancelled && !q->removed && q->seek_gen == seek_gen &&
                     q->file_version == file_version && q->file == file &&
@@ -880,6 +915,7 @@ struct VideoSystem {
                 player.fresh = true;
             }
             std::optional<double> known_length;
+            bool is_wrap = false;
             if (component.playing && !component.paused && player.file) {
                 bool slaved = false;
                 bool live_clock = false;
@@ -915,6 +951,7 @@ struct VideoSystem {
                         component.stream_position = 0.0;
                         player.fresh = true;
                         ++player.seek_serial;
+                        is_wrap = true;
                     } else {
                         component.playing = false;
                         component.stream_position = *known_length;
@@ -938,6 +975,7 @@ struct VideoSystem {
                             component.stream_position = 0.0;
                             player.fresh = true;
                             ++player.seek_serial;
+                            is_wrap = true;
                             cached_index =
                                 use_workers
                                     ? player.file->try_frame_at_cached(0.0)
@@ -953,8 +991,8 @@ struct VideoSystem {
                 player.have_position = true;
                 player.was_playing = component.playing;
                 const bool active_play = component.playing && !component.paused;
-                const bool use_pool = use_workers && (active_play || !cached_index.has_value() ||
-                                                      (pool && pool->worker_count() > 0));
+                const bool has_workers = pool && pool->worker_count() > 0;
+                const bool use_pool = use_workers && (active_play || has_workers);
                 if (use_pool) {
                     if (!pool) {
                         pool = std::make_unique<DecodePool>();
@@ -999,7 +1037,7 @@ struct VideoSystem {
                         const double resolved_pos = std::max(component.stream_position, 0.0);
                         const bool pool_ok =
                             pool->publish_time(player.queue, player.file, player.file_version,
-                                               resolved_pos, active_play, user_seeked);
+                                               resolved_pos, active_play, user_seeked, is_wrap);
                         if (pool_ok) {
                             const bool cold_start = player.frame == kNoFrame;
                             std::string error;

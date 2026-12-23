@@ -2383,3 +2383,334 @@ TEST_CASE("video: DemuxStream index_bytes counts retained Cues and metadata (I9)
     CHECK(bad_stream.total_frames() == 0);
     CHECK(bad_stream.index_bytes() < before_bytes);
 }
+
+TEST_CASE("video: advancing clock with looping completes cold Matroska scan without reopen thrash "
+          "(C1)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    const auto f1 = video::encode_frame(video::to_yuv420(solid_img({0, 255, 0})));
+    REQUIRE(f0);
+    REQUIRE(f1);
+    const EbmlBytes tracks = ebml_av1_track(1, 32, 16);
+
+    std::vector<EbmlBytes> slow_blocks;
+    slow_blocks.reserve(11);
+    for (int i = 0; i < 10; ++i) {
+        slow_blocks.push_back(ebml_block(1, static_cast<std::int16_t>(i * 100), 0x80,
+                                         (i % 2 == 0) ? f0.value() : f1.value()));
+        if (i == 0) {
+            slow_blocks.push_back(ebml_elem(0xEC, EbmlBytes(1024, 0x00)));
+        }
+    }
+    const EbmlBytes slow_bytes =
+        ebml_cued_file(tracks, 1000.0, {{0, ebml_cluster(0, slow_blocks)}});
+    const EbmlBytes fast_bytes =
+        ebml_cued_file(tracks, 200.0,
+                       {{0, ebml_cluster(0, {ebml_block(1, 0, 0x80, f0.value()),
+                                             ebml_block(1, 100, 0x80, f1.value())})}});
+
+    auto run_case = [&](bool with_fast_player, std::uint32_t cold_delay_ms) {
+        auto slow_opens = std::make_shared<std::atomic<int>>(0);
+        auto cold_opens = std::make_shared<std::atomic<int>>(0);
+        auto covered = std::make_shared<std::atomic<bool>>(false);
+        const auto slow_stats = std::make_shared<ReadStats>();
+        slow_stats->delay_ms.store(cold_delay_ms, std::memory_order_relaxed);
+        const auto fast_stats = std::make_shared<ReadStats>();
+
+        asset::FileSource custom_src;
+        custom_src.open =
+            [slow_bytes, fast_bytes, slow_opens, cold_opens, covered, slow_stats,
+             fast_stats](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
+            if (path == "slow_loop.mkv") {
+                const int open_num = slow_opens->fetch_add(1, std::memory_order_relaxed) + 1;
+                if (!covered->load(std::memory_order_acquire)) {
+                    cold_opens->fetch_add(1, std::memory_order_relaxed);
+                    if (open_num >= 2) {
+                        return make_counting_stream(slow_bytes, slow_stats);
+                    }
+                }
+                return make_counting_stream(slow_bytes, nullptr);
+            }
+            if (path == "fast_loop.mkv") {
+                return make_counting_stream(fast_bytes, fast_stats);
+            }
+            return make_error(ErrorCode::NotFound, "missing");
+        };
+        custom_src.read = [](std::string_view) -> Result<std::string> {
+            return make_error(ErrorCode::NotFound, "stream only");
+        };
+        custom_src.stamp = [](std::string_view) -> std::optional<asset::FileStamp> {
+            return std::nullopt;
+        };
+
+        world::ComponentRegistry registry;
+        world::register_builtin_components(registry);
+        asset::Assets assets(std::move(custom_src));
+        world::World world(registry);
+        video::install(world, assets);
+        video::set_real_time(world, true);
+
+        const auto ea = world.create("slow_tv");
+        REQUIRE(ea);
+        auto& va = world.ecs().emplace<world::Video>(ea.value());
+        va.stream = "slow_loop.mkv";
+        va.playing = true;
+        va.loop = true;
+        va.stream_position = 0.0;
+
+        if (with_fast_player) {
+            const auto eb = world.create("fast_tv");
+            REQUIRE(eb);
+            auto& vb = world.ecs().emplace<world::Video>(eb.value());
+            vb.stream = "fast_loop.mkv";
+            vb.playing = true;
+            vb.loop = true;
+            vb.stream_position = 0.0;
+        }
+
+        int slow_first_tick = -1;
+        int fast_first_tick = -1;
+        bool saw_wrap_after_image = false;
+        bool saw_image_after_wrap = false;
+        double prev_pos = 0.0;
+        std::size_t frame_after_wrap = 0;
+
+        for (int tick = 0; tick < 350; ++tick) {
+            world.step(0.020);
+            const auto playing_slow = video::playing(world, "slow_tv");
+            if (!covered->load(std::memory_order_relaxed) && playing_slow.file &&
+                playing_slow.file->try_frame_at_cached(0.0).has_value()) {
+                covered->store(true, std::memory_order_release);
+                slow_stats->delay_ms.store(0, std::memory_order_relaxed);
+            }
+            const double cur_pos = world.ecs().get<world::Video>(ea.value()).stream_position;
+            const video::Shown sa = video::shown(world, "slow_tv");
+            if (sa.image != nullptr && slow_first_tick < 0) {
+                slow_first_tick = tick;
+            }
+            if (slow_first_tick >= 0 && cur_pos < prev_pos) {
+                saw_wrap_after_image = true;
+            }
+            if (saw_wrap_after_image && sa.image != nullptr && cur_pos >= 0.15) {
+                saw_image_after_wrap = true;
+                frame_after_wrap = sa.frame;
+            }
+            prev_pos = cur_pos;
+
+            if (with_fast_player) {
+                const video::Shown sb = video::shown(world, "fast_tv");
+                if (sb.image != nullptr && fast_first_tick < 0) {
+                    fast_first_tick = tick;
+                }
+            }
+            if (saw_image_after_wrap && (!with_fast_player || fast_first_tick >= 0)) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+
+        const auto final_playing = video::playing(world, "slow_tv");
+        CHECK(slow_first_tick >= 0);
+        CHECK(cold_opens->load() <= (with_fast_player ? 4 : 3));
+        CHECK(slow_opens->load() <= (with_fast_player ? 8 : 3));
+        CHECK(final_playing.file != nullptr);
+        if (final_playing.file) {
+            CHECK(final_playing.file->try_frame_at_cached(0.0).has_value());
+        }
+        CHECK(saw_wrap_after_image);
+        CHECK(saw_image_after_wrap);
+        CHECK(frame_after_wrap >= 1);
+        if (with_fast_player) {
+            CHECK(fast_first_tick >= 0);
+            CHECK(fast_first_tick < 20);
+        }
+        video::set_real_time(world, false);
+    };
+
+    run_case(false, 100);
+    run_case(true, 60);
+}
+
+TEST_CASE("video: concurrent scanner wakes waiters on batch publish and prompt cancel (C1)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    REQUIRE(f0);
+    const EbmlBytes tracks = ebml_av1_track(1, 32, 16);
+
+    std::vector<EbmlBytes> items;
+    items.reserve(384);
+    for (int i = 0; i < 192; ++i) {
+        items.push_back(ebml_block(1, static_cast<std::int16_t>(i * 10), 0x80, f0.value()));
+        items.push_back(ebml_elem(0xEC, EbmlBytes(256, 0x00)));
+    }
+    const EbmlBytes padded_mkv = ebml_cued_file(tracks, 1920.0, {{0, ebml_cluster(0, items)}});
+
+    {
+        const auto stats = std::make_shared<ReadStats>();
+        stats->delay_ms.store(2, std::memory_order_relaxed);
+        const video::VideoFile streamed =
+            make_counted_stream_file(padded_mkv, "padded_cancel.mkv", stats);
+
+        std::size_t scanned_total = 0;
+        std::thread scanner([&] { scanned_total = streamed.total_frames(); });
+        while (stats->read_calls.load(std::memory_order_relaxed) < 4) {
+            std::this_thread::yield();
+        }
+
+        std::atomic<std::uint64_t> cancel_gen{0};
+        const video::DecodeCancel cancel{.generation = &cancel_gen, .expected = 0};
+        Result<void> waiter_res;
+        std::chrono::steady_clock::time_point cancel_at;
+        std::chrono::steady_clock::time_point waiter_done_at;
+        std::thread waiter([&] {
+            video::Decoder dec;
+            render::Image img;
+            waiter_res = dec.decode(streamed, 1, img, cancel);
+            waiter_done_at = std::chrono::steady_clock::now();
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        cancel_at = std::chrono::steady_clock::now();
+        cancel_gen.fetch_add(1, std::memory_order_release);
+        waiter.join();
+
+        const auto cancel_wait_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(waiter_done_at - cancel_at)
+                .count();
+        CHECK_FALSE(waiter_res);
+        if (!waiter_res) {
+            CHECK(waiter_res.error().code == ErrorCode::Conflict);
+        }
+        CHECK(cancel_wait_ms < 200);
+        scanner.join();
+        CHECK(scanned_total == 192);
+    }
+
+    {
+        const auto stats = std::make_shared<ReadStats>();
+        stats->delay_ms.store(2, std::memory_order_relaxed);
+        const video::VideoFile streamed =
+            make_counted_stream_file(padded_mkv, "padded_batch.mkv", stats);
+
+        std::atomic<bool> total_done{false};
+        std::size_t scanned_total = 0;
+        std::thread scanner([&] {
+            scanned_total = streamed.total_frames();
+            total_done.store(true, std::memory_order_release);
+        });
+        while (stats->read_calls.load(std::memory_order_relaxed) < 4) {
+            std::this_thread::yield();
+        }
+
+        video::Decoder dec;
+        render::Image img;
+        const auto waiter_res = dec.decode(streamed, 1, img);
+        const bool finished_before_total = !total_done.load(std::memory_order_acquire);
+        CHECK(waiter_res);
+        CHECK(finished_before_total);
+        scanner.join();
+        CHECK(scanned_total == 192);
+    }
+}
+
+TEST_CASE("video: cold idle streamed Matroska players do not spawn workers (I10)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    const auto f1 = video::encode_frame(video::to_yuv420(solid_img({0, 255, 0})));
+    const auto f2 = video::encode_frame(video::to_yuv420(solid_img({0, 0, 255})));
+    REQUIRE(f0);
+    REQUIRE(f1);
+    REQUIRE(f2);
+    const EbmlBytes tracks = ebml_av1_track(1, 32, 16);
+    const EbmlBytes mkv =
+        ebml_cued_file(tracks, 300.0,
+                       {{0, ebml_cluster(0, {ebml_block(1, 0, 0x80, f0.value()),
+                                             ebml_block(1, 100, 0x80, f1.value()),
+                                             ebml_block(1, 200, 0x80, f2.value())})}});
+
+    auto world_video_count = [](const world::World& world, std::string_view name) -> std::uint64_t {
+        for (const auto& part : world.memory()) {
+            if (part.name == "video") {
+                const auto it = part.counts.find(std::string(name));
+                return it != part.counts.end() ? it->second : 0;
+            }
+        }
+        return 0;
+    };
+
+    auto make_source = [&]() {
+        asset::FileSource src;
+        src.open = [mkv](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
+            if (path == "cold_idle.mkv") {
+                return make_counting_stream(mkv, nullptr);
+            }
+            return make_error(ErrorCode::NotFound, "missing");
+        };
+        src.read = [](std::string_view) -> Result<std::string> {
+            return make_error(ErrorCode::NotFound, "stream only");
+        };
+        src.stamp = [](std::string_view) -> std::optional<asset::FileStamp> {
+            return std::nullopt;
+        };
+        return src;
+    };
+
+    {
+        world::ComponentRegistry registry;
+        world::register_builtin_components(registry);
+        asset::Assets assets(make_source());
+        world::World world(registry);
+        video::install(world, assets);
+        video::set_real_time(world, true);
+
+        const auto e = world.create("stopped_tv");
+        REQUIRE(e);
+        auto& v = world.ecs().emplace<world::Video>(e.value());
+        v.stream = "cold_idle.mkv";
+        v.autoplay = false;
+        v.playing = false;
+        v.paused = false;
+
+        CHECK(world_video_count(world, "workers") == 0);
+        for (int i = 0; i < 4; ++i) {
+            world.step(0.016);
+            CHECK(world_video_count(world, "workers") == 0);
+        }
+        const video::Shown s = video::shown(world, "stopped_tv");
+        REQUIRE(s.image != nullptr);
+        CHECK(s.frame == 0);
+        video::set_real_time(world, false);
+    }
+
+    {
+        world::ComponentRegistry registry;
+        world::register_builtin_components(registry);
+        asset::Assets assets(make_source());
+        world::World world(registry);
+        video::install(world, assets);
+        video::set_real_time(world, true);
+
+        const auto e = world.create("paused_tv");
+        REQUIRE(e);
+        auto& v = world.ecs().emplace<world::Video>(e.value());
+        v.stream = "cold_idle.mkv";
+        v.autoplay = false;
+        v.playing = true;
+        v.paused = true;
+
+        CHECK(world_video_count(world, "workers") == 0);
+        for (int i = 0; i < 4; ++i) {
+            world.step(0.016);
+            CHECK(world_video_count(world, "workers") == 0);
+        }
+        const video::Shown s0 = video::shown(world, "paused_tv");
+        REQUIRE(s0.image != nullptr);
+        CHECK(s0.frame == 0);
+
+        world.ecs().get<world::Video>(e.value()).stream_position = 0.2;
+        for (int i = 0; i < 2; ++i) {
+            world.step(0.016);
+            CHECK(world_video_count(world, "workers") == 0);
+        }
+        const video::Shown s2 = video::shown(world, "paused_tv");
+        REQUIRE(s2.image != nullptr);
+        CHECK(s2.frame == 2);
+        video::set_real_time(world, false);
+    }
+}

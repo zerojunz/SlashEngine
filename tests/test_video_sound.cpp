@@ -656,12 +656,18 @@ TEST_CASE("video: RT mode slaves video position to live audio clock and honors e
         const auto pump_rt = [&](std::size_t frames_to_mix) {
             std::vector<audio::Frame> chunk(static_cast<std::size_t>(audio::Server::kMixStep) * 8);
             std::size_t remaining = frames_to_mix;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             while (remaining > 0) {
+                srv->pump_streams();
                 const int want =
                     static_cast<int>(std::min<std::size_t>(remaining, audio::Server::kMixStep));
                 const auto res = srv->mix_realtime_chunk(token, chunk, want);
                 REQUIRE(res.frames > 0);
                 remaining -= res.frames;
+                if (remaining > 0) {
+                    REQUIRE(std::chrono::steady_clock::now() < deadline);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
             }
             srv->pump_events();
         };
@@ -859,9 +865,15 @@ TEST_CASE("video: completed soundtrack survives SFX eviction, pause at EOS, and 
     };
     const auto mix_blocks = [](audio::Server& srv, std::uint64_t token, int blocks) {
         std::vector<audio::Frame> chunk(static_cast<std::size_t>(audio::Server::kMixStep));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         for (int i = 0; i < blocks; ++i) {
+            srv.pump_streams();
             const auto res = srv.mix_realtime_chunk(token, chunk, audio::Server::kMixStep);
             REQUIRE(res.frames > 0);
+            if (i + 1 < blocks) {
+                REQUIRE(std::chrono::steady_clock::now() < deadline);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
         }
     };
 
@@ -1028,9 +1040,15 @@ TEST_CASE("video: source swap and track change preserve seek position at voice c
     };
     const auto mix_blocks = [](audio::Server& srv, std::uint64_t token, int blocks) {
         std::vector<audio::Frame> chunk(static_cast<std::size_t>(audio::Server::kMixStep));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         for (int i = 0; i < blocks; ++i) {
+            srv.pump_streams();
             const auto res = srv.mix_realtime_chunk(token, chunk, audio::Server::kMixStep);
             REQUIRE(res.frames > 0);
+            if (i + 1 < blocks) {
+                REQUIRE(std::chrono::steady_clock::now() < deadline);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
         }
     };
 
@@ -1189,12 +1207,18 @@ TEST_CASE("video: live audio syncs without video workers and preserves seek at v
         const auto pump_rt = [&](std::size_t frames_to_mix) {
             std::vector<audio::Frame> chunk(static_cast<std::size_t>(audio::Server::kMixStep) * 8);
             std::size_t remaining = frames_to_mix;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             while (remaining > 0) {
+                srv->pump_streams();
                 const int want =
                     static_cast<int>(std::min<std::size_t>(remaining, audio::Server::kMixStep));
                 const auto res = srv->mix_realtime_chunk(token, chunk, want);
                 REQUIRE(res.frames > 0);
                 remaining -= res.frames;
+                if (remaining > 0) {
+                    REQUIRE(std::chrono::steady_clock::now() < deadline);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
             }
             srv->pump_events();
         };
@@ -2021,7 +2045,8 @@ TEST_CASE(
         bool saw_audible = false;
         bool saw_failed = false;
         bool saw_completed = false;
-        for (int i = 0; i < 120 && !saw_failed; ++i) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!saw_failed && std::chrono::steady_clock::now() < deadline) {
             srv->pump_streams();
             const auto res = srv->mix_realtime_chunk(token, blk, audio::Server::kMixStep);
             for (std::size_t f = 0; f < res.frames; ++f) {
@@ -2035,6 +2060,9 @@ TEST_CASE(
             }
             if (snap.failed) {
                 saw_failed = true;
+            }
+            if (!saw_failed) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         }
         CHECK(saw_audible);
