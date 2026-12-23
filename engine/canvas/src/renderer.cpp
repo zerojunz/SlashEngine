@@ -158,22 +158,70 @@ std::uint32_t resolve_target_extent(std::uint32_t explicit_px, std::uint32_t tar
     return explicit_px > 0 ? explicit_px : target_dim;
 }
 
+struct ReflectionBounds {
+    Vec2 top_left{};
+    Vec2 across{};
+    Vec2 down{};
+    float left = 0.0F;
+    float top = 0.0F;
+    float width = 0.0F;
+    float height = 0.0F;
+};
+
+std::optional<ReflectionBounds> projected_reflection_bounds(const world::Reflection2D& reflection,
+                                                            const world::Transform2D& transform,
+                                                            const world::Affine2D& on_screen) {
+    if (!(reflection.size.x > 0.0F) || !(reflection.size.y > 0.0F)) {
+        return std::nullopt;
+    }
+    const world::Affine2D place = world::affine(transform);
+    const Vec2 top_left = place.apply({0.0F, 0.0F});
+    const Vec2 across = place.apply({reflection.size.x, 0.0F}) - top_left;
+    const Vec2 down = place.apply({0.0F, reflection.size.y}) - top_left;
+    float left = std::numeric_limits<float>::max();
+    float right = std::numeric_limits<float>::lowest();
+    float top = std::numeric_limits<float>::max();
+    float bottom = std::numeric_limits<float>::lowest();
+    for (const Vec2 corner :
+         {top_left, top_left + across, top_left + down, top_left + across + down}) {
+        const Vec2 at = on_screen.apply(corner);
+        left = std::min(left, static_cast<float>(at.x));
+        right = std::max(right, static_cast<float>(at.x));
+        top = std::min(top, static_cast<float>(at.y));
+        bottom = std::max(bottom, static_cast<float>(at.y));
+    }
+    const float width = right - left;
+    const float height = bottom - top;
+    if (!(width > 0.0F) || !(height > 0.0F)) {
+        return std::nullopt;
+    }
+    return ReflectionBounds{.top_left = top_left,
+                            .across = across,
+                            .down = down,
+                            .left = left,
+                            .top = top,
+                            .width = width,
+                            .height = height};
+}
+
 struct EligibleReflection {
     std::size_t canvas = 0;
     int z_index = 0;
     std::uint64_t order = 0;
 };
 
-std::vector<EligibleReflection> collect_eligible_reflections(const world::World& world,
-                                                             const world::Tree2D& tree,
-                                                             const world::Canvases& canvases) {
+template <typename TransformOf>
+std::vector<EligibleReflection>
+collect_eligible_reflections(const world::World& world, const world::Tree2D& tree,
+                             const world::Canvases& canvases, const TransformOf& transform_of) {
     const std::vector<world::Canvas>& canvas_list = canvases.all();
     std::vector<EligibleReflection> out;
     for (const auto [r_entity, reflection] : world.ecs().view<const world::Reflection2D>().each()) {
         const Inherited r_from_parents = inherited(world, tree, r_entity);
         const std::size_t r_canvas = canvases.of(r_entity);
         if (!reflection.visible || !r_from_parents.visible || !canvas_list[r_canvas].visible ||
-            !(reflection.size.x > 0.0F) || !(reflection.size.y > 0.0F)) {
+            !projected_reflection_bounds(reflection, transform_of(r_entity, world::Transform2D{}),
+                                         canvas_list[r_canvas].transform)) {
             continue;
         }
         out.push_back({.canvas = r_canvas,
@@ -226,8 +274,8 @@ ProjectionExtent resolve_projection_extent(const CanvasOptions& options,
         cull_width = options.width;
         cull_height = options.height;
     } else if (target_px.first > 0 && target_px.second > 0) {
-        cull_width = static_cast<float>(target_px.first);
-        cull_height = static_cast<float>(target_px.second);
+        cull_width = static_cast<float>(std::max(target_px.first, output_width));
+        cull_height = static_cast<float>(std::max(target_px.second, output_height));
     }
     return {.has_logical_view = has_logical_view,
             .physical_width = physical_width,
@@ -3469,33 +3517,22 @@ void CanvasRenderer::gather_reflections(DrawState& state) {
     for (const auto [entity, reflection] : ecs.view<const world::Reflection2D>().each()) {
         const Inherited from_parents = inherited(world, tree, entity);
         const std::size_t canvas = canvases.of(entity);
-        if (!reflection.visible || !from_parents.visible || !canvas_list[canvas].visible ||
-            !(reflection.size.x > 0.0F) || !(reflection.size.y > 0.0F)) {
+        if (!reflection.visible || !from_parents.visible || !canvas_list[canvas].visible) {
+            continue;
+        }
+        const std::optional<ReflectionBounds> bounds = projected_reflection_bounds(
+            reflection, state.transform_of(entity), canvas_list[canvas].transform);
+        if (!bounds) {
             continue;
         }
         const int z = z_index(reflection.sort_order, reflection.sort_order_relative, from_parents);
-        const world::Affine2D place = world::affine(state.transform_of(entity));
-        const Vec2 top_left = place.apply({0.0F, 0.0F});
-        const Vec2 across = place.apply({reflection.size.x, 0.0F}) - top_left;
-        const Vec2 down = place.apply({0.0F, reflection.size.y}) - top_left;
-        const world::Affine2D& on_screen = canvas_list[canvas].transform;
-        float left = std::numeric_limits<float>::max();
-        float right = std::numeric_limits<float>::lowest();
-        float top = std::numeric_limits<float>::max();
-        float bottom = std::numeric_limits<float>::lowest();
-        for (const Vec2 corner :
-             {top_left, top_left + across, top_left + down, top_left + across + down}) {
-            const Vec2 at = on_screen.apply(corner);
-            left = std::min(left, static_cast<float>(at.x));
-            right = std::max(right, static_cast<float>(at.x));
-            top = std::min(top, static_cast<float>(at.y));
-            bottom = std::max(bottom, static_cast<float>(at.y));
-        }
-        const float width = right - left;
-        const float height = bottom - top;
-        if (!(width > 0.0F) || !(height > 0.0F)) {
-            continue;
-        }
+        const Vec2 top_left = bounds->top_left;
+        const Vec2 across = bounds->across;
+        const Vec2 down = bounds->down;
+        const float left = bounds->left;
+        const float top = bounds->top;
+        const float width = bounds->width;
+        const float height = bounds->height;
         const std::array<std::uint32_t, 2> size{
             static_cast<std::uint32_t>(
                 std::clamp(std::ceil(width * pixels_per_unit_x), 1.0F, 4096.0F)),
@@ -4220,7 +4257,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                                     : std::pair<std::uint32_t, std::uint32_t>{0, 0};
     const ProjectionExtent tile_extent = resolve_projection_extent(options, tile_target_px);
     const std::vector<EligibleReflection> eligible_reflections =
-        contents == nullptr ? collect_eligible_reflections(world, tree, canvases)
+        contents == nullptr ? collect_eligible_reflections(world, tree, canvases, transform_of)
                             : std::vector<EligibleReflection>{};
     for (auto& [entity, cached] : layer_cells_) {
         cached->seen = false;

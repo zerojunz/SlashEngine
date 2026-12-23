@@ -2338,6 +2338,41 @@ TEST_CASE("tilemap culling preserves tiles needed by reflections") {
     CHECK(images_equal(culled, ref));
 }
 
+TEST_CASE("tilemap culling ignores collapsed reflections") {
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    Scene scene;
+    const Rgba red{255, 0, 0, 255};
+    const Rgba black{0, 0, 0, 255};
+    scene.files.write("ref.png", grid_png({{red}}, 8));
+    scene.files.write("ref.tileset.json", R"({"format": 1, "tile_size": [8, 8],
+        "sources": {"m": {"texture": "ref.png", "tiles": {"0,0": {"name": "r"}}}}})");
+    const entt::entity map = scene.create("map", R"({"Transform2D": {"position": [0, -12]}})");
+    world::TileLayer2D layer;
+    layer.tile_set = "ref.tileset.json";
+    layer.filter = "nearest";
+    layer.legend = {{"r", "r"}};
+    layer.rows = {"r"};
+    scene.world.ecs().emplace<world::TileLayer2D>(map, std::move(layer));
+    scene.create("mirror", R"({"Transform2D": {"position": [0, 2], "scale": [0, 1]},
+        "Reflection2D": {"size": [32, 24], "sort_order": 1, "opacity": 1.0, "fade": 0.0}})");
+    ui::set_viewport(scene.world, {32.0F, 32.0F});
+
+    auto target = device->create_texture(
+        {.width = 32, .height = 32, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    const render::Image culled =
+        render_scene(renderer, scene.world, *device, target.value(), 32.0F, 32.0F);
+    CHECK(renderer.tile_map_stats().chunks_culled == 1);
+    CHECK(renderer.tile_map_stats().chunks_visible == 0);
+    for (std::uint32_t y = 0; y < culled.height; ++y) {
+        for (std::uint32_t x = 0; x < culled.width; ++x) {
+            CHECK(pixel(culled, x, y) == black);
+        }
+    }
+}
+
 TEST_CASE("tilemap culling matches submission viewport extent for partial and zero logical "
           "sizes") {
     const auto device = render::create_software_device();
@@ -2397,6 +2432,47 @@ TEST_CASE("tilemap culling matches submission viewport extent for partial and ze
         REQUIRE(null_renderer.draw(scene.world, options).ok());
         CHECK(null_renderer.tile_map_stats().chunks_culled == 0);
         CHECK(null_renderer.tile_map_stats().chunks_visible == 1);
+    }
+
+    {
+        Scene scaled_scene;
+        scaled_scene.files.write("ext.png", grid_png({{red}}, 8));
+        scaled_scene.files.write("ext.tileset.json", R"({"format": 1, "tile_size": [8, 8],
+            "sources": {"m": {"texture": "ext.png", "tiles": {"0,0": {"name": "r"}}}}})");
+        const entt::entity scaled_map =
+            scaled_scene.create("map", R"({"Transform2D": {"position": [40, 0]}})");
+        world::TileLayer2D scaled_layer;
+        scaled_layer.tile_set = "ext.tileset.json";
+        scaled_layer.filter = "nearest";
+        scaled_layer.legend = {{"r", "r"}};
+        scaled_layer.rows = {"r"};
+        scaled_scene.world.ecs().emplace<world::TileLayer2D>(scaled_map, std::move(scaled_layer));
+
+        canvas::Settings settings;
+        settings.scaling.mode = "bilinear";
+        settings.scaling.scale = 0.5F;
+        canvas::set_settings(scaled_scene.world, settings);
+
+        canvas::CanvasRenderer scaled_renderer(*device, scaled_scene.assets);
+        canvas::CanvasOptions options;
+        options.target = target.value();
+        options.width = 0.0F;
+        options.height = 0.0F;
+        options.pixel_width = 64;
+        options.pixel_height = 32;
+        options.clear = {.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 1.0F};
+        REQUIRE(scaled_renderer.draw(scaled_scene.world, options).ok());
+        CHECK(scaled_renderer.tile_map_stats().chunks_culled == 0);
+        const auto culled = device->read_texture(target.value());
+        REQUIRE(culled.ok());
+        CHECK(pixel(culled.value(), 22, 4) == red);
+
+        canvas::FrameContents contents;
+        options.contents = &contents;
+        REQUIRE(scaled_renderer.draw(scaled_scene.world, options).ok());
+        const auto ref = device->read_texture(target.value());
+        REQUIRE(ref.ok());
+        CHECK(images_equal(culled.value(), ref.value()));
     }
 }
 
