@@ -3109,16 +3109,87 @@ TEST_CASE("video: transient decoder open failure recovers with bounded retries (
     }
 
     {
+        std::vector<EbmlBytes> multi_items;
+        multi_items.push_back(ebml_block(1, 0, 0x80, f0.value()));
+        multi_items.push_back(ebml_elem(0xEC, EbmlBytes(1024, 0x00)));
+        multi_items.push_back(ebml_block(1, 12000, 0x80, f1.value()));
+        multi_items.push_back(ebml_block(1, 13000, 0x80, f0.value()));
+        multi_items.push_back(ebml_block(1, 14000, 0x80, f1.value()));
+        const EbmlBytes multi_mkv =
+            ebml_cued_file(tracks, 16000.0, {{0, ebml_cluster(0, multi_items)}});
+
         auto opens = std::make_shared<std::atomic<int>>(0);
         asset::FileSource src;
-        src.open = [one_mkv,
+        src.open = [multi_mkv,
+                    opens](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
+            if (path == "transient_multi.mkv") {
+                const int open_num = opens->fetch_add(1, std::memory_order_relaxed) + 1;
+                if (open_num == 3) {
+                    return make_error(ErrorCode::PlatformFailure, "transient open error");
+                }
+                return make_counting_stream(multi_mkv, nullptr);
+            }
+            return make_error(ErrorCode::NotFound, "missing");
+        };
+        src.read = [](std::string_view) -> Result<std::string> {
+            return make_error(ErrorCode::NotFound, "stream only");
+        };
+        src.stamp = [](std::string_view) -> std::optional<asset::FileStamp> {
+            return std::nullopt;
+        };
+
+        world::ComponentRegistry registry;
+        world::register_builtin_components(registry);
+        asset::Assets assets(std::move(src));
+        world::World world(registry);
+        video::install(world, assets);
+        video::set_real_time(world, true);
+
+        const auto e = world.create("tv");
+        REQUIRE(e);
+        auto& v = world.ecs().emplace<world::Video>(e.value());
+        v.stream = "transient_multi.mkv";
+        v.autoplay = true;
+        v.loop = false;
+
+        bool saw_error = false;
+        bool recovered = false;
+        for (int i = 0; i < 64; ++i) {
+            world.step(0.020);
+            const video::Shown s = video::shown(world, "tv");
+            if (!s.error.empty()) {
+                saw_error = true;
+            }
+            if (s.image != nullptr && s.frame == 0 && s.error.empty()) {
+                recovered = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(saw_error);
+        CHECK(recovered);
+        const video::Shown final_shown = video::shown(world, "tv");
+        CHECK(final_shown.image != nullptr);
+        CHECK(final_shown.frame == 0);
+        CHECK(final_shown.version >= 1);
+        CHECK(final_shown.error.empty());
+        CHECK(world.ecs().get<world::Video>(e.value()).stream_position < 12.0);
+        video::set_real_time(world, false);
+    }
+
+    {
+        const EbmlBytes short_one_mkv =
+            ebml_cued_file(tracks, 400.0, {{0, ebml_cluster(0, one_items)}});
+        auto opens = std::make_shared<std::atomic<int>>(0);
+        asset::FileSource src;
+        src.open = [short_one_mkv,
                     opens](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
             if (path == "permanent_fail.mkv") {
                 const int open_num = opens->fetch_add(1, std::memory_order_relaxed) + 1;
                 if (open_num >= 3) {
                     return make_error(ErrorCode::PlatformFailure, "permanent open error");
                 }
-                return make_counting_stream(one_mkv, nullptr);
+                return make_counting_stream(short_one_mkv, nullptr);
             }
             return make_error(ErrorCode::NotFound, "missing");
         };
@@ -3147,11 +3218,12 @@ TEST_CASE("video: transient decoder open failure recovers with bounded retries (
             world.step(0.020);
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
+        CHECK_FALSE(world.ecs().get<world::Video>(e.value()).playing);
         const video::Shown final_shown = video::shown(world, "tv");
         CHECK(final_shown.image == nullptr);
         CHECK_FALSE(final_shown.error.empty());
-        CHECK(opens->load(std::memory_order_relaxed) <= 5);
         video::set_real_time(world, false);
+        CHECK(opens->load(std::memory_order_relaxed) <= 5);
     }
 }
 #endif

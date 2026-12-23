@@ -88,6 +88,7 @@ struct PlayerQueue {
     std::size_t in_flight_frame = kNoFrame;
     std::size_t error_frame = kNoFrame;
     std::string last_error;
+    std::size_t failed_target_frame = kNoFrame;
     std::size_t retry_frame = kNoFrame;
     std::uint8_t retry_count = 0;
     static constexpr std::uint8_t kMaxFrameErrorRetries = 2;
@@ -194,6 +195,7 @@ struct PlayerQueue {
             clear_ring_locked();
             error_frame = kNoFrame;
             last_error.clear();
+            failed_target_frame = kNoFrame;
             retry_frame = kNoFrame;
             retry_count = 0;
             wake = true;
@@ -229,10 +231,12 @@ struct PlayerQueue {
             clear_ring_locked();
             error_frame = kNoFrame;
             last_error.clear();
+            failed_target_frame = kNoFrame;
             retry_frame = kNoFrame;
             retry_count = 0;
             wake = true;
         } else if (discontinuity) {
+            failed_target_frame = kNoFrame;
             retry_frame = kNoFrame;
             retry_count = 0;
             const bool already_ready_in_ring =
@@ -270,33 +274,49 @@ struct PlayerQueue {
                                                target < in_flight_frame + kDecodeRingCapacity));
             const bool near_ahead = active_play && !was_time_job && target >= decode_cursor &&
                                     target < decode_cursor + kDecodeRingCapacity;
-            const bool retry_missing_error =
-                !in_flight && count == 0 && error_frame == target && !last_error.empty() &&
-                (retry_frame != target || retry_count < kMaxFrameErrorRetries);
-            if (in_ring || in_flight_compatible || near_ahead) {
+            const bool target_failed = failed_target_frame == target;
+            const bool retry_budget_exhausted =
+                target_failed && retry_frame == target && retry_count >= kMaxFrameErrorRetries;
+            const bool retry_missing_error = target_failed && !retry_budget_exhausted;
+            const bool in_flight_for_target =
+                in_flight && in_flight_seek_gen == seek_gen && in_flight_frame == target;
+            if (retry_missing_error && !in_flight_for_target) {
+                if (retry_frame == target) {
+                    ++retry_count;
+                } else {
+                    retry_frame = target;
+                    retry_count = 1;
+                }
+                failed_target_frame = kNoFrame;
+                ++seek_gen;
+                cancel_gen.fetch_add(1, std::memory_order_release);
+                target_frame = target;
+                decode_cursor = target;
+                resolved_time_gen = 0;
+                resolved_target_frame = kNoFrame;
+                target_time_error_gen = 0;
+                target_time_error.clear();
+                clear_ring_locked();
+                error_frame = kNoFrame;
+                last_error.clear();
+                wake = true;
+            } else if (in_ring || in_flight_compatible || near_ahead) {
                 while (count > 0 && ring[head].frame < target) {
                     pop_head_locked();
                 }
                 if (target != target_frame || was_time_job) {
                     if (target != target_frame) {
+                        failed_target_frame = kNoFrame;
                         retry_frame = kNoFrame;
                         retry_count = 0;
                     }
                     target_frame = target;
                     wake = true;
                 }
-            } else if (target != target_frame || was_time_job || retry_missing_error) {
-                if (retry_missing_error && target == target_frame && !was_time_job) {
-                    if (retry_frame == target) {
-                        ++retry_count;
-                    } else {
-                        retry_frame = target;
-                        retry_count = 1;
-                    }
-                } else {
-                    retry_frame = kNoFrame;
-                    retry_count = 0;
-                }
+            } else if (target != target_frame || was_time_job) {
+                failed_target_frame = kNoFrame;
+                retry_frame = kNoFrame;
+                retry_count = 0;
                 ++seek_gen;
                 cancel_gen.fetch_add(1, std::memory_order_release);
                 target_frame = target;
@@ -313,8 +333,20 @@ struct PlayerQueue {
         }
         if (playing != active_play) {
             playing = active_play;
+            const bool target_exhausted = failed_target_frame == target && retry_frame == target &&
+                                          retry_count >= kMaxFrameErrorRetries;
             if (!active_play) {
-                if (count > 0 && ring[head].frame != target) {
+                if (target_exhausted) {
+                    if (count > 0 && ring[head].frame != target) {
+                        clear_ring_locked();
+                    }
+                    if (in_flight && in_flight_frame != target) {
+                        cancel_gen.fetch_add(1, std::memory_order_release);
+                    }
+                    if (decode_cursor <= target) {
+                        decode_cursor = target + 1;
+                    }
+                } else if (count > 0 && ring[head].frame != target) {
                     ++seek_gen;
                     cancel_gen.fetch_add(1, std::memory_order_release);
                     decode_cursor = target;
@@ -458,6 +490,7 @@ public:
                         Slot& slot = q->ring[q->head];
                         if (!slot.error.empty()) {
                             error = slot.error;
+                            q->failed_target_frame = target;
                             q->pop_head_locked();
                             freed = true;
                             return TakeStatus::Error;
@@ -465,6 +498,9 @@ public:
                         std::swap(out, slot.image);
                         out_frame = target;
                         error.clear();
+                        if (q->failed_target_frame == target) {
+                            q->failed_target_frame = kNoFrame;
+                        }
                         q->pop_head_locked();
                         freed = true;
                         return TakeStatus::Ready;
@@ -512,18 +548,23 @@ public:
                     Slot& slot = q->ring[q->head];
                     if (!slot.error.empty()) {
                         error = slot.error;
+                        q->failed_target_frame = target;
                         q->pop_head_locked();
                         freed = true;
                         return TakeStatus::Error;
                     }
                     std::swap(out, slot.image);
                     error.clear();
+                    if (q->failed_target_frame == target) {
+                        q->failed_target_frame = kNoFrame;
+                    }
                     q->pop_head_locked();
                     freed = true;
                     return TakeStatus::Ready;
                 }
                 if (q->error_frame == target && !q->last_error.empty()) {
                     error = q->last_error;
+                    q->failed_target_frame = target;
                     return TakeStatus::Error;
                 }
                 return TakeStatus::Pending;
