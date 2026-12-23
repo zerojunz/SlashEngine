@@ -539,11 +539,193 @@ void check_mt_decoder_parity(const video::VideoFile& file,
 }
 
 TEST_CASE("video: dav1d SIMD assembly is enabled on supported targets") {
-#if defined(__aarch64__) || defined(_M_ARM64) || defined(__arm64__)
+#if (defined(__aarch64__) || defined(__arm64__)) && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    CHECK(video::simd_enabled());
+#elif defined(SLASH_EXPECT_DAV1D_X86_64_ASM)
     CHECK(video::simd_enabled());
 #else
-    CHECK((video::simd_enabled() || !video::simd_enabled()));
+    CHECK_FALSE(video::simd_enabled());
 #endif
+}
+
+TEST_CASE("video: Decoder tracks source identity, rejects empty packets, cancels, and avoids "
+          "redundant flushes") {
+    const std::vector<render::Image> red_frames(6, flat({255, 0, 0}));
+    const std::vector<render::Image> green_frames(6, flat({0, 255, 0}));
+    video::LossyOptions options;
+    options.cq_level = 16;
+    options.kf_interval = 0;
+    const auto red_bytes = video::encode_lossy(red_frames, 10, 1, options);
+    const auto green_bytes = video::encode_lossy(green_frames, 10, 1, options);
+    REQUIRE(red_bytes);
+    REQUIRE(green_bytes);
+    const auto red_file = video::read_ivf(red_bytes.value());
+    const auto green_file = video::read_ivf(green_bytes.value());
+    REQUIRE(red_file);
+    REQUIRE(green_file);
+    REQUIRE_FALSE(green_file.value().frames[1].key);
+
+    video::VideoFile slot = red_file.value();
+    video::Decoder shared_decoder(4);
+    render::Image out;
+    REQUIRE(shared_decoder.decode(slot, 0, out));
+    CHECK(out.pixels[0] > 200);
+    CHECK(out.pixels[1] < 30);
+
+    slot = green_file.value();
+    REQUIRE(shared_decoder.decode(slot, 1, out));
+    video::Decoder fresh(1);
+    render::Image expected;
+    REQUIRE(fresh.decode(green_file.value(), 1, expected));
+    CHECK(out.pixels[1] > 200);
+    CHECK(out.pixels == expected.pixels);
+
+    video::VideoFile broken = green_file.value();
+    broken.frames[2].size = 0;
+    REQUIRE(shared_decoder.decode(broken, 0, out));
+    for (int i = 0; i < 4; ++i) {
+        const auto bad = shared_decoder.decode(broken, 2, out);
+        REQUIRE_FALSE(bad);
+        CHECK(bad.error().message.find("empty") != std::string::npos);
+    }
+    REQUIRE(shared_decoder.decode(green_file.value(), 1, out));
+    CHECK(out.pixels == expected.pixels);
+
+    const std::atomic<std::uint64_t> cancel_gen{1};
+    const auto cancelled = shared_decoder.decode(
+        green_file.value(), 3, out, video::DecodeCancel{.generation = &cancel_gen, .expected = 0});
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == ErrorCode::Conflict);
+    REQUIRE(shared_decoder.decode(green_file.value(), 1, out));
+    CHECK(out.pixels == expected.pixels);
+
+    const std::vector<render::Image> intra_frames{flat({255, 0, 0}), flat({0, 255, 0}),
+                                                  flat({0, 0, 255}), flat({255, 255, 0}),
+                                                  flat({0, 255, 255})};
+    const auto intra_bytes = video::encode_ivf(intra_frames, 10);
+    REQUIRE(intra_bytes);
+    const auto intra_file = video::read_ivf(intra_bytes.value());
+    REQUIRE(intra_file);
+    for (const int threads : {1, 4}) {
+        CAPTURE(threads);
+        video::Decoder seq(threads);
+        for (std::size_t i = 0; i < intra_file.value().frames.size(); ++i) {
+            REQUIRE(seq.decode(intra_file.value(), i, out));
+        }
+        CHECK(seq.flushes() == 0);
+    }
+}
+
+TEST_CASE("video: paused seek, stopped scrub, bounded workers, and retained memory accounting") {
+    const std::string root = "video_rt_pool_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", R"({"format": 1, "name": "VideoPool",
+        "main_scene": "main.scene.json", "version": "1.0.0", "window": {"width": 160, "height": 90}})")
+                .ok());
+    const std::vector<render::Image> frames{flat({255, 0, 0}),   flat({0, 255, 0}),
+                                            flat({0, 0, 255}),   flat({255, 255, 0}),
+                                            flat({255, 0, 255}), flat({0, 255, 255})};
+    const auto clip = video::encode_ivf(frames, 10);
+    REQUIRE(clip);
+    REQUIRE(platform::write_file(root + "/clip.ivf",
+                                 std::string(clip.value().begin(), clip.value().end()))
+                .ok());
+    const auto file = video::read_ivf(clip.value());
+    REQUIRE(file);
+    std::vector<render::Image> expected(frames.size());
+    video::Decoder ref_decoder(1);
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        REQUIRE(ref_decoder.decode(file.value(), i, expected[i]));
+    }
+
+    auto wait_for = [](VideoEngine& engine, const std::string& id, std::size_t want) {
+        for (int attempt = 0; attempt < 200; ++attempt) {
+            const video::Shown s = video::shown(engine.session->world(), id);
+            if (s.image != nullptr && s.frame == want) {
+                return s;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            (void)engine.ok("step", R"({"tick_seconds": 0.016})");
+        }
+        return video::shown(engine.session->world(), id);
+    };
+
+    auto video_count = [](VideoEngine& engine, std::string_view name) -> std::uint64_t {
+        for (const auto& part : engine.session->world().memory()) {
+            if (part.name == "video") {
+                const auto it = part.counts.find(std::string(name));
+                return it != part.counts.end() ? it->second : 0;
+            }
+        }
+        return 0;
+    };
+
+    {
+        VideoEngine engine(root);
+        video::set_real_time(engine.session->world(), true);
+        (void)engine.ok("entity.create", R"({"id": "tv", "components": {
+            "Widget": {},
+            "Video": {"stream": "clip.ivf", "autoplay": false, "playing": true, "paused": true, "stream_position": 0.0}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.016})");
+        const video::Shown f0 = wait_for(engine, "tv", 0);
+        REQUIRE(f0.image != nullptr);
+        CHECK(f0.image->pixels == expected[0].pixels);
+
+        (void)engine.ok("component.set",
+                        R"({"id": "tv", "components": {"Video": {"stream_position": 0.31}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.016})");
+        const video::Shown f3 = wait_for(engine, "tv", 3);
+        REQUIRE(f3.image != nullptr);
+        CHECK(f3.frame == 3);
+        CHECK(f3.image->pixels == expected[3].pixels);
+
+        (void)engine.ok(
+            "component.set",
+            R"({"id": "tv", "components": {"Video": {"playing": false, "paused": false, "stream_position": 0.51}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.016})");
+        const video::Shown f5 = wait_for(engine, "tv", 5);
+        REQUIRE(f5.image != nullptr);
+        CHECK(f5.frame == 5);
+        CHECK(f5.image->pixels == expected[5].pixels);
+
+        (void)engine.ok(
+            "component.set",
+            R"({"id": "tv", "components": {"Video": {"playing": true, "paused": false, "stream_position": 0.0}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.016})");
+        (void)engine.ok(
+            "component.set",
+            R"({"id": "tv", "components": {"Video": {"paused": true, "stream_position": 0.41}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.016})");
+        const video::Shown f4 = wait_for(engine, "tv", 4);
+        REQUIRE(f4.image != nullptr);
+        CHECK(f4.frame == 4);
+        CHECK(f4.image->pixels == expected[4].pixels);
+
+        for (int attempt = 0; attempt < 50 && video_count(engine, "queued") > 0; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(video_count(engine, "retained_bytes") > 0);
+
+        for (int i = 0; i < 19; ++i) {
+            (void)engine.ok(
+                "entity.create",
+                R"({"id": "p)" + std::to_string(i) +
+                    R"(", "components": {"Widget": {}, "Video": {"stream": "clip.ivf", "autoplay": false, "paused": true}}})");
+        }
+        const auto start = std::chrono::steady_clock::now();
+        (void)engine.ok("step", R"({"tick_seconds": 0.016})");
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - start)
+                                    .count();
+        CHECK(video_count(engine, "players") == 20);
+        CHECK(video_count(engine, "workers") <= 2);
+        CHECK(elapsed_ms < 250);
+
+        video::set_real_time(engine.session->world(), false);
+        CHECK(video_count(engine, "workers") == 0);
+    }
+    std::filesystem::remove_all(root);
 }
 
 TEST_CASE("video: multi-threaded Decoder matches single-threaded output and reuses context") {

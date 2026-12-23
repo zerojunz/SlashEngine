@@ -4,6 +4,7 @@
 #include "slash/core/result.hpp"
 #include "slash/render/device.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -46,6 +47,8 @@ struct AudioTrack {
     std::vector<Packet> packets;
 };
 
+[[nodiscard]] std::uint64_t next_video_identity() noexcept;
+
 struct VideoFile {
     struct Frame {
         std::size_t offset = 0;
@@ -63,6 +66,31 @@ struct VideoFile {
     std::vector<std::uint8_t> config;
     double duration = 0.0;
     std::vector<AudioTrack> audio;
+    std::uint64_t identity = next_video_identity();
+
+    VideoFile() = default;
+    VideoFile(const VideoFile& other)
+        : width(other.width), height(other.height), rate(other.rate), scale(other.scale),
+          frames(other.frames), data(other.data), config(other.config), duration(other.duration),
+          audio(other.audio), identity(next_video_identity()) {}
+    VideoFile& operator=(const VideoFile& other) {
+        if (this != &other) {
+            width = other.width;
+            height = other.height;
+            rate = other.rate;
+            scale = other.scale;
+            frames = other.frames;
+            data = other.data;
+            config = other.config;
+            duration = other.duration;
+            audio = other.audio;
+            identity = next_video_identity();
+        }
+        return *this;
+    }
+    VideoFile(VideoFile&&) noexcept = default;
+    VideoFile& operator=(VideoFile&&) noexcept = default;
+    ~VideoFile() = default;
 
     [[nodiscard]] double frame_time(std::size_t index) const;
     [[nodiscard]] double length() const;
@@ -133,6 +161,15 @@ encode_ivf(std::span<const render::Image> frames, std::uint32_t rate, std::uint3
 encode_matroska(std::span<const render::Image> frames, std::uint32_t rate, std::uint32_t scale = 1,
                 const PcmAudio* audio = nullptr, const OpusAudio* opus = nullptr);
 
+struct DecodeCancel {
+    const std::atomic<std::uint64_t>* generation = nullptr;
+    std::uint64_t expected = 0;
+
+    [[nodiscard]] bool cancelled() const noexcept {
+        return generation != nullptr && generation->load(std::memory_order_acquire) != expected;
+    }
+};
+
 class Decoder {
 public:
     explicit Decoder(int threads = 1);
@@ -140,7 +177,8 @@ public:
     Decoder(const Decoder&) = delete;
     Decoder& operator=(const Decoder&) = delete;
 
-    Result<void> decode(const VideoFile& video, std::size_t index, render::Image& out);
+    Result<void> decode(const VideoFile& video, std::size_t index, render::Image& out,
+                        DecodeCancel cancel = {});
     [[nodiscard]] std::optional<std::size_t> decoded() const;
     [[nodiscard]] int threads() const;
     [[nodiscard]] std::uint64_t context_opens() const;
@@ -159,12 +197,24 @@ void install(world::World& world, asset::Assets& assets);
 void set_real_time(world::World& world, bool enabled);
 [[nodiscard]] bool real_time(const world::World& world);
 
+struct AudioClockQuery {
+    std::string_view entity;
+    std::string_view stream;
+    std::uint64_t source_id = 0;
+    std::uint64_t version = 0;
+    int audio_track = 0;
+    std::uint64_t seek_serial = 0;
+    bool seek_pending = false;
+};
+
 struct AudioClock {
     double position = 0.0;
     bool active = false;
     bool paused = false;
+    bool live = false;
+    bool hold = false;
 };
-using AudioClockFn = std::function<AudioClock(std::string_view entity)>;
+using AudioClockFn = std::function<AudioClock(const AudioClockQuery& query)>;
 void set_audio_clock(world::World& world, AudioClockFn fn);
 
 struct Shown {

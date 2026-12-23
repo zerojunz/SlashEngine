@@ -14,13 +14,19 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <vector>
+
+#if !defined(_WIN32) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
+#include <pthread.h>
+#endif
 
 namespace slash::video {
 namespace {
 
 constexpr std::size_t kNoFrame = std::numeric_limits<std::size_t>::max();
 constexpr std::size_t kDecodeRingCapacity = 4;
-constexpr auto kColdStartWait = std::chrono::milliseconds(50);
+constexpr std::size_t kMaxPoolWorkers = 2;
+constexpr auto kTickWaitBudget = std::chrono::milliseconds(8);
 
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
 constexpr bool kCanUseThreads = false;
@@ -33,175 +39,392 @@ std::string key_of(const world::World& world, entt::entity entity) {
     return id.empty() ? "#" + std::to_string(entt::to_integral(entity)) : std::string(id);
 }
 
-class DecodeWorker {
-public:
-    DecodeWorker() : thread_([this] { loop(); }) {}
+struct Slot {
+    std::size_t frame = kNoFrame;
+    std::uint64_t seek_gen = 0;
+    std::uint64_t file_version = 0;
+    render::Image image;
+    std::string error;
+};
 
-    ~DecodeWorker() { stop(); }
+struct PlayerQueue {
+    std::shared_ptr<const VideoFile> file;
+    std::uint64_t file_version = 0;
+    std::uint64_t seek_gen = 0;
+    std::atomic<std::uint64_t> cancel_gen{0};
+    std::size_t target_frame = 0;
+    std::size_t decode_cursor = 0;
+    bool playing = false;
+    bool removed = false;
+    bool in_flight = false;
+    std::size_t in_flight_frame = kNoFrame;
+    std::size_t error_frame = kNoFrame;
+    std::string last_error;
+    std::array<Slot, kDecodeRingCapacity> ring{};
+    std::size_t head = 0;
+    std::size_t count = 0;
+    std::atomic<std::uint64_t> ring_bytes{0};
+    std::atomic<std::size_t> ring_frames{0};
 
-    DecodeWorker(const DecodeWorker&) = delete;
-    DecodeWorker& operator=(const DecodeWorker&) = delete;
-
-    void stop() {
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            if (stopping_) {
-                return;
-            }
-            stopping_ = true;
+    void update_metrics_locked() noexcept {
+        std::uint64_t bytes = 0;
+        for (const Slot& slot : ring) {
+            bytes += slot.image.pixels.capacity();
         }
-        cv_.notify_all();
-        if (thread_.joinable()) {
-            thread_.join();
-        }
+        ring_bytes.store(bytes, std::memory_order_relaxed);
+        ring_frames.store(count, std::memory_order_relaxed);
     }
 
-    void publish(const std::shared_ptr<const VideoFile>& file, std::uint64_t file_version,
-                 std::size_t target, bool playing) {
+    void pop_head_locked() noexcept {
+        if (count == 0) {
+            return;
+        }
+        ring[head].frame = kNoFrame;
+        ring[head].error.clear();
+        head = (head + 1) % kDecodeRingCapacity;
+        --count;
+        update_metrics_locked();
+    }
+
+    void clear_ring_locked() noexcept {
+        for (Slot& slot : ring) {
+            slot.frame = kNoFrame;
+            slot.error.clear();
+        }
+        head = 0;
+        count = 0;
+        update_metrics_locked();
+    }
+
+    [[nodiscard]] bool needs_decode_locked() const noexcept {
+        if (removed || !file || file->frames.empty()) {
+            return false;
+        }
+        const std::size_t max_ahead = playing ? kDecodeRingCapacity : 1;
+        if (count >= max_ahead) {
+            return false;
+        }
+        const std::size_t end = std::min(file->frames.size(), target_frame + max_ahead);
+        return decode_cursor < end && error_frame != decode_cursor;
+    }
+
+    bool publish_locked(const std::shared_ptr<const VideoFile>& next_file,
+                        std::uint64_t next_version, std::size_t target, bool active_play) {
         bool wake = false;
+        const bool file_changed = next_version != file_version || next_file != file;
+        if (file_changed) {
+            file = next_file;
+            file_version = next_version;
+            ++seek_gen;
+            cancel_gen.fetch_add(1, std::memory_order_release);
+            target_frame = target;
+            decode_cursor = target;
+            clear_ring_locked();
+            error_frame = kNoFrame;
+            last_error.clear();
+            wake = true;
+        } else if (target != target_frame) {
+            const bool in_ring = count > 0 && target >= ring[head].frame &&
+                                 target <= ring[(head + count - 1) % kDecodeRingCapacity].frame;
+            const bool near_ahead = active_play && target >= decode_cursor &&
+                                    target < decode_cursor + kDecodeRingCapacity;
+            if (!in_ring && !near_ahead) {
+                ++seek_gen;
+                cancel_gen.fetch_add(1, std::memory_order_release);
+                decode_cursor = target;
+                clear_ring_locked();
+                error_frame = kNoFrame;
+                last_error.clear();
+            } else {
+                while (count > 0 && ring[head].frame < target) {
+                    pop_head_locked();
+                }
+            }
+            target_frame = target;
+            wake = true;
+        }
+        if (playing != active_play) {
+            playing = active_play;
+            if (!active_play) {
+                if (count > 0 && ring[head].frame != target) {
+                    ++seek_gen;
+                    cancel_gen.fetch_add(1, std::memory_order_release);
+                    decode_cursor = target;
+                    clear_ring_locked();
+                    error_frame = kNoFrame;
+                    last_error.clear();
+                } else if (count == 0 && decode_cursor != target) {
+                    ++seek_gen;
+                    cancel_gen.fetch_add(1, std::memory_order_release);
+                    decode_cursor = target;
+                    error_frame = kNoFrame;
+                    last_error.clear();
+                } else if (in_flight && in_flight_frame != target) {
+                    cancel_gen.fetch_add(1, std::memory_order_release);
+                }
+            }
+            wake = true;
+        }
+        if (!active_play && count == 0 && decode_cursor < target_frame) {
+            decode_cursor = target_frame;
+            wake = true;
+        }
+        return wake;
+    }
+};
+
+class DecodePool {
+public:
+    enum class TakeStatus : std::uint8_t { Ready, Pending, Error };
+
+    DecodePool() = default;
+    ~DecodePool() { stop_all(); }
+
+    DecodePool(const DecodePool&) = delete;
+    DecodePool& operator=(const DecodePool&) = delete;
+
+    std::shared_ptr<PlayerQueue> add_queue() {
+        auto q = std::make_shared<PlayerQueue>();
+        const std::lock_guard<std::mutex> lock(mutex_);
+        queues_.push_back(q);
+        return q;
+    }
+
+    void remove_queue(const std::shared_ptr<PlayerQueue>& q) {
+        if (!q) {
+            return;
+        }
         {
             const std::lock_guard<std::mutex> lock(mutex_);
-            const bool file_changed = file_version != file_version_ || file != file_;
-            if (file_changed) {
-                file_ = file;
-                file_version_ = file_version;
-                ++seek_gen_;
-                target_frame_ = target;
-                decode_cursor_ = target;
-                clear_ring_locked();
-                error_frame_ = kNoFrame;
-                wake = true;
-            } else if (target != target_frame_) {
-                const bool in_ring =
-                    count_ > 0 && target >= ring_[head_].frame &&
-                    target <= ring_[(head_ + count_ - 1) % kDecodeRingCapacity].frame;
-                const bool near_ahead =
-                    target >= decode_cursor_ && target < decode_cursor_ + kDecodeRingCapacity;
-                if (!in_ring && !near_ahead) {
-                    ++seek_gen_;
-                    decode_cursor_ = target;
-                    clear_ring_locked();
-                    error_frame_ = kNoFrame;
-                } else {
-                    while (count_ > 0 && ring_[head_].frame < target) {
-                        pop_head_locked();
-                    }
-                }
-                target_frame_ = target;
-                wake = true;
+            q->removed = true;
+            q->cancel_gen.fetch_add(1, std::memory_order_release);
+            q->file.reset();
+            q->clear_ring_locked();
+            std::erase(queues_, q);
+        }
+        cv_.notify_all();
+        done_cv_.notify_all();
+    }
+
+    bool publish(const std::shared_ptr<PlayerQueue>& q,
+                 const std::shared_ptr<const VideoFile>& file, std::uint64_t file_version,
+                 std::size_t target, bool active_play) {
+        bool wake = false;
+        bool ok = true;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (stopping_ || q->removed) {
+                return false;
             }
-            if (playing_ != playing) {
-                playing_ = playing;
-                wake = true;
+            wake = q->publish_locked(file, file_version, target, active_play);
+            const std::size_t need = count_needed_locked();
+            if (need > 0 && workers_.size() < std::min(need, kMaxPoolWorkers)) {
+                ok = start_worker_locked() || !workers_.empty();
             }
         }
         if (wake) {
             cv_.notify_all();
         }
+        return ok;
     }
 
-    enum class TakeStatus : std::uint8_t { Ready, Pending, Error };
-
-    TakeStatus take(std::size_t target, std::uint64_t file_version, render::Image& out,
-                    std::string& error, bool wait_cold) {
-        std::unique_lock<std::mutex> lock(mutex_);
-        const auto inspect = [&]() -> TakeStatus {
-            while (count_ > 0 &&
-                   (ring_[head_].file_version != file_version ||
-                    ring_[head_].seek_gen != seek_gen_ || ring_[head_].frame < target)) {
-                pop_head_locked();
-            }
-            if (count_ > 0 && ring_[head_].frame == target) {
-                Slot& slot = ring_[head_];
-                if (!slot.error.empty()) {
-                    error = slot.error;
-                    pop_head_locked();
+    TakeStatus take(const std::shared_ptr<PlayerQueue>& q, std::size_t target,
+                    std::uint64_t file_version, render::Image& out, std::string& error,
+                    bool allow_wait, std::chrono::steady_clock::time_point deadline) {
+        bool freed = false;
+        TakeStatus status = TakeStatus::Pending;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            const auto inspect = [&]() -> TakeStatus {
+                while (q->count > 0 && (q->ring[q->head].file_version != file_version ||
+                                        q->ring[q->head].seek_gen != q->seek_gen ||
+                                        q->ring[q->head].frame < target)) {
+                    q->pop_head_locked();
+                    freed = true;
+                }
+                if (q->count > 0 && q->ring[q->head].frame == target) {
+                    Slot& slot = q->ring[q->head];
+                    if (!slot.error.empty()) {
+                        error = slot.error;
+                        q->pop_head_locked();
+                        freed = true;
+                        return TakeStatus::Error;
+                    }
+                    std::swap(out, slot.image);
+                    error.clear();
+                    q->pop_head_locked();
+                    freed = true;
+                    return TakeStatus::Ready;
+                }
+                if (q->error_frame == target && !q->last_error.empty()) {
+                    error = q->last_error;
                     return TakeStatus::Error;
                 }
-                std::swap(out, slot.image);
-                error.clear();
-                pop_head_locked();
-                cv_.notify_all();
-                return TakeStatus::Ready;
-            }
-            if (error_frame_ == target && !last_error_.empty()) {
-                error = last_error_;
-                return TakeStatus::Error;
-            }
-            return TakeStatus::Pending;
-        };
+                return TakeStatus::Pending;
+            };
 
-        TakeStatus status = inspect();
-        if (status == TakeStatus::Pending && wait_cold) {
-            cv_.wait_for(lock, kColdStartWait, [&] {
-                if (stopping_) {
-                    return true;
+            status = inspect();
+            if (status == TakeStatus::Pending && allow_wait && !workers_.empty() &&
+                std::chrono::steady_clock::now() < deadline) {
+                done_cv_.wait_until(lock, deadline, [&] {
+                    if (stopping_ || q->removed) {
+                        return true;
+                    }
+                    status = inspect();
+                    return status != TakeStatus::Pending;
+                });
+                if (status == TakeStatus::Pending) {
+                    status = inspect();
                 }
-                status = inspect();
-                return status != TakeStatus::Pending;
-            });
-            if (status == TakeStatus::Pending) {
-                status = inspect();
             }
+        }
+        if (freed) {
+            cv_.notify_all();
         }
         return status;
     }
 
-    [[nodiscard]] std::uint64_t ring_bytes() const noexcept {
-        return ring_bytes_.load(std::memory_order_relaxed);
+    void stop_all() {
+        std::vector<WorkerHandle> to_join;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+            for (const auto& q : queues_) {
+                q->removed = true;
+                q->cancel_gen.fetch_add(1, std::memory_order_release);
+                q->file.reset();
+                q->clear_ring_locked();
+            }
+            queues_.clear();
+            to_join = std::move(workers_);
+            workers_.clear();
+        }
+        cv_.notify_all();
+        done_cv_.notify_all();
+        for (WorkerHandle& worker : to_join) {
+            worker.join();
+        }
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            worker_scratch_bytes_.clear();
+            scratch_bytes_.store(0, std::memory_order_relaxed);
+            worker_count_.store(0, std::memory_order_relaxed);
+        }
     }
 
-    [[nodiscard]] std::size_t ring_frames() const noexcept {
-        return ring_frames_.load(std::memory_order_relaxed);
+    [[nodiscard]] std::uint64_t scratch_bytes() const noexcept {
+        return scratch_bytes_.load(std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] std::size_t worker_count() const noexcept {
+        return worker_count_.load(std::memory_order_relaxed);
     }
 
 private:
-    struct Slot {
-        std::size_t frame = kNoFrame;
-        std::uint64_t seek_gen = 0;
-        std::uint64_t file_version = 0;
-        render::Image image;
-        std::string error;
+    struct WorkerCtx {
+        DecodePool* pool = nullptr;
+        std::size_t index = 0;
     };
 
-    void update_metrics_locked() noexcept {
-        std::uint64_t bytes = 0;
-        for (std::size_t i = 0; i < count_; ++i) {
-            const std::size_t idx = (head_ + i) % kDecodeRingCapacity;
-            bytes += ring_[idx].image.pixels.capacity();
+    struct WorkerHandle {
+#if !defined(_WIN32) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
+        pthread_t handle{};
+        bool active = false;
+        void join() noexcept {
+            if (active) {
+                pthread_join(handle, nullptr);
+                active = false;
+            }
         }
-        ring_bytes_.store(bytes, std::memory_order_relaxed);
-        ring_frames_.store(count_, std::memory_order_relaxed);
+#else
+        std::thread thread;
+        void join() noexcept {
+            if (thread.joinable()) {
+                thread.join();
+            }
+        }
+#endif
+    };
+
+#if !defined(_WIN32) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
+    static void* worker_entry(void* raw) {
+        std::unique_ptr<WorkerCtx> ctx(static_cast<WorkerCtx*>(raw));
+        ctx->pool->worker_loop(ctx->index);
+        return nullptr;
+    }
+#endif
+
+    [[nodiscard]] std::size_t count_needed_locked() const noexcept {
+        std::size_t needed = 0;
+        for (const auto& q : queues_) {
+            if (q->in_flight || q->needs_decode_locked()) {
+                ++needed;
+            }
+        }
+        return needed;
     }
 
-    void pop_head_locked() noexcept {
-        if (count_ == 0) {
-            return;
+    bool start_worker_locked() {
+        const std::size_t index = workers_.size();
+        worker_scratch_bytes_.push_back(0);
+#if !defined(_WIN32) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
+        auto ctx = std::make_unique<WorkerCtx>(WorkerCtx{.pool = this, .index = index});
+        WorkerHandle handle;
+        if (pthread_create(&handle.handle, nullptr, &worker_entry, ctx.get()) != 0) {
+            worker_scratch_bytes_.pop_back();
+            return false;
         }
-        ring_[head_].frame = kNoFrame;
-        ring_[head_].error.clear();
-        head_ = (head_ + 1) % kDecodeRingCapacity;
-        --count_;
-        update_metrics_locked();
+        WorkerCtx* const owned = ctx.release();
+        static_cast<void>(owned);
+        handle.active = true;
+        workers_.push_back(handle);
+        worker_count_.store(workers_.size(), std::memory_order_relaxed);
+        return true;
+#else
+        WorkerHandle handle;
+        handle.thread = std::thread([this, index] { worker_loop(index); });
+        workers_.push_back(std::move(handle));
+        worker_count_.store(workers_.size(), std::memory_order_relaxed);
+        return true;
+#endif
     }
 
-    void clear_ring_locked() noexcept {
-        for (Slot& slot : ring_) {
-            slot.frame = kNoFrame;
-            slot.error.clear();
+    void update_scratch_locked(std::size_t index, std::uint64_t bytes) noexcept {
+        if (index < worker_scratch_bytes_.size()) {
+            worker_scratch_bytes_[index] = bytes;
         }
-        head_ = 0;
-        count_ = 0;
-        update_metrics_locked();
+        std::uint64_t total = 0;
+        for (const std::uint64_t entry : worker_scratch_bytes_) {
+            total += entry;
+        }
+        scratch_bytes_.store(total, std::memory_order_relaxed);
     }
 
-    void loop() {
+    std::shared_ptr<PlayerQueue> pick_next_locked() noexcept {
+        if (queues_.empty()) {
+            return {};
+        }
+        const std::size_t n = queues_.size();
+        for (std::size_t offset = 0; offset < n; ++offset) {
+            const std::size_t idx = (rr_cursor_ + offset) % n;
+            const auto& q = queues_[idx];
+            if (!q->in_flight && q->needs_decode_locked()) {
+                rr_cursor_ = (idx + 1) % n;
+                return q;
+            }
+        }
+        return {};
+    }
+
+    void worker_loop(std::size_t worker_index) {
         Decoder decoder(0);
         render::Image scratch;
         for (;;) {
+            std::shared_ptr<PlayerQueue> q;
             std::shared_ptr<const VideoFile> file;
             std::uint64_t file_version = 0;
-            std::uint64_t gen = 0;
+            std::uint64_t seek_gen = 0;
+            std::uint64_t cancel_expected = 0;
             std::size_t frame = kNoFrame;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
@@ -209,77 +432,75 @@ private:
                     if (stopping_) {
                         return true;
                     }
-                    if (!file_ || file_->frames.empty()) {
-                        return false;
-                    }
-                    const std::size_t max_ahead = playing_ ? kDecodeRingCapacity : 1;
-                    const std::size_t end =
-                        std::min(file_->frames.size(), target_frame_ + max_ahead);
-                    return count_ < max_ahead && decode_cursor_ < end &&
-                           error_frame_ != decode_cursor_;
+                    q = pick_next_locked();
+                    return q != nullptr;
                 });
                 if (stopping_) {
                     return;
                 }
-                file = file_;
-                file_version = file_version_;
-                gen = seek_gen_;
-                frame = decode_cursor_;
+                q->in_flight = true;
+                q->in_flight_frame = q->decode_cursor;
+                file = q->file;
+                file_version = q->file_version;
+                seek_gen = q->seek_gen;
+                cancel_expected = q->cancel_gen.load(std::memory_order_acquire);
+                frame = q->decode_cursor;
             }
 
             std::string error;
-            if (auto decoded = decoder.decode(*file, frame, scratch); !decoded) {
-                error = decoded.error().message;
+            const DecodeCancel cancel{.generation = &q->cancel_gen, .expected = cancel_expected};
+            bool cancelled = false;
+            if (auto decoded = decoder.decode(*file, frame, scratch, cancel); !decoded) {
+                if (cancel.cancelled() || decoded.error().code == ErrorCode::Conflict) {
+                    cancelled = true;
+                } else {
+                    error = decoded.error().message;
+                }
             }
 
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
-                if (stopping_) {
-                    return;
-                }
-                if (gen != seek_gen_ || file_version != file_version_ || file != file_) {
-                    continue;
-                }
-                if (!error.empty()) {
-                    error_frame_ = frame;
-                    last_error_ = error;
-                }
-                if (count_ < kDecodeRingCapacity) {
-                    const std::size_t tail = (head_ + count_) % kDecodeRingCapacity;
-                    Slot& slot = ring_[tail];
-                    slot.frame = frame;
-                    slot.seek_gen = gen;
-                    slot.file_version = file_version;
-                    slot.error = std::move(error);
-                    if (slot.error.empty()) {
-                        std::swap(slot.image, scratch);
+                q->in_flight = false;
+                q->in_flight_frame = kNoFrame;
+                if (!stopping_ && !cancelled && !q->removed && q->seek_gen == seek_gen &&
+                    q->file_version == file_version && q->file == file &&
+                    q->cancel_gen.load(std::memory_order_acquire) == cancel_expected) {
+                    if (!error.empty()) {
+                        q->error_frame = frame;
+                        q->last_error = error;
                     }
-                    ++count_;
-                    ++decode_cursor_;
-                    update_metrics_locked();
+                    if (q->count < kDecodeRingCapacity) {
+                        const std::size_t tail = (q->head + q->count) % kDecodeRingCapacity;
+                        Slot& slot = q->ring[tail];
+                        slot.frame = frame;
+                        slot.seek_gen = seek_gen;
+                        slot.file_version = file_version;
+                        slot.error = std::move(error);
+                        if (slot.error.empty()) {
+                            std::swap(slot.image, scratch);
+                        }
+                        ++q->count;
+                        ++q->decode_cursor;
+                        q->update_metrics_locked();
+                    }
                 }
+                update_scratch_locked(worker_index, scratch.pixels.capacity());
             }
+            done_cv_.notify_all();
             cv_.notify_all();
         }
     }
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;
+    std::condition_variable done_cv_;
     bool stopping_ = false;
-    std::shared_ptr<const VideoFile> file_;
-    std::uint64_t file_version_ = 0;
-    std::uint64_t seek_gen_ = 0;
-    std::size_t target_frame_ = 0;
-    std::size_t decode_cursor_ = 0;
-    bool playing_ = false;
-    std::size_t error_frame_ = kNoFrame;
-    std::string last_error_;
-    std::array<Slot, kDecodeRingCapacity> ring_{};
-    std::size_t head_ = 0;
-    std::size_t count_ = 0;
-    std::atomic<std::uint64_t> ring_bytes_{0};
-    std::atomic<std::size_t> ring_frames_{0};
-    std::thread thread_;
+    std::vector<std::shared_ptr<PlayerQueue>> queues_;
+    std::size_t rr_cursor_ = 0;
+    std::vector<WorkerHandle> workers_;
+    std::vector<std::uint64_t> worker_scratch_bytes_;
+    std::atomic<std::uint64_t> scratch_bytes_{0};
+    std::atomic<std::size_t> worker_count_{0};
 };
 
 struct Player {
@@ -288,7 +509,7 @@ struct Player {
     std::shared_ptr<const VideoFile> file;
     std::uint64_t file_version = 0;
     Decoder decoder;
-    std::unique_ptr<DecodeWorker> worker;
+    std::shared_ptr<PlayerQueue> queue;
     render::Image image;
     std::size_t frame = kNoFrame;
     std::uint64_t version = 0;
@@ -305,14 +526,26 @@ struct VideoSystem {
     asset::Assets* assets = nullptr;
     bool real_time = false;
     AudioClockFn audio_clock;
+    std::unique_ptr<DecodePool> pool;
     std::map<std::string, Player, std::less<>> players;
 
     ~VideoSystem() { stop_all_workers(); }
 
     void stop_all_workers() {
         for (auto& [key, player] : players) {
-            player.worker.reset();
+            if (pool && player.queue) {
+                pool->remove_queue(player.queue);
+            }
+            player.queue.reset();
         }
+        pool.reset();
+    }
+
+    void detach_queue(Player& player) const {
+        if (pool && player.queue) {
+            pool->remove_queue(player.queue);
+        }
+        player.queue.reset();
     }
 
     void open(Player& player, const std::string& stream) const {
@@ -321,7 +554,7 @@ struct VideoSystem {
         player.file.reset();
         player.file_version = 0;
         player.frame = kNoFrame;
-        player.worker.reset();
+        detach_queue(player);
         player.error.clear();
         ++player.seek_serial;
         if (stream.empty()) {
@@ -340,6 +573,7 @@ struct VideoSystem {
         std::set<std::string, std::less<>> seen;
         std::vector<std::string> finished;
         const bool use_workers = real_time && kCanUseThreads;
+        const auto wait_deadline = std::chrono::steady_clock::now() + kTickWaitBudget;
         for (const entt::entity entity : ecs.view<world::Video>()) {
             auto& component = ecs.get<world::Video>(entity);
             const std::string key = key_of(world, entity);
@@ -373,16 +607,29 @@ struct VideoSystem {
             }
             if (component.playing && !component.paused && player.file) {
                 bool slaved = false;
-                if (real_time && !user_seeked && audio_clock) {
-                    const AudioClock clock = audio_clock(key);
-                    if (clock.active && !clock.paused) {
+                bool live_clock = false;
+                bool hold_position = false;
+                if (audio_clock) {
+                    const AudioClockQuery query{
+                        .entity = key,
+                        .stream = player.stream,
+                        .source_id = player.file->identity,
+                        .version = player.file_version,
+                        .audio_track = component.audio_track,
+                        .seek_serial = player.seek_serial,
+                        .seek_pending = user_seeked,
+                    };
+                    const AudioClock clock = audio_clock(query);
+                    live_clock = clock.live;
+                    hold_position = clock.hold;
+                    if (!user_seeked && clock.active && !clock.paused) {
                         component.stream_position = std::max(clock.position, 0.0);
                         player.fresh = false;
                         slaved = true;
                     }
                 }
                 if (!slaved) {
-                    if (!player.fresh) {
+                    if (!(user_seeked && live_clock) && !hold_position && !player.fresh) {
                         component.stream_position += tick_seconds * component.speed_scale;
                     }
                     player.fresh = false;
@@ -407,26 +654,42 @@ struct VideoSystem {
                 const std::size_t index =
                     player.file->frame_at(std::max(component.stream_position, 0.0));
                 if (use_workers) {
-                    if (!player.worker) {
-                        player.worker = std::make_unique<DecodeWorker>();
+                    if (!pool) {
+                        pool = std::make_unique<DecodePool>();
+                    }
+                    if (!player.queue) {
+                        player.queue = pool->add_queue();
                     }
                     const bool active_play = component.playing && !component.paused;
-                    player.worker->publish(player.file, player.file_version, index, active_play);
-                    if (index != player.frame) {
-                        const bool cold_start = player.frame == kNoFrame;
-                        std::string error;
-                        const DecodeWorker::TakeStatus status = player.worker->take(
-                            index, player.file_version, player.image, error, cold_start);
-                        if (status == DecodeWorker::TakeStatus::Ready) {
+                    const bool pool_ok = pool->publish(player.queue, player.file,
+                                                       player.file_version, index, active_play);
+                    if (pool_ok) {
+                        if (index != player.frame) {
+                            const bool cold_start = player.frame == kNoFrame;
+                            std::string error;
+                            const DecodePool::TakeStatus status =
+                                pool->take(player.queue, index, player.file_version, player.image,
+                                           error, cold_start, wait_deadline);
+                            if (status == DecodePool::TakeStatus::Ready) {
+                                player.frame = index;
+                                ++player.version;
+                                player.error.clear();
+                            } else if (status == DecodePool::TakeStatus::Error) {
+                                player.error = std::move(error);
+                            }
+                        }
+                    } else if (index != player.frame) {
+                        if (auto decoded = player.decoder.decode(*player.file, index, player.image);
+                            !decoded) {
+                            player.error = decoded.error().message;
+                        } else {
                             player.frame = index;
                             ++player.version;
                             player.error.clear();
-                        } else if (status == DecodeWorker::TakeStatus::Error) {
-                            player.error = std::move(error);
                         }
                     }
                 } else {
-                    player.worker.reset();
+                    detach_queue(player);
                     if (index != player.frame) {
                         if (auto decoded = player.decoder.decode(*player.file, index, player.image);
                             !decoded) {
@@ -439,10 +702,16 @@ struct VideoSystem {
                     }
                 }
             } else {
-                player.worker.reset();
+                detach_queue(player);
             }
         }
-        std::erase_if(players, [&](const auto& entry) { return !seen.contains(entry.first); });
+        std::erase_if(players, [&](auto& entry) {
+            if (!seen.contains(entry.first)) {
+                detach_queue(entry.second);
+                return true;
+            }
+            return false;
+        });
         for (const std::string& id : finished) {
             world.emit("finished", id, {});
         }
@@ -452,16 +721,31 @@ struct VideoSystem {
         world::MemoryPart part{"video", 0, {}, {}};
         std::uint64_t decoded = 0;
         std::uint64_t queued = 0;
+        std::uint64_t retained_bytes = 0;
         for (const auto& [key, player] : players) {
             part.bytes += world::kMapNodeBytes<decltype(players)> + json::heap_bytes(key) +
                           json::heap_bytes(player.stream) + player.image.pixels.capacity();
-            if (player.worker) {
-                part.bytes += player.worker->ring_bytes();
-                queued += player.worker->ring_frames();
+            if (player.queue) {
+                const std::uint64_t qbytes =
+                    player.queue->ring_bytes.load(std::memory_order_relaxed);
+                part.bytes += qbytes;
+                retained_bytes += qbytes;
+                queued += player.queue->ring_frames.load(std::memory_order_relaxed);
             }
             decoded += player.frame != kNoFrame ? 1 : 0;
         }
-        part.counts = {{"players", players.size()}, {"decoded", decoded}, {"queued", queued}};
+        std::size_t workers = 0;
+        if (pool) {
+            const std::uint64_t sbytes = pool->scratch_bytes();
+            part.bytes += sbytes;
+            retained_bytes += sbytes;
+            workers = pool->worker_count();
+        }
+        part.counts = {{"players", players.size()},
+                       {"decoded", decoded},
+                       {"queued", queued},
+                       {"workers", workers},
+                       {"retained_bytes", retained_bytes}};
         return part;
     }
 };

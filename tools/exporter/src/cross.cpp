@@ -47,8 +47,9 @@ std::string linux_toolchain(const fs::path& llvm, const fs::path& sysroot,
            set("CMAKE_SYSROOT", cmake_path(sysroot)) +
            set("CMAKE_C_COMPILER", cmake_path(bin / "clang")) +
            set("CMAKE_CXX_COMPILER", cmake_path(bin / "clang++")) +
+           set("CMAKE_ASM_COMPILER", cmake_path(bin / "clang")) +
            set("CMAKE_C_COMPILER_TARGET", triple) + set("CMAKE_CXX_COMPILER_TARGET", triple) +
-           set("CMAKE_AR", cmake_path(bin / "llvm-ar")) +
+           set("CMAKE_ASM_COMPILER_TARGET", triple) + set("CMAKE_AR", cmake_path(bin / "llvm-ar")) +
            set("CMAKE_RANLIB", cmake_path(bin / "llvm-ranlib")) +
            set("CMAKE_STRIP", cmake_path(bin / "llvm-strip")) +
            set("CMAKE_CXX_FLAGS_INIT", "-stdlib=libstdc++") +

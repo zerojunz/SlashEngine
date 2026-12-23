@@ -413,7 +413,14 @@ public:
     void set_bus_volumes(PlaybackId id, std::vector<BusVolume> buses);
     void set_highshelf(PlaybackId id, float linear_gain, float cutoff_hz);
     void set_pitch_scale(PlaybackId id, float pitch_scale);
+    struct VoiceSnapshot {
+        VoiceState state = VoiceState::Inactive;
+        double position = 0.0;
+        bool completed = false;
+    };
     [[nodiscard]] VoiceState voice_state(PlaybackId id) const;
+    [[nodiscard]] VoiceSnapshot voice_snapshot(PlaybackId id) const;
+    void clear_completed(PlaybackId id);
     [[nodiscard]] bool is_active(PlaybackId id) const;
     [[nodiscard]] bool is_paused(PlaybackId id) const;
     [[nodiscard]] double position(PlaybackId id) const;

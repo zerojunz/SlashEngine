@@ -103,8 +103,11 @@ constexpr double kVideoResync = 0.1;
 struct VideoSound {
     std::string id;
     std::string stream;
+    std::uint64_t source_id = 0;
     std::uint64_t version = 0;
     std::uint64_t seek_serial = 0;
+    std::uint64_t pending_seek_serial = 0;
+    std::optional<double> pending_seek_position;
     int track = -1;
     std::shared_ptr<const Sound> sound;
     std::shared_ptr<const Stream> playable;
@@ -446,6 +449,9 @@ struct State {
             track_streams.clear();
             for (auto& [key, video] : videos) {
                 video.playback.reset();
+                video.finished = false;
+                video.pending_seek_serial = 0;
+                video.pending_seek_position.reset();
             }
             carry = 0.0;
             pending_bus_restore.clear();
@@ -1732,6 +1738,7 @@ void stop_video(Server& server, VideoSound& video) {
     if (video.playback) {
         server.stop(*video.playback);
         server.discard_clip_changes(*video.playback);
+        server.clear_completed(*video.playback);
     }
     video.playback.reset();
 }
@@ -1747,13 +1754,20 @@ void play_videos(State& state, world::World& world) {
         VideoSound& video = state.videos[key_of(world, kVideoPlayer, entity)];
         video.seen = true;
         video.id = std::string(world.id_of(entity));
-        video.stream = component.stream;
         const video::Playing playing = video::playing(world, key_of(world, "", entity).substr(1));
         const video::VideoFile* file = playing.file.get();
+        const std::uint64_t source_id = file != nullptr ? file->identity : 0;
         const int track = component.audio_track;
         if (file == nullptr || file->audio.empty() || track < 0 ||
             static_cast<std::size_t>(track) >= file->audio.size()) {
             stop_video(server, video);
+            video.stream = component.stream;
+            video.source_id = source_id;
+            video.version = playing.version;
+            video.seek_serial = playing.seek_serial;
+            video.pending_seek_serial = 0;
+            video.pending_seek_position.reset();
+            video.finished = false;
             video.sound.reset();
             video.playable.reset();
             video.track = -1;
@@ -1764,11 +1778,18 @@ void play_videos(State& state, world::World& world) {
                               : std::string();
             continue;
         }
-        if (video.track != track || video.version != playing.version) {
+        const bool source_changed = video.stream != component.stream ||
+                                    video.source_id != source_id ||
+                                    video.version != playing.version || video.track != track;
+        if (source_changed) {
             stop_video(server, video);
-            video.track = track;
+            video.stream = component.stream;
+            video.source_id = source_id;
             video.version = playing.version;
+            video.track = track;
             video.seek_serial = playing.seek_serial;
+            video.pending_seek_serial = 0;
+            video.pending_seek_position.reset();
             video.finished = false;
             video.sound.reset();
             video.playable.reset();
@@ -1792,6 +1813,8 @@ void play_videos(State& state, world::World& world) {
             stop_video(server, video);
             video.finished = false;
             video.seek_serial = playing.seek_serial;
+            video.pending_seek_serial = 0;
+            video.pending_seek_position.reset();
             continue;
         }
         const float pitch = std::max(component.speed_scale, 0.01F);
@@ -1800,21 +1823,27 @@ void play_videos(State& state, world::World& world) {
         Volumes volume{};
         volume[0] = {gain, gain};
         bool restart = false;
+        double start_position = std::max(component.stream_position, 0.0);
         if (server.real_time()) {
             const bool explicit_seek = video.seek_serial != playing.seek_serial;
-            const Server::VoiceState voice_state =
-                video.playback ? server.voice_state(*video.playback) : Server::VoiceState::Inactive;
-            const bool voice_live = voice_state == Server::VoiceState::Active ||
-                                    voice_state == Server::VoiceState::Paused;
-            if (explicit_seek) {
+            if (explicit_seek && video.pending_seek_serial != playing.seek_serial) {
+                video.pending_seek_serial = playing.seek_serial;
+                video.pending_seek_position = std::max(component.stream_position, 0.0);
+            }
+            const bool has_pending_seek =
+                video.pending_seek_serial != 0 && video.pending_seek_position.has_value();
+            const Server::VoiceSnapshot snap =
+                video.playback ? server.voice_snapshot(*video.playback) : Server::VoiceSnapshot{};
+            const bool voice_live = snap.state == Server::VoiceState::Active ||
+                                    snap.state == Server::VoiceState::Paused;
+            if (has_pending_seek) {
                 video.finished = false;
+                start_position = *video.pending_seek_position;
                 restart = true;
             } else if (!video.playback) {
                 restart = !video.finished;
             } else if (!voice_live) {
-                if (voice_state == Server::VoiceState::Finished ||
-                    voice_state == Server::VoiceState::Retiring ||
-                    voice_state == Server::VoiceState::Stopping) {
+                if (snap.completed) {
                     video.finished = true;
                     stop_video(server, video);
                 } else {
@@ -1828,20 +1857,25 @@ void play_videos(State& state, world::World& world) {
         }
         bool cache_controls = true;
         if (restart) {
-            if (component.stream_position < video.sound->length()) {
+            if (start_position < video.sound->length()) {
                 const Server::PlaybackId started =
                     server.start(video.playable->instantiate(server.mix_rate(), 0), component.bus,
-                                 volume, std::max(component.stream_position, 0.0), pitch, paused);
+                                 volume, start_position, pitch, paused);
                 if (started != 0) {
                     stop_video(server, video);
                     video.playback = started;
                     video.seek_serial = playing.seek_serial;
+                    video.pending_seek_serial = 0;
+                    video.pending_seek_position.reset();
                 } else {
                     cache_controls = false;
                 }
             } else {
                 stop_video(server, video);
                 video.seek_serial = playing.seek_serial;
+                video.pending_seek_serial = 0;
+                video.pending_seek_position.reset();
+                video.finished = true;
             }
         } else if (video.playback) {
             if (component.bus != video.bus || component.volume_db != video.volume_db) {
@@ -2376,28 +2410,63 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
                 "layout.",
          .priority = 1200});
     world::set_audio_track_sound(world, track_sound());
-    video::set_audio_clock(world, [state](std::string_view entity) -> video::AudioClock {
-        if (!state->server || !state->server->real_time()) {
-            return {};
-        }
-        const std::string key = std::string(kVideoPlayer) + "/" + std::string(entity);
-        const auto found = state->videos.find(key);
-        if (found == state->videos.end() || !found->second.playback) {
-            return {};
-        }
-        const VideoSound& video = found->second;
-        const Server::VoiceState voice_state = state->server->voice_state(*video.playback);
-        if (voice_state == Server::VoiceState::Paused) {
-            return {.position = state->server->position(*video.playback),
+    video::set_audio_clock(
+        world, [state](const video::AudioClockQuery& query) -> video::AudioClock {
+            const bool live = state->server && state->server->real_time();
+            if (!live) {
+                return {};
+            }
+            if (query.seek_pending) {
+                return {
+                    .position = 0.0, .active = false, .paused = false, .live = true, .hold = true};
+            }
+            const std::string key = std::string(kVideoPlayer) + "/" + std::string(query.entity);
+            const auto found = state->videos.find(key);
+            if (found == state->videos.end()) {
+                return {
+                    .position = 0.0, .active = false, .paused = false, .live = true, .hold = false};
+            }
+            const VideoSound& video = found->second;
+            if (video.stream != query.stream || video.source_id != query.source_id ||
+                video.version != query.version || video.track != query.audio_track) {
+                return {
+                    .position = 0.0, .active = false, .paused = false, .live = true, .hold = false};
+            }
+            if (video.pending_seek_serial != 0) {
+                return {.position = video.pending_seek_position.value_or(0.0),
+                        .active = false,
+                        .paused = false,
+                        .live = true,
+                        .hold = true};
+            }
+            if (video.seek_serial != query.seek_serial || !video.playback) {
+                return {
+                    .position = 0.0, .active = false, .paused = false, .live = true, .hold = false};
+            }
+            const Server::VoiceSnapshot snap = state->server->voice_snapshot(*video.playback);
+            if (snap.completed || snap.state == Server::VoiceState::Finished ||
+                snap.state == Server::VoiceState::Retiring ||
+                snap.state == Server::VoiceState::Stopping) {
+                return {
+                    .position = 0.0, .active = false, .paused = false, .live = true, .hold = false};
+            }
+            if (snap.state == Server::VoiceState::Paused) {
+                return {.position = snap.position,
+                        .active = true,
+                        .paused = true,
+                        .live = true,
+                        .hold = false};
+            }
+            if (snap.state != Server::VoiceState::Active) {
+                return {
+                    .position = 0.0, .active = false, .paused = false, .live = true, .hold = false};
+            }
+            return {.position = snap.position,
                     .active = true,
-                    .paused = true};
-        }
-        if (voice_state != Server::VoiceState::Active) {
-            return {};
-        }
-        return {
-            .position = state->server->position(*video.playback), .active = true, .paused = false};
-    });
+                    .paused = false,
+                    .live = true,
+                    .hold = false};
+        });
 }
 
 void set_settings(world::World& world, const Settings& settings) {

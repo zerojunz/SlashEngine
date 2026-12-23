@@ -418,6 +418,9 @@ if(dav1d_ADDED)
     endforeach()
 
     if(_slash_dav1d_arm64_asm)
+        if(CMAKE_C_COMPILER_TARGET AND NOT CMAKE_ASM_COMPILER_TARGET)
+            set(CMAKE_ASM_COMPILER_TARGET "${CMAKE_C_COMPILER_TARGET}")
+        endif()
         enable_language(ASM)
         message(STATUS "dav1d: enabling arm64 NEON assembly")
         cmake_push_check_state(RESET)
@@ -435,65 +438,61 @@ if(dav1d_ADDED)
             endif()
         endif()
 
-        check_c_source_compiles("
-            #if defined(__aarch64__) || defined(__arm64__)
-            #if defined(PIC)
-            #error \"PIC already defined\"
-            #elif !(defined(__PIC__) || defined(__pic__))
-            #error \"no pic\"
-            #endif
-            #else
-            #error \"not aarch64\"
-            #endif
-            int main(void) { return 0; }
-        " _SLASH_DAV1D_ARM_PIC)
+        function(_slash_dav1d_check_c_compiles _var _source)
+            if(DEFINED ${_var})
+                return()
+            endif()
+            set(_src_file "${_slash_dav1d_config}/probe_${_var}.c")
+            file(WRITE "${_src_file}" "${_source}")
+            try_compile(${_var} "${CMAKE_BINARY_DIR}" SOURCES "${_src_file}")
+            set(${_var} "${${_var}}" CACHE INTERNAL "dav1d probe ${_var}")
+        endfunction()
+
+        _slash_dav1d_check_c_compiles(_SLASH_DAV1D_ARM_PIC
+            "#if defined(__aarch64__) || defined(__arm64__)\n#if defined(PIC)\n#error \"PIC already defined\"\n#elif !(defined(__PIC__) || defined(__pic__))\n#error \"no pic\"\n#endif\n#endif\nint main(void) { return 0; }\n")
         if(_SLASH_DAV1D_ARM_PIC)
             set(_slash_dav1d_arm_pic "3")
         endif()
 
-        check_c_source_compiles([=[
-            #if defined(__aarch64__) || defined(__arm64__)
-            __asm__(".func slash_dav1d_test\n.endfunc\n");
-            #endif
-            int main(void) { return 0; }
-        ]=] _SLASH_DAV1D_HAVE_AS_FUNC)
+        _slash_dav1d_check_c_compiles(_SLASH_DAV1D_HAVE_AS_FUNC
+            "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(\".func slash_dav1d_test\\n.endfunc\\n\");\n#endif\nint main(void) { return 0; }\n")
         if(_SLASH_DAV1D_HAVE_AS_FUNC)
             set(_slash_dav1d_have_as_func 1)
         endif()
 
-        check_c_source_compiles([=[
-            #if defined(__aarch64__) || defined(__arm64__)
-            __asm__(".arch armv8-a\n");
-            #endif
-            int main(void) { return 0; }
-        ]=] _SLASH_DAV1D_HAVE_AS_ARCH)
+        _slash_dav1d_check_c_compiles(_SLASH_DAV1D_HAVE_AS_ARCH
+            "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(\".arch armv8-a\\n\");\n#endif\nint main(void) { return 0; }\n")
         set(_slash_dav1d_as_arch_str "")
         if(_SLASH_DAV1D_HAVE_AS_ARCH)
             set(_slash_dav1d_have_as_arch 1)
             foreach(_arch IN ITEMS armv8.2-a armv8.4-a armv8.6-a)
                 string(MAKE_C_IDENTIFIER "${_arch}" _arch_id)
-                check_c_source_compiles("#if defined(__aarch64__) || defined(__arm64__)\n__asm__(\".arch ${_arch}\\n\");\n#endif\nint main(void) { return 0; }\n" _SLASH_DAV1D_AS_ARCH_${_arch_id})
+                _slash_dav1d_check_c_compiles(_SLASH_DAV1D_AS_ARCH_${_arch_id}
+                    "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(\".arch ${_arch}\\n\");\n#endif\nint main(void) { return 0; }\n")
                 if(_SLASH_DAV1D_AS_ARCH_${_arch_id})
                     set(_slash_dav1d_as_arch_level "${_arch}")
                 endif()
             endforeach()
             string(MAKE_C_IDENTIFIER "${_slash_dav1d_as_arch_level}_crc" _arch_crc_id)
-            check_c_source_compiles("#if defined(__aarch64__) || defined(__arm64__)\n__asm__(\".arch ${_slash_dav1d_as_arch_level}+crc\\n\");\n#endif\nint main(void) { return 0; }\n" _SLASH_DAV1D_AS_ARCH_${_arch_crc_id})
+            _slash_dav1d_check_c_compiles(_SLASH_DAV1D_AS_ARCH_${_arch_crc_id}
+                "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(\".arch ${_slash_dav1d_as_arch_level}+crc\\n\");\n#endif\nint main(void) { return 0; }\n")
             if(_SLASH_DAV1D_AS_ARCH_${_arch_crc_id})
                 set(_slash_dav1d_as_arch_level "${_slash_dav1d_as_arch_level}+crc")
             endif()
-            set(_slash_dav1d_as_arch_str "\".arch ${_slash_dav1d_as_arch_level}\\\\n\"")
+            set(_slash_dav1d_as_arch_str "\".arch ${_slash_dav1d_as_arch_level}\\n\"")
         endif()
 
         foreach(_ext IN LISTS _slash_dav1d_ext_names)
             string(TOUPPER "${_ext}" _ext_upper)
-            check_c_source_compiles("#if defined(__aarch64__) || defined(__arm64__)\n__asm__(${_slash_dav1d_as_arch_str}\".arch_extension ${_ext}\\\\n\");\n#endif\nint main(void) { return 0; }\n" _SLASH_DAV1D_ARCHEXT_${_ext_upper})
+            _slash_dav1d_check_c_compiles(_SLASH_DAV1D_ARCHEXT_${_ext_upper}
+                "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(${_slash_dav1d_as_arch_str}\".arch_extension ${_ext}\\n\");\n#endif\nint main(void) { return 0; }\n")
             set(_slash_dav1d_ext_directive "")
             if(_SLASH_DAV1D_ARCHEXT_${_ext_upper})
                 set(_slash_dav1d_archext_${_ext} 1)
-                set(_slash_dav1d_ext_directive "\".arch_extension ${_ext}\\\\n\"")
+                set(_slash_dav1d_ext_directive "\".arch_extension ${_ext}\\n\"")
             endif()
-            check_c_source_compiles("#if defined(__aarch64__) || defined(__arm64__)\n__asm__(${_slash_dav1d_as_arch_str}${_slash_dav1d_ext_directive}\"${_slash_dav1d_ext_${_ext}_instr}\\\\n\");\n#endif\nint main(void) { return 0; }\n" _SLASH_DAV1D_HAS_${_ext_upper})
+            _slash_dav1d_check_c_compiles(_SLASH_DAV1D_HAS_${_ext_upper}
+                "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(${_slash_dav1d_as_arch_str}${_slash_dav1d_ext_directive}\"${_slash_dav1d_ext_${_ext}_instr}\\n\");\n#endif\nint main(void) { return 0; }\n")
             if(_SLASH_DAV1D_HAS_${_ext_upper})
                 set(_slash_dav1d_have_${_ext} 1)
             endif()
@@ -505,6 +504,7 @@ if(dav1d_ADDED)
     if(_slash_dav1d_arm64_asm)
         set(_slash_dav1d_arm64_asm_int 1)
     endif()
+    set(SLASH_DAV1D_X86_64_ASM ${_slash_dav1d_x86_64_asm} CACHE INTERNAL "")
     set(_slash_dav1d_x86_64_asm_int 0)
     if(_slash_dav1d_x86_64_asm)
         set(_slash_dav1d_x86_64_asm_int 1)

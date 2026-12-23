@@ -716,7 +716,7 @@ jobs:
             libXfixes-devel libXi-devel libXScrnSaver-devel libXtst-devel libxkbcommon-devel \
             wayland-devel mesa-libEGL-devel mesa-libGL-devel libdrm-devel mesa-libgbm-devel \
             alsa-lib-devel pulseaudio-libs-devel systemd-devel dbus-devel perl jq
-          if [ "${{ matrix.arch }}" = "x86_64" ]; then dnf install -y nasm || true; fi
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then dnf install -y nasm; fi
           /opt/python/cp312-cp312/bin/pip install cmake ninja
           echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH"
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal

@@ -8,7 +8,45 @@
 #include <thread>
 
 namespace slash::video {
+
+std::uint64_t next_video_identity() noexcept {
+    static std::atomic<std::uint64_t> counter{1};
+    return counter.fetch_add(1, std::memory_order_relaxed);
+}
+
 namespace {
+
+struct DataGuard {
+    Dav1dData data{};
+    DataGuard() = default;
+    DataGuard(const DataGuard&) = delete;
+    DataGuard& operator=(const DataGuard&) = delete;
+    ~DataGuard() {
+        if (data.data != nullptr || data.ref != nullptr || data.sz != 0) {
+            dav1d_data_unref(&data);
+        }
+    }
+};
+
+struct PictureGuard {
+    Dav1dPicture pic{};
+    bool active = false;
+    PictureGuard() = default;
+    PictureGuard(const PictureGuard&) = delete;
+    PictureGuard& operator=(const PictureGuard&) = delete;
+    ~PictureGuard() { reset(); }
+    void reset() noexcept {
+        if (active) {
+            dav1d_picture_unref(&pic);
+            active = false;
+        }
+    }
+    void set(const Dav1dPicture& next) noexcept {
+        reset();
+        pic = next;
+        active = true;
+    }
+};
 
 int resolve_threads(int requested) {
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
@@ -83,7 +121,9 @@ bool simd_enabled() {
 struct Decoder::State {
     Dav1dContext* context = nullptr;
     int threads = 1;
-    const VideoFile* video = nullptr;
+    std::uint64_t source_id = 0;
+    bool has_config = false;
+    bool has_sent = false;
     std::optional<std::size_t> last_sent;
     std::optional<std::size_t> decoded;
     bool need_config = false;
@@ -113,7 +153,9 @@ struct Decoder::State {
             return dav1d_error("dav1d didn't start", opened);
         }
         ++context_opens;
-        video = nullptr;
+        source_id = 0;
+        has_config = false;
+        has_sent = false;
         last_sent.reset();
         decoded.reset();
         need_config = false;
@@ -121,29 +163,32 @@ struct Decoder::State {
     }
 
     void flush_for(const VideoFile& file) {
-        if (context != nullptr) {
+        if (context != nullptr && has_sent) {
             dav1d_flush(context);
             ++flushes;
         }
-        video = &file;
+        source_id = file.identity;
+        has_config = !file.config.empty();
+        has_sent = false;
         last_sent.reset();
         decoded.reset();
-        need_config = !file.config.empty();
+        need_config = has_config;
     }
 
     void reset_state() {
-        if (context != nullptr) {
+        if (context != nullptr && has_sent) {
             dav1d_flush(context);
             ++flushes;
         }
+        has_sent = false;
         last_sent.reset();
         decoded.reset();
-        need_config = video != nullptr && !video->config.empty();
+        need_config = has_config;
     }
 
-    Result<bool> take_picture(std::size_t target, Dav1dPicture& target_pic, bool& got_target) {
-        Dav1dPicture picture{};
-        const int got = dav1d_get_picture(context, &picture);
+    Result<bool> take_picture(std::size_t target, PictureGuard& target_pic) {
+        PictureGuard incoming;
+        const int got = dav1d_get_picture(context, &incoming.pic);
         if (got == DAV1D_ERR(EAGAIN)) {
             return false;
         }
@@ -151,16 +196,13 @@ struct Decoder::State {
             reset_state();
             return dav1d_error("frame " + std::to_string(target) + " didn't decode", got);
         }
-        const auto timestamp = picture.m.timestamp;
+        incoming.active = true;
+        const auto timestamp = incoming.pic.m.timestamp;
         if (timestamp == static_cast<std::int64_t>(target)) {
-            if (got_target) {
-                dav1d_picture_unref(&target_pic);
-            }
-            target_pic = picture;
-            got_target = true;
+            target_pic.set(incoming.pic);
+            incoming.active = false;
             return true;
         }
-        dav1d_picture_unref(&picture);
         if (timestamp > static_cast<std::int64_t>(target)) {
             reset_state();
             return make_error(ErrorCode::InvalidArgument,
@@ -170,11 +212,22 @@ struct Decoder::State {
     }
 
     Result<void> send_frame(const VideoFile& file, std::size_t index, std::size_t target,
-                            Dav1dPicture& target_pic, bool& got_target) {
+                            PictureGuard& target_pic) {
         const VideoFile::Frame& frame = file.frames[index];
+        if (frame.offset > file.data.size() || frame.size > file.data.size() - frame.offset) {
+            reset_state();
+            return make_error(ErrorCode::InvalidArgument,
+                              "frame " + std::to_string(index) + " extends past video data");
+        }
+        if (frame.size == 0) {
+            reset_state();
+            return make_error(ErrorCode::InvalidArgument,
+                              "frame " + std::to_string(index) + " is empty");
+        }
         const std::size_t config = need_config ? file.config.size() : 0;
-        Dav1dData data{};
-        std::uint8_t* bytes = dav1d_data_create(&data, config + frame.size);
+        const std::size_t total = config + frame.size;
+        DataGuard guard;
+        std::uint8_t* bytes = dav1d_data_create(&guard.data, total);
         if (bytes == nullptr) {
             return make_error(ErrorCode::InvalidArgument, "out of memory for a video frame");
         }
@@ -183,24 +236,21 @@ struct Decoder::State {
             need_config = false;
         }
         std::memcpy(bytes + config, file.data.data() + frame.offset, frame.size);
-        data.m.timestamp = static_cast<std::int64_t>(index);
+        guard.data.m.timestamp = static_cast<std::int64_t>(index);
         constexpr int kMaxEmptyRetries = 64;
         int empty_retries = 0;
-        while (data.sz > 0) {
-            const int sent = dav1d_send_data(context, &data);
+        while (guard.data.sz > 0) {
+            const int sent = dav1d_send_data(context, &guard.data);
             if (sent == DAV1D_ERR(EAGAIN)) {
-                auto drained = take_picture(target, target_pic, got_target);
+                auto drained = take_picture(target, target_pic);
                 if (!drained) {
-                    dav1d_data_unref(&data);
                     return drained.error();
                 }
-                if (got_target) {
-                    dav1d_data_unref(&data);
+                if (target_pic.active) {
                     return {};
                 }
                 if (!drained.value()) {
                     if (++empty_retries >= kMaxEmptyRetries) {
-                        dav1d_data_unref(&data);
                         reset_state();
                         return make_error(ErrorCode::InvalidArgument,
                                           "frame " + std::to_string(index) + " stalled decoder");
@@ -209,13 +259,13 @@ struct Decoder::State {
                     empty_retries = 0;
                 }
             } else if (sent < 0) {
-                dav1d_data_unref(&data);
                 reset_state();
                 return dav1d_error("frame " + std::to_string(index) + " didn't decode", sent);
             }
         }
+        has_sent = true;
         last_sent = index;
-        auto drained = take_picture(target, target_pic, got_target);
+        auto drained = take_picture(target, target_pic);
         if (!drained) {
             return drained.error();
         }
@@ -243,11 +293,15 @@ std::uint64_t Decoder::flushes() const {
     return state_->flushes;
 }
 
-Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::Image& out) {
+Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::Image& out,
+                             DecodeCancel cancel) {
     if (index >= video.frames.size()) {
         return make_error(ErrorCode::InvalidArgument,
                           "the video has " + std::to_string(video.frames.size()) + " frames, not " +
                               std::to_string(index + 1));
+    }
+    if (cancel.cancelled()) {
+        return make_error(ErrorCode::Conflict, "decode cancelled");
     }
     State& state = *state_;
     std::size_t key_start = index;
@@ -258,55 +312,69 @@ Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::
         if (auto opened = state.open(); !opened) {
             return opened.error();
         }
-        state.video = &video;
-        state.need_config = !video.config.empty();
+        state.source_id = video.identity;
+        state.has_config = !video.config.empty();
+        state.need_config = state.has_config;
     }
-    const bool same_video = state.video == &video;
-    const bool can_continue = same_video && state.decoded && state.last_sent &&
-                              *state.decoded < index && *state.decoded >= key_start &&
-                              *state.last_sent >= key_start;
+    const bool same_video = state.source_id == video.identity;
+    const bool in_pipeline = same_video && state.has_sent && state.decoded && state.last_sent &&
+                             *state.decoded < index &&
+                             (*state.decoded >= key_start || *state.last_sent >= key_start ||
+                              *state.last_sent + 1 == key_start);
     std::size_t send_cursor = key_start;
-    if (can_continue) {
+    if (in_pipeline) {
         send_cursor = *state.last_sent + 1;
+    } else if (state.has_sent) {
+        state.flush_for(video);
     } else {
-        if (same_video || state.decoded || state.last_sent || state.video != nullptr) {
-            state.flush_for(video);
-        } else {
-            state.video = &video;
-            state.need_config = !video.config.empty();
-        }
+        state.source_id = video.identity;
+        state.has_config = !video.config.empty();
+        state.need_config = state.has_config;
     }
 
-    Dav1dPicture target_pic{};
-    bool got_target = false;
-    for (std::size_t i = send_cursor; i < video.frames.size() && !got_target; ++i) {
-        if (auto sent = state.send_frame(video, i, index, target_pic, got_target); !sent) {
-            if (got_target) {
-                dav1d_picture_unref(&target_pic);
-            }
-            return sent.error();
+    PictureGuard target_pic;
+    while (in_pipeline && !target_pic.active) {
+        if (cancel.cancelled()) {
+            state.reset_state();
+            return make_error(ErrorCode::Conflict, "decode cancelled");
         }
-    }
-    while (!got_target) {
-        auto drained = state.take_picture(index, target_pic, got_target);
+        auto drained = state.take_picture(index, target_pic);
         if (!drained) {
-            if (got_target) {
-                dav1d_picture_unref(&target_pic);
-            }
             return drained.error();
         }
         if (!drained.value()) {
             break;
         }
     }
-    if (!got_target) {
+    for (std::size_t i = send_cursor; i < video.frames.size() && !target_pic.active; ++i) {
+        if (cancel.cancelled()) {
+            state.reset_state();
+            return make_error(ErrorCode::Conflict, "decode cancelled");
+        }
+        if (auto sent = state.send_frame(video, i, index, target_pic); !sent) {
+            return sent.error();
+        }
+    }
+    while (!target_pic.active) {
+        if (cancel.cancelled()) {
+            state.reset_state();
+            return make_error(ErrorCode::Conflict, "decode cancelled");
+        }
+        auto drained = state.take_picture(index, target_pic);
+        if (!drained) {
+            return drained.error();
+        }
+        if (!drained.value()) {
+            break;
+        }
+    }
+    if (!target_pic.active) {
         state.reset_state();
         return make_error(ErrorCode::InvalidArgument,
                           "frame " + std::to_string(index) + " showed no picture");
     }
     state.decoded = index;
-    picture_to_rgba(target_pic, out);
-    dav1d_picture_unref(&target_pic);
+    picture_to_rgba(target_pic.pic, out);
     return {};
 }
 

@@ -651,7 +651,7 @@ TEST_CASE("video: RT mode slaves video position to live audio clock and honors e
         video::set_real_time(engine.session->world(), true);
 
         const auto pump_rt = [&](std::size_t frames_to_mix) {
-            std::vector<audio::Frame> chunk(audio::Server::kMixStep * 8);
+            std::vector<audio::Frame> chunk(static_cast<std::size_t>(audio::Server::kMixStep) * 8);
             std::size_t remaining = frames_to_mix;
             while (remaining > 0) {
                 const int want =
@@ -682,13 +682,267 @@ TEST_CASE("video: RT mode slaves video position to live audio clock and honors e
 
         (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
             {"stream_position": 0.1}}})");
-        (void)engine.ok("step", R"({"tick_seconds": 0.001})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.position() == doctest::Approx(0.1).epsilon(0.001));
         pump_rt(512);
         CHECK(engine.sound().position == doctest::Approx(0.1).epsilon(0.03));
-        CHECK(engine.position() == doctest::Approx(0.1).epsilon(0.01));
+        CHECK(engine.position() == doctest::Approx(0.1).epsilon(0.001));
+
+        (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
+            {"stream_position": 0.99}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.position() == doctest::Approx(0.99).epsilon(0.001));
+        CHECK(engine.sound().voices == 1);
+        CHECK(engine.sound().position == doctest::Approx(0.99).epsilon(0.005));
 
         video::set_real_time(engine.session->world(), false);
         REQUIRE(srv->unbind_consumer(token));
     }
     std::filesystem::remove_all(root);
+}
+
+TEST_CASE("video: completed soundtrack does not restart across pump orderings") {
+    const std::string root = "video_sound_complete_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", R"({"format": 1, "name": "VideoComplete",
+        "main_scene": "main.scene.json", "version": "1.0.0"})")
+                .ok());
+    const std::vector<render::Image> frames(10, flat({255, 0, 0}));
+    video::PcmAudio audio_short = stereo_tone(44100 / 2, 16384);
+    audio_short.sample_rate = 44100;
+    const auto clip_short = video::encode_matroska(frames, 10, 1, &audio_short);
+    REQUIRE(clip_short);
+    REQUIRE(platform::write_file(root + "/short.mkv",
+                                 std::string(clip_short.value().begin(), clip_short.value().end()))
+                .ok());
+
+    video::PcmAudio audio_equal = stereo_tone(44100, 16384);
+    audio_equal.sample_rate = 44100;
+    const auto clip_equal = video::encode_matroska(frames, 10, 1, &audio_equal);
+    REQUIRE(clip_equal);
+    REQUIRE(platform::write_file(root + "/equal.mkv",
+                                 std::string(clip_equal.value().begin(), clip_equal.value().end()))
+                .ok());
+
+    video::PcmAudio audio_long = stereo_tone(44100 * 3 / 2, 16384);
+    audio_long.sample_rate = 44100;
+    const auto clip_long = video::encode_matroska(frames, 10, 1, &audio_long);
+    REQUIRE(clip_long);
+    REQUIRE(platform::write_file(root + "/long.mkv",
+                                 std::string(clip_long.value().begin(), clip_long.value().end()))
+                .ok());
+
+    for (const bool pump_before_tick : {true, false}) {
+        CAPTURE(pump_before_tick);
+        SoundEngine engine(root);
+        audio::Server* srv = audio::server(engine.session->world());
+        REQUIRE(srv != nullptr);
+        const std::uint64_t token = srv->bind_consumer();
+        REQUIRE(token != 0U);
+        video::set_real_time(engine.session->world(), true);
+
+        const auto mix_frames = [&](std::size_t count) {
+            std::vector<audio::Frame> chunk(static_cast<std::size_t>(audio::Server::kMixStep) * 8);
+            std::size_t rem = count;
+            while (rem > 0) {
+                const int want =
+                    static_cast<int>(std::min<std::size_t>(rem, audio::Server::kMixStep));
+                const auto res = srv->mix_realtime_chunk(token, chunk, want);
+                REQUIRE(res.frames > 0);
+                rem -= res.frames;
+            }
+        };
+
+        (void)engine.ok("entity.create", R"({"id": "tv", "components": {"Widget": {},
+            "Video": {"stream": "short.mkv", "autoplay": true, "loop": true}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        REQUIRE(engine.sound().voices == 1);
+
+        mix_frames(44100);
+        if (pump_before_tick) {
+            srv->pump_events();
+            CHECK(srv->playback_count() == 0);
+        }
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        if (!pump_before_tick) {
+            srv->pump_events();
+        }
+        CHECK(engine.sound().voices == 0);
+        CHECK(srv->playback_count() == 0);
+
+        (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
+            {"stream_position": 0.0}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.sound().voices == 1);
+
+        (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
+            {"stream": "equal.mkv", "stream_position": 0.0}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.sound().voices == 1);
+        CHECK(engine.sound().length == doctest::Approx(1.0).epsilon(0.01));
+
+        (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
+            {"stream": "long.mkv", "stream_position": 0.0}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.sound().voices == 1);
+        CHECK(engine.sound().length == doctest::Approx(1.5).epsilon(0.01));
+
+        (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
+            {"stream": "short.mkv", "stream_position": 0.0}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.sound().voices == 1);
+        CHECK(engine.sound().length == doctest::Approx(0.5).epsilon(0.01));
+
+        video::set_real_time(engine.session->world(), false);
+        REQUIRE(srv->unbind_consumer(token));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("video: live audio syncs without video workers and preserves seek at voice limit") {
+    const std::string root = "video_sound_mixed_limit_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", R"({"format": 1, "name": "VideoMixed",
+        "main_scene": "main.scene.json", "version": "1.0.0"})")
+                .ok());
+    const std::vector<render::Image> frames(10, flat({0, 255, 0}));
+    video::PcmAudio audio = stereo_tone(44100, 16384);
+    audio.sample_rate = 44100;
+    const auto clip = video::encode_matroska(frames, 10, 1, &audio);
+    REQUIRE(clip);
+    REQUIRE(platform::write_file(root + "/clip.mkv",
+                                 std::string(clip.value().begin(), clip.value().end()))
+                .ok());
+
+    {
+        SoundEngine engine(root);
+        audio::Server* srv = audio::server(engine.session->world());
+        REQUIRE(srv != nullptr);
+        const std::uint64_t token = srv->bind_consumer();
+        REQUIRE(token != 0U);
+        video::set_real_time(engine.session->world(), false);
+
+        const auto pump_rt = [&](std::size_t frames_to_mix) {
+            std::vector<audio::Frame> chunk(static_cast<std::size_t>(audio::Server::kMixStep) * 8);
+            std::size_t remaining = frames_to_mix;
+            while (remaining > 0) {
+                const int want =
+                    static_cast<int>(std::min<std::size_t>(remaining, audio::Server::kMixStep));
+                const auto res = srv->mix_realtime_chunk(token, chunk, want);
+                REQUIRE(res.frames > 0);
+                remaining -= res.frames;
+            }
+            srv->pump_events();
+        };
+
+        (void)engine.ok("entity.create", R"({"id": "tv", "components": {"Widget": {},
+            "Video": {"stream": "clip.mkv", "autoplay": true, "loop": true}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        pump_rt(static_cast<std::size_t>(srv->mix_rate()) * 36 / 100);
+        const double audio_pos = engine.sound().position;
+        (void)engine.ok("step", R"({"tick_seconds": 0.25})");
+        CHECK(engine.position() == doctest::Approx(audio_pos).epsilon(0.01));
+
+        std::vector<audio::Server::PlaybackId> fillers;
+        const audio::Volumes zero{};
+        auto silence = std::make_shared<audio::Sound>();
+        silence->format = audio::Sound::Format::Wav;
+        silence->mix_rate = 44100;
+        silence->channels = 2;
+        silence->frames = std::int64_t{44100} * 5;
+        silence->samples.assign(static_cast<std::size_t>(silence->frames * 2), 0.0F);
+        auto silent_stream = audio::sound_stream(silence);
+        for (std::size_t i = 0; i < audio::Server::kMaxVoices; ++i) {
+            const auto id =
+                srv->start(silent_stream->instantiate(44100, 0), "Master", zero, 0.0, 1.0F, true);
+            if (id == 0U) {
+                break;
+            }
+            fillers.push_back(id);
+        }
+        REQUIRE_FALSE(fillers.empty());
+
+        (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
+            {"stream_position": 0.1}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.position() == doctest::Approx(0.1).epsilon(0.005));
+
+        srv->stop(fillers.back());
+        fillers.pop_back();
+        pump_rt(4096);
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.position() == doctest::Approx(0.1).epsilon(0.02));
+        CHECK(engine.sound().position == doctest::Approx(0.1).epsilon(0.02));
+
+        pump_rt(4096);
+        (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
+            {"stream_position": 0.99}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.position() == doctest::Approx(0.99).epsilon(0.005));
+        CHECK(engine.sound().voices == 1);
+
+        pump_rt(4096);
+        while (true) {
+            const auto refill_id =
+                srv->start(silent_stream->instantiate(44100, 0), "Master", zero, 0.0, 1.0F, true);
+            if (refill_id == 0U) {
+                break;
+            }
+            fillers.push_back(refill_id);
+        }
+        pump_rt(1024);
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.position() == doctest::Approx(0.0).epsilon(0.01));
+        CHECK(engine.sound().voices == 0);
+
+        srv->stop(fillers.back());
+        fillers.pop_back();
+        pump_rt(4096);
+        (void)engine.ok("step", R"({"tick_seconds": 0.02})");
+        CHECK(engine.position() == doctest::Approx(0.0).epsilon(0.01));
+        CHECK(engine.sound().voices == 1);
+        CHECK(engine.sound().position == doctest::Approx(0.0).epsilon(0.01));
+
+        for (const auto id : fillers) {
+            srv->stop(id);
+        }
+        pump_rt(4096);
+        REQUIRE(srv->unbind_consumer(token));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("video: Server voice_snapshot preserves completion across pump_events") {
+    audio::Server srv(44100);
+    const std::uint64_t token = srv.bind_consumer();
+    REQUIRE(token != 0U);
+    auto sound = std::make_shared<audio::Sound>();
+    sound->format = audio::Sound::Format::Wav;
+    sound->mix_rate = 44100;
+    sound->channels = 2;
+    sound->frames = 4410;
+    sound->samples.assign(static_cast<std::size_t>(sound->frames * 2), 0.1F);
+    auto stream = audio::sound_stream(sound);
+    audio::Volumes vol{};
+    vol[0] = {1.0F, 1.0F};
+    const auto id = srv.start(stream->instantiate(44100, 0), "Master", vol, 0.0, 1.0F, false);
+    REQUIRE(id != 0U);
+    std::vector<audio::Frame> chunk(audio::Server::kMixStep);
+    for (int i = 0; i < 20; ++i) {
+        static_cast<void>(srv.mix_realtime_chunk(token, chunk, audio::Server::kMixStep));
+    }
+    const auto before_pump = srv.voice_snapshot(id);
+    CHECK(before_pump.completed);
+    CHECK(before_pump.position > 0.0);
+    srv.pump_events();
+    CHECK(srv.voice_state(id) == audio::Server::VoiceState::Inactive);
+    const auto after_pump = srv.voice_snapshot(id);
+    CHECK(after_pump.state == audio::Server::VoiceState::Finished);
+    CHECK(after_pump.completed);
+    CHECK(after_pump.position > 0.0);
+    srv.clear_completed(id);
+    CHECK_FALSE(srv.voice_snapshot(id).completed);
+    REQUIRE(srv.unbind_consumer(token));
 }
