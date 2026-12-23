@@ -2775,21 +2775,31 @@ TEST_CASE("video: repeating displayed frame preserves lookahead for next frame (
         int jobs = 0;
         bool release_job2 = false;
         bool release_job3 = false;
+        bool timed_out = false;
 
         void on_job() {
             std::unique_lock<std::mutex> lock(mutex);
             const int job = ++jobs;
             cv.notify_all();
             if (job == 2) {
-                cv.wait_for(lock, std::chrono::seconds(5), [&] { return release_job2; });
+                if (!cv.wait_for(lock, std::chrono::seconds(5), [&] { return release_job2; })) {
+                    timed_out = true;
+                }
             } else if (job == 3) {
-                cv.wait_for(lock, std::chrono::seconds(5), [&] { return release_job3; });
+                if (!cv.wait_for(lock, std::chrono::seconds(5), [&] { return release_job3; })) {
+                    timed_out = true;
+                }
             }
         }
 
         bool wait_for_job(int target) {
             std::unique_lock<std::mutex> lock(mutex);
             return cv.wait_for(lock, std::chrono::seconds(5), [&] { return jobs >= target; });
+        }
+
+        bool has_timed_out() {
+            const std::lock_guard<std::mutex> lock(mutex);
+            return timed_out;
         }
 
         void release_two() {
@@ -2890,6 +2900,259 @@ TEST_CASE("video: repeating displayed frame preserves lookahead for next frame (
 
     gate.release_all();
     video::set_real_time(world, false);
+    CHECK_FALSE(gate.has_timed_out());
+}
+
+TEST_CASE("video: transient decoder open failure recovers with bounded retries (C1)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    const auto f1 = video::encode_frame(video::to_yuv420(solid_img({0, 255, 0})));
+    REQUIRE(f0);
+    REQUIRE(f1);
+    const EbmlBytes tracks = ebml_av1_track(1, 32, 16);
+
+    std::vector<EbmlBytes> full_items;
+    full_items.reserve(161);
+    for (int i = 0; i < 160; ++i) {
+        const EbmlBytes& payload = (i % 2 == 0) ? f0.value() : f1.value();
+        full_items.push_back(ebml_block(1, static_cast<std::int16_t>(i * 100), 0x80, payload));
+        if (i == 0) {
+            full_items.push_back(ebml_elem(0xEC, EbmlBytes(1024, 0x00)));
+        }
+    }
+    const EbmlBytes full_mkv = ebml_cued_file(tracks, 16000.0, {{0, ebml_cluster(0, full_items)}});
+
+    std::vector<EbmlBytes> one_items;
+    one_items.push_back(ebml_block(1, 0, 0x80, f0.value()));
+    one_items.push_back(ebml_elem(0xEC, EbmlBytes(1024, 0x00)));
+    const EbmlBytes one_mkv = ebml_cued_file(tracks, 16000.0, {{0, ebml_cluster(0, one_items)}});
+
+    {
+        struct FirstJobGate {
+            std::mutex mutex;
+            std::condition_variable cv;
+            int jobs = 0;
+            bool release_job1 = false;
+            bool timed_out = false;
+
+            void on_job() {
+                std::unique_lock<std::mutex> lock(mutex);
+                const int job = ++jobs;
+                cv.notify_all();
+                if (job == 1) {
+                    if (!cv.wait_for(lock, std::chrono::seconds(5), [&] { return release_job1; })) {
+                        timed_out = true;
+                    }
+                }
+            }
+
+            bool wait_for_job(int target) {
+                std::unique_lock<std::mutex> lock(mutex);
+                return cv.wait_for(lock, std::chrono::seconds(5), [&] { return jobs >= target; });
+            }
+
+            void release() {
+                {
+                    const std::lock_guard<std::mutex> lock(mutex);
+                    release_job1 = true;
+                }
+                cv.notify_all();
+            }
+
+            bool has_timed_out() {
+                const std::lock_guard<std::mutex> lock(mutex);
+                return timed_out;
+            }
+        } gate;
+
+        const video::detail::WorkerInFlightHook hook{
+            .fn = [](void* ctx) { static_cast<FirstJobGate*>(ctx)->on_job(); },
+            .ctx = &gate,
+        };
+        struct HookGuard {
+            FirstJobGate& gate;
+            ~HookGuard() noexcept {
+                gate.release();
+                video::detail::set_worker_in_flight_hook_for_testing(nullptr);
+            }
+        };
+        const HookGuard hook_guard{gate};
+        video::detail::set_worker_in_flight_hook_for_testing(&hook);
+
+        auto opens = std::make_shared<std::atomic<int>>(0);
+        asset::FileSource src;
+        src.open = [full_mkv,
+                    opens](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
+            if (path == "transient_paused.mkv") {
+                const int open_num = opens->fetch_add(1, std::memory_order_relaxed) + 1;
+                if (open_num == 3) {
+                    return make_error(ErrorCode::PlatformFailure, "transient open error");
+                }
+                return make_counting_stream(full_mkv, nullptr);
+            }
+            return make_error(ErrorCode::NotFound, "missing");
+        };
+        src.read = [](std::string_view) -> Result<std::string> {
+            return make_error(ErrorCode::NotFound, "stream only");
+        };
+        src.stamp = [](std::string_view) -> std::optional<asset::FileStamp> {
+            return std::nullopt;
+        };
+
+        world::ComponentRegistry registry;
+        world::register_builtin_components(registry);
+        asset::Assets assets(std::move(src));
+        world::World world(registry);
+        video::install(world, assets);
+        video::set_real_time(world, true);
+
+        const auto e = world.create("tv");
+        REQUIRE(e);
+        auto& v = world.ecs().emplace<world::Video>(e.value());
+        v.stream = "transient_paused.mkv";
+        v.autoplay = true;
+        v.loop = false;
+
+        world.step(0.0);
+        REQUIRE(gate.wait_for_job(1));
+        const auto playing_info = video::playing(world, "tv");
+        REQUIRE(playing_info.file != nullptr);
+        CHECK(playing_info.file->frame_at(15.9) == 159);
+        CHECK(opens->load(std::memory_order_relaxed) == 2);
+
+        world.ecs().get<world::Video>(e.value()).paused = true;
+        world.ecs().get<world::Video>(e.value()).stream_position = 0.210;
+        world.step(0.0);
+        gate.release();
+
+        bool saw_error = false;
+        bool recovered = false;
+        for (int i = 0; i < 64; ++i) {
+            world.step(0.020);
+            const video::Shown s = video::shown(world, "tv");
+            if (!s.error.empty()) {
+                saw_error = true;
+            }
+            if (s.image != nullptr && s.frame == 2 && s.error.empty()) {
+                recovered = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(saw_error);
+        CHECK(recovered);
+        const video::Shown final_shown = video::shown(world, "tv");
+        CHECK(final_shown.image != nullptr);
+        CHECK(final_shown.frame == 2);
+        CHECK(final_shown.version >= 1);
+        CHECK(final_shown.error.empty());
+        video::set_real_time(world, false);
+        CHECK_FALSE(gate.has_timed_out());
+    }
+
+    {
+        auto opens = std::make_shared<std::atomic<int>>(0);
+        asset::FileSource src;
+        src.open = [one_mkv,
+                    opens](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
+            if (path == "transient_active.mkv") {
+                const int open_num = opens->fetch_add(1, std::memory_order_relaxed) + 1;
+                if (open_num == 3) {
+                    return make_error(ErrorCode::PlatformFailure, "transient open error");
+                }
+                return make_counting_stream(one_mkv, nullptr);
+            }
+            return make_error(ErrorCode::NotFound, "missing");
+        };
+        src.read = [](std::string_view) -> Result<std::string> {
+            return make_error(ErrorCode::NotFound, "stream only");
+        };
+        src.stamp = [](std::string_view) -> std::optional<asset::FileStamp> {
+            return std::nullopt;
+        };
+
+        world::ComponentRegistry registry;
+        world::register_builtin_components(registry);
+        asset::Assets assets(std::move(src));
+        world::World world(registry);
+        video::install(world, assets);
+        video::set_real_time(world, true);
+
+        const auto e = world.create("tv");
+        REQUIRE(e);
+        auto& v = world.ecs().emplace<world::Video>(e.value());
+        v.stream = "transient_active.mkv";
+        v.autoplay = true;
+        v.loop = false;
+
+        bool saw_error = false;
+        bool recovered = false;
+        for (int i = 0; i < 64; ++i) {
+            world.step(0.020);
+            const video::Shown s = video::shown(world, "tv");
+            if (!s.error.empty()) {
+                saw_error = true;
+            }
+            if (s.image != nullptr && s.frame == 0 && s.error.empty()) {
+                recovered = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(saw_error);
+        CHECK(recovered);
+        const video::Shown final_shown = video::shown(world, "tv");
+        CHECK(final_shown.image != nullptr);
+        CHECK(final_shown.frame == 0);
+        CHECK(final_shown.version >= 1);
+        CHECK(final_shown.error.empty());
+        video::set_real_time(world, false);
+    }
+
+    {
+        auto opens = std::make_shared<std::atomic<int>>(0);
+        asset::FileSource src;
+        src.open = [one_mkv,
+                    opens](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
+            if (path == "permanent_fail.mkv") {
+                const int open_num = opens->fetch_add(1, std::memory_order_relaxed) + 1;
+                if (open_num >= 3) {
+                    return make_error(ErrorCode::PlatformFailure, "permanent open error");
+                }
+                return make_counting_stream(one_mkv, nullptr);
+            }
+            return make_error(ErrorCode::NotFound, "missing");
+        };
+        src.read = [](std::string_view) -> Result<std::string> {
+            return make_error(ErrorCode::NotFound, "stream only");
+        };
+        src.stamp = [](std::string_view) -> std::optional<asset::FileStamp> {
+            return std::nullopt;
+        };
+
+        world::ComponentRegistry registry;
+        world::register_builtin_components(registry);
+        asset::Assets assets(std::move(src));
+        world::World world(registry);
+        video::install(world, assets);
+        video::set_real_time(world, true);
+
+        const auto e = world.create("tv");
+        REQUIRE(e);
+        auto& v = world.ecs().emplace<world::Video>(e.value());
+        v.stream = "permanent_fail.mkv";
+        v.autoplay = true;
+        v.loop = false;
+
+        for (int i = 0; i < 40; ++i) {
+            world.step(0.020);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        const video::Shown final_shown = video::shown(world, "tv");
+        CHECK(final_shown.image == nullptr);
+        CHECK_FALSE(final_shown.error.empty());
+        CHECK(opens->load(std::memory_order_relaxed) <= 5);
+        video::set_real_time(world, false);
+    }
 }
 #endif
 

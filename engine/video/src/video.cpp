@@ -88,6 +88,9 @@ struct PlayerQueue {
     std::size_t in_flight_frame = kNoFrame;
     std::size_t error_frame = kNoFrame;
     std::string last_error;
+    std::size_t retry_frame = kNoFrame;
+    std::uint8_t retry_count = 0;
+    static constexpr std::uint8_t kMaxFrameErrorRetries = 2;
     std::array<Slot, kDecodeRingCapacity> ring{};
     std::size_t head = 0;
     std::size_t count = 0;
@@ -191,6 +194,8 @@ struct PlayerQueue {
             clear_ring_locked();
             error_frame = kNoFrame;
             last_error.clear();
+            retry_frame = kNoFrame;
+            retry_count = 0;
             wake = true;
         }
         if (playing != active_play) {
@@ -224,8 +229,12 @@ struct PlayerQueue {
             clear_ring_locked();
             error_frame = kNoFrame;
             last_error.clear();
+            retry_frame = kNoFrame;
+            retry_count = 0;
             wake = true;
         } else if (discontinuity) {
+            retry_frame = kNoFrame;
+            retry_count = 0;
             const bool already_ready_in_ring =
                 !in_flight_time_job && !was_time_job && count > 0 && target >= ring[head].frame &&
                 target <= ring[(head + count - 1) % kDecodeRingCapacity].frame;
@@ -261,15 +270,33 @@ struct PlayerQueue {
                                                target < in_flight_frame + kDecodeRingCapacity));
             const bool near_ahead = active_play && !was_time_job && target >= decode_cursor &&
                                     target < decode_cursor + kDecodeRingCapacity;
+            const bool retry_missing_error =
+                !in_flight && count == 0 && error_frame == target && !last_error.empty() &&
+                (retry_frame != target || retry_count < kMaxFrameErrorRetries);
             if (in_ring || in_flight_compatible || near_ahead) {
                 while (count > 0 && ring[head].frame < target) {
                     pop_head_locked();
                 }
                 if (target != target_frame || was_time_job) {
+                    if (target != target_frame) {
+                        retry_frame = kNoFrame;
+                        retry_count = 0;
+                    }
                     target_frame = target;
                     wake = true;
                 }
-            } else if (target != target_frame || was_time_job) {
+            } else if (target != target_frame || was_time_job || retry_missing_error) {
+                if (retry_missing_error && target == target_frame && !was_time_job) {
+                    if (retry_frame == target) {
+                        ++retry_count;
+                    } else {
+                        retry_frame = target;
+                        retry_count = 1;
+                    }
+                } else {
+                    retry_frame = kNoFrame;
+                    retry_count = 0;
+                }
                 ++seek_gen;
                 cancel_gen.fetch_add(1, std::memory_order_release);
                 target_frame = target;
@@ -871,6 +898,10 @@ private:
                             slot.error = std::move(error);
                             if (slot.error.empty()) {
                                 std::swap(slot.image, scratch);
+                                if (q->retry_frame == frame) {
+                                    q->retry_frame = kNoFrame;
+                                    q->retry_count = 0;
+                                }
                             }
                             ++q->count;
                             q->decode_cursor = frame + 1;
