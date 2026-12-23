@@ -114,4 +114,6 @@ void build_hzb_cpu(std::span<const float> depth, std::uint32_t width, std::uint3
                                      const std::array<float, 3>& high,
                                      const HzbPyramidView& hzb) noexcept;
 
+[[nodiscard]] std::size_t software_hzb_history_count(const RenderDevice& device) noexcept;
+
 }

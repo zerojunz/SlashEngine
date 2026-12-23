@@ -8,6 +8,10 @@ namespace slash::render::detail {
 
 namespace {
 
+float sanitize_hzb_depth(float d) noexcept {
+    return std::isfinite(d) ? d : 0.0F;
+}
+
 float read_hzb_clamped(std::span<const float> pyramid, std::uint32_t offset, std::uint32_t width,
                        std::uint32_t height, std::int32_t x, std::int32_t y) noexcept {
     const auto cx =
@@ -31,7 +35,9 @@ void build_hzb_cpu(std::span<const float> depth, std::uint32_t width, std::uint3
     out.assign(total, 0.0F);
     const std::size_t level0 = std::size_t{width} * height;
     const std::size_t copy_count = std::min(level0, depth.size());
-    std::copy_n(depth.begin(), copy_count, out.begin());
+    for (std::size_t i = 0; i < copy_count; ++i) {
+        out[i] = sanitize_hzb_depth(depth[i]);
+    }
     for (std::uint32_t level = 1U; level < levels; ++level) {
         const auto src = hzb_level_size(width, height, level - 1U);
         const auto dst = hzb_level_size(width, height, level);
@@ -95,13 +101,12 @@ bool hzb_aabb_occluded(const Mat4& mvp, const std::array<float, 3>& low,
         const float cz = (mvp[2] * x) + (mvp[6] * y) + (mvp[10] * z) + mvp[14];
         const float cw = (mvp[3] * x) + (mvp[7] * y) + (mvp[11] * z) + mvp[15];
         if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz) || !std::isfinite(cw) ||
-            !(cw > 0.0F)) {
+            !(cw > 0.0F) || cz >= cw) {
             return false;
         }
-        const float inv_w = 1.0F / cw;
-        const float ndc_x = cx * inv_w;
-        const float ndc_y = cy * inv_w;
-        const float ndc_z = cz * inv_w;
+        const float ndc_x = cx / cw;
+        const float ndc_y = cy / cw;
+        const float ndc_z = cz / cw;
         if (!std::isfinite(ndc_x) || !std::isfinite(ndc_y) || !std::isfinite(ndc_z) ||
             ndc_z >= 1.0F) {
             return false;
@@ -160,7 +165,8 @@ bool hzb_aabb_occluded(const Mat4& mvp, const std::array<float, 3>& low,
     hzb_min = std::min(hzb_min, hzb.data[base + (std::size_t{ty0} * mip_w) + tx1]);
     hzb_min = std::min(hzb_min, hzb.data[base + (std::size_t{ty1} * mip_w) + tx0]);
     hzb_min = std::min(hzb_min, hzb.data[base + (std::size_t{ty1} * mip_w) + tx1]);
-    return z_max < hzb_min;
+    const float eps = std::max(1e-6F, z_max * 2e-6F);
+    return (z_max + eps) < hzb_min;
 }
 
 }

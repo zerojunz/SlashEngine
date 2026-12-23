@@ -145,13 +145,12 @@ bool hzb_aabb_occluded(float3 low, float3 high) {
         float cz = hzb_mvp[0].z * x + hzb_mvp[1].z * y + hzb_mvp[2].z * z + hzb_mvp[3].z;
         float cw = hzb_mvp[0].w * x + hzb_mvp[1].w * y + hzb_mvp[2].w * z + hzb_mvp[3].w;
         if (!is_finite_f32(cx) || !is_finite_f32(cy) || !is_finite_f32(cz) ||
-            !is_finite_f32(cw) || !(cw > 0.0)) {
+            !is_finite_f32(cw) || !(cw > 0.0) || cz >= cw) {
             return false;
         }
-        float inv_w = 1.0 / cw;
-        float ndc_x = cx * inv_w;
-        float ndc_y = cy * inv_w;
-        float ndc_z = cz * inv_w;
+        float ndc_x = cx / cw;
+        float ndc_y = cy / cw;
+        float ndc_z = cz / cw;
         if (!is_finite_f32(ndc_x) || !is_finite_f32(ndc_y) || !is_finite_f32(ndc_z) ||
             ndc_z >= 1.0) {
             return false;
@@ -209,7 +208,8 @@ bool hzb_aabb_occluded(float3 low, float3 high) {
     hzb_min = min(hzb_min, hzb[base + ty0 * mip_w + tx1]);
     hzb_min = min(hzb_min, hzb[base + ty1 * mip_w + tx0]);
     hzb_min = min(hzb_min, hzb[base + ty1 * mip_w + tx1]);
-    return z_max < hzb_min;
+    float eps = max(0.000001, z_max * 0.000002);
+    return (z_max + eps) < hzb_min;
 }
 
 bool cluster_hzb_occluded(uint c) {
@@ -567,9 +567,13 @@ bool cluster_culled(uint c, bool cull_back_faces) {
                 visible = !cluster_culled(c, cull_back_faces);
             }
             uint pass2_flag = 0u;
-            if (visible && hzb_mode == 1u && cluster_hzb_occluded(c)) {
-                visible = false;
-                pass2_flag = 1u;
+            if (visible) {
+                if (hzb_mode == 1u) {
+                    if (cluster_hzb_occluded(c)) {
+                        visible = false;
+                        pass2_flag = 1u;
+                    }
+                }
             }
             scratch[cut_counts_at + c] = in_cut ? index_count : 0u;
             scratch[vis_counts_at + c] = visible ? index_count : 0u;

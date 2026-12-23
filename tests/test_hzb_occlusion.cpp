@@ -246,46 +246,51 @@ TEST_CASE("HZB AABB occlusion test handles occluders, edges, near plane, ortho, 
     std::vector<float> depth(std::size_t{kW} * kH, 0.7F);
     std::vector<float> pyramid;
     detail::build_hzb_cpu(depth, kW, kH, pyramid);
-    const detail::HzbPyramidView full_wall{
-        .data = pyramid,
-        .width = kW,
-        .height = kH,
-        .levels = detail::hzb_mip_levels(kW, kH),
-        .offsets = detail::hzb_level_offsets(kW, kH),
+    const auto make_view = [&](const std::vector<float>& data) {
+        return detail::HzbPyramidView{
+            .data = data,
+            .width = kW,
+            .height = kH,
+            .levels = detail::hzb_mip_levels(kW, kH),
+            .offsets = detail::hzb_level_offsets(kW, kH),
+        };
     };
     const render::Mat4 ortho = render::orthogonal(4.0F, 1.0F, 1.0F, 10.0F);
+    const detail::HzbPyramidView wall_view = make_view(pyramid);
 
-    CHECK(detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.0F}, full_wall));
+    CHECK(detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.0F}, wall_view));
     CHECK_FALSE(
-        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -3.0F}, {0.5F, 0.5F, -2.0F}, full_wall));
+        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -3.0F}, {0.5F, 0.5F, -2.0F}, wall_view));
     CHECK_FALSE(
-        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -4.0F}, {0.5F, 0.5F, -3.7F}, full_wall));
+        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -4.0F}, {0.5F, 0.5F, -3.7F}, wall_view));
     CHECK_FALSE(
-        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -2.0F}, {0.5F, 0.5F, 0.5F}, full_wall));
+        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -2.0F}, {0.5F, 0.5F, 0.5F}, wall_view));
 
     const render::Mat4 scaled_visible = mul(ortho, scale_mat(1.0F, 1.0F, 0.25F));
     CHECK_FALSE(detail::hzb_aabb_occluded(scaled_visible, {-0.5F, -0.5F, -6.0F},
-                                          {0.5F, 0.5F, -5.0F}, full_wall));
+                                          {0.5F, 0.5F, -5.0F}, wall_view));
     const render::Mat4 scaled_occluded = mul(ortho, scale_mat(1.0F, 1.0F, 1.25F));
     CHECK(detail::hzb_aabb_occluded(scaled_occluded, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.0F},
-                                    full_wall));
+                                    wall_view));
 
     const render::Mat4 persp = render::perspective(60.0F, 1.0F, 1.0F, 20.0F);
     CHECK_FALSE(
-        detail::hzb_aabb_occluded(persp, {-0.5F, -0.5F, -2.0F}, {0.5F, 0.5F, 0.5F}, full_wall));
+        detail::hzb_aabb_occluded(persp, {-0.5F, -0.5F, -2.0F}, {0.5F, 0.5F, 0.5F}, wall_view));
 
     depth.assign(std::size_t{kW} * kH, 0.5F);
     detail::build_hzb_cpu(depth, kW, kH, pyramid);
+    const detail::HzbPyramidView half_view = make_view(pyramid);
     CHECK_FALSE(
-        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.5F}, full_wall));
+        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.5F}, half_view));
 
     depth.assign(std::size_t{kW} * kH, 0.7F);
     depth[(std::size_t{8} * kW) + 8U] = 0.0F;
     detail::build_hzb_cpu(depth, kW, kH, pyramid);
+    const detail::HzbPyramidView hole_view = make_view(pyramid);
     CHECK_FALSE(
-        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.0F}, full_wall));
+        detail::hzb_aabb_occluded(ortho, {-0.5F, -0.5F, -6.0F}, {0.5F, 0.5F, -5.0F}, hole_view));
     CHECK(
-        detail::hzb_aabb_occluded(ortho, {-1.5F, -1.5F, -6.0F}, {-0.5F, -0.5F, -5.0F}, full_wall));
+        detail::hzb_aabb_occluded(ortho, {-1.5F, -1.5F, -6.0F}, {-0.5F, -0.5F, -5.0F}, hole_view));
 }
 
 TEST_CASE("SoftwareDevice two-pass HZB culls occluded clusters and matches no-HZB pixels") {
@@ -476,57 +481,147 @@ TEST_CASE("SoftwareDevice two-pass HZB matches no-HZB under TAA and FSR2 jitter"
 }
 
 TEST_CASE("SoftwareDevice preserves shadows of HZB-occluded clusters and excludes alpha") {
-    auto dev_hzb = render::create_software_device();
-    auto dev_ref = render::create_software_device();
-    const render::TextureId t_hzb = make_target(*dev_hzb, 64, 64);
-    const render::TextureId t_ref = make_target(*dev_ref, 64, 64);
-    const render::MeshId floor_hzb = make_quad_mesh(*dev_hzb, 6.0F, 6.0F);
-    const render::MeshId floor_ref = make_quad_mesh(*dev_ref, 6.0F, 6.0F);
-    const render::MeshId wall_hzb = make_quad_mesh(*dev_hzb, 2.5F, 2.5F);
-    const render::MeshId wall_ref = make_quad_mesh(*dev_ref, 2.5F, 2.5F);
-    const QuadClusterMesh caster_src(0.8F, 0.8F);
-    const render::ClusterMeshId c_hzb = dev_hzb->create_cluster_mesh(caster_src.desc()).value();
-    const render::ClusterMeshId c_ref = dev_ref->create_cluster_mesh(caster_src.desc()).value();
+    struct CubeClusterMesh {
+        std::vector<render::Vertex3D> vertices{
+            {.position = {-0.5F, -0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, -0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, 0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {-0.5F, 0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {-0.5F, -0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, -0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, 0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+            {.position = {-0.5F, 0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+        };
+        std::vector<std::uint32_t> indices{
+            0, 1, 2, 0, 2, 3, 5, 4, 7, 5, 7, 6, 4, 0, 3, 4, 3, 7,
+            1, 5, 6, 1, 6, 2, 3, 2, 6, 3, 6, 7, 4, 5, 1, 4, 1, 0,
+        };
+        std::vector<render::ClusterGroupDesc> groups{{.center = {0.0F, 0.0F, 0.0F},
+                                                      .radius = 0.87F,
+                                                      .error = std::numeric_limits<float>::max()}};
+        std::vector<render::ClusterDesc> clusters{{.first_index = 0,
+                                                   .index_count = 36,
+                                                   .center = {0.0F, 0.0F, 0.0F},
+                                                   .radius = 0.87F,
+                                                   .cone_apex = {0.0F, 0.0F, 0.0F},
+                                                   .cone_axis = {0.0F, 0.0F, -1.0F},
+                                                   .cone_cutoff = 1.0F,
+                                                   .refined = -1,
+                                                   .group = 0}};
 
-    render::Material3D floor_mat;
-    floor_mat.albedo = {0.9F, 0.9F, 0.9F, 1.0F};
-    floor_mat.cull = render::CullMode::Disabled;
-    const render::Material3D wall_mat = solid_material({0.2F, 0.4F, 0.7F, 1.0F});
-    const render::Material3D caster_mat = solid_material({0.8F, 0.1F, 0.1F, 1.0F});
-    const render::Material3D alpha_mat =
-        solid_material({0.1F, 0.9F, 0.1F, 0.5F}, render::Transparency::Alpha);
-
-    const auto run = [&](render::RenderDevice& dev, render::TextureId target, render::MeshId floor,
-                         render::MeshId wall, render::ClusterMeshId cluster, bool culling) {
-        render::Scene3D scene = base_scene();
-        scene.lights.front().shadow = true;
-        scene.lights.front().direction = {0.4F, 0.0F, -1.0F};
-        REQUIRE(
-            dev.begin_frame({.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
-                .ok());
-        REQUIRE(dev.draw_mesh(floor, translation_mat(0.0F, 0.0F, -14.0F), floor_mat).ok());
-        REQUIRE(dev.draw_mesh(wall, translation_mat(0.0F, 0.0F, -4.0F), wall_mat).ok());
-        REQUIRE(dev.draw_cluster_mesh(cluster, translation_mat(0.0F, 0.0F, -10.0F), caster_mat,
-                                      default_view(64, culling), 1U, render::ShadowCasting::On)
-                    .ok());
-        REQUIRE(dev.draw_cluster_mesh(cluster, translation_mat(0.0F, 0.0F, -8.0F), alpha_mat,
-                                      default_view(64, culling), 1U, render::ShadowCasting::Off)
-                    .ok());
-        REQUIRE(dev.end_frame().ok());
+        [[nodiscard]] render::ClusterMeshDesc desc() const {
+            return {
+                .vertices = vertices, .indices = indices, .groups = groups, .clusters = clusters};
+        }
     };
 
-    std::pair<std::uint64_t, std::uint64_t> last_hzb{};
-    for (int f = 0; f < 2; ++f) {
-        const auto before = dev_hzb->stats();
-        run(*dev_hzb, t_hzb, floor_hzb, wall_hzb, c_hzb, true);
-        const auto after = dev_hzb->stats();
-        last_hzb = {after.clusters_drawn - before.clusters_drawn,
-                    after.clusters_culled - before.clusters_culled};
-        run(*dev_ref, t_ref, floor_ref, wall_ref, c_ref, false);
-    }
-    CHECK(last_hzb.first == 1U);
-    CHECK(last_hzb.second == 1U);
-    CHECK(diff_bytes(read_target(*dev_hzb, t_hzb), read_target(*dev_ref, t_ref)) == 0U);
+    const std::vector<render::Vertex3D> floor_v{
+        {.position = {-8.0F, -1.0F, -8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+        {.position = {8.0F, -1.0F, -8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+        {.position = {-8.0F, -1.0F, 8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+        {.position = {8.0F, -1.0F, 8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+    };
+    const std::vector<std::uint32_t> floor_i{0, 1, 2, 1, 3, 2};
+    const CubeClusterMesh caster_src;
+    const render::Mat4 cam =
+        render::look_at({0.0F, 6.0F, 6.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    const render::Mat4 proj = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+    const auto invert_rigid = [](const render::Mat4& m) {
+        const float tx = m[12];
+        const float ty = m[13];
+        const float tz = m[14];
+        return render::Mat4{m[0],
+                            m[4],
+                            m[8],
+                            0.0F,
+                            m[1],
+                            m[5],
+                            m[9],
+                            0.0F,
+                            m[2],
+                            m[6],
+                            m[10],
+                            0.0F,
+                            -((m[0] * tx) + (m[1] * ty) + (m[2] * tz)),
+                            -((m[4] * tx) + (m[5] * ty) + (m[6] * tz)),
+                            -((m[8] * tx) + (m[9] * ty) + (m[10] * tz)),
+                            1.0F};
+    };
+    const render::Mat4 blocker_xf = invert_rigid(cam);
+
+    const auto render_scenario = [&](bool culling, render::ShadowCasting caster_shadow) {
+        auto dev = render::create_software_device();
+        REQUIRE(dev != nullptr);
+        const render::TextureId target = make_target(*dev, 64, 64);
+        const render::MeshId floor = dev->create_mesh(floor_v, floor_i).value();
+        const render::MeshId blocker = make_quad_mesh(*dev, 1.15F, 1.15F);
+        const render::ClusterMeshId cluster = dev->create_cluster_mesh(caster_src.desc()).value();
+
+        render::Material3D floor_mat;
+        floor_mat.albedo = {0.8F, 0.8F, 0.8F, 1.0F};
+        floor_mat.cull = render::CullMode::Back;
+        const render::Material3D blocker_mat = solid_material({0.2F, 0.4F, 0.7F, 1.0F});
+        const render::Material3D caster_mat = solid_material({0.8F, 0.1F, 0.1F, 1.0F});
+        const render::Material3D alpha_mat =
+            solid_material({0.1F, 0.9F, 0.1F, 0.5F}, render::Transparency::Alpha);
+
+        render::ClusterDrawView view;
+        view.camera = {0.0F, 6.0F, 6.0F};
+        view.projection = proj[5];
+        view.height = 64.0F;
+        view.near = 0.05F;
+        view.threshold = 1.0F;
+        view.scale = 1.0F;
+        view.plane_count = 0;
+        view.cull_back_faces = false;
+        view.enable_culling = culling;
+
+        std::pair<std::uint64_t, std::uint64_t> last_stats{};
+        for (int f = 0; f < 2; ++f) {
+            const auto before = dev->stats();
+            render::Scene3D scene;
+            scene.method = render::RenderMethod::ForwardPlus;
+            scene.camera = cam;
+            scene.projection = proj;
+            scene.ambient = {0.2F, 0.2F, 0.2F};
+            render::Light3D sun;
+            sun.type = render::LightType::Directional;
+            sun.direction = {-1.0F, -0.4F, -0.1F};
+            sun.energy = 2.5F;
+            sun.shadow = true;
+            scene.lights.push_back(sun);
+            REQUIRE(dev->begin_frame(
+                           {.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                        .ok());
+            REQUIRE(dev->draw_mesh(floor, translation_mat(0.0F, 0.0F, 0.0F), floor_mat, 1U,
+                                   render::ShadowCasting::Off)
+                        .ok());
+            REQUIRE(dev->draw_mesh(blocker, mul(blocker_xf, translation_mat(0.0F, 0.0F, -4.0F)),
+                                   blocker_mat, 1U, render::ShadowCasting::Off)
+                        .ok());
+            REQUIRE(dev->draw_cluster_mesh(cluster, translation_mat(0.0F, 0.5F, 0.0F), caster_mat,
+                                           view, 1U, caster_shadow)
+                        .ok());
+            REQUIRE(dev->draw_cluster_mesh(cluster, translation_mat(3.0F, 0.5F, 0.0F), alpha_mat,
+                                           view, 1U, render::ShadowCasting::Off)
+                        .ok());
+            REQUIRE(dev->end_frame().ok());
+            const auto after = dev->stats();
+            last_stats = {after.clusters_drawn - before.clusters_drawn,
+                          after.clusters_culled - before.clusters_culled};
+        }
+        return std::pair{read_target(*dev, target), last_stats};
+    };
+
+    const auto [hzb_img, hzb_stats] = render_scenario(true, render::ShadowCasting::On);
+    const auto [ref_on_img, ref_on_stats] = render_scenario(false, render::ShadowCasting::On);
+    const auto [ref_off_img, ref_off_stats] = render_scenario(false, render::ShadowCasting::Off);
+    (void)ref_on_stats;
+    (void)ref_off_stats;
+    CHECK(diff_bytes(ref_on_img, ref_off_img) > 0U);
+    CHECK(hzb_stats.first == 1U);
+    CHECK(hzb_stats.second == 1U);
+    CHECK(diff_bytes(hzb_img, ref_on_img) == 0U);
 }
 
 TEST_CASE("SoftwareDevice isolates HZB history across targets, resize, destroy, and capture") {
@@ -604,4 +699,239 @@ TEST_CASE("SoftwareDevice isolates HZB history across targets, resize, destroy, 
     CHECK(draw_scaled(t4, 1.0F) == 1U);
     CHECK(draw_scaled(t4, 0.5F) == 0U);
     CHECK(draw_scaled(t4, 0.5F) == 1U);
+}
+
+TEST_CASE("SoftwareDevice path tracing renders direct cluster draws identically to meshes") {
+    const auto render_mode = [](bool use_cluster, bool draw_anything) {
+        auto dev = render::create_software_device();
+        REQUIRE(dev != nullptr);
+        const render::TextureId target = make_target(*dev, 65, 49);
+        const render::MeshId quad = make_quad_mesh(*dev, 1.0F, 1.0F);
+        const QuadClusterMesh cluster_src(1.0F, 1.0F);
+        const render::ClusterMeshId cluster = dev->create_cluster_mesh(cluster_src.desc()).value();
+        const render::Material3D red = solid_material({1.0F, 0.0F, 0.0F, 1.0F});
+
+        render::Scene3D scene = base_scene();
+        scene.path_trace = render::PathTrace3D{.samples = 1};
+        const auto before = dev->stats();
+        REQUIRE(
+            dev->begin_frame({.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                .ok());
+        if (draw_anything) {
+            if (use_cluster) {
+                REQUIRE(dev->draw_cluster_mesh(cluster, translation_mat(0.0F, 0.0F, -5.0F), red,
+                                               default_view(49, false))
+                            .ok());
+            } else {
+                REQUIRE(dev->draw_mesh(quad, translation_mat(0.0F, 0.0F, -5.0F), red).ok());
+            }
+        }
+        REQUIRE(dev->end_frame().ok());
+        const auto after = dev->stats();
+        return std::tuple{read_target(*dev, target), after.draws - before.draws,
+                          after.clusters_drawn - before.clusters_drawn};
+    };
+
+    const auto [empty_img, empty_draws, empty_clusters] = render_mode(false, false);
+    const auto [mesh_img, mesh_draws, mesh_clusters] = render_mode(false, true);
+    const auto [cluster_img, cluster_draws, cluster_clusters] = render_mode(true, true);
+    (void)empty_draws;
+    (void)empty_clusters;
+    (void)mesh_clusters;
+    CHECK(diff_bytes(mesh_img, empty_img) > 0U);
+    CHECK(mesh_draws == 1U);
+    CHECK(cluster_draws == 1U);
+    CHECK(cluster_clusters == 1U);
+    CHECK(diff_bytes(cluster_img, mesh_img) == 0U);
+}
+
+TEST_CASE("SoftwareDevice Pass 2 preserves opaque depth ties with and without prepass") {
+    for (const bool use_taa : {false, true}) {
+        CAPTURE(use_taa);
+        const auto run = [&](bool culling) {
+            auto dev = render::create_software_device();
+            REQUIRE(dev != nullptr);
+            const render::TextureId target = make_target(*dev, 65, 49);
+            const render::MeshId wall = make_quad_mesh(*dev, 6.0F, 6.0F);
+            const QuadClusterMesh quad_src(1.0F, 1.0F);
+            const render::ClusterMeshId red_cluster =
+                dev->create_cluster_mesh(quad_src.desc()).value();
+            const render::ClusterMeshId blue_cluster =
+                dev->create_cluster_mesh(quad_src.desc()).value();
+            const render::Material3D wall_mat = solid_material({0.2F, 0.2F, 0.2F, 1.0F});
+            const render::Material3D red = solid_material({1.0F, 0.0F, 0.0F, 1.0F});
+            const render::Material3D blue = solid_material({0.0F, 0.0F, 1.0F, 1.0F});
+
+            render::Scene3D scene = base_scene();
+            scene.use_taa = use_taa;
+            REQUIRE(dev->begin_frame(
+                           {.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                        .ok());
+            REQUIRE(dev->draw_mesh(wall, translation_mat(0.0F, 0.0F, -2.0F), wall_mat).ok());
+            REQUIRE(dev->draw_cluster_mesh(red_cluster, translation_mat(0.0F, 0.0F, -5.0F), red,
+                                           default_view(49, culling))
+                        .ok());
+            REQUIRE(dev->draw_cluster_mesh(blue_cluster, translation_mat(20.0F, 0.0F, -5.0F), blue,
+                                           default_view(49, culling))
+                        .ok());
+            REQUIRE(dev->end_frame().ok());
+
+            const auto before = dev->stats();
+            REQUIRE(dev->begin_frame(
+                           {.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                        .ok());
+            REQUIRE(dev->draw_cluster_mesh(red_cluster, translation_mat(0.0F, 0.0F, -5.0F), red,
+                                           default_view(49, culling), 1U, render::ShadowCasting::On,
+                                           translation_mat(0.0F, 0.0F, -5.0F))
+                        .ok());
+            REQUIRE(dev->draw_cluster_mesh(blue_cluster, translation_mat(0.0F, 0.0F, -5.0F), blue,
+                                           default_view(49, culling), 1U, render::ShadowCasting::On,
+                                           translation_mat(20.0F, 0.0F, -5.0F))
+                        .ok());
+            REQUIRE(dev->end_frame().ok());
+            const auto after = dev->stats();
+            return std::tuple{read_target(*dev, target),
+                              after.clusters_drawn - before.clusters_drawn,
+                              after.clusters_culled - before.clusters_culled};
+        };
+
+        const auto [hzb_img, hzb_drawn, hzb_culled] = run(true);
+        const auto [ref_img, ref_drawn, ref_culled] = run(false);
+        CHECK(hzb_drawn == 2U);
+        CHECK(hzb_culled == 0U);
+        CHECK(ref_drawn == 2U);
+        CHECK(ref_culled == 0U);
+        const std::size_t center = ((std::size_t{24} * 65U) + 32U) * 4U;
+        CHECK(hzb_img.pixels[center] > hzb_img.pixels[center + 2U]);
+        CHECK(diff_bytes(hzb_img, ref_img) == 0U);
+    }
+}
+
+TEST_CASE("SoftwareDevice preserves mixed transparent submission order") {
+    const auto render_order = [](bool first_cluster, bool second_cluster) {
+        auto dev = render::create_software_device();
+        REQUIRE(dev != nullptr);
+        const render::TextureId target = make_target(*dev, 65, 49);
+        const render::MeshId quad_a = make_quad_mesh(*dev, 1.0F, 1.0F);
+        const render::MeshId quad_b = make_quad_mesh(*dev, 1.0F, 1.0F);
+        const QuadClusterMesh cluster_src(1.0F, 1.0F);
+        const render::ClusterMeshId ca = dev->create_cluster_mesh(cluster_src.desc()).value();
+        const render::ClusterMeshId cb = dev->create_cluster_mesh(cluster_src.desc()).value();
+        const render::Material3D red =
+            solid_material({1.0F, 0.0F, 0.0F, 0.5F}, render::Transparency::Alpha);
+        const render::Material3D blue =
+            solid_material({0.0F, 0.0F, 1.0F, 0.5F}, render::Transparency::Alpha);
+
+        const render::Scene3D scene = base_scene();
+        REQUIRE(
+            dev->begin_frame({.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                .ok());
+        if (first_cluster) {
+            REQUIRE(dev->draw_cluster_mesh(ca, translation_mat(0.0F, 0.0F, -5.0F), red,
+                                           default_view(49, false))
+                        .ok());
+        } else {
+            REQUIRE(dev->draw_mesh(quad_a, translation_mat(0.0F, 0.0F, -5.0F), red).ok());
+        }
+        if (second_cluster) {
+            REQUIRE(dev->draw_cluster_mesh(cb, translation_mat(0.0F, 0.0F, -5.0F), blue,
+                                           default_view(49, false))
+                        .ok());
+        } else {
+            REQUIRE(dev->draw_mesh(quad_b, translation_mat(0.0F, 0.0F, -5.0F), blue).ok());
+        }
+        REQUIRE(dev->end_frame().ok());
+        return read_target(*dev, target);
+    };
+
+    const render::Image ref = render_order(false, false);
+    const render::Image cluster_then_mesh = render_order(true, false);
+    const render::Image mesh_then_cluster = render_order(false, true);
+    CHECK(diff_bytes(cluster_then_mesh, ref) == 0U);
+    CHECK(diff_bytes(mesh_then_cluster, ref) == 0U);
+}
+
+TEST_CASE("SoftwareDevice releases HZB history when active target is destroyed mid-frame") {
+    auto dev = render::create_software_device();
+    REQUIRE(dev != nullptr);
+    const QuadClusterMesh cluster_src(1.0F, 1.0F);
+    const render::ClusterMeshId cluster = dev->create_cluster_mesh(cluster_src.desc()).value();
+    const render::Material3D red = solid_material({1.0F, 0.0F, 0.0F, 1.0F});
+
+    for (int i = 0; i < 4; ++i) {
+        const render::TextureId target = make_target(*dev, 65, 49);
+        const render::Scene3D scene = base_scene();
+        REQUIRE(
+            dev->begin_frame({.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                .ok());
+        REQUIRE(dev->draw_cluster_mesh(cluster, translation_mat(0.0F, 0.0F, -5.0F), red,
+                                       default_view(49, true))
+                    .ok());
+        dev->destroy_texture(target);
+        REQUIRE(dev->end_frame().ok());
+        CHECK(detail::software_hzb_history_count(*dev) == 0U);
+    }
+}
+
+TEST_CASE("HZB handles near-plane equality, rounding sweep, and nonfinite depth inputs") {
+    const std::array<float, 1> unit_depth{1.0F};
+    std::vector<float> pyramid;
+    detail::build_hzb_cpu(unit_depth, 1U, 1U, pyramid);
+    const detail::HzbPyramidView unit_view{
+        .data = pyramid,
+        .width = 1U,
+        .height = 1U,
+        .levels = detail::hzb_mip_levels(1U, 1U),
+        .offsets = detail::hzb_level_offsets(1U, 1U),
+    };
+    const render::Mat4 near_eq{1,           0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0.209999993F,
+                               0.209999993F};
+    CHECK_FALSE(
+        detail::hzb_aabb_occluded(near_eq, {-0.1F, -0.1F, -0.1F}, {0.1F, 0.1F, 0.1F}, unit_view));
+
+    render::Mat4 sweep_mvp{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1.72F, 0, 0, 0, -1.02F, 1};
+    std::uint32_t rejected = 0;
+    for (int i = 0; i < 100; ++i) {
+        const auto x = static_cast<float>(0.8 + (static_cast<double>(i) * 0.001));
+        const float r = 0.125F;
+        const float cz = x - r;
+        const float high_z = (1.72F * x) + (-1.02F);
+        const std::array<float, 1> sweep_depth{high_z};
+        detail::build_hzb_cpu(sweep_depth, 1U, 1U, pyramid);
+        const detail::HzbPyramidView sweep_view{
+            .data = pyramid,
+            .width = 1U,
+            .height = 1U,
+            .levels = detail::hzb_mip_levels(1U, 1U),
+            .offsets = detail::hzb_level_offsets(1U, 1U),
+        };
+        if (detail::hzb_aabb_occluded(sweep_mvp, {-r, -r, cz - r}, {r, r, cz + r}, sweep_view)) {
+            ++rejected;
+        }
+    }
+    CHECK(rejected == 0U);
+
+    constexpr std::uint32_t kW = 65;
+    constexpr std::uint32_t kH = 49;
+    const render::Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    for (const float bad :
+         {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+          -std::numeric_limits<float>::infinity()}) {
+        CAPTURE(bad);
+        std::vector<float> depth(std::size_t{kW} * kH, 0.8F);
+        const std::size_t mid = (std::size_t{kH / 2U} * kW) + (kW / 2U);
+        depth[mid] = bad;
+        detail::build_hzb_cpu(depth, kW, kH, pyramid);
+        const detail::HzbPyramidView bad_view{
+            .data = pyramid,
+            .width = kW,
+            .height = kH,
+            .levels = detail::hzb_mip_levels(kW, kH),
+            .offsets = detail::hzb_level_offsets(kW, kH),
+        };
+        CHECK(pyramid[mid] == 0.0F);
+        CHECK(pyramid[bad_view.offsets.at(bad_view.levels - 1U)] == 0.0F);
+        CHECK_FALSE(detail::hzb_aabb_occluded(identity, {-0.1F, -0.1F, 0.2F}, {0.1F, 0.1F, 0.4F},
+                                              bad_view));
+    }
 }

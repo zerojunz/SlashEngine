@@ -19,6 +19,10 @@ RWStructuredBuffer<float> hzb_out : HZB_OUT;
 static const uint kHzbOddWidth = 1u;
 static const uint kHzbOddHeight = 2u;
 
+float sanitize_hzb_depth(float d) {
+    return ((asuint(d) & 0x7f800000u) == 0x7f800000u) ? 0.0 : d;
+}
+
 float read_hzb(uint offset, uint w, uint h, int2 p) {
     int2 clamped = clamp(p, int2(0, 0), int2(int(w) - 1, int(h) - 1));
     return hzb_out[offset + uint(clamped.y) * w + uint(clamped.x)];
@@ -38,7 +42,8 @@ float read_hzb(uint offset, uint w, uint h, int2 p) {
     uint flags = offsets.w;
     if (mode == 0u) {
         int2 p = clamp(int2(id.xy), int2(0, 0), int2(int(src_w) - 1, int(src_h) - 1));
-        hzb_out[dst_offset + id.y * dst_w + id.x] = depth_tex.Load(int3(p, 0)).r;
+        hzb_out[dst_offset + id.y * dst_w + id.x] =
+            sanitize_hzb_depth(depth_tex.Load(int3(p, 0)).r);
         return;
     }
     int2 base = int2(id.xy) * 2;
