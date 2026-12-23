@@ -2973,20 +2973,30 @@ TEST_CASE("virtualized Model3D path traces and transitions reflection probes to 
             REQUIRE(t_ctrl.ok());
             slash::canvas::CanvasOptions opt_v;
             opt_v.target = t_virt.value();
+            opt_v.clear = {0.0F, 0.0F, 0.0F, 1.0F};
             opt_v.pixel_width = 128;
             opt_v.pixel_height = 128;
             opt_v.path_trace = render::PathTrace3D{.samples = 1, .bounces = 1};
             slash::canvas::CanvasOptions opt_c = opt_v;
             opt_c.target = t_ctrl.value();
+            slash::canvas::FrameContents virt_contents;
+            slash::canvas::FrameContents ctrl_contents;
+            opt_v.contents = &virt_contents;
+            opt_c.contents = &ctrl_contents;
             REQUIRE(r_virt.draw(*w_virt, opt_v).ok());
             REQUIRE(r_ctrl.draw(*w_ctrl, opt_c).ok());
+            CHECK(virt_contents.problems.empty());
+            CHECK(ctrl_contents.problems.empty());
             CHECK(device->path_samples(t_virt.value()) > 0U);
+            CHECK(device->path_samples(t_ctrl.value()) > 0U);
             auto img_v = device->read_texture(t_virt.value());
             auto img_c = device->read_texture(t_ctrl.value());
             REQUIRE(img_v.ok());
             REQUIRE(img_c.ok());
-            CHECK(lit_pixels(img_v.value()) > 100U);
-            CHECK(lit_pixels(img_v.value()) == lit_pixels(img_c.value()));
+            const std::size_t lit_v = lit_pixels(img_v.value());
+            CHECK(lit_v > 100U);
+            CHECK(lit_v < 128U * 128U);
+            CHECK(img_v.value().pixels == img_c.value().pixels);
             device->destroy_texture(t_virt.value());
             device->destroy_texture(t_ctrl.value());
         }
@@ -2996,20 +3006,54 @@ TEST_CASE("virtualized Model3D path traces and transitions reflection probes to 
             auto target =
                 device->create_texture({.width = 96, .height = 96, .render_target = true});
             REQUIRE(target.ok());
-            slash::canvas::CanvasOptions opts;
-            opts.target = target.value();
-            opts.pixel_width = 96;
-            opts.pixel_height = 96;
-            REQUIRE(renderer.draw(*w_probe, opts).ok());
-            REQUIRE(renderer.draw(*w_probe, opts).ok());
-            slash::canvas::Settings ray_settings = slash::canvas::settings(*w_probe);
-            ray_settings.ray_tracing.shadows = true;
-            ray_settings.reflection_atlas.reflection_size = 64;
-            slash::canvas::set_settings(*w_probe, ray_settings);
-            REQUIRE(renderer.draw(*w_probe, opts).ok());
-            auto img = device->read_texture(target.value());
-            REQUIRE(img.ok());
-            CHECK(lit_pixels(img.value()) > 100U);
+            const auto draw_checked = [&](const char* label) {
+                slash::canvas::FrameContents contents;
+                slash::canvas::CanvasOptions opts;
+                opts.target = target.value();
+                opts.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+                opts.pixel_width = 96;
+                opts.pixel_height = 96;
+                opts.contents = &contents;
+                const std::uint64_t draws_before = device->stats().draws;
+                CAPTURE(label);
+                REQUIRE(renderer.draw(*w_probe, opts).ok());
+                const std::uint64_t draws_delta = device->stats().draws - draws_before;
+                CHECK(contents.problems.empty());
+                if (backend != render::Backend::Software) {
+                    CHECK(draws_delta == 14U);
+                } else {
+                    CHECK(draws_delta >= 14U);
+                }
+                auto img = device->read_texture(target.value());
+                REQUIRE(img.ok());
+                const std::size_t lit = lit_pixels(img.value());
+                CHECK(lit > 100U);
+                CHECK(lit < 96U * 96U);
+                return std::move(img).value();
+            };
+
+            slash::canvas::Settings s = slash::canvas::settings(*w_probe);
+            s.mesh_lod_threshold = 1.0F;
+            slash::canvas::set_settings(*w_probe, s);
+            (void)draw_checked("raster 1");
+            (void)draw_checked("raster 2");
+
+            s.ray_tracing.shadows = true;
+            s.reflection_atlas.reflection_size = 64;
+            slash::canvas::set_settings(*w_probe, s);
+            const render::Image ray1 = draw_checked("ray 1");
+            (void)draw_checked("ray 2");
+
+            s.ray_tracing.shadows = false;
+            s.mesh_lod_threshold = 0.0F;
+            slash::canvas::set_settings(*w_probe, s);
+            (void)draw_checked("raster threshold 0");
+
+            s.ray_tracing.shadows = true;
+            s.mesh_lod_threshold = 1.0F;
+            slash::canvas::set_settings(*w_probe, s);
+            const render::Image ray_reenter = draw_checked("ray re-enter");
+            CHECK(ray_reenter.pixels == ray1.pixels);
             device->destroy_texture(target.value());
         }
     }

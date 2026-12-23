@@ -2349,6 +2349,8 @@ public:
         if (in_frame_) {
             return frame_in_progress("begin_frame");
         }
+        traced_ = false;
+        path_traced_ = false;
         if (frame.scene) {
             if (auto checked = check_reflections(*frame.scene,
                                                  [&](TextureId id) {
@@ -2445,7 +2447,6 @@ public:
             }
         }
         const auto [scene_width, scene_height] = scene_size(frame, width, height);
-        traced_ = false;
         path_traced_ = rays_ != nullptr && frame.scene && frame.scene->path_trace.has_value();
         if (frame.scene && frame.scene->method == RenderMethod::ForwardPlus) {
             if (auto ready =
@@ -2625,6 +2626,7 @@ public:
             return ready.error();
         }
         traced_ = traces_rays(scene);
+        path_traced_ = false;
         if (traced_) {
             for (const auto& ready : {prepare_prepass(size, size), prepare_screen(size, size),
                                       prepare_ray_shadows(size, size)}) {
@@ -5153,6 +5155,10 @@ private:
                                           job.fallback->source_indices, local_u);
                 stats_.clusters_drawn += result.clusters_drawn;
                 stats_.clusters_culled += result.clusters_culled;
+                stats_.triangles += result.vis_args[0] / 3U;
+                if (job.write_cut && result.clusters_culled > 0U) {
+                    stats_.triangles += result.cut_args[0] / 3U;
+                }
                 const std::size_t job_words =
                     detail::cluster_scratch_words(job.uniforms.counts[0], job.uniforms.counts[1]);
                 std::copy_n(result.scratch.begin(), job_words,
@@ -5222,8 +5228,16 @@ private:
             for (std::uint32_t phase = 0; phase < 4; ++phase) {
                 const bool first = j == 0 && phase == 0;
                 const std::array<SDL_GPUStorageBufferReadWriteBinding, 2> rw{{
-                    {.buffer = cluster_scratch_.buffer, .cycle = first},
-                    {.buffer = cluster_indices_stage_, .cycle = first},
+                    {.buffer = cluster_scratch_.buffer,
+                     .cycle = first,
+                     .padding1 = 0,
+                     .padding2 = 0,
+                     .padding3 = 0},
+                    {.buffer = cluster_indices_stage_,
+                     .cycle = first,
+                     .padding1 = 0,
+                     .padding2 = 0,
+                     .padding3 = 0},
                 }};
                 SDL_GPUComputePass* pass =
                     SDL_BeginGPUComputePass(commands, nullptr, 0, rw.data(), 2);
@@ -10266,6 +10280,8 @@ private:
         cluster_scratch_words_ = 0;
         cluster_out_indices_ = 0;
         cluster_cull_ready_ = false;
+        traced_ = false;
+        path_traced_ = false;
         shadow_plan_.reset();
         radiance_prepared_ = false;
         radiance_draws_ = false;

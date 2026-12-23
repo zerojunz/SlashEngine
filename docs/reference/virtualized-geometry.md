@@ -72,10 +72,13 @@ their [LODs](scene-format.md#mesh-lods):
   and draws both the visible cut (camera passes) and the full cut (shadow passes) indirectly.
   Non-positive and subnormal floats for group error, projection `k`, scale, and threshold are
   treated identically across CPU and GPU using bit-level checks (flushed to zero, matching FTZ
-  hardware). On the software device (and for `frame.capture`), a bit-exact fixed-point CPU twin
-  produces the identical cut and culling decisions. OpenGL keeps the CPU cut path, and streaming
-  (which still selects on the CPU using floating-point projected error), CPU occlusion culling,
-  ray-traced frames, path-traced frames, and SDFGI fall back to the CPU cut path. Direct
+  hardware). On WebGPU builds without `TimedWaitAny` (standard non-Asyncify exports), pipeline
+  creation runs asynchronously and validates its shader module inside an error scope while frames
+  use the bit-exact fixed-point CPU twin fallback; once ready, subsequent frames dispatch the GPU
+  compute pipeline. On the software device (and for `frame.capture`), the bit-exact fixed-point
+  CPU twin produces the identical cut and culling decisions. OpenGL keeps the CPU cut path, and
+  streaming (which still selects on the CPU using floating-point projected error), CPU occlusion
+  culling, ray-traced frames, path-traced frames, and SDFGI fall back to the CPU cut path. Direct
   `RenderDevice::draw_cluster_mesh` calls on `GpuDevice` and `WebGpuDevice` reject frames with
   SDFGI, ray-traced effects, or path tracing enabled (`ErrorCode::InvalidArgument`) before
   recording any job.
@@ -91,10 +94,14 @@ their [LODs](scene-format.md#mesh-lods):
 - An orthogonal camera draws the surface's own triangles (selecting depth-0 clusters by passing
   a positive projection with a zero threshold).
 - Skinned and lightmapped surfaces draw as they are.
-- [`frame.capture`](commands.md#framecapture)'s `drawn` counts the clusters drawn as `clusters`,
-  and those the camera culled as `culled`. Live GPU compute draws do not stall for synchronous
-  readback of `Stats::clusters_drawn` / `Stats::clusters_culled`, so those counters remain zero
-  for GPU-dispatched cluster draws (CPU fallbacks and software frames report exact counts).
+- Per-view scene and `Canvas` counters (`clusters_drawn`, `clusters_culled`,
+  `cluster_triangles_drawn`) and [`frame.capture`](commands.md#framecapture)'s `drawn` counts
+  (`clusters`, `culled`) are reported by the CPU cut path and remain zero for GPU-dispatched
+  cluster draws (including when a GPU backend falls back internally to its CPU twin). Cumulative
+  `RenderDevice::Stats` counters (`clusters_drawn`, `clusters_culled`, and `triangles`, matching
+  the split visible + shadow draw convention) are populated on `SoftwareDevice` and when
+  `GpuDevice` or `WebGpuDevice` runs its CPU twin fallback, while live GPU compute dispatches omit
+  cluster and triangle totals to avoid synchronous GPU readbacks.
 
 ## Culling
 

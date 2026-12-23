@@ -659,6 +659,15 @@ public:
         while (!sdfgi_frames_.empty()) {
             forget_sdfgi_frames(sdfgi_frames_.back().first);
         }
+        if (cluster_cull_async_) {
+            cluster_cull_async_->alive = false;
+            if (cluster_cull_async_->pipeline != nullptr) {
+                wgpuComputePipelineRelease(std::exchange(cluster_cull_async_->pipeline, nullptr));
+            }
+            if (cluster_cull_async_->module != nullptr) {
+                wgpuShaderModuleRelease(std::exchange(cluster_cull_async_->module, nullptr));
+            }
+        }
         for (WGPUComputePipeline pipeline :
              {sdfgi_pipeline_, sdfgi_voxelize_pipeline_, skin_pipeline_, cull_pipeline_,
               cluster_cull_pipeline_, graph_pipeline_, grains_pipeline_}) {
@@ -3074,6 +3083,16 @@ private:
         bool write_cut = false;
     };
 
+    struct AsyncClusterPipeline {
+        bool alive = true;
+        bool module_checked = false;
+        bool pipeline_done = false;
+        bool failed = false;
+        WGPUShaderModule module = nullptr;
+        WGPUComputePipeline pipeline = nullptr;
+        std::string error;
+    };
+
     void release_cluster_mesh(WebGpuClusterMesh& mesh) {
         if (mesh.input_group != nullptr) {
             wgpuBindGroupRelease(mesh.input_group);
@@ -3477,6 +3496,57 @@ private:
         info.usage = usage;
         info.size = std::max<std::uint64_t>(size, 4);
         return wgpuDeviceCreateBuffer(device_, &info);
+    }
+
+    Result<WGPUBuffer> create_validated_buffer(WGPUBufferUsage usage, std::uint64_t size,
+                                               std::string_view label) {
+        if (!can_wait_) {
+            WGPUBuffer buffer = create_buffer(usage, size);
+            if (buffer == nullptr) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  std::string("allocating ") + std::string(label) + " failed");
+            }
+            return buffer;
+        }
+        wgpuDevicePushErrorScope(device_, WGPUErrorFilter_Validation);
+        wgpuDevicePushErrorScope(device_, WGPUErrorFilter_OutOfMemory);
+        WGPUBuffer buffer = create_buffer(usage, size);
+        const auto pop_one = [&]() {
+            struct Popped {
+                WGPUErrorType type = WGPUErrorType_Unknown;
+                std::string message;
+            } popped;
+            WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+            callback.mode = WGPUCallbackMode_WaitAnyOnly;
+            callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                                   WGPUStringView text, void* userdata, void* /*unused*/) {
+                auto* out = static_cast<Popped*>(userdata);
+                out->type =
+                    status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
+                out->message = view_string(text);
+            };
+            callback.userdata1 = &popped;
+            WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
+            wait.future = wgpuDevicePopErrorScope(device_, callback);
+            if (wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX) != WGPUWaitStatus_Success) {
+                return std::pair{false, std::string("waiting for WebGPU buffer validation failed")};
+            }
+            if (popped.type != WGPUErrorType_NoError) {
+                return std::pair{false, popped.message};
+            }
+            return std::pair{true, std::string{}};
+        };
+        const auto oom = pop_one();
+        const auto validation = pop_one();
+        if (buffer == nullptr || !oom.first || !validation.first) {
+            destroy_buffer(buffer);
+            std::string msg = validation.first ? oom.second : validation.second;
+            if (msg.empty()) {
+                msg = std::string("allocating ") + std::string(label) + " failed";
+            }
+            return make_error(ErrorCode::PlatformFailure, msg);
+        }
+        return buffer;
     }
 
     static void destroy_buffer(WGPUBuffer buffer) {
@@ -5330,13 +5400,20 @@ private:
         FogFrames* fog = scene.method == RenderMethod::ForwardPlus && uses_volumetric_fog(scene)
                              ? find_fog_frames(frame_.target)
                              : nullptr;
-        const bool instances_grew = prepare_cull(at, view_projection);
+        auto instances_grew = prepare_cull(at, view_projection);
+        if (!instances_grew) {
+            cluster_cull_error_ = instances_grew.error();
+            return at;
+        }
         prepare_cluster_cull(at);
+        if (cluster_cull_error_.has_value()) {
+            return at;
+        }
         if (scene.method == RenderMethod::ForwardPlus) {
             if (no_fog_ == nullptr) {
                 no_fog_ = create_buffer(WGPUBufferUsage_Storage, sizeof(Float4));
             }
-            upload_clusters(fog != nullptr ? fog->fog : no_fog_, instances_grew);
+            upload_clusters(fog != nullptr ? fog->fog : no_fog_, instances_grew.value());
             set_cluster_uniforms(*lights, clusters_, &decal_atlas_.atlas(), scene.decals.filter);
         }
         if (fog != nullptr) {
@@ -6183,19 +6260,20 @@ private:
         }
     }
 
-    bool reserve_storage(StorageBuffer& storage, std::uint64_t size, WGPUBufferUsage usage) {
+    Result<bool> reserve_storage(StorageBuffer& storage, std::uint64_t size, WGPUBufferUsage usage,
+                                 std::string_view label = "WebGPU storage buffer") {
         if (size <= storage.capacity && storage.buffer != nullptr) {
             return false;
         }
         const std::uint64_t next_capacity =
             std::max({size, std::min(storage.capacity * 2, std::uint64_t{kMaxStorageBytes}),
                       kMinVertexBytes});
-        WGPUBuffer next = create_buffer(usage, next_capacity);
-        if (next == nullptr) {
-            return false;
+        auto next = create_validated_buffer(usage, next_capacity, label);
+        if (!next) {
+            return next.error();
         }
         destroy_buffer(storage.buffer);
-        storage.buffer = next;
+        storage.buffer = next.value();
         storage.capacity = next_capacity;
         return true;
     }
@@ -6223,7 +6301,7 @@ private:
                                   std::as_bytes(surfaces.subspan(b, 1)));
     }
 
-    bool prepare_cull(MeshUniforms& at, const Mat4& view_projection) {
+    Result<bool> prepare_cull(MeshUniforms& at, const Mat4& view_projection) {
         at.order = mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), *frame_.scene,
                                    [&](std::size_t draw) { return mesh_batches_[draw].bounds; });
         std::vector<MeshSurfaceUniforms> surfaces;
@@ -6253,9 +6331,13 @@ private:
         bool grew = upload_storage(mesh_instances_, std::as_bytes(std::span(instances)));
         const std::uint64_t outputs =
             std::uint64_t{cull_output_words(draws, runs, draws)} * sizeof(std::uint32_t);
-        grew = reserve_storage(cull_outputs_, outputs,
-                               WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect) ||
-               grew;
+        auto outputs_grew = reserve_storage(cull_outputs_, outputs,
+                                            WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect,
+                                            "WebGPU cull output buffer");
+        if (!outputs_grew) {
+            return outputs_grew.error();
+        }
+        grew = outputs_grew.value() || grew;
         if (grew || mesh_instances_group_ == nullptr) {
             if (mesh_instances_group_ != nullptr) {
                 wgpuBindGroupRelease(mesh_instances_group_);
@@ -6289,26 +6371,39 @@ private:
         const std::uint64_t index_bytes =
             std::uint64_t{std::max<std::uint32_t>(cluster_out_indices_, 1U)} *
             sizeof(std::uint32_t);
-        (void)reserve_storage(cluster_scratch_, scratch_bytes,
-                              WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect |
-                                  WGPUBufferUsage_CopyDst);
-        (void)reserve_storage(cluster_indices_, index_bytes,
-                              WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst);
+        if (auto room = reserve_storage(cluster_scratch_, scratch_bytes,
+                                        WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect |
+                                            WGPUBufferUsage_CopyDst,
+                                        "WebGPU cluster scratch buffer");
+            !room) {
+            cluster_cull_error_ = room.error();
+            return;
+        }
+        if (auto room = reserve_storage(cluster_indices_, index_bytes,
+                                        WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst,
+                                        "WebGPU cluster index buffer");
+            !room) {
+            cluster_cull_error_ = room.error();
+            return;
+        }
         if (index_bytes > cluster_indices_stage_capacity_ || cluster_indices_stage_ == nullptr) {
             const std::uint64_t next_capacity = std::max(
                 {index_bytes,
                  std::min(cluster_indices_stage_capacity_ * 2, std::uint64_t{kMaxStorageBytes}),
                  kMinVertexBytes});
-            WGPUBuffer next =
-                create_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc, next_capacity);
-            if (next != nullptr) {
-                destroy_buffer(cluster_indices_stage_);
-                cluster_indices_stage_ = next;
-                cluster_indices_stage_capacity_ = next_capacity;
+            auto next = create_validated_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc,
+                                                next_capacity, "WebGPU cluster index stage buffer");
+            if (!next) {
+                cluster_cull_error_ = next.error();
+                return;
             }
+            destroy_buffer(cluster_indices_stage_);
+            cluster_indices_stage_ = next.value();
+            cluster_indices_stage_capacity_ = next_capacity;
         }
-        if (cluster_scratch_.buffer == nullptr || cluster_indices_.buffer == nullptr ||
-            cluster_indices_stage_ == nullptr) {
+        if (cluster_scratch_.buffer == nullptr || cluster_scratch_.capacity < scratch_bytes ||
+            cluster_indices_.buffer == nullptr || cluster_indices_.capacity < index_bytes ||
+            cluster_indices_stage_ == nullptr || cluster_indices_stage_capacity_ < index_bytes) {
             cluster_cull_error_ = make_error(ErrorCode::PlatformFailure,
                                              "allocating WebGPU cluster culling buffers failed");
             return;
@@ -6332,16 +6427,110 @@ private:
         }
         if (cluster_cull_pipeline_ == nullptr && !cluster_cull_pipeline_failed_) {
             if (!can_wait_) {
-                cluster_cull_pipeline_failed_ = true;
-                log::warn("cannot validate cluster cull pipeline on WebGPU; using the CPU twin");
+                if (!cluster_cull_async_) {
+                    cluster_cull_async_ = std::make_shared<AsyncClusterPipeline>();
+                    wgpuDevicePushErrorScope(device_, WGPUErrorFilter_Validation);
+                    WGPUShaderModule mod = create_module(joined(shaders::kClusterCullComputeWgsl));
+                    auto* pop_state =
+                        new std::shared_ptr<AsyncClusterPipeline>(cluster_cull_async_);
+                    WGPUPopErrorScopeCallbackInfo pop_cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+                    pop_cb.mode = WGPUCallbackMode_AllowSpontaneous;
+                    pop_cb.userdata1 = pop_state;
+                    pop_cb.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                                         WGPUStringView text, void* userdata1,
+                                         void* /*userdata2*/) {
+                        std::unique_ptr<std::shared_ptr<AsyncClusterPipeline>> holder(
+                            static_cast<std::shared_ptr<AsyncClusterPipeline>*>(userdata1));
+                        AsyncClusterPipeline& s = **holder;
+                        if (!s.alive) {
+                            return;
+                        }
+                        s.module_checked = true;
+                        if (status != WGPUPopErrorScopeStatus_Success ||
+                            type != WGPUErrorType_NoError) {
+                            s.failed = true;
+                            if (s.error.empty()) {
+                                s.error = view_string(text);
+                            }
+                            if (s.pipeline != nullptr) {
+                                wgpuComputePipelineRelease(std::exchange(s.pipeline, nullptr));
+                            }
+                        }
+                    };
+                    (void)wgpuDevicePopErrorScope(device_, pop_cb);
+                    if (mod == nullptr) {
+                        cluster_cull_async_->failed = true;
+                        cluster_cull_async_->pipeline_done = true;
+                        cluster_cull_pipeline_failed_ = true;
+                        log::warn(
+                            "creating WebGPU cluster cull shader module failed; using the CPU "
+                            "twin");
+                    } else {
+                        cluster_cull_async_->module = mod;
+                        WGPUComputePipelineDescriptor info = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+                        info.layout = pipeline_layouts_.at(kClusterCullLayout);
+                        info.compute.module = mod;
+                        info.compute.entryPoint = text_view("cs_main");
+                        auto* cb_state =
+                            new std::shared_ptr<AsyncClusterPipeline>(cluster_cull_async_);
+                        WGPUCreateComputePipelineAsyncCallbackInfo async_cb =
+                            WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+                        async_cb.mode = WGPUCallbackMode_AllowSpontaneous;
+                        async_cb.userdata1 = cb_state;
+                        async_cb.callback = [](WGPUCreatePipelineAsyncStatus status,
+                                               WGPUComputePipeline pipeline, WGPUStringView message,
+                                               void* userdata1, void* /*userdata2*/) {
+                            std::unique_ptr<std::shared_ptr<AsyncClusterPipeline>> holder(
+                                static_cast<std::shared_ptr<AsyncClusterPipeline>*>(userdata1));
+                            AsyncClusterPipeline& s = **holder;
+                            if (s.module != nullptr) {
+                                wgpuShaderModuleRelease(std::exchange(s.module, nullptr));
+                            }
+                            s.pipeline_done = true;
+                            if (!s.alive || s.failed ||
+                                status != WGPUCreatePipelineAsyncStatus_Success ||
+                                pipeline == nullptr) {
+                                if (pipeline != nullptr) {
+                                    wgpuComputePipelineRelease(pipeline);
+                                }
+                                if (s.alive && !s.failed) {
+                                    s.failed = true;
+                                    s.error = view_string(message);
+                                }
+                                return;
+                            }
+                            s.pipeline = pipeline;
+                        };
+                        (void)wgpuDeviceCreateComputePipelineAsync(device_, &info, async_cb);
+                    }
+                }
+                if (cluster_cull_async_) {
+                    if (cluster_cull_async_->failed) {
+                        if (cluster_cull_async_->pipeline != nullptr) {
+                            wgpuComputePipelineRelease(
+                                std::exchange(cluster_cull_async_->pipeline, nullptr));
+                        }
+                        cluster_cull_pipeline_failed_ = true;
+                        log::warn("culling clusters on WebGPU failed; using the CPU twin",
+                                  {{"error", cluster_cull_async_->error}});
+                    } else if (cluster_cull_async_->module_checked &&
+                               cluster_cull_async_->pipeline_done &&
+                               cluster_cull_async_->pipeline != nullptr) {
+                        cluster_cull_pipeline_ =
+                            std::exchange(cluster_cull_async_->pipeline, nullptr);
+                    }
+                }
             } else {
-                WGPUComputePipelineDescriptor info = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-                info.layout = pipeline_layouts_.at(kClusterCullLayout);
-                info.compute.module =
-                    module(kClusterCullModule, joined(shaders::kClusterCullComputeWgsl));
-                info.compute.entryPoint = text_view("cs_main");
                 wgpuDevicePushErrorScope(device_, WGPUErrorFilter_Validation);
-                WGPUComputePipeline created = wgpuDeviceCreateComputePipeline(device_, &info);
+                WGPUShaderModule mod = create_module(joined(shaders::kClusterCullComputeWgsl));
+                WGPUComputePipeline created = nullptr;
+                if (mod != nullptr) {
+                    WGPUComputePipelineDescriptor info = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+                    info.layout = pipeline_layouts_.at(kClusterCullLayout);
+                    info.compute.module = mod;
+                    info.compute.entryPoint = text_view("cs_main");
+                    created = wgpuDeviceCreateComputePipeline(device_, &info);
+                }
                 struct Popped {
                     WGPUErrorType type = WGPUErrorType_Unknown;
                     std::string message;
@@ -6359,12 +6548,16 @@ private:
                 WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
                 wait.future = wgpuDevicePopErrorScope(device_, callback);
                 const WGPUWaitStatus waited = wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX);
-                if (created != nullptr && waited == WGPUWaitStatus_Success &&
+                if (mod != nullptr && created != nullptr && waited == WGPUWaitStatus_Success &&
                     popped.type == WGPUErrorType_NoError) {
                     cluster_cull_pipeline_ = created;
+                    wgpuShaderModuleRelease(mod);
                 } else {
                     if (created != nullptr) {
                         wgpuComputePipelineRelease(created);
+                    }
+                    if (mod != nullptr) {
+                        wgpuShaderModuleRelease(mod);
                     }
                     cluster_cull_pipeline_failed_ = true;
                     log::warn("culling clusters on WebGPU failed; using the CPU twin",
@@ -6390,6 +6583,10 @@ private:
                                           job.fallback->source_indices, local_u);
                 stats_.clusters_drawn += result.clusters_drawn;
                 stats_.clusters_culled += result.clusters_culled;
+                stats_.triangles += result.vis_args[0] / 3U;
+                if (job.write_cut && result.clusters_culled > 0U) {
+                    stats_.triangles += result.cut_args[0] / 3U;
+                }
                 const std::size_t job_words =
                     detail::cluster_scratch_words(job.uniforms.counts[0], job.uniforms.counts[1]);
                 std::copy_n(result.scratch.begin(), job_words,
@@ -9157,6 +9354,7 @@ private:
         cluster_scratch_words_ = 0;
         cluster_out_indices_ = 0;
         cluster_cull_ready_ = false;
+        cluster_cull_error_.reset();
         shadow_plan_.reset();
         radiance_prepared_ = false;
         radiance_draws_ = false;
@@ -9187,6 +9385,7 @@ private:
         cluster_scratch_words_ = 0;
         cluster_out_indices_ = 0;
         cluster_cull_ready_ = false;
+        cluster_cull_error_.reset();
         shadow_plan_.reset();
         radiance_prepared_ = false;
         radiance_draws_ = false;
@@ -9626,6 +9825,7 @@ private:
     bool cluster_cull_ready_ = false;
     bool cluster_cull_pipeline_failed_ = false;
     std::optional<Error> cluster_cull_error_;
+    std::shared_ptr<AsyncClusterPipeline> cluster_cull_async_;
     WGPUComputePipeline cluster_cull_pipeline_ = nullptr;
     StorageBuffer cluster_scratch_;
     StorageBuffer cluster_indices_;

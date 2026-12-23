@@ -530,6 +530,7 @@ public:
             return checked.error();
         }
         SoftwareMesh mesh{.vertices = {vertices.begin(), vertices.end()},
+                          .shared_vertices = {},
                           .indices = {},
                           .ranges = {},
                           .bounds = detail::mesh_bounds(vertices),

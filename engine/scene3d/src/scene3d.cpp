@@ -5570,6 +5570,61 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
             pick_lods(f.place.apply(p.origin_offset),
                       render::probe_face_projection(size, offset, p.max_distance, 0), false,
                       static_cast<float>(settings.reflection_size), p.mesh_lod_threshold, false);
+            if (force_cpu_cuts) {
+                for (const Draw& draw : draws_) {
+                    if ((draw.layers & p.layer_filter) == 0 || draw.cut.empty()) {
+                        continue;
+                    }
+                    const auto cut_it = cuts_.find(draw.cut);
+                    if (cut_it == cuts_.end() || !cut_it->second.last_gpu_view.has_value()) {
+                        continue;
+                    }
+                    const auto cl_it = clustered_.find(cut_it->second.clustered);
+                    if (cl_it == clustered_.end() || cl_it->second.hierarchy == nullptr) {
+                        cut_it->second.last_gpu_view.reset();
+                        continue;
+                    }
+                    const render::ClusterDrawView last = *cut_it->second.last_gpu_view;
+                    const ClusterView sv{.camera = {last.camera[0], last.camera[1], last.camera[2]},
+                                         .projection = last.projection,
+                                         .height = last.height,
+                                         .near = last.near,
+                                         .threshold = last.threshold,
+                                         .scale = last.scale};
+                    std::vector<std::uint32_t> chosen =
+                        cl_it->second.streamer != nullptr
+                            ? cl_it->second.streamer->select(sv)
+                            : select_clusters(*cl_it->second.hierarchy, sv);
+                    if (cut_it->second.id == render::MeshId::None ||
+                        chosen != cut_it->second.clusters) {
+                        const std::vector<std::uint32_t> indices =
+                            cluster_indices(cl_it->second.active(), chosen);
+                        if (indices.empty()) {
+                            cut_it->second.clusters = std::move(chosen);
+                            cut_it->second.triangles = 0;
+                            cut_it->second.last_gpu_view.reset();
+                            continue;
+                        }
+                        Result<void> made;
+                        if (cut_it->second.id == render::MeshId::None) {
+                            auto created = device_->create_mesh(cl_it->second.vertices, indices);
+                            if (created) {
+                                cut_it->second.id = created.value();
+                            } else {
+                                made = created.error();
+                            }
+                        } else {
+                            made = device_->update_mesh_indices(cut_it->second.id, indices);
+                        }
+                        if (!made) {
+                            return made;
+                        }
+                        cut_it->second.clusters = std::move(chosen);
+                        cut_it->second.triangles = indices.size() / 3;
+                    }
+                    cut_it->second.last_gpu_view.reset();
+                }
+            }
             for (std::uint32_t face = 0; face < 6; ++face) {
                 scene.camera = render::probe_face_view(transform, offset, face);
                 scene.projection =
@@ -5613,56 +5668,6 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                                 }
                             }
                             if (force_cpu_cuts) {
-                                if (cut_it->second.last_gpu_view.has_value()) {
-                                    const auto cl_it = clustered_.find(cut_it->second.clustered);
-                                    if (cl_it != clustered_.end() &&
-                                        cl_it->second.hierarchy != nullptr) {
-                                        const render::ClusterDrawView last =
-                                            *cut_it->second.last_gpu_view;
-                                        const ClusterView sv{.camera = {last.camera[0],
-                                                                        last.camera[1],
-                                                                        last.camera[2]},
-                                                             .projection = last.projection,
-                                                             .height = last.height,
-                                                             .near = last.near,
-                                                             .threshold = last.threshold,
-                                                             .scale = last.scale};
-                                        std::vector<std::uint32_t> chosen =
-                                            cl_it->second.streamer != nullptr
-                                                ? cl_it->second.streamer->select(sv)
-                                                : select_clusters(*cl_it->second.hierarchy, sv);
-                                        if (cut_it->second.id == render::MeshId::None ||
-                                            chosen != cut_it->second.clusters) {
-                                            const std::vector<std::uint32_t> indices =
-                                                cluster_indices(cl_it->second.active(), chosen);
-                                            if (indices.empty()) {
-                                                cut_it->second.clusters = std::move(chosen);
-                                                cut_it->second.triangles = 0;
-                                            } else {
-                                                Result<void> made;
-                                                if (cut_it->second.id == render::MeshId::None) {
-                                                    auto created = device_->create_mesh(
-                                                        cl_it->second.vertices, indices);
-                                                    if (created) {
-                                                        cut_it->second.id = created.value();
-                                                    } else {
-                                                        made = created.error();
-                                                    }
-                                                } else {
-                                                    made = device_->update_mesh_indices(
-                                                        cut_it->second.id, indices);
-                                                }
-                                                if (!made) {
-                                                    (void)device_->end_frame();
-                                                    return made;
-                                                }
-                                                cut_it->second.clusters = std::move(chosen);
-                                                cut_it->second.triangles = indices.size() / 3;
-                                            }
-                                        }
-                                    }
-                                    cut_it->second.last_gpu_view.reset();
-                                }
                                 if (cut_it->second.id != render::MeshId::None &&
                                     cut_it->second.triangles > 0) {
                                     drawn = device_->draw_mesh(cut_it->second.id, draw.transform,
@@ -5672,11 +5677,8 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                                         (void)device_->end_frame();
                                         return drawn;
                                     }
-                                    continue;
                                 }
-                                if (draw.mesh == render::MeshId::None) {
-                                    continue;
-                                }
+                                continue;
                             }
                         }
                     }
