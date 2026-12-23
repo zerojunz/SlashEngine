@@ -2123,8 +2123,8 @@ private:
         const MeshShader* game = nullptr;
         bool equal = false;
         float hash_scale = 0.0F;
-        std::span<DepthTie> ties{};
-        DepthTie draw_tie{};
+        std::span<DepthTie> ties{}; // NOLINT(readability-redundant-member-init)
+        DepthTie draw_tie{};        // NOLINT(readability-redundant-member-init)
     };
 
     struct MeshFragment {
@@ -2489,6 +2489,9 @@ private:
                 forget(hzb_histories_, frame_.target);
             } else {
                 hzb_hist = &this->hzb_history(frame_.target, target.width(), target.height());
+                if (scene.reset_hzb_history) {
+                    hzb_hist->primed = false;
+                }
             }
         }
         std::vector<std::pair<std::uint64_t, detail::MeshDraw>> expanded_draws;
@@ -2561,20 +2564,19 @@ private:
                         ? cluster_slice_tri_ranks(cut_counts, vis_counts, vis_offsets,
                                                   culled.vis_args[0], capacity)
                         : std::vector<std::uint32_t>{};
-                expanded_draws.push_back(
-                    {job.ordinal,
-                     make_cluster_draw(
-                         data, culled.out_indices, vis_base, culled.vis_args[0], job,
-                         (any_culled && job.shadows == ShadowCasting::On) ? ShadowCasting::Off
-                                                                          : job.shadows,
-                         vis_id, static_cast<std::uint32_t>(vis_id), std::move(ranks))});
+                expanded_draws.emplace_back(
+                    job.ordinal,
+                    make_cluster_draw(
+                        data, culled.out_indices, vis_base, culled.vis_args[0], job,
+                        (any_culled && job.shadows == ShadowCasting::On) ? ShadowCasting::Off
+                                                                         : job.shadows,
+                        vis_id, static_cast<std::uint32_t>(vis_id), std::move(ranks)));
             }
             if (any_culled && job.shadows == ShadowCasting::On && culled.cut_args[0] > 0U) {
                 const auto cut_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
-                expanded_draws.push_back(
-                    {job.ordinal,
-                     make_cluster_draw(data, culled.out_indices, 0U, culled.cut_args[0], job,
-                                       ShadowCasting::ShadowsOnly, cut_id)});
+                expanded_draws.emplace_back(
+                    job.ordinal, make_cluster_draw(data, culled.out_indices, 0U, culled.cut_args[0],
+                                                   job, ShadowCasting::ShadowsOnly, cut_id));
             }
             if (use_prev_hzb && culled.clusters_pending > 0U) {
                 job.vis2_mesh_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
@@ -2897,23 +2899,44 @@ private:
                 if (res.vis2_args[0] > 0U) {
                     const std::uint32_t cut_counts_at =
                         detail::cluster_cut_counts_at(0U, data.group_count);
-                    const std::uint32_t vis_counts_at =
-                        detail::cluster_vis_counts_at(0U, data.group_count, data.cluster_count);
-                    const std::uint32_t vis_offsets_at =
-                        detail::cluster_vis_offsets_at(0U, data.group_count, data.cluster_count);
+                    const std::uint32_t pass2_flags_at =
+                        detail::cluster_pass2_flags_at(0U, data.group_count, data.cluster_count);
                     const auto cut_counts = std::span<const std::uint32_t>(job.scratch)
                                                 .subspan(cut_counts_at, data.cluster_count);
-                    const auto vis2_counts = std::span<const std::uint32_t>(job.scratch)
-                                                 .subspan(vis_counts_at, data.cluster_count);
-                    const auto vis2_offsets = std::span<const std::uint32_t>(job.scratch)
-                                                  .subspan(vis_offsets_at, data.cluster_count);
-                    std::vector<std::uint32_t> ranks = cluster_slice_tri_ranks(
-                        cut_counts, vis2_counts, vis2_offsets, res.vis2_args[0], capacity);
+                    std::vector<std::uint32_t> rescued_indices;
+                    std::vector<std::uint32_t> rescued_ranks;
+                    rescued_indices.reserve(res.vis2_args[0]);
+                    rescued_ranks.reserve(res.vis2_args[0] / 3U);
+                    std::uint32_t cut_tri_base = 0U;
+                    for (std::uint32_t c = 0U; c < data.cluster_count; ++c) {
+                        const std::uint32_t cut_tris = cut_counts[c] / 3U;
+                        if (job.scratch[pass2_flags_at + c] != 0U) {
+                            const std::size_t at = std::size_t{c} * detail::kClusterDescWords;
+                            const std::uint32_t first = data.clusters[at + 0U];
+                            const std::uint32_t count = data.clusters[at + 1U];
+                            const std::uint32_t tri_count = count / 3U;
+                            if (rescued_indices.size() >= capacity) {
+                                break;
+                            }
+                            const std::uint32_t limit = std::min(
+                                count,
+                                capacity - static_cast<std::uint32_t>(rescued_indices.size()));
+                            for (std::uint32_t k = 0U; k < limit; ++k) {
+                                rescued_indices.push_back(data.indices[std::size_t{first} + k]);
+                            }
+                            const std::uint32_t kept_tris = std::min(tri_count, limit / 3U);
+                            for (std::uint32_t t = 0U; t < kept_tris; ++t) {
+                                rescued_ranks.push_back(cut_tri_base + t);
+                            }
+                        }
+                        cut_tri_base += cut_tris;
+                    }
                     const std::size_t draw_index = mesh_draws_.size();
                     mesh_draws_.push_back(make_cluster_draw(
-                        data, job.out_indices, job.vis2_base, res.vis2_args[0], job,
-                        ShadowCasting::Off, job.vis2_mesh_id,
-                        static_cast<std::uint32_t>(job.vis_mesh_id), std::move(ranks)));
+                        data, rescued_indices, 0U,
+                        static_cast<std::uint32_t>(rescued_indices.size()), job, ShadowCasting::Off,
+                        job.vis2_mesh_id, static_cast<std::uint32_t>(job.vis_mesh_id),
+                        std::move(rescued_ranks)));
                     mesh_draw_ordinals_.push_back(job.ordinal);
                     drawn.push_back(draw_index);
                 }
@@ -2939,46 +2962,14 @@ private:
                 const auto vis2_it = frame_cluster_meshes_.find(job.vis2_mesh_id);
                 if (vis_it != frame_cluster_meshes_.end() &&
                     vis2_it != frame_cluster_meshes_.end()) {
+                    const std::uint32_t vis_args_at = detail::cluster_vis_args_at(0U);
+                    const std::uint32_t drawn_vis = job.scratch[vis_args_at];
+                    const std::uint32_t vis_base = job.uniforms.bases[1];
                     SoftwareMesh& vis_mesh = vis_it->second;
-                    const SoftwareMesh& vis2_mesh = vis2_it->second;
-                    const std::size_t na = vis_mesh.indices.size() / 3U;
-                    const std::size_t nb = vis2_mesh.indices.size() / 3U;
-                    std::vector<std::uint32_t> merged_indices;
-                    merged_indices.reserve(vis_mesh.indices.size() + vis2_mesh.indices.size());
-                    std::size_t a = 0U;
-                    std::size_t b = 0U;
-                    while (a < na && b < nb) {
-                        const std::uint32_t ra = a < vis_mesh.tri_ranks.size()
-                                                     ? vis_mesh.tri_ranks[a]
-                                                     : static_cast<std::uint32_t>(a);
-                        const std::uint32_t rb = b < vis2_mesh.tri_ranks.size()
-                                                     ? vis2_mesh.tri_ranks[b]
-                                                     : static_cast<std::uint32_t>(b);
-                        if (ra <= rb) {
-                            merged_indices.push_back(vis_mesh.indices[a * 3U]);
-                            merged_indices.push_back(vis_mesh.indices[(a * 3U) + 1U]);
-                            merged_indices.push_back(vis_mesh.indices[(a * 3U) + 2U]);
-                            ++a;
-                        } else {
-                            merged_indices.push_back(vis2_mesh.indices[b * 3U]);
-                            merged_indices.push_back(vis2_mesh.indices[(b * 3U) + 1U]);
-                            merged_indices.push_back(vis2_mesh.indices[(b * 3U) + 2U]);
-                            ++b;
-                        }
-                    }
-                    while (a < na) {
-                        merged_indices.push_back(vis_mesh.indices[a * 3U]);
-                        merged_indices.push_back(vis_mesh.indices[(a * 3U) + 1U]);
-                        merged_indices.push_back(vis_mesh.indices[(a * 3U) + 2U]);
-                        ++a;
-                    }
-                    while (b < nb) {
-                        merged_indices.push_back(vis2_mesh.indices[b * 3U]);
-                        merged_indices.push_back(vis2_mesh.indices[(b * 3U) + 1U]);
-                        merged_indices.push_back(vis2_mesh.indices[(b * 3U) + 2U]);
-                        ++b;
-                    }
-                    vis_mesh.indices = std::move(merged_indices);
+                    vis_mesh.indices.assign(
+                        job.out_indices.begin() + static_cast<std::ptrdiff_t>(vis_base),
+                        job.out_indices.begin() + static_cast<std::ptrdiff_t>(vis_base) +
+                            static_cast<std::ptrdiff_t>(drawn_vis));
                     vis_mesh.ranges = {
                         {.first = 0U,
                          .count = static_cast<std::uint32_t>(vis_mesh.indices.size())}};
@@ -3003,7 +2994,7 @@ private:
                 kept_ordinals.reserve(mesh_draw_ordinals_.size());
                 for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
                     if (!drop[i]) {
-                        kept_draws.push_back(std::move(mesh_draws_[i]));
+                        kept_draws.push_back(mesh_draws_[i]);
                         kept_ordinals.push_back(mesh_draw_ordinals_[i]);
                     }
                 }
@@ -3695,10 +3686,10 @@ private:
         std::vector<std::pair<std::uint64_t, detail::MeshDraw>> merged;
         merged.reserve(mesh_draws_.size() + expanded_draws.size());
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
-            merged.emplace_back(mesh_draw_ordinals_[i], std::move(mesh_draws_[i]));
+            merged.emplace_back(mesh_draw_ordinals_[i], mesh_draws_[i]);
         }
         for (auto& entry : expanded_draws) {
-            merged.push_back(std::move(entry));
+            merged.push_back(entry);
         }
         std::stable_sort(merged.begin(), merged.end(),
                          [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -3708,7 +3699,7 @@ private:
         mesh_draw_ordinals_.reserve(merged.size());
         for (auto& [ordinal, draw] : merged) {
             mesh_draw_ordinals_.push_back(ordinal);
-            mesh_draws_.push_back(std::move(draw));
+            mesh_draws_.push_back(draw);
         }
     }
 
@@ -3746,20 +3737,19 @@ private:
             const bool any_culled = culled.clusters_culled > 0U;
             if (culled.vis_args[0] > 0U) {
                 const auto vis_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
-                expanded.push_back(
-                    {job.ordinal,
-                     make_cluster_draw(data, culled.out_indices, vis_base, culled.vis_args[0], job,
-                                       (any_culled && job.shadows == ShadowCasting::On)
-                                           ? ShadowCasting::Off
-                                           : job.shadows,
-                                       vis_id)});
+                expanded.emplace_back(
+                    job.ordinal,
+                    make_cluster_draw(data, culled.out_indices, vis_base, culled.vis_args[0], job,
+                                      (any_culled && job.shadows == ShadowCasting::On)
+                                          ? ShadowCasting::Off
+                                          : job.shadows,
+                                      vis_id));
             }
             if (any_culled && job.shadows == ShadowCasting::On && culled.cut_args[0] > 0U) {
                 const auto cut_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
-                expanded.push_back(
-                    {job.ordinal,
-                     make_cluster_draw(data, culled.out_indices, 0U, culled.cut_args[0], job,
-                                       ShadowCasting::ShadowsOnly, cut_id)});
+                expanded.emplace_back(
+                    job.ordinal, make_cluster_draw(data, culled.out_indices, 0U, culled.cut_args[0],
+                                                   job, ShadowCasting::ShadowsOnly, cut_id));
             }
         }
         merge_expanded_draws(expanded);

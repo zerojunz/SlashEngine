@@ -2986,8 +2986,7 @@ public:
         const auto max_words = static_cast<std::uint64_t>(kMaxStorageBytes / sizeof(std::uint32_t));
         const std::uint64_t new_scratch_words =
             static_cast<std::uint64_t>(cluster_scratch_words_) + scratch_words;
-        const std::uint64_t index_multiplier =
-            (want_cut ? 1ULL : 0ULL) + 1ULL + (hzb_eligible ? 1ULL : 0ULL);
+        const std::uint64_t index_multiplier = (want_cut ? 1ULL : 0ULL) + 1ULL;
         const std::uint64_t index_slots = index_multiplier * data.total_cluster_indices;
         const std::uint64_t new_out_indices =
             static_cast<std::uint64_t>(cluster_out_indices_) + index_slots;
@@ -3062,8 +3061,7 @@ public:
         const std::uint32_t cut_index_base = cluster_out_indices_;
         const std::uint32_t vis_index_base =
             want_cut ? (cluster_out_indices_ + data.total_cluster_indices) : cluster_out_indices_;
-        const std::uint32_t vis2_index_base =
-            hzb_eligible ? (vis_index_base + data.total_cluster_indices) : 0U;
+        const std::uint32_t vis2_index_base = 0U;
         const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
         ClusterCullJob job{
             .groups_buf = data.groups_buf,
@@ -5618,7 +5616,7 @@ private:
                 continue;
             }
             const auto byte_offset =
-                static_cast<std::uint32_t>(job.vis2_index_base * sizeof(std::uint32_t));
+                static_cast<std::uint32_t>(job.vis_index_base * sizeof(std::uint32_t));
             const auto byte_size =
                 static_cast<std::uint32_t>(job.out_index_capacity * sizeof(std::uint32_t));
             const SDL_GPUBufferLocation src{.buffer = cluster_indices_stage_,
@@ -5796,6 +5794,9 @@ private:
                 forget_hzb_history(frame_.target);
             } else {
                 hzb = prepare_hzb_history(frame_.target, scene_width_, scene_height_);
+                if (hzb != nullptr && scene.reset_hzb_history) {
+                    hzb->primed = false;
+                }
             }
         }
         if (plan != nullptr) {
@@ -5886,19 +5887,9 @@ private:
             set_volumetric_fog(*lights, scene, fog->size);
             draw_volumetric_fog(commands, scene, *lights, *plan, *fog);
         }
-        enum class Draws : std::uint8_t {
-            Prepass,
-            PrepassPass2,
-            All,
-            Opaque,
-            ClusterPass2,
-            Blended,
-            Subsurface,
-            MeshBlend
-        };
+        enum class Draws : std::uint8_t { Prepass, All, Opaque, Blended, Subsurface, MeshBlend };
         const auto draw_batches = [&](SDL_GPURenderPass* pass, Draws draws) {
-            const bool prepass = draws == Draws::Prepass || draws == Draws::PrepassPass2;
-            const bool pass2_only = draws == Draws::PrepassPass2 || draws == Draws::ClusterPass2;
+            const bool prepass = draws == Draws::Prepass;
             const bool slots = draws == Draws::MeshBlend;
             SDL_PushGPUVertexUniformData(commands, 0, &camera,
                                          static_cast<std::uint32_t>(sizeof(camera)));
@@ -5925,8 +5916,6 @@ private:
                 const bool clustered_draw = batch.cluster_job != kNoClusterJob;
                 if (draw.shadows == ShadowCasting::ShadowsOnly || pipeline == nullptr ||
                     (clustered_draw && !cluster_cull_ready_) ||
-                    (pass2_only && (!clustered_draw || blended ||
-                                    !cluster_jobs_[batch.cluster_job].hzb_pass2_ran)) ||
                     (draws == Draws::Opaque && blended) || (draws == Draws::Blended && !blended)) {
                     continue;
                 }
@@ -5988,17 +5977,8 @@ private:
                                             static_cast<std::uint32_t>(bound_samplers));
                 if (clustered_draw) {
                     const ClusterCullJob& job = cluster_jobs_[batch.cluster_job];
-                    if (pass2_only) {
-                        SDL_DrawGPUIndexedPrimitivesIndirect(pass, cluster_scratch_.buffer,
-                                                             job.vis2_args_byte_offset, 1);
-                    } else {
-                        SDL_DrawGPUIndexedPrimitivesIndirect(pass, cluster_scratch_.buffer,
-                                                             job.vis_args_byte_offset, 1);
-                        if (!prepass && hzb_committed && job.hzb_pass2_ran) {
-                            SDL_DrawGPUIndexedPrimitivesIndirect(pass, cluster_scratch_.buffer,
-                                                                 job.vis2_args_byte_offset, 1);
-                        }
-                    }
+                    SDL_DrawGPUIndexedPrimitivesIndirect(pass, cluster_scratch_.buffer,
+                                                         job.vis_args_byte_offset, 1);
                 } else {
                     SDL_DrawGPUIndexedPrimitivesIndirect(
                         pass, cull_outputs_.buffer,
@@ -6039,22 +6019,12 @@ private:
             if (hzb != nullptr && cluster_cull_pipeline_ != nullptr && !hzb_committed) {
                 if (any_pass2_ran) {
                     run_cluster_cull_pass2(commands, *hzb, prepass_.depth, camera.view_projection);
-                    SDL_GPUColorTargetInfo load_normals = normals;
-                    load_normals.load_op = SDL_GPU_LOADOP_LOAD;
-                    load_normals.cycle = false;
-                    std::array<SDL_GPUColorTargetInfo, 2> load_targets{load_normals, targets[1]};
-                    if (motion) {
-                        load_targets[1].load_op = SDL_GPU_LOADOP_LOAD;
-                        load_targets[1].cycle = false;
-                    }
-                    SDL_GPUDepthStencilTargetInfo load_depth = prepass_depth;
-                    load_depth.load_op = SDL_GPU_LOADOP_LOAD;
-                    load_depth.store_op = SDL_GPU_STOREOP_STORE;
-                    load_depth.cycle = false;
-                    SDL_GPURenderPass* pass2 = SDL_BeginGPURenderPass(commands, load_targets.data(),
-                                                                      motion ? 2 : 1, &load_depth);
-                    draw_batches(pass2, Draws::PrepassPass2);
-                    SDL_EndGPURenderPass(pass2);
+                    const SDL_GPUDepthStencilTargetInfo replay_depth =
+                        shadow_target(prepass_.depth);
+                    SDL_GPURenderPass* replay = SDL_BeginGPURenderPass(
+                        commands, targets.data(), motion ? 2 : 1, &replay_depth);
+                    draw_batches(replay, Draws::Prepass);
+                    SDL_EndGPURenderPass(replay);
                 }
                 commit_hzb(commands, *hzb, prepass_.depth, camera.view_projection, !any_pass2_ran);
                 hzb_committed = true;
@@ -6138,6 +6108,26 @@ private:
             depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
             depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
             depth.cycle = true;
+            const auto bind_storage = [&](SDL_GPURenderPass* to) {
+                if (clustered) {
+                    const std::array storage{
+                        cluster_lights_.buffer,     cluster_cells_.buffer,
+                        probe_buffer_.buffer,       decal_buffer_.buffer,
+                        decal_atlas_buffer_.buffer, fog != nullptr ? fog->fog : no_fog_};
+                    SDL_BindGPUFragmentStorageBuffers(to, 0, storage.data(),
+                                                      static_cast<std::uint32_t>(storage.size()));
+                }
+            };
+            if (need_hzb_split && any_pass2_ran) {
+                SDL_GPUColorTargetInfo pass1_color = color;
+                pass1_color.cycle = true;
+                SDL_GPURenderPass* pass1 =
+                    SDL_BeginGPURenderPass(commands, &pass1_color, 1, &depth);
+                bind_storage(pass1);
+                draw_batches(pass1, Draws::Opaque);
+                SDL_EndGPURenderPass(pass1);
+                run_cluster_cull_pass2(commands, *hzb, depth_, camera.view_projection);
+            }
             SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &color, 1, &depth);
             if (sky_draws(scene)) {
                 const SDL_GPUTextureFormat format = world_format(scene, frame_format_);
@@ -6171,16 +6161,6 @@ private:
                 }
                 return;
             }
-            const auto bind_storage = [&](SDL_GPURenderPass* to) {
-                if (clustered) {
-                    const std::array storage{
-                        cluster_lights_.buffer,     cluster_cells_.buffer,
-                        probe_buffer_.buffer,       decal_buffer_.buffer,
-                        decal_atlas_buffer_.buffer, fog != nullptr ? fog->fog : no_fog_};
-                    SDL_BindGPUFragmentStorageBuffers(to, 0, storage.data(),
-                                                      static_cast<std::uint32_t>(storage.size()));
-                }
-            };
             bind_storage(pass);
             if (!subsurface && !effect && !blending && !need_hzb_split) {
                 draw_batches(pass, Draws::All);
@@ -6202,15 +6182,6 @@ private:
             draw_batches(pass, Draws::Opaque);
             SDL_EndGPURenderPass(pass);
             if (need_hzb_split) {
-                if (any_pass2_ran) {
-                    run_cluster_cull_pass2(commands, *hzb, depth_, camera.view_projection);
-                    color.load_op = SDL_GPU_LOADOP_LOAD;
-                    color.cycle = false;
-                    pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
-                    bind_storage(pass);
-                    draw_batches(pass, Draws::ClusterPass2);
-                    SDL_EndGPURenderPass(pass);
-                }
                 commit_hzb(commands, *hzb, depth_, camera.view_projection, !any_pass2_ran);
                 hzb_committed = true;
             }

@@ -5122,6 +5122,7 @@ Renderer::prepare(const world::World& world, float width, float height, double i
             drawn.emplace(key, draw.transform);
         }
     }
+    frame.scene.reset_hzb_history = drawn_origin_ != render_origin_;
     drawn_ = std::move(drawn);
     drawn_origin_ = render_origin_;
     const double step = moving && drawn_time_ && *drawn_time_ <= time ? time - *drawn_time_ : 0.0;

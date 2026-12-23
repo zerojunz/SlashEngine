@@ -224,8 +224,8 @@ std::vector<float> make_pattern_depth(std::uint32_t w, std::uint32_t h) {
 }
 
 TEST_CASE("HZB pyramid construction uses conservative reverse-Z min on even and odd sizes") {
-    for (const auto [w, h] : {std::pair{8U, 8U}, std::pair{16U, 12U}, std::pair{7U, 5U},
-                              std::pair{9U, 9U}, std::pair{65U, 49U}}) {
+    for (const auto& [w, h] : {std::pair{8U, 8U}, std::pair{16U, 12U}, std::pair{7U, 5U},
+                               std::pair{9U, 9U}, std::pair{65U, 49U}}) {
         CAPTURE(w);
         CAPTURE(h);
         std::vector<float> depth = make_pattern_depth(w, h);
@@ -1776,5 +1776,350 @@ TEST_CASE("Two-pass HZB handles resize and probe capture isolation across backen
         device->destroy_texture(t_ref);
         device->destroy_cluster_mesh(back_made.value());
         device->destroy_mesh(wall_made.value());
+    }
+}
+
+TEST_CASE("Two-pass HZB preserves opaque depth ties across backends") {
+    struct TwoClusterCoplanarMesh {
+        std::vector<render::Vertex3D> vertices;
+        std::vector<std::uint32_t> indices{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+        std::vector<render::ClusterGroupDesc> groups;
+        std::vector<render::ClusterDesc> clusters;
+
+        TwoClusterCoplanarMesh() {
+            const float r0 = std::sqrt(2.0F);
+            const float r1 = std::sqrt((2.3F * 2.3F) + (2.3F * 2.3F));
+            vertices = {
+                {.position = {-1.0F, -1.0F, 0.0F},
+                 .normal = {0.0F, 0.0F, 1.0F},
+                 .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                 .uv = {0.0F, 0.0F},
+                 .rgba = {255, 0, 0, 255}},
+                {.position = {1.0F, -1.0F, 0.0F},
+                 .normal = {0.0F, 0.0F, 1.0F},
+                 .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                 .uv = {1.0F, 0.0F},
+                 .rgba = {255, 0, 0, 255}},
+                {.position = {1.0F, 1.0F, 0.0F},
+                 .normal = {0.0F, 0.0F, 1.0F},
+                 .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                 .uv = {1.0F, 1.0F},
+                 .rgba = {255, 0, 0, 255}},
+                {.position = {-1.0F, 1.0F, 0.0F},
+                 .normal = {0.0F, 0.0F, 1.0F},
+                 .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                 .uv = {0.0F, 1.0F},
+                 .rgba = {255, 0, 0, 255}},
+                {.position = {-2.3F, -2.3F, 0.0F},
+                 .normal = {0.8F, 0.0F, 0.6F},
+                 .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                 .uv = {0.0F, 0.0F},
+                 .rgba = {0, 0, 255, 255}},
+                {.position = {2.3F, -2.3F, 0.0F},
+                 .normal = {0.8F, 0.0F, 0.6F},
+                 .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                 .uv = {1.0F, 0.0F},
+                 .rgba = {0, 0, 255, 255}},
+                {.position = {2.3F, 2.3F, 0.0F},
+                 .normal = {0.8F, 0.0F, 0.6F},
+                 .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                 .uv = {1.0F, 1.0F},
+                 .rgba = {0, 0, 255, 255}},
+                {.position = {-2.3F, 2.3F, 0.0F},
+                 .normal = {0.8F, 0.0F, 0.6F},
+                 .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                 .uv = {0.0F, 1.0F},
+                 .rgba = {0, 0, 255, 255}},
+            };
+            groups = {{.center = {0.0F, 0.0F, 0.0F},
+                       .radius = r1,
+                       .error = std::numeric_limits<float>::max()}};
+            clusters = {{.first_index = 0,
+                         .index_count = 6,
+                         .center = {0.0F, 0.0F, 0.0F},
+                         .radius = r0,
+                         .cone_apex = {0.0F, 0.0F, 0.0F},
+                         .cone_axis = {0.0F, 0.0F, -1.0F},
+                         .cone_cutoff = 1.0F,
+                         .refined = -1,
+                         .group = 0},
+                        {.first_index = 6,
+                         .index_count = 6,
+                         .center = {0.0F, 0.0F, 0.0F},
+                         .radius = r1,
+                         .cone_apex = {0.0F, 0.0F, 0.0F},
+                         .cone_axis = {0.0F, 0.0F, -1.0F},
+                         .cone_cutoff = 1.0F,
+                         .refined = -1,
+                         .group = 0}};
+        }
+
+        [[nodiscard]] render::ClusterMeshDesc desc() const {
+            return {
+                .vertices = vertices, .indices = indices, .groups = groups, .clusters = clusters};
+        }
+    };
+
+    const QuadClusterMesh wall_src(6.0F, 6.0F);
+    const QuadClusterMesh quad_src(1.0F, 1.0F);
+    const TwoClusterCoplanarMesh split_src;
+    const render::Material3D wall_mat = solid_material({0.2F, 0.2F, 0.2F, 1.0F});
+    const render::Material3D red = solid_material({1.0F, 0.0F, 0.0F, 1.0F});
+    const render::Material3D blue = solid_material({0.0F, 0.0F, 1.0F, 1.0F});
+    render::Material3D split_mat = solid_material({1.0F, 1.0F, 1.0F, 1.0F});
+    split_mat.vertex_color_use_as_albedo = true;
+    const std::size_t center = ((std::size_t{24} * 65U) + 32U) * 4U;
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto wall = device->create_mesh(wall_src.vertices, wall_src.indices);
+        auto red_cluster = device->create_cluster_mesh(quad_src.desc());
+        auto blue_cluster = device->create_cluster_mesh(quad_src.desc());
+        auto split_cluster = device->create_cluster_mesh(split_src.desc());
+        REQUIRE(wall.ok());
+        REQUIRE(red_cluster.ok());
+        REQUIRE(blue_cluster.ok());
+        REQUIRE(split_cluster.ok());
+
+        for (const bool use_taa : {false, true}) {
+            CAPTURE(use_taa);
+            render::Scene3D scene = base_scene();
+            scene.use_taa = use_taa;
+
+            const auto run_two_jobs = [&](bool culling) {
+                const render::TextureId target = make_target(*device, 65, 49);
+                REQUIRE(
+                    device
+                        ->begin_frame(
+                            {.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                        .ok());
+                REQUIRE(
+                    device->draw_mesh(wall.value(), translation_mat(0.0F, 0.0F, -2.0F), wall_mat)
+                        .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(red_cluster.value(),
+                                                translation_mat(0.0F, 0.0F, -5.0F), red,
+                                                default_view(49, culling))
+                            .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(blue_cluster.value(),
+                                                translation_mat(20.0F, 0.0F, -5.0F), blue,
+                                                default_view(49, culling))
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+
+                REQUIRE(
+                    device
+                        ->begin_frame(
+                            {.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                        .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(
+                                red_cluster.value(), translation_mat(0.0F, 0.0F, -5.0F), red,
+                                default_view(49, culling), 1U, render::ShadowCasting::On,
+                                translation_mat(0.0F, 0.0F, -5.0F))
+                            .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(
+                                blue_cluster.value(), translation_mat(0.0F, 0.0F, -5.0F), blue,
+                                default_view(49, culling), 1U, render::ShadowCasting::On,
+                                translation_mat(20.0F, 0.0F, -5.0F))
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                const render::Image out = read_target(*device, target);
+                device->destroy_texture(target);
+                return out;
+            };
+
+            const render::Image two_hzb = run_two_jobs(true);
+            const render::Image two_ref = run_two_jobs(false);
+            CHECK(two_hzb.pixels[center] > two_hzb.pixels[center + 2U]);
+            CHECK(pixel_diffs_within(two_hzb, two_ref, 0) == 0U);
+
+            const auto run_single_split = [&](bool culling) {
+                const render::TextureId target = make_target(*device, 65, 49);
+                REQUIRE(
+                    device
+                        ->begin_frame(
+                            {.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                        .ok());
+                REQUIRE(
+                    device->draw_mesh(wall.value(), translation_mat(0.0F, 0.0F, -2.0F), wall_mat)
+                        .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(split_cluster.value(),
+                                                translation_mat(0.0F, 0.0F, -5.0F), split_mat,
+                                                default_view(49, culling), 1U,
+                                                render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+
+                REQUIRE(
+                    device
+                        ->begin_frame(
+                            {.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                        .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(
+                                split_cluster.value(), translation_mat(0.0F, 0.0F, -5.0F),
+                                split_mat, default_view(49, culling), 1U,
+                                render::ShadowCasting::Off, translation_mat(0.0F, 0.0F, -5.0F))
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                const render::Image out = read_target(*device, target);
+                device->destroy_texture(target);
+                return out;
+            };
+
+            const render::Image split_hzb = run_single_split(true);
+            const render::Image split_ref = run_single_split(false);
+            CHECK(split_hzb.pixels[center] > split_hzb.pixels[center + 2U]);
+            CHECK(pixel_diffs_within(split_hzb, split_ref, 0) == 0U);
+        }
+
+        device->destroy_cluster_mesh(split_cluster.value());
+        device->destroy_cluster_mesh(blue_cluster.value());
+        device->destroy_cluster_mesh(red_cluster.value());
+        device->destroy_mesh(wall.value());
+    }
+}
+
+TEST_CASE("HZB two-pass preserves single-pass 12-draw cluster index budget") {
+    constexpr std::uint32_t kClusters = 2560U;
+    constexpr std::uint32_t kIndicesPerCluster = 384U;
+    std::vector<render::Vertex3D> vertices{
+        {.position = {0.0F, 0.0F, 0.0F},
+         .normal = {0.0F, 0.0F, 1.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {0.0F, 0.0F}},
+        {.position = {0.01F, 0.0F, 0.0F},
+         .normal = {0.0F, 0.0F, 1.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {1.0F, 0.0F}},
+        {.position = {0.0F, 0.01F, 0.0F},
+         .normal = {0.0F, 0.0F, 1.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {0.0F, 1.0F}},
+    };
+    std::vector<std::uint32_t> indices(std::size_t{kClusters} * kIndicesPerCluster, 0U);
+    for (std::size_t i = 0; i < indices.size(); i += 3U) {
+        indices[i] = 0U;
+        indices[i + 1U] = 1U;
+        indices[i + 2U] = 2U;
+    }
+    const std::vector<render::ClusterGroupDesc> groups{
+        {.center = {0.0F, 0.0F, 0.0F},
+         .radius = 0.02F,
+         .error = std::numeric_limits<float>::max()}};
+    std::vector<render::ClusterDesc> clusters;
+    clusters.reserve(kClusters);
+    for (std::uint32_t c = 0; c < kClusters; ++c) {
+        clusters.push_back({.first_index = c * kIndicesPerCluster,
+                            .index_count = kIndicesPerCluster,
+                            .center = {0.0F, 0.0F, 0.0F},
+                            .radius = 0.02F,
+                            .cone_apex = {0.0F, 0.0F, 0.0F},
+                            .cone_axis = {0.0F, 0.0F, -1.0F},
+                            .cone_cutoff = 1.0F,
+                            .refined = -1,
+                            .group = 0});
+    }
+    const render::ClusterMeshDesc desc{
+        .vertices = vertices, .indices = indices, .groups = groups, .clusters = clusters};
+    const render::Material3D mat = solid_material({0.6F, 0.7F, 0.8F, 1.0F});
+    const render::Mat4 offscreen = translation_mat(50.0F, 0.0F, -5.0F);
+    const render::Scene3D scene = base_scene();
+
+    for (auto& device : slash::test::drawing_devices()) {
+        if (device->backend() == render::Backend::Software) {
+            continue;
+        }
+        CAPTURE(render::backend_name(device->backend()));
+        auto mesh = device->create_cluster_mesh(desc);
+        REQUIRE(mesh.ok());
+        const render::TextureId target = make_target(*device, 65, 49);
+        for (const render::ShadowCasting shadows :
+             {render::ShadowCasting::Off, render::ShadowCasting::On}) {
+            CAPTURE(static_cast<int>(shadows));
+            REQUIRE(device
+                        ->begin_frame(
+                            {.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                        .ok());
+            for (int i = 0; i < 12; ++i) {
+                REQUIRE(device
+                            ->draw_cluster_mesh(mesh.value(), offscreen, mat,
+                                                default_view(49, true), 1U, shadows, offscreen)
+                            .ok());
+            }
+            REQUIRE(device->end_frame().ok());
+        }
+        device->destroy_texture(target);
+        device->destroy_cluster_mesh(mesh.value());
+    }
+}
+
+TEST_CASE("HZB history resets cleanly on floating-origin rebase") {
+    constexpr std::uint32_t kW = 65U;
+    constexpr std::uint32_t kH = 49U;
+    std::vector<float> depth(std::size_t{kW} * kH, 0.23F);
+    std::vector<float> pyramid;
+    detail::build_hzb_cpu(depth, kW, kH, pyramid);
+    const detail::HzbPyramidView view{
+        .data = pyramid,
+        .width = kW,
+        .height = kH,
+        .levels = detail::hzb_mip_levels(kW, kH),
+        .offsets = detail::hzb_level_offsets(kW, kH),
+    };
+    const render::Mat4 proj =
+        render::perspective(60.0F, static_cast<float>(kW) / static_cast<float>(kH), 0.1F, 100.0F);
+    const render::Mat4 prev_cam =
+        render::look_at({511.0F, 0.0F, 0.0F}, {511.0F, 0.0F, -10.0F}, {0.0F, 1.0F, 0.0F});
+    const render::Mat4 prev_vp = render::multiply(proj, prev_cam);
+    const render::Mat4 old_basis_model = translation_mat(512.0F, 0.0F, -6.0F);
+    const render::Mat4 rebased_model = translation_mat(-512.0F, 0.0F, -6.0F);
+    CHECK(detail::hzb_aabb_occluded(old_basis_model, prev_vp, {-0.25F, -0.25F, -0.25F},
+                                    {0.25F, 0.25F, 0.25F}, view));
+    CHECK_FALSE(detail::hzb_aabb_occluded(rebased_model, prev_vp, {-0.25F, -0.25F, -0.25F},
+                                          {0.25F, 0.25F, 0.25F}, view));
+
+    const QuadClusterMesh back_src(0.8F, 0.8F);
+    const render::Material3D back_mat = solid_material({0.1F, 0.9F, 0.2F, 1.0F});
+    const render::Mat4 wall_model = translation_mat(0.0F, 0.0F, -2.0F);
+    const render::Mat4 wall_moved = translation_mat(10.0F, 0.0F, -2.0F);
+    const render::Mat4 back_model = translation_mat(0.0F, 0.0F, -6.0F);
+    const std::size_t center = ((std::size_t{24} * kW) + 32U) * 4U;
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto wall = device->create_mesh(QuadClusterMesh(4.0F, 4.0F).vertices,
+                                        QuadClusterMesh(4.0F, 4.0F).indices);
+        auto back = device->create_cluster_mesh(back_src.desc());
+        REQUIRE(wall.ok());
+        REQUIRE(back.ok());
+
+        const render::TextureId t_hzb = make_target(*device, kW, kH);
+        const render::TextureId t_ref = make_target(*device, kW, kH);
+        render::Scene3D scene = base_scene();
+        (void)render_hzb_frame(*device, t_hzb, scene, wall.value(), wall_model, back.value(),
+                               back_model, back_model, back_mat, default_view(kH, true));
+        (void)render_hzb_frame(*device, t_ref, scene, wall.value(), wall_model, back.value(),
+                               back_model, back_model, back_mat, default_view(kH, false));
+
+        render::Scene3D rebase_scene = scene;
+        rebase_scene.reset_hzb_history = true;
+        const render::Image img_hzb =
+            render_hzb_frame(*device, t_hzb, rebase_scene, wall.value(), wall_moved, back.value(),
+                             back_model, back_model, back_mat, default_view(kH, true));
+        const render::Image img_ref =
+            render_hzb_frame(*device, t_ref, rebase_scene, wall.value(), wall_moved, back.value(),
+                             back_model, back_model, back_mat, default_view(kH, false));
+        CHECK(img_hzb.pixels[center + 1U] > 100U);
+        CHECK(pixel_diffs_within(img_hzb, img_ref, 0) == 0U);
+
+        device->destroy_texture(t_hzb);
+        device->destroy_texture(t_ref);
+        device->destroy_cluster_mesh(back.value());
+        device->destroy_mesh(wall.value());
     }
 }

@@ -542,34 +542,43 @@ bool cluster_culled(uint c, bool cull_back_faces) {
         if (phase == 1u) {
             uint c = id.x;
             if (c < cluster_count) {
-                uint count = 0u;
+                uint rescued = 0u;
                 if (scratch[pass2_flags_at + c] != 0u) {
                     if (!cluster_hzb_occluded(c)) {
-                        count = clusters[c * kClusterWords + 1u];
+                        uint count = clusters[c * kClusterWords + 1u];
+                        scratch[vis_counts_at + c] = count;
+                        rescued = count > 0u ? 1u : 0u;
                     }
                 }
-                scratch[vis_counts_at + c] = count;
+                scratch[pass2_flags_at + c] = rescued;
             }
         } else if (phase == 2u) {
             uint tid = tid3.x;
+            uint rescued_carry = 0u;
             uint vis_carry = 0u;
             for (uint chunk = 0u; chunk < cluster_count; chunk += 64u) {
                 uint c = chunk + tid;
                 bool in_chunk = c < cluster_count;
                 uint safe_c = min(c, cluster_count - 1u);
+                uint rc = 0u;
                 uint vc = 0u;
                 if (in_chunk) {
                     vc = scratch[vis_counts_at + safe_c];
+                    rc = scratch[pass2_flags_at + safe_c] != 0u ? vc : 0u;
                 }
+                gs_cut[tid] = rc;
                 gs_vis[tid] = vc;
                 GroupMemoryBarrierWithGroupSync();
                 [unroll] for (uint off = 1u; off < 64u; off <<= 1u) {
                     uint src = tid - min(tid, off);
+                    uint pr = 0u;
                     uint pv = 0u;
                     if (tid >= off) {
+                        pr = gs_cut[src];
                         pv = gs_vis[src];
                     }
                     GroupMemoryBarrierWithGroupSync();
+                    gs_cut[tid] += pr;
                     gs_vis[tid] += pv;
                     GroupMemoryBarrierWithGroupSync();
                 }
@@ -577,11 +586,18 @@ bool cluster_culled(uint c, bool cull_back_faces) {
                     scratch[vis_offsets_at + safe_c] =
                         vc > 0u ? (vis_carry + gs_vis[tid] - vc) : kInvalidOffset;
                 }
+                rescued_carry += gs_cut[63];
                 vis_carry += gs_vis[63];
                 GroupMemoryBarrierWithGroupSync();
             }
             if (tid == 0u) {
-                uint drawn_vis2 = min(vis_carry, capacity);
+                uint drawn_vis = min(vis_carry, capacity);
+                uint drawn_vis2 = min(rescued_carry, capacity);
+                scratch[vis_args_at + 0u] = drawn_vis;
+                scratch[vis_args_at + 1u] = drawn_vis > 0u ? 1u : 0u;
+                scratch[vis_args_at + 2u] = vis_index_base;
+                scratch[vis_args_at + 3u] = 0u;
+                scratch[vis_args_at + 4u] = 0u;
                 scratch[vis2_args_at + 0u] = drawn_vis2;
                 scratch[vis2_args_at + 1u] = drawn_vis2 > 0u ? 1u : 0u;
                 scratch[vis2_args_at + 2u] = vis2_index_base;
@@ -598,7 +614,7 @@ bool cluster_culled(uint c, bool cull_back_faces) {
                 if (voff != kInvalidOffset && voff < capacity) {
                     uint limit = min(count, capacity - voff);
                     for (uint k = 0u; k < limit; ++k) {
-                        out_indices[vis2_index_base + voff + k] = src_indices[first + k];
+                        out_indices[vis_index_base + voff + k] = src_indices[first + k];
                     }
                 }
             }
