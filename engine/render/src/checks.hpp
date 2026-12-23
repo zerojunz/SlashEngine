@@ -3,6 +3,7 @@
 #include "slash/core/result.hpp"
 #include "slash/render/device.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -19,6 +20,10 @@ inline constexpr std::size_t kMaxFrameVertices = std::size_t{1} << 22;
 [[nodiscard]] Result<void> check_texture_desc(const TextureDesc& desc);
 [[nodiscard]] Result<void> check_pixels(const TextureDesc& desc,
                                         std::span<const std::uint8_t> texels, bool allow_empty);
+[[nodiscard]] Result<void> check_texture_region(const TextureDesc& desc, std::uint32_t x,
+                                                std::uint32_t y, std::uint32_t width,
+                                                std::uint32_t height,
+                                                std::span<const std::uint8_t> texels);
 [[nodiscard]] Result<void> check_vertices(std::span<const Vertex2D> vertices, std::size_t in_frame);
 [[nodiscard]] Error unknown_texture(TextureId texture);
 [[nodiscard]] Error unknown_shader(ShaderId shader);
@@ -58,9 +63,34 @@ template <typename Known>
     return {};
 }
 
+[[nodiscard]] constexpr std::array<std::int32_t, 4>
+clamp_scissor(const std::array<std::int32_t, 4>& rect, std::uint32_t target_w,
+              std::uint32_t target_h) noexcept {
+    const std::int64_t tw = target_w;
+    const std::int64_t th = target_h;
+    const std::int64_t x0 = std::clamp<std::int64_t>(rect[0], 0, tw);
+    const std::int64_t y0 = std::clamp<std::int64_t>(rect[1], 0, th);
+    const std::int64_t x1 =
+        std::clamp<std::int64_t>(static_cast<std::int64_t>(rect[0]) + rect[2], 0, tw);
+    const std::int64_t y1 =
+        std::clamp<std::int64_t>(static_cast<std::int64_t>(rect[1]) + rect[3], 0, th);
+    if (x1 <= x0 || y1 <= y0) {
+        return {0, 0, 0, 0};
+    }
+    return {static_cast<std::int32_t>(x0), static_cast<std::int32_t>(y0),
+            static_cast<std::int32_t>(x1 - x0), static_cast<std::int32_t>(y1 - y0)};
+}
+
 template <typename Known, typename KnownShader>
 [[nodiscard]] Result<void> check_material(const Material& material, TextureId target,
                                           const Known& known, const KnownShader& known_shader) {
+    if (material.scissor) {
+        const auto& rect = *material.scissor;
+        if (rect[2] < 0 || rect[3] < 0) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a scissor rectangle's width and height are 0 or more");
+        }
+    }
     const DistanceField& field = material.field;
     if (!(field.pixel_range >= 0.0F) || !(field.outline >= 0.0F) ||
         !std::isfinite(field.pixel_range) || !std::isfinite(field.outline)) {
@@ -71,9 +101,21 @@ template <typename Known, typename KnownShader>
         return make_error(ErrorCode::InvalidArgument,
                           "a material with a program can't draw a distance field too");
     }
+    if (material.coverage && field.pixel_range > 0.0F) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a coverage material can't draw a distance field too");
+    }
+    if (material.coverage && !material.program.code.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a material with a program can't use coverage sampling");
+    }
     if (material.shader != ShaderId::None) {
         if (!known_shader(material.shader)) {
             return unknown_shader(material.shader);
+        }
+        if (material.coverage) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a material with a shader can't use coverage sampling");
         }
         if (!material.program.code.empty() || field.pixel_range > 0.0F) {
             return make_error(ErrorCode::InvalidArgument,
@@ -84,6 +126,12 @@ template <typename Known, typename KnownShader>
                                                               std::to_string(kMaxConstants) +
                                                               " constants");
         }
+    }
+    if (material.program.constants.size() > kMaxConstants) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a material program has at most " + std::to_string(kMaxConstants) +
+                              " constants, not " +
+                              std::to_string(material.program.constants.size()));
     }
     if (!material.program.code.empty()) {
         if (auto checked = check_program(material.program); !checked) {

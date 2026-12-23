@@ -414,10 +414,9 @@ float positional_shadow(const detail::MeshMaps& maps, std::size_t slot, const Fl
     const float a_n_dot_l = std::abs(dot3(normal, scale(to_light, 1.0F / light_length)));
     const Float3 point = add(world, scale(normal, (1.0F - a_n_dot_l) * s.params[0] * light_length));
     std::size_t face = 0;
-    float taps = u.filters[1];
+    const float taps = u.filters[1];
     if (s.params[3] > 1.5F) {
         face = omni_face(s, point);
-        taps = 1.0F;
     }
     const float shadow = sample_shadow(maps.positional, s.faces.at(face), point, s.params[2], taps,
                                        &s.rects.at(face));
@@ -516,7 +515,9 @@ TerrainTexel terrain_texel(const detail::MeshSurfaceUniforms& surface,
         const Float4& ground = texels[3];
         const Float4& nr = texels[7];
         TerrainTexel out;
-        out.albedo = detail::srgb_to_linear(xyz(ground));
+        out.albedo = (flags & detail::kMeshTerrainAlbedoSrgb) != 0
+                         ? xyz(ground)
+                         : detail::srgb_to_linear(xyz(ground));
         out.roughness = ground[3];
         const Float3 unpacked{(nr[0] * 2.0F) - 1.0F, (nr[2] * 2.0F) - 1.0F,
                               -((nr[1] * 2.0F) - 1.0F)};
@@ -536,8 +537,11 @@ TerrainTexel terrain_texel(const detail::MeshSurfaceUniforms& surface,
         const Float4 normal_roughness = (flags & (detail::kMeshTerrainNormals << i)) != 0
                                             ? texels.at(7 + i)
                                             : Float4{0.5F, 0.5F, 1.0F, 1.0F};
-        colors.at(i) = mul(detail::srgb_to_linear(xyz(albedo_bump)),
-                           lerp3({1.0F, 1.0F, 1.0F}, tint, surface.terrain_opacity.at(i)));
+        const Float3 layer_rgb = (flags & (detail::kMeshTerrainAlbedoSrgb << i)) != 0
+                                     ? xyz(albedo_bump)
+                                     : detail::srgb_to_linear(xyz(albedo_bump));
+        colors.at(i) =
+            mul(layer_rgb, lerp3({1.0F, 1.0F, 1.0F}, tint, surface.terrain_opacity.at(i)));
         bumps.at(i) = albedo_bump[3];
         roughness.at(i) = normal_roughness[3];
         normals.at(i) = {(normal_roughness[0] * 2.0F) - 1.0F, (normal_roughness[2] * 2.0F) - 1.0F,
@@ -898,6 +902,15 @@ MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material, std::uint3
     if (material.transparency == Transparency::AlphaScissor) {
         flags |= kMeshAlphaScissor;
     }
+    if (material.albedo_texture.texture != TextureId::None) {
+        flags |= kMeshAlbedoTexture;
+    }
+    if (material.metallic_texture.texture != TextureId::None) {
+        flags |= kMeshMetallicTexture;
+    }
+    if (material.roughness_texture.texture != TextureId::None) {
+        flags |= kMeshRoughnessTexture;
+    }
     if (material.emission_texture.texture != TextureId::None) {
         flags |= kMeshEmissionTexture;
     }
@@ -952,7 +965,8 @@ MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material, std::uint3
     std::uint32_t terrain = 0;
     if (material.terrain.enabled) {
         flags |= kMeshAlphaScissor | kMeshHasAlpha;
-        flags &= ~(kMeshEmissionTexture | kMeshNormalMap | kMeshAlphaHash);
+        flags &= ~(kMeshEmissionTexture | kMeshNormalMap | kMeshAlphaHash | kMeshAlbedoTexture |
+                   kMeshMetallicTexture | kMeshRoughnessTexture);
         threshold = 0.5F;
         terrain = kMeshTerrain;
         if (material.terrain.depth_blending) {
@@ -1614,8 +1628,16 @@ std::optional<SurfacePixel> surface_pixel(const MeshSurfaceUniforms& surface,
     if (out.terrain) {
         out.ground = terrain_texel(surface, pixel.texels);
     }
-    out.base = out.terrain ? mul(srgb_to_linear(xyz(surface.albedo)), out.ground.albedo)
-                           : srgb_to_linear({color[0], color[1], color[2]});
+    if (out.terrain) {
+        out.base = mul(srgb_to_linear(xyz(surface.albedo)), out.ground.albedo);
+    } else if ((flags & kMeshAlbedoTextureSrgb) != 0) {
+        out.base = mul(srgb_to_linear(xyz(surface.albedo)), xyz(pixel.texels[0]));
+        if ((flags & kMeshVertexColorAlbedo) != 0) {
+            out.base = mul(out.base, srgb_to_linear(xyz(pixel.color)));
+        }
+    } else {
+        out.base = srgb_to_linear({color[0], color[1], color[2]});
+    }
     const auto dot4 = [](const Float4& a, const Float4& b) {
         return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]) + (a[3] * b[3]);
     };
@@ -1662,11 +1684,19 @@ std::optional<PathSurface> path_surface(const MeshSurfaceUniforms& surface,
                     .emitted = {},
                     .unshaded = (flags & kMeshUnshaded) != 0};
     if (!out.unshaded) {
-        Float3 emitted{surface.emission[0], surface.emission[1], surface.emission[2]};
-        if ((flags & kMeshEmissionTexture) != 0) {
-            emitted = add(emitted, xyz(pixel.texels[3]));
+        if ((flags & kMeshEmissionTextureSrgb) != 0) {
+            Float3 emitted = srgb_to_linear(xyz(surface.emission));
+            if ((flags & kMeshEmissionTexture) != 0) {
+                emitted = add(emitted, xyz(pixel.texels[3]));
+            }
+            out.emitted = scale(emitted, surface.emission[3]);
+        } else {
+            Float3 emitted{surface.emission[0], surface.emission[1], surface.emission[2]};
+            if ((flags & kMeshEmissionTexture) != 0) {
+                emitted = add(emitted, xyz(pixel.texels[3]));
+            }
+            out.emitted = scale(srgb_to_linear(emitted), surface.emission[3]);
         }
-        out.emitted = scale(srgb_to_linear(emitted), surface.emission[3]);
     }
     return out;
 }
@@ -1795,11 +1825,19 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
     if ((flags & kMeshUnshaded) == 0 && pixel.game) {
         emitted = xyz(pixel.game->emission);
     } else if ((flags & kMeshUnshaded) == 0) {
-        emitted = {surface.emission[0], surface.emission[1], surface.emission[2]};
-        if ((flags & kMeshEmissionTexture) != 0) {
-            emitted = add(emitted, xyz(pixel.texels[3]));
+        if ((flags & kMeshEmissionTextureSrgb) != 0) {
+            emitted = srgb_to_linear(xyz(surface.emission));
+            if ((flags & kMeshEmissionTexture) != 0) {
+                emitted = add(emitted, xyz(pixel.texels[3]));
+            }
+            emitted = scale(emitted, surface.emission[3]);
+        } else {
+            emitted = {surface.emission[0], surface.emission[1], surface.emission[2]};
+            if ((flags & kMeshEmissionTexture) != 0) {
+                emitted = add(emitted, xyz(pixel.texels[3]));
+            }
+            emitted = scale(srgb_to_linear(emitted), surface.emission[3]);
         }
-        emitted = scale(srgb_to_linear(emitted), surface.emission[3]);
     }
     const Float3 geometry =
         terrain ? frame_direction(pixel, ground.shape) : normalize(pixel.normal);

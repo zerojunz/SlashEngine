@@ -3,6 +3,7 @@
 
 #include "entity_order.hpp"
 
+#include "slash/render/image.hpp"
 #include "slash/world/tree2d.hpp"
 
 #include <algorithm>
@@ -685,13 +686,27 @@ Result<render::Image> pack_light_atlas(std::vector<SceneLight>& lights, const Li
     atlas.pixels.assign(std::size_t{width} * height * 4, 0);
     for (const auto& [path, entry] : placed) {
         const render::Image& image = *entry.image;
+        std::vector<std::uint8_t> decoded;
+        const std::uint8_t* source = image.pixels.data();
+        if (image.pixels.empty() && !image.blocks.empty()) {
+            auto unpacked = render::decode_image_pixels(image);
+            if (!unpacked) {
+                return unpacked.error();
+            }
+            decoded = std::move(unpacked).value();
+            source = decoded.data();
+        }
+        if (source == nullptr ||
+            (decoded.empty() &&
+             image.pixels.size() < std::size_t{image.width} * image.height * 4)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "light texture \"" + path + "\" has no pixels to pack");
+        }
         for (std::uint32_t row = 0; row < image.height; ++row) {
             const std::uint32_t from_row = (row + entry.roll[1]) % image.height;
             for (std::uint32_t column = 0; column < image.width; ++column) {
                 const std::uint32_t from_column = (column + entry.roll[0]) % image.width;
-                std::copy_n(image.pixels.data() +
-                                (((std::size_t{from_row} * image.width) + from_column) * 4),
-                            4,
+                std::copy_n(source + (((std::size_t{from_row} * image.width) + from_column) * 4), 4,
                             atlas.pixels.data() +
                                 ((((std::size_t{entry.y} + row) * width) + entry.x + column) * 4));
             }

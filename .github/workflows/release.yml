@@ -1,0 +1,738 @@
+name: Release and exports
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CCACHE_CMAKE_ARGS: >-
+    -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    -DCMAKE_OBJC_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
+    -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+  CCACHE_MAX_SIZE: 1G
+  LINUX_SDL_DEPS: >-
+    ninja-build nasm libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev
+    libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libdrm-dev
+    libgbm-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev
+
+jobs:
+  export:
+    name: Export (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-15
+          - platform: linux
+            os: ubuntu-24.04
+          - platform: windows
+            os: windows-2022
+          - platform: web
+            os: ubuntu-24.04
+          - platform: android
+            os: ubuntu-24.04
+          - platform: ios
+            os: macos-15
+    env:
+      HELLO_APP_ID: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup
+          if [ "${{ matrix.platform }}" != android ]; then sudo rm -rf /usr/local/lib/android; fi
+
+      - name: Cache fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: .cpm-cache
+          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/dependencies.json') }}
+          restore-keys: cpm-
+
+      - name: Cache downloaded toolchains
+        if: matrix.platform == 'linux' || matrix.platform == 'web'
+        uses: actions/cache@v4
+        with:
+          path: ~/.slash/toolchains
+          key: toolchains-${{ matrix.os }}-${{ hashFiles('tools/exporter/src/toolchains.cpp') }}
+
+      - name: Install tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: Install tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_SDL_DEPS
+
+      - name: Install tools (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ninja nasm -y --no-progress
+
+      - name: Set up MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install ccache (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/install-ccache.ps1
+
+      - name: Cache compiled objects
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: release-${{ matrix.os }}
+          max-size: ${{ env.CCACHE_MAX_SIZE }}
+          save: ${{ github.event_name == 'push' && contains(fromJSON('["macos", "linux", "windows"]'), matrix.platform) }}
+          evict-old-files: job
+
+      - name: Build slash-cli
+        run: |
+          cmake --preset release ${{ env.CCACHE_CMAKE_ARGS }}
+          cmake --build --preset release --target slash-cli
+
+      - name: Export an empty game and run it headless
+        shell: bash
+        run: |
+          cli=./build/release/tools/slash-cli/slash-cli
+          $cli init build/empty-game
+          $cli sdk add examples/sdk-package/sdks/hello --project build/empty-game
+          cp .github/scripts/hello-sdk-check.cpp build/empty-game/src/
+          mkdir -p build/empty-game/addons && cp -r examples/plugins/addons/orbit build/empty-game/addons/
+          jq '.plugins = ["addons/orbit/orbit.plugin.json"]' build/empty-game/project.json > build/project.json
+          mv build/project.json build/empty-game/project.json
+          case "${{ matrix.platform }}" in
+            macos|ios) $cli sdk add storekit --project build/empty-game ;;
+            android) $cli sdk add play-billing --project build/empty-game ;;
+          esac
+          if [ "${{ matrix.platform }}" = android ]; then
+            mkdir -p build/empty-game/sdks/androidx
+            echo '{"format": 1, "name": "androidx", "version": "1.13.1", "license": "Apache-2.0", "platforms": {"android": {"maven": ["androidx.core:core:1.13.1"]}}}' \
+              > build/empty-game/sdks/androidx/sdk.json
+            $cli sdk add build/empty-game/sdks/androidx --project build/empty-game
+            $cli sdk lock --project build/empty-game
+            cat build/empty-game/sdks/androidx/sdk.lock.json
+          fi
+          if [ "${{ matrix.platform }}" = android ]; then
+            jq '.xr = {"openxr": {"enabled": true}}' build/empty-game/project.json > build/project.json
+            mv build/project.json build/empty-game/project.json
+            $cli toolchain install android --accept-android-sdk-license
+            env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT \
+              -u ANDROID_NDK -u JAVA_HOME \
+              $cli export android --project build/empty-game --test > build/export.json 2> build/export.err \
+              || { cat build/export.json build/export.err; exit 1; }
+            grep '"msg":"android tools"' build/export.err \
+              | jq -e --arg dir "$HOME/.slash/toolchains" \
+                  '(.sdk | startswith($dir + "/android-sdk")) and (.java_home | startswith($dir + "/jdk-"))'
+          else
+            $cli export ${{ matrix.platform }} --project build/empty-game --test > build/export.json || { cat build/export.json; exit 1; }
+          fi
+          cat build/export.json
+          jq -e '.sdks[0].name == "hello"' build/export.json
+          jq -e '.test.skipped or .test.plugins[0].components == ["Orbit"]' build/export.json
+          case "${{ matrix.platform }}" in
+            macos|ios) backend=hello_objc ;;
+            *) backend=hello ;;
+          esac
+          jq -e --arg backend "$backend" \
+            '.test.skipped or (.test.services.analytics | index("hello") and index($backend))' \
+            build/export.json
+          case "${{ matrix.platform }}" in
+            macos|ios)
+              jq -e '.test.skipped or .test.services.purchases == "storekit"' build/export.json ;;
+          esac
+
+      - name: Test Play Billing finish retries
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          jdk_javac=$(find "$HOME/.slash/toolchains" -maxdepth 5 -path "$HOME/.slash/toolchains/jdk-*" -name javac -type f | head -n 1)
+          test -x "$jdk_javac" || { echo "no javac under $HOME/.slash/toolchains" >&2; exit 1; }
+          jdk_bin=$(dirname "$jdk_javac")
+          rm -rf build/java-tests && mkdir -p build/java-tests
+          "$jdk_bin/javac" -encoding UTF-8 -source 11 -target 11 -d build/java-tests \
+            export/sdks/play-billing/android/org/slashengine/billing/FinishRetries.java \
+            tests/java/PlayBillingFinishTest.java
+          "$jdk_bin/java" -cp build/java-tests PlayBillingFinishTest
+
+      - name: Ask a model from the web game through fetch()
+        if: matrix.platform == 'web'
+        run: |
+          python3 .github/scripts/model-server.py 18765 &
+          cp .github/scripts/ai-game.cpp build/empty-game/src/game.cpp
+          echo '{"providers": {"local": {"type": "openai", "model": "stand-in", "url": "http://127.0.0.1:18765/v1"}}, "roles": {"npc": {"provider": "local"}}}' \
+            > build/empty-game/providers.json
+          ./build/release/tools/slash-cli/slash-cli export web --project build/empty-game --test \
+            > build/export-ai.json || { cat build/export-ai.json; exit 1; }
+          jq -e '.test.passed' build/export-ai.json
+          grep '"msg":"heard","text":"Honey cakes, still warm."' build/empty-game/.slash/export/web/export.log
+
+      - name: Test the WebGPU device
+        if: matrix.platform == 'web'
+        run: |
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+          toolchains=$HOME/.slash/toolchains
+          emscripten=$(ls -d $toolchains/emscripten-* | head -n 1)
+          node=$(ls -d $toolchains/node-* | head -n 1)
+          printf "LLVM_ROOT = '%s/bin'\nBINARYEN_ROOT = '%s'\nNODE_JS = '%s/bin/node'\n" \
+            "$emscripten" "$emscripten" "$node" > build/emscripten.config
+          export EM_CONFIG=$PWD/build/emscripten.config PATH=$node/bin:$emscripten/emscripten:$PATH
+          npm ci --prefix tests/web
+          emcmake cmake -S . -B build/web -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DSLASH_BUILD_TOOLS=OFF -DSLASH_BUILD_TESTS=ON -DSLASH_BUILD_EXAMPLES=OFF \
+            -DSLASH_WARNINGS_AS_ERRORS=ON -DCPM_SOURCE_CACHE=$PWD/.cpm-cache
+          cmake --build build/web --target slash_web_tests
+          SLASH_EXPECT_GPU=1 ctest --test-dir build/web --output-on-failure
+
+      - name: Check the signature and minimum macOS
+        if: matrix.platform == 'macos'
+        run: |
+          app=$(ls -d build/empty-game/build/export/macos/*.app)
+          codesign --verify --strict --verbose=2 "$app"
+          test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = "11.0"
+          test "$(plutil -extract HelloAppID raw "$app/Contents/Info.plist")" = "ci"
+          lipo -archs "$app/Contents/Frameworks/libhello.dylib" | grep -q x86_64
+          otool -L "$app/Contents/MacOS/"* | grep -q "@rpath/libhello.dylib"
+
+      - name: Check the glibc the Linux game needs and run it on Ubuntu 20.04
+        if: matrix.platform == 'linux'
+        run: |
+          .github/scripts/check-linux-game.sh build/empty-game/build/export/linux amd64
+          test -f build/empty-game/build/export/linux/libhello.so
+          test -f build/empty-game/build/export/linux/data/licenses/hello/LICENSE.txt
+          test -f build/empty-game/build/export/linux/data/licenses/slashengine/LICENSE.txt
+          test -f build/empty-game/build/export/linux/data/licenses/slashengine/THIRD_PARTY.md
+          test -f build/empty-game/build/export/linux/data/licenses/slashengine/SDL3/LICENSE.txt
+
+      - name: Check the Simulator app and build an ad hoc .ipa for devices
+        if: matrix.platform == 'ios'
+        run: |
+          app=$(ls -d build/empty-game/build/export/ios/*.app)
+          codesign --verify --strict --verbose=2 "$app"
+          test "$(plutil -extract MinimumOSVersion raw "$app/Info.plist")" = "14.0"
+          test "$(plutil -extract HelloAppID raw "$app/Info.plist")" = "ci"
+          binary="$app/$(plutil -extract CFBundleExecutable raw "$app/Info.plist")"
+          lipo -archs "$binary" | grep -q x86_64
+          lipo -archs "$binary" | grep -q arm64
+          echo '{"format": 1, "presets": {"device": {"platform": "ios", "ios": {"destination": "device", "codesign_identity": "-"}}}}' \
+            > build/empty-game/export_presets.json
+          ./build/release/tools/slash-cli/slash-cli export device --project build/empty-game
+          ipa=$(ls build/empty-game/build/export/device/*.ipa)
+          unzip -q "$ipa" -d build/ipa
+          app=$(ls -d build/ipa/Payload/*.app)
+          codesign --verify --strict --verbose=2 "$app"
+          test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = "iphoneos"
+          test "$(lipo -archs "$app/$(plutil -extract CFBundleExecutable raw "$app/Info.plist")")" = "arm64"
+
+      - name: Install the Android SDK with slash-cli
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          ./build/release/tools/slash-cli/slash-cli toolchain install android --accept-android-sdk-license
+          sdk="$USERPROFILE/.slash/toolchains/android-sdk"
+          test -f "$sdk/ndk/27.3.13750724/build/cmake/android.toolchain.cmake"
+          test -f "$sdk/build-tools/36.0.0/aapt2.exe"
+          test -f "$sdk/platforms/android-36/android.jar"
+          test -f "$sdk/cmake/3.31.6/bin/ninja.exe"
+
+      - name: Check the minimum Windows version and sign with a preset
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem build/empty-game/build/export/windows/*.exe)[0].FullName
+          $headers = dumpbin /headers $exe
+          if (-not ($headers -match '10\.00 subsystem version')) { $headers; exit 1 }
+          if (-not (dumpbin /dependents $exe | Select-String 'hello\.dll')) { exit 1 }
+          if (-not (Test-Path build/empty-game/build/export/windows/hello.dll)) { exit 1 }
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=SlashEngine CI' `
+            -CertStoreLocation Cert:\CurrentUser\My
+          $password = ConvertTo-SecureString -String 'ci-only' -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath "$env:RUNNER_TEMP\ci.pfx" -Password $password
+          $env:SLASH_WINDOWS_CERTIFICATE_PATH = "$env:RUNNER_TEMP\ci.pfx"
+          $env:SLASH_WINDOWS_CERTIFICATE_PASSWORD = 'ci-only'
+          Set-Content build/empty-game/export_presets.json `
+            '{"format": 1, "presets": {"windows": {"platform": "windows", "windows": {"sign": true, "timestamp_url": ""}}}}'
+          ./build/release/tools/slash-cli/slash-cli export windows --project build/empty-game
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $signature = Get-AuthenticodeSignature $exe
+          if ($null -eq $signature.SignerCertificate) { $signature | Format-List; exit 1 }
+          $dllSignature = Get-AuthenticodeSignature build/empty-game/build/export/windows/hello.dll
+          if ($null -eq $dllSignature.SignerCertificate) { $dllSignature | Format-List; exit 1 }
+          if (-not (Test-Path "Cert:\CurrentUser\My\$($cert.Thumbprint)")) { Write-Error 'Pre-existing cert was removed from Cert:\CurrentUser\My'; exit 1 }
+          $exportLog = Get-Content build/empty-game/.slash/export/windows/export.log -Raw
+          if ($exportLog -match 'ci-only') { Write-Error 'PFX password leaked into export.log'; exit 1 }
+
+      - name: Check the APK and sign it with a release key
+        if: matrix.platform == 'android'
+        run: |
+          set -x
+          cli=./build/release/tools/slash-cli/slash-cli
+          apk=$(ls build/empty-game/build/export/android/*.apk)
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/*/ | grep -E '/[0-9.]+/$' | sort -V | tail -n 1)
+          "$tools/zipalign" -c -P 16 4 "$apk" || { "$tools/zipalign" -c -v -P 16 4 "$apk"; exit 1; }
+          badging=$("$tools/aapt2" dump badging "$apk")
+          grep -Eq "(minSdkVersion|sdkVersion):'30'" <<< "$badging"
+          grep -q "targetSdkVersion:'36'" <<< "$badging"
+          grep -q "native-code:.*'arm64-v8a'" <<< "$badging"
+          grep -q "native-code:.*'x86_64'" <<< "$badging"
+          unzip -l "$apk" | grep -q "lib/arm64-v8a/libhello.so"
+          unzip -l "$apk" | grep -q "lib/x86_64/libhello.so"
+          grep -q "uses-permission: name='android.permission.INTERNET'" <<< "$badging"
+          grep -q "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'" <<< "$badging"
+          "$tools/aapt2" dump resources "$apk" | grep -q "string/hello_sdk_version"
+          unzip -p "$apk" 'classes*.dex' | grep -aq "Landroidx/core/app/NotificationCompat;"
+          manifest=$("$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk")
+          grep -q "androidx.core.app.CoreComponentFactory" <<< "$manifest"
+          grep -Eq "\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" <<< "$manifest"
+          ! grep -q 'applicationId' <<< "$manifest"
+          grep -q "uses-permission: name='org.khronos.openxr.permission.OPENXR'" <<< "$badging"
+          grep -q "org.khronos.openxr.runtime_broker" <<< "$manifest"
+          grep -q "org.khronos.openxr.intent.category.IMMERSIVE_HMD" <<< "$manifest"
+          unzip -p "$apk" 'classes*.dex' | grep -aq "Lorg/slashengine/billing/PlayBillingPurchases;"
+          unzip -p "$apk" 'classes*.dex' | grep -aq "Lcom/android/billingclient/api/BillingClient;"
+          grep -q "uses-permission: name='com.android.vending.BILLING'" <<< "$badging"
+          "$tools/apksigner" verify --min-sdk-version 30 "$apk"
+          keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/release.jks" -storepass ci-only \
+            -alias game -keypass ci-only -keyalg RSA -keysize 2048 -validity 1 \
+            -dname "CN=SlashEngine CI"
+          SLASH_ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.jks" \
+            SLASH_ANDROID_KEYSTORE_PASSWORD=ci-only SLASH_ANDROID_KEY_ALIAS=game \
+            $cli export android --project build/empty-game
+          "$tools/apksigner" verify --print-certs "$apk" | grep -q "CN=SlashEngine CI"
+
+      - name: Enable KVM for the Android emulator
+        if: matrix.platform == 'android'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run the APK headless on an Android 11 emulator
+        if: matrix.platform == 'android'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            ./build/release/tools/slash-cli/slash-cli export android --project build/empty-game --test > build/android-test.json
+            cat build/android-test.json
+            jq -e '.test.passed == true' build/android-test.json
+            jq -e '.test.services.analytics == ["hello", "hello_java"]' build/android-test.json
+            jq -e '.test.services.purchases == "google_play"' build/android-test.json
+            jq -e '.test.xr.runtime == false and (.test.xr.error | contains("no runtime found"))' build/android-test.json
+
+      - name: Upload the export log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: export-log-${{ matrix.platform }}
+          path: build/empty-game/.slash/export/*/export.log
+          if-no-files-found: ignore
+
+  release:
+    name: Package the ${{ matrix.name }} release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-15
+            archive: slashengine-macos.tar.gz
+          - name: Windows
+            os: windows-2022
+            archive: slashengine-windows-x64.zip
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: .cpm-cache
+          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/dependencies.json') }}
+          restore-keys: cpm-
+
+      - name: Install tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: Install tools (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ninja nasm -y --no-progress
+
+      - name: Set up MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install ccache (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/install-ccache.ps1
+
+      - name: Cache compiled objects
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: release-${{ matrix.os }}
+          max-size: ${{ env.CCACHE_MAX_SIZE }}
+          save: false
+
+      - name: Build the tools
+        run: |
+          cmake --preset release ${{ env.CCACHE_CMAKE_ARGS }}
+          cmake --build --preset release --target slash-cli slash-mcp slash-game
+
+      - name: Install them
+        run: cmake --install build/release --prefix "$RUNNER_TEMP/slashengine"
+
+      - name: Sign and notarize them (macOS release)
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v') && env.DEVELOPER_ID == 'true'
+        env:
+          APPLE_DEVELOPER_ID_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE }}
+          APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: .github/scripts/notarize-macos.sh "$RUNNER_TEMP/slashengine"
+
+      - name: Package them
+        run: |
+          cd "$RUNNER_TEMP"
+          case "${{ matrix.archive }}" in
+            *.zip) cmake -E tar cf "${{ matrix.archive }}" --format=zip slashengine ;;
+            *) cmake -E tar czf "${{ matrix.archive }}" slashengine ;;
+          esac
+
+      - name: Build and export a game from the unpacked package
+        working-directory: ${{ runner.temp }}
+        run: |
+          cp "$GITHUB_WORKSPACE/.github/scripts/check-release.sh" .
+          ./check-release.sh "$RUNNER_TEMP/${{ matrix.archive }}" "$GITHUB_WORKSPACE"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ runner.temp }}/${{ matrix.archive }}
+          if-no-files-found: error
+
+  release-linux:
+    name: Package the Linux ${{ matrix.arch }} release
+    runs-on: ${{ matrix.os }}
+    container: quay.io/pypa/manylinux_2_28_${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+            image: x86_64
+          - arch: arm64
+            os: ubuntu-24.04-arm
+            image: aarch64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: .cpm-cache
+          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/dependencies.json') }}
+          restore-keys: cpm-
+
+      - name: Install tools
+        run: |
+          dnf install -y libX11-devel libXext-devel libXrandr-devel libXcursor-devel \
+            libXfixes-devel libXi-devel libXScrnSaver-devel libXtst-devel libxkbcommon-devel \
+            wayland-devel mesa-libEGL-devel mesa-libGL-devel libdrm-devel mesa-libgbm-devel \
+            alsa-lib-devel pulseaudio-libs-devel systemd-devel dbus-devel perl jq
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then dnf install -y nasm; fi
+          /opt/python/cp312-cp312/bin/pip install cmake ninja
+          echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH"
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build the tools
+        run: |
+          gcc --version
+          cmake --preset release
+          cmake --build --preset release --target slash-cli slash-mcp slash-game
+
+      - name: Install and package them
+        run: |
+          cmake --install build/release --prefix "$RUNNER_TEMP/slashengine"
+          cd "$RUNNER_TEMP"
+          cmake -E tar czf slashengine-linux-${{ matrix.arch }}.tar.gz slashengine
+
+      - name: Check the glibc they need
+        run: |
+          for tool in slash-cli slash-mcp slash-game; do
+            newest=$(objdump -T "$RUNNER_TEMP/slashengine/bin/$tool" | grep -o 'GLIBC_[0-9.]*' \
+              | sort -t. -k2,2n -k3,3n | tail -n 1)
+            echo "$tool needs $newest"
+            case "$newest" in
+              GLIBC_2.[0-9]|GLIBC_2.1[0-9]*|GLIBC_2.2[0-8]*) ;;
+              *) echo "$tool needs $newest, newer than 2.28" >&2; exit 1 ;;
+            esac
+          done
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: slashengine-linux-${{ matrix.arch }}.tar.gz
+          path: ${{ runner.temp }}/slashengine-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  release-linux-check:
+    name: Use the Linux ${{ matrix.arch }} release
+    needs: release-linux
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: slashengine-linux-${{ matrix.arch }}.tar.gz
+          path: ${{ runner.temp }}
+
+      - name: Run the tools on Ubuntu 20.04
+        run: |
+          docker run --rm -v "$RUNNER_TEMP:/release" ubuntu:20.04 bash -c '
+            set -e
+            cd /tmp && tar xzf /release/slashengine-linux-${{ matrix.arch }}.tar.gz
+            ldd --version | head -n 1
+            slashengine/bin/slash-cli version
+            slashengine/bin/slash-cli init game > /dev/null
+            slashengine/bin/slash-cli run --headless --ticks 30 --project game
+            slashengine/bin/slash-cli project validate game
+            slashengine/bin/slash-cli call engine.describe --project game > /dev/null'
+
+      - name: Cache downloaded toolchains
+        uses: actions/cache@v4
+        with:
+          path: ~/.slash/toolchains
+          key: toolchains-${{ matrix.os }}-${{ hashFiles('tools/exporter/src/toolchains.cpp') }}
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_SDL_DEPS
+
+      - name: Build and export a game from the unpacked package
+        working-directory: ${{ runner.temp }}
+        run: |
+          cp "$GITHUB_WORKSPACE/.github/scripts/check-release.sh" .
+          ./check-release.sh "$RUNNER_TEMP/slashengine-linux-${{ matrix.arch }}.tar.gz" "$GITHUB_WORKSPACE"
+
+  cross-export:
+    name: Cross-export from macOS
+    runs-on: macos-15
+    env:
+      HELLO_APP_ID: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: .cpm-cache
+          key: cpm-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/dependencies.json') }}
+          restore-keys: cpm-
+
+      - name: Cache downloaded toolchains
+        uses: actions/cache@v4
+        with:
+          path: ~/.slash/toolchains
+          key: toolchains-macos-15-${{ hashFiles('tools/exporter/src/toolchains.cpp') }}
+
+      - name: Install tools
+        run: brew install ninja pkgconf
+
+      - name: Cache compiled objects
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: release-macos-15
+          max-size: ${{ env.CCACHE_MAX_SIZE }}
+          save: false
+
+      - name: Build slash-cli
+        run: |
+          cmake --preset release ${{ env.CCACHE_CMAKE_ARGS }}
+          cmake --build --preset release --target slash-cli
+
+      - name: Export Windows, Linux, Linux arm64 and web games
+        run: |
+          cli=./build/release/tools/slash-cli/slash-cli
+          $cli toolchain install
+          $cli toolchain list
+          $cli init build/empty-game
+          $cli sdk add examples/sdk-package/sdks/hello --project build/empty-game
+          cp .github/scripts/hello-sdk-check.cpp build/empty-game/src/
+          mkdir -p build/empty-game/addons && cp -r examples/plugins/addons/orbit build/empty-game/addons/
+          jq '.plugins = ["addons/orbit/orbit.plugin.json"]' build/empty-game/project.json > build/project.json
+          mv build/project.json build/empty-game/project.json
+          echo '{"format": 1, "presets": {"linux-arm64": {"platform": "linux", "linux": {"arch": "arm64"}}}}' \
+            > build/empty-game/export_presets.json
+          for preset in windows linux linux-arm64 web; do
+            if ! $cli export $preset --project build/empty-game --test > build/$preset.json; then
+              cat build/$preset.json
+              exit 1
+            fi
+            cat build/$preset.json
+            if [ $preset = web ]; then
+              jq -e '.test.passed and .test.plugins[0].name == "orbit"' build/$preset.json
+            else
+              jq -e '.test.skipped' build/$preset.json
+            fi
+          done
+          tar -C build/empty-game/build/export -cf build/cross-exports.tar windows linux linux-arm64
+
+      - name: Export an Android game with the JDK and SDK slash-cli installs
+        env:
+          SLASH_TOOLCHAINS_DIR: ${{ runner.temp }}/android-toolchains
+        run: |
+          cli=./build/release/tools/slash-cli/slash-cli
+          $cli toolchain install android --accept-android-sdk-license
+          env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT \
+            -u ANDROID_NDK -u JAVA_HOME \
+            $cli export android --project build/empty-game --test > build/android.json 2> build/android.err \
+            || { cat build/android.json build/android.err; exit 1; }
+          cat build/android.json
+          jq -e '.test.skipped' build/android.json
+          grep '"msg":"android tools"' build/android.err \
+            | jq -e --arg dir "$SLASH_TOOLCHAINS_DIR" \
+                '(.sdk | startswith($dir + "/android-sdk")) and (.java_home | endswith("/Contents/Home"))'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cross-exports
+          path: build/cross-exports.tar
+
+      - name: Upload the export logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: export-log-cross
+          path: build/empty-game/.slash/export/*/export.log
+          if-no-files-found: ignore
+
+  cross-run:
+    name: Run cross-exported games (${{ matrix.name }})
+    needs: cross-export
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-2022
+          - name: Linux
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-exports
+
+      - name: Unpack the games
+        shell: bash
+        run: mkdir -p build/cross && tar -xf cross-exports.tar -C build/cross
+
+      - name: Set up MSVC tools (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Check and run the Windows game
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem build/cross/windows/*.exe)[0].FullName
+          $headers = dumpbin /headers $exe
+          if (-not ($headers -match 'subsystem \(Windows GUI\)')) { $headers; exit 1 }
+          $dependents = dumpbin /dependents $exe
+          $dependents
+          if ($dependents -match '(c\+\+|unwind|winpthread|gcc).*\.dll') { exit 1 }
+          if (-not ($dependents -match 'hello\.dll')) { exit 1 }
+          $out = "$env:RUNNER_TEMP\game-out.txt"
+          $err = "$env:RUNNER_TEMP\game-err.txt"
+          $game = Start-Process -FilePath $exe -ArgumentList '--headless', '--ticks', '60' `
+            -WorkingDirectory (Split-Path $exe) -NoNewWindow -Wait -PassThru `
+            -RedirectStandardOutput $out -RedirectStandardError $err
+          Get-Content $err
+          $output = Get-Content -Raw $out
+          $output
+          'exit code 0x{0:X8}' -f $game.ExitCode
+          if ($game.ExitCode -ne 0 -or -not ($output -match '"ticks":60')) { $headers; exit 1 }
+          if (-not ($output -match '"components":\["Orbit"\]')) { exit 1 }
+
+      - name: Set up QEMU for arm64 (Linux)
+        if: runner.os == 'Linux'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Check and run the Linux games on Ubuntu 20.04
+        if: runner.os == 'Linux'
+        run: |
+          .github/scripts/check-linux-game.sh build/cross/linux amd64
+          .github/scripts/check-linux-game.sh build/cross/linux-arm64 arm64
+
+  publish:
+    name: Draft the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [export, release, release-linux-check, cross-export, cross-run]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: slashengine-*
+          path: dist
+          merge-multiple: true
+
+      - name: Draft the release with the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l dist
+          if [ "$DEVELOPER_ID" = true ]; then
+            mac="The macOS tools are signed with a Developer ID and notarized."
+          else
+            mac="The macOS tools are ad hoc signed, not notarized: run \`xattr -dr com.apple.quarantine slashengine\` after unpacking."
+          fi
+          printf '%s\n\n%s\n' "$mac" \
+            "Unpack a package and follow docs/getting-started.md." > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "SlashEngine ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes

@@ -18,8 +18,21 @@ collide when either mask matches. Areas take no part in Jolt's step: the space c
 after it. `project.json`'s `physics_3d` sets gravity, damping and `areas_detect_static_bodies`;
 `physics3d::raycast`, `overlap_point`, `overlap_shape`, `contacts` and `gravity` answer queries, and
 the `physics.*` commands ask 3D physics when given three-number points, a 3D shape or a 3D body.
-Jolt is built with `CROSS_PLATFORM_DETERMINISTIC` and the space adds and changes bodies in entity
-order, so results are the same on every platform. `examples/physics-3d` has every kind of body.
+Jolt is built with `CROSS_PLATFORM_DETERMINISTIC` by default (`SLASH_PHYSICS_DETERMINISTIC=ON`).
+With `OFF`, non-Emscripten ARM64 passes `USE_FMADD ON` (allowing NEON FMA on Clang and Apple Clang,
+since GCC treats `-ffp-contract=on` as `off`), and x86/x86_64 targets enable SSE4.1, SSE4.2, LZCNT,
+TZCNT and FMA (where `-mfma` implies AVX on GCC and Clang) while keeping `JPH_USE_AVX`,
+`JPH_USE_AVX2`, `JPH_USE_AVX512` and `JPH_USE_F16C` off. MSVC x64 SIMD definitions apply to Visual
+Studio generators only (not Ninja), and determinism-sensitive golden tests expect the default `ON`
+build. `physics3d::deterministic_build()` reports the setting. The space adds and changes bodies in
+entity order, so results are the same on every platform when built deterministically. Between steps,
+queries skip full syncs while still seeing structural changes, `blockmap.set`, re-parenting, raw
+`Transform3D`, `Collider3D`, `layer`/`mask` and `Model3D::mesh` edits immediately; query-neutral
+body fields (such as mass, friction or `frozen`) and asset hot-reloads apply on the next `step()`.
+Raw in-place edits of `Zone3D` non-layer fields (other than live `gravity()` reads) or
+generated-body components (such as CSG, `Foliage3D`, or `BlockMap3D` without `patch`) take effect
+on `patch` or the next `step()`.
+`examples/physics-3d` has every kind of body.
 
 Joints are `PinJoint3D`, `HingeJoint3D`, `SlideJoint3D`, `ConeJoint3D` and
 `SixAxisJoint3D` as components on an entity of their own, built into Jolt constraints

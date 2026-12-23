@@ -426,6 +426,11 @@ public:
                                        std::span<const std::uint8_t> texels) override {
         return null_->update_texture(texture, texels);
     }
+    slash::Result<void> update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y,
+                                              std::uint32_t width, std::uint32_t height,
+                                              std::span<const std::uint8_t> texels) override {
+        return null_->update_texture_region(texture, x, y, width, height, texels);
+    }
     void destroy_texture(TextureId texture) override { null_->destroy_texture(texture); }
     slash::Result<slash::render::ShaderId>
     create_shader(const slash::render::CompiledShader& shader) override {

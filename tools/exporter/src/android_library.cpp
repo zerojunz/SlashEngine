@@ -19,7 +19,6 @@ namespace fs = std::filesystem;
 using detail::display;
 
 constexpr std::string_view kToolsPrefix = "tools:";
-constexpr std::string_view kApplicationId = "${applicationId}";
 
 std::string element_key(const XmlElement& element) {
     if (const std::string* name = element.attribute("android:name")) {
@@ -44,9 +43,63 @@ std::string tools_node(const XmlElement& element) {
     return node == nullptr ? std::string() : *node;
 }
 
+std::vector<std::string> parse_tools_attr_list(const std::string* value) {
+    std::vector<std::string> out;
+    if (value == nullptr || value->empty()) {
+        return out;
+    }
+    const std::string_view text = *value;
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        std::size_t end = text.find(',', start);
+        if (end == std::string_view::npos) {
+            end = text.size();
+        }
+        std::string_view item = text.substr(start, end - start);
+        while (!item.empty() && (item.front() == ' ' || item.front() == '\t' ||
+                                 item.front() == '\r' || item.front() == '\n')) {
+            item.remove_prefix(1);
+        }
+        while (!item.empty() && (item.back() == ' ' || item.back() == '\t' || item.back() == '\r' ||
+                                 item.back() == '\n')) {
+            item.remove_suffix(1);
+        }
+        if (!item.empty()) {
+            out.emplace_back(item);
+        }
+        if (end == text.size()) {
+            break;
+        }
+        start = end + 1;
+    }
+    return out;
+}
+
+bool matches_tools_attr(std::string_view candidate, std::string_view target) {
+    constexpr std::string_view kAndroidPrefix = "android:";
+    if (candidate == target) {
+        return true;
+    }
+    if (target.find(':') == std::string_view::npos && candidate.starts_with(kAndroidPrefix)) {
+        return candidate.substr(kAndroidPrefix.size()) == target;
+    }
+    if (candidate.find(':') == std::string_view::npos && target.starts_with(kAndroidPrefix)) {
+        return candidate == target.substr(kAndroidPrefix.size());
+    }
+    return false;
+}
+
+bool list_matches_attr(const std::vector<std::string>& list, std::string_view attr_name) {
+    return std::ranges::any_of(
+        list, [&](std::string_view target) { return matches_tools_attr(attr_name, target); });
+}
+
 XmlElement without_tools(XmlElement element) {
-    std::erase_if(element.attributes, [](const std::pair<std::string, std::string>& attribute) {
-        return attribute.first.starts_with(kToolsPrefix) || attribute.first == "xmlns:tools";
+    const std::vector<std::string> remove_list =
+        parse_tools_attr_list(element.attribute("tools:remove"));
+    std::erase_if(element.attributes, [&](const std::pair<std::string, std::string>& attribute) {
+        return attribute.first.starts_with(kToolsPrefix) || attribute.first == "xmlns:tools" ||
+               list_matches_attr(remove_list, attribute.first);
     });
     std::erase_if(element.children,
                   [](const XmlElement& child) { return tools_node(child) == "remove"; });
@@ -57,21 +110,43 @@ XmlElement without_tools(XmlElement element) {
 }
 
 Result<void> fill_placeholders(XmlElement& element, std::string_view application_id,
+                               const ManifestPlaceholders& placeholders,
                                const std::string& library) {
     const auto fill = [&](std::string& text, std::string_view where) -> Result<void> {
-        std::size_t at = 0;
-        while ((at = text.find(kApplicationId, at)) != std::string::npos) {
-            text.replace(at, kApplicationId.size(), application_id);
-            at += application_id.size();
+        if (text.find("${") == std::string::npos) {
+            return {};
         }
-        if (const std::size_t start = text.find("${"); start != std::string::npos) {
-            const std::size_t end = text.find('}', start);
-            return make_error(ErrorCode::InvalidArgument,
-                              library + ": " + std::string(where) + " in <" + element.name +
-                                  "> uses " + text.substr(start, end - start + 1) +
-                                  ", a Gradle manifest placeholder; exports fill in only "
-                                  "${applicationId}");
+        std::string out;
+        out.reserve(text.size());
+        std::size_t cursor = 0;
+        while (cursor < text.size()) {
+            const std::size_t start = text.find("${", cursor);
+            if (start == std::string::npos) {
+                out.append(text, cursor, text.size() - cursor);
+                break;
+            }
+            out.append(text, cursor, start - cursor);
+            const std::size_t end = text.find('}', start + 2);
+            if (end == std::string::npos) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  library + ": " + std::string(where) + " in <" + element.name +
+                                      "> uses an unclosed manifest placeholder");
+            }
+            const std::string key = text.substr(start + 2, end - (start + 2));
+            if (key == "applicationId") {
+                out.append(application_id);
+            } else if (const auto found = placeholders.find(key); found != placeholders.end()) {
+                out.append(found->second);
+            } else {
+                return make_error(ErrorCode::InvalidArgument,
+                                  library + ": " + std::string(where) + " in <" + element.name +
+                                      "> uses " + text.substr(start, end - start + 1) +
+                                      ", a Gradle manifest placeholder; exports fill in only "
+                                      "${applicationId} and manifest_placeholders");
+            }
+            cursor = end + 1;
         }
+        text = std::move(out);
         return {};
     };
     for (auto& [name, value] : element.attributes) {
@@ -83,7 +158,8 @@ Result<void> fill_placeholders(XmlElement& element, std::string_view application
         return filled;
     }
     for (XmlElement& child : element.children) {
-        if (auto filled = fill_placeholders(child, application_id, library); !filled) {
+        if (auto filled = fill_placeholders(child, application_id, placeholders, library);
+            !filled) {
             return filled;
         }
     }
@@ -94,11 +170,30 @@ void merge_children(XmlElement& into, const XmlElement& from,
                     std::optional<std::size_t> insert_before = std::nullopt);
 
 void merge_element(XmlElement& into, const XmlElement& from) {
+    const std::vector<std::string> replace_list =
+        parse_tools_attr_list(from.attribute("tools:replace"));
+    const std::vector<std::string> remove_list =
+        parse_tools_attr_list(from.attribute("tools:remove"));
     for (const auto& [name, value] : from.attributes) {
-        if (!name.starts_with(kToolsPrefix) && name != "xmlns:tools" &&
-            into.attribute(name) == nullptr) {
-            into.attributes.emplace_back(name, value);
+        if (name.starts_with(kToolsPrefix) || name == "xmlns:tools") {
+            continue;
         }
+        if (list_matches_attr(remove_list, name)) {
+            continue;
+        }
+        const auto existing = std::ranges::find_if(
+            into.attributes,
+            [&](const std::pair<std::string, std::string>& attr) { return attr.first == name; });
+        if (existing == into.attributes.end()) {
+            into.attributes.emplace_back(name, value);
+        } else if (list_matches_attr(replace_list, name)) {
+            existing->second = value;
+        }
+    }
+    if (!remove_list.empty()) {
+        std::erase_if(into.attributes, [&](const std::pair<std::string, std::string>& attr) {
+            return list_matches_attr(remove_list, attr.first);
+        });
     }
     if (into.text.empty()) {
         into.text = from.text;
@@ -217,10 +312,15 @@ std::vector<fs::path> files_with_extension(const fs::path& folder, std::string_v
 
 Result<XmlElement> merge_android_manifests(XmlElement app,
                                            const std::vector<LibraryManifest>& libraries,
-                                           std::string_view application_id, int min_sdk) {
+                                           std::string_view application_id, int min_sdk,
+                                           const ManifestPlaceholders& placeholders) {
     if (app.name != "manifest") {
         return make_error(ErrorCode::InvalidArgument, "the game's AndroidManifest.xml has no "
                                                       "<manifest>");
+    }
+    if (auto filled = fill_placeholders(app, application_id, placeholders, "AndroidManifest.xml");
+        !filled) {
+        return filled.error();
     }
     const auto application_index = [&]() -> std::size_t {
         const auto found = std::ranges::find(app.children, "application", &XmlElement::name);
@@ -237,7 +337,9 @@ Result<XmlElement> merge_android_manifests(XmlElement app,
             return make_error(ErrorCode::InvalidArgument,
                               library.library + ": AndroidManifest.xml has no <manifest>");
         }
-        if (auto filled = fill_placeholders(manifest, application_id, library.library); !filled) {
+        if (auto filled =
+                fill_placeholders(manifest, application_id, placeholders, library.library);
+            !filled) {
             return filled.error();
         }
         if (const XmlElement* uses_sdk = manifest.child("uses-sdk")) {
@@ -274,14 +376,15 @@ Result<XmlElement> merge_android_manifests(XmlElement app,
         }
         merge_children(app, top, application_index());
     }
-    return app;
+    return without_tools(std::move(app));
 }
 
 Result<AndroidResources> add_android_libraries(const std::vector<AndroidLibrary>& libraries,
                                                const fs::path& tree, const fs::path& work,
                                                const std::vector<std::string>& abis,
                                                std::string_view application_id, int min_sdk,
-                                               const std::string& log_path) {
+                                               const std::string& log_path,
+                                               const ManifestPlaceholders& placeholders) {
     AndroidResources out;
     if (libraries.empty()) {
         return out;
@@ -306,15 +409,11 @@ Result<AndroidResources> add_android_libraries(const std::vector<AndroidLibrary>
         } else if (source.extension() == ".aar") {
             root = fs::absolute(work / (std::to_string(i) + "-" + stem), error);
             fs::remove_all(root, error);
-            fs::create_directories(root, error);
-            platform::ProcessOptions process;
-            process.working_directory = root.string();
-            process.log_path = log_path;
-            const auto unpacked =
-                platform::run_process({"cmake", "-E", "tar", "xf", source.string()}, process);
-            if (!unpacked || unpacked.value().exit_code != 0) {
-                return make_error(ErrorCode::PlatformFailure,
-                                  library.name + ": could not unpack " + display(source));
+            const auto unpacked = detail::safe_unpack_archive(source, root, log_path);
+            if (!unpacked) {
+                return make_error(unpacked.error().code, library.name + ": could not unpack " +
+                                                             display(source) + ": " +
+                                                             unpacked.error().message);
             }
         } else {
             return make_error(ErrorCode::InvalidArgument,
@@ -375,6 +474,17 @@ Result<AndroidResources> add_android_libraries(const std::vector<AndroidLibrary>
         if (resources) {
             out.folders.push_back(root / "res");
         }
+        for (const char* rules_name : {"proguard.txt", "consumer-rules.pro"}) {
+            const fs::path rules = root / rules_name;
+            if (is_file(rules)) {
+                const std::string path_text = fs::absolute(rules, error).string();
+                if (!error &&
+                    std::ranges::find(out.proguard_files, path_text) == out.proguard_files.end()) {
+                    out.proguard_files.push_back(path_text);
+                }
+                error.clear();
+            }
+        }
         manifests.push_back({library.name, std::move(manifest).value()});
     }
 
@@ -388,8 +498,8 @@ Result<AndroidResources> add_android_libraries(const std::vector<AndroidLibrary>
         return make_error(ErrorCode::InvalidArgument,
                           "the game's AndroidManifest.xml: " + app.error().message);
     }
-    auto merged =
-        merge_android_manifests(std::move(app).value(), manifests, application_id, min_sdk);
+    auto merged = merge_android_manifests(std::move(app).value(), manifests, application_id,
+                                          min_sdk, placeholders);
     if (!merged) {
         return merged.error();
     }

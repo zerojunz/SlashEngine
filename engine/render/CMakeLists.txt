@@ -57,6 +57,7 @@ add_library(slash_render
     src/mesh.cpp
     src/mesh_blend.cpp
     src/mesh_map_trace.cpp
+    src/mipmap.cpp
     src/native_copy.cpp
     src/particle_layout.cpp
     src/particles.cpp
@@ -145,6 +146,7 @@ endif()
 set_source_files_properties(src/clusters.cpp src/compositor.cpp src/decal.cpp src/device.cpp src/forward_post.cpp
     src/frame_generation.cpp src/fsr2.cpp src/fsr3.cpp src/ies.cpp src/material.cpp src/mesh.cpp
     src/mesh_blend.cpp
+    src/mipmap.cpp
     src/particle_layout_3d.cpp
     src/particles.cpp src/particles3d.cpp
     src/path_trace.cpp

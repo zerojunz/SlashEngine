@@ -73,7 +73,11 @@ Result<render::Image> load_image(Session& session, const std::string& path) {
     if (!image) {
         return make_error(image.error().code, path + ": " + image.error().message);
     }
-    return *image.value();
+    render::Image out = *image.value();
+    if (auto ensured = render::ensure_pixels(out); !ensured) {
+        return make_error(ensured.error().code, path + ": " + ensured.error().message);
+    }
+    return out;
 }
 
 Result<std::vector<render::Image>> frames_of(Session& session, const canvas::Animation& animation) {
@@ -183,6 +187,10 @@ Result<Generated> generated_frames(Session& session, const json::Value& generate
         return make_error(decoded.error().code,
                           "the reference isn't an image: " + decoded.error().message);
     }
+    if (auto ensured = render::ensure_pixels(decoded.value()); !ensured) {
+        return make_error(ensured.error().code,
+                          "the reference isn't an image: " + ensured.error().message);
+    }
     Generated out;
     out.palette = canvas::palette_of(decoded.value(), number(generate, "colors", 32));
     const json::Value* outline = generate.find("outline");
@@ -213,6 +221,11 @@ Result<Generated> generated_frames(Session& session, const json::Value& generate
         if (!frame) {
             return make_error(frame.error().code, "frame " + std::to_string(i) +
                                                       " isn't an image: " + frame.error().message);
+        }
+        if (auto ensured = render::ensure_pixels(frame.value()); !ensured) {
+            return make_error(ensured.error().code,
+                              "frame " + std::to_string(i) +
+                                  " isn't an image: " + ensured.error().message);
         }
         canvas::quantize(frame.value(), out.palette);
         if (out.outline) {
@@ -383,6 +396,9 @@ Reply sprite_check(Session& session, const json::Value& params) {
         auto decoded = render::decode_image(bytes.value());
         if (!decoded) {
             return failure_at(decoded.error(), "/reference");
+        }
+        if (auto ensured = render::ensure_pixels(decoded.value()); !ensured) {
+            return failure_at(ensured.error(), "/reference");
         }
         palette = canvas::palette_of(decoded.value(), number(params, "colors", 32));
     }

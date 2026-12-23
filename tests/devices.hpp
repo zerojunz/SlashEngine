@@ -29,6 +29,10 @@ inline std::unique_ptr<render::RenderDevice> gl_device(const char* driver = "ope
                                                                   << " checks are skipped");
     return nullptr;
 #endif
+    if (!platform::environment_variable("SLASH_SKIP_GL_TESTS").empty()) {
+        MESSAGE("SLASH_SKIP_GL_TESTS is set, so " << driver << " checks are skipped");
+        return nullptr;
+    }
     auto device = render::create_device({.window = nullptr, .driver = driver, .debug = false});
     if (!device) {
 #ifdef __linux__

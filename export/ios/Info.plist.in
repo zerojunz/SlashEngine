@@ -50,6 +50,8 @@
     <true/>
     <key>MinimumOSVersion</key>
     <string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
+    <key>ITSAppUsesNonExemptEncryption</key>
+    ${SLASH_ENCRYPTION_PLIST}
     ${SLASH_MICROPHONE_PLIST}
     ${SLASH_TRACKING_PLIST}
     ${SLASH_SDK_PLIST}

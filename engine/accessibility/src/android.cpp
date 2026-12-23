@@ -66,6 +66,7 @@ public:
             return failed(jni, method_name) ? nullptr : found;
         };
         apply_ = method("apply", "(Ljava/lang/String;DD)V");
+        clear_ = method("clear", "(Ljava/lang/String;DD)Ljava/lang/String;");
         take_ = method("take", "()Ljava/lang/String;");
         active_ = method("active", "()Z");
         stop_ = method("stop", "()V");
@@ -88,35 +89,7 @@ public:
         if (apply_ == nullptr || take_ == nullptr || active_ == nullptr) {
             return;
         }
-        if (auto* queued = static_cast<jstring>(jni->CallStaticObjectMethod(bridge_, take_));
-            !failed(jni, "take") && queued != nullptr) {
-            std::string text;
-            if (const jchar* chars = jni->GetStringChars(queued, nullptr); chars != nullptr) {
-                const std::u16string units(chars, chars + jni->GetStringLength(queued));
-                text = detail::utf16_to_utf8(units);
-                jni->ReleaseStringChars(queued, chars);
-            }
-            jni->DeleteLocalRef(queued);
-            if (auto parsed = json::parse(text); parsed) {
-                for (const Request& request : android_requests(parsed.value(), sent_)) {
-                    if (const Result<void> done = perform(world, request); !done) {
-                        log::warn("a screen reader's request failed",
-                                  {{"action", request.action}, {"error", done.error().message}});
-                    }
-                }
-            }
-        }
-        const jboolean asked = jni->CallStaticBooleanMethod(bridge_, active_);
-        const bool reading = !failed(jni, "active") && asked == JNI_TRUE;
-        if (ui::Settings settings = ui::settings(world); settings.screen_reader_active != reading) {
-            settings.screen_reader_active = reading;
-            ui::set_settings(world, settings);
-        }
-        reading_ = reading;
-        Snapshot now = snapshot(world, name_);
-        const json::Value changes = android_changes(sent_, now);
-        const Vec2 viewport = ui::settings(world).viewport;
-        if (changes.size() > 0 || viewport != viewport_) {
+        const auto send = [&](const json::Value& changes, Vec2 viewport) {
             const std::string text = json::write(changes, json::Style::Compact);
             const std::u16string units = detail::utf8_to_utf16(text);
             const std::vector<jchar> chars(units.begin(), units.end());
@@ -125,25 +98,94 @@ public:
                                       static_cast<jdouble>(viewport.y));
             (void)failed(jni, "apply");
             jni->DeleteLocalRef(java_text);
-            viewport_ = viewport;
-        }
-        sent_ = std::move(now);
+        };
+        const auto drain_text = [&](jstring queued, const Snapshot& against) {
+            if (queued == nullptr) {
+                return;
+            }
+            std::string text;
+            if (const jchar* chars = jni->GetStringChars(queued, nullptr); chars != nullptr) {
+                const std::u16string units(chars, chars + jni->GetStringLength(queued));
+                text = detail::utf16_to_utf8(units);
+                jni->ReleaseStringChars(queued, chars);
+            }
+            jni->DeleteLocalRef(queued);
+            if (auto parsed = json::parse(text); parsed) {
+                for (const Request& request : android_requests(parsed.value(), against)) {
+                    if (const Result<void> done = perform(world, request); !done) {
+                        log::warn("a screen reader's request failed",
+                                  {{"action", request.action}, {"error", done.error().message}});
+                    }
+                }
+            }
+        };
+        const auto drain = [&] {
+            if (auto* queued = static_cast<jstring>(jni->CallStaticObjectMethod(bridge_, take_));
+                !failed(jni, "take") && queued != nullptr) {
+                drain_text(queued, state_.sent);
+            }
+        };
+        const auto os_reading = [&] {
+            const jboolean asked = jni->CallStaticBooleanMethod(bridge_, active_);
+            return !failed(jni, "active") && asked == JNI_TRUE;
+        };
+        const auto read_settings = [&] { return ui::settings(world); };
+        const auto sync_active = [&](bool active) {
+            screen_reader_active_ = active;
+            detail::sync_screen_reader_active(world, active);
+        };
+        const auto make_snapshot = [&] { return snapshot(world, name_); };
+        const auto apply = [&](const Snapshot& before, const Snapshot& now) {
+            const json::Value changes = android_changes(before, now);
+            const Vec2 viewport = ui::settings(world).viewport;
+            if (changes.size() > 0 || viewport != state_.viewport) {
+                send(changes, viewport);
+                state_.viewport = viewport;
+            }
+        };
+        const auto clear = [&](const Snapshot& before) {
+            if (before.nodes.empty()) {
+                return;
+            }
+            const json::Value changes = android_changes(before, {});
+            if (clear_ != nullptr) {
+                const std::string text = json::write(changes, json::Style::Compact);
+                const std::u16string units = detail::utf8_to_utf16(text);
+                const std::vector<jchar> chars(units.begin(), units.end());
+                jstring java_text = jni->NewString(chars.data(), static_cast<jsize>(chars.size()));
+                auto* final_queued = static_cast<jstring>(jni->CallStaticObjectMethod(
+                    bridge_, clear_, java_text, static_cast<jdouble>(state_.viewport.x),
+                    static_cast<jdouble>(state_.viewport.y)));
+                jni->DeleteLocalRef(java_text);
+                if (failed(jni, "clear")) {
+                    if (final_queued != nullptr) {
+                        jni->DeleteLocalRef(final_queued);
+                    }
+                } else {
+                    drain_text(final_queued, before);
+                }
+            } else {
+                send(changes, state_.viewport);
+            }
+        };
+        (void)detail::update_mobile(state_, drain, os_reading, read_settings, make_snapshot, apply,
+                                    clear, sync_active);
     }
 
     void handle_event(const SDL_Event& /*event*/) override {}
 
-    [[nodiscard]] bool active() const override { return reading_; }
+    [[nodiscard]] bool active() const override { return screen_reader_active_; }
 
 private:
     jclass bridge_;
     std::string name_;
     jmethodID apply_ = nullptr;
+    jmethodID clear_ = nullptr;
     jmethodID take_ = nullptr;
     jmethodID active_ = nullptr;
     jmethodID stop_ = nullptr;
-    Snapshot sent_;
-    Vec2 viewport_{0.0F, 0.0F};
-    bool reading_ = false;
+    detail::GuardState state_;
+    bool screen_reader_active_ = false;
 };
 
 }

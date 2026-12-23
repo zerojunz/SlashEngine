@@ -68,8 +68,17 @@ Result<render::Image> decode_icon(std::string_view bytes) {
                                                           "x" +
                                                           std::to_string(image.value().height));
     }
+    if (image.value().pixels.empty() && !image.value().blocks.empty()) {
+        auto pixels = render::decode_image_pixels(image.value());
+        if (!pixels) {
+            return pixels.error();
+        }
+        image.value().pixels = std::move(pixels).value();
+    }
     image.value().blocks.clear();
     image.value().block_format = render::TextureFormat::Rgba8;
+    image.value().mip_levels = 1;
+    image.value().mip_pixels.clear();
     return image;
 }
 

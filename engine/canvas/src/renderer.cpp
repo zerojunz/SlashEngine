@@ -1,4 +1,6 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+#include "tilemap_decode.hpp"
+
 #include "slash/canvas/canvas.hpp"
 #include "slash/canvas/debug_draw.hpp"
 #include "slash/canvas/distortion.hpp"
@@ -10,6 +12,7 @@
 #include "slash/procedural/texture.hpp"
 #include "slash/procedural/texture_graph.hpp"
 #include "slash/render/frame_generator.hpp"
+#include "slash/render/image.hpp"
 #include "slash/scene3d/fluid.hpp"
 #include "slash/scene3d/material.hpp"
 #include "slash/ui/ui.hpp"
@@ -45,6 +48,59 @@
 namespace slash::canvas {
 namespace {
 
+const std::uint8_t*
+atlas_piece_pixels(const text::AtlasPage& page, FrameContents& contents,
+                   std::unordered_map<std::uint64_t, std::size_t>& snapshot_index) {
+    auto [it, inserted] =
+        snapshot_index.try_emplace(page.incarnation, contents.atlas_snapshots.size());
+    if (inserted) {
+        contents.atlas_snapshots.push_back(
+            std::make_shared<std::vector<std::uint8_t>>(page.pixels));
+    }
+    return contents.atlas_snapshots[it->second]->data();
+}
+
+FrameItem& find_or_add_item(FrameContents& contents, FrameItem::Kind kind, entt::entity entity,
+                            std::size_t canvas) {
+    if (contents.items.empty() || contents.items.back().entity != entity ||
+        contents.items.back().kind != kind) {
+        contents.items.push_back({.kind = kind,
+                                  .entity = entity,
+                                  .count = 0,
+                                  .canvas = canvas,
+                                  .pieces = {},
+                                  .uncut = {}});
+    }
+    return contents.items.back();
+}
+
+FrameItem& find_or_add_control_item(FrameContents& contents,
+                                    std::unordered_map<entt::entity, std::size_t>& control_items,
+                                    std::unordered_map<entt::entity, std::size_t>& popup_items,
+                                    std::unordered_map<entt::entity, std::size_t>& tooltip_items,
+                                    entt::entity entity, bool popup, bool tooltip,
+                                    std::size_t canvas) {
+    FrameItem::Kind kind = FrameItem::Kind::Widget;
+    auto* kept = &control_items;
+    if (tooltip) {
+        kind = FrameItem::Kind::Tooltip;
+        kept = &tooltip_items;
+    } else if (popup) {
+        kind = FrameItem::Kind::Popup;
+        kept = &popup_items;
+    }
+    const auto [found, made] = kept->try_emplace(entity, contents.items.size());
+    if (made) {
+        contents.items.push_back({.kind = kind,
+                                  .entity = entity,
+                                  .count = 0,
+                                  .canvas = canvas,
+                                  .pieces = {},
+                                  .uncut = {}});
+    }
+    return contents.items[found->second];
+}
+
 std::uint8_t to_byte(float channel) {
     return static_cast<std::uint8_t>(std::lround(std::clamp(channel, 0.0F, 1.0F) * 255.0F));
 }
@@ -79,6 +135,322 @@ render::Filter resolve_filter(std::string_view filter, render::Filter fallback) 
         return render::Filter::Linear;
     }
     return fallback;
+}
+
+bool matrix_axis_aligned(const std::optional<render::Mat4>& m) {
+    return !m || (std::abs((*m)[1]) <= 1e-5F && std::abs((*m)[4]) <= 1e-5F);
+}
+
+bool canvases_axis_aligned(const std::vector<world::Canvas>& list) {
+    return std::ranges::all_of(list, [](const world::Canvas& canvas) {
+        return std::abs(canvas.transform.x.y) <= 1e-5F && std::abs(canvas.transform.y.x) <= 1e-5F;
+    });
+}
+
+bool scissor_edge_safe(float logical, std::uint32_t target, float view) noexcept {
+    if (!(view > 0.0F) || target == 0 || !std::isfinite(logical)) {
+        return false;
+    }
+    const double scaled =
+        (static_cast<double>(logical) * static_cast<double>(target)) / static_cast<double>(view);
+    if (!std::isfinite(scaled)) {
+        return false;
+    }
+    const double frac = scaled - std::floor(scaled);
+    const double dist_to_center = std::abs(frac - 0.5);
+    constexpr double kAmbiguousBand = 1.0 / 32.0;
+    return dist_to_center == 0.0 || dist_to_center > kAmbiguousBand;
+}
+
+bool clip_rect_scissor_safe(const Vec4& clip, const std::optional<render::Mat4>& transform,
+                            std::uint32_t target_w, std::uint32_t target_h, float view_w,
+                            float view_h) noexcept {
+    auto x0 = static_cast<float>(clip.x);
+    auto y0 = static_cast<float>(clip.y);
+    auto x1 = static_cast<float>(clip.z);
+    auto y1 = static_cast<float>(clip.w);
+    if (transform) {
+        const render::Mat4& m = *transform;
+        const float ax = (m[0] * x0) + m[12];
+        const float ay = (m[5] * y0) + m[13];
+        const float bx = (m[0] * x1) + m[12];
+        const float by = (m[5] * y1) + m[13];
+        x0 = std::min(ax, bx);
+        x1 = std::max(ax, bx);
+        y0 = std::min(ay, by);
+        y1 = std::max(ay, by);
+    }
+    return scissor_edge_safe(x0, target_w, view_w) && scissor_edge_safe(x1, target_w, view_w) &&
+           scissor_edge_safe(y0, target_h, view_h) && scissor_edge_safe(y1, target_h, view_h);
+}
+
+bool layout_scissors_safe(const ui::Layout& layout,
+                          const std::vector<std::optional<render::Mat4>>& control_matrices,
+                          std::uint32_t target_w, std::uint32_t target_h, float view_w,
+                          float view_h) {
+    for (const ui::Placed& placed : layout.controls) {
+        if (!placed.visible || !placed.clip) {
+            continue;
+        }
+        const std::optional<render::Mat4>& mat = placed.canvas < control_matrices.size()
+                                                     ? control_matrices[placed.canvas]
+                                                     : std::nullopt;
+        if (!clip_rect_scissor_safe(*placed.clip, mat, target_w, target_h, view_w, view_h)) {
+            return false;
+        }
+    }
+    return std::ranges::all_of(layout.popups, [&](const ui::PopupView& popup) {
+        const std::array<float, 4>& m = popup.margins;
+        const Vec4 clip{static_cast<float>(popup.position.x + m[0]),
+                        static_cast<float>(popup.position.y + m[1]),
+                        static_cast<float>(popup.position.x + popup.size.x - m[2]),
+                        static_cast<float>(popup.position.y + popup.size.y - m[3])};
+        return clip_rect_scissor_safe(clip, std::nullopt, target_w, target_h, view_w, view_h);
+    });
+}
+
+bool ui_hw_scissor_allowed(const FrameContents* contents,
+                           const std::vector<world::Canvas>& canvases,
+                           const std::vector<std::optional<render::Mat4>>& control_matrices) {
+    return contents == nullptr && canvases_axis_aligned(canvases) &&
+           std::ranges::all_of(control_matrices, matrix_axis_aligned);
+}
+
+bool transform_axis_aligned_for_coalesce(const std::optional<render::Mat4>& transform) noexcept {
+    if (!transform) {
+        return true;
+    }
+    const render::Mat4& m = *transform;
+    for (const float v : m) {
+        if (!std::isfinite(v)) {
+            return false;
+        }
+    }
+    return m[1] == 0.0F && m[4] == 0.0F && m[3] == 0.0F && m[7] == 0.0F && m[0] != 0.0F &&
+           m[5] != 0.0F && m[15] > 0.0F;
+}
+
+std::uint32_t resolve_target_extent(std::uint32_t explicit_px, std::uint32_t target_dim) {
+    return explicit_px > 0 ? explicit_px : target_dim;
+}
+
+struct ReflectionBounds {
+    Vec2 top_left{};
+    Vec2 across{};
+    Vec2 down{};
+    float left = 0.0F;
+    float top = 0.0F;
+    float width = 0.0F;
+    float height = 0.0F;
+};
+
+std::optional<ReflectionBounds> projected_reflection_bounds(const world::Reflection2D& reflection,
+                                                            const world::Transform2D& transform,
+                                                            const world::Affine2D& on_screen) {
+    if (!(reflection.size.x > 0.0F) || !(reflection.size.y > 0.0F)) {
+        return std::nullopt;
+    }
+    const world::Affine2D place = world::affine(transform);
+    const Vec2 top_left = place.apply({0.0F, 0.0F});
+    const Vec2 across = place.apply({reflection.size.x, 0.0F}) - top_left;
+    const Vec2 down = place.apply({0.0F, reflection.size.y}) - top_left;
+    const Vec2 p0 = on_screen.apply(top_left);
+    const Vec2 p1 = on_screen.apply(top_left + across);
+    const Vec2 p2 = on_screen.apply(top_left + down);
+    const Vec2 p3 = on_screen.apply(top_left + across + down);
+    const Vec2 s_across = p1 - p0;
+    const Vec2 s_down = p2 - p0;
+    const double cross = (static_cast<double>(s_across.x) * static_cast<double>(s_down.y)) -
+                         (static_cast<double>(s_across.y) * static_cast<double>(s_down.x));
+    if (!std::isfinite(cross) || std::abs(cross) == 0.0) {
+        return std::nullopt;
+    }
+    float left = std::numeric_limits<float>::max();
+    float right = std::numeric_limits<float>::lowest();
+    float top = std::numeric_limits<float>::max();
+    float bottom = std::numeric_limits<float>::lowest();
+    for (const Vec2 at : {p0, p1, p2, p3}) {
+        if (!std::isfinite(at.x) || !std::isfinite(at.y)) {
+            return std::nullopt;
+        }
+        left = std::min(left, static_cast<float>(at.x));
+        right = std::max(right, static_cast<float>(at.x));
+        top = std::min(top, static_cast<float>(at.y));
+        bottom = std::max(bottom, static_cast<float>(at.y));
+    }
+    const float width = right - left;
+    const float height = bottom - top;
+    if (!(width > 0.0F) || !(height > 0.0F) || !std::isfinite(width) || !std::isfinite(height)) {
+        return std::nullopt;
+    }
+    return ReflectionBounds{.top_left = top_left,
+                            .across = across,
+                            .down = down,
+                            .left = left,
+                            .top = top,
+                            .width = width,
+                            .height = height};
+}
+
+struct EligibleReflection {
+    std::size_t canvas = 0;
+    int z_index = 0;
+    std::uint64_t order = 0;
+};
+
+template <typename TransformOf>
+std::vector<EligibleReflection>
+collect_eligible_reflections(const world::World& world, const world::Tree2D& tree,
+                             const world::Canvases& canvases, const TransformOf& transform_of) {
+    const std::vector<world::Canvas>& canvas_list = canvases.all();
+    std::vector<EligibleReflection> out;
+    for (const auto [r_entity, reflection] : world.ecs().view<const world::Reflection2D>().each()) {
+        const Inherited r_from_parents = inherited(world, tree, r_entity);
+        const std::size_t r_canvas = canvases.of(r_entity);
+        if (!reflection.visible || !r_from_parents.visible || !canvas_list[r_canvas].visible ||
+            !projected_reflection_bounds(reflection, transform_of(r_entity, world::Transform2D{}),
+                                         canvas_list[r_canvas].transform)) {
+            continue;
+        }
+        out.push_back({.canvas = r_canvas,
+                       .z_index = z_index(reflection.sort_order, reflection.sort_order_relative,
+                                          r_from_parents),
+                       .order = tree.draw_key(r_entity)});
+    }
+    return out;
+}
+
+bool has_eligible_reflection_for(std::span<const EligibleReflection> eligible, std::size_t canvas,
+                                 int z, std::uint64_t order) {
+    return std::ranges::any_of(eligible, [&](const EligibleReflection& r) {
+        return r.canvas == canvas && (z != r.z_index ? z < r.z_index : order < r.order);
+    });
+}
+
+struct ProjectionExtent {
+    bool has_logical_view = false;
+    std::uint32_t physical_width = 0;
+    std::uint32_t physical_height = 0;
+    std::uint32_t output_width = 0;
+    std::uint32_t output_height = 0;
+    float view_width = 0.0F;
+    float view_height = 0.0F;
+    float cull_width = 0.0F;
+    float cull_height = 0.0F;
+};
+
+ProjectionExtent resolve_projection_extent(const CanvasOptions& options,
+                                           std::pair<std::uint32_t, std::uint32_t> target_px) {
+    const std::uint32_t physical_width =
+        resolve_target_extent(options.pixel_width, target_px.first);
+    const std::uint32_t physical_height =
+        resolve_target_extent(options.pixel_height, target_px.second);
+    const auto resolve_output = [](std::uint32_t physical, float logical) {
+        if (physical > 0) {
+            return physical;
+        }
+        return logical > 0.0F ? static_cast<std::uint32_t>(logical) : 0U;
+    };
+    const std::uint32_t output_width = resolve_output(physical_width, options.width);
+    const std::uint32_t output_height = resolve_output(physical_height, options.height);
+    const bool has_logical_view = options.width > 0.0F && options.height > 0.0F;
+    const float view_width = has_logical_view ? options.width : static_cast<float>(output_width);
+    const float view_height = has_logical_view ? options.height : static_cast<float>(output_height);
+    float cull_width = 0.0F;
+    float cull_height = 0.0F;
+    if (has_logical_view) {
+        cull_width = options.width;
+        cull_height = options.height;
+    } else if (target_px.first > 0 && target_px.second > 0) {
+        cull_width = static_cast<float>(std::max(target_px.first, output_width));
+        cull_height = static_cast<float>(std::max(target_px.second, output_height));
+    }
+    return {.has_logical_view = has_logical_view,
+            .physical_width = physical_width,
+            .physical_height = physical_height,
+            .output_width = output_width,
+            .output_height = output_height,
+            .view_width = view_width,
+            .view_height = view_height,
+            .cull_width = cull_width,
+            .cull_height = cull_height};
+}
+
+struct UiScissorConfig {
+    bool target_known = false;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    float view_width = 0.0F;
+    float view_height = 0.0F;
+    Vec2 base_pad{1.0F, 1.0F};
+    Vec2 pad{1.0F, 1.0F};
+};
+
+UiScissorConfig
+resolve_ui_scissor_config(const CanvasOptions& options,
+                          std::pair<std::uint32_t, std::uint32_t> target_px,
+                          const ProjectionExtent& ui_extent, bool ui_intermediate,
+                          std::uint32_t intermediate_w, std::uint32_t intermediate_h,
+                          const std::vector<std::optional<render::Mat4>>& control_matrices) {
+    const bool has_target_texture = options.target != render::TextureId::None;
+    const std::uint32_t scissor_w = has_target_texture ? target_px.first : options.pixel_width;
+    const std::uint32_t scissor_h = has_target_texture ? target_px.second : options.pixel_height;
+    const float scissor_view_w =
+        ui_extent.has_logical_view ? options.width : static_cast<float>(scissor_w);
+    const float scissor_view_h =
+        ui_extent.has_logical_view ? options.height : static_cast<float>(scissor_h);
+    const bool target_known = scissor_w > 0 && scissor_h > 0 && !ui_intermediate;
+    real_t pad_base_x = scissor_w > 0 && scissor_view_w > 0.0F
+                            ? static_cast<real_t>(static_cast<double>(scissor_view_w) /
+                                                  static_cast<double>(scissor_w))
+                            : real_t{1.0};
+    real_t pad_base_y = scissor_h > 0 && scissor_view_h > 0.0F
+                            ? static_cast<real_t>(static_cast<double>(scissor_view_h) /
+                                                  static_cast<double>(scissor_h))
+                            : real_t{1.0};
+    if (ui_intermediate && scissor_w > 0 && ui_extent.view_width > 0.0F) {
+        pad_base_x =
+            std::max(pad_base_x, static_cast<real_t>(static_cast<double>(ui_extent.view_width) /
+                                                     static_cast<double>(scissor_w)));
+    }
+    if (ui_intermediate && scissor_h > 0 && ui_extent.view_height > 0.0F) {
+        pad_base_y =
+            std::max(pad_base_y, static_cast<real_t>(static_cast<double>(ui_extent.view_height) /
+                                                     static_cast<double>(scissor_h)));
+    }
+    real_t control_pad_x = pad_base_x;
+    real_t control_pad_y = pad_base_y;
+    if (ui_intermediate && intermediate_w > 0 && ui_extent.view_width > 0.0F) {
+        control_pad_x =
+            std::max(control_pad_x, static_cast<real_t>(static_cast<double>(ui_extent.view_width) /
+                                                        static_cast<double>(intermediate_w)));
+    }
+    if (ui_intermediate && intermediate_h > 0 && ui_extent.view_height > 0.0F) {
+        control_pad_y =
+            std::max(control_pad_y, static_cast<real_t>(static_cast<double>(ui_extent.view_height) /
+                                                        static_cast<double>(intermediate_h)));
+    }
+    Vec2 ui_pad{control_pad_x, control_pad_y};
+    for (const std::optional<render::Mat4>& mat : control_matrices) {
+        if (!mat) {
+            continue;
+        }
+        const auto sx = static_cast<real_t>(std::abs(static_cast<double>((*mat)[0])));
+        const auto sy = static_cast<real_t>(std::abs(static_cast<double>((*mat)[5])));
+        if (sx > real_t{0.0}) {
+            ui_pad.x = std::max(ui_pad.x, control_pad_x / sx);
+        }
+        if (sy > real_t{0.0}) {
+            ui_pad.y = std::max(ui_pad.y, control_pad_y / sy);
+        }
+    }
+    return {.target_known = target_known,
+            .width = scissor_w,
+            .height = scissor_h,
+            .view_width = scissor_view_w,
+            .view_height = scissor_view_h,
+            .base_pad = {pad_base_x, pad_base_y},
+            .pad = ui_pad};
 }
 
 render::Mat4 matrix(const world::Affine2D& t) {
@@ -166,6 +538,10 @@ struct ReflectionPass {
     int z_index = 0;
     std::uint64_t order = 0;
     render::TextureId target = render::TextureId::None;
+    std::uint32_t target_width = 0;
+    std::uint32_t target_height = 0;
+    float view_width = 0.0F;
+    float view_height = 0.0F;
     render::Mat4 view{};
 };
 
@@ -175,6 +551,279 @@ bool reflected(const Item& item, const ReflectionPass& pass) {
         return false;
     }
     return item.z_index != pass.z_index ? item.z_index < pass.z_index : item.order < pass.order;
+}
+
+std::optional<std::pair<float, float>> coalesce_screen_scale(
+    const CanvasOptions& options, std::pair<std::uint32_t, std::uint32_t> target_px,
+    const ProjectionExtent& extent, const render::Scaling& scaling,
+    const render::RenderDevice& device, std::span<const Item> items,
+    std::span<const ReflectionPass> reflections, bool has_distortion, bool has_generate) {
+    const bool has_target_texture = options.target != render::TextureId::None;
+    const std::uint32_t direct_w = has_target_texture ? target_px.first : options.pixel_width;
+    const std::uint32_t direct_h = has_target_texture ? target_px.second : options.pixel_height;
+    if (direct_w == 0 || direct_h == 0) {
+        return std::nullopt;
+    }
+    const float direct_view_w =
+        extent.has_logical_view ? options.width : static_cast<float>(direct_w);
+    const float direct_view_h =
+        extent.has_logical_view ? options.height : static_cast<float>(direct_h);
+    if (!(direct_view_w > 0.0F) || !(direct_view_h > 0.0F) || !std::isfinite(direct_view_w) ||
+        !std::isfinite(direct_view_h)) {
+        return std::nullopt;
+    }
+    float scale_x = static_cast<float>(direct_w) / direct_view_w;
+    float scale_y = static_cast<float>(direct_h) / direct_view_h;
+    const auto fold = [&](std::uint32_t pass_w, std::uint32_t pass_h, float pass_view_w,
+                          float pass_view_h) -> bool {
+        if (pass_w == 0 || pass_h == 0 || !(pass_view_w > 0.0F) || !(pass_view_h > 0.0F) ||
+            !std::isfinite(pass_view_w) || !std::isfinite(pass_view_h)) {
+            return false;
+        }
+        const float px = static_cast<float>(pass_w) / pass_view_w;
+        const float py = static_cast<float>(pass_h) / pass_view_h;
+        if (!(px > 0.0F) || !(py > 0.0F) || !std::isfinite(px) || !std::isfinite(py)) {
+            return false;
+        }
+        scale_x = std::min(scale_x, px);
+        scale_y = std::min(scale_y, py);
+        return true;
+    };
+    const bool has_upscaler = !render::choose_upscaler(scaling, device).empty() &&
+                              extent.output_width > 0 && extent.output_height > 0;
+    if (has_upscaler) {
+        const std::uint32_t render_w = render::render_size(extent.output_width, scaling.scale);
+        const std::uint32_t render_h = render::render_size(extent.output_height, scaling.scale);
+        if (!fold(render_w, render_h, extent.view_width, extent.view_height)) {
+            return std::nullopt;
+        }
+    }
+    if (has_distortion || has_generate) {
+        if (!fold(extent.output_width, extent.output_height, extent.view_width,
+                  extent.view_height)) {
+            return std::nullopt;
+        }
+    }
+    if (has_upscaler || has_distortion || has_generate) {
+        if (!fold(direct_w, direct_h, extent.view_width, extent.view_height)) {
+            return std::nullopt;
+        }
+    }
+    for (const ReflectionPass& pass : reflections) {
+        if (!std::ranges::any_of(items, [&](const Item& item) { return reflected(item, pass); })) {
+            continue;
+        }
+        if (!fold(pass.target_width, pass.target_height, pass.view_width, pass.view_height)) {
+            return std::nullopt;
+        }
+    }
+    if (!(scale_x > 0.0F) || !(scale_y > 0.0F) || !std::isfinite(scale_x) ||
+        !std::isfinite(scale_y)) {
+        return std::nullopt;
+    }
+    return std::pair{scale_x, scale_y};
+}
+
+constexpr std::size_t kMaxBatchLookback = 64;
+constexpr std::size_t kMaxGroupBoxes = 64;
+
+struct ItemAabb {
+    float min_x = 0.0F;
+    float min_y = 0.0F;
+    float max_x = 0.0F;
+    float max_y = 0.0F;
+
+    [[nodiscard]] bool overlaps(const ItemAabb& other) const noexcept {
+        return min_x <= other.max_x && max_x >= other.min_x && min_y <= other.max_y &&
+               max_y >= other.min_y;
+    }
+
+    [[nodiscard]] bool contains(const ItemAabb& other) const noexcept {
+        return min_x <= other.min_x && max_x >= other.max_x && min_y <= other.min_y &&
+               max_y >= other.max_y;
+    }
+
+    [[nodiscard]] float area() const noexcept { return (max_x - min_x) * (max_y - min_y); }
+
+    void expand(const ItemAabb& other) noexcept {
+        min_x = std::min(min_x, other.min_x);
+        min_y = std::min(min_y, other.min_y);
+        max_x = std::max(max_x, other.max_x);
+        max_y = std::max(max_y, other.max_y);
+    }
+};
+
+void record_group_box(std::vector<ItemAabb>& boxes, const ItemAabb& box) {
+    for (const ItemAabb& existing : boxes) {
+        if (existing.contains(box)) {
+            return;
+        }
+    }
+    if (boxes.size() < kMaxGroupBoxes) {
+        boxes.push_back(box);
+        return;
+    }
+    std::size_t best = 0;
+    float best_added = std::numeric_limits<float>::max();
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+        ItemAabb merged = boxes[i];
+        merged.expand(box);
+        const float added = merged.area() - boxes[i].area();
+        if (added < best_added) {
+            best_added = added;
+            best = i;
+        }
+    }
+    boxes[best].expand(box);
+}
+
+std::optional<ItemAabb> item_aabb(std::span<const render::Vertex2D> verts,
+                                  const std::optional<render::Mat4>& transform, float scale_x,
+                                  float scale_y) noexcept {
+    if (verts.empty()) {
+        return std::nullopt;
+    }
+    const auto project = [&](const render::Vertex2D& v) -> std::pair<float, float> {
+        float x = v.x;
+        float y = v.y;
+        if (transform) {
+            const render::Mat4& m = *transform;
+            x = ((m[0] * x) + m[12]) / m[15];
+            y = ((m[5] * y) + m[13]) / m[15];
+        }
+        return {x * scale_x, y * scale_y};
+    };
+    const auto [x0, y0] = project(verts[0]);
+    if (!std::isfinite(x0) || !std::isfinite(y0)) {
+        return std::nullopt;
+    }
+    ItemAabb box{.min_x = x0, .min_y = y0, .max_x = x0, .max_y = y0};
+    for (std::size_t i = 1; i < verts.size(); ++i) {
+        const auto [x, y] = project(verts[i]);
+        if (!std::isfinite(x) || !std::isfinite(y)) {
+            return std::nullopt;
+        }
+        box.min_x = std::min(box.min_x, x);
+        box.min_y = std::min(box.min_y, y);
+        box.max_x = std::max(box.max_x, x);
+        box.max_y = std::max(box.max_y, y);
+    }
+    constexpr float kPixelPad = 0.5625F;
+    box.min_x -= kPixelPad;
+    box.min_y -= kPixelPad;
+    box.max_x += kPixelPad;
+    box.max_y += kPixelPad;
+    if (!std::isfinite(box.min_x) || !std::isfinite(box.min_y) || !std::isfinite(box.max_x) ||
+        !std::isfinite(box.max_y)) {
+        return std::nullopt;
+    }
+    return box;
+}
+
+void coalesce_items(std::vector<Item>& items, std::span<const render::Vertex2D> vertices,
+                    std::span<const ReflectionPass> reflections, float scale_x, float scale_y) {
+    if (items.size() <= 1) {
+        return;
+    }
+    struct BatchGroup {
+        render::TextureId texture = render::TextureId::None;
+        const render::Material* material = nullptr;
+        ItemAabb aabb;
+        std::vector<ItemAabb> boxes;
+        std::vector<std::size_t> indices;
+
+        [[nodiscard]] bool overlaps(const ItemAabb& other) const noexcept {
+            if (!aabb.overlaps(other)) {
+                return false;
+            }
+            return std::ranges::any_of(
+                boxes, [&](const ItemAabb& member) { return member.overlaps(other); });
+        }
+
+        void add_box(const ItemAabb& other) {
+            aabb.expand(other);
+            record_group_box(boxes, other);
+        }
+    };
+    std::vector<Item> reordered;
+    reordered.reserve(items.size());
+    std::vector<BatchGroup> groups;
+    bool has_run = false;
+    std::size_t run_canvas = 0;
+    int run_z = 0;
+    std::uint64_t prev_order = 0;
+    std::optional<render::Mat4> run_transform;
+    const auto flush = [&] {
+        for (const BatchGroup& group : groups) {
+            for (const std::size_t idx : group.indices) {
+                reordered.push_back(items[idx]);
+            }
+        }
+        groups.clear();
+        has_run = false;
+    };
+    const auto reflection_between = [&](std::size_t canvas, int z, std::uint64_t from_order,
+                                        std::uint64_t to_order) noexcept {
+        if (reflections.empty() || from_order >= to_order) {
+            return false;
+        }
+        return std::ranges::any_of(reflections, [&](const ReflectionPass& pass) {
+            return pass.canvas == canvas && pass.z_index == z && from_order < pass.order &&
+                   to_order >= pass.order;
+        });
+    };
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const Item& item = items[i];
+        const bool is_barrier = item.particles != render::ParticlesId::None ||
+                                item.kind == FrameItem::Kind::Reflection ||
+                                item.material.shader != render::ShaderId::None || item.count == 0 ||
+                                !transform_axis_aligned_for_coalesce(item.material.transform);
+        const std::optional<ItemAabb> box =
+            is_barrier ? std::nullopt
+                       : item_aabb(vertices.subspan(item.first, item.count),
+                                   item.material.transform, scale_x, scale_y);
+        if (!box) {
+            flush();
+            reordered.push_back(item);
+            continue;
+        }
+        const ItemAabb current_box = *box;
+        if (has_run && (item.canvas != run_canvas || item.z_index != run_z ||
+                        item.material.transform != run_transform ||
+                        reflection_between(run_canvas, run_z, prev_order, item.order))) {
+            flush();
+        }
+        if (!has_run) {
+            has_run = true;
+            run_canvas = item.canvas;
+            run_z = item.z_index;
+            run_transform = item.material.transform;
+        }
+        prev_order = item.order;
+        const std::size_t limit = std::min(groups.size(), kMaxBatchLookback);
+        bool placed = false;
+        for (std::size_t step = 0; step < limit; ++step) {
+            BatchGroup& group = groups[groups.size() - 1 - step];
+            if (group.texture == item.texture && *group.material == item.material) {
+                group.indices.push_back(i);
+                group.add_box(current_box);
+                placed = true;
+                break;
+            }
+            if (group.overlaps(current_box)) {
+                break;
+            }
+        }
+        if (!placed) {
+            groups.push_back({.texture = item.texture,
+                              .material = &item.material,
+                              .aabb = current_box,
+                              .boxes = {current_box},
+                              .indices = {i}});
+        }
+    }
+    flush();
+    items.swap(reordered);
 }
 
 }
@@ -385,8 +1034,10 @@ CanvasRenderer::CanvasRenderer(render::RenderDevice& device, asset::Assets& asse
     : device_(&device), assets_(&assets),
       scene3d_(
           device,
-          [this](const std::string& path, render::Filter filter) -> Result<scene3d::SourceTexture> {
-              auto made = texture(path, filter);
+          [this](const std::string& path, render::Filter filter, bool mipmaps,
+                 std::uint8_t max_anisotropy, bool srgb,
+                 render::MipMode mip_mode) -> Result<scene3d::SourceTexture> {
+              auto made = texture(path, filter, mipmaps, max_anisotropy, srgb, mip_mode);
               if (!made) {
                   return made.error();
               }
@@ -565,8 +1216,10 @@ CanvasRenderer::~CanvasRenderer() {
     for (const auto& [key, texture] : textures_) {
         device_->destroy_texture(texture.id);
     }
-    for (const auto& [texture, version] : pages_) {
-        device_->destroy_texture(texture);
+    for (const AtlasTexture& entry : pages_) {
+        if (entry.id != render::TextureId::None) {
+            device_->destroy_texture(entry.id);
+        }
     }
     for (const render::TextureId texture : {atlas_, shadow_map_}) {
         if (texture != render::TextureId::None) {
@@ -904,22 +1557,1002 @@ void CanvasRenderer::drop_unseen_gpu_systems() {
     });
 }
 
-const CanvasRenderer::LayerCells& CanvasRenderer::cells(entt::entity entity,
-                                                        const world::TileLayer2D& layer,
-                                                        const TileSet& set,
-                                                        std::uint64_t set_version) {
+namespace {
+
+constexpr int floor_div(int value, int divisor) noexcept {
+    const int q = value / divisor;
+    const int r = value % divisor;
+    return (r != 0 && (r < 0) != (divisor < 0)) ? q - 1 : q;
+}
+
+std::uint64_t hash_row(std::string_view text) noexcept {
+    std::uint64_t h = 0xCBF29CE484222325ULL;
+    for (const char ch : text) {
+        h = (h ^ static_cast<unsigned char>(ch)) * 0x100000001B3ULL;
+    }
+    return h;
+}
+
+struct ChunkCoord {
+    int x = 0;
+    int y = 0;
+
+    friend bool operator==(const ChunkCoord&, const ChunkCoord&) = default;
+};
+
+struct ChunkCoordHash {
+    std::size_t operator()(const ChunkCoord& c) const noexcept {
+        const std::uint64_t bits =
+            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(c.x)) << 32U) |
+            static_cast<std::uint32_t>(c.y);
+        return std::hash<std::uint64_t>{}(bits);
+    }
+};
+
+struct CompactTile {
+    Vec2i cell;
+    std::uint32_t source_index = 0;
+    Vec2i atlas;
+    int alternative = 0;
+    bool flip_h = false;
+    bool flip_v = false;
+    bool transpose = false;
+
+    friend bool operator==(const CompactTile&, const CompactTile&) = default;
+};
+
+struct SourceState {
+    bool resolved = false;
+    bool loaded = false;
+    render::TextureId id = render::TextureId::None;
+    std::uint64_t version = 0;
+    const render::Image* image = nullptr;
+    std::string_view path;
+    int width = 0;
+    int height = 0;
+    std::string load_error;
+
+    friend bool operator==(const SourceState&, const SourceState&) = default;
+};
+
+struct TileOrderKey {
+    bool use_center = false;
+    Vec2 center;
+    Vec2i cell;
+
+    friend bool operator<(const TileOrderKey& a, const TileOrderKey& b) noexcept {
+        if (a.use_center && a.center.y != b.center.y) {
+            return a.center.y < b.center.y;
+        }
+        if (a.use_center && a.center.x != b.center.x) {
+            return a.center.x < b.center.x;
+        }
+        return a.cell.y != b.cell.y ? a.cell.y < b.cell.y : a.cell.x < b.cell.x;
+    }
+};
+
+struct ChunkProblem {
+    TileOrderKey order;
+    bool is_texture_error = false;
+    std::string key;
+    std::string message;
+    std::string problem_message;
+};
+
+struct CachedTile {
+    Vec2 center;
+    Vec2i cell;
+    float x0 = 0.0F;
+    float y0 = 0.0F;
+    float x1 = 0.0F;
+    float y1 = 0.0F;
+    float u0 = 0.0F;
+    float v0 = 0.0F;
+    float u1 = 0.0F;
+    float v1 = 0.0F;
+    bool transpose = false;
+    Vec4 modulate{1.0F, 1.0F, 1.0F, 1.0F};
+    std::uint32_t source_index = 0;
+    render::TextureId texture = render::TextureId::None;
+    const render::Image* image = nullptr;
+    std::string_view path;
+    std::uint32_t anim_index = UINT32_MAX;
+};
+
+struct CachedAnimatedTile {
+    std::uint32_t tile_index = 0;
+    const TileData* data = nullptr;
+    const AtlasSource* source = nullptr;
+    Vec2i atlas;
+    double offset = 0.0;
+    float width = 1.0F;
+    float height = 1.0F;
+    bool flip_u = false;
+    bool flip_v = false;
+    int last_frame = 0;
+};
+
+struct TileChunk {
+    ChunkCoord coord;
+    std::vector<CompactTile> raw_cells;
+    std::vector<CachedTile> tiles;
+    std::vector<CachedAnimatedTile> animated;
+    std::vector<ChunkProblem> problems;
+    std::vector<std::uint32_t> sources;
+    std::vector<std::pair<std::uint32_t, TileOrderKey>> first_source_order;
+    std::array<std::pair<std::uint32_t, std::uint32_t>, kTileChunkSize> row_spans{};
+    float min_x = 0.0F;
+    float min_y = 0.0F;
+    float max_x = 0.0F;
+    float max_y = 0.0F;
+    bool has_bounds = false;
+    bool has_random_anim = false;
+    bool dirty = true;
+};
+
+struct RowCache {
+    std::uint64_t hash = 0;
+    std::string text;
+    std::vector<std::pair<int, TileRef>> cells;
+    std::string error;
+};
+
+struct TileFrustum {
+    bool enabled = false;
+    world::Transform2D transform;
+    float cos_r = 1.0F;
+    float sin_r = 0.0F;
+    float cos_k = 1.0F;
+    float sin_k = 0.0F;
+    float m00 = 1.0F;
+    float m01 = 0.0F;
+    float m10 = 0.0F;
+    float m11 = 0.0F;
+    float m20 = 0.0F;
+    float m21 = 0.0F;
+    double cull_w = 0.0;
+    double cull_h = 0.0;
+
+    [[nodiscard]] bool overlaps(const TileChunk& chunk) const noexcept {
+        if (!enabled) {
+            return true;
+        }
+        const std::array<float, 2> xs{chunk.min_x, chunk.max_x};
+        const std::array<float, 2> ys{chunk.min_y, chunk.max_y};
+        double smin_x = std::numeric_limits<double>::max();
+        double smax_x = std::numeric_limits<double>::lowest();
+        double smin_y = std::numeric_limits<double>::max();
+        double smax_y = std::numeric_limits<double>::lowest();
+        double max_wx = 0.0;
+        double max_wy = 0.0;
+        double max_sx = 0.0;
+        double max_sy = 0.0;
+        for (const float x : xs) {
+            const float sx = x * transform.scale.x;
+            max_sx = std::max(max_sx, std::abs(static_cast<double>(sx)));
+            for (const float y : ys) {
+                const float sy = y * transform.scale.y;
+                max_sy = std::max(max_sy, std::abs(static_cast<double>(sy)));
+                const float wx = to_float(transform.position.x + (sx * cos_r) - (sy * sin_k));
+                const float wy = to_float(transform.position.y + (sx * sin_r) + (sy * cos_k));
+                const double dwx = wx;
+                const double dwy = wy;
+                if (!std::isfinite(dwx) || !std::isfinite(dwy)) {
+                    return true;
+                }
+                max_wx = std::max(max_wx, std::abs(dwx));
+                max_wy = std::max(max_wy, std::abs(dwy));
+                const double scx = (dwx * static_cast<double>(m00)) +
+                                   (dwy * static_cast<double>(m10)) + static_cast<double>(m20);
+                const double scy = (dwx * static_cast<double>(m01)) +
+                                   (dwy * static_cast<double>(m11)) + static_cast<double>(m21);
+                if (!std::isfinite(scx) || !std::isfinite(scy)) {
+                    return true;
+                }
+                smin_x = std::min(smin_x, scx);
+                smax_x = std::max(smax_x, scx);
+                smin_y = std::min(smin_y, scy);
+                smax_y = std::max(smax_y, scy);
+            }
+        }
+        constexpr double kEps = std::numeric_limits<float>::epsilon();
+        const double pos_x = transform.position.x;
+        const double pos_y = transform.position.y;
+        const double mag_wx =
+            std::max({std::abs(pos_x), max_sx * std::abs(static_cast<double>(cos_r)),
+                      max_sy * std::abs(static_cast<double>(sin_k)), max_wx});
+        const double mag_wy =
+            std::max({std::abs(pos_y), max_sx * std::abs(static_cast<double>(sin_r)),
+                      max_sy * std::abs(static_cast<double>(cos_k)), max_wy});
+        const double slack_wx = 4.0 * kEps * mag_wx;
+        const double slack_wy = 4.0 * kEps * mag_wy;
+        const double am00 = std::abs(static_cast<double>(m00));
+        const double am01 = std::abs(static_cast<double>(m01));
+        const double am10 = std::abs(static_cast<double>(m10));
+        const double am11 = std::abs(static_cast<double>(m11));
+        const double am20 = std::abs(static_cast<double>(m20));
+        const double am21 = std::abs(static_cast<double>(m21));
+        const double slack_x = (am00 * slack_wx) + (am10 * slack_wy) +
+                               (4.0 * kEps * ((am00 * max_wx) + (am10 * max_wy) + am20)) + 1.0;
+        const double slack_y = (am01 * slack_wx) + (am11 * slack_wy) +
+                               (4.0 * kEps * ((am01 * max_wx) + (am11 * max_wy) + am21)) + 1.0;
+        if (!std::isfinite(slack_x) || !std::isfinite(slack_y)) {
+            return true;
+        }
+        return smax_x + slack_x >= 0.0 && smin_x - slack_x <= cull_w && smax_y + slack_y >= 0.0 &&
+               smin_y - slack_y <= cull_h;
+    }
+};
+
+std::size_t update_chunk_animations(TileChunk& chunk, double time);
+
+bool cell_less(Vec2i a, Vec2i b) noexcept {
+    return a.y != b.y ? a.y < b.y : a.x < b.x;
+}
+
+bool chunk_order_less(const ChunkCoord& a, const ChunkCoord& b) noexcept {
+    return a.y != b.y ? a.y < b.y : a.x < b.x;
+}
+
+}
+
+struct CanvasRenderer::LayerCells {
+    std::uint64_t set_version = 0;
+    std::string tile_set;
+    Vec2i origin;
+    std::map<std::string, std::string> legend;
+    detail::LegendTable legend_table;
+    std::string header_error;
+    std::string error;
+    std::size_t error_count = 0;
+    std::vector<RowCache> rows;
+    std::unordered_map<std::string, std::uint32_t> source_index;
+    std::vector<std::string> source_names;
+    std::vector<const AtlasSource*> source_ptrs;
+    std::vector<std::size_t> source_counts;
+    std::vector<SourceState> source_states;
+    std::unordered_map<ChunkCoord, TileChunk, ChunkCoordHash> chunks;
+    std::vector<ChunkCoord> chunk_order;
+    std::string entity_id;
+    bool has_entity_id = false;
+    render::Filter filter = render::Filter::Linear;
+    bool has_filter = false;
+    bool seen = false;
+
+    std::uint32_t intern_source(const std::string& name, const TileSet& set) {
+        if (const auto found = source_index.find(name); found != source_index.end()) {
+            return found->second;
+        }
+        const auto id = static_cast<std::uint32_t>(source_names.size());
+        source_index.emplace(name, id);
+        source_names.push_back(name);
+        source_ptrs.push_back(&set.sources.find(name)->second);
+        source_counts.push_back(0);
+        source_states.emplace_back();
+        return id;
+    }
+
+    TileChunk& ensure_chunk(const ChunkCoord& coord) {
+        auto [it, added] = chunks.try_emplace(coord);
+        if (added) {
+            it->second.coord = coord;
+            const auto pos = std::ranges::lower_bound(chunk_order, coord, chunk_order_less);
+            chunk_order.insert(pos, coord);
+        }
+        return it->second;
+    }
+
+    void set_cell(int x, int y, const TileRef& tile, const TileSet& set) {
+        const ChunkCoord coord{floor_div(x, kTileChunkSize), floor_div(y, kTileChunkSize)};
+        TileChunk& chunk = ensure_chunk(coord);
+        const std::uint32_t src = intern_source(tile.source, set);
+        const CompactTile next{.cell = {x, y},
+                               .source_index = src,
+                               .atlas = tile.atlas,
+                               .alternative = tile.alternative,
+                               .flip_h = tile.flip_h,
+                               .flip_v = tile.flip_v,
+                               .transpose = tile.transpose};
+        const auto pos =
+            std::ranges::lower_bound(chunk.raw_cells, next.cell, cell_less, &CompactTile::cell);
+        if (pos != chunk.raw_cells.end() && pos->cell == next.cell) {
+            if (*pos == next) {
+                return;
+            }
+            --source_counts[pos->source_index];
+            ++source_counts[src];
+            *pos = next;
+        } else {
+            chunk.raw_cells.insert(pos, next);
+            ++source_counts[src];
+        }
+        chunk.dirty = true;
+    }
+
+    void remove_cell(int x, int y) {
+        const ChunkCoord coord{floor_div(x, kTileChunkSize), floor_div(y, kTileChunkSize)};
+        const auto found = chunks.find(coord);
+        if (found == chunks.end()) {
+            return;
+        }
+        TileChunk& chunk = found->second;
+        const Vec2i target{x, y};
+        const auto pos =
+            std::ranges::lower_bound(chunk.raw_cells, target, cell_less, &CompactTile::cell);
+        if (pos != chunk.raw_cells.end() && pos->cell == target) {
+            --source_counts[pos->source_index];
+            chunk.raw_cells.erase(pos);
+            chunk.dirty = true;
+        }
+    }
+
+    void prune_empty_chunks() {
+        for (auto it = chunk_order.begin(); it != chunk_order.end();) {
+            const auto found = chunks.find(*it);
+            if (found == chunks.end() || found->second.raw_cells.empty()) {
+                if (found != chunks.end()) {
+                    chunks.erase(found);
+                }
+                it = chunk_order.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void clear_decoded() {
+        header_error.clear();
+        error.clear();
+        error_count = 0;
+        rows.clear();
+        source_index.clear();
+        source_names.clear();
+        source_ptrs.clear();
+        source_counts.clear();
+        source_states.clear();
+        chunks.clear();
+        chunk_order.clear();
+        entity_id.clear();
+        has_entity_id = false;
+        has_filter = false;
+    }
+
+    void rebuild_chunk(TileChunk& chunk, const TileSet& set, double time);
+    void mark_dirty_for_id(std::string_view current_id);
+    void mark_dirty_for_filter(render::Filter next_filter);
+    void mark_dirty_for_sources(const std::vector<std::uint8_t>& changed_sources);
+    std::size_t rebuild_dirty_chunks(const TileSet& set, double time);
+    void collect_visible_chunks(const TileFrustum& frustum, double time,
+                                std::vector<const TileChunk*>& visible, bool& any_problems,
+                                TileMapStats& stats);
+    template <typename OnMaterial, typename OnProblem>
+    void replay_diagnostics(bool lit_canvas, OnMaterial&& on_material,
+                            OnProblem&& on_problem) const;
+};
+
+template <typename OnMaterial, typename OnProblem>
+void CanvasRenderer::LayerCells::replay_diagnostics(bool lit_canvas, OnMaterial&& on_material,
+                                                    OnProblem&& on_problem) const {
+    struct DiagnosticEvent {
+        TileOrderKey order;
+        bool is_material = false;
+        std::uint32_t source_index = 0;
+        const ChunkProblem* problem = nullptr;
+    };
+    std::vector<DiagnosticEvent> diag_events;
+    std::vector<std::optional<TileOrderKey>> earliest_source;
+    if (lit_canvas) {
+        earliest_source.resize(source_ptrs.size());
+    }
+    for (const ChunkCoord& coord : chunk_order) {
+        const TileChunk& chunk = chunks.at(coord);
+        for (const ChunkProblem& p : chunk.problems) {
+            diag_events.push_back(
+                {.order = p.order, .is_material = false, .source_index = 0, .problem = &p});
+        }
+        if (lit_canvas) {
+            for (const auto& [src_idx, key] : chunk.first_source_order) {
+                auto& best = earliest_source[src_idx];
+                if (!best || key < *best) {
+                    best = key;
+                }
+            }
+        }
+    }
+    if (lit_canvas) {
+        for (std::uint32_t s = 0; s < earliest_source.size(); ++s) {
+            if (const auto& first = earliest_source[s]; first.has_value()) {
+                diag_events.push_back(
+                    {.order = *first, .is_material = true, .source_index = s, .problem = nullptr});
+            }
+        }
+    }
+    std::ranges::sort(diag_events, [](const DiagnosticEvent& a, const DiagnosticEvent& b) {
+        return a.order < b.order;
+    });
+    for (const DiagnosticEvent& ev : diag_events) {
+        if (ev.is_material) {
+            on_material(ev.source_index);
+        } else {
+            on_problem(*ev.problem);
+        }
+    }
+}
+
+void CanvasRenderer::LayerCells::mark_dirty_for_id(std::string_view current_id) {
+    if (has_entity_id && entity_id == current_id) {
+        return;
+    }
+    const bool had_id = has_entity_id;
+    entity_id = current_id;
+    has_entity_id = true;
+    if (!had_id) {
+        return;
+    }
+    for (const ChunkCoord& coord : chunk_order) {
+        TileChunk& chunk = chunks.at(coord);
+        if (chunk.has_random_anim) {
+            chunk.dirty = true;
+        }
+    }
+}
+
+void CanvasRenderer::LayerCells::mark_dirty_for_filter(render::Filter next_filter) {
+    if (has_filter && filter == next_filter) {
+        return;
+    }
+    filter = next_filter;
+    has_filter = true;
+    for (const ChunkCoord& coord : chunk_order) {
+        chunks.at(coord).dirty = true;
+    }
+}
+
+void CanvasRenderer::LayerCells::mark_dirty_for_sources(
+    const std::vector<std::uint8_t>& changed_sources) {
+    for (const ChunkCoord& coord : chunk_order) {
+        TileChunk& chunk = chunks.at(coord);
+        if (chunk.dirty) {
+            continue;
+        }
+        for (const std::uint32_t s : chunk.sources) {
+            if (changed_sources[s] != 0) {
+                chunk.dirty = true;
+                break;
+            }
+        }
+    }
+}
+
+std::size_t CanvasRenderer::LayerCells::rebuild_dirty_chunks(const TileSet& set, double time) {
+    std::size_t rebuilt = 0;
+    for (const ChunkCoord& coord : chunk_order) {
+        TileChunk& chunk = chunks.at(coord);
+        if (chunk.dirty) {
+            rebuild_chunk(chunk, set, time);
+            ++rebuilt;
+        }
+    }
+    return rebuilt;
+}
+
+void CanvasRenderer::LayerCells::collect_visible_chunks(const TileFrustum& frustum, double time,
+                                                        std::vector<const TileChunk*>& visible,
+                                                        bool& any_problems, TileMapStats& stats) {
+    stats.chunks_total += chunk_order.size();
+    visible.clear();
+    visible.reserve(chunk_order.size());
+    any_problems = false;
+    for (const ChunkCoord& coord : chunk_order) {
+        TileChunk& chunk = chunks.at(coord);
+        if (!chunk.problems.empty()) {
+            any_problems = true;
+        }
+        if (!chunk.has_bounds) {
+            ++stats.chunks_invalid;
+            continue;
+        }
+        if (!frustum.overlaps(chunk)) {
+            ++stats.chunks_culled;
+            continue;
+        }
+        if (!chunk.animated.empty()) {
+            stats.animated_tiles_updated += update_chunk_animations(chunk, time);
+        }
+        ++stats.chunks_visible;
+        visible.push_back(&chunk);
+    }
+}
+
+void CanvasRenderer::LayerCells::rebuild_chunk(TileChunk& chunk, const TileSet& set, double time) {
+    LayerCells& cached = *this;
+    chunk.tiles.clear();
+    chunk.animated.clear();
+    chunk.problems.clear();
+    chunk.sources.clear();
+    chunk.first_source_order.clear();
+    chunk.row_spans = {};
+    chunk.min_x = 0.0F;
+    chunk.min_y = 0.0F;
+    chunk.max_x = 0.0F;
+    chunk.max_y = 0.0F;
+    chunk.has_bounds = false;
+    chunk.has_random_anim = false;
+    chunk.dirty = false;
+
+    const bool non_square = set.shape != TileShape::Square;
+    const auto note_source_order = [&](std::uint32_t src_idx, const TileOrderKey& key) {
+        for (auto& [existing_src, existing_key] : chunk.first_source_order) {
+            if (existing_src == src_idx) {
+                if (key < existing_key) {
+                    existing_key = key;
+                }
+                return;
+            }
+        }
+        chunk.first_source_order.emplace_back(src_idx, key);
+    };
+
+    for (const CompactTile& raw : chunk.raw_cells) {
+        if (std::ranges::find(chunk.sources, raw.source_index) == chunk.sources.end()) {
+            chunk.sources.push_back(raw.source_index);
+        }
+        const Vec2 order_center = non_square ? map_to_local(set, raw.cell) : Vec2{};
+        const TileOrderKey order_key{
+            .use_center = non_square, .center = order_center, .cell = raw.cell};
+        const SourceState& state = cached.source_states[raw.source_index];
+        const AtlasSource& source = *cached.source_ptrs[raw.source_index];
+        if (!state.loaded) {
+            chunk.problems.push_back({.order = order_key,
+                                      .is_texture_error = true,
+                                      .key = source.texture,
+                                      .message = state.load_error,
+                                      .problem_message = source.texture + ": " + state.load_error});
+            continue;
+        }
+        const std::string& source_name = cached.source_names[raw.source_index];
+        const TileRef ref{.source = source_name,
+                          .atlas = raw.atlas,
+                          .alternative = raw.alternative,
+                          .flip_h = raw.flip_h,
+                          .flip_v = raw.flip_v,
+                          .transpose = raw.transpose};
+        const TileData* data = set.find(ref);
+        const int frames = data != nullptr ? static_cast<int>(data->animation_frames.size()) : 1;
+        std::string outside;
+        for (int each = 0; each < frames && outside.empty(); ++each) {
+            const auto [x, y, w, h] = tile_region(source, raw.atlas, each);
+            if (x + w > state.width || y + h > state.height) {
+                outside = "the tile " + source_name + ":" + std::to_string(raw.atlas.x) + "," +
+                          std::to_string(raw.atlas.y) +
+                          (frames > 1 ? "'s frame " + std::to_string(each) : "") + " at [" +
+                          std::to_string(x) + ", " + std::to_string(y) + ", " + std::to_string(w) +
+                          ", " + std::to_string(h) + "] goes outside the " +
+                          std::to_string(state.width) + "x" + std::to_string(state.height) +
+                          " texture " + source.texture;
+            }
+        }
+        if (!outside.empty()) {
+            chunk.problems.push_back({.order = order_key,
+                                      .is_texture_error = false,
+                                      .key = cached.tile_set,
+                                      .message = outside,
+                                      .problem_message = std::move(outside)});
+            continue;
+        }
+        note_source_order(raw.source_index, order_key);
+        int frame = 0;
+        double offset = 0.0;
+        if (frames > 1) {
+            if (data->animation_mode == TileAnimationMode::RandomStartTimes) {
+                chunk.has_random_anim = true;
+                offset = tile_animation_offset(cached.entity_id, raw.cell);
+            }
+            frame = tile_frame(*data, time, offset);
+        }
+        const auto [rx, ry, rw, rh] = tile_region(source, raw.atlas, frame);
+        const TileLook look = tile_look(set, ref);
+        const Vec2 center = non_square ? order_center : map_to_local(set, raw.cell);
+        const float x0 = center.x + look.position.x;
+        const float y0 = center.y + look.position.y;
+        const float x1 = x0 + look.size.x;
+        const float y1 = y0 + look.size.y;
+        const auto width_f = static_cast<float>(state.width);
+        const auto height_f = static_cast<float>(state.height);
+        float u0 = static_cast<float>(rx) / width_f;
+        float v0 = static_cast<float>(ry) / height_f;
+        float u1 = static_cast<float>(rx + rw) / width_f;
+        float v1 = static_cast<float>(ry + rh) / height_f;
+        const bool flip_u = (look.flip_h && !look.transpose) || (look.flip_v && look.transpose);
+        const bool flip_v = (look.flip_v && !look.transpose) || (look.flip_h && look.transpose);
+        if (flip_u) {
+            std::swap(u0, u1);
+        }
+        if (flip_v) {
+            std::swap(v0, v1);
+        }
+        if (!chunk.has_bounds) {
+            chunk.min_x = x0;
+            chunk.min_y = y0;
+            chunk.max_x = x1;
+            chunk.max_y = y1;
+            chunk.has_bounds = true;
+        } else {
+            chunk.min_x = std::min(chunk.min_x, x0);
+            chunk.min_y = std::min(chunk.min_y, y0);
+            chunk.max_x = std::max(chunk.max_x, x1);
+            chunk.max_y = std::max(chunk.max_y, y1);
+        }
+        std::uint32_t anim_index = UINT32_MAX;
+        const auto tile_index = static_cast<std::uint32_t>(chunk.tiles.size());
+        if (frames > 1) {
+            anim_index = static_cast<std::uint32_t>(chunk.animated.size());
+            chunk.animated.push_back({.tile_index = tile_index,
+                                      .data = data,
+                                      .source = &source,
+                                      .atlas = raw.atlas,
+                                      .offset = offset,
+                                      .width = width_f,
+                                      .height = height_f,
+                                      .flip_u = flip_u,
+                                      .flip_v = flip_v,
+                                      .last_frame = frame});
+        }
+        chunk.tiles.push_back({.center = center,
+                               .cell = raw.cell,
+                               .x0 = x0,
+                               .y0 = y0,
+                               .x1 = x1,
+                               .y1 = y1,
+                               .u0 = u0,
+                               .v0 = v0,
+                               .u1 = u1,
+                               .v1 = v1,
+                               .transpose = look.transpose,
+                               .modulate = look.modulate,
+                               .source_index = raw.source_index,
+                               .texture = state.id,
+                               .image = state.image,
+                               .path = state.path,
+                               .anim_index = anim_index});
+    }
+
+    if (non_square && chunk.problems.size() > 1) {
+        std::ranges::sort(chunk.problems, [](const ChunkProblem& a, const ChunkProblem& b) {
+            return a.order < b.order;
+        });
+    }
+
+    if (!non_square) {
+        const int base_y = chunk.coord.y * kTileChunkSize;
+        for (std::size_t i = 0; i < chunk.tiles.size(); ++i) {
+            const auto ly = static_cast<std::size_t>(chunk.tiles[i].cell.y - base_y);
+            if (chunk.row_spans[ly].second == 0) {
+                chunk.row_spans[ly].first = static_cast<std::uint32_t>(i);
+            }
+            chunk.row_spans[ly].second = static_cast<std::uint32_t>(i + 1);
+        }
+    } else if (chunk.tiles.size() > 1) {
+        std::ranges::stable_sort(chunk.tiles, [](const CachedTile& a, const CachedTile& b) {
+            return a.center.y != b.center.y ? a.center.y < b.center.y : a.center.x < b.center.x;
+        });
+        for (std::size_t i = 0; i < chunk.tiles.size(); ++i) {
+            if (chunk.tiles[i].anim_index != UINT32_MAX) {
+                chunk.animated[chunk.tiles[i].anim_index].tile_index =
+                    static_cast<std::uint32_t>(i);
+            }
+        }
+    }
+}
+
+namespace {
+
+std::size_t update_chunk_animations(TileChunk& chunk, double time) {
+    std::size_t updated = 0;
+    for (CachedAnimatedTile& anim : chunk.animated) {
+        const int frame = tile_frame(*anim.data, time, anim.offset);
+        if (frame == anim.last_frame) {
+            continue;
+        }
+        anim.last_frame = frame;
+        const auto [rx, ry, rw, rh] = tile_region(*anim.source, anim.atlas, frame);
+        float u0 = static_cast<float>(rx) / anim.width;
+        float v0 = static_cast<float>(ry) / anim.height;
+        float u1 = static_cast<float>(rx + rw) / anim.width;
+        float v1 = static_cast<float>(ry + rh) / anim.height;
+        if (anim.flip_u) {
+            std::swap(u0, u1);
+        }
+        if (anim.flip_v) {
+            std::swap(v0, v1);
+        }
+        CachedTile& tile = chunk.tiles[anim.tile_index];
+        tile.u0 = u0;
+        tile.v0 = v0;
+        tile.u1 = u1;
+        tile.v1 = v1;
+        ++updated;
+    }
+    return updated;
+}
+
+TileFrustum compute_tile_frustum(const world::Transform2D& transform,
+                                 const world::Affine2D& canvas_transform, float cos_r, float sin_r,
+                                 float cos_k, float sin_k, float cull_w, float cull_h,
+                                 bool allow_cull) noexcept {
+    if (!allow_cull || !std::isfinite(cull_w) || !std::isfinite(cull_h) || cull_w <= 0.0F ||
+        cull_h <= 0.0F) {
+        return {};
+    }
+    const world::Affine2D to_screen = canvas_transform * world::affine(transform);
+    const double det = (to_screen.x.x * to_screen.y.y) - (to_screen.x.y * to_screen.y.x);
+    if (!std::isfinite(det) || std::abs(det) <= 1e-12) {
+        return {};
+    }
+    const auto m00 = static_cast<float>(canvas_transform.x.x);
+    const auto m01 = static_cast<float>(canvas_transform.x.y);
+    const auto m10 = static_cast<float>(canvas_transform.y.x);
+    const auto m11 = static_cast<float>(canvas_transform.y.y);
+    const auto m20 = static_cast<float>(canvas_transform.origin.x);
+    const auto m21 = static_cast<float>(canvas_transform.origin.y);
+    if (!std::isfinite(m00) || !std::isfinite(m01) || !std::isfinite(m10) || !std::isfinite(m11) ||
+        !std::isfinite(m20) || !std::isfinite(m21) || !std::isfinite(transform.position.x) ||
+        !std::isfinite(transform.position.y) || !std::isfinite(transform.scale.x) ||
+        !std::isfinite(transform.scale.y) || !std::isfinite(cos_r) || !std::isfinite(sin_r) ||
+        !std::isfinite(cos_k) || !std::isfinite(sin_k)) {
+        return {};
+    }
+    return {.enabled = true,
+            .transform = transform,
+            .cos_r = cos_r,
+            .sin_r = sin_r,
+            .cos_k = cos_k,
+            .sin_k = sin_k,
+            .m00 = m00,
+            .m01 = m01,
+            .m10 = m10,
+            .m11 = m11,
+            .m20 = m20,
+            .m21 = m21,
+            .cull_w = cull_w,
+            .cull_h = cull_h};
+}
+
+template <typename Emit>
+void for_each_visible_tile(const std::vector<const TileChunk*>& visible_chunks, TileShape shape,
+                           Emit&& emit_tile) {
+    if (shape == TileShape::Square) {
+        std::size_t band = 0;
+        while (band < visible_chunks.size()) {
+            const int cy = visible_chunks[band]->coord.y;
+            std::size_t band_end = band + 1;
+            while (band_end < visible_chunks.size() && visible_chunks[band_end]->coord.y == cy) {
+                ++band_end;
+            }
+            for (int ly = 0; ly < kTileChunkSize; ++ly) {
+                for (std::size_t b = band; b < band_end; ++b) {
+                    const auto [begin, end] =
+                        visible_chunks[b]->row_spans[static_cast<std::size_t>(ly)];
+                    const auto& chunk_tiles = visible_chunks[b]->tiles;
+                    for (std::uint32_t i = begin; i < end; ++i) {
+                        emit_tile(chunk_tiles[i]);
+                    }
+                }
+            }
+            band = band_end;
+        }
+        return;
+    }
+    struct Cursor {
+        const TileChunk* chunk = nullptr;
+        std::uint32_t index = 0;
+    };
+    const auto greater = [](const Cursor& a, const Cursor& b) {
+        const CachedTile& ta = a.chunk->tiles[a.index];
+        const CachedTile& tb = b.chunk->tiles[b.index];
+        if (ta.center.y != tb.center.y) {
+            return ta.center.y > tb.center.y;
+        }
+        if (ta.center.x != tb.center.x) {
+            return ta.center.x > tb.center.x;
+        }
+        if (ta.cell.y != tb.cell.y) {
+            return ta.cell.y > tb.cell.y;
+        }
+        return ta.cell.x > tb.cell.x;
+    };
+    std::vector<Cursor> heap;
+    heap.reserve(visible_chunks.size());
+    for (const TileChunk* chunk : visible_chunks) {
+        if (!chunk->tiles.empty()) {
+            heap.push_back({.chunk = chunk, .index = 0});
+        }
+    }
+    std::make_heap(heap.begin(), heap.end(), greater);
+    while (!heap.empty()) {
+        std::pop_heap(heap.begin(), heap.end(), greater);
+        Cursor cur = heap.back();
+        emit_tile(cur.chunk->tiles[cur.index]);
+        ++cur.index;
+        if (cur.index < cur.chunk->tiles.size()) {
+            heap.back() = cur;
+            std::push_heap(heap.begin(), heap.end(), greater);
+        } else {
+            heap.pop_back();
+        }
+    }
+}
+
+void emit_tile_vertex_quad(std::vector<render::Vertex2D>& vertices, const CachedTile& tile,
+                           const world::Transform2D& transform, float cos_r, float sin_r,
+                           float cos_k, float sin_k, const Vec4& tint) {
+    const std::array<std::uint8_t, 4> rgba{
+        to_byte(tint.x * tile.modulate.x), to_byte(tint.y * tile.modulate.y),
+        to_byte(tint.z * tile.modulate.z), to_byte(tint.w * tile.modulate.w)};
+    const auto corner = [&](float x, float y, float u, float v) {
+        const float sx = x * transform.scale.x;
+        const float sy = y * transform.scale.y;
+        return render::Vertex2D{.x = to_float(transform.position.x + (sx * cos_r) - (sy * sin_k)),
+                                .y = to_float(transform.position.y + (sx * sin_r) + (sy * cos_k)),
+                                .u = u,
+                                .v = v,
+                                .rgba = rgba};
+    };
+    const auto at = [&](float x, float y, bool right, bool bottom) {
+        const bool u_hi = tile.transpose ? bottom : right;
+        const bool v_hi = tile.transpose ? right : bottom;
+        return corner(x, y, u_hi ? tile.u1 : tile.u0, v_hi ? tile.v1 : tile.v0);
+    };
+    const render::Vertex2D top_left = at(tile.x0, tile.y0, false, false);
+    const render::Vertex2D top_right = at(tile.x1, tile.y0, true, false);
+    const render::Vertex2D bottom_left = at(tile.x0, tile.y1, false, true);
+    const render::Vertex2D bottom_right = at(tile.x1, tile.y1, true, true);
+    vertices.insert(vertices.end(),
+                    {top_left, top_right, bottom_left, top_right, bottom_right, bottom_left});
+}
+
+}
+
+CanvasRenderer::LayerCells& CanvasRenderer::update_layer_cells(entt::entity entity,
+                                                               const world::TileLayer2D& layer,
+                                                               const TileSet& set,
+                                                               std::uint64_t set_version) {
     auto [it, added] = layer_cells_.try_emplace(entity);
-    LayerCells& cached = it->second;
+    if (added) {
+        it->second = std::make_unique<LayerCells>();
+    }
+    LayerCells& cached = *it->second;
     cached.seen = true;
-    if (added || cached.set_version != set_version || cached.layer.tile_set != layer.tile_set ||
-        !(cached.layer.origin == layer.origin) || cached.layer.legend != layer.legend ||
-        cached.layer.rows != layer.rows) {
+
+    const bool full_rebuild = added || cached.set_version != set_version ||
+                              cached.tile_set != layer.tile_set ||
+                              !(cached.origin == layer.origin) || cached.legend != layer.legend;
+    if (full_rebuild) {
+        cached.clear_decoded();
         cached.set_version = set_version;
-        cached.layer = layer;
-        auto decoded = decode_cells(layer, set);
-        cached.error = decoded ? std::string() : decoded.error().message;
-        cached.cells = decoded ? std::move(decoded).value() : Cells{};
-        cached.order = draw_order(set, cached.cells);
+        cached.tile_set = layer.tile_set;
+        cached.origin = layer.origin;
+        cached.legend = layer.legend;
+        std::vector<json::ValidationError> errors;
+        detail::prepare_legend(layer, set, cached.legend_table, errors, true);
+        if (!errors.empty()) {
+            cached.header_error = errors.front().path + ": " + errors.front().message;
+            cached.error = cached.header_error;
+            return cached;
+        }
+        if (layer.origin.x < kMinCell || layer.origin.x > kMaxCell || layer.origin.y < kMinCell ||
+            layer.origin.y > kMaxCell) {
+            cached.header_error = "/origin: cells are from -32768 to 32767 in each direction";
+            cached.error = cached.header_error;
+            return cached;
+        }
+        cached.rows.resize(layer.rows.size());
+        for (std::size_t r = 0; r < layer.rows.size(); ++r) {
+            RowCache& row = cached.rows[r];
+            row.hash = hash_row(layer.rows[r]);
+            row.text = layer.rows[r];
+            errors.clear();
+            detail::decode_row(layer, cached.legend_table, r, &row.cells, errors);
+            if (!errors.empty()) {
+                row.error = errors.front().path + ": " + errors.front().message;
+                row.cells.clear();
+                ++cached.error_count;
+                if (cached.error.empty()) {
+                    cached.error = row.error;
+                }
+            } else {
+                const int y = layer.origin.y + static_cast<int>(r);
+                for (const auto& [x, tile] : row.cells) {
+                    cached.set_cell(x, y, tile, set);
+                }
+            }
+        }
+        return cached;
+    }
+
+    if (!cached.header_error.empty()) {
+        return cached;
+    }
+
+    const std::size_t old_count = cached.rows.size();
+    const std::size_t new_count = layer.rows.size();
+    for (std::size_t r = new_count; r < old_count; ++r) {
+        if (!cached.rows[r].error.empty()) {
+            --cached.error_count;
+        }
+        const int y = layer.origin.y + static_cast<int>(r);
+        for (const auto& [x, tile] : cached.rows[r].cells) {
+            cached.remove_cell(x, y);
+        }
+    }
+    if (new_count != old_count) {
+        cached.rows.resize(new_count);
+    }
+
+    bool any_changed = new_count < old_count;
+    std::vector<std::pair<int, TileRef>> next_cells;
+    std::vector<json::ValidationError> row_errors;
+    for (std::size_t r = 0; r < new_count; ++r) {
+        RowCache& row = cached.rows[r];
+        const std::uint64_t h = hash_row(layer.rows[r]);
+        if (r < old_count && row.hash == h && row.text == layer.rows[r]) {
+            continue;
+        }
+        any_changed = true;
+        row.hash = h;
+        row.text = layer.rows[r];
+        next_cells.clear();
+        row_errors.clear();
+        detail::decode_row(layer, cached.legend_table, r, &next_cells, row_errors);
+        if (!row.error.empty()) {
+            --cached.error_count;
+            row.error.clear();
+        }
+        if (!row_errors.empty()) {
+            row.error = row_errors.front().path + ": " + row_errors.front().message;
+            ++cached.error_count;
+            next_cells.clear();
+        }
+        const int y = layer.origin.y + static_cast<int>(r);
+        std::size_t oi = 0;
+        std::size_t ni = 0;
+        while (oi < row.cells.size() && ni < next_cells.size()) {
+            if (row.cells[oi].first < next_cells[ni].first) {
+                cached.remove_cell(row.cells[oi].first, y);
+                ++oi;
+            } else if (row.cells[oi].first > next_cells[ni].first) {
+                cached.set_cell(next_cells[ni].first, y, next_cells[ni].second, set);
+                ++ni;
+            } else {
+                if (row.cells[oi].second != next_cells[ni].second) {
+                    cached.set_cell(next_cells[ni].first, y, next_cells[ni].second, set);
+                }
+                ++oi;
+                ++ni;
+            }
+        }
+        for (; oi < row.cells.size(); ++oi) {
+            cached.remove_cell(row.cells[oi].first, y);
+        }
+        for (; ni < next_cells.size(); ++ni) {
+            cached.set_cell(next_cells[ni].first, y, next_cells[ni].second, set);
+        }
+        row.cells.swap(next_cells);
+    }
+
+    if (any_changed) {
+        cached.prune_empty_chunks();
+        if (cached.error_count == 0) {
+            cached.error.clear();
+        } else {
+            cached.error.clear();
+            for (const RowCache& row : cached.rows) {
+                if (!row.error.empty()) {
+                    cached.error = row.error;
+                    break;
+                }
+            }
+        }
     }
     return cached;
 }
@@ -1070,8 +2703,9 @@ void CanvasRenderer::set_target(std::string_view name, render::TextureId texture
     entry.format = render::TextureFormat::Rgba8;
 }
 
-Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string& path,
-                                                               render::Filter filter) {
+Result<const CanvasRenderer::Texture*>
+CanvasRenderer::texture(const std::string& path, render::Filter filter, bool mipmaps,
+                        std::uint8_t max_anisotropy, bool srgb, render::MipMode mip_mode) {
     if (path.starts_with(ui::kTargetPrefix)) {
         const auto found = targets_.find(std::string_view(path).substr(ui::kTargetPrefix.size()));
         if (found == targets_.end()) {
@@ -1079,7 +2713,15 @@ Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string
         }
         return &found->second;
     }
-    const auto key = std::make_pair(path, filter);
+    const std::uint8_t aniso = render::effective_anisotropy(
+        {.filter = filter, .mipmaps = mipmaps, .max_anisotropy = max_anisotropy});
+    const render::MipMode key_mode = mipmaps ? mip_mode : render::MipMode::Linear;
+    const TextureKey key{.path = path,
+                         .filter = filter,
+                         .mipmaps = mipmaps,
+                         .max_anisotropy = aniso,
+                         .srgb = srgb,
+                         .mip_mode = key_mode};
     auto it = textures_.find(key);
     if (path.starts_with(video::kTexturePrefix)) {
         const video::Shown shown =
@@ -1110,30 +2752,45 @@ Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string
                 return image.error();
             }
             entry.image = std::move(image).value();
+            entry.assets_revision = assets_->revision();
         }
         entry.path = path;
         it = textures_.emplace(key, std::move(entry)).first;
+    } else if (it->second.builtin == nullptr && it->second.assets_revision != assets_->revision()) {
+        auto image = assets_->load<render::Image>(path);
+        if (!image) {
+            if (path.starts_with(asset::kMadePrefix)) {
+                return image.error();
+            }
+        } else {
+            if (image.value().identity() != it->second.image.identity()) {
+                it->second.version = 0;
+            }
+            it->second.image = std::move(image).value();
+            it->second.assets_revision = assets_->revision();
+        }
     }
     Texture& entry = it->second;
     if (entry.id != render::TextureId::None && entry.version == entry.image_version()) {
         return &entry;
     }
     const render::Image& image = entry.pixels();
-    const bool blocks = !image.blocks.empty() && device_->supports(image.block_format);
-    const render::TextureFormat format = blocks ? image.block_format : render::TextureFormat::Rgba8;
-    const std::span<const std::uint8_t> texels = blocks ? image.blocks : image.pixels;
+    auto prepared = render::prepare_image_texture(image, *device_, filter, mipmaps, max_anisotropy,
+                                                  srgb, mip_mode);
+    if (!prepared) {
+        return prepared.error();
+    }
+    const render::TextureDesc& desc = prepared.value().desc;
+    const std::span<const std::uint8_t> texels = prepared.value().texels();
     if (entry.id != render::TextureId::None &&
-        (entry.width != image.width || entry.height != image.height || entry.format != format)) {
+        (entry.width != image.width || entry.height != image.height ||
+         entry.format != desc.format || entry.mip_levels != desc.mip_levels ||
+         entry.srgb != desc.srgb)) {
         device_->destroy_texture(entry.id);
         entry.id = render::TextureId::None;
     }
     if (entry.id == render::TextureId::None) {
-        auto made = device_->create_texture({.width = image.width,
-                                             .height = image.height,
-                                             .filter = filter,
-                                             .render_target = false,
-                                             .format = format},
-                                            texels);
+        auto made = device_->create_texture(desc, texels);
         if (!made) {
             return made.error();
         }
@@ -1144,7 +2801,9 @@ Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string
     entry.version = entry.image_version();
     entry.width = image.width;
     entry.height = image.height;
-    entry.format = format;
+    entry.format = desc.format;
+    entry.mip_levels = desc.mip_levels;
+    entry.srgb = desc.srgb;
     return &entry;
 }
 
@@ -1263,36 +2922,138 @@ Result<render::Material> CanvasRenderer::material(const world::Sprite2D& sprite,
     return out;
 }
 
-Result<render::TextureId> CanvasRenderer::atlas_page(const text::Fonts& fonts, std::uint32_t page) {
-    if (pages_of_ != &fonts) {
-        pages_of_ = &fonts;
-        for (auto& entry : pages_) {
-            entry.second = static_cast<std::uint64_t>(-1);
+void CanvasRenderer::reconcile_atlas_textures(const text::Fonts* fonts) {
+    if (fonts == nullptr) {
+        for (const AtlasTexture& entry : pages_) {
+            if (entry.id != render::TextureId::None) {
+                device_->destroy_texture(entry.id);
+            }
+        }
+        pages_.clear();
+        pages_of_ = nullptr;
+        return;
+    }
+    if (pages_of_ != fonts) {
+        for (const AtlasTexture& entry : pages_) {
+            if (entry.id != render::TextureId::None) {
+                device_->destroy_texture(entry.id);
+            }
+        }
+        pages_.clear();
+        pages_of_ = fonts;
+        return;
+    }
+    const auto& all_pages = fonts->pages();
+    const std::size_t keep_limit = std::min(all_pages.size(), fonts->max_pages());
+    while (pages_.size() > keep_limit) {
+        if (pages_.back().id != render::TextureId::None) {
+            device_->destroy_texture(pages_.back().id);
+        }
+        pages_.pop_back();
+    }
+    for (std::size_t i = 0; i < pages_.size(); ++i) {
+        AtlasTexture& entry = pages_[i];
+        if (entry.id == render::TextureId::None) {
+            continue;
+        }
+        const text::AtlasPage& source = all_pages[i];
+        if (source.version == 0 || entry.incarnation != source.incarnation ||
+            entry.width != source.width || entry.height != source.height ||
+            entry.msdf != source.msdf) {
+            device_->destroy_texture(entry.id);
+            entry = {};
         }
     }
-    const text::AtlasPage& source = fonts.pages().at(page);
-    while (pages_.size() <= page) {
-        pages_.emplace_back(render::TextureId::None, static_cast<std::uint64_t>(-1));
+    while (!pages_.empty() && pages_.back().id == render::TextureId::None) {
+        pages_.pop_back();
     }
-    auto& [texture, version] = pages_[page];
-    if (texture == render::TextureId::None) {
+}
+
+Result<render::TextureId> CanvasRenderer::atlas_page(const text::Fonts& fonts, std::uint32_t page) {
+    if (pages_of_ != &fonts) {
+        for (const AtlasTexture& entry : pages_) {
+            if (entry.id != render::TextureId::None) {
+                device_->destroy_texture(entry.id);
+            }
+        }
+        pages_.clear();
+        pages_of_ = &fonts;
+    }
+    const auto& all_pages = fonts.pages();
+    while (pages_.size() > all_pages.size()) {
+        if (pages_.back().id != render::TextureId::None) {
+            device_->destroy_texture(pages_.back().id);
+        }
+        pages_.pop_back();
+    }
+    const text::AtlasPage& source = all_pages.at(page);
+    if (pages_.size() <= page) {
+        pages_.resize(static_cast<std::size_t>(page) + 1);
+    }
+    AtlasTexture& entry = pages_[page];
+    if (entry.id != render::TextureId::None &&
+        (entry.incarnation != source.incarnation || entry.width != source.width ||
+         entry.height != source.height || entry.msdf != source.msdf)) {
+        device_->destroy_texture(entry.id);
+        entry = {};
+    }
+    if (entry.id == render::TextureId::None) {
+        const render::TextureFormat format =
+            source.msdf ? render::TextureFormat::Rgba8 : render::TextureFormat::R8;
         auto created = device_->create_texture({.width = source.width,
                                                 .height = source.height,
                                                 .filter = render::Filter::Linear,
-                                                .render_target = false},
-                                               source.rgba);
+                                                .render_target = false,
+                                                .format = format},
+                                               source.pixels);
         if (!created) {
             return created.error();
         }
-        texture = created.value();
-        version = source.version;
-    } else if (version != source.version) {
-        if (auto updated = device_->update_texture(texture, source.rgba); !updated) {
-            return updated.error();
+        entry = {.id = created.value(),
+                 .version = source.version,
+                 .epoch = source.epoch,
+                 .incarnation = source.incarnation,
+                 .width = source.width,
+                 .height = source.height,
+                 .msdf = source.msdf};
+    } else if (entry.version != source.version) {
+        const std::vector<text::DirtyRect> regions = source.dirty_regions_since(entry.version);
+        const std::size_t bpp = source.bytes_per_texel();
+        const std::size_t row_stride = static_cast<std::size_t>(source.width) * bpp;
+        std::vector<std::uint8_t> packed;
+        for (const text::DirtyRect& rect : regions) {
+            if (rect.x == 0 && rect.y == 0 && rect.width == source.width &&
+                rect.height == source.height) {
+                if (auto updated = device_->update_texture(entry.id, source.pixels); !updated) {
+                    return updated.error();
+                }
+                continue;
+            }
+            std::span<const std::uint8_t> upload;
+            if (rect.width == source.width) {
+                const std::size_t offset = static_cast<std::size_t>(rect.y) * row_stride;
+                const std::size_t count = static_cast<std::size_t>(rect.height) * row_stride;
+                upload = std::span<const std::uint8_t>(source.pixels.data() + offset, count);
+            } else {
+                const std::size_t copy_bytes = static_cast<std::size_t>(rect.width) * bpp;
+                packed.resize(copy_bytes * rect.height);
+                for (std::uint32_t row = 0; row < rect.height; ++row) {
+                    const std::size_t src_off =
+                        ((static_cast<std::size_t>(rect.y + row) * source.width) + rect.x) * bpp;
+                    std::copy_n(source.pixels.data() + src_off, copy_bytes,
+                                packed.data() + (static_cast<std::size_t>(row) * copy_bytes));
+                }
+                upload = packed;
+            }
+            if (auto updated = device_->update_texture_region(entry.id, rect.x, rect.y, rect.width,
+                                                              rect.height, upload);
+                !updated) {
+                return updated.error();
+            }
         }
-        version = source.version;
+        entry.version = source.version;
     }
-    return texture;
+    return entry.id;
 }
 
 struct CanvasRenderer::Submission {
@@ -1342,6 +3103,7 @@ ready_scene3d(scene3d::Renderer& scene3d, const render::RenderDevice& device,
     scene3d.set_cluster_culling(options.cull_clusters && !traced);
     scene3d.set_cluster_streaming(settings.cluster_streaming);
     scene3d.set_ggx_samples(settings.ggx_samples);
+    scene3d.set_max_anisotropy(settings.max_anisotropy);
     scene3d.set_probe_update_speed(settings.probe_update_speed);
     return generate ? std::optional(choice) : std::nullopt;
 }
@@ -2197,33 +3959,22 @@ void CanvasRenderer::gather_reflections(DrawState& state) {
     for (const auto [entity, reflection] : ecs.view<const world::Reflection2D>().each()) {
         const Inherited from_parents = inherited(world, tree, entity);
         const std::size_t canvas = canvases.of(entity);
-        if (!reflection.visible || !from_parents.visible || !canvas_list[canvas].visible ||
-            !(reflection.size.x > 0.0F) || !(reflection.size.y > 0.0F)) {
+        if (!reflection.visible || !from_parents.visible || !canvas_list[canvas].visible) {
+            continue;
+        }
+        const std::optional<ReflectionBounds> bounds = projected_reflection_bounds(
+            reflection, state.transform_of(entity), canvas_list[canvas].transform);
+        if (!bounds) {
             continue;
         }
         const int z = z_index(reflection.sort_order, reflection.sort_order_relative, from_parents);
-        const world::Affine2D place = world::affine(state.transform_of(entity));
-        const Vec2 top_left = place.apply({0.0F, 0.0F});
-        const Vec2 across = place.apply({reflection.size.x, 0.0F}) - top_left;
-        const Vec2 down = place.apply({0.0F, reflection.size.y}) - top_left;
-        const world::Affine2D& on_screen = canvas_list[canvas].transform;
-        float left = std::numeric_limits<float>::max();
-        float right = std::numeric_limits<float>::lowest();
-        float top = std::numeric_limits<float>::max();
-        float bottom = std::numeric_limits<float>::lowest();
-        for (const Vec2 corner :
-             {top_left, top_left + across, top_left + down, top_left + across + down}) {
-            const Vec2 at = on_screen.apply(corner);
-            left = std::min(left, static_cast<float>(at.x));
-            right = std::max(right, static_cast<float>(at.x));
-            top = std::min(top, static_cast<float>(at.y));
-            bottom = std::max(bottom, static_cast<float>(at.y));
-        }
-        const float width = right - left;
-        const float height = bottom - top;
-        if (!(width > 0.0F) || !(height > 0.0F)) {
-            continue;
-        }
+        const Vec2 top_left = bounds->top_left;
+        const Vec2 across = bounds->across;
+        const Vec2 down = bounds->down;
+        const float left = bounds->left;
+        const float top = bounds->top;
+        const float width = bounds->width;
+        const float height = bounds->height;
         const std::array<std::uint32_t, 2> size{
             static_cast<std::uint32_t>(
                 std::clamp(std::ceil(width * pixels_per_unit_x), 1.0F, 4096.0F)),
@@ -2258,6 +4009,10 @@ void CanvasRenderer::gather_reflections(DrawState& state) {
              .z_index = z,
              .order = tree.draw_key(entity),
              .target = target.id,
+             .target_width = target.size[0],
+             .target_height = target.size[1],
+             .view_width = width,
+             .view_height = height,
              .view = render::multiply(render::pixel_projection(width, height), mirror)});
 
         const bool ripples = reflection.ripple_amplitude > 0.0F;
@@ -2362,6 +4117,50 @@ bool moves_world(const world::CameraView& view, const CanvasOptions& options) {
     return view.camera != entt::null || options.view2d.has_value();
 }
 
+std::optional<render::Fsr2Scaling> prepare_fsr2_scaling(const Settings& canvas_settings,
+                                                        const render::RenderDevice& device,
+                                                        bool traced) {
+    if (traced) {
+        return std::nullopt;
+    }
+    const render::Scaling& scaling = canvas_settings.scaling;
+    if (!render::uses_fsr2(scaling, canvas_settings.rendering_method, device)) {
+        return std::nullopt;
+    }
+    const std::string_view mode = render::scaling_mode_on(scaling, device);
+    return render::Fsr2Scaling{.scale = scaling.scale,
+                               .sharpness = scaling.fsr_sharpness,
+                               .fsr3 = mode == render::kFsr3,
+                               .metalfx = mode == render::kMetalFxTemporal,
+                               .upscaler = render::temporal_upscaler_on(
+                                   scaling, canvas_settings.rendering_method, device)};
+}
+
+UiScissorConfig compute_ui_scissor_config(const CanvasOptions& options,
+                                          const render::Scaling& scaling,
+                                          const render::RenderDevice& device, bool has_distortion,
+                                          bool has_generate,
+                                          const std::vector<std::optional<render::Mat4>>& mats) {
+    const auto target_px = options.target != render::TextureId::None
+                               ? device.texture_size(options.target)
+                               : std::pair<std::uint32_t, std::uint32_t>{0, 0};
+    const ProjectionExtent ui_extent = resolve_projection_extent(options, target_px);
+    const bool ui_upscaled = !render::choose_upscaler(scaling, device).empty() &&
+                             ui_extent.output_width > 0 && ui_extent.output_height > 0;
+    const bool ui_intermediate = ui_upscaled || has_distortion || has_generate;
+    std::uint32_t ui_intermediate_w = 0;
+    std::uint32_t ui_intermediate_h = 0;
+    if (ui_upscaled) {
+        ui_intermediate_w = render::render_size(ui_extent.output_width, scaling.scale);
+        ui_intermediate_h = render::render_size(ui_extent.output_height, scaling.scale);
+    } else if (has_distortion || has_generate) {
+        ui_intermediate_w = ui_extent.output_width;
+        ui_intermediate_h = ui_extent.output_height;
+    }
+    return resolve_ui_scissor_config(options, target_px, ui_extent, ui_intermediate,
+                                     ui_intermediate_w, ui_intermediate_h, mats);
+}
+
 }
 
 Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions& options) {
@@ -2433,21 +4232,9 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     const Vec2 viewport = options.width > 0.0F && options.height > 0.0F
                               ? Vec2{options.width, options.height}
                               : ui::settings(world).viewport;
-    const render::Scaling& scaling = settings(world).scaling;
-    std::optional<render::Fsr2Scaling> fsr2;
-    if (render::uses_fsr2(scaling, settings(world).rendering_method, *device_)) {
-        const std::string_view mode = render::scaling_mode_on(scaling, *device_);
-        fsr2 = render::Fsr2Scaling{.scale = scaling.scale,
-                                   .sharpness = scaling.fsr_sharpness,
-                                   .fsr3 = mode == render::kFsr3,
-                                   .metalfx = mode == render::kMetalFxTemporal,
-                                   .upscaler = render::temporal_upscaler_on(
-                                       scaling, settings(world).rendering_method, *device_)};
-    }
     const bool traced = options.path_trace.has_value();
-    if (traced) {
-        fsr2.reset();
-    }
+    const std::optional<render::Fsr2Scaling> fsr2 =
+        prepare_fsr2_scaling(settings(world), *device_, traced);
     const std::optional<render::FrameGeneratorChoice> generate =
         ready_scene3d(scene3d_, *device_, settings(world), options, traced);
     std::optional<scene3d::Frame3D> scene = scene3d_.prepare(
@@ -2516,11 +4303,13 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         render::Shading shading;
         if (const CanvasLighting& lit = canvas_lighting_.at(canvas); lit.lit) {
             shading.mode = mode;
-            shading.light_mask = static_cast<std::uint32_t>(std::max(light_mask, 0));
-            shading.z_index = z_index;
-            shading.layer = lit.layer;
-            shading.ambient = lit.ambient;
-            shading.to_lights = lit.to_lights;
+            if (mode != render::LightMode::Unshaded) {
+                shading.light_mask = static_cast<std::uint32_t>(std::max(light_mask, 0));
+                shading.z_index = z_index;
+                shading.layer = lit.layer;
+                shading.ambient = lit.ambient;
+                shading.to_lights = lit.to_lights;
+            }
         }
         return shading;
     };
@@ -2942,8 +4731,16 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     }
     drop_unseen_gpu_systems();
 
+    TileMapStats tile_map_stats;
+    const auto tile_target_px = options.target != render::TextureId::None
+                                    ? device_->texture_size(options.target)
+                                    : std::pair<std::uint32_t, std::uint32_t>{0, 0};
+    const ProjectionExtent tile_extent = resolve_projection_extent(options, tile_target_px);
+    const std::vector<EligibleReflection> eligible_reflections =
+        contents == nullptr ? collect_eligible_reflections(world, tree, canvases, transform_of)
+                            : std::vector<EligibleReflection>{};
     for (auto& [entity, cached] : layer_cells_) {
-        cached.seen = false;
+        cached->seen = false;
     }
     for (const auto [entity, layer] : ecs.view<const world::TileLayer2D>().each()) {
         const Inherited from_parents = inherited(world, tree, entity);
@@ -2953,6 +4750,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
             continue;
         }
         const int z = z_index(layer.sort_order, layer.sort_order_relative, from_parents);
+        const std::uint64_t layer_order = tree.draw_key(entity);
         constexpr std::string_view kEvent = "a tile map layer can't draw";
         auto set = tile_set(layer.tile_set);
         if (!set) {
@@ -2960,8 +4758,8 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
             problem(entity, "/components/TileLayer2D/tile_set", set.error().message);
             continue;
         }
-        const LayerCells& cached =
-            cells(entity, layer, *set.value(), tile_sets_.at(layer.tile_set).version());
+        LayerCells& cached = update_layer_cells(entity, layer, *set.value(),
+                                                tile_sets_.at(layer.tile_set).version());
         if (!cached.error.empty()) {
             warn_once(entity_name(world, entity), "TileLayer2D" + cached.error, "id", kEvent);
             const std::size_t split = cached.error.find(": ");
@@ -2971,6 +4769,41 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                     split == std::string::npos ? cached.error : cached.error.substr(split + 2));
             continue;
         }
+        cached.mark_dirty_for_id(world.id_of(entity));
+        const render::Filter filter = resolve_filter(layer.filter, options.texture_filter);
+        cached.mark_dirty_for_filter(filter);
+        std::vector<std::uint8_t> changed_sources(cached.source_ptrs.size(), 0);
+        bool any_source_changed = false;
+        for (std::size_t s = 0; s < cached.source_ptrs.size(); ++s) {
+            if (cached.source_counts[s] == 0) {
+                continue;
+            }
+            const AtlasSource& source = *cached.source_ptrs[s];
+            auto tex = this->texture(source.texture, filter);
+            SourceState next;
+            next.resolved = true;
+            if (!tex) {
+                next.loaded = false;
+                next.load_error = tex.error().message;
+            } else {
+                next.loaded = true;
+                next.id = tex.value()->id;
+                next.version = tex.value()->image_version();
+                next.image = &tex.value()->pixels();
+                next.path = tex.value()->path;
+                next.width = static_cast<int>(tex.value()->width);
+                next.height = static_cast<int>(tex.value()->height);
+            }
+            if (next != cached.source_states[s]) {
+                cached.source_states[s] = std::move(next);
+                changed_sources[s] = 1;
+                any_source_changed = true;
+            }
+        }
+        if (any_source_changed) {
+            cached.mark_dirty_for_sources(changed_sources);
+        }
+        tile_map_stats.chunks_rebuilt += cached.rebuild_dirty_chunks(*set.value(), options.time);
         world::Transform2D transform;
         if (const auto* current = ecs.try_get<world::Transform2D>(entity); current != nullptr) {
             transform = transform_of(entity, *current);
@@ -2981,152 +4814,91 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
             transform.skew == 0.0F ? cos_r : std::cos(transform.rotation + transform.skew);
         const float sin_k =
             transform.skew == 0.0F ? sin_r : std::sin(transform.rotation + transform.skew);
+        const bool has_eligible_reflection =
+            has_eligible_reflection_for(eligible_reflections, canvas, z, layer_order);
+        const TileFrustum frustum = compute_tile_frustum(
+            transform, canvas_list[canvas].transform, cos_r, sin_r, cos_k, sin_k,
+            tile_extent.cull_width, tile_extent.cull_height,
+            contents == nullptr && repeat_source(entity) == entt::null && !has_eligible_reflection);
+        std::vector<const TileChunk*> visible_chunks;
+        bool any_problems = false;
+        cached.collect_visible_chunks(frustum, options.time, visible_chunks, any_problems,
+                                      tile_map_stats);
         const Vec4 tint{
             layer.tint.x * from_parents.modulate.x, layer.tint.y * from_parents.modulate.y,
             layer.tint.z * from_parents.modulate.z, layer.tint.w * from_parents.modulate.w};
-        std::array<std::uint8_t, 4> rgba{};
-        const auto corner = [&](float x, float y, float u, float v) {
-            const float sx = x * transform.scale.x;
-            const float sy = y * transform.scale.y;
-            return render::Vertex2D{
-                .x = to_float(transform.position.x + (sx * cos_r) - (sy * sin_k)),
-                .y = to_float(transform.position.y + (sx * sin_r) + (sy * cos_k)),
-                .u = u,
-                .v = v,
-                .rgba = rgba};
-        };
-        const render::Filter filter = resolve_filter(layer.filter, options.texture_filter);
-        std::map<const AtlasSource*, render::Material> source_materials;
-        const auto material_of = [&](const AtlasSource& source) -> const render::Material& {
-            auto [found, added] = source_materials.try_emplace(&source);
-            if (!added) {
-                return found->second;
+        std::vector<std::optional<render::Material>> source_materials(cached.source_ptrs.size());
+        const auto material_of = [&](std::uint32_t src_idx) -> const render::Material& {
+            std::optional<render::Material>& slot_mat = source_materials[src_idx];
+            if (slot_mat) {
+                return *slot_mat;
             }
-            render::Shading& shading = found->second.shading;
+            const AtlasSource& source = *cached.source_ptrs[src_idx];
+            render::Material made;
+            render::Shading& shading = made.shading;
             shading = shading_for(render::LightMode::Normal, layer.light_layers, z, canvas);
-            if (shading.mode == render::LightMode::Unshaded) {
-                return found->second;
-            }
-            for (const auto& [path, slot] :
-                 {std::pair{&source.normal_texture, &shading.normal_map},
-                  std::pair{&source.specular_texture, &shading.specular_map}}) {
-                if (path->empty()) {
-                    continue;
+            if (shading.mode != render::LightMode::Unshaded) {
+                for (const auto& [path, slot] :
+                     {std::pair{&source.normal_texture, &shading.normal_map},
+                      std::pair{&source.specular_texture, &shading.specular_map}}) {
+                    if (path->empty()) {
+                        continue;
+                    }
+                    if (auto map = this->texture(*path, filter); map) {
+                        *slot = map.value()->id;
+                    } else {
+                        warn_once(*path, map.error().message, "texture", kEvent);
+                        problem(entity, "/components/TileLayer2D/tile_set",
+                                *path + ": " + map.error().message);
+                    }
                 }
-                if (auto map = this->texture(*path, filter); map) {
-                    *slot = map.value()->id;
-                } else {
-                    warn_once(*path, map.error().message, "texture", kEvent);
-                    problem(entity, "/components/TileLayer2D/tile_set",
-                            *path + ": " + map.error().message);
-                }
+                shading.specular = {source.specular_color.x, source.specular_color.y,
+                                    source.specular_color.z,
+                                    source.specular_color.w * source.specular_shininess};
             }
-            shading.specular = {source.specular_color.x, source.specular_color.y,
-                                source.specular_color.z,
-                                source.specular_color.w * source.specular_shininess};
-            return found->second;
+            slot_mat = std::move(made);
+            return *slot_mat;
         };
+        const bool lit_canvas = canvas_lighting_.at(canvas).lit;
+        if (any_problems || lit_canvas) {
+            cached.replay_diagnostics(
+                lit_canvas, [&](std::uint32_t src_idx) { (void)material_of(src_idx); },
+                [&](const ChunkProblem& p) {
+                    warn_once(p.key, p.message, p.is_texture_error ? "texture" : "tile_set",
+                              kEvent);
+                    problem(entity, "/components/TileLayer2D/tile_set", p.problem_message);
+                });
+        }
         constexpr std::size_t kNoRun = SIZE_MAX;
         std::size_t run = kNoRun;
         std::uint32_t part = 0;
         const std::size_t first_run = items.size();
-        for (const auto* entry : cached.order) {
-            const auto& [cell, tile] = *entry;
-            const AtlasSource& source = set.value()->sources.find(tile.source)->second;
-            auto texture = this->texture(source.texture, filter);
-            if (!texture) {
-                warn_once(source.texture, texture.error().message, "texture", kEvent);
-                problem(entity, "/components/TileLayer2D/tile_set",
-                        source.texture + ": " + texture.error().message);
-                continue;
-            }
-            const TileData* data = set.value()->find(tile);
-            const int frames =
-                data != nullptr ? static_cast<int>(data->animation_frames.size()) : 1;
-            int frame = 0;
-            if (frames > 1) {
-                frame = tile_frame(*data, options.time,
-                                   data->animation_mode == TileAnimationMode::RandomStartTimes
-                                       ? tile_animation_offset(world.id_of(entity), cell)
-                                       : 0.0);
-            }
-            const auto width = static_cast<int>(texture.value()->width);
-            const auto height = static_cast<int>(texture.value()->height);
-            std::string outside;
-            for (int each = 0; each < frames && outside.empty(); ++each) {
-                const auto [x, y, w, h] = tile_region(source, tile.atlas, each);
-                if (x + w > width || y + h > height) {
-                    outside = "the tile " + tile.source + ":" + std::to_string(tile.atlas.x) + "," +
-                              std::to_string(tile.atlas.y) +
-                              (frames > 1 ? "'s frame " + std::to_string(each) : "") + " at [" +
-                              std::to_string(x) + ", " + std::to_string(y) + ", " +
-                              std::to_string(w) + ", " + std::to_string(h) + "] goes outside the " +
-                              std::to_string(width) + "x" + std::to_string(height) + " texture " +
-                              source.texture;
-                }
-            }
-            if (!outside.empty()) {
-                warn_once(layer.tile_set, outside, "tile_set", kEvent);
-                problem(entity, "/components/TileLayer2D/tile_set", std::move(outside));
-                continue;
-            }
-            const auto [rx, ry, rw, rh] = tile_region(source, tile.atlas, frame);
-            const render::Material& material = material_of(source);
-            if (run == kNoRun || items[run].texture != texture.value()->id ||
+        for_each_visible_tile(visible_chunks, set.value()->shape, [&](const CachedTile& tile) {
+            const render::Material& material = material_of(tile.source_index);
+            if (run == kNoRun || items[run].texture != tile.texture ||
                 items[run].material != material) {
                 items.push_back({.canvas = canvas,
                                  .z_index = z,
-                                 .order = tree.draw_key(entity),
+                                 .order = layer_order,
                                  .part = part++,
-                                 .texture = texture.value()->id,
+                                 .texture = tile.texture,
                                  .first = vertices.size(),
                                  .count = 0,
                                  .material = material,
                                  .entity = entity,
                                  .kind = FrameItem::Kind::Tiles,
-                                 .image = &texture.value()->pixels(),
-                                 .path = texture.value()->path,
+                                 .image = tile.image,
+                                 .path = tile.path,
                                  .drawn = 0,
                                  .particles = render::ParticlesId::None,
                                  .look = {}});
                 run = items.size() - 1;
             }
-            const TileLook look = tile_look(*set.value(), tile);
-            rgba = {to_byte(tint.x * look.modulate.x), to_byte(tint.y * look.modulate.y),
-                    to_byte(tint.z * look.modulate.z), to_byte(tint.w * look.modulate.w)};
-            const Vec2 center = map_to_local(*set.value(), cell);
-            const float x0 = center.x + look.position.x;
-            const float y0 = center.y + look.position.y;
-            const float x1 = x0 + look.size.x;
-            const float y1 = y0 + look.size.y;
-            float u0 = static_cast<float>(rx) / static_cast<float>(width);
-            float v0 = static_cast<float>(ry) / static_cast<float>(height);
-            float u1 = static_cast<float>(rx + rw) / static_cast<float>(width);
-            float v1 = static_cast<float>(ry + rh) / static_cast<float>(height);
-            if ((look.flip_h && !look.transpose) || (look.flip_v && look.transpose)) {
-                std::swap(u0, u1);
-            }
-            if ((look.flip_v && !look.transpose) || (look.flip_h && look.transpose)) {
-                std::swap(v0, v1);
-            }
-            const auto uv = [&](bool right, bool bottom) {
-                return look.transpose ? std::array<float, 2>{bottom ? u1 : u0, right ? v1 : v0}
-                                      : std::array<float, 2>{right ? u1 : u0, bottom ? v1 : v0};
-            };
-            const auto at = [&](float x, float y, bool right, bool bottom) {
-                const auto [u, v] = uv(right, bottom);
-                return corner(x, y, u, v);
-            };
-            const render::Vertex2D top_left = at(x0, y0, false, false);
-            const render::Vertex2D top_right = at(x1, y0, true, false);
-            const render::Vertex2D bottom_left = at(x0, y1, false, true);
-            const render::Vertex2D bottom_right = at(x1, y1, true, true);
-            vertices.insert(vertices.end(), {top_left, top_right, bottom_left, top_right,
-                                             bottom_right, bottom_left});
+            emit_tile_vertex_quad(vertices, tile, transform, cos_r, sin_r, cos_k, sin_k, tint);
             items[run].count += 6;
             ++items[run].drawn;
             ++tiles;
-        }
+        });
         if (repeat_source(entity) != entt::null && first_run < items.size()) {
             const std::size_t from = items[first_run].first;
             const std::vector<render::Vertex2D> all(
@@ -3143,7 +4915,8 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
             }
         }
     }
-    std::erase_if(layer_cells_, [](const auto& entry) { return !entry.second.seen; });
+    tile_map_stats_ = tile_map_stats;
+    std::erase_if(layer_cells_, [](const auto& entry) { return !entry.second->seen; });
 
     gather_reflections(state);
 
@@ -3158,6 +4931,29 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     });
     for (Item& item : items) {
         item.material.transform = matrices[item.canvas];
+    }
+    const bool need_submit =
+        options.target != render::TextureId::None || device_->backend() != render::Backend::Null;
+    const Vec2f distortion_view_size{
+        options.width > 0.0F ? options.width : static_cast<float>(options.pixel_width),
+        options.height > 0.0F ? options.height : static_cast<float>(options.pixel_height)};
+    const std::vector<Distortion> bending =
+        need_submit ? distortions(world, distortion_view_size, !options.view3d)
+                    : std::vector<Distortion>{};
+    const std::vector<render::Vertex2D> bent =
+        need_submit ? distortion_mesh(bending, distortion_view_size, options.time)
+                    : std::vector<render::Vertex2D>{};
+    const bool has_distortion =
+        !bent.empty() && tile_extent.output_width > 0 && tile_extent.output_height > 0;
+    const bool has_generate =
+        generate && tile_extent.output_width > 0 && tile_extent.output_height > 0;
+    if (contents == nullptr) {
+        if (const auto scale =
+                coalesce_screen_scale(options, tile_target_px, tile_extent, settings(world).scaling,
+                                      *device_, items, reflections, has_distortion, has_generate);
+            scale) {
+            coalesce_items(items, vertices, reflections, scale->first, scale->second);
+        }
     }
 
     CollisionShapes shapes;
@@ -3183,206 +4979,208 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         }
         fonts = fonts_.get();
     }
-    ui::Layout layout = ui::layout(world, *fonts, viewport);
-    const ui::DrawList controls = ui::draw_calls(layout, world, *fonts);
-    ui::DrawList overlay;
-    if (options.overlay != nullptr) {
-        overlay = ui::draw_calls(ui::layout(*options.overlay, *fonts, viewport), *options.overlay,
-                                 *fonts);
-    }
-    std::vector<std::optional<render::Mat4>> control_matrices(canvas_list.size() + 1);
-    if (options.interpolation < 1.0 && layout.canvases.size() == canvas_list.size()) {
-        for (std::size_t c = 0; c < canvas_list.size(); ++c) {
-            if (c != world_canvas && canvas_list[c].transform != layout.canvases[c].transform) {
-                control_matrices[c] =
-                    matrix(canvas_list[c].transform * layout.canvases[c].transform.inverse());
+    Result<void> result;
+    {
+        const text::Fonts::FramePin pin = fonts->pin_frame();
+        const std::shared_ptr<const ui::Layout> layout_ptr =
+            ui::cached_layout(world, *fonts, viewport);
+        const ui::Layout& layout = *layout_ptr;
+        std::vector<std::optional<render::Mat4>> control_matrices(canvas_list.size() + 1);
+        if (options.interpolation < 1.0 && layout.canvases.size() == canvas_list.size()) {
+            for (std::size_t c = 0; c < canvas_list.size(); ++c) {
+                if (c != world_canvas && canvas_list[c].transform != layout.canvases[c].transform) {
+                    control_matrices[c] =
+                        matrix(canvas_list[c].transform * layout.canvases[c].transform.inverse());
+                }
             }
         }
-    }
-    const std::vector<std::optional<render::TextureId>> control_textures =
-        list_textures(controls, options.texture_filter);
-    const std::vector<std::optional<render::TextureId>> overlay_textures =
-        list_textures(overlay, options.texture_filter);
+        const UiScissorConfig scissor_cfg =
+            compute_ui_scissor_config(options, settings(world).scaling, *device_, has_distortion,
+                                      has_generate, control_matrices);
+        const bool hw_scissor =
+            scissor_cfg.target_known &&
+            ui_hw_scissor_allowed(contents, layout.canvases, control_matrices) &&
+            layout_scissors_safe(layout, control_matrices, scissor_cfg.width, scissor_cfg.height,
+                                 scissor_cfg.view_width, scissor_cfg.view_height);
+        const ui::DrawList controls =
+            ui::draw_calls(layout, world, *fonts, !hw_scissor, scissor_cfg.pad);
+        ui::DrawList overlay;
+        if (options.overlay != nullptr) {
+            const std::shared_ptr<const ui::Layout> overlay_layout =
+                ui::cached_layout(*options.overlay, *fonts, viewport);
+            const std::vector<std::optional<render::Mat4>> no_mats;
+            const bool overlay_hw_scissor =
+                scissor_cfg.target_known && contents == nullptr &&
+                canvases_axis_aligned(overlay_layout->canvases) &&
+                layout_scissors_safe(*overlay_layout, no_mats, scissor_cfg.width,
+                                     scissor_cfg.height, scissor_cfg.view_width,
+                                     scissor_cfg.view_height);
+            overlay = ui::draw_calls(*overlay_layout, *options.overlay, *fonts, !overlay_hw_scissor,
+                                     scissor_cfg.base_pad);
+        }
+        const std::vector<std::optional<render::TextureId>> control_textures =
+            list_textures(controls, options.texture_filter);
+        const std::vector<std::optional<render::TextureId>> overlay_textures =
+            list_textures(overlay, options.texture_filter);
 
-    if (contents != nullptr) {
-        const auto add = [&](FrameItem::Kind kind, entt::entity entity,
-                             std::size_t canvas) -> FrameItem& {
-            if (contents->items.empty() || contents->items.back().entity != entity ||
-                contents->items.back().kind != kind) {
-                contents->items.push_back({.kind = kind,
-                                           .entity = entity,
-                                           .count = 0,
-                                           .canvas = canvas,
-                                           .pieces = {},
-                                           .uncut = {}});
-            }
-            return contents->items.back();
-        };
-        std::size_t order = 0;
-        std::unordered_map<entt::entity, std::size_t> control_items;
-        std::unordered_map<entt::entity, std::size_t> popup_items;
-        std::unordered_map<entt::entity, std::size_t> tooltip_items;
-        const auto control_item = [&](entt::entity entity, bool popup, bool tooltip,
-                                      std::size_t canvas) -> FrameItem& {
-            FrameItem::Kind kind = FrameItem::Kind::Widget;
-            auto* kept = &control_items;
-            if (tooltip) {
-                kind = FrameItem::Kind::Tooltip;
-                kept = &tooltip_items;
-            } else if (popup) {
-                kind = FrameItem::Kind::Popup;
-                kept = &popup_items;
-            }
-            const auto [found, made] = kept->try_emplace(entity, contents->items.size());
-            if (made) {
-                contents->items.push_back({.kind = kind,
-                                           .entity = entity,
-                                           .count = 0,
-                                           .canvas = canvas,
-                                           .pieces = {},
-                                           .uncut = {}});
-            }
-            return contents->items[found->second];
-        };
-        const auto control_piece = [&](const ui::DrawCall& call, auto first,
-                                       auto last) -> std::optional<FramePiece> {
-            FramePiece piece{.pixels = nullptr,
-                             .width = 0,
-                             .height = 0,
-                             .field = call.field,
-                             .vertices = {first, last},
-                             .order = order,
-                             .texture = {}};
-            if (call.source == ui::DrawCall::Source::Atlas) {
-                const text::AtlasPage& page = fonts->pages().at(call.page);
-                piece.pixels = page.rgba.data();
-                piece.width = page.width;
-                piece.height = page.height;
-            } else if (call.source == ui::DrawCall::Source::Texture) {
-                auto made =
-                    texture(call.texture, resolve_filter(call.filter, options.texture_filter));
-                if (!made) {
-                    return std::nullopt;
+        if (contents != nullptr) {
+            std::unordered_map<std::uint64_t, std::size_t> snapshot_index;
+            const auto add = [&](FrameItem::Kind kind, entt::entity entity,
+                                 std::size_t canvas) -> FrameItem& {
+                return find_or_add_item(*contents, kind, entity, canvas);
+            };
+            std::size_t order = 0;
+            std::unordered_map<entt::entity, std::size_t> control_items;
+            std::unordered_map<entt::entity, std::size_t> popup_items;
+            std::unordered_map<entt::entity, std::size_t> tooltip_items;
+            const auto control_item = [&](entt::entity entity, bool popup, bool tooltip,
+                                          std::size_t canvas) -> FrameItem& {
+                return find_or_add_control_item(*contents, control_items, popup_items,
+                                                tooltip_items, entity, popup, tooltip, canvas);
+            };
+            const auto control_piece = [&](const ui::DrawCall& call, auto first,
+                                           auto last) -> std::optional<FramePiece> {
+                FramePiece piece{.pixels = nullptr,
+                                 .width = 0,
+                                 .height = 0,
+                                 .field = call.field,
+                                 .vertices = {first, last},
+                                 .order = order,
+                                 .texture = {}};
+                if (call.source == ui::DrawCall::Source::Atlas) {
+                    const text::AtlasPage& page = fonts->pages().at(call.page);
+                    piece.pixels = atlas_piece_pixels(page, *contents, snapshot_index);
+                    piece.width = page.width;
+                    piece.height = page.height;
+                    piece.coverage = !page.msdf;
+                } else if (call.source == ui::DrawCall::Source::Texture) {
+                    auto made =
+                        texture(call.texture, resolve_filter(call.filter, options.texture_filter));
+                    if (!made) {
+                        return std::nullopt;
+                    }
+                    const render::Image& image = made.value()->pixels();
+                    piece.pixels = image.pixels.empty() ? nullptr : image.pixels.data();
+                    piece.width = image.width;
+                    piece.height = image.height;
+                    if (made.value()->builtin == nullptr) {
+                        piece.texture = made.value()->path;
+                    }
                 }
-                const render::Image& image = made.value()->pixels();
-                piece.pixels = image.pixels.data();
-                piece.width = image.width;
-                piece.height = image.height;
-                if (made.value()->builtin == nullptr) {
-                    piece.texture = made.value()->path;
+                return piece;
+            };
+            std::size_t next_item = 0;
+            std::size_t next_span = 0;
+            for (std::size_t c = 0; c <= canvas_list.size(); ++c) {
+                for (; next_item < items.size() && items[next_item].canvas == c; ++next_item) {
+                    const Item& item = items[next_item];
+                    FrameItem& out = add(item.kind, item.entity, c);
+                    out.count += item.drawn;
+                    const auto from = vertices.begin() + static_cast<std::ptrdiff_t>(item.first);
+                    FramePiece& piece = out.pieces.emplace_back(FramePiece{
+                        .pixels = (item.image != nullptr && !item.image->pixels.empty())
+                                      ? item.image->pixels.data()
+                                      : nullptr,
+                        .width = item.image != nullptr ? item.image->width : 0,
+                        .height = item.image != nullptr ? item.image->height : 0,
+                        .field = {},
+                        .vertices = {from, from + static_cast<std::ptrdiff_t>(item.count)},
+                        .order = order++,
+                        .texture = item.path});
+                    if (matrices[c]) {
+                        for (render::Vertex2D& vertex : piece.vertices) {
+                            const Vec2 placed =
+                                canvas_list[c].transform.apply({vertex.x, vertex.y});
+                            vertex.x = placed.x;
+                            vertex.y = placed.y;
+                        }
+                    }
                 }
-            }
-            return piece;
-        };
-        std::size_t next_item = 0;
-        std::size_t next_span = 0;
-        for (std::size_t c = 0; c <= canvas_list.size(); ++c) {
-            for (; next_item < items.size() && items[next_item].canvas == c; ++next_item) {
-                const Item& item = items[next_item];
-                FrameItem& out = add(item.kind, item.entity, c);
-                out.count += item.drawn;
-                const auto from = vertices.begin() + static_cast<std::ptrdiff_t>(item.first);
-                FramePiece& piece = out.pieces.emplace_back(FramePiece{
-                    .pixels = item.image != nullptr ? item.image->pixels.data() : nullptr,
-                    .width = item.image != nullptr ? item.image->width : 0,
-                    .height = item.image != nullptr ? item.image->height : 0,
-                    .field = {},
-                    .vertices = {from, from + static_cast<std::ptrdiff_t>(item.count)},
-                    .order = order++,
-                    .texture = item.path});
-                if (matrices[c]) {
-                    for (render::Vertex2D& vertex : piece.vertices) {
-                        const Vec2 placed = canvas_list[c].transform.apply({vertex.x, vertex.y});
-                        vertex.x = placed.x;
-                        vertex.y = placed.y;
+                for (; next_span < controls.spans.size() &&
+                       controls.calls[controls.spans[next_span].call].canvas <= c;
+                     ++next_span) {
+                    const ui::DrawSpan& span = controls.spans[next_span];
+                    const ui::DrawCall& call = controls.calls[span.call];
+                    if (!control_textures[span.call]) {
+                        continue;
+                    }
+                    const auto from =
+                        call.vertices.begin() + static_cast<std::ptrdiff_t>(span.first);
+                    if (auto piece = control_piece(call, from,
+                                                   from + static_cast<std::ptrdiff_t>(span.count));
+                        piece) {
+                        ++order;
+                        control_item(span.entity, span.popup, span.tooltip, call.canvas)
+                            .pieces.push_back(std::move(*piece));
                     }
                 }
             }
-            for (; next_span < controls.spans.size() &&
-                   controls.calls[controls.spans[next_span].call].canvas <= c;
-                 ++next_span) {
-                const ui::DrawSpan& span = controls.spans[next_span];
-                const ui::DrawCall& call = controls.calls[span.call];
-                if (!control_textures[span.call]) {
-                    continue;
-                }
-                const auto from = call.vertices.begin() + static_cast<std::ptrdiff_t>(span.first);
-                if (auto piece =
-                        control_piece(call, from, from + static_cast<std::ptrdiff_t>(span.count));
+            for (const ui::UncutDraw& uncut : controls.uncut) {
+                if (auto piece = control_piece(uncut.call, uncut.call.vertices.begin(),
+                                               uncut.call.vertices.end());
                     piece) {
-                    ++order;
-                    control_item(span.entity, span.popup, span.tooltip, call.canvas)
-                        .pieces.push_back(std::move(*piece));
+                    control_item(uncut.entity, uncut.popup, false, uncut.call.canvas)
+                        .uncut.push_back(std::move(*piece));
                 }
             }
+            contents->layout = layout;
+            contents->camera = view;
+            contents->canvases = canvas_list;
         }
-        for (const ui::UncutDraw& uncut : controls.uncut) {
-            if (auto piece = control_piece(uncut.call, uncut.call.vertices.begin(),
-                                           uncut.call.vertices.end());
-                piece) {
-                control_item(uncut.entity, uncut.popup, false, uncut.call.canvas)
-                    .uncut.push_back(std::move(*piece));
-            }
-        }
-        contents->layout = std::move(layout);
-        contents->camera = view;
-        contents->canvases = canvas_list;
-    }
 
-    const auto shadows = static_cast<std::size_t>(std::ranges::count_if(
-        lights.lights, [](const render::Light& l) { return l.shadow_row >= 0; }));
-    if (options.target == render::TextureId::None && device_->backend() == render::Backend::Null) {
-        if (auto ran = run_particle_jobs(particle_jobs); !ran) {
-            return ran.error();
+        const auto shadows = static_cast<std::size_t>(std::ranges::count_if(
+            lights.lights, [](const render::Light& l) { return l.shadow_row >= 0; }));
+        if (!need_submit) {
+            if (auto ran = run_particle_jobs(particle_jobs); !ran) {
+                result = ran.error();
+            } else {
+                sprites_drawn_ = sprites;
+                tiles_drawn_ = tiles;
+                particles_drawn_ = particles;
+                lights_drawn_ = lights.lights.size();
+                shadows_drawn_ = shadows;
+                controls_drawn_ = controls.controls;
+                glyphs_drawn_ = controls.glyphs;
+                boxes_drawn_ = controls.boxes;
+                shapes_drawn_ = shapes.shapes;
+                meshes_drawn_ = scene3d_.meshes();
+                lods_drawn_ = scene3d_.lods_drawn();
+                clusters_drawn_ = scene3d_.clusters_drawn();
+                meshes_occluded_ = scene3d_.occluded();
+                meshes_out_of_range_ = scene3d_.out_of_range();
+                virtual_tiles_ = scene3d_.virtual_tiles();
+                lights_3d_drawn_ = scene ? scene3d_.lights() : 0;
+            }
+        } else {
+            result = submit({.options = options,
+                             .lighting = lights,
+                             .scaling = settings(world).scaling,
+                             .items = items,
+                             .vertices = vertices,
+                             .shapes = shapes,
+                             .camera = camera,
+                             .world_canvas = world_canvas,
+                             .canvases = canvas_list.size(),
+                             .controls = controls,
+                             .overlay = overlay,
+                             .control_textures = control_textures,
+                             .overlay_textures = overlay_textures,
+                             .control_matrices = control_matrices,
+                             .particle_jobs = particle_jobs,
+                             .reflections = reflections,
+                             .fonts = *fonts,
+                             .scene = scene,
+                             .sprites = sprites,
+                             .tiles = tiles,
+                             .particles = particles,
+                             .shadows = shadows,
+                             .generate = generate,
+                             .distortion = bent,
+                             .distortions = bending.size()});
         }
-        sprites_drawn_ = sprites;
-        tiles_drawn_ = tiles;
-        particles_drawn_ = particles;
-        lights_drawn_ = lights.lights.size();
-        shadows_drawn_ = shadows;
-        controls_drawn_ = controls.controls;
-        glyphs_drawn_ = controls.glyphs;
-        boxes_drawn_ = controls.boxes;
-        shapes_drawn_ = shapes.shapes;
-        meshes_drawn_ = scene3d_.meshes();
-        lods_drawn_ = scene3d_.lods_drawn();
-        clusters_drawn_ = scene3d_.clusters_drawn();
-        meshes_occluded_ = scene3d_.occluded();
-        meshes_out_of_range_ = scene3d_.out_of_range();
-        virtual_tiles_ = scene3d_.virtual_tiles();
-        lights_3d_drawn_ = scene ? scene3d_.lights() : 0;
-        return {};
     }
-    const Vec2f view_size{
-        options.width > 0.0F ? options.width : static_cast<float>(options.pixel_width),
-        options.height > 0.0F ? options.height : static_cast<float>(options.pixel_height)};
-    const std::vector<Distortion> bending = distortions(world, view_size, !options.view3d);
-    const std::vector<render::Vertex2D> bent = distortion_mesh(bending, view_size, options.time);
-    return submit({.options = options,
-                   .lighting = lights,
-                   .scaling = settings(world).scaling,
-                   .items = items,
-                   .vertices = vertices,
-                   .shapes = shapes,
-                   .camera = camera,
-                   .world_canvas = world_canvas,
-                   .canvases = canvas_list.size(),
-                   .controls = controls,
-                   .overlay = overlay,
-                   .control_textures = control_textures,
-                   .overlay_textures = overlay_textures,
-                   .control_matrices = control_matrices,
-                   .particle_jobs = particle_jobs,
-                   .reflections = reflections,
-                   .fonts = *fonts,
-                   .scene = scene,
-                   .sprites = sprites,
-                   .tiles = tiles,
-                   .particles = particles,
-                   .shadows = shadows,
-                   .generate = generate,
-                   .distortion = bent,
-                   .distortions = bending.size()});
+    reconcile_atlas_textures(fonts);
+    return result;
 }
 
 Result<void> CanvasRenderer::submit(const Submission& submission) {
@@ -3397,11 +5195,12 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
     const ui::DrawList& controls = submission.controls;
     const ui::DrawList& overlay = submission.overlay;
     const std::span<const ParticleJob> particle_jobs = submission.particle_jobs;
-    const std::uint32_t output_width =
-        options.pixel_width > 0 ? options.pixel_width : static_cast<std::uint32_t>(options.width);
-    const std::uint32_t output_height = options.pixel_height > 0
-                                            ? options.pixel_height
-                                            : static_cast<std::uint32_t>(options.height);
+    const auto target_px = options.target != render::TextureId::None
+                               ? device_->texture_size(options.target)
+                               : std::pair<std::uint32_t, std::uint32_t>{0, 0};
+    const ProjectionExtent extent = resolve_projection_extent(options, target_px);
+    const std::uint32_t output_width = extent.output_width;
+    const std::uint32_t output_height = extent.output_height;
     const std::optional<render::Fsr2Scaling>* fsr2_scaling =
         submission.scene ? &submission.scene->scene.fsr2 : nullptr;
     const bool fsr2 = fsr2_scaling != nullptr && fsr2_scaling->has_value();
@@ -3436,10 +5235,9 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
                             .output_width = output_width,
                             .output_height = output_height}};
     }
-    const float view_width =
-        options.width > 0.0F ? options.width : static_cast<float>(output_width);
-    const float view_height =
-        options.height > 0.0F ? options.height : static_cast<float>(output_height);
+    const bool has_logical_view = extent.has_logical_view;
+    const float view_width = extent.view_width;
+    const float view_height = extent.view_height;
 
     render::Frame frame;
     frame.target = options.target;
@@ -3458,26 +5256,72 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
     const auto draw_scene = [&]() -> Result<void> {
         return submission.scene ? scene3d_.draw() : Result<void>{};
     };
-    if (options.width > 0.0F && options.height > 0.0F) {
+    if (has_logical_view) {
         frame.view = render::pixel_projection(options.width, options.height);
     }
     const auto draw_control = [&](const ui::DrawCall& call,
                                   const std::optional<render::TextureId>& made,
-                                  const std::optional<render::Mat4>& transform) -> Result<void> {
+                                  const std::optional<render::Mat4>& transform,
+                                  std::uint32_t target_w, std::uint32_t target_h) -> Result<void> {
         if (!made) {
             return {};
         }
         render::TextureId texture = *made;
+        render::Material material;
+        material.field = call.field;
+        material.transform = transform;
+        if (call.clip) {
+            float x0 = call.clip->x;
+            float y0 = call.clip->y;
+            float x1 = call.clip->z;
+            float y1 = call.clip->w;
+            if (transform) {
+                const render::Mat4& m = *transform;
+                const float ax = (m[0] * x0) + m[12];
+                const float ay = (m[5] * y0) + m[13];
+                const float bx = (m[0] * x1) + m[12];
+                const float by = (m[5] * y1) + m[13];
+                x0 = std::min(ax, bx);
+                x1 = std::max(ax, bx);
+                y0 = std::min(ay, by);
+                y1 = std::max(ay, by);
+            }
+            const auto pixel_edge = [](float logical, std::uint32_t target,
+                                       float view) -> std::int32_t {
+                const double scaled = (static_cast<double>(logical) * static_cast<double>(target)) /
+                                      static_cast<double>(view);
+                const double shifted = std::ceil(scaled - 0.5);
+                if (!(shifted > 0.0)) {
+                    return 0;
+                }
+                if (shifted >= static_cast<double>(target)) {
+                    return static_cast<std::int32_t>(target);
+                }
+                return static_cast<std::int32_t>(shifted);
+            };
+            const float proj_w = has_logical_view ? view_width : static_cast<float>(target_w);
+            const float proj_h = has_logical_view ? view_height : static_cast<float>(target_h);
+            const std::int32_t cx0 = proj_w > 0.0F ? pixel_edge(x0, target_w, proj_w) : 0;
+            const std::int32_t cy0 = proj_h > 0.0F ? pixel_edge(y0, target_h, proj_h) : 0;
+            const std::int32_t cx1 = proj_w > 0.0F ? pixel_edge(x1, target_w, proj_w) : 0;
+            const std::int32_t cy1 = proj_h > 0.0F ? pixel_edge(y1, target_h, proj_h) : 0;
+            if (cx1 <= cx0 || cy1 <= cy0) {
+                return {};
+            }
+            material.scissor = std::array<std::int32_t, 4>{cx0, cy0, cx1 - cx0, cy1 - cy0};
+        }
         if (call.source == ui::DrawCall::Source::Atlas) {
+            const text::AtlasPage& source = submission.fonts.pages().at(call.page);
+            if (call.incarnation != 0 && source.incarnation != call.incarnation) {
+                return make_error(ErrorCode::Conflict, "atlas page changed during frame");
+            }
             auto page = atlas_page(submission.fonts, call.page);
             if (!page) {
                 return page.error();
             }
             texture = page.value();
+            material.coverage = !source.msdf && call.field.pixel_range == 0.0F;
         }
-        render::Material material;
-        material.field = call.field;
-        material.transform = transform;
         return device_->draw(texture, call.vertices, material);
     };
     std::size_t next_item = 0;
@@ -3505,12 +5349,13 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         }
         return {};
     };
-    const auto draw_controls = [&](std::size_t c) -> Result<void> {
+    const auto draw_controls = [&](std::size_t c, std::uint32_t target_w,
+                                   std::uint32_t target_h) -> Result<void> {
         for (; next_call < controls.calls.size() && controls.calls[next_call].canvas <= c;
              ++next_call) {
             if (auto drawn =
                     draw_control(controls.calls[next_call], submission.control_textures[next_call],
-                                 submission.control_matrices[c]);
+                                 submission.control_matrices[c], target_w, target_h);
                 !drawn) {
                 return drawn;
             }
@@ -3528,7 +5373,8 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         return error;
     };
 
-    const auto draw_world = [&](render::Frame world_frame) -> Result<void> {
+    const auto draw_world = [&](render::Frame world_frame, std::uint32_t target_w,
+                                std::uint32_t target_h) -> Result<void> {
         with_scene(world_frame);
         if (auto began = device_->begin_frame(world_frame); !began) {
             return not_begun(began.error());
@@ -3546,7 +5392,7 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             if (c == world_canvas) {
                 break;
             }
-            if (auto drawn = draw_controls(c); !drawn) {
+            if (auto drawn = draw_controls(c, target_w, target_h); !drawn) {
                 return end_after(drawn.error());
             }
         }
@@ -3601,7 +5447,7 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         render::Frame world_frame = frame;
         world_frame.target = input.value();
         world_frame.view = render::pixel_projection(view_width, view_height);
-        if (auto drawn = draw_world(world_frame); !drawn) {
+        if (auto drawn = draw_world(world_frame, size.render_width, size.render_height); !drawn) {
             return drawn;
         }
         auto made = upscaler_->upscale(*device_, size, scaling);
@@ -3634,7 +5480,7 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         render::Frame world_frame = frame;
         world_frame.target = distortion_target_;
         world_frame.view = render::pixel_projection(view_width, view_height);
-        if (auto drawn = draw_world(world_frame); !drawn) {
+        if (auto drawn = draw_world(world_frame, output_width, output_height); !drawn) {
             return drawn;
         }
         picture = Backdrop{.texture = distortion_target_, .material = {}};
@@ -3688,7 +5534,7 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             if (auto ended = device_->end_frame(); !ended) {
                 return ended;
             }
-        } else if (auto drawn = draw_world(world_frame); !drawn) {
+        } else if (auto drawn = draw_world(world_frame, output_width, output_height); !drawn) {
             return drawn;
         }
         picture = Backdrop{.texture = generation_targets_[0], .material = {}};
@@ -3721,12 +5567,14 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             }
             return began.error();
         }
+        const std::uint32_t direct_width = target_px.first > 0 ? target_px.first : output_width;
+        const std::uint32_t direct_height = target_px.second > 0 ? target_px.second : output_height;
         std::size_t first_canvas = 0;
         if (shown) {
             if (auto drawn = device_->draw(shown->texture, shown_mesh, shown->material); !drawn) {
                 return end_after(drawn.error()).error();
             }
-            if (auto drawn = draw_controls(world_canvas); !drawn) {
+            if (auto drawn = draw_controls(world_canvas, direct_width, direct_height); !drawn) {
                 return end_after(drawn.error()).error();
             }
             first_canvas = world_canvas + 1;
@@ -3742,13 +5590,13 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             if (auto drawn = draw_items(c); !drawn) {
                 return end_after(drawn.error()).error();
             }
-            if (auto drawn = draw_controls(c); !drawn) {
+            if (auto drawn = draw_controls(c, direct_width, direct_height); !drawn) {
                 return end_after(drawn.error()).error();
             }
         }
         for (std::size_t i = 0; i < overlay.calls.size(); ++i) {
-            if (auto drawn =
-                    draw_control(overlay.calls[i], submission.overlay_textures[i], std::nullopt);
+            if (auto drawn = draw_control(overlay.calls[i], submission.overlay_textures[i],
+                                          std::nullopt, direct_width, direct_height);
                 !drawn) {
                 return end_after(drawn.error()).error();
             }

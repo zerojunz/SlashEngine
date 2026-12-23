@@ -73,13 +73,15 @@ struct AstcContextDeleter {
 };
 using AstcContext = std::unique_ptr<astcenc_context, AstcContextDeleter>;
 
-Result<astcenc_context*> astc_decoder() {
-    thread_local AstcContext context;
+Result<astcenc_context*> astc_decoder(bool srgb) {
+    thread_local AstcContext ldr_context;
+    thread_local AstcContext srgb_context;
+    AstcContext& context = srgb ? srgb_context : ldr_context;
     if (context == nullptr) {
         astcenc_config config{};
-        astcenc_error status =
-            astcenc_config_init(ASTCENC_PRF_LDR, kBlock, kBlock, 1, ASTCENC_PRE_FASTEST,
-                                ASTCENC_FLG_DECOMPRESS_ONLY, &config);
+        const astcenc_profile profile = srgb ? ASTCENC_PRF_LDR_SRGB : ASTCENC_PRF_LDR;
+        astcenc_error status = astcenc_config_init(profile, kBlock, kBlock, 1, ASTCENC_PRE_FASTEST,
+                                                   ASTCENC_FLG_DECOMPRESS_ONLY, &config);
         astcenc_context* made = nullptr;
         if (status == ASTCENC_SUCCESS) {
             status = astcenc_context_alloc(&config, 1, &made, nullptr);
@@ -97,18 +99,21 @@ Result<astcenc_context*> astc_decoder() {
 Result<std::vector<std::uint8_t>> decode_bc7(std::uint32_t width, std::uint32_t height,
                                              std::span<const std::uint8_t> blocks) {
     std::vector<std::uint8_t> rgba(std::size_t{width} * height * kTexelBytes);
-    const std::uint32_t across = width / kBlock;
+    const std::uint32_t blocks_x = (width + kBlock - 1U) / kBlock;
+    const std::uint32_t blocks_y = (height + kBlock - 1U) / kBlock;
     std::array<bc7decomp::color_rgba, kBlockTexels> texels{};
-    for (std::uint32_t by = 0; by < height / kBlock; ++by) {
-        for (std::uint32_t bx = 0; bx < across; ++bx) {
-            const std::size_t block = (std::size_t{by} * across) + bx;
+    for (std::uint32_t by = 0; by < blocks_y; ++by) {
+        for (std::uint32_t bx = 0; bx < blocks_x; ++bx) {
+            const std::size_t block = (std::size_t{by} * blocks_x) + bx;
             if (!bc7decomp::unpack_bc7(blocks.data() + (block * kBlockBytes), texels.data())) {
                 texels.fill(bc7decomp::color_rgba(0, 0, 0, 0));
             }
-            for (std::uint32_t y = 0; y < kBlock; ++y) {
+            const std::uint32_t copy_w = std::min(kBlock, width - (bx * kBlock));
+            const std::uint32_t copy_h = std::min(kBlock, height - (by * kBlock));
+            for (std::uint32_t y = 0; y < copy_h; ++y) {
                 const std::size_t row = ((std::size_t{by} * kBlock) + y) * width;
                 std::memcpy(rgba.data() + ((row + (std::size_t{bx} * kBlock)) * kTexelBytes),
-                            &texels.at(std::size_t{y} * kBlock), kBlock * kTexelBytes);
+                            &texels.at(std::size_t{y} * kBlock), copy_w * kTexelBytes);
             }
         }
     }
@@ -116,8 +121,8 @@ Result<std::vector<std::uint8_t>> decode_bc7(std::uint32_t width, std::uint32_t 
 }
 
 Result<std::vector<std::uint8_t>> decode_astc(std::uint32_t width, std::uint32_t height,
-                                              std::span<const std::uint8_t> blocks) {
-    auto context = astc_decoder();
+                                              std::span<const std::uint8_t> blocks, bool srgb) {
+    auto context = astc_decoder(srgb);
     if (!context) {
         return context.error();
     }
@@ -138,7 +143,7 @@ Result<std::vector<std::uint8_t>> decode_astc(std::uint32_t width, std::uint32_t
     return rgba;
 }
 
-std::string data_format_descriptor(TextureFormat format) {
+std::string data_format_descriptor(TextureFormat format, bool srgb) {
     const bool compressed = is_compressed(format);
     const std::uint32_t samples = compressed ? 1 : 4;
     const std::uint32_t block_size = 24 + (16 * samples);
@@ -152,7 +157,8 @@ std::string data_format_descriptor(TextureFormat format) {
     } else if (format == TextureFormat::Astc4x4) {
         model = kDfModelAstc;
     }
-    write32(out, model | (1U << 8U) | (1U << 16U));
+    const std::uint32_t transfer = srgb ? 2U : 1U;
+    write32(out, model | (1U << 8U) | (transfer << 16U));
     write32(out, compressed ? 3U | (3U << 8U) : 0U);
     write32(out, compressed ? kBlockBytes : kTexelBytes);
     write32(out, 0);
@@ -183,6 +189,37 @@ std::vector<std::uint8_t> decode_half(std::span<const std::uint8_t> texels) {
     return rgba;
 }
 
+Result<void> check_rgba_pixels(const Image& image) {
+    const TextureDesc desc{.width = image.width,
+                           .height = image.height,
+                           .filter = Filter::Linear,
+                           .render_target = false,
+                           .format = TextureFormat::Rgba8};
+    if (auto checked = detail::check_texture_desc(desc); !checked) {
+        return checked.error();
+    }
+    return detail::check_pixels(desc, image.pixels, false);
+}
+
+Result<std::vector<std::uint8_t>> decode_blocks_level0(const Image& image) {
+    const std::uint32_t levels = image.mip_levels == 0 ? 1U : image.mip_levels;
+    const TextureDesc desc{.width = image.width,
+                           .height = image.height,
+                           .filter = Filter::Linear,
+                           .render_target = false,
+                           .format = image.block_format,
+                           .mip_levels = levels};
+    if (auto checked = detail::check_texture_desc(desc); !checked) {
+        return checked.error();
+    }
+    if (auto checked = detail::check_pixels(desc, image.blocks, false); !checked) {
+        return checked.error();
+    }
+    const std::size_t level0 = texture_mip_bytes(image.block_format, image.width, image.height);
+    return decode_mip_texels(image.block_format, image.width, image.height,
+                             std::span<const std::uint8_t>(image.blocks).first(level0), image.srgb);
+}
+
 }
 
 std::string_view texture_format_name(TextureFormat format) {
@@ -195,13 +232,16 @@ std::string_view texture_format_name(TextureFormat format) {
         return "astc_4x4";
     case TextureFormat::Rgba16F:
         return "rgba16f";
+    case TextureFormat::R8:
+        return "r8";
     }
     return "rgba8";
 }
 
 std::optional<TextureFormat> parse_texture_format(std::string_view name) {
-    for (const TextureFormat format : {TextureFormat::Rgba8, TextureFormat::Bc7,
-                                       TextureFormat::Astc4x4, TextureFormat::Rgba16F}) {
+    for (const TextureFormat format :
+         {TextureFormat::Rgba8, TextureFormat::Bc7, TextureFormat::Astc4x4, TextureFormat::Rgba16F,
+          TextureFormat::R8}) {
         if (name == texture_format_name(format)) {
             return format;
         }
@@ -211,7 +251,7 @@ std::optional<TextureFormat> parse_texture_format(std::string_view name) {
 
 Result<std::vector<std::uint8_t>> decode_texels(TextureFormat format, std::uint32_t width,
                                                 std::uint32_t height,
-                                                std::span<const std::uint8_t> texels) {
+                                                std::span<const std::uint8_t> texels, bool srgb) {
     const TextureDesc desc{.width = width,
                            .height = height,
                            .filter = Filter::Linear,
@@ -223,15 +263,51 @@ Result<std::vector<std::uint8_t>> decode_texels(TextureFormat format, std::uint3
     if (auto checked = detail::check_pixels(desc, texels, false); !checked) {
         return checked.error();
     }
+    return decode_mip_texels(format, width, height, texels, srgb);
+}
+
+Result<std::vector<std::uint8_t>> decode_mip_texels(TextureFormat format, std::uint32_t width,
+                                                    std::uint32_t height,
+                                                    std::span<const std::uint8_t> texels,
+                                                    bool srgb) {
+    if (width == 0 || height == 0 || width > kMaxTextureSize || height > kMaxTextureSize) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a texture is 1 to " + std::to_string(kMaxTextureSize) +
+                              " pixels wide and high, not " + std::to_string(width) + "x" +
+                              std::to_string(height));
+    }
+    const std::size_t expected = texture_mip_bytes(format, width, height);
+    if (texels.size() != expected) {
+        std::string what = "RGBA";
+        if (is_compressed(format)) {
+            what = std::string(texture_format_name(format)) + " blocks";
+        } else if (format == TextureFormat::Rgba16F) {
+            what = "half-float RGBA";
+        } else if (format == TextureFormat::R8) {
+            what = "single-channel";
+        }
+        return make_error(ErrorCode::InvalidArgument,
+                          "a " + std::to_string(width) + "x" + std::to_string(height) +
+                              " mip takes " + std::to_string(expected) + " bytes of " + what +
+                              ", not " + std::to_string(texels.size()));
+    }
     switch (format) {
     case TextureFormat::Rgba8:
         return std::vector<std::uint8_t>(texels.begin(), texels.end());
     case TextureFormat::Bc7:
         return decode_bc7(width, height, texels);
     case TextureFormat::Astc4x4:
-        return decode_astc(width, height, texels);
+        return decode_astc(width, height, texels, srgb);
     case TextureFormat::Rgba16F:
         return decode_half(texels);
+    case TextureFormat::R8: {
+        std::vector<std::uint8_t> rgba(texels.size() * 4);
+        for (std::size_t i = 0; i < texels.size(); ++i) {
+            rgba[i * 4] = texels[i];
+            rgba[(i * 4) + 3] = 255;
+        }
+        return rgba;
+    }
     }
     return std::vector<std::uint8_t>(texels.begin(), texels.end());
 }
@@ -255,20 +331,31 @@ Result<Image> decode_ktx2(std::string_view bytes) {
     const std::uint32_t depth = read32(bytes, 28);
     const std::uint32_t layers = read32(bytes, 32);
     const std::uint32_t faces = read32(bytes, 36);
+    const std::uint32_t level_count_raw = read32(bytes, 40);
     const std::uint32_t supercompression = read32(bytes, 44);
     std::optional<TextureFormat> format;
+    bool srgb = false;
     switch (vk_format) {
     case kVkRgba8Unorm:
-    case kVkRgba8Srgb:
         format = TextureFormat::Rgba8;
         break;
+    case kVkRgba8Srgb:
+        format = TextureFormat::Rgba8;
+        srgb = true;
+        break;
     case kVkBc7Unorm:
-    case kVkBc7Srgb:
         format = TextureFormat::Bc7;
         break;
+    case kVkBc7Srgb:
+        format = TextureFormat::Bc7;
+        srgb = true;
+        break;
     case kVkAstc4x4Unorm:
+        format = TextureFormat::Astc4x4;
+        break;
     case kVkAstc4x4Srgb:
         format = TextureFormat::Astc4x4;
+        srgb = true;
         break;
     default:
         break;
@@ -284,63 +371,175 @@ Result<Image> decode_ktx2(std::string_view bytes) {
         return ktx2_error("its levels are supercompressed (scheme " +
                           std::to_string(supercompression) + ")");
     }
-    const std::uint64_t offset = read64(bytes, kKtx2HeaderBytes);
-    const std::uint64_t length = read64(bytes, kKtx2HeaderBytes + 8);
-    if (offset > bytes.size() || length > bytes.size() - offset) {
-        return ktx2_error("its first level runs past the end of the file");
+    const std::uint32_t level_count = level_count_raw == 0 ? 1U : level_count_raw;
+    if (level_count > (bytes.size() - kKtx2HeaderBytes) / kKtx2LevelBytes) {
+        return ktx2_error("its header is cut short");
     }
     const TextureDesc desc{.width = width,
                            .height = height,
                            .filter = Filter::Linear,
                            .render_target = false,
-                           .format = *format};
+                           .format = *format,
+                           .mip_levels = level_count};
     if (auto checked = detail::check_texture_desc(desc); !checked) {
         return checked.error();
     }
-    if (length != texture_bytes(desc)) {
-        return ktx2_error("its first level is " + std::to_string(length) + " bytes, not the " +
-                          std::to_string(texture_bytes(desc)) + " a " + std::to_string(width) +
-                          "x" + std::to_string(height) + " " +
-                          std::string(texture_format_name(*format)) + " texture takes");
+    struct LevelSlice {
+        std::uint64_t offset = 0;
+        std::uint64_t length = 0;
+    };
+    std::vector<LevelSlice> slices;
+    slices.reserve(level_count);
+    for (std::uint32_t level = 0; level < level_count; ++level) {
+        const std::size_t entry = kKtx2HeaderBytes + (std::size_t{level} * kKtx2LevelBytes);
+        const std::uint64_t offset = read64(bytes, entry);
+        const std::uint64_t length = read64(bytes, entry + 8);
+        const auto [mw, mh] = mip_size(width, height, level);
+        const std::size_t expected = texture_mip_bytes(*format, mw, mh);
+        if (offset > bytes.size() || length > bytes.size() - offset) {
+            if (level == 0) {
+                return ktx2_error("its first level runs past the end of the file");
+            }
+            return ktx2_error("level " + std::to_string(level) + " runs past the end of the file");
+        }
+        if (length != expected) {
+            if (level == 0) {
+                return ktx2_error("its first level is " + std::to_string(length) +
+                                  " bytes, not the " + std::to_string(expected) + " a " +
+                                  std::to_string(width) + "x" + std::to_string(height) + " " +
+                                  std::string(texture_format_name(*format)) + " texture takes");
+            }
+            return ktx2_error("level " + std::to_string(level) + " is " + std::to_string(length) +
+                              " bytes, not the " + std::to_string(expected) + " a " +
+                              std::to_string(mw) + "x" + std::to_string(mh) + " " +
+                              std::string(texture_format_name(*format)) + " mip takes");
+        }
+        slices.push_back({.offset = offset, .length = length});
     }
-    const auto* first = reinterpret_cast<const std::uint8_t*>(bytes.data() + offset);
-    const std::span<const std::uint8_t> texels(first, static_cast<std::size_t>(length));
-    auto pixels = decode_texels(*format, width, height, texels);
-    if (!pixels) {
-        return pixels.error();
-    }
-    Image image{.width = width, .height = height, .pixels = std::move(pixels).value()};
+
+    Image image{.width = width, .height = height, .pixels = {}};
+    image.block_format = *format;
+    image.mip_levels = level_count;
+    image.srgb = srgb;
     if (is_compressed(*format)) {
-        image.block_format = *format;
-        image.blocks.assign(texels.begin(), texels.end());
+        image.blocks.reserve(static_cast<std::size_t>(texture_bytes(desc)));
+        for (const LevelSlice& slice : slices) {
+            const auto* data = reinterpret_cast<const std::uint8_t*>(bytes.data() + slice.offset);
+            image.blocks.insert(image.blocks.end(), data, data + slice.length);
+        }
+        return image;
+    }
+    const auto* first = reinterpret_cast<const std::uint8_t*>(bytes.data() + slices[0].offset);
+    image.pixels.assign(first, first + slices[0].length);
+    if (level_count > 1U) {
+        const std::size_t extra = static_cast<std::size_t>(texture_bytes(desc)) -
+                                  static_cast<std::size_t>(slices[0].length);
+        image.mip_pixels.reserve(extra);
+        for (std::uint32_t level = 1; level < level_count; ++level) {
+            const auto* data =
+                reinterpret_cast<const std::uint8_t*>(bytes.data() + slices[level].offset);
+            image.mip_pixels.insert(image.mip_pixels.end(), data, data + slices[level].length);
+        }
     }
     return image;
 }
 
+Result<std::vector<std::uint8_t>> decode_image_pixels(const Image& image) {
+    if (!image.pixels.empty()) {
+        if (auto checked = check_rgba_pixels(image); !checked) {
+            return checked.error();
+        }
+        return image.pixels;
+    }
+    if (!image.blocks.empty() && is_compressed(image.block_format)) {
+        return decode_blocks_level0(image);
+    }
+    return make_error(ErrorCode::InvalidArgument, "the image has no pixels or compressed blocks");
+}
+
+Result<void> ensure_pixels(Image& image) {
+    if (!image.pixels.empty()) {
+        return check_rgba_pixels(image);
+    }
+    if (!image.blocks.empty() && is_compressed(image.block_format)) {
+        auto pixels = decode_blocks_level0(image);
+        if (!pixels) {
+            return pixels.error();
+        }
+        image.pixels = std::move(pixels).value();
+        return {};
+    }
+    return make_error(ErrorCode::InvalidArgument, "the image has no pixels or compressed blocks");
+}
+
 Result<std::string> encode_ktx2(const Image& image) {
     const bool compressed = is_compressed(image.block_format);
+    const std::uint32_t level_count = image.mip_levels == 0 ? 1U : image.mip_levels;
     const TextureDesc desc{.width = image.width,
                            .height = image.height,
                            .filter = Filter::Linear,
                            .render_target = false,
-                           .format = image.block_format};
+                           .format = image.block_format,
+                           .mip_levels = level_count};
     if (auto checked = detail::check_texture_desc(desc); !checked) {
         return checked.error();
     }
-    const std::vector<std::uint8_t>& texels = compressed ? image.blocks : image.pixels;
-    if (auto checked = detail::check_pixels(desc, texels, false); !checked) {
-        return checked.error();
+    std::vector<std::span<const std::uint8_t>> level_spans;
+    level_spans.reserve(level_count);
+    if (compressed) {
+        if (auto checked = detail::check_pixels(desc, image.blocks, false); !checked) {
+            return checked.error();
+        }
+        std::size_t off = 0;
+        for (std::uint32_t level = 0; level < level_count; ++level) {
+            const auto [mw, mh] = mip_size(image.width, image.height, level);
+            const std::size_t bytes = texture_mip_bytes(image.block_format, mw, mh);
+            level_spans.emplace_back(image.blocks.data() + off, bytes);
+            off += bytes;
+        }
+    } else {
+        const TextureDesc level0_desc{.width = image.width,
+                                      .height = image.height,
+                                      .filter = Filter::Linear,
+                                      .render_target = false,
+                                      .format = image.block_format};
+        if (auto checked = detail::check_pixels(level0_desc, image.pixels, false); !checked) {
+            return checked.error();
+        }
+        const std::size_t expected_extra =
+            static_cast<std::size_t>(texture_bytes(desc)) - image.pixels.size();
+        if (image.mip_pixels.size() != expected_extra) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "the image's extra mip levels take " +
+                                  std::to_string(expected_extra) + " bytes of RGBA, not " +
+                                  std::to_string(image.mip_pixels.size()));
+        }
+        level_spans.emplace_back(image.pixels.data(), image.pixels.size());
+        std::size_t off = 0;
+        for (std::uint32_t level = 1; level < level_count; ++level) {
+            const auto [mw, mh] = mip_size(image.width, image.height, level);
+            const std::size_t bytes = texture_mip_bytes(image.block_format, mw, mh);
+            level_spans.emplace_back(image.mip_pixels.data() + off, bytes);
+            off += bytes;
+        }
     }
-    std::uint32_t vk_format = kVkRgba8Unorm;
+    std::uint32_t vk_format = image.srgb ? kVkRgba8Srgb : kVkRgba8Unorm;
     if (image.block_format == TextureFormat::Bc7) {
-        vk_format = kVkBc7Unorm;
+        vk_format = image.srgb ? kVkBc7Srgb : kVkBc7Unorm;
     } else if (image.block_format == TextureFormat::Astc4x4) {
-        vk_format = kVkAstc4x4Unorm;
+        vk_format = image.srgb ? kVkAstc4x4Srgb : kVkAstc4x4Unorm;
     }
-    const std::string dfd = data_format_descriptor(image.block_format);
-    const std::size_t dfd_offset = kKtx2HeaderBytes + kKtx2LevelBytes;
-    const std::size_t align = compressed ? kBlockBytes : kTexelBytes;
-    const std::size_t data_offset = ((dfd_offset + dfd.size() + align - 1) / align) * align;
+    const std::string dfd = data_format_descriptor(image.block_format, image.srgb);
+    const std::size_t dfd_offset = kKtx2HeaderBytes + (std::size_t{level_count} * kKtx2LevelBytes);
+    const std::size_t align = (level_count > 1U || compressed) ? kBlockBytes : kTexelBytes;
+    std::vector<std::size_t> offsets(level_count, 0);
+    std::size_t cursor = dfd_offset + dfd.size();
+    for (std::uint32_t rev = level_count; rev > 0; --rev) {
+        const std::uint32_t level = rev - 1U;
+        cursor = ((cursor + align - 1U) / align) * align;
+        offsets[level] = cursor;
+        cursor += level_spans[level].size();
+    }
 
     std::string out(reinterpret_cast<const char*>(kKtx2Identifier.data()), kKtx2Identifier.size());
     write32(out, vk_format);
@@ -350,7 +549,7 @@ Result<std::string> encode_ktx2(const Image& image) {
     write32(out, 0);
     write32(out, 0);
     write32(out, 1);
-    write32(out, 1);
+    write32(out, level_count);
     write32(out, 0);
     write32(out, static_cast<std::uint32_t>(dfd_offset));
     write32(out, static_cast<std::uint32_t>(dfd.size()));
@@ -358,12 +557,18 @@ Result<std::string> encode_ktx2(const Image& image) {
     write32(out, 0);
     write64(out, 0);
     write64(out, 0);
-    write64(out, data_offset);
-    write64(out, texels.size());
-    write64(out, texels.size());
+    for (std::uint32_t level = 0; level < level_count; ++level) {
+        write64(out, offsets[level]);
+        write64(out, level_spans[level].size());
+        write64(out, level_spans[level].size());
+    }
     out += dfd;
-    out.resize(data_offset, '\0');
-    out.append(reinterpret_cast<const char*>(texels.data()), texels.size());
+    for (std::uint32_t rev = level_count; rev > 0; --rev) {
+        const std::uint32_t level = rev - 1U;
+        out.resize(offsets[level], '\0');
+        out.append(reinterpret_cast<const char*>(level_spans[level].data()),
+                   level_spans[level].size());
+    }
     return out;
 }
 

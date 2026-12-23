@@ -31,7 +31,7 @@ if(EMSCRIPTEN)
         test_volumetric_fog.cpp
         test_websocket_web.cpp)
     target_link_libraries(slash_web_tests PRIVATE slash::core slash::platform slash::render
-        slash::net doctest::doctest SDL3::SDL3-static)
+        slash::texture_encoder slash::net doctest::doctest SDL3::SDL3-static)
     target_compile_definitions(slash_web_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
         SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
     slash_target_warnings(slash_web_tests)
@@ -460,7 +460,8 @@ foreach(args IN LISTS unit_args)
     set_tests_properties(unit_${unit_index} PROPERTIES TIMEOUT 2400)
 endforeach()
 
-foreach(shader IN ITEMS sprite material mesh mesh_clustered mesh_normal mesh_motion mesh_plain
+foreach(shader IN ITEMS sprite material mesh mesh_blend_id mesh_clustered mesh_normal mesh_motion mesh_plain
+        mesh_subsurface subsurface
         shadow shadow_plain post
         forward_post ssao ssr ssr_trace sky radiance taa particles_process particles_emit
         particles_draw particles_process_3d particles_sort_3d particles_mesh_3d particles_stages_3d fsr2_luma fsr2_dilate fsr2_reconstruct fsr2_depth_clip fsr2_lock

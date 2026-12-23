@@ -14,6 +14,7 @@
 #include "slash/render/texture_graph.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -21,6 +22,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -79,6 +81,7 @@ enum class TextureFormat : std::uint8_t {
     Bc7,
     Astc4x4,
     Rgba16F,
+    R8,
 };
 
 [[nodiscard]] std::string_view texture_format_name(TextureFormat format);
@@ -86,6 +89,11 @@ enum class TextureFormat : std::uint8_t {
 
 [[nodiscard]] constexpr bool is_compressed(TextureFormat format) noexcept {
     return format == TextureFormat::Bc7 || format == TextureFormat::Astc4x4;
+}
+
+[[nodiscard]] constexpr bool is_srgb_compatible(TextureFormat format) noexcept {
+    return format == TextureFormat::Rgba8 || format == TextureFormat::Bc7 ||
+           format == TextureFormat::Astc4x4;
 }
 
 struct TextureDesc {
@@ -96,7 +104,77 @@ struct TextureDesc {
     TextureFormat format = TextureFormat::Rgba8;
     std::uint32_t cubes = 0;
     bool scaled_into = false;
+    std::uint32_t mip_levels = 1;
+    std::uint8_t max_anisotropy = 1;
+    bool srgb = false;
 };
+
+struct SamplerKey {
+    Filter filter = Filter::Linear;
+    bool mipmaps = false;
+    bool repeat = false;
+    std::uint8_t max_anisotropy = 1;
+
+    friend constexpr bool operator==(const SamplerKey&, const SamplerKey&) noexcept = default;
+    friend constexpr bool operator<(const SamplerKey& lhs, const SamplerKey& rhs) noexcept {
+        return std::tie(lhs.filter, lhs.mipmaps, lhs.repeat, lhs.max_anisotropy) <
+               std::tie(rhs.filter, rhs.mipmaps, rhs.repeat, rhs.max_anisotropy);
+    }
+};
+
+[[nodiscard]] constexpr std::uint8_t effective_anisotropy(const SamplerKey& key) noexcept {
+    if (key.filter != Filter::Linear || !key.mipmaps || key.max_anisotropy <= 1) {
+        return 1;
+    }
+    return key.max_anisotropy > 16 ? std::uint8_t{16} : key.max_anisotropy;
+}
+
+[[nodiscard]] constexpr SamplerKey normalize_sampler_key(SamplerKey key) noexcept {
+    key.max_anisotropy = effective_anisotropy(key);
+    return key;
+}
+
+[[nodiscard]] constexpr std::uint32_t full_mip_count(std::uint32_t width,
+                                                     std::uint32_t height) noexcept {
+    std::uint32_t longest = width > height ? width : height;
+    std::uint32_t levels = 1;
+    while (longest > 1) {
+        longest >>= 1U;
+        ++levels;
+    }
+    return levels;
+}
+
+[[nodiscard]] constexpr std::pair<std::uint32_t, std::uint32_t>
+mip_size(std::uint32_t width, std::uint32_t height, std::uint32_t level) noexcept {
+    if (level >= 32U) {
+        return {1U, 1U};
+    }
+    const std::uint32_t w = width >> level;
+    const std::uint32_t h = height >> level;
+    return {w > 0 ? w : 1U, h > 0 ? h : 1U};
+}
+
+[[nodiscard]] constexpr std::uint32_t effective_mip_levels(const TextureDesc& desc) noexcept {
+    return desc.mip_levels == 0 ? full_mip_count(desc.width, desc.height) : desc.mip_levels;
+}
+
+[[nodiscard]] constexpr std::size_t texture_mip_bytes(TextureFormat format, std::uint32_t width,
+                                                      std::uint32_t height) noexcept {
+    if (is_compressed(format)) {
+        const std::size_t blocks_x = (std::size_t{width} + 3U) / 4U;
+        const std::size_t blocks_y = (std::size_t{height} + 3U) / 4U;
+        return blocks_x * blocks_y * 16U;
+    }
+    const std::size_t texels = std::size_t{width} * height;
+    if (format == TextureFormat::Rgba16F) {
+        return texels * 8U;
+    }
+    if (format == TextureFormat::R8) {
+        return texels;
+    }
+    return texels * 4U;
+}
 
 [[nodiscard]] constexpr std::uint64_t texture_bytes(const TextureDesc& desc) noexcept {
     if (desc.cubes > 0) {
@@ -106,11 +184,15 @@ struct TextureDesc {
         }
         return texels * 6 * 8 * desc.cubes;
     }
-    const std::uint64_t texels = std::uint64_t{desc.width} * desc.height;
-    if (desc.format == TextureFormat::Rgba16F) {
-        return texels * 8;
+    const std::uint32_t effective = effective_mip_levels(desc);
+    const std::uint32_t max_levels = full_mip_count(desc.width, desc.height);
+    const std::uint32_t levels = effective < max_levels ? effective : max_levels;
+    std::uint64_t total = 0;
+    for (std::uint32_t level = 0; level < levels; ++level) {
+        const auto [w, h] = mip_size(desc.width, desc.height, level);
+        total += std::uint64_t{texture_mip_bytes(desc.format, w, h)};
     }
-    return is_compressed(desc.format) ? texels : texels * 4;
+    return total;
 }
 
 [[nodiscard]] std::uint16_t float_to_half(float value) noexcept;
@@ -134,7 +216,19 @@ struct Shading {
     TextureId specular_map = TextureId::None;
     std::array<float, 4> specular{1.0F, 1.0F, 1.0F, 1.0F};
 
-    bool operator==(const Shading&) const = default;
+    bool operator==(const Shading& other) const noexcept {
+        if (mode != other.mode) {
+            return false;
+        }
+        if (mode == LightMode::Unshaded) {
+            return normal_map == other.normal_map && specular_map == other.specular_map &&
+                   specular == other.specular;
+        }
+        return light_mask == other.light_mask && z_index == other.z_index && layer == other.layer &&
+               ambient == other.ambient && to_lights == other.to_lights &&
+               normal_map == other.normal_map && specular_map == other.specular_map &&
+               specular == other.specular;
+    }
 };
 
 struct DistanceField {
@@ -155,6 +249,8 @@ struct Material {
     std::array<MaterialTexture, kMaterialTextureSlots - 1> textures{};
     Shading shading;
     DistanceField field;
+    bool coverage = false;
+    std::optional<std::array<std::int32_t, 4>> scissor;
     std::optional<Mat4> transform;
     ShaderId shader = ShaderId::None;
 
@@ -313,6 +409,10 @@ struct Image {
     TextureFormat block_format = TextureFormat::Rgba8;
     std::vector<std::uint8_t>
         blocks{}; // NOLINT(readability-redundant-member-init): may be left out
+    std::uint32_t mip_levels = 1;
+    std::vector<std::uint8_t>
+        mip_pixels{}; // NOLINT(readability-redundant-member-init): may be left out
+    bool srgb = false;
 };
 
 struct ParticleRun {
@@ -388,6 +488,9 @@ public:
     create_texture(const TextureDesc& desc, std::span<const std::uint8_t> texels = {}) = 0;
     [[nodiscard]] virtual Result<void> update_texture(TextureId texture,
                                                       std::span<const std::uint8_t> texels) = 0;
+    [[nodiscard]] virtual Result<void>
+    update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y, std::uint32_t width,
+                          std::uint32_t height, std::span<const std::uint8_t> texels) = 0;
     virtual void destroy_texture(TextureId texture) = 0;
 
     [[nodiscard]] virtual Result<ShaderId> create_shader(const CompiledShader& shader) = 0;
@@ -499,6 +602,10 @@ public:
     [[nodiscard]] virtual VsyncMode vsync() const = 0;
 
     [[nodiscard]] virtual Stats stats() const = 0;
+    [[nodiscard]] virtual std::pair<std::uint32_t, std::uint32_t>
+    texture_size(TextureId /*texture*/) const {
+        return {0, 0};
+    }
 
     [[nodiscard]] virtual std::vector<PipelineKey> pipelines() const { return {}; }
     virtual Result<WarmUp> warm_up(std::span<const PipelineKey> /*keys*/) { return WarmUp{}; }

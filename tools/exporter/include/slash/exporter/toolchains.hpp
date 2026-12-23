@@ -64,6 +64,10 @@ inline constexpr std::string_view kAssetRipper = "assetripper";
 [[nodiscard]] std::optional<Toolchain> assetripper();
 [[nodiscard]] std::string_view assetripper_program();
 
+inline constexpr std::string_view kBundletool = "bundletool";
+[[nodiscard]] Toolchain bundletool();
+[[nodiscard]] std::string_view bundletool_jar();
+
 inline constexpr std::string_view kWaylandScanner = "wayland-scanner";
 [[nodiscard]] bool has_wayland_scanner();
 int run_wayland_scanner(int argc, char** argv);

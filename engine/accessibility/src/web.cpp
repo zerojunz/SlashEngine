@@ -2,6 +2,8 @@
 
 #include "slash/accessibility/web.hpp"
 
+#include "changes.hpp"
+
 #include "slash/core/log.hpp"
 #include "slash/ui/ui.hpp"
 
@@ -25,9 +27,137 @@ EM_JS(int, slash_a11y_start, (), {
     root.id = "slash-accessibility";
     root.style.cssText = "position:absolute;overflow:hidden;pointer-events:none;" +
                          "color:transparent;background:transparent;margin:0;padding:0;";
+    const triggerHiddenStyle = "position:absolute;width:1px;height:1px;overflow:hidden;" +
+                               "clip:rect(0 0 0 0);clip-path:inset(50%);border:0;padding:0;" +
+                               "margin:0;pointer-events:none;opacity:0;";
+    const triggerFocusStyle = "position:fixed;left:8px;top:8px;width:auto;height:auto;" +
+                              "overflow:visible;clip:auto;clip-path:none;padding:6px 10px;" +
+                              "margin:0;border:2px solid #fff;border-radius:4px;" +
+                              "background:#111;color:#fff;font:14px/1.2 sans-serif;" +
+                              "pointer-events:auto;opacity:1;z-index:2147483647;";
+    const trigger = document.createElement("button");
+    trigger.id = "slash-a11y-activate";
+    trigger.type = "button";
+    trigger.tabIndex = 0;
+    trigger.textContent = "Enable screen reader support";
+    trigger.setAttribute("aria-label", "Enable screen reader support");
+    trigger.style.cssText = triggerHiddenStyle;
+    root.appendChild(trigger);
     canvas.insertAdjacentElement("afterend", root);
-    const state = {root, canvas, elements: new Map(), queue: [], viewport: [1, 1], focusing: false};
+    const state = {root, canvas, trigger, triggerHiddenStyle, elements: new Map(), queue: [],
+                   viewport: [1, 1], focusing: false, active: false, cleanup: null};
+    const activate = () => {
+        state.active = true;
+    };
+    const isTriggerArmed = () => !state.active && !trigger.hidden && trigger.tabIndex >= 0;
+    const isTabKey = (event) => event.key === "Tab" || event.code === "Tab";
+    const isActivationKey = (event) =>
+        event.key === "Enter" || event.code === "Enter" ||
+        event.key === " " || event.key === "Spacebar" || event.code === "Space";
+    const isPageTarget = (target) =>
+        !target || target === window || target === document ||
+        target === document.body || target === document.documentElement ||
+        target === canvas;
+    const keyToken = (event) => {
+        if (event.code) {
+            return event.code;
+        }
+        if (event.key === " " || event.key === "Spacebar") {
+            return "Space";
+        }
+        return event.key || "";
+    };
+    const swallowedKeys = new Set();
+    const keyEvents = ["keydown", "keypress", "keyup"];
+    const onKey = (event) => {
+        const token = keyToken(event);
+        const type = event.type;
+        if (type === "keyup") {
+            if (token && swallowedKeys.delete(token)) {
+                event.stopPropagation();
+            }
+            return;
+        }
+        if (type === "keypress") {
+            if (token && swallowedKeys.has(token)) {
+                event.stopPropagation();
+            }
+            return;
+        }
+        if (type !== "keydown") {
+            return;
+        }
+        if (event.repeat) {
+            if (token && swallowedKeys.has(token)) {
+                event.stopPropagation();
+            }
+            return;
+        }
+        if (token) {
+            swallowedKeys.delete(token);
+        }
+        if (!isTriggerArmed() || event.ctrlKey || event.altKey || event.metaKey) {
+            return;
+        }
+        const tab = isTabKey(event);
+        const activateKey = isActivationKey(event);
+        const swallow = (event.target === trigger && (tab || activateKey)) ||
+                        (tab && isPageTarget(event.target));
+        if (swallow) {
+            if (token) {
+                swallowedKeys.add(token);
+            }
+            event.stopPropagation();
+        }
+    };
+    const onWindowBlur = () => {
+        swallowedKeys.clear();
+    };
+    const onTriggerFocus = () => {
+        trigger.style.cssText = triggerFocusStyle;
+        root.style.overflow = "visible";
+    };
+    const onTriggerBlur = () => {
+        trigger.style.cssText = triggerHiddenStyle;
+        root.style.overflow = "hidden";
+    };
+    const onTriggerClick = (event) => {
+        event.preventDefault();
+        activate();
+    };
+    const onRootFocusIn = (event) => {
+        if (!state.focusing && event.target !== trigger) {
+            activate();
+        }
+    };
+    const onRootClick = (event) => {
+        if (event.target !== trigger) {
+            activate();
+        }
+    };
+    for (const type of keyEvents) {
+        window.addEventListener(type, onKey, true);
+    }
+    window.addEventListener("blur", onWindowBlur);
+    trigger.addEventListener("focus", onTriggerFocus);
+    trigger.addEventListener("blur", onTriggerBlur);
+    trigger.addEventListener("click", onTriggerClick);
+    root.addEventListener("focusin", onRootFocusIn);
+    root.addEventListener("click", onRootClick);
+    state.cleanup = () => {
+        swallowedKeys.clear();
+        for (const type of keyEvents) {
+            window.removeEventListener(type, onKey, true);
+        }
+        window.removeEventListener("blur", onWindowBlur);
+        trigger.removeEventListener("focus", onTriggerFocus);
+        trigger.removeEventListener("blur", onTriggerBlur);
+        trigger.removeEventListener("click", onTriggerClick);
+        root.removeEventListener("focusin", onRootFocusIn);
+        root.removeEventListener("click", onRootClick);
+    };
     const request = (event, action) => {
+        state.active = true;
         const actions = (event.currentTarget.dataset.actions || "").split(" ");
         if (actions.includes(action)) {
             state.queue.push({node: event.currentTarget.dataset.node, action});
@@ -131,16 +261,54 @@ EM_JS(void, slash_a11y_apply, (const char* text, double width, double height), {
         element.style.width = Math.max(0, x1 - x0) * sx + "px";
         element.style.height = Math.max(0, y1 - y0) * sy + "px";
     }
-    if ("focus" in changes) {
-        const element = state.elements.get(changes.focus);
-        const active = document.activeElement;
-        if (element && changes.focus !== "1" &&
-            (!active || active === document.body || active === canvas ||
-             state.root.contains(active))) {
-            state.focusing = true;
-            element.focus({preventScroll: true});
-            state.focusing = false;
-        }
+    const active = document.activeElement;
+    const replacingTrigger = Boolean(top) && active === state.trigger;
+    const targetId = "focus" in changes ? changes.focus : undefined;
+    const focusTarget = targetId !== undefined ? state.elements.get(targetId) : undefined;
+    if (focusTarget && targetId !== "1" &&
+        (!active || active === document.body || active === canvas || state.root.contains(active))) {
+        state.focusing = true;
+        focusTarget.focus({preventScroll: true});
+        state.focusing = false;
+    } else if (replacingTrigger && top) {
+        state.focusing = true;
+        top.focus({preventScroll: true});
+        state.focusing = false;
+    }
+    if (top) {
+        state.trigger.style.cssText = state.triggerHiddenStyle;
+        state.root.style.overflow = "hidden";
+        state.trigger.hidden = true;
+        state.trigger.tabIndex = -1;
+    }
+});
+
+EM_JS(int, slash_a11y_active, (), {
+    const state = Module["slashAccessibility"];
+    return state && state.active ? 1 : 0;
+});
+
+EM_JS(void, slash_a11y_reset, (int allow_activate), {
+    const state = Module["slashAccessibility"];
+    if (!state) {
+        return;
+    }
+    for (const element of state.elements.values()) {
+        element.remove();
+    }
+    state.elements.clear();
+    const keep = allow_activate !== 0;
+    state.trigger.style.cssText = state.triggerHiddenStyle;
+    state.root.style.overflow = "hidden";
+    if (!keep && document.activeElement === state.trigger &&
+        typeof state.trigger.blur === "function") {
+        state.trigger.blur();
+    }
+    state.trigger.hidden = !keep;
+    state.trigger.tabIndex = keep ? 0 : -1;
+    if (!keep) {
+        state.active = false;
+        state.queue.length = 0;
     }
 });
 
@@ -157,6 +325,9 @@ EM_JS(char*, slash_a11y_take, (), {
 EM_JS(void, slash_a11y_stop, (), {
     const state = Module["slashAccessibility"];
     if (state) {
+        if (state.cleanup) {
+            state.cleanup();
+        }
         state.root.remove();
         delete Module["slashAccessibility"];
     }
@@ -179,51 +350,58 @@ public:
     ~WebBackend() override { slash_a11y_stop(); }
 
     void update(world::World& world) override {
-        if (char* queued = slash_a11y_take(); queued != nullptr) {
-            auto parsed = json::parse(queued);
-            std::free(queued); // NOLINT(cppcoreguidelines-no-malloc)
-            if (parsed) {
-                for (const Request& request : dom_requests(parsed.value())) {
-                    active_ = true;
-                    if (const Result<void> done = perform(world, request); !done) {
-                        log::warn("a screen reader's request failed",
-                                  {{"action", request.action}, {"error", done.error().message}});
+        const auto drain = [&] {
+            if (char* queued = slash_a11y_take(); queued != nullptr) {
+                auto parsed = json::parse(queued);
+                std::free(queued); // NOLINT(cppcoreguidelines-no-malloc)
+                if (parsed) {
+                    for (const Request& request : dom_requests(parsed.value())) {
+                        state_.activated = true;
+                        if (const Result<void> done = perform(world, request); !done) {
+                            log::warn(
+                                "a screen reader's request failed",
+                                {{"action", request.action}, {"error", done.error().message}});
+                        }
                     }
                 }
             }
-        }
-        if (ui::Settings settings = ui::settings(world); settings.screen_reader_active != active_) {
-            settings.screen_reader_active = active_;
-            ui::set_settings(world, settings);
-        }
-        Snapshot now = snapshot(world, name_);
-        const json::Value changes = dom_changes(sent_, now);
-        const Vec2 viewport = ui::settings(world).viewport;
-        if (changes.size() > 0 || moved_ || viewport != viewport_) {
-            const std::string text = json::write(changes, json::Style::Compact);
-            slash_a11y_apply(text.c_str(), viewport.x, viewport.y);
-            moved_ = false;
-            viewport_ = viewport;
-        }
-        sent_ = std::move(now);
+            if (slash_a11y_active() != 0) {
+                state_.activated = true;
+            }
+        };
+        const auto read_settings = [&] { return ui::settings(world); };
+        const auto make_snapshot = [&] { return snapshot(world, name_); };
+        const auto apply = [&](const Snapshot& before, const Snapshot& now) {
+            const json::Value changes = dom_changes(before, now);
+            const Vec2 viewport = ui::settings(world).viewport;
+            if (changes.size() > 0 || state_.moved || viewport != state_.guard.viewport) {
+                const std::string text = json::write(changes, json::Style::Compact);
+                slash_a11y_apply(text.c_str(), viewport.x, viewport.y);
+                state_.moved = false;
+                state_.guard.viewport = viewport;
+            }
+        };
+        const auto reset = [&](bool allow_activate) { slash_a11y_reset(allow_activate ? 1 : 0); };
+        const auto sync_active = [&](bool active) {
+            detail::sync_screen_reader_active(world, active);
+        };
+        (void)detail::update_web(state_, drain, read_settings, make_snapshot, apply, reset,
+                                 sync_active);
     }
 
     void handle_event(const SDL_Event& event) override {
         if (event.type == SDL_EVENT_WINDOW_RESIZED ||
             event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
             event.type == SDL_EVENT_WINDOW_MOVED) {
-            moved_ = true;
+            state_.moved = true;
         }
     }
 
-    [[nodiscard]] bool active() const override { return active_; }
+    [[nodiscard]] bool active() const override { return state_.activated; }
 
 private:
     std::string name_;
-    Snapshot sent_;
-    Vec2 viewport_{0.0F, 0.0F};
-    bool moved_ = true;
-    bool active_ = false;
+    detail::WebState state_;
 };
 
 }

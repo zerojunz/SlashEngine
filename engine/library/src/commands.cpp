@@ -853,7 +853,7 @@ std::optional<std::vector<std::string>> style_problems(Session& session, const s
             [&](std::string_view /*path*/) -> std::optional<storyboard::Texture> {
                 covered = true;
                 auto image = render::decode_image(data);
-                if (!image) {
+                if (!image || !render::ensure_pixels(image.value())) {
                     return std::nullopt;
                 }
                 return storyboard::Texture{.width = image.value().width,
@@ -1929,6 +1929,9 @@ Reply generate_material(Session& session, const json::Value& params, Asked asked
     auto image = render::decode_image(bytes.value());
     if (!image) {
         return failure_at(image.error(), "/image");
+    }
+    if (auto ensured = render::ensure_pixels(image.value()); !ensured) {
+        return failure_at(ensured.error(), "/image");
     }
     const double source_seam = seam_ratio(image.value());
     const bool retiled = source_seam > kSeamless;
@@ -3328,7 +3331,8 @@ Reply asset_style(Session& session, const json::Value& /*params*/) {
             auto data = session.read_project_file(path);
             const std::optional<std::string> bytes = data ? data.value() : std::nullopt;
             if (bytes) {
-                if (auto image = render::decode_image(*bytes); image) {
+                if (auto image = render::decode_image(*bytes);
+                    image && render::ensure_pixels(image.value())) {
                     asset.image = storyboard::Texture{.width = image.value().width,
                                                       .height = image.value().height,
                                                       .pixels = std::move(image.value().pixels)};

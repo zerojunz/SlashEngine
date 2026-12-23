@@ -1,3 +1,4 @@
+#include "blocks.hpp"
 #include "fbx.hpp"
 #include "gltf.hpp"
 #include "humanoid.hpp"
@@ -1844,6 +1845,51 @@ TEST_CASE("material.eval returns the colors a material draws, for a file or a sp
     std::filesystem::remove_all(root);
 }
 
+TEST_CASE("material.eval keeps all compressed KTX2 texture slots alive across decoding") {
+    const std::string root = "material_ktx2_slots_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root).ok());
+    auto write_solid = [&](const std::string& name, std::array<std::uint8_t, 4> color) {
+        render::Image image{.width = 8, .height = 8, .pixels = {}};
+        image.block_format = render::TextureFormat::Bc7;
+        image.blocks =
+            slash::test::quadrant_blocks(render::TextureFormat::Bc7, {color, color, color, color});
+        auto ktx2 = render::encode_ktx2(image);
+        REQUIRE(ktx2.ok());
+        REQUIRE(slash::platform::write_file(root + "/" + name, ktx2.value()).ok());
+    };
+    write_solid("slot0.ktx2", {255, 0, 0, 255});
+    write_solid("slot1.ktx2", {0, 255, 0, 255});
+    write_solid("slot2.ktx2", {0, 0, 255, 255});
+    REQUIRE(slash::platform::write_file(root + "/multi.material.json", R"({
+      "format": 1,
+      "params": {
+        "slot1": {"type": "texture", "value": "slot1.ktx2", "filter": "nearest"},
+        "slot2": {"type": "texture", "value": "slot2.ktx2", "filter": "nearest"}
+      },
+      "nodes": {
+        "a": {"op": "texture", "args": ["texture", "uv"]},
+        "b": {"op": "texture", "args": ["slot1", "uv"]},
+        "c": {"op": "texture", "args": ["slot2", "uv"]}
+      },
+      "color": {"op": "vec4", "args": ["a.r", "b.g", "c.b", 1]}
+    })")
+                .ok());
+    command::SessionOptions options;
+    options.project_root = root;
+    Engine engine(options);
+    json::Value out = engine.ok("material.eval", R"({"path": "multi.material.json",
+                                                    "texture": "slot0.ktx2",
+                                                    "uv": [[0.5, 0.5]]})");
+    const json::Array& rgba = out["colors"].as_array().at(0).as_array();
+    REQUIRE(rgba.size() == 4);
+    CHECK(rgba[0].as_double() == doctest::Approx(1.0).epsilon(0.02));
+    CHECK(rgba[1].as_double() == doctest::Approx(1.0).epsilon(0.02));
+    CHECK(rgba[2].as_double() == doctest::Approx(1.0).epsilon(0.02));
+    CHECK(rgba[3].as_double() == doctest::Approx(1.0).epsilon(0.02));
+    std::filesystem::remove_all(root);
+}
+
 TEST_CASE("model.inspect returns a model's meshes, materials, images and parts") {
     const std::string root = "model_test_project";
     std::filesystem::remove_all(root);
@@ -2175,6 +2221,19 @@ TEST_CASE("gridmap commands set and read a BlockMap3D's cells, and rays name the
     engine.ok("blockmap.set", R"({"id": "grid", "box": [-1, 0, 0, 3, 2, 2], "item": null,
                                  "dry_run": true})");
     CHECK(*engine.ok("blockmap.get", R"({"id": "grid"})").find("cells") == parse("7"));
+    const json::Value miss_after_undo =
+        engine.ok("physics.raycast", R"({"from": [1, 10, 5], "to": [1, -10, 5]})");
+    CHECK(miss_after_undo.find("hit")->is_null());
+    CHECK(engine.ok("blockmap.set", R"({"id": "grid", "cells": [[0, 0, 2]],
+                                       "item": "block"})") ==
+          parse(R"({"id": "grid", "changed": 1})"));
+    const json::Value immediate_hit =
+        engine.ok("physics.raycast", R"({"from": [1, 10, 5], "to": [1, -10, 5]})");
+    REQUIRE(immediate_hit.find("hit") != nullptr);
+    REQUIRE(!immediate_hit.find("hit")->is_null());
+    CHECK(*immediate_hit.find("hit")->find("id") == parse(R"("grid")"));
+    CHECK(*immediate_hit.find("hit")->find("cell") == parse("[0, 0, 2]"));
+    engine.ok("undo");
     CHECK(engine.ok("schema.get", R"({"kind": "meshlib"})").find("$defs") != nullptr);
 
     auto reply = engine.fails("blockmap.set", R"({"id": "empty", "cells": [[0, 0, 0]],

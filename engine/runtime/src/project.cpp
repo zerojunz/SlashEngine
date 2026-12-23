@@ -811,6 +811,15 @@ json::Value project_schema() {
         "How sprites whose texture_filter is \"inherit\" are sampled when scaled: linear is "
         "smooth, nearest keeps pixel art sharp.";
     rendering["properties"]["texture_filter"] = std::move(texture_filter);
+    json::Value max_anisotropy;
+    max_anisotropy["type"] = "integer";
+    max_anisotropy["minimum"] = 1;
+    max_anisotropy["maximum"] = 16;
+    max_anisotropy["default"] = Project{}.max_anisotropy;
+    max_anisotropy["description"] =
+        "Maximum anisotropic filtering level (1 to 16) for mipmapped linear 3D textures; 1 "
+        "disables anisotropic filtering.";
+    rendering["properties"]["max_anisotropy"] = std::move(max_anisotropy);
     json::Value interpolation;
     interpolation["type"] = "boolean";
     interpolation["default"] = Project{}.interpolation;
@@ -1310,6 +1319,10 @@ Result<Project> parse_project(const json::Value& given) {
         }
         if (const json::Value* filter = rendering->find("texture_filter"); filter != nullptr) {
             out.texture_filter = filter->as_string();
+        }
+        if (const json::Value* max_anisotropy = rendering->find("max_anisotropy");
+            max_anisotropy != nullptr) {
+            out.max_anisotropy = static_cast<int>(max_anisotropy->as_int());
         }
         if (const json::Value* interpolation = rendering->find("interpolation");
             interpolation != nullptr) {

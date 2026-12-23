@@ -52,6 +52,7 @@ public final class Bridge {
     private int hovered = View.NO_ID;
     private double viewportWidth = 1.0;
     private double viewportHeight = 1.0;
+    private boolean accepting = false;
     private JSONArray queue = new JSONArray();
 
     private Bridge(Activity activity) {
@@ -76,6 +77,10 @@ public final class Bridge {
         final Bridge stopped;
         synchronized (LOCK) {
             stopped = bridge;
+            if (stopped != null) {
+                stopped.accepting = false;
+                stopped.queue = new JSONArray();
+            }
             bridge = null;
         }
         if (stopped != null) {
@@ -101,9 +106,25 @@ public final class Bridge {
             return;
         }
         try {
-            current.update(new JSONObject(changes), width, height);
+            current.updateAndDrain(new JSONObject(changes), width, height, false);
         } catch (JSONException error) {
             android.util.Log.e("SlashEngine", "bad accessibility update", error);
+        }
+    }
+
+    public static String clear(String changes, double width, double height) {
+        final Bridge current;
+        synchronized (LOCK) {
+            current = bridge;
+        }
+        if (current == null) {
+            return null;
+        }
+        try {
+            return current.updateAndDrain(new JSONObject(changes), width, height, true);
+        } catch (JSONException error) {
+            android.util.Log.e("SlashEngine", "bad accessibility update", error);
+            return null;
         }
     }
 
@@ -158,10 +179,21 @@ public final class Bridge {
         return null;
     }
 
-    private void update(JSONObject changes, double width, double height) throws JSONException {
+    private String updateAndDrain(JSONObject changes, double width, double height, boolean closing)
+            throws JSONException {
         final List<Integer> changed = new ArrayList<>();
         int focused = View.NO_ID;
+        int clearedAccessibilityFocus = View.NO_ID;
+        int exitedHover = View.NO_ID;
+        String finalQueue = null;
         synchronized (LOCK) {
+            if (closing) {
+                accepting = false;
+                if (queue.length() > 0) {
+                    finalQueue = queue.toString();
+                    queue = new JSONArray();
+                }
+            }
             viewportWidth = Math.max(1.0, width);
             viewportHeight = Math.max(1.0, height);
             final JSONArray removed = changes.optJSONArray("remove");
@@ -194,13 +226,26 @@ public final class Bridge {
                     elementOf(child).parent = id;
                 }
             }
+            if (accessibilityFocus != View.NO_ID && !nodes.containsKey(accessibilityFocus)) {
+                clearedAccessibilityFocus = accessibilityFocus;
+                accessibilityFocus = View.NO_ID;
+            }
+            if (hovered != View.NO_ID && !nodes.containsKey(hovered)) {
+                exitedHover = hovered;
+                hovered = View.NO_ID;
+            }
             if (changes.has("focus")) {
                 focus = changes.getString("focus");
                 final Element element = elements.get(focus);
                 focused = element != null && !WINDOW.equals(focus) ? element.virtualId : View.NO_ID;
             }
+            if (!closing) {
+                accepting = elements.containsKey(WINDOW);
+            }
         }
         final int focusedView = focused;
+        final int clearedFocus = clearedAccessibilityFocus;
+        final int clearedHover = exitedHover;
         final boolean any = changes.has("remove") || !changed.isEmpty();
         activity.runOnUiThread(() -> {
             if (any) {
@@ -211,7 +256,7 @@ public final class Bridge {
                     send(event);
                 }
                 for (int virtualId : changed) {
-                    if (virtualId == accessibilityFocus || liveRegion(virtualId) != 0) {
+                    if (virtualId == currentAccessibilityFocus() || liveRegion(virtualId) != 0) {
                         final AccessibilityEvent content = event(virtualId,
                                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
                         if (content != null) {
@@ -222,10 +267,29 @@ public final class Bridge {
                     }
                 }
             }
+            final boolean sendFocusClear;
+            final boolean sendHoverExit;
+            synchronized (LOCK) {
+                sendFocusClear = clearedFocus != View.NO_ID && accessibilityFocus == View.NO_ID;
+                sendHoverExit = clearedHover != View.NO_ID && hovered == View.NO_ID;
+            }
+            if (sendFocusClear) {
+                send(event(clearedFocus, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED));
+            }
+            if (sendHoverExit) {
+                send(event(clearedHover, AccessibilityEvent.TYPE_VIEW_HOVER_EXIT));
+            }
             if (focusedView != View.NO_ID) {
                 send(event(focusedView, AccessibilityEvent.TYPE_VIEW_FOCUSED));
             }
         });
+        return finalQueue;
+    }
+
+    private int currentAccessibilityFocus() {
+        synchronized (LOCK) {
+            return accessibilityFocus;
+        }
     }
 
     private Element elementOf(String id) {
@@ -255,16 +319,28 @@ public final class Bridge {
             event.setSource(host);
             event.setClassName(host.getClass().getName());
         } else {
-            event.setSource(host, virtualId);
+            final String className;
+            final String text;
             synchronized (LOCK) {
                 final Element element = elements.get(nodes.get(virtualId));
-                if (element != null) {
-                    event.setClassName(element.fields.optString("class_name", "android.view.View"));
-                    final String text = element.fields.optString("text", "");
-                    if (!text.isEmpty()) {
-                        event.getText().add(text);
+                if (element == null) {
+                    if (type != AccessibilityEvent.TYPE_VIEW_HOVER_EXIT
+                            && type != AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED) {
+                        return null;
                     }
+                    className = null;
+                    text = "";
+                } else {
+                    className = element.fields.optString("class_name", "android.view.View");
+                    text = element.fields.optString("text", "");
                 }
+            }
+            event.setSource(host, virtualId);
+            if (className != null) {
+                event.setClassName(className);
+            }
+            if (!text.isEmpty()) {
+                event.getText().add(text);
             }
         }
         return event;
@@ -287,7 +363,7 @@ public final class Bridge {
         switch (motion.getActionMasked()) {
             case MotionEvent.ACTION_HOVER_ENTER:
             case MotionEvent.ACTION_HOVER_MOVE:
-                setHovered(viewAt(motion.getX(), motion.getY()));
+                hoverAt(motion.getX(), motion.getY());
                 return true;
             case MotionEvent.ACTION_HOVER_EXIT:
                 setHovered(View.NO_ID);
@@ -297,14 +373,41 @@ public final class Bridge {
         }
     }
 
-    private void setHovered(int virtualId) {
-        if (virtualId == hovered) {
-            return;
+    private void hoverAt(float x, float y) {
+        final int previous;
+        final int next;
+        synchronized (LOCK) {
+            final int hit = accepting && host != null ? viewAtLocked(x, y) : View.NO_ID;
+            next = hit != View.NO_ID && nodes.containsKey(hit) ? hit : View.NO_ID;
+            if (next == hovered) {
+                return;
+            }
+            previous = hovered;
+            hovered = next;
         }
-        final int previous = hovered;
-        hovered = virtualId;
-        if (virtualId != View.NO_ID) {
-            send(event(virtualId, AccessibilityEvent.TYPE_VIEW_HOVER_ENTER));
+        sendHoverTransition(previous, next);
+    }
+
+    private void setHovered(int virtualId) {
+        final int previous;
+        final int next;
+        synchronized (LOCK) {
+            if (virtualId != View.NO_ID && (!accepting || !nodes.containsKey(virtualId))) {
+                return;
+            }
+            next = virtualId;
+            if (next == hovered) {
+                return;
+            }
+            previous = hovered;
+            hovered = next;
+        }
+        sendHoverTransition(previous, next);
+    }
+
+    private void sendHoverTransition(int previous, int next) {
+        if (next != View.NO_ID) {
+            send(event(next, AccessibilityEvent.TYPE_VIEW_HOVER_ENTER));
         }
         if (previous != View.NO_ID) {
             send(event(previous, AccessibilityEvent.TYPE_VIEW_HOVER_EXIT));
@@ -313,10 +416,14 @@ public final class Bridge {
 
     private int viewAt(float x, float y) {
         synchronized (LOCK) {
-            final double vx = x * viewportWidth / Math.max(1, host.getWidth());
-            final double vy = y * viewportHeight / Math.max(1, host.getHeight());
-            return deepestAt(WINDOW, vx, vy);
+            return accepting && host != null ? viewAtLocked(x, y) : View.NO_ID;
         }
+    }
+
+    private int viewAtLocked(float x, float y) {
+        final double vx = x * viewportWidth / Math.max(1, host.getWidth());
+        final double vy = y * viewportHeight / Math.max(1, host.getHeight());
+        return deepestAt(WINDOW, vx, vy);
     }
 
     private int deepestAt(String id, double x, double y) {
@@ -484,11 +591,15 @@ public final class Bridge {
                 return host.performAccessibilityAction(action, arguments);
             }
             if (action == AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) {
-                if (accessibilityFocus == virtualViewId) {
-                    return false;
+                final int previous;
+                synchronized (LOCK) {
+                    if (!accepting || !nodes.containsKey(virtualViewId)
+                            || accessibilityFocus == virtualViewId) {
+                        return false;
+                    }
+                    previous = accessibilityFocus;
+                    accessibilityFocus = virtualViewId;
                 }
-                final int previous = accessibilityFocus;
-                accessibilityFocus = virtualViewId;
                 if (previous != View.NO_ID) {
                     send(event(previous, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED));
                 }
@@ -497,16 +608,21 @@ public final class Bridge {
                 return true;
             }
             if (action == AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS) {
-                if (accessibilityFocus != virtualViewId) {
-                    return false;
+                synchronized (LOCK) {
+                    if (accessibilityFocus != virtualViewId) {
+                        return false;
+                    }
+                    accessibilityFocus = View.NO_ID;
                 }
-                accessibilityFocus = View.NO_ID;
                 host.invalidate();
                 send(event(virtualViewId,
                         AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED));
                 return true;
             }
             synchronized (LOCK) {
+                if (!accepting) {
+                    return false;
+                }
                 final String id = nodes.get(virtualViewId);
                 final Element element = id != null ? elements.get(id) : null;
                 final JSONArray actions =
@@ -541,17 +657,16 @@ public final class Bridge {
 
         @Override
         public AccessibilityNodeInfo findFocus(int focusType) {
-            if (focusType == AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) {
-                return accessibilityFocus != View.NO_ID
-                        ? createAccessibilityNodeInfo(accessibilityFocus)
-                        : null;
-            }
+            final int target;
             synchronized (LOCK) {
-                final Element element = elements.get(focus);
-                return element != null && element.virtualId != View.NO_ID
-                        ? createAccessibilityNodeInfo(element.virtualId)
-                        : null;
+                if (focusType == AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) {
+                    target = accessibilityFocus;
+                } else {
+                    final Element element = elements.get(focus);
+                    target = element != null ? element.virtualId : View.NO_ID;
+                }
             }
+            return target != View.NO_ID ? createAccessibilityNodeInfo(target) : null;
         }
     }
 }

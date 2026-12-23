@@ -468,3 +468,62 @@ TEST_CASE("damage: a linked 2D wall loses what no link holds to the ground") {
     CHECK(fell.size() == static_cast<std::size_t>(standing - anchored));
     CHECK(scene.count("collapsed") == 1);
 }
+
+TEST_CASE("damage: load_damage caches by FileStamp and reloads on stamp or zero-mtime change") {
+    std::map<std::string, std::string, std::less<>> files{
+        {"base.damage.json", R"({"format": 1, "material": "stone", "health": 100})"},
+        {"door.damage.json", R"({"format": 1, "extends": "base.damage.json"})"}};
+    std::map<std::string, asset::FileStamp, std::less<>> stamps{
+        {"base.damage.json", {.modified = 10, .size = files["base.damage.json"].size()}},
+        {"door.damage.json", {.modified = 10, .size = files["door.damage.json"].size()}}};
+    std::map<std::string, int, std::less<>> reads;
+    asset::Assets assets{asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            ++reads[std::string(path)];
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<asset::FileStamp> {
+            const auto it = stamps.find(path);
+            if (it == stamps.end()) {
+                return std::nullopt;
+            }
+            return it->second;
+        }}};
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    world::World w{components};
+    asset::attach(w.ecs(), assets);
+
+    const json::Value no_overrides;
+    auto first = world::load_damage(w, "door.damage.json", no_overrides);
+    REQUIRE(first.ok());
+    CHECK(first.value()->health == doctest::Approx(100.0));
+    CHECK(reads["base.damage.json"] == 1);
+    CHECK(reads["door.damage.json"] == 1);
+
+    for (int i = 0; i < 5; ++i) {
+        auto cached = world::load_damage(w, "door.damage.json", no_overrides);
+        REQUIRE(cached.ok());
+        CHECK(cached.value()->health == doctest::Approx(100.0));
+    }
+    CHECK(reads["base.damage.json"] == 1);
+    CHECK(reads["door.damage.json"] == 1);
+
+    files["base.damage.json"] = R"({"format": 1, "material": "stone", "health": 250})";
+    stamps["base.damage.json"] = {.modified = 11, .size = files["base.damage.json"].size()};
+    auto updated_base = world::load_damage(w, "door.damage.json", no_overrides);
+    REQUIRE(updated_base.ok());
+    CHECK(updated_base.value()->health == doctest::Approx(250.0));
+
+    const int reads_before_zero_mtime = reads["door.damage.json"];
+    stamps["door.damage.json"] = {.modified = 0, .size = files["door.damage.json"].size()};
+    files["door.damage.json"] = R"({"format": 1, "extends": "base.damage.json", "health": 400})";
+    auto updated_override = world::load_damage(w, "door.damage.json", no_overrides);
+    REQUIRE(updated_override.ok());
+    CHECK(updated_override.value()->health == doctest::Approx(400.0));
+    CHECK(reads["door.damage.json"] > reads_before_zero_mtime);
+}

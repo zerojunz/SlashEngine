@@ -221,22 +221,36 @@ Error image_error(const ModelImage& image, const Error& error) {
 }
 
 Result<render::Image> pixels_of(const ModelImage& image, const ModelReader& read) {
-    if (!image.image.pixels.empty() || image.path.empty()) {
-        return image.image;
+    render::Image out;
+    if (!image.image.pixels.empty() || !image.image.blocks.empty() || image.path.empty()) {
+        out = image.image;
+    } else {
+        if (!read) {
+            return make_error(ErrorCode::InvalidArgument,
+                              quoted(image.path) + " can't be read to take its light out");
+        }
+        auto bytes = read(image.path);
+        if (!bytes) {
+            return image_error(image, bytes.error());
+        }
+        auto decoded = render::decode_image(bytes.value());
+        if (!decoded) {
+            return image_error(image, decoded.error());
+        }
+        out = std::move(decoded).value();
     }
-    if (!read) {
-        return make_error(ErrorCode::InvalidArgument,
-                          quoted(image.path) + " can't be read to take its light out");
+    if (out.pixels.empty() && !out.blocks.empty()) {
+        auto pixels = render::decode_image_pixels(out);
+        if (!pixels) {
+            return image_error(image, pixels.error());
+        }
+        out.pixels = std::move(pixels).value();
+        out.blocks.clear();
+        out.block_format = render::TextureFormat::Rgba8;
+        out.mip_levels = 1;
+        out.mip_pixels.clear();
     }
-    auto bytes = read(image.path);
-    if (!bytes) {
-        return image_error(image, bytes.error());
-    }
-    auto decoded = render::decode_image(bytes.value());
-    if (!decoded) {
-        return image_error(image, decoded.error());
-    }
-    return std::move(decoded).value();
+    return out;
 }
 
 struct Delit {
@@ -453,6 +467,8 @@ std::optional<Delit> delight_image(const Model& model, int image_index, render::
     }
     image.blocks.clear();
     image.block_format = render::TextureFormat::Rgba8;
+    image.mip_levels = 1;
+    image.mip_pixels.clear();
 
     Delit out{.image = std::move(image), .cells = covered, .light = std::nullopt};
     const Vec3 direction{static_cast<float>(light[1]), static_cast<float>(light[2]),

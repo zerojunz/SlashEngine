@@ -207,6 +207,18 @@ struct Writer {
                     return make_error(ErrorCode::InvalidArgument,
                                       "\"" + in.path + "\": " + decoded.error().message);
                 }
+                if (decoded.value().pixels.empty() && !decoded.value().blocks.empty()) {
+                    auto pixels = render::decode_image_pixels(decoded.value());
+                    if (!pixels) {
+                        return make_error(ErrorCode::InvalidArgument,
+                                          "\"" + in.path + "\": " + pixels.error().message);
+                    }
+                    decoded.value().pixels = std::move(pixels).value();
+                    decoded.value().blocks.clear();
+                    decoded.value().block_format = render::TextureFormat::Rgba8;
+                    decoded.value().mip_levels = 1;
+                    decoded.value().mip_pixels.clear();
+                }
                 auto png = render::encode_png(decoded.value());
                 if (!png) {
                     return png.error();

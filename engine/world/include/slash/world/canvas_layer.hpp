@@ -32,6 +32,9 @@ public:
 
     [[nodiscard]] const std::vector<Canvas>& all() const { return canvases_; }
     [[nodiscard]] std::size_t of(entt::entity entity) const;
+    [[nodiscard]] std::size_t of_cached(entt::entity entity,
+                                        std::unordered_map<entt::entity, std::size_t>& memo,
+                                        std::vector<entt::entity>& trail) const;
     [[nodiscard]] std::size_t world_canvas() const { return world_; }
     [[nodiscard]] bool layered() const { return !held_.empty(); }
 

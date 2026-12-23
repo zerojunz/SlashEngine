@@ -2120,7 +2120,8 @@ Result<std::vector<std::array<float, 4>>> evaluate(const MaterialInstance& insta
             .fetch = [&](std::uint32_t binding, std::int32_t x,
                          std::int32_t y) -> std::array<float, 4> {
                 const render::Image* image = image_of(binding);
-                if (image == nullptr) {
+                if (image == nullptr ||
+                    image->pixels.size() != std::size_t{image->width} * image->height * 4) {
                     return {1.0F, 1.0F, 1.0F, 1.0F};
                 }
                 if (x < 0 || y < 0 || std::cmp_greater_equal(x, image->width) ||

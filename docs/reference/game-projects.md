@@ -76,7 +76,7 @@ Textures ship in the forms `project.json`'s `rendering.textures` asks for: as th
 (`lossless`, the default), BC7 or ASTC 4x4 blocks for each platform's GPUs (`vram_compressed`) or
 RGBA8 (`vram_uncompressed`), each a KTX2 file beside where the texture was
 (`render::texture_form_path`). `tools/exporter/src/forms.cpp` makes them once with
-`slash::texture_encoder` (bc7enc_rdo, astc-encoder) into the asset library's `forms/` cache;
+`slash::texture_encoder` (bc7enc_rdo, astc-encoder) into the asset library's `forms/3/` cache;
 `texture.forms` makes and reports them, and games read the form their GPU samples through
 `canvas::with_texture_forms`.
 

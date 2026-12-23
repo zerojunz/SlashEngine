@@ -129,6 +129,24 @@ TEST_CASE("project files are checked field by field") {
     CHECK(error_paths("{" + base + R"(, "rendering": {"driver": "opengl_es"}})").empty());
     CHECK(error_paths("{" + base + R"(, "rendering": {"fallback_to_opengl": "yes"}})") ==
           std::vector<std::string>{"/rendering/fallback_to_opengl"});
+    CHECK(runtime::Project{}.max_anisotropy == 8);
+    CHECK(error_paths("{" + base + R"(, "rendering": {"max_anisotropy": 1}})").empty());
+    CHECK(error_paths("{" + base + R"(, "rendering": {"max_anisotropy": 16}})").empty());
+    CHECK(error_paths("{" + base + R"(, "rendering": {"max_anisotropy": 0}})") ==
+          std::vector<std::string>{"/rendering/max_anisotropy"});
+    CHECK(error_paths("{" + base + R"(, "rendering": {"max_anisotropy": 17}})") ==
+          std::vector<std::string>{"/rendering/max_anisotropy"});
+    CHECK(error_paths("{" + base + R"(, "rendering": {"max_anisotropy": "8"}})") ==
+          std::vector<std::string>{"/rendering/max_anisotropy"});
+    CHECK(error_paths("{" + base + R"(, "rendering": {"max_anisotropy": 8.5}})") ==
+          std::vector<std::string>{"/rendering/max_anisotropy"});
+    const auto default_parsed = runtime::parse_project(parse("{" + base + "}"));
+    REQUIRE(default_parsed.ok());
+    CHECK(default_parsed.value().max_anisotropy == 8);
+    const auto aniso_parsed =
+        runtime::parse_project(parse("{" + base + R"(, "rendering": {"max_anisotropy": 4}})"));
+    REQUIRE(aniso_parsed.ok());
+    CHECK(aniso_parsed.value().max_anisotropy == 4);
     CHECK(error_paths("{" + base + R"(, "ui": {"theme": "../game.theme.json"}})") ==
           std::vector<std::string>{"/ui/theme"});
     CHECK(error_paths("{" + base + R"(, "ui": {"theme": "game.json"}})") ==

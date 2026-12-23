@@ -1,3 +1,5 @@
+#include "../tools/exporter/src/android.hpp"
+#include "../tools/exporter/src/ios.hpp"
 #include "../tools/exporter/src/steps.hpp"
 #include "gltf.hpp"
 #include "jpeg.hpp"
@@ -58,6 +60,35 @@ std::string error_at(std::string_view presets, std::string_view path) {
 bool contains(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
+
+class ScopedVariable {
+public:
+    ScopedVariable(std::string name, const std::string& value) : name_(std::move(name)) {
+        if (const char* old = SDL_getenv_unsafe(name_.c_str())) {
+            old_ = old;
+        }
+        if (value.empty()) {
+            SDL_unsetenv_unsafe(name_.c_str());
+        } else {
+            SDL_setenv_unsafe(name_.c_str(), value.c_str(), 1);
+        }
+    }
+    ~ScopedVariable() {
+        if (old_) {
+            SDL_setenv_unsafe(name_.c_str(), old_->c_str(), 1);
+        } else {
+            SDL_unsetenv_unsafe(name_.c_str());
+        }
+    }
+    ScopedVariable(const ScopedVariable&) = delete;
+    ScopedVariable& operator=(const ScopedVariable&) = delete;
+    ScopedVariable(ScopedVariable&&) = delete;
+    ScopedVariable& operator=(ScopedVariable&&) = delete;
+
+private:
+    std::string name_;
+    std::optional<std::string> old_;
+};
 
 struct Engine {
     slash::world::ComponentRegistry components;
@@ -194,6 +225,339 @@ TEST_CASE("android presets choose ABIs, a package and a version code") {
                                 "android": {"keystore_password": "x"}}}})",
                             "/presets/a/android/keystore_password"),
                    "environment variables"));
+
+    auto extended = exporter::parse_presets(parse(R"({
+        "format": 1,
+        "presets": {
+            "store": {"platform": "android", "android": {
+                "format": "aab",
+                "manifest_placeholders": {"hostName": "play.example.com", "scheme": "mygame"},
+                "minify": true,
+                "proguard_rules": "android/keep.pro"
+            }},
+            "dual": {"platform": "android", "android": {"format": "both"}}
+        }
+    })"));
+    REQUIRE_MESSAGE(extended.ok(), (extended.ok() ? std::string() : extended.error().message));
+    const exporter::AndroidOptions& opts = extended.value().at("store").android;
+    CHECK(opts.format == "aab");
+    CHECK(extended.value().at("dual").android.format == "both");
+    CHECK(opts.minify);
+    CHECK(opts.proguard_rules == "android/keep.pro");
+    REQUIRE(opts.manifest_placeholders.size() == 2);
+    CHECK(opts.manifest_placeholders.at("hostName") == "play.example.com");
+    CHECK(opts.manifest_placeholders.at("scheme") == "mygame");
+
+    CHECK(defaults.android.format == "apk");
+    CHECK(defaults.android.manifest_placeholders.empty());
+    CHECK_FALSE(defaults.android.minify);
+    CHECK(defaults.android.proguard_rules.empty());
+
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"format": "tar"}}}})",
+                            "/presets/a/android/format"),
+                   "expected one of"));
+
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"manifest_placeholders": {"123bad": "v"}}}}})",
+                            "/presets/a/android/manifest_placeholders/123bad"),
+                   "identifier"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"manifest_placeholders": {"apiToken": "abc"}}}}})",
+                            "/presets/a/android/manifest_placeholders/apiToken"),
+                   "environment variables"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"manifest_placeholders": {"applicationId": "a.b"}}}}})",
+                            "/presets/a/android/manifest_placeholders/applicationId"),
+                   "android.package"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"manifest_placeholders": {"bad": 42}}}}})",
+                            "/presets/a/android/manifest_placeholders/bad"),
+                   "string"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"minify": "yes"}}}})",
+                            "/presets/a/android/minify"),
+                   "boolean"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"proguard_rules": "../escape.pro"}}}})",
+                            "/presets/a/android/proguard_rules"),
+                   "inside the project"));
+}
+
+TEST_CASE("android dex command plan switches cleanly between d8 and R8") {
+    exporter::AndroidTools tools;
+    tools.build_tools = "/sdk/build-tools/36.0.0";
+    tools.java_home = "/jdk";
+    exporter::detail::ApkInfo info;
+    info.package = "com.example.game";
+    info.debug = false;
+    info.minify = false;
+    const std::string android_jar = "/sdk/platforms/android-36/android.jar";
+    const std::filesystem::path dex_dir = "/work/dex";
+    const std::string classes_jar = "/work/classes.jar";
+    const std::vector<std::string> jars{"/work/lib.jar"};
+    const std::vector<std::string> rules{"/work/engine-keep.pro", "/aar/proguard.txt",
+                                         "/proj/custom.pro"};
+
+    const auto d8_args = exporter::detail::android_dex_args(tools, info, android_jar, dex_dir,
+                                                            classes_jar, jars, rules);
+#ifdef _WIN32
+    const std::string expected_d8 = (std::filesystem::path(tools.build_tools) / "d8.bat").string();
+#else
+    const std::string expected_d8 = (std::filesystem::path(tools.build_tools) / "d8").string();
+#endif
+    CHECK(d8_args == std::vector<std::string>{expected_d8, "--release", "--min-api", "30", "--lib",
+                                              android_jar, "--output", dex_dir.string(),
+                                              classes_jar, jars[0]});
+
+    info.debug = true;
+    const auto d8_debug_args = exporter::detail::android_dex_args(tools, info, android_jar, dex_dir,
+                                                                  classes_jar, jars, rules);
+    CHECK(d8_debug_args == std::vector<std::string>{expected_d8, "--debug", "--min-api", "30",
+                                                    "--lib", android_jar, "--output",
+                                                    dex_dir.string(), classes_jar, jars[0]});
+    info.debug = false;
+
+    info.minify = true;
+    const std::string mapping_path = "/work/mapping.txt";
+    const auto r8_args = exporter::detail::android_dex_args(tools, info, android_jar, dex_dir,
+                                                            classes_jar, jars, rules, mapping_path);
+    REQUIRE(r8_args.size() >= 17);
+    CHECK(contains(r8_args[0], "java"));
+    CHECK(std::ranges::find(r8_args, "-cp") != r8_args.end());
+    CHECK(std::ranges::find(
+              r8_args, (std::filesystem::path(tools.build_tools) / "lib" / "d8.jar").string()) !=
+          r8_args.end());
+    CHECK(std::ranges::find(r8_args, "com.android.tools.r8.R8") != r8_args.end());
+    CHECK(std::ranges::find(r8_args, "--release") != r8_args.end());
+    CHECK(std::ranges::find(r8_args, "--min-api") != r8_args.end());
+    CHECK(std::ranges::find(r8_args, "--lib") != r8_args.end());
+    CHECK(std::ranges::find(r8_args, "--output") != r8_args.end());
+    int pg_conf_count = 0;
+    bool saw_map_output = false;
+    for (std::size_t i = 0; i + 1 < r8_args.size(); ++i) {
+        if (r8_args[i] == "--pg-conf") {
+            CHECK(r8_args[i + 1] == rules[static_cast<std::size_t>(pg_conf_count)]);
+            ++pg_conf_count;
+        }
+        if (r8_args[i] == "--pg-map-output") {
+            CHECK(r8_args[i + 1] == mapping_path);
+            saw_map_output = true;
+        }
+    }
+    CHECK(pg_conf_count == 3);
+    CHECK(saw_map_output);
+    CHECK(r8_args[r8_args.size() - 2] == classes_jar);
+    CHECK(r8_args[r8_args.size() - 1] == jars[0]);
+
+    const std::string baseline = exporter::detail::android_baseline_keep_rules();
+    CHECK(contains(baseline, "-keepattributes"));
+    CHECK(contains(baseline, "native <methods>"));
+    CHECK(contains(baseline, "org.libsdl.app.**"));
+    CHECK(contains(baseline, "org.slashengine.**"));
+    CHECK(contains(baseline, "com.slashengine.**"));
+}
+
+TEST_CASE("android aab command plans use proto format, bundletool, and env-based jarsigner") {
+    exporter::AndroidTools tools;
+    tools.build_tools = "/sdk/build-tools/36.0.0";
+    tools.java_home = "/jdk";
+    exporter::detail::ApkInfo info;
+    info.package = "com.example.game";
+    info.version_code = 42;
+    info.version_name = "1.2.3";
+    info.debug = false;
+    const std::filesystem::path tree = "/work/android";
+    const std::string android_jar = "/sdk/platforms/android-36/android.jar";
+    const std::string aapt_proguard = "/work/aab/aapt_rules.pro";
+
+    const auto apk_link = exporter::detail::android_aapt2_link_args(
+        tools, info, "/work/apk/unaligned.apk", tree, android_jar, false, aapt_proguard);
+    CHECK(std::ranges::find(apk_link, "--proto-format") == apk_link.end());
+    const auto pg_it = std::ranges::find(apk_link, "--proguard");
+    REQUIRE(pg_it != apk_link.end());
+    REQUIRE(pg_it + 1 != apk_link.end());
+    CHECK(*(pg_it + 1) == aapt_proguard);
+
+    const auto proto_link = exporter::detail::android_aapt2_link_args(
+        tools, info, "/work/aab/base-proto.apk", tree, android_jar, true, aapt_proguard);
+    CHECK(std::ranges::find(proto_link, "--proto-format") != proto_link.end());
+    const auto proto_pg_it = std::ranges::find(proto_link, "--proguard");
+    REQUIRE(proto_pg_it != proto_link.end());
+    REQUIRE(proto_pg_it + 1 != proto_link.end());
+    CHECK(*(proto_pg_it + 1) == aapt_proguard);
+
+    const auto build_jar = exporter::detail::android_bundletool_build_args(
+        "/jdk/bin/java", "/tc/bundletool-all-1.18.3.jar", "/work/base.zip", "/work/out.aab");
+    CHECK(build_jar == std::vector<std::string>{
+                           "/jdk/bin/java", "-jar", "/tc/bundletool-all-1.18.3.jar", "build-bundle",
+                           "--modules=/work/base.zip", "--output=/work/out.aab"});
+
+    const auto build_bin = exporter::detail::android_bundletool_build_args(
+        "/jdk/bin/java", "/usr/local/bin/bundletool", "/work/base.zip", "/work/out.aab");
+    CHECK(build_bin == std::vector<std::string>{"/usr/local/bin/bundletool", "build-bundle",
+                                                "--modules=/work/base.zip",
+                                                "--output=/work/out.aab"});
+
+    const auto validate_jar = exporter::detail::android_bundletool_validate_args(
+        "/jdk/bin/java", "/tc/bundletool-all-1.18.3.jar", "/work/out.aab");
+    CHECK(validate_jar == std::vector<std::string>{"/jdk/bin/java", "-jar",
+                                                   "/tc/bundletool-all-1.18.3.jar", "validate",
+                                                   "--bundle=/work/out.aab"});
+
+    const auto validate_bin = exporter::detail::android_bundletool_validate_args(
+        "/jdk/bin/java", "/usr/local/bin/bundletool", "/work/out.aab");
+    CHECK(validate_bin == std::vector<std::string>{"/usr/local/bin/bundletool", "validate",
+                                                   "--bundle=/work/out.aab"});
+
+    const auto sign_args = exporter::detail::android_jarsigner_args(
+        "/jdk/bin/jarsigner", "/keys/upload.jks", "upload", "SLASH_ANDROID_KEYSTORE_PASSWORD",
+        "SLASH_ANDROID_KEY_PASSWORD", "/work/signed.aab");
+    CHECK(sign_args == std::vector<std::string>{"/jdk/bin/jarsigner", "-keystore",
+                                                "/keys/upload.jks", "-storepass:env",
+                                                "SLASH_ANDROID_KEYSTORE_PASSWORD", "-keypass:env",
+                                                "SLASH_ANDROID_KEY_PASSWORD", "-digestalg",
+                                                "SHA-256", "/work/signed.aab", "upload"});
+    CHECK(std::ranges::find(sign_args, "-sigalg") == sign_args.end());
+    CHECK(std::ranges::find(sign_args, "-storepass") == sign_args.end());
+    CHECK(std::ranges::find(sign_args, "-keypass") == sign_args.end());
+    CHECK(std::ranges::find(sign_args, "android") == sign_args.end());
+
+    const exporter::Toolchain bt = exporter::bundletool();
+    CHECK(bt.name == "bundletool");
+    CHECK(bt.url.starts_with("https://github.com/google/bundletool/releases/download/"));
+    CHECK(bt.url.ends_with(std::string(exporter::bundletool_jar())));
+    CHECK(bt.sha256.size() == 64);
+    CHECK(bt.sha256.find_first_not_of("0123456789abcdef") == std::string::npos);
+}
+
+TEST_CASE("android aab base module staging produces exact App Bundle layout") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_aab_stage_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    const fs::path proto_src = root / "proto_src";
+    fs::create_directories(proto_src / "res" / "values");
+    fs::create_directories(proto_src / "assets");
+    REQUIRE(
+        slash::platform::write_file((proto_src / "AndroidManifest.xml").string(), "manifest").ok());
+    REQUIRE(slash::platform::write_file((proto_src / "resources.pb").string(), "pb").ok());
+    REQUIRE(
+        slash::platform::write_file((proto_src / "res" / "values" / "strings.xml").string(), "str")
+            .ok());
+    REQUIRE(slash::platform::write_file((proto_src / "assets" / "data.txt").string(), "data").ok());
+
+    const fs::path proto_apk = root / "base-proto.apk";
+    slash::platform::ProcessOptions zip_opts;
+    zip_opts.working_directory = proto_src.string();
+    auto zipped = slash::platform::run_process({"cmake", "-E", "tar", "cf", proto_apk.string(),
+                                                "--format=zip", "--", "AndroidManifest.xml",
+                                                "resources.pb", "res", "assets"},
+                                               zip_opts);
+    REQUIRE(zipped.ok());
+    REQUIRE(zipped.value().exit_code == 0);
+
+    const fs::path dex_dir = root / "dex";
+    fs::create_directories(dex_dir);
+    REQUIRE(slash::platform::write_file((dex_dir / "classes.dex").string(), "dex1").ok());
+    REQUIRE(slash::platform::write_file((dex_dir / "classes2.dex").string(), "dex2").ok());
+    REQUIRE(slash::platform::write_file((dex_dir / "note.txt").string(), "skip").ok());
+
+    const fs::path lib_dir = root / "lib";
+    fs::create_directories(lib_dir / "arm64-v8a");
+    REQUIRE(
+        slash::platform::write_file((lib_dir / "arm64-v8a" / "libmain.so").string(), "so").ok());
+    REQUIRE(
+        slash::platform::write_file((lib_dir / "arm64-v8a" / "debug.txt").string(), "skip").ok());
+
+    const fs::path base_zip = root / "out" / "base.zip";
+    auto staged = exporter::detail::stage_aab_base_module(proto_apk, dex_dir, lib_dir,
+                                                          root / "stage", base_zip);
+    REQUIRE_MESSAGE(staged.ok(), (staged.ok() ? std::string() : staged.error().message));
+    REQUIRE(fs::is_regular_file(base_zip));
+
+    const fs::path check_dir = root / "check";
+    auto unpacked = exporter::detail::safe_unpack_archive(base_zip, check_dir);
+    REQUIRE_MESSAGE(unpacked.ok(), (unpacked.ok() ? std::string() : unpacked.error().message));
+
+    CHECK(fs::is_regular_file(check_dir / "manifest" / "AndroidManifest.xml"));
+    CHECK_FALSE(fs::exists(check_dir / "AndroidManifest.xml"));
+    CHECK(fs::is_regular_file(check_dir / "resources.pb"));
+    CHECK(fs::is_regular_file(check_dir / "res" / "values" / "strings.xml"));
+    CHECK(fs::is_regular_file(check_dir / "assets" / "data.txt"));
+    CHECK(fs::is_regular_file(check_dir / "dex" / "classes.dex"));
+    CHECK(fs::is_regular_file(check_dir / "dex" / "classes2.dex"));
+    CHECK_FALSE(fs::exists(check_dir / "dex" / "note.txt"));
+    CHECK(fs::is_regular_file(check_dir / "lib" / "arm64-v8a" / "libmain.so"));
+    CHECK_FALSE(fs::exists(check_dir / "lib" / "arm64-v8a" / "debug.txt"));
+}
+
+TEST_CASE("android finds jarsigner and bundletool from toolchains folder") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_aab_tools_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    exporter::AndroidTools tools;
+    tools.java_home = (root / "jdk").string();
+    fs::create_directories(root / "jdk" / "bin");
+    CHECK_FALSE(exporter::detail::find_jarsigner(tools).ok());
+
+#ifdef _WIN32
+    const fs::path js_bin = root / "jdk" / "bin" / "jarsigner.exe";
+#else
+    const fs::path js_bin = root / "jdk" / "bin" / "jarsigner";
+#endif
+    REQUIRE(slash::platform::write_file(js_bin.string(), "stub").ok());
+    const auto found_js = exporter::detail::find_jarsigner(tools);
+    REQUIRE(found_js.ok());
+    CHECK(fs::path(found_js.value()) == js_bin);
+
+    const fs::path tc_dir = root / "toolchains";
+    const fs::path bt_dir = tc_dir / "bundletool";
+    fs::create_directories(bt_dir);
+    const fs::path bt_jar = bt_dir / "bundletool-all-1.18.3.jar";
+    REQUIRE(slash::platform::write_file(bt_jar.string(), "jar").ok());
+    {
+        const ScopedVariable unset_bt(std::string(exporter::kBundletoolPath), "");
+        const auto found_bt = exporter::detail::find_bundletool(tc_dir);
+        REQUIRE_MESSAGE(found_bt.ok(), (found_bt.ok() ? std::string() : found_bt.error().message));
+        CHECK(fs::path(found_bt.value()) == bt_jar);
+    }
+    const fs::path custom_bt = root / "custom-bundletool.jar";
+    REQUIRE(slash::platform::write_file(custom_bt.string(), "jar").ok());
+    {
+        const ScopedVariable override_bt(std::string(exporter::kBundletoolPath),
+                                         custom_bt.string());
+        const auto found_bt = exporter::detail::find_bundletool(tc_dir);
+        REQUIRE_MESSAGE(found_bt.ok(), (found_bt.ok() ? std::string() : found_bt.error().message));
+        CHECK(fs::path(found_bt.value()) == custom_bt);
+    }
+    {
+        const ScopedVariable missing_bt(std::string(exporter::kBundletoolPath),
+                                        (root / "missing-bundletool.jar").string());
+        const auto found_bt = exporter::detail::find_bundletool(tc_dir);
+        REQUIRE_FALSE(found_bt.ok());
+        CHECK(contains(found_bt.error().message, std::string(exporter::kBundletoolPath)));
+    }
+
+    tools.build_tools = (root / "build-tools" / "36.0.0").string();
+    const auto missing_d8 = exporter::detail::android_r8_jar(tools);
+    REQUIRE_FALSE(missing_d8.ok());
+    CHECK(contains(missing_d8.error().message, "which is missing"));
+    const fs::path d8_jar = fs::path(tools.build_tools) / "lib" / "d8.jar";
+    fs::create_directories(d8_jar.parent_path());
+    REQUIRE(slash::platform::write_file(d8_jar.string(), "r8").ok());
+    const auto found_d8 = exporter::detail::android_r8_jar(tools);
+    REQUIRE_MESSAGE(found_d8.ok(), (found_d8.ok() ? std::string() : found_d8.error().message));
+    CHECK(fs::path(found_d8.value()) == d8_jar);
 }
 
 TEST_CASE("android package names follow Java's rules") {
@@ -341,6 +705,1027 @@ TEST_CASE("ios presets build for the Simulator unless they name a team") {
                                 "ios": {"certificate_password": "x"}}}})",
                             "/presets/a/ios/certificate_password"),
                    "environment variables"));
+
+    auto hardened = exporter::parse_presets(parse(R"({
+        "format": 1,
+        "presets": {
+            "app": {"platform": "ios", "ios": {
+                "entitlements": "ios/game.entitlements",
+                "privacy_manifest": "ios/PrivacyInfo.xcprivacy",
+                "uses_non_exempt_encryption": true
+            }}
+        }
+    })"));
+    REQUIRE(hardened.ok());
+    CHECK(defaults.ios.entitlements.empty());
+    CHECK(defaults.ios.privacy_manifest.empty());
+    CHECK_FALSE(defaults.ios.uses_non_exempt_encryption);
+    const exporter::Preset& app = hardened.value().at("app");
+    CHECK(app.ios.entitlements == "ios/game.entitlements");
+    CHECK(app.ios.privacy_manifest == "ios/PrivacyInfo.xcprivacy");
+    CHECK(app.ios.uses_non_exempt_encryption);
+
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"entitlements": "../secret.entitlements"}}}})",
+                            "/presets/a/ios/entitlements"),
+                   "inside the project"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"privacy_manifest": "/abs/PrivacyInfo.xcprivacy"}}}})",
+                            "/presets/a/ios/privacy_manifest"),
+                   "inside the project"));
+    CHECK_FALSE(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                             "ios": {"uses_non_exempt_encryption": "yes"}}}})",
+                         "/presets/a/ios/uses_non_exempt_encryption")
+                    .empty());
+
+    CHECK(defaults.ios.package == exporter::kIosPackageIpa);
+    auto archive_presets = exporter::parse_presets(parse(R"({
+        "format": 1,
+        "presets": {
+            "archive": {"platform": "ios", "ios": {
+                "team_id": "ABCDE12345",
+                "package": "xcarchive"
+            }},
+            "store": {"platform": "ios", "ios": {
+                "team_id": "ABCDE12345",
+                "package": "app-store"
+            }}
+        }
+    })"));
+    REQUIRE(archive_presets.ok());
+    CHECK(archive_presets.value().at("archive").ios.package == exporter::kIosPackageXcarchive);
+    CHECK(archive_presets.value().at("store").ios.package == exporter::kIosPackageAppStore);
+
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"package": "dmg"}}}})",
+                            "/presets/a/ios/package"),
+                   "\"ipa\", \"xcarchive\", \"app-store\""));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"destination": "simulator", "package": "xcarchive"}}}})",
+                            "/presets/a/ios/package"),
+                   "device"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"destination": "simulator", "package": "app-store"}}}})",
+                            "/presets/a/ios/package"),
+                   "device"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"destination": "device", "codesign_identity": "-",
+                                        "package": "app-store"}}}})",
+                            "/presets/a/ios/package"),
+                   "ad hoc"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"package": "app-store"}}}})",
+                            "/presets/a/ios/package"),
+                   "device"));
+}
+
+TEST_CASE("ios codesign args gate --timestamp on signing identity") {
+    const auto ad_hoc = exporter::detail::ios_codesign_args("-", "/work/MyGame.app");
+    CHECK(ad_hoc == std::vector<std::string>{"codesign", "--force", "--sign", "-",
+                                             "--timestamp=none", "/work/MyGame.app"});
+    CHECK(std::ranges::find(ad_hoc, "--timestamp") == ad_hoc.end());
+
+    const auto dist =
+        exporter::detail::ios_codesign_args("Apple Distribution: Example (ABCDE12345)",
+                                            "/work/MyGame.app", "/work/entitlements.plist", true);
+    CHECK(dist == std::vector<std::string>{
+                      "codesign", "--force", "--sign", "Apple Distribution: Example (ABCDE12345)",
+                      "--timestamp", "--entitlements", "/work/entitlements.plist",
+                      "--generate-entitlement-der", "/work/MyGame.app"});
+    CHECK(std::ranges::find(dist, "--timestamp=none") == dist.end());
+
+    const auto no_der =
+        exporter::detail::ios_codesign_args("Apple Development: Example (ABCDE12345)",
+                                            "/work/Share.appex", "/work/share.entitlements", false);
+    CHECK(no_der == std::vector<std::string>{"codesign", "--force", "--sign",
+                                             "Apple Development: Example (ABCDE12345)",
+                                             "--timestamp", "--entitlements",
+                                             "/work/share.entitlements", "/work/Share.appex"});
+}
+
+TEST_CASE("nested_code_sign_targets orders PlugIns and Frameworks inside-out") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_ios_nested_sign_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    const fs::path app = root / "MyGame.app";
+    const fs::path ext_dylib = app / "PlugIns" / "Share.appex" / "Frameworks" / "libext.dylib";
+    const fs::path share_appex = app / "PlugIns" / "Share.appex";
+    const fs::path xpc_service = app / "XPCServices" / "Helper.xpc";
+    const fs::path nested_bar = app / "Frameworks" / "Foo.framework" / "Frameworks" / "Bar.dylib";
+    const fs::path versioned_fw = app / "Frameworks" / "Ver.framework";
+    const fs::path versioned_inner =
+        versioned_fw / "Versions" / "A" / "Frameworks" / "libver.dylib";
+    const fs::path foo_fw = app / "Frameworks" / "Foo.framework";
+    const fs::path root_dylib = app / "Frameworks" / "libroot.dylib";
+    const fs::path raw_so = app / "Frameworks" / "libextra.so";
+    const fs::path raw_bin = app / "Frameworks" / "helpertool";
+    const fs::path raw_bundle = app / "Frameworks" / "Assets.bundle";
+    const fs::path notes = app / "Frameworks" / "notes.txt";
+
+    touch(ext_dylib, "dylib");
+    touch(xpc_service / "Contents" / "MacOS" / "Helper", "bin");
+    touch(nested_bar, "dylib");
+    touch(versioned_inner, "dylib");
+    touch(root_dylib, "dylib");
+    touch(raw_so, "so");
+    touch(raw_bin, "bin");
+    touch(raw_bundle / "Info.plist", "plist");
+    touch(notes, "ignore");
+#ifndef _WIN32
+    fs::create_symlink(root_dylib, app / "Frameworks" / "link.dylib");
+    fs::create_symlink(versioned_fw / "Versions" / "A", versioned_fw / "Versions" / "Current");
+    const fs::path outside_dir = root / "outside";
+    touch(outside_dir / "escape.dylib", "bad");
+    fs::create_symlink(outside_dir, app / "Extensions");
+    const fs::path outside_versions = root / "outside_versions";
+    touch(outside_versions / "A" / "Frameworks" / "escape_ver.dylib", "bad");
+    const fs::path bad_ver_fw = app / "Frameworks" / "BadVer.framework";
+    fs::create_directories(bad_ver_fw);
+    fs::create_symlink(outside_versions, bad_ver_fw / "Versions");
+#endif
+
+    const std::vector<fs::path> targets = exporter::detail::nested_code_sign_targets(app);
+    const auto index_of = [&](const std::vector<fs::path>& list,
+                              const fs::path& path) -> std::size_t {
+        const auto found = std::ranges::find(list, path);
+        REQUIRE_MESSAGE(found != list.end(), "missing target: " << path.string());
+        return static_cast<std::size_t>(found - list.begin());
+    };
+
+#ifndef _WIN32
+    CHECK(targets.size() == 9);
+    CHECK(std::ranges::find(targets, app / "Extensions" / "escape.dylib") == targets.end());
+    CHECK(std::ranges::find(targets, bad_ver_fw / "Versions" / "A" / "Frameworks" /
+                                         "escape_ver.dylib") == targets.end());
+    CHECK(std::ranges::find(targets, app / "Frameworks" / "link.dylib") == targets.end());
+#else
+    CHECK(targets.size() == 8);
+#endif
+    CHECK(index_of(targets, ext_dylib) < index_of(targets, share_appex));
+    CHECK(index_of(targets, nested_bar) < index_of(targets, foo_fw));
+    CHECK(index_of(targets, versioned_inner) < index_of(targets, versioned_fw));
+    CHECK(index_of(targets, nested_bar) < index_of(targets, ext_dylib));
+    CHECK(index_of(targets, foo_fw) < index_of(targets, root_dylib));
+    CHECK(index_of(targets, root_dylib) < index_of(targets, share_appex));
+    CHECK(std::ranges::find(targets, xpc_service) != targets.end());
+    CHECK(std::ranges::find(targets, raw_so) == targets.end());
+    CHECK(std::ranges::find(targets, app) == targets.end());
+
+    const std::vector<fs::path> ios_targets = exporter::detail::nested_code_sign_targets(app, true);
+    CHECK(index_of(ios_targets, nested_bar) < index_of(ios_targets, raw_so));
+    CHECK(index_of(ios_targets, ext_dylib) < index_of(ios_targets, raw_so));
+    CHECK(index_of(ios_targets, versioned_inner) < index_of(ios_targets, raw_bin));
+    CHECK(std::ranges::find(ios_targets, raw_bundle) != ios_targets.end());
+    CHECK(std::ranges::find(ios_targets, raw_so) != ios_targets.end());
+    CHECK(std::ranges::find(ios_targets, raw_bin) != ios_targets.end());
+#ifndef _WIN32
+    CHECK(std::ranges::find(ios_targets, app / "Frameworks" / "link.dylib") == ios_targets.end());
+#endif
+
+    const std::vector<fs::path> macos_fw_targets =
+        exporter::detail::nested_framework_sign_targets(app / "Frameworks");
+    CHECK(index_of(macos_fw_targets, nested_bar) < index_of(macos_fw_targets, foo_fw));
+    CHECK(index_of(macos_fw_targets, versioned_inner) < index_of(macos_fw_targets, versioned_fw));
+    CHECK(std::ranges::find(macos_fw_targets, raw_so) != macos_fw_targets.end());
+    CHECK(std::ranges::find(macos_fw_targets, raw_bin) != macos_fw_targets.end());
+    CHECK(std::ranges::find(macos_fw_targets, raw_bundle) != macos_fw_targets.end());
+    CHECK(std::ranges::find(macos_fw_targets, notes) != macos_fw_targets.end());
+#ifndef _WIN32
+    CHECK(exporter::detail::nested_framework_sign_targets(app / "Extensions").empty());
+#endif
+}
+
+TEST_CASE("ios privacy manifest generates default and merges custom entries") {
+    const auto default_xml = exporter::detail::ios_privacy_manifest_plist();
+    REQUIRE_MESSAGE(default_xml.ok(),
+                    (default_xml.ok() ? std::string() : default_xml.error().message));
+    CHECK(contains(default_xml.value(), "<key>NSPrivacyTracking</key>\n    <false/>"));
+    CHECK(contains(default_xml.value(), "<key>NSPrivacyTrackingDomains</key>\n    <array/>"));
+    CHECK(contains(default_xml.value(), "<key>NSPrivacyCollectedDataTypes</key>\n    <array/>"));
+    CHECK(contains(default_xml.value(), "NSPrivacyAccessedAPICategoryFileTimestamp"));
+    CHECK(contains(default_xml.value(), "<string>C617.1</string>"));
+    CHECK(exporter::parse_xml(default_xml.value()).ok());
+
+    constexpr std::string_view kCustom = R"(<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSPrivacyTracking</key>
+    <true/>
+    <key>NSPrivacyTrackingDomains</key>
+    <array>
+        <string>analytics.example.com</string>
+    </array>
+    <key>NSPrivacyAccessedAPITypes</key>
+    <array>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>CA92.1</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>)";
+    const auto merged = exporter::detail::ios_privacy_manifest_plist(kCustom);
+    REQUIRE_MESSAGE(merged.ok(), (merged.ok() ? std::string() : merged.error().message));
+    CHECK(contains(merged.value(), "<key>NSPrivacyTracking</key>\n    <true/>"));
+    CHECK(contains(merged.value(), "analytics.example.com"));
+    CHECK(contains(merged.value(), "NSPrivacyAccessedAPICategoryUserDefaults"));
+    CHECK(contains(merged.value(), "CA92.1"));
+    CHECK(contains(merged.value(), "NSPrivacyAccessedAPICategoryFileTimestamp"));
+    CHECK(contains(merged.value(), "C617.1"));
+    CHECK(exporter::parse_xml(merged.value()).ok());
+
+    constexpr std::string_view kExistingTimestamp = R"(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>NSPrivacyAccessedAPITypes</key>
+    <array>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>DDA9.1</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>)";
+    const auto appended = exporter::detail::ios_privacy_manifest_plist(kExistingTimestamp);
+    REQUIRE(appended.ok());
+    CHECK(contains(appended.value(), "DDA9.1"));
+    CHECK(contains(appended.value(), "C617.1"));
+    const std::size_t first = appended.value().find("NSPrivacyAccessedAPICategoryFileTimestamp");
+    CHECK(first != std::string::npos);
+    CHECK(appended.value().find("NSPrivacyAccessedAPICategoryFileTimestamp", first + 1) ==
+          std::string::npos);
+
+    const auto deduped = exporter::detail::ios_privacy_manifest_plist(appended.value());
+    REQUIRE(deduped.ok());
+    const std::size_t first_reason = deduped.value().find("C617.1");
+    CHECK(first_reason != std::string::npos);
+    CHECK(deduped.value().find("C617.1", first_reason + 1) == std::string::npos);
+
+    CHECK_FALSE(exporter::detail::ios_privacy_manifest_plist("<plist><broken").ok());
+    CHECK_FALSE(exporter::detail::ios_privacy_manifest_plist("<plist><array/></plist>").ok());
+    CHECK_FALSE(
+        exporter::detail::ios_privacy_manifest_plist(
+            R"(<plist><dict><key>NSPrivacyAccessedAPITypes</key><string>bad</string></dict></plist>)")
+            .ok());
+}
+
+TEST_CASE("merge_ios_entitlements merges capabilities and protects profile identity keys") {
+    constexpr std::string_view kBase = R"(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>ABCDE12345.com.example.game</string>
+    <key>com.apple.developer.team-identifier</key>
+    <string>ABCDE12345</string>
+    <key>get-task-allow</key>
+    <false/>
+</dict>
+</plist>)";
+    constexpr std::string_view kCustom = R"(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>ABCDE12345.com.example.game</string>
+    <key>aps-environment</key>
+    <string>production</string>
+    <key>com.apple.developer.associated-domains</key>
+    <array>
+        <string>applinks:example.com</string>
+    </array>
+</dict>
+</plist>)";
+    const auto merged = exporter::detail::merge_ios_entitlements(kBase, kCustom);
+    REQUIRE_MESSAGE(merged.ok(), (merged.ok() ? std::string() : merged.error().message));
+    CHECK(contains(merged.value(), "ABCDE12345.com.example.game"));
+    CHECK(contains(merged.value(), "com.apple.developer.team-identifier"));
+    CHECK(contains(merged.value(), "aps-environment"));
+    CHECK(contains(merged.value(), "production"));
+    CHECK(contains(merged.value(), "applinks:example.com"));
+    const std::size_t first_app_id = merged.value().find("application-identifier");
+    CHECK(first_app_id != std::string::npos);
+    CHECK(merged.value().find("application-identifier", first_app_id + 1) == std::string::npos);
+
+    constexpr std::string_view kConflictApp = R"(<plist><dict>
+        <key>application-identifier</key><string>OTHER99999.com.example.other</string>
+    </dict></plist>)";
+    const auto conflict_app = exporter::detail::merge_ios_entitlements(kBase, kConflictApp);
+    REQUIRE_FALSE(conflict_app.ok());
+    CHECK(contains(conflict_app.error().message, "application-identifier"));
+
+    constexpr std::string_view kConflictTeam = R"(<plist><dict>
+        <key>com.apple.developer.team-identifier</key><string>OTHER99999</string>
+    </dict></plist>)";
+    const auto conflict_team = exporter::detail::merge_ios_entitlements(kBase, kConflictTeam);
+    REQUIRE_FALSE(conflict_team.ok());
+    CHECK(contains(conflict_team.error().message, "team-identifier"));
+
+    CHECK_FALSE(exporter::detail::merge_ios_entitlements(kBase, "<plist><dict><key>a</key>").ok());
+    const auto custom_only = exporter::detail::merge_ios_entitlements("", kCustom);
+    REQUIRE(custom_only.ok());
+    CHECK(contains(custom_only.value(), "aps-environment"));
+
+    constexpr std::string_view kRich = R"(<plist version="1.0">
+<dict>
+    <key>issued-at</key>
+    <date>2026-12-21T00:00:00Z</date>
+    <key>cert-blob</key>
+    <data>YWJjZA==</data>
+    <key>escaped</key>
+    <string>A &amp; B &lt; C</string>
+    <key>cdata-note</key>
+    <string><![CDATA[x < y & z]]></string>
+    <key>nested</key>
+    <dict>
+        <key>flag</key>
+        <true/>
+        <key>empty-list</key>
+        <array/>
+        <key>empty-dict</key>
+        <dict/>
+    </dict>
+</dict>
+</plist>)";
+    const auto rich = exporter::detail::merge_ios_entitlements(kRich, "");
+    REQUIRE_MESSAGE(rich.ok(), (rich.ok() ? std::string() : rich.error().message));
+    CHECK(contains(rich.value(), "<date>2026-12-21T00:00:00Z</date>"));
+    CHECK(contains(rich.value(), "<data>YWJjZA==</data>"));
+    CHECK(contains(rich.value(), "A &amp; B &lt; C"));
+    CHECK(contains(rich.value(), "x &lt; y &amp; z"));
+    CHECK(contains(rich.value(), "<array/>"));
+    CHECK(contains(rich.value(), "<dict/>"));
+    CHECK(exporter::parse_xml(rich.value()).ok());
+
+    const auto dup = exporter::detail::merge_ios_entitlements(
+        R"(<plist><dict><key>a</key><true/><key>a</key><false/></dict></plist>)", "");
+    REQUIRE_FALSE(dup.ok());
+    CHECK(contains(dup.error().message, "duplicate"));
+
+    const auto unsupported = exporter::detail::merge_ios_entitlements(
+        R"(<plist><dict><key>a</key><bogus>1</bogus></dict></plist>)", "");
+    REQUIRE_FALSE(unsupported.ok());
+    CHECK(contains(unsupported.error().message, "unsupported"));
+
+    const auto odd = exporter::detail::merge_ios_entitlements(
+        R"(<plist><dict><key>orphan</key></dict></plist>)", "");
+    REQUIRE_FALSE(odd.ok());
+    CHECK(contains(odd.error().message, "without a value"));
+
+    const auto binary_plist = exporter::detail::merge_ios_entitlements("bplist00\x00\x01\x02", "");
+    REQUIRE_FALSE(binary_plist.ok());
+    CHECK(contains(binary_plist.error().message, "XML plists only"));
+}
+
+TEST_CASE("ios configures and declares ITSAppUsesNonExemptEncryption") {
+    exporter::IosOptions ios;
+    const auto off_args = exporter::detail::ios_configure_args(ios, false, "com.example.game");
+    CHECK(std::ranges::find(off_args, "-DSLASH_IOS_USES_NON_EXEMPT_ENCRYPTION=OFF") !=
+          off_args.end());
+    ios.uses_non_exempt_encryption = true;
+    const auto on_args = exporter::detail::ios_configure_args(ios, false, "com.example.game");
+    CHECK(std::ranges::find(on_args, "-DSLASH_IOS_USES_NON_EXEMPT_ENCRYPTION=ON") != on_args.end());
+
+#if defined(SLASH_TEST_ENGINE_SOURCE_DIR)
+    const std::filesystem::path root = SLASH_TEST_ENGINE_SOURCE_DIR;
+    const auto plist_in =
+        slash::platform::read_file((root / "export" / "ios" / "Info.plist.in").string());
+    REQUIRE(plist_in.ok());
+    CHECK(contains(plist_in.value(), "<key>ITSAppUsesNonExemptEncryption</key>"));
+    CHECK(contains(plist_in.value(), "${SLASH_ENCRYPTION_PLIST}"));
+    const auto export_cmake =
+        slash::platform::read_file((root / "export" / "CMakeLists.txt").string());
+    REQUIRE(export_cmake.ok());
+    CHECK(contains(export_cmake.value(), "SLASH_ENCRYPTION_PLIST"));
+    CHECK(contains(export_cmake.value(), "SLASH_IOS_USES_NON_EXEMPT_ENCRYPTION"));
+#endif
+}
+
+TEST_CASE("ios dsym targets, dsymutil and strip args preserve symbols before signing") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_ios_dsym_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    const fs::path app = root / "MyGame.app";
+    const fs::path main_bin = app / "MyGame";
+    const fs::path fw_bin = app / "Frameworks" / "Foo.framework" / "Foo";
+    const fs::path dylib = app / "Frameworks" / "libbar.dylib";
+    touch(main_bin, "macho");
+    touch(fw_bin, "macho");
+    touch(dylib, "macho");
+    touch(app / "Frameworks" / "notes.txt", "ignore");
+    touch(app / "Frameworks" / "Empty.framework" / "Info.plist", "plist");
+#ifndef _WIN32
+    fs::create_symlink(dylib, app / "Frameworks" / "link.dylib");
+#endif
+
+    const auto targets = exporter::detail::ios_dsym_targets(app, "MyGame");
+    REQUIRE(targets.size() == 3);
+    CHECK(targets[0] == main_bin);
+    CHECK(targets[1] == fw_bin);
+    CHECK(targets[2] == dylib);
+
+    CHECK(exporter::detail::ios_dsym_bundle_name(main_bin, app, "MyGame") == "MyGame.app.dSYM");
+    CHECK(exporter::detail::ios_dsym_bundle_name(fw_bin, app, "MyGame") == "Foo.framework.dSYM");
+    CHECK(exporter::detail::ios_dsym_bundle_name(dylib, app, "MyGame") == "libbar.dylib.dSYM");
+
+    CHECK(exporter::detail::ios_build_config(true, exporter::kIosPackageIpa) == "Debug");
+    CHECK(exporter::detail::ios_build_config(true, exporter::kIosPackageXcarchive) == "Debug");
+    CHECK(exporter::detail::ios_build_config(true, exporter::kIosPackageAppStore) == "Debug");
+    CHECK(exporter::detail::ios_build_config(false, exporter::kIosPackageIpa) == "Release");
+    CHECK(exporter::detail::ios_build_config(false, exporter::kIosPackageXcarchive) ==
+          "RelWithDebInfo");
+    CHECK(exporter::detail::ios_build_config(false, exporter::kIosPackageAppStore) ==
+          "RelWithDebInfo");
+    CHECK(exporter::detail::ios_should_install_strip(false, exporter::kIosPackageIpa));
+    CHECK_FALSE(exporter::detail::ios_should_install_strip(true, exporter::kIosPackageIpa));
+    CHECK_FALSE(exporter::detail::ios_should_install_strip(false, exporter::kIosPackageXcarchive));
+    CHECK_FALSE(exporter::detail::ios_should_install_strip(false, exporter::kIosPackageAppStore));
+
+    exporter::IosOptions archive_ios;
+    archive_ios.destination = std::string(exporter::kIosDevice);
+    archive_ios.package = std::string(exporter::kIosPackageXcarchive);
+    const auto archive_cfg =
+        exporter::detail::ios_configure_args(archive_ios, false, "com.example.game");
+    CHECK(std::ranges::find(archive_cfg, "-DSLASH_DEBUG_INFO=ON") != archive_cfg.end());
+    const auto archive_dbg_cfg =
+        exporter::detail::ios_configure_args(archive_ios, true, "com.example.game");
+    CHECK(std::ranges::find(archive_dbg_cfg, "-DSLASH_DEBUG_INFO=ON") == archive_dbg_cfg.end());
+
+    CHECK(exporter::detail::ios_dsymutil_args(main_bin, root / "dSYMs" / "MyGame.app.dSYM") ==
+          std::vector<std::string>{"xcrun", "dsymutil", main_bin.string(), "-o",
+                                   (root / "dSYMs" / "MyGame.app.dSYM").string()});
+    CHECK(exporter::detail::ios_strip_args(main_bin) ==
+          std::vector<std::string>{"xcrun", "strip", "-S", "-x", main_bin.string()});
+}
+
+TEST_CASE("ios xcarchive Info.plist and layout stage Products, dSYMs, and metadata") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_ios_xcarchive_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    exporter::detail::IosArchiveInfo info;
+    info.name = "My & Game";
+    info.scheme_name = "MyGame";
+    info.app_bundle_name = "MyGame.app";
+    info.architectures = {"arm64"};
+    info.bundle_id = "com.example.mygame";
+    info.short_version = "1.2.3";
+    info.bundle_version = "42";
+    info.signing_identity = "Apple Distribution: Example Inc (ABCDE12345)";
+    info.team_id = "ABCDE12345";
+    info.creation_date_utc = "2026-12-21T08:30:00Z";
+
+    const auto plist = exporter::detail::ios_archive_info_plist(info);
+    REQUIRE_MESSAGE(plist.ok(), (plist.ok() ? std::string() : plist.error().message));
+    CHECK(contains(plist.value(), "<key>ArchiveVersion</key>\n    <integer>2</integer>"));
+    CHECK(
+        contains(plist.value(), "<key>CreationDate</key>\n    <date>2026-12-21T08:30:00Z</date>"));
+    CHECK(contains(plist.value(), "<key>Name</key>\n    <string>My &amp; Game</string>"));
+    CHECK(contains(plist.value(), "<key>SchemeName</key>\n    <string>MyGame</string>"));
+    CHECK(contains(plist.value(),
+                   "<key>ApplicationPath</key>\n        <string>Applications/MyGame.app</string>"));
+    CHECK(contains(plist.value(), "<key>Architectures</key>\n        <array>\n            "
+                                  "<string>arm64</string>\n        </array>"));
+    CHECK(contains(plist.value(),
+                   "<key>CFBundleIdentifier</key>\n        <string>com.example.mygame</string>"));
+    CHECK(contains(plist.value(),
+                   "<key>CFBundleShortVersionString</key>\n        <string>1.2.3</string>"));
+    CHECK(contains(plist.value(), "<key>CFBundleVersion</key>\n        <string>42</string>"));
+    CHECK(contains(plist.value(), "<key>SigningIdentity</key>\n        <string>Apple Distribution: "
+                                  "Example Inc (ABCDE12345)</string>"));
+    CHECK(contains(plist.value(), "<key>Team</key>\n        <string>ABCDE12345</string>"));
+    CHECK(exporter::parse_xml(plist.value()).ok());
+
+    auto bad_date = info;
+    bad_date.creation_date_utc = "not-a-date";
+    CHECK_FALSE(exporter::detail::ios_archive_info_plist(bad_date).ok());
+
+    auto bad_bundle = info;
+    bad_bundle.app_bundle_name = "../Escape.app";
+    CHECK_FALSE(exporter::detail::ios_archive_info_plist(bad_bundle).ok());
+
+    const fs::path app = root / "MyGame.app";
+    const fs::path dsyms = root / "dSYMs";
+    const fs::path archive = root / "MyGame.xcarchive";
+    touch(app / "MyGame", "macho");
+    touch(app / "Info.plist", "<plist><dict/></plist>");
+    touch(dsyms / "MyGame.app.dSYM" / "Contents" / "Info.plist", "<plist><dict/></plist>");
+    touch(dsyms / "Foo.dSYM" / "Contents" / "Info.plist", "<plist><dict/></plist>");
+    touch(dsyms / "ignore.txt", "ignore");
+
+    const auto staged = exporter::detail::stage_ios_xcarchive(app, dsyms, archive, info,
+                                                              (root / "log.txt").string());
+    REQUIRE_MESSAGE(staged.ok(), (staged.ok() ? std::string() : staged.error().message));
+    CHECK(fs::is_regular_file(archive / "Products" / "Applications" / "MyGame.app" / "MyGame"));
+    CHECK(fs::is_regular_file(archive / "Products" / "Applications" / "MyGame.app" / "Info.plist"));
+    CHECK(fs::is_regular_file(archive / "dSYMs" / "MyGame.app.dSYM" / "Contents" / "Info.plist"));
+    CHECK(fs::is_regular_file(archive / "dSYMs" / "Foo.dSYM" / "Contents" / "Info.plist"));
+    CHECK_FALSE(fs::exists(archive / "dSYMs" / "ignore.txt"));
+    const auto written_plist = slash::platform::read_file((archive / "Info.plist").string());
+    REQUIRE(written_plist.ok());
+    CHECK(written_plist.value() == plist.value());
+
+    touch(archive / "stale.txt", "old");
+    const fs::path empty_dsyms = root / "empty-dSYMs";
+    fs::create_directories(empty_dsyms);
+    const auto replaced = exporter::detail::stage_ios_xcarchive(app, empty_dsyms, archive, info,
+                                                                (root / "log.txt").string());
+    REQUIRE_MESSAGE(replaced.ok(), (replaced.ok() ? std::string() : replaced.error().message));
+    CHECK_FALSE(fs::exists(archive / "stale.txt"));
+    CHECK(fs::is_directory(archive / "dSYMs"));
+    CHECK(fs::is_empty(archive / "dSYMs"));
+}
+
+TEST_CASE("ios export options plist prefers profile UUID, installs profile, and locates IPA") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_ios_export_helpers_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    exporter::detail::IosExportOptions options;
+    options.team_id = "ABCDE12345";
+    options.signing_certificate = "Apple Distribution: Example & Co (ABCDE12345)";
+    options.bundle_id = "com.example.mygame";
+    options.profile_name = "MyGame App Store";
+    options.profile_uuid = "11111111-2222-3333-4444-555555555555";
+
+    CHECK(exporter::detail::ios_export_profile_ref(options.profile_uuid, options.profile_name) ==
+          "11111111-2222-3333-4444-555555555555");
+    CHECK(exporter::detail::ios_export_profile_ref("", options.profile_name) == "MyGame App Store");
+
+    const auto plist = exporter::detail::ios_export_options_plist(options);
+    REQUIRE_MESSAGE(plist.ok(), (plist.ok() ? std::string() : plist.error().message));
+    CHECK(contains(plist.value(), "<key>method</key>\n    <string>app-store-connect</string>"));
+    CHECK(contains(plist.value(), "<key>teamID</key>\n    <string>ABCDE12345</string>"));
+    CHECK(contains(plist.value(), "<key>signingStyle</key>\n    <string>manual</string>"));
+    CHECK(contains(plist.value(), "<key>signingCertificate</key>\n    <string>Apple Distribution: "
+                                  "Example &amp; Co (ABCDE12345)</string>"));
+    CHECK(contains(
+        plist.value(),
+        "<key>provisioningProfiles</key>\n    <dict>\n        <key>com.example.mygame</key>\n      "
+        "  <string>11111111-2222-3333-4444-555555555555</string>\n    </dict>"));
+    CHECK(contains(plist.value(), "<key>uploadSymbols</key>\n    <true/>"));
+    CHECK(contains(plist.value(), "<key>stripSwiftSymbols</key>\n    <true/>"));
+    CHECK(exporter::parse_xml(plist.value()).ok());
+
+    auto fallback = options;
+    fallback.profile_uuid.clear();
+    const auto fallback_plist = exporter::detail::ios_export_options_plist(fallback);
+    REQUIRE(fallback_plist.ok());
+    CHECK(contains(fallback_plist.value(), "<string>MyGame App Store</string>"));
+
+    auto missing_profile = options;
+    missing_profile.profile_uuid.clear();
+    missing_profile.profile_name.clear();
+    CHECK_FALSE(exporter::detail::ios_export_options_plist(missing_profile).ok());
+
+    CHECK(exporter::detail::ios_xcodebuild_export_args("/work/MyGame.xcarchive", "/work/export",
+                                                       "/work/ExportOptions.plist") ==
+          std::vector<std::string>{"xcrun", "xcodebuild", "-exportArchive", "-archivePath",
+                                   "/work/MyGame.xcarchive", "-exportPath", "/work/export",
+                                   "-exportOptionsPlist", "/work/ExportOptions.plist"});
+
+    const fs::path home = root / "home";
+    const fs::path src_profile = root / "external.mobileprovision";
+    touch(src_profile, "profile-bytes");
+    const auto installed = exporter::detail::ensure_ios_profile_installed(
+        src_profile, "11111111-2222-3333-4444-555555555555", home);
+    REQUIRE_MESSAGE(installed.ok(), (installed.ok() ? std::string() : installed.error().message));
+    const fs::path expected_mobile = home / "Library" / "MobileDevice" / "Provisioning Profiles" /
+                                     "11111111-2222-3333-4444-555555555555.mobileprovision";
+    const fs::path expected_xcode = home / "Library" / "Developer" / "Xcode" / "UserData" /
+                                    "Provisioning Profiles" /
+                                    "11111111-2222-3333-4444-555555555555.mobileprovision";
+    CHECK(installed.value() == expected_xcode);
+    CHECK(fs::is_regular_file(expected_mobile));
+    CHECK(fs::is_regular_file(expected_xcode));
+    CHECK(slash::platform::read_file(expected_mobile.string()).value() == "profile-bytes");
+    CHECK(slash::platform::read_file(expected_xcode.string()).value() == "profile-bytes");
+
+    const fs::path home2 = root / "home2";
+    const fs::path xcode_profile = home2 / "Library" / "Developer" / "Xcode" / "UserData" /
+                                   "Provisioning Profiles" /
+                                   "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.mobileprovision";
+    const fs::path mobile_profile2 = home2 / "Library" / "MobileDevice" / "Provisioning Profiles" /
+                                     "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.mobileprovision";
+    touch(xcode_profile, "xcode-profile");
+    const auto existing = exporter::detail::ensure_ios_profile_installed(
+        src_profile, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", home2);
+    REQUIRE(existing.ok());
+    CHECK(existing.value() == xcode_profile);
+    CHECK(fs::is_regular_file(mobile_profile2));
+    CHECK(slash::platform::read_file(xcode_profile.string()).value() == "xcode-profile");
+    CHECK(slash::platform::read_file(mobile_profile2.string()).value() == "xcode-profile");
+
+    const fs::path home3 = root / "home3";
+    const fs::path legacy_profile = home3 / "Library" / "MobileDevice" / "Provisioning Profiles" /
+                                    "bbbbbbbb-cccc-dddd-eeee-ffffffffffff.mobileprovision";
+    const fs::path xcode_profile3 = home3 / "Library" / "Developer" / "Xcode" / "UserData" /
+                                    "Provisioning Profiles" /
+                                    "bbbbbbbb-cccc-dddd-eeee-ffffffffffff.mobileprovision";
+    touch(legacy_profile, "legacy-profile");
+    const auto migrated = exporter::detail::ensure_ios_profile_installed(
+        src_profile, "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", home3);
+    REQUIRE(migrated.ok());
+    CHECK(migrated.value() == xcode_profile3);
+    CHECK(fs::is_regular_file(xcode_profile3));
+    CHECK(slash::platform::read_file(legacy_profile.string()).value() == "legacy-profile");
+    CHECK(slash::platform::read_file(xcode_profile3.string()).value() == "legacy-profile");
+
+    CHECK_FALSE(exporter::detail::ensure_ios_profile_installed(src_profile, "../bad", home).ok());
+
+    const fs::path empty_export = root / "export-empty";
+    fs::create_directories(empty_export);
+    CHECK_FALSE(exporter::detail::locate_exported_ipa(empty_export, "MyGame").ok());
+
+    const fs::path exact_export = root / "export-exact";
+    touch(exact_export / "MyGame.ipa", "ipa1");
+    touch(exact_export / "Other.ipa", "ipa2");
+    const auto exact = exporter::detail::locate_exported_ipa(exact_export, "MyGame");
+    REQUIRE(exact.ok());
+    CHECK(exact.value() == exact_export / "MyGame.ipa");
+
+    const fs::path single_export = root / "export-single";
+    touch(single_export / "SchemeName.ipa", "ipa");
+    const auto single = exporter::detail::locate_exported_ipa(single_export, "MyGame");
+    REQUIRE(single.ok());
+    CHECK(single.value() == single_export / "SchemeName.ipa");
+
+    const fs::path multi_export = root / "export-multi";
+    touch(multi_export / "One.ipa", "ipa1");
+    touch(multi_export / "Two.ipa", "ipa2");
+    CHECK_FALSE(exporter::detail::locate_exported_ipa(multi_export, "MyGame").ok());
+
+    exporter::detail::IosSigning signing;
+    exporter::detail::Failure failure;
+    exporter::IosOptions debug_store;
+    debug_store.team_id = "ABCDE12345";
+    debug_store.destination = std::string(exporter::kIosDevice);
+    debug_store.package = std::string(exporter::kIosPackageAppStore);
+    CHECK_FALSE(exporter::detail::prepare_ios(debug_store, "com.example.mygame", true,
+                                              root / "work", signing, failure, root));
+    CHECK(contains(failure.message, "release"));
+}
+
+TEST_CASE("desktop packaging presets validate macOS, Windows, and Linux package formats") {
+    const auto defaults = exporter::parse_presets(parse(R"({
+        "format": 1,
+        "presets": {
+            "m": {"platform": "macos"},
+            "w": {"platform": "windows"},
+            "l": {"platform": "linux"}
+        }
+    })"));
+    REQUIRE(defaults.ok());
+    CHECK(defaults.value().at("m").macos.package == exporter::kMacosPackageApp);
+    CHECK(defaults.value().at("m").macos.installer_identity.empty());
+    CHECK(defaults.value().at("w").windows.sign_dlls);
+    CHECK(defaults.value().at("w").windows.package == exporter::kWindowsPackageFolder);
+    CHECK(defaults.value().at("w").windows.publisher.empty());
+    CHECK(defaults.value().at("l").linux_options.package == exporter::kLinuxPackageFolder);
+
+    const auto custom = exporter::parse_presets(parse(R"json({
+        "format": 1,
+        "presets": {
+            "mac-dmg": {"platform": "macos", "macos": {"package": "dmg"}},
+            "mac-pkg": {"platform": "macos", "macos": {
+                "package": "pkg",
+                "installer_identity": "Developer ID Installer: Example (ABCDE12345)"
+            }},
+            "win-msix": {"platform": "windows", "windows": {
+                "sign": true,
+                "sign_dlls": false,
+                "package": "msix",
+                "publisher": "CN=Example Inc"
+            }},
+            "linux-appimage": {"platform": "linux", "linux": {"package": "appimage"}}
+        }
+    })json"));
+    REQUIRE_MESSAGE(custom.ok(), (custom.ok() ? std::string() : custom.error().message));
+    CHECK(custom.value().at("mac-dmg").macos.package == exporter::kMacosPackageDmg);
+    CHECK(custom.value().at("mac-pkg").macos.package == exporter::kMacosPackagePkg);
+    CHECK(custom.value().at("mac-pkg").macos.installer_identity ==
+          "Developer ID Installer: Example (ABCDE12345)");
+    CHECK_FALSE(custom.value().at("win-msix").windows.sign_dlls);
+    CHECK(custom.value().at("win-msix").windows.package == exporter::kWindowsPackageMsix);
+    CHECK(custom.value().at("win-msix").windows.publisher == "CN=Example Inc");
+    CHECK(custom.value().at("linux-appimage").linux_options.package ==
+          exporter::kLinuxPackageAppImage);
+
+    CHECK_FALSE(error_at(R"({"format": 1, "presets": {"m": {"platform": "macos",
+                             "macos": {"package": "exe"}}}})",
+                         "/presets/m/macos/package")
+                    .empty());
+    CHECK_FALSE(error_at(R"json({"format": 1, "presets": {"m": {"platform": "macos",
+                             "macos": {"package": "pkg", "notarize": true,
+                                       "codesign_identity": "Developer ID Application: Example (ABCDE12345)"}}}})json",
+                         "/presets/m/macos/installer_identity")
+                    .empty());
+    CHECK(exporter::parse_presets(parse(R"json({"format": 1, "presets": {"m": {"platform": "macos",
+                             "macos": {"package": "pkg", "notarize": true,
+                                       "codesign_identity": "Developer ID Application: Example (ABCDE12345)",
+                                       "installer_identity": "Developer ID Installer: Example (ABCDE12345)"}}}})json"))
+              .ok());
+    CHECK_FALSE(error_at(R"({"format": 1, "presets": {"w": {"platform": "windows",
+                             "windows": {"package": "msix"}}}})",
+                         "/presets/w/windows/publisher")
+                    .empty());
+    CHECK_FALSE(error_at(R"({"format": 1, "presets": {"w": {"platform": "windows",
+                             "windows": {"package": "msix", "publisher": "Example Inc"}}}})",
+                         "/presets/w/windows/publisher")
+                    .empty());
+    CHECK_FALSE(error_at(R"({"format": 1, "presets": {"l": {"platform": "linux",
+                             "linux": {"package": "deb"}}}})",
+                         "/presets/l/linux/package")
+                    .empty());
+}
+
+TEST_CASE("windows signing targets and commands avoid passwords on argv") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_windows_sign_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    touch(root / "MyGame.exe", "exe");
+    touch(root / "hello.dll", "dll1");
+    touch(root / "sub" / "plugin.DLL", "dll2");
+    touch(root / "data" / "ignored.dll", "data-dll");
+    touch(root / "readme.txt", "txt");
+#ifndef _WIN32
+    fs::create_symlink(root / "hello.dll", root / "linked.dll");
+#endif
+
+    const auto with_dlls = exporter::detail::windows_sign_targets(root, "MyGame", true);
+    REQUIRE_MESSAGE(with_dlls.ok(), (with_dlls.ok() ? std::string() : with_dlls.error().message));
+    REQUIRE(with_dlls.value().size() == 3);
+    CHECK(with_dlls.value()[0] == root / "MyGame.exe");
+    CHECK(with_dlls.value()[1] == root / "hello.dll");
+    CHECK(with_dlls.value()[2] == root / "sub" / "plugin.DLL");
+
+    const auto exe_only = exporter::detail::windows_sign_targets(root, "MyGame", false);
+    REQUIRE_MESSAGE(exe_only.ok(), (exe_only.ok() ? std::string() : exe_only.error().message));
+    REQUIRE(exe_only.value().size() == 1);
+    CHECK(exe_only.value()[0] == root / "MyGame.exe");
+
+    const auto missing_exe = exporter::detail::windows_sign_targets(root, "Missing", true);
+    CHECK_FALSE(missing_exe.ok());
+
+    const auto signtool = exporter::detail::windows_signtool_args(
+        "signtool.exe", "0123456789ABCDEF0123456789ABCDEF01234567", "http://timestamp.digicert.com",
+        with_dlls.value());
+    CHECK(std::ranges::find(signtool, "/p") == signtool.end());
+    CHECK(std::ranges::find(signtool, "/sha1") != signtool.end());
+    CHECK(std::ranges::find(signtool, "/tr") != signtool.end());
+    CHECK(std::ranges::find(signtool, "/td") != signtool.end());
+    CHECK(signtool.back() == (root / "sub" / "plugin.DLL").string());
+
+    const auto no_ts = exporter::detail::windows_signtool_args(
+        "signtool.exe", "0123456789ABCDEF0123456789ABCDEF01234567", "", exe_only.value());
+    CHECK(std::ranges::find(no_ts, "/tr") == no_ts.end());
+    CHECK(std::ranges::find(no_ts, "/p") == no_ts.end());
+
+    const std::string import_pw = exporter::detail::windows_pfx_import_powershell_script(true);
+    CHECK(contains(import_pw, "$env:SLASH_WINDOWS_CERTIFICATE_PATH"));
+    CHECK(contains(import_pw, "$env:SLASH_WINDOWS_CERTIFICATE_PASSWORD"));
+    CHECK(contains(import_pw, "X509Certificate2Collection"));
+    CHECK(contains(import_pw, "X509Store"));
+    CHECK(contains(import_pw, "PersistKeySet"));
+    CHECK(contains(import_pw, "HasPrivateKey"));
+    CHECK(contains(import_pw, "SIGN "));
+    CHECK(contains(import_pw, "IMPORTED_KEY "));
+    CHECK(contains(import_pw, "IMPORTED_CERT "));
+    CHECK(import_pw.find('"') == std::string::npos);
+
+    const std::string import_nopw = exporter::detail::windows_pfx_import_powershell_script(false);
+    CHECK(contains(import_nopw, "$env:SLASH_WINDOWS_CERTIFICATE_PATH"));
+    CHECK_FALSE(contains(import_nopw, "SLASH_WINDOWS_CERTIFICATE_PASSWORD"));
+    CHECK(contains(import_nopw, "[string]$null"));
+    CHECK(import_nopw.find('"') == std::string::npos);
+
+    const auto import_cmd = exporter::detail::windows_pfx_import_command(true);
+    CHECK(import_cmd.front() == "powershell");
+    CHECK(import_cmd.back() == import_pw);
+
+    constexpr std::string_view kLeaf = "0123456789ABCDEF0123456789ABCDEF01234567";
+    constexpr std::string_view kLeafLower = "0123456789abcdef0123456789abcdef01234567";
+    constexpr std::string_view kCa = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    constexpr std::string_view kRootCa = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+
+    const auto preexisting =
+        exporter::detail::parse_windows_pfx_import_output("SIGN " + std::string(kLeaf) + "\r\n");
+    REQUIRE(preexisting.ok());
+    CHECK(preexisting.value().signing_thumbprint == kLeaf);
+    CHECK(preexisting.value().imported_with_key.empty());
+    CHECK(preexisting.value().imported_without_key.empty());
+
+    const auto single_new =
+        exporter::detail::parse_windows_pfx_import_output("WARNING: noisy line\r\n"
+                                                          "SIGN " +
+                                                          std::string(kLeafLower) +
+                                                          "\r\n"
+                                                          "IMPORTED_KEY " +
+                                                          std::string(kLeafLower) + "\r\n");
+    REQUIRE(single_new.ok());
+    CHECK(single_new.value().signing_thumbprint == kLeaf);
+    CHECK(single_new.value().imported_with_key == std::vector<std::string>{std::string(kLeaf)});
+    CHECK(single_new.value().imported_without_key.empty());
+
+    const auto chain = exporter::detail::parse_windows_pfx_import_output("noise before\n"
+                                                                         "SIGN " +
+                                                                         std::string(kLeaf) +
+                                                                         "\n"
+                                                                         "IMPORTED_CERT " +
+                                                                         std::string(kCa) +
+                                                                         "\n"
+                                                                         "IMPORTED_CERT " +
+                                                                         std::string(kCa) +
+                                                                         "\n"
+                                                                         "IMPORTED_CERT " +
+                                                                         std::string(kRootCa) +
+                                                                         "\n"
+                                                                         "IMPORTED_KEY " +
+                                                                         std::string(kLeaf) +
+                                                                         "\n"
+                                                                         "IMPORTED_CERT " +
+                                                                         std::string(kLeaf) +
+                                                                         "\n"
+                                                                         "noise after\n");
+    REQUIRE(chain.ok());
+    CHECK(chain.value().signing_thumbprint == kLeaf);
+    CHECK(chain.value().imported_with_key == std::vector<std::string>{std::string(kLeaf)});
+    CHECK(chain.value().imported_without_key ==
+          std::vector<std::string>{std::string(kCa), std::string(kRootCa)});
+
+    const auto promote = exporter::detail::parse_windows_pfx_import_output(
+        "SIGN " + std::string(kLeaf) + "\nIMPORTED_CERT " + std::string(kLeaf) + "\nIMPORTED_KEY " +
+        std::string(kLeaf) + "\n");
+    REQUIRE(promote.ok());
+    CHECK(promote.value().imported_with_key == std::vector<std::string>{std::string(kLeaf)});
+    CHECK(promote.value().imported_without_key.empty());
+
+    CHECK_FALSE(exporter::detail::parse_windows_pfx_import_output("no markers here\n").ok());
+    CHECK_FALSE(exporter::detail::parse_windows_pfx_import_output("SIGN ABC\n").ok());
+    CHECK_FALSE(exporter::detail::parse_windows_pfx_import_output("SIGN " + std::string(kLeaf) +
+                                                                  "\nIMPORTED_KEY bad;rm\n")
+                    .ok());
+    CHECK_FALSE(exporter::detail::parse_windows_pfx_import_output("SIGN " + std::string(kLeaf) +
+                                                                  "\nIMPORTED_CERT ZZZZ\n")
+                    .ok());
+    CHECK_FALSE(exporter::detail::parse_windows_pfx_import_output(
+                    "SIGN " + std::string(kLeaf) + "\nSIGN " + std::string(kCa) + "\n")
+                    .ok());
+
+    const auto cleanup_key = exporter::detail::windows_pfx_cleanup_command(kLeaf, true);
+    CHECK(cleanup_key.front() == "powershell");
+    CHECK(contains(cleanup_key.back(), "Remove-Item"));
+    CHECK(contains(cleanup_key.back(), kLeaf));
+    CHECK(contains(cleanup_key.back(), "-DeleteKey"));
+
+    const auto cleanup_cert = exporter::detail::windows_pfx_cleanup_command(kCa, false);
+    CHECK(cleanup_cert.front() == "powershell");
+    CHECK(contains(cleanup_cert.back(), "Remove-Item"));
+    CHECK(contains(cleanup_cert.back(), kCa));
+    CHECK_FALSE(contains(cleanup_cert.back(), "-DeleteKey"));
+
+    const auto bad_cleanup =
+        exporter::detail::windows_pfx_cleanup_command("bad; Remove-Item C:\\", true);
+    CHECK(bad_cleanup.empty());
+    CHECK(exporter::detail::windows_pfx_cleanup_command("ABCDEF", true).empty());
+
+    const auto verify =
+        exporter::detail::windows_authenticode_check_args("signtool.exe", root / "hello.dll");
+    CHECK(verify == std::vector<std::string>{"signtool.exe", "verify", "/pa", "/q",
+                                             (root / "hello.dll").string()});
+
+    const auto ossl_verify =
+        exporter::detail::osslsigncode_verify_args("osslsigncode", root / "hello.dll");
+    CHECK(ossl_verify ==
+          std::vector<std::string>{"osslsigncode", "verify", "-in", (root / "hello.dll").string()});
+
+    const auto ossl = exporter::detail::osslsigncode_args(
+        "osslsigncode", "/tmp/cert.pfx", "/tmp/pass.tmp", "https://timestamp.digicert.com",
+        "/tmp/in.exe", "/tmp/out.exe");
+    CHECK(std::ranges::find(ossl, "-pass") == ossl.end());
+    CHECK(std::ranges::find(ossl, "-readpass") != ossl.end());
+    CHECK(ossl == std::vector<std::string>{"osslsigncode", "sign", "-pkcs12", "/tmp/cert.pfx",
+                                           "-readpass", "/tmp/pass.tmp", "-h", "sha256", "-ts",
+                                           "https://timestamp.digicert.com", "-in", "/tmp/in.exe",
+                                           "-out", "/tmp/out.exe"});
+
+    const auto ossl_nopw = exporter::detail::osslsigncode_args("osslsigncode", "/tmp/cert.pfx", {},
+                                                               "", "/tmp/in.exe", "/tmp/out.exe");
+    CHECK(std::ranges::find(ossl_nopw, "-readpass") == ossl_nopw.end());
+    CHECK(std::ranges::find(ossl_nopw, "-pass") == ossl_nopw.end());
+    CHECK(std::ranges::find(ossl_nopw, "-ts") == ossl_nopw.end());
+}
+
+TEST_CASE("desktop packaging helpers generate valid commands, XML, and AppDir") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_desktop_packaging_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    CHECK(exporter::detail::macos_dmg_args("My Game", "/work/dmg", "/out/MyGame.dmg") ==
+          std::vector<std::string>{"hdiutil", "create", "-volname", "My Game", "-srcfolder",
+                                   "/work/dmg", "-ov", "-format", "UDZO", "/out/MyGame.dmg"});
+    CHECK(exporter::detail::macos_pkg_args("/work/MyGame.app", "/out/MyGame.pkg") ==
+          std::vector<std::string>{"productbuild", "--component", "/work/MyGame.app",
+                                   "/Applications", "/out/MyGame.pkg"});
+    CHECK(exporter::detail::macos_pkg_args("/work/MyGame.app", "/out/MyGame.pkg",
+                                           "Developer ID Installer: Example (ABCDE12345)") ==
+          std::vector<std::string>{
+              "productbuild", "--component", "/work/MyGame.app", "/Applications", "--sign",
+              "Developer ID Installer: Example (ABCDE12345)", "/out/MyGame.pkg"});
+
+    exporter::detail::WindowsAppxManifestInfo appx;
+    appx.identity_name = "com.example.mygame";
+    appx.publisher = "CN=Example & Co";
+    appx.version = "1.2.3";
+    appx.display_name = "My & Game";
+    appx.publisher_display_name = "Example & Co";
+    appx.executable = "MyGame.exe";
+    appx.application_id = "MyGame";
+    const auto manifest = exporter::detail::windows_appx_manifest_xml(appx);
+    REQUIRE_MESSAGE(manifest.ok(), (manifest.ok() ? std::string() : manifest.error().message));
+    CHECK(contains(manifest.value(), R"(Name="com.example.mygame")"));
+    CHECK(contains(manifest.value(), R"(Publisher="CN=Example &amp; Co")"));
+    CHECK(contains(manifest.value(), R"(Version="1.2.3.0")"));
+    CHECK(contains(manifest.value(), R"(<DisplayName>My &amp; Game</DisplayName>)"));
+    CHECK(contains(manifest.value(), R"(Executable="MyGame.exe")"));
+    CHECK(exporter::parse_xml(manifest.value()).ok());
+
+    auto bad_pub = appx;
+    bad_pub.publisher = "Example Inc";
+    CHECK_FALSE(exporter::detail::windows_appx_manifest_xml(bad_pub).ok());
+
+    CHECK(exporter::detail::windows_makeappx_args("/work/msix", "/out/MyGame.msix") ==
+          std::vector<std::string>{"makeappx.exe", "pack", "/d", "/work/msix", "/p",
+                                   "/out/MyGame.msix", "/o"});
+
+    const std::string desktop = exporter::detail::linux_appdir_desktop_file("My Game", "mygame");
+    CHECK(contains(desktop, "[Desktop Entry]"));
+    CHECK(contains(desktop, "Name=My Game"));
+    CHECK(contains(desktop, "Exec=mygame"));
+    CHECK(contains(desktop, "Icon=mygame"));
+    const std::string apprun = exporter::detail::linux_appdir_apprun_script("mygame");
+    CHECK(contains(apprun, "#!/bin/sh"));
+    CHECK(contains(apprun, "usr/bin/mygame"));
+
+    const fs::path folder = root / "linux-folder";
+    const fs::path appdir = root / "MyGame.AppDir";
+    touch(folder / "mygame", "elf");
+    touch(folder / "data" / "project.json", "{}");
+    const auto staged = exporter::detail::stage_linux_appdir(folder, "mygame", "My Game", appdir);
+    REQUIRE_MESSAGE(staged.ok(), (staged.ok() ? std::string() : staged.error().message));
+    CHECK(fs::is_regular_file(appdir / "usr" / "bin" / "mygame"));
+    CHECK(fs::is_regular_file(appdir / "usr" / "bin" / "data" / "project.json"));
+    CHECK(fs::is_regular_file(appdir / "mygame.desktop"));
+    CHECK(fs::is_regular_file(appdir / "AppRun"));
+#ifndef _WIN32
+    const auto perms = fs::status(appdir / "AppRun").permissions();
+    CHECK((perms & fs::perms::owner_exec) != fs::perms::none);
+#endif
+    CHECK(exporter::detail::linux_appimagetool_args("/usr/bin/appimagetool", appdir,
+                                                    root / "mygame-x86_64.AppImage") ==
+          std::vector<std::string>{"/usr/bin/appimagetool", appdir.string(),
+                                   (root / "mygame-x86_64.AppImage").string()});
+    CHECK(exporter::detail::check_linux_appimage_host("linux").ok());
+    const auto mac_host = exporter::detail::check_linux_appimage_host("macos");
+    CHECK_FALSE(mac_host.ok());
+    CHECK(contains(mac_host.error().message, "Linux"));
+    const auto win_host = exporter::detail::check_linux_appimage_host("windows");
+    CHECK_FALSE(win_host.ok());
+    CHECK(contains(win_host.error().message, "Linux"));
 }
 
 TEST_CASE("ios bundle IDs use letters, digits and '-'") {
@@ -654,35 +2039,6 @@ TEST_CASE("toolchains install from a checked archive") {
 
 #ifndef _WIN32
 namespace {
-
-class ScopedVariable {
-public:
-    ScopedVariable(std::string name, const std::string& value) : name_(std::move(name)) {
-        if (const char* old = SDL_getenv_unsafe(name_.c_str())) {
-            old_ = old;
-        }
-        if (value.empty()) {
-            SDL_unsetenv_unsafe(name_.c_str());
-        } else {
-            SDL_setenv_unsafe(name_.c_str(), value.c_str(), 1);
-        }
-    }
-    ~ScopedVariable() {
-        if (old_) {
-            SDL_setenv_unsafe(name_.c_str(), old_->c_str(), 1);
-        } else {
-            SDL_unsetenv_unsafe(name_.c_str());
-        }
-    }
-    ScopedVariable(const ScopedVariable&) = delete;
-    ScopedVariable& operator=(const ScopedVariable&) = delete;
-    ScopedVariable(ScopedVariable&&) = delete;
-    ScopedVariable& operator=(ScopedVariable&&) = delete;
-
-private:
-    std::string name_;
-    std::optional<std::string> old_;
-};
 
 exporter::Toolchain pack_toolchain(const std::filesystem::path& folder, const std::string& name,
                                    const std::string& archive_name) {

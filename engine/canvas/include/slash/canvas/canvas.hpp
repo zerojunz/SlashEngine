@@ -9,6 +9,7 @@
 #include "slash/canvas/tilemap.hpp"
 #include "slash/core/result.hpp"
 #include "slash/render/device.hpp"
+#include "slash/render/image.hpp"
 #include "slash/render/upscaler.hpp"
 #include "slash/scene3d/lightmap.hpp"
 #include "slash/scene3d/scene3d.hpp"
@@ -31,6 +32,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -71,6 +73,7 @@ struct FramePiece {
     std::vector<render::Vertex2D> vertices;
     std::size_t order = 0;
     std::string_view texture;
+    bool coverage = false;
 };
 
 struct FrameItem {
@@ -105,6 +108,7 @@ struct FrameContents {
     ui::Layout layout;
     world::CameraView camera;
     std::vector<world::Canvas> canvases;
+    std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> atlas_snapshots;
 };
 
 struct CanvasOptions {
@@ -134,6 +138,17 @@ struct CanvasOptions {
 
 [[nodiscard]] double material_time(std::uint64_t tick, double tick_seconds, double interpolation);
 
+inline constexpr int kTileChunkSize = 16;
+
+struct TileMapStats {
+    std::size_t chunks_total = 0;
+    std::size_t chunks_visible = 0;
+    std::size_t chunks_culled = 0;
+    std::size_t chunks_invalid = 0;
+    std::size_t chunks_rebuilt = 0;
+    std::size_t animated_tiles_updated = 0;
+};
+
 class CanvasRenderer {
 public:
     CanvasRenderer(render::RenderDevice& device, asset::Assets& assets);
@@ -152,6 +167,7 @@ public:
 
     [[nodiscard]] std::size_t sprites_drawn() const noexcept { return sprites_drawn_; }
     [[nodiscard]] std::size_t tiles_drawn() const noexcept { return tiles_drawn_; }
+    [[nodiscard]] const TileMapStats& tile_map_stats() const noexcept { return tile_map_stats_; }
     [[nodiscard]] std::size_t particles_drawn() const noexcept { return particles_drawn_; }
     [[nodiscard]] std::size_t lights_drawn() const noexcept { return lights_drawn_; }
     [[nodiscard]] std::size_t shadows_drawn() const noexcept { return shadows_drawn_; }
@@ -193,11 +209,14 @@ private:
         const render::Image* builtin = nullptr;
         std::string path;
         std::uint64_t video_version = 0;
+        std::uint64_t assets_revision = 0;
         render::TextureId id = render::TextureId::None;
         std::uint64_t version = 0;
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         render::TextureFormat format = render::TextureFormat::Rgba8;
+        std::uint32_t mip_levels = 1;
+        bool srgb = false;
 
         [[nodiscard]] const render::Image& pixels() const {
             return builtin != nullptr ? *builtin : *image;
@@ -222,7 +241,10 @@ private:
         std::string error;
     };
 
-    Result<const Texture*> texture(const std::string& path, render::Filter filter);
+    Result<const Texture*> texture(const std::string& path, render::Filter filter,
+                                   bool mipmaps = false, std::uint8_t max_anisotropy = 1,
+                                   bool srgb = false,
+                                   render::MipMode mip_mode = render::MipMode::Srgb);
     Result<const MaterialEntry*> material_entry(const std::string& path);
     Result<render::Material> material(const world::Sprite2D& sprite, render::Filter filter,
                                       double time, render::LightMode* light_mode, Vec2 wind = {});
@@ -275,22 +297,16 @@ private:
                                                                 render::Filter filter);
     void release_generation_targets();
     void drop_unseen_gpu_systems();
-    struct LayerCells {
-        std::uint64_t set_version = 0;
-        world::TileLayer2D layer;
-        Cells cells;
-        std::vector<const Cells::value_type*> order;
-        std::string error;
-        bool seen = false;
-    };
+    struct LayerCells;
 
     Result<const TileSet*> tile_set(const std::string& path);
     Result<const render::Image*> light_image(const std::string& path);
     render::Lighting lighting(const world::World& world, const TransformOf& transform_of,
                               const world::Canvases& canvases, double time);
     Result<render::TextureId> atlas_page(const text::Fonts& fonts, std::uint32_t page);
-    const LayerCells& cells(entt::entity entity, const world::TileLayer2D& layer,
-                            const TileSet& set, std::uint64_t set_version);
+    void reconcile_atlas_textures(const text::Fonts* fonts);
+    LayerCells& update_layer_cells(entt::entity entity, const world::TileLayer2D& layer,
+                                   const TileSet& set, std::uint64_t set_version);
     void warn_once(const std::string& key, std::string_view message, std::string_view what,
                    std::string_view event = "a sprite can't draw");
 
@@ -299,13 +315,28 @@ private:
     render::RenderDevice* previous_graph_device_ = nullptr;
     bool bakes_graphs_ = false;
     const world::World* world_ = nullptr;
-    std::map<std::pair<std::string, render::Filter>, Texture> textures_;
+    struct TextureKey {
+        std::string path;
+        render::Filter filter = render::Filter::Linear;
+        bool mipmaps = false;
+        std::uint8_t max_anisotropy = 1;
+        bool srgb = false;
+        render::MipMode mip_mode = render::MipMode::Linear;
+
+        friend bool operator==(const TextureKey&, const TextureKey&) = default;
+        friend bool operator<(const TextureKey& lhs, const TextureKey& rhs) {
+            return std::tie(lhs.path, lhs.filter, lhs.mipmaps, lhs.max_anisotropy, lhs.srgb,
+                            lhs.mip_mode) < std::tie(rhs.path, rhs.filter, rhs.mipmaps,
+                                                     rhs.max_anisotropy, rhs.srgb, rhs.mip_mode);
+        }
+    };
+    std::map<TextureKey, Texture> textures_;
     std::map<std::string, Texture, std::less<>> targets_;
     std::map<std::string, MaterialEntry, std::less<>> materials_;
     std::map<std::string, asset::Handle<TileSet>, std::less<>> tile_sets_;
     std::map<std::string, asset::Handle<ProcessMaterial>, std::less<>> processes_;
     std::unordered_map<entt::entity, GpuSystem> gpu_systems_;
-    std::unordered_map<entt::entity, LayerCells> layer_cells_;
+    std::unordered_map<entt::entity, std::unique_ptr<LayerCells>> layer_cells_;
     std::map<std::string, asset::Handle<render::Image>, std::less<>> light_images_;
     std::map<std::string, asset::Handle<scene3d::Model>, std::less<>> models_;
     struct LightmapEntry {
@@ -330,6 +361,7 @@ private:
     std::set<std::string, std::less<>> warned_;
     std::size_t sprites_drawn_ = 0;
     std::size_t tiles_drawn_ = 0;
+    TileMapStats tile_map_stats_;
     std::size_t particles_drawn_ = 0;
     std::size_t lights_drawn_ = 0;
     std::size_t shadows_drawn_ = 0;
@@ -366,13 +398,23 @@ private:
     bool generated_ = false;
     std::optional<render::TextureId> path_target_;
     std::unique_ptr<text::Fonts> fonts_;
+    struct AtlasTexture {
+        render::TextureId id = render::TextureId::None;
+        std::uint64_t version = 0;
+        std::uint64_t epoch = 0;
+        std::uint64_t incarnation = 0;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        bool msdf = false;
+    };
     const text::Fonts* pages_of_ = nullptr;
-    std::vector<std::pair<render::TextureId, std::uint64_t>> pages_;
+    std::vector<AtlasTexture> pages_;
 };
 
 struct Settings {
     render::Color clear_color = render::kDefaultClearColor;
     render::Filter texture_filter = render::Filter::Linear;
+    int max_anisotropy = 8;
     double tick_seconds = 1.0 / 60.0;
     render::Scaling scaling;
     render::RenderMethod rendering_method = render::RenderMethod::ForwardPlus;

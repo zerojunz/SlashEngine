@@ -52,6 +52,16 @@ scene3d::LightmapSources sources(asset::Assets& assets) {
             if (!loaded) {
                 return loaded.error();
             }
+            if (loaded.value()->pixels.empty() && !loaded.value()->blocks.empty()) {
+                auto pixels = render::decode_image_pixels(*loaded.value());
+                if (!pixels) {
+                    return pixels.error();
+                }
+                return std::make_shared<const render::Image>(
+                    render::Image{.width = loaded.value()->width,
+                                  .height = loaded.value()->height,
+                                  .pixels = std::move(pixels).value()});
+            }
             return loaded.value().share();
         },
         .models =

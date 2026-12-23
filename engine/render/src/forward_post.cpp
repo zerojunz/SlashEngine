@@ -229,15 +229,27 @@ Float4 sample_hdr(const HdrImage& image, float u, float v) {
 }
 
 float glow_place(int n, float size) {
+    if (size <= 1.0F) {
+        return 0.5F;
+    }
     const bool odd = (n & 1) != 0;
     const auto even = static_cast<float>(odd ? n - 1 : n);
     return std::min(std::max(even + 0.5F, 0.5F), size - 1.5F) + (odd ? 1.0F : 0.0F);
 }
 
 constexpr std::array<float, 5> kGlowKernel{0.2024F, 0.1790F, 0.1240F, 0.0672F, 0.0285F};
+constexpr float kGlowWeightSum = 0.2024F + (2.0F * (0.1790F + 0.1240F + 0.0672F + 0.0285F));
+constexpr float kGlowWeightSumSq = kGlowWeightSum * kGlowWeightSum;
 constexpr std::array<int, 9> kGlowTaps{0, 1, 2, 3, -1, -2, -3, 4, -4};
-constexpr int kGlowReach = 4;
 constexpr std::uint32_t kLuminanceBlock = 8;
+
+Float4 load_hdr(const HdrImage& image, int x, int y) {
+    const auto column =
+        static_cast<std::size_t>(std::clamp(x, 0, static_cast<int>(image.width) - 1));
+    const auto row = static_cast<std::size_t>(std::clamp(y, 0, static_cast<int>(image.height) - 1));
+    const std::size_t at = ((row * image.width) + column) * 4;
+    return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
+}
 
 float glow_kernel(int offset) {
     return kGlowKernel.at(static_cast<std::size_t>(std::abs(offset)));
@@ -598,7 +610,8 @@ GlowPlan forward_glow_plan(const PostProcess& post, std::uint32_t width, std::ui
 ForwardPostUniforms forward_post_uniforms(const PostProcess& post, ForwardPass pass,
                                           std::uint32_t target_width, std::uint32_t target_height,
                                           std::uint32_t frame_width, std::uint32_t frame_height,
-                                          std::uint32_t lut_width, std::uint32_t lut_height) {
+                                          std::uint32_t lut_width, std::uint32_t lut_height,
+                                          bool horizontal) {
     ForwardPostUniforms out;
     const auto width = static_cast<float>(std::max(target_width, 1U));
     const auto height = static_cast<float>(std::max(target_height, 1U));
@@ -637,8 +650,11 @@ ForwardPostUniforms forward_post_uniforms(const PostProcess& post, ForwardPass p
     if (post.auto_exposure) {
         flags |= kForwardAutoExposure;
     }
-    out.options = {static_cast<std::uint32_t>(pass), static_cast<std::uint32_t>(post.tonemapper),
-                   flags, static_cast<std::uint32_t>(post.glow_blend_mode)};
+    const bool glow_pass = pass == ForwardPass::GlowFirst || pass == ForwardPass::GlowNext;
+    const std::uint32_t option = glow_pass ? static_cast<std::uint32_t>(horizontal)
+                                           : static_cast<std::uint32_t>(post.tonemapper);
+    out.options = {static_cast<std::uint32_t>(pass), option, flags,
+                   static_cast<std::uint32_t>(post.glow_blend_mode)};
     out.lens = {std::max(post.chromatic_aberration, 0.0F), std::clamp(post.vignette, 0.0F, 1.0F),
                 std::max(post.film_grain, 0.0F),
                 static_cast<float>(post.film_grain_seed & kGrainSeedMask)};
@@ -1018,6 +1034,7 @@ void run_forward_glow_pass(const ForwardPostUniforms& uniforms, const HdrImage& 
     const auto width = static_cast<int>(target.width);
     const auto height = static_cast<int>(target.height);
     const bool first = uniforms.options[0] == static_cast<std::uint32_t>(ForwardPass::GlowFirst);
+    const bool horizontal = uniforms.options[1] != 0;
     const float cap = uniforms.glow_first[1];
     const float scale = 1.0F / std::max(cap, 6.0F);
     const Float3 weights{0.299F * scale, 0.587F * scale, 0.114F * scale};
@@ -1025,66 +1042,61 @@ void run_forward_glow_pass(const ForwardPostUniforms& uniforms, const HdrImage& 
         return (color[0] * weights[0]) + (color[1] * weights[1]) + (color[2] * weights[2]);
     };
 
-    const int across = width + (2 * kGlowReach);
-    const int down = height + (2 * kGlowReach);
-    std::vector<Float4> samples(static_cast<std::size_t>(across) * static_cast<std::size_t>(down));
-    for (int y = 0; y < down; ++y) {
-        const float v = glow_place(y - kGlowReach, uniforms.target[1]) * uniforms.target[3];
-        for (int x = 0; x < across; ++x) {
-            const float u = glow_place(x - kGlowReach, uniforms.target[0]) * uniforms.target[2];
-            Float4 color = sample_hdr(source, u, v);
-            if (first) {
-                color = scale4(color, 1.0F / (1.0F + karis(color)));
-            }
-            samples[(static_cast<std::size_t>(y) * static_cast<std::size_t>(across)) +
-                    static_cast<std::size_t>(x)] = color;
-        }
-    }
-    std::vector<Float4> rows(static_cast<std::size_t>(width) * static_cast<std::size_t>(down));
-    for (int y = 0; y < down; ++y) {
-        for (int x = 0; x < width; ++x) {
-            Float4 row{};
-            for (const int dx : kGlowTaps) {
-                add4(row,
-                     samples[(static_cast<std::size_t>(y) * static_cast<std::size_t>(across)) +
-                             static_cast<std::size_t>(x + kGlowReach + dx)],
-                     glow_kernel(dx));
-            }
-            rows[(static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) +
-                 static_cast<std::size_t>(x)] = row;
-        }
-    }
-
     target.pixels.assign(std::size_t{target.width} * target.height * 4, 0.0F);
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             Float4 color{};
-            for (const int dy : kGlowTaps) {
-                add4(color,
-                     rows[(static_cast<std::size_t>(y + kGlowReach + dy) *
-                           static_cast<std::size_t>(width)) +
-                          static_cast<std::size_t>(x)],
-                     glow_kernel(dy));
-            }
-            if (first) {
-                color = scale4(color, 1.0F / (1.0F - karis(color)));
-            }
-            color = scale4(color, uniforms.glow[0]);
-            if (first && (uniforms.options[2] & kForwardAutoExposure) != 0) {
-                const float divisor = std::max(luminance, kMinLuminance) / uniforms.exposure[0];
-                for (float& channel : color) {
-                    channel /= divisor;
+            if (horizontal) {
+                const float v = (static_cast<float>(y) + 0.5F) * uniforms.target[3];
+                for (const int dx : kGlowTaps) {
+                    const float u = glow_place(x + dx, uniforms.target[0]) * uniforms.target[2];
+                    Float4 sampled = sample_hdr(source, u, v);
+                    if (first) {
+                        const float inv = 1.0F / (1.0F + karis(sampled));
+                        sampled = {sampled[0] * inv, sampled[1] * inv, sampled[2] * inv, inv};
+                    } else {
+                        sampled[3] = 1.0F;
+                    }
+                    add4(color, sampled, glow_kernel(dx));
                 }
-            }
-            if (first) {
-                color = scale4(color, uniforms.glow_first[0]);
-                const float brightest = std::max(color[0], std::max(color[1], color[2]));
-                const float feedback = std::max(
-                    smoothstep(uniforms.glow[2], uniforms.glow[2] + uniforms.glow[3], brightest),
-                    uniforms.glow[1]);
-                for (float& channel : color) {
-                    channel = std::min(channel * feedback, cap);
+                if (!first) {
+                    color[3] = 1.0F;
                 }
+            } else {
+                for (const int dy : kGlowTaps) {
+                    const int row = static_cast<int>(glow_place(y + dy, uniforms.target[1]) - 0.5F);
+                    add4(color, load_hdr(source, x, row), glow_kernel(dy));
+                }
+                if (first) {
+                    const float denom =
+                        std::max(color[3] + (1.0F - kGlowWeightSumSq), kMinLuminance);
+                    for (std::size_t c = 0; c < 3; ++c) {
+                        color.at(c) /= denom;
+                    }
+                }
+                for (std::size_t c = 0; c < 3; ++c) {
+                    color.at(c) *= uniforms.glow[0];
+                }
+                if (first && (uniforms.options[2] & kForwardAutoExposure) != 0) {
+                    const float divisor = std::max(luminance, kMinLuminance) / uniforms.exposure[0];
+                    for (std::size_t c = 0; c < 3; ++c) {
+                        color.at(c) /= divisor;
+                    }
+                }
+                if (first) {
+                    for (std::size_t c = 0; c < 3; ++c) {
+                        color.at(c) *= uniforms.glow_first[0];
+                    }
+                    const float brightest = std::max(color[0], std::max(color[1], color[2]));
+                    const float feedback =
+                        std::max(smoothstep(uniforms.glow[2], uniforms.glow[2] + uniforms.glow[3],
+                                            brightest),
+                                 uniforms.glow[1]);
+                    for (std::size_t c = 0; c < 3; ++c) {
+                        color.at(c) = std::min(color.at(c) * feedback, cap);
+                    }
+                }
+                color[3] = 1.0F;
             }
             const std::size_t at =
                 ((static_cast<std::size_t>(y) * target.width) + static_cast<std::size_t>(x)) * 4;

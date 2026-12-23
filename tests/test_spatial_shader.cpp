@@ -1322,3 +1322,69 @@ TEST_CASE("every device draws a mesh whose spatial shader was destroyed after it
         device->destroy_texture(target.value());
     }
 }
+
+TEST_CASE("spatial shaders emit valid optimized SPIR-V with identical software shading") {
+    const render::ShaderSource source{.path = "shaders/opt_spatial.hlsl",
+                                      .code = R"(float dead_wave(float x) {
+    float t = x * 4.0 + 1.0;
+    return t * t - 3.0 * t + 2.0;
+}
+void fragment() {
+    float unused = dead_wave(UV.x + UV.y);
+    float3 base = float3(0.2 + 0.4, 0.3, 0.1 + 0.1);
+    if (false) {
+        ALBEDO = float3(unused, unused, unused);
+    } else {
+        ALBEDO = base;
+    }
+    ROUGHNESS = 0.25 + 0.25;
+}
+)",
+                                      .type = render::ShaderType::Spatial,
+                                      .params = {}};
+    const auto unopt_res = shader_compiler::compile_with(source, {.optimize = false});
+    const auto opt_res = shader_compiler::compile_with(source, {.optimize = true});
+    REQUIRE_MESSAGE(unopt_res.ok(), (unopt_res.ok() ? "" : unopt_res.error().message));
+    REQUIRE_MESSAGE(opt_res.ok(), (opt_res.ok() ? "" : opt_res.error().message));
+    const render::CompiledShader& unopt = unopt_res.value();
+    const render::CompiledShader& opt = opt_res.value();
+    CHECK(shader_compiler::validate_spirv(opt.spirv_fragment).empty());
+    CHECK(shader_compiler::validate_spirv(opt.clustered.spirv).empty());
+    CHECK(shader_compiler::validate_spirv(opt.normal_roughness.spirv).empty());
+    CHECK(shader_compiler::validate_spirv(opt.motion.spirv).empty());
+    CHECK(shader_compiler::validate_spirv(opt.cpu_fragment).empty());
+    CHECK(opt.spirv_fragment.size() < unopt.spirv_fragment.size());
+    CHECK(opt.clustered.spirv.size() < unopt.clustered.spirv.size());
+    CHECK(opt.cpu_fragment.size() < unopt.cpu_fragment.size());
+    CHECK_FALSE(opt.msl_fragment.empty());
+    CHECK(opt.glsl_fragment.starts_with("#version 300 es"));
+    CHECK_FALSE(opt.wgsl_fragment.empty());
+    CHECK(render::ShaderVm::load(opt.cpu_fragment).ok());
+    MESSAGE("shaders/opt_spatial.hlsl frag words: "
+            << unopt.spirv_fragment.size() << " -> " << opt.spirv_fragment.size() << " (clustered: "
+            << unopt.clustered.spirv.size() << " -> " << opt.clustered.spirv.size()
+            << ", cpu: " << unopt.cpu_fragment.size() << " -> " << opt.cpu_fragment.size() << ")");
+
+    const auto draw = [](const render::CompiledShader& shader) {
+        auto device = render::create_software_device();
+        auto target = device->create_texture({.width = 24, .height = 24, .render_target = true});
+        auto card = device->create_mesh(quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 4.0F), {});
+        auto made = device->create_shader(shader);
+        REQUIRE(target.ok());
+        REQUIRE(card.ok());
+        REQUIRE(made.ok());
+        REQUIRE(device
+                    ->begin_frame({.target = target.value(),
+                                   .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                   .scene = lit_scene(render::RenderMethod::ForwardPlus)})
+                    .ok());
+        render::Material3D material;
+        material.shader = made.value();
+        REQUIRE(device->draw_mesh(card.value(), placed(0, 0, 0, 0), material).ok());
+        REQUIRE(device->end_frame().ok());
+        auto img = device->read_texture(target.value());
+        REQUIRE(img.ok());
+        return img.value();
+    };
+    CHECK(draw(opt).pixels == draw(unopt).pixels);
+}

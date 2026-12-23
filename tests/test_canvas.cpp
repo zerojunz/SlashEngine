@@ -599,6 +599,11 @@ TEST_CASE("sprites draw from KTX2 files, compressed where the device samples the
             canvas::CanvasOptions options;
             options.target = target.value();
             REQUIRE(renderer.draw(scene.world, options).ok());
+            auto loaded = scene.assets.load<render::Image>("tile.ktx2");
+            REQUIRE(loaded.ok());
+            CHECK(loaded.value()->pixels.empty());
+            CHECK(loaded.value()->block_format == format);
+            CHECK(loaded.value()->blocks == tile.blocks);
             CHECK(renderer.sprites_drawn() == 1);
             CHECK(device->stats().texture_bytes - before == (device->supports(format) ? 64 : 256));
             if (device->backend() != render::Backend::Null) {
@@ -625,6 +630,84 @@ TEST_CASE("sprites draw from KTX2 files, compressed where the device samples the
             }
         }
     }
+}
+
+TEST_CASE("reloading a texture with a different mip count or sRGB flag recreates it") {
+    auto device = render::create_software_device();
+    Scene scene;
+    render::Image single{.width = 8, .height = 8, .pixels = {}};
+    single.pixels.reserve(8U * 8U * 4U);
+    for (std::size_t i = 0; i < 64; ++i) {
+        single.pixels.insert(single.pixels.end(), {128, 128, 128, 255});
+    }
+    scene.files.write("reload.ktx2", render::encode_ktx2(single).value());
+    scene.create("sprite", R"({"Transform2D": {"position": [8, 8]},
+                              "Sprite2D": {"texture": "reload.ktx2",
+                                           "texture_filter": "nearest"}})");
+    auto target = device->create_texture(
+        {.width = 16, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    auto first = device->read_texture(target.value());
+    REQUIRE(first.ok());
+    CHECK(pixel(first.value(), 8, 8) == Rgba{128, 128, 128, 255});
+
+    auto mipped = render::with_mipmaps(single, {.mode = render::MipMode::Srgb});
+    REQUIRE(mipped.ok());
+    render::Image solid_mipped = std::move(mipped).value();
+    for (std::size_t i = 0; i < 64; ++i) {
+        solid_mipped.pixels[i * 4] = 200;
+        solid_mipped.pixels[(i * 4) + 1] = 100;
+        solid_mipped.pixels[(i * 4) + 2] = 50;
+    }
+    scene.files.write("reload.ktx2", render::encode_ktx2(solid_mipped).value());
+    REQUIRE(scene.assets.poll().size() == 1);
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    auto second = device->read_texture(target.value());
+    REQUIRE(second.ok());
+    CHECK(pixel(second.value(), 8, 8) == Rgba{200, 100, 50, 255});
+}
+
+TEST_CASE("CanvasRenderer cache keeps sRGB and non-sRGB textures separate for the same path") {
+    auto device = render::create_software_device();
+    Scene scene;
+    render::Image img{.width = 8, .height = 8, .pixels = {}};
+    img.pixels.reserve(std::size_t{8} * 8U * 4U);
+    for (std::uint32_t y = 0; y < 8; ++y) {
+        for (std::uint32_t x = 0; x < 8; ++x) {
+            const std::uint8_t v = ((x + y) % 2U) == 0U ? 255 : 0;
+            img.pixels.insert(img.pixels.end(), {v, v, v, 255});
+        }
+    }
+    scene.files.write("shared.png", render::encode_png(img).value());
+    scene.create("sprite", R"({"Transform2D": {"position": [8, 8]},
+                              "Sprite2D": {"texture": "shared.png",
+                                           "texture_filter": "linear"}})");
+    scene.create("mesh", R"({"Transform3D": {"position": [0, 0, -3]},
+                            "Model3D": {},
+                            "BoxGeometry": {"size": [1, 1, 1]},
+                            "Surface3D": {"albedo_texture": "shared.png",
+                                          "filter": "linear",
+                                          "shading_mode": "unshaded"}})");
+    scene.create("camera", R"({"Transform3D": {"position": [0, 0, 0]},
+                              "Camera3D": {"current": true}})");
+    auto target = device->create_texture(
+        {.width = 16, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    canvas::FrameContents contents;
+    options.contents = &contents;
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    for (const auto& problem : contents.problems) {
+        INFO(problem.path << ": " << problem.message);
+    }
+    CHECK(contents.problems.empty());
+    CHECK(device->stats().textures >= 3U);
 }
 
 TEST_CASE("capture draws the viewport on the software device, at any scale") {
@@ -1520,4 +1603,688 @@ TEST_CASE("a sheet of too many frames is refused before its frames are made") {
           "texture": "a.png", "hframes": 256, "vframes": 256}}})"));
     REQUIRE(sheet.ok());
     CHECK(sheet.value().animations.at("walk").frames.size() == 65536);
+}
+
+TEST_CASE("2000 sprites on one atlas draw in a single batch") {
+    Scene scene;
+    scene.files.write("atlas.png", strip_png({{255, 0, 0, 255}, {0, 255, 0, 255}}, 4));
+    for (int i = 0; i < 2000; ++i) {
+        const int x = (i % 50) * 4;
+        const int y = (i / 50) * 4;
+        scene.create("s" + std::to_string(i),
+                     R"({"Transform2D": {"position": [)" + std::to_string(x) + ", " +
+                         std::to_string(y) + R"(]},
+                         "Sprite2D": {"texture": "atlas.png", "hframes": 2, "frame": )" +
+                         std::to_string(i % 2) + R"(, "centered": false}})");
+    }
+    const auto device = render::create_null_device();
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    auto target = device->create_texture(
+        {.width = 256, .height = 256, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    CHECK(renderer.sprites_drawn() == 2000);
+    CHECK(device->stats().draws == 1);
+    CHECK(device->stats().triangles == 4000);
+}
+
+TEST_CASE("non-overlapping alternating-texture sprites coalesce into two draws") {
+    Scene scene;
+    scene.files.write("a.png", strip_png({{255, 0, 0, 255}}, 4));
+    scene.files.write("b.png", strip_png({{0, 0, 255, 255}}, 4));
+    for (int i = 0; i < 20; ++i) {
+        const int x = (i * 8) + 2;
+        scene.create("s" + std::to_string(i),
+                     R"({"Transform2D": {"position": [)" + std::to_string(x) + R"(, 4]},
+                         "Sprite2D": {"texture": ")" +
+                         std::string((i % 2 == 0) ? "a.png" : "b.png") +
+                         R"(", "texture_filter": "nearest", "centered": false}})");
+    }
+    for (auto& device : drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        canvas::CanvasRenderer renderer(*device, scene.assets);
+        auto target = device->create_texture(
+            {.width = 168, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        canvas::CanvasOptions options;
+        options.target = target.value();
+        options.width = 168.0F;
+        options.height = 16.0F;
+        options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+        const std::uint64_t draws_before = device->stats().draws;
+        REQUIRE(renderer.draw(scene.world, options).ok());
+        CHECK(device->stats().draws - draws_before == 2);
+        CHECK(renderer.sprites_drawn() == 20);
+        auto img = device->read_texture(target.value());
+        REQUIRE(img.ok());
+        for (int i = 0; i < 20; ++i) {
+            const auto x = static_cast<std::uint32_t>((i * 8) + 3);
+            const Rgba want = (i % 2 == 0) ? Rgba{255, 0, 0, 255} : Rgba{0, 0, 255, 255};
+            CHECK(pixel(img.value(), x, 5) == want);
+        }
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("overlapping translucent alternating-texture sprites preserve painter's order") {
+    Scene scene;
+    scene.files.write("a.png", strip_png({{255, 0, 0, 128}}, 8));
+    scene.files.write("b.png", strip_png({{0, 0, 255, 128}}, 8));
+    scene.create("a1", R"({"Transform2D": {"position": [4, 4]},
+        "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("b1", R"({"Transform2D": {"position": [4, 4]},
+        "Sprite2D": {"texture": "b.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("a2", R"({"Transform2D": {"position": [4, 4]},
+        "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("b2", R"({"Transform2D": {"position": [4, 4]},
+        "Sprite2D": {"texture": "b.png", "texture_filter": "nearest", "centered": false}})");
+
+    const auto blend_over = [](std::array<double, 3> dst, Rgba src) {
+        const double a = static_cast<double>(src[3]) / 255.0;
+        return std::array<double, 3>{
+            (static_cast<double>(src[0]) * a) + (dst[0] * (1.0 - a)),
+            (static_cast<double>(src[1]) * a) + (dst[1] * (1.0 - a)),
+            (static_cast<double>(src[2]) * a) + (dst[2] * (1.0 - a)),
+        };
+    };
+    std::array<double, 3> expected{0.0, 0.0, 0.0};
+    expected = blend_over(expected, {255, 0, 0, 128});
+    expected = blend_over(expected, {0, 0, 255, 128});
+    expected = blend_over(expected, {255, 0, 0, 128});
+    expected = blend_over(expected, {0, 0, 255, 128});
+
+    for (auto& device : drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        canvas::CanvasRenderer renderer(*device, scene.assets);
+        auto target = device->create_texture(
+            {.width = 16, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        canvas::CanvasOptions options;
+        options.target = target.value();
+        options.width = 16.0F;
+        options.height = 16.0F;
+        options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+        const std::uint64_t draws_before = device->stats().draws;
+        REQUIRE(renderer.draw(scene.world, options).ok());
+        CHECK(device->stats().draws - draws_before == 4);
+        auto img = device->read_texture(target.value());
+        REQUIRE(img.ok());
+        const Rgba got = pixel(img.value(), 6, 6);
+        CHECK(std::abs(int{got[0]} - static_cast<int>(std::lround(expected[0]))) <= 2);
+        CHECK(std::abs(int{got[1]} - static_cast<int>(std::lround(expected[1]))) <= 2);
+        CHECK(std::abs(int{got[2]} - static_cast<int>(std::lround(expected[2]))) <= 2);
+        CHECK(got[3] == 255);
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("non-overlapping sprites never reorder across a reflection boundary") {
+    class PassTrackingDevice final : public render::RenderDevice {
+    public:
+        explicit PassTrackingDevice(std::unique_ptr<render::RenderDevice> inner)
+            : inner_(std::move(inner)) {}
+
+        render::TextureId main_target = render::TextureId::None;
+        std::vector<render::TextureId> main_pass_textures;
+        std::uint64_t main_pass_draws = 0;
+
+        [[nodiscard]] render::Backend backend() const override { return inner_->backend(); }
+        [[nodiscard]] bool supports(render::TextureFormat format) const override {
+            return inner_->supports(format);
+        }
+        slash::Result<render::TextureId>
+        create_texture(const render::TextureDesc& desc,
+                       std::span<const std::uint8_t> texels = {}) override {
+            return inner_->create_texture(desc, texels);
+        }
+        slash::Result<void> update_texture(render::TextureId texture,
+                                           std::span<const std::uint8_t> texels) override {
+            return inner_->update_texture(texture, texels);
+        }
+        slash::Result<void> update_texture_region(render::TextureId texture, std::uint32_t x,
+                                                  std::uint32_t y, std::uint32_t width,
+                                                  std::uint32_t height,
+                                                  std::span<const std::uint8_t> texels) override {
+            return inner_->update_texture_region(texture, x, y, width, height, texels);
+        }
+        void destroy_texture(render::TextureId texture) override {
+            inner_->destroy_texture(texture);
+        }
+        slash::Result<render::ShaderId>
+        create_shader(const render::CompiledShader& shader) override {
+            return inner_->create_shader(shader);
+        }
+        void destroy_shader(render::ShaderId shader) override { inner_->destroy_shader(shader); }
+        slash::Result<render::ParticlesId> create_particles(std::uint32_t amount,
+                                                            std::uint32_t trail) override {
+            return inner_->create_particles(amount, trail);
+        }
+        void destroy_particles(render::ParticlesId particles) override {
+            inner_->destroy_particles(particles);
+        }
+        slash::Result<void>
+        process_particle_chain(std::span<const render::ParticleRun> chain) override {
+            return inner_->process_particle_chain(chain);
+        }
+        slash::Result<void> draw_particles(render::ParticlesId particles, render::TextureId texture,
+                                           const render::ParticleDraw& look,
+                                           const render::Material& material) override {
+            return inner_->draw_particles(particles, texture, look, material);
+        }
+        slash::Result<std::vector<render::Particle>>
+        read_particles(render::ParticlesId particles) override {
+            return inner_->read_particles(particles);
+        }
+        slash::Result<render::MeshId>
+        create_mesh(std::span<const render::Vertex3D> vertices,
+                    std::span<const std::uint32_t> indices,
+                    std::span<const std::span<const std::uint32_t>> lods) override {
+            return inner_->create_mesh(vertices, indices, lods);
+        }
+        slash::Result<void> update_mesh(render::MeshId mesh,
+                                        std::span<const render::Vertex3D> vertices) override {
+            return inner_->update_mesh(mesh, vertices);
+        }
+        slash::Result<void> update_mesh_indices(render::MeshId mesh,
+                                                std::span<const std::uint32_t> indices) override {
+            return inner_->update_mesh_indices(mesh, indices);
+        }
+        void destroy_mesh(render::MeshId mesh) override { inner_->destroy_mesh(mesh); }
+        slash::Result<bool> begin_frame(const render::Frame& frame) override {
+            in_main_ = (frame.target == main_target);
+            return inner_->begin_frame(frame);
+        }
+        slash::Result<void> draw(render::TextureId texture,
+                                 std::span<const render::Vertex2D> vertices,
+                                 const render::Material& material) override {
+            if (in_main_) {
+                main_pass_textures.push_back(texture);
+                ++main_pass_draws;
+            }
+            return inner_->draw(texture, vertices, material);
+        }
+        slash::Result<void> draw_mesh(render::MeshId mesh, const render::Mat4& transform,
+                                      const render::Material3D& material, std::uint32_t layers,
+                                      render::ShadowCasting shadows,
+                                      const std::optional<render::Mat4>& previous,
+                                      std::uint32_t lod) override {
+            return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+        }
+        slash::Result<void> end_frame() override {
+            in_main_ = false;
+            return inner_->end_frame();
+        }
+        slash::Result<render::Image> read_texture(render::TextureId texture) override {
+            return inner_->read_texture(texture);
+        }
+        render::VsyncMode set_vsync(render::VsyncMode mode) override {
+            return inner_->set_vsync(mode);
+        }
+        [[nodiscard]] render::VsyncMode vsync() const override { return inner_->vsync(); }
+        [[nodiscard]] std::pair<std::uint32_t, std::uint32_t>
+        texture_size(render::TextureId texture) const override {
+            return inner_->texture_size(texture);
+        }
+        [[nodiscard]] render::Stats stats() const override { return inner_->stats(); }
+
+    private:
+        std::unique_ptr<render::RenderDevice> inner_;
+        bool in_main_ = false;
+    };
+
+    Scene scene;
+    scene.files.write("a.png", strip_png({{255, 0, 0, 255}}, 4));
+    scene.files.write("b.png", strip_png({{0, 255, 0, 255}}, 4));
+    scene.create("before_a", R"({"Transform2D": {"position": [2, 2]},
+        "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("before_b", R"({"Transform2D": {"position": [10, 2]},
+        "Sprite2D": {"texture": "b.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("mirror", R"({"Transform2D": {"position": [0, 8]},
+        "Reflection2D": {"size": [32, 16], "opacity": 1.0, "fade": 0.0}})");
+    scene.create("after_a", R"({"Transform2D": {"position": [18, 2]},
+        "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+
+    PassTrackingDevice device(render::create_software_device());
+    canvas::CanvasRenderer renderer(device, scene.assets);
+    auto target = device.create_texture(
+        {.width = 32, .height = 24, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    device.main_target = target.value();
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    options.width = 32.0F;
+    options.height = 24.0F;
+    options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    REQUIRE(device.main_pass_draws == 4);
+    REQUIRE(device.main_pass_textures.size() == 4);
+    CHECK(device.main_pass_textures[0] == device.main_pass_textures[3]);
+    CHECK(device.main_pass_textures[0] != device.main_pass_textures[1]);
+    CHECK(device.main_pass_textures[2] != device.main_pass_textures[0]);
+    CHECK(device.main_pass_textures[2] != device.main_pass_textures[1]);
+    auto img = device.read_texture(target.value());
+    REQUIRE(img.ok());
+    CHECK(pixel(img.value(), 4, 12) == Rgba{255, 0, 0, 255});
+    CHECK(pixel(img.value(), 12, 12) == Rgba{0, 255, 0, 255});
+    CHECK(pixel(img.value(), 20, 12) == Rgba{0, 0, 0, 255});
+    CHECK(pixel(img.value(), 20, 4) == Rgba{255, 0, 0, 255});
+    device.destroy_texture(target.value());
+}
+
+TEST_CASE("custom vertex shader sprites act as barriers during sprite coalescing") {
+    constexpr std::string_view kShiftShader = R"(
+void vertex() {
+    VERTEX.x += 12.0;
+}
+)";
+    constexpr std::string_view kShiftMaterial = R"({
+        "format": 1,
+        "shader": "shift.hlsl"
+    })";
+
+    const auto run_case = [&](bool shift_middle) {
+        Scene scene;
+        scene.files.write("red.png", strip_png({{255, 0, 0, 255}}, 8));
+        scene.files.write("blue.png", strip_png({{0, 0, 255, 255}}, 8));
+        scene.files.write("shift.hlsl", std::string(kShiftShader));
+        scene.files.write("shift.material.json", std::string(kShiftMaterial));
+        if (shift_middle) {
+            scene.create("first_red", R"({"Transform2D": {"position": [0, 4]},
+                "Sprite2D": {"texture": "red.png", "texture_filter": "nearest",
+                             "centered": false}})");
+            scene.create("shifted_blue", R"({"Transform2D": {"position": [12, 4]},
+                "Sprite2D": {"texture": "blue.png", "texture_filter": "nearest",
+                             "centered": false, "material": "shift.material.json"}})");
+            scene.create("last_red", R"({"Transform2D": {"position": [24, 4]},
+                "Sprite2D": {"texture": "red.png", "texture_filter": "nearest",
+                             "centered": false}})");
+        } else {
+            scene.create("first_red", R"({"Transform2D": {"position": [0, 4]},
+                "Sprite2D": {"texture": "red.png", "texture_filter": "nearest",
+                             "centered": false, "material": "shift.material.json"}})");
+            scene.create("mid_blue", R"({"Transform2D": {"position": [24, 4]},
+                "Sprite2D": {"texture": "blue.png", "texture_filter": "nearest",
+                             "centered": false}})");
+            scene.create("shifted_red", R"({"Transform2D": {"position": [12, 4]},
+                "Sprite2D": {"texture": "red.png", "texture_filter": "nearest",
+                             "centered": false, "material": "shift.material.json"}})");
+        }
+
+        for (auto& device : drawing_devices()) {
+            CAPTURE(shift_middle);
+            CAPTURE(render::backend_name(device->backend()));
+            canvas::CanvasRenderer renderer(*device, scene.assets);
+            auto target_fast = device->create_texture({.width = 40,
+                                                       .height = 16,
+                                                       .filter = render::Filter::Nearest,
+                                                       .render_target = true});
+            auto target_ref = device->create_texture({.width = 40,
+                                                      .height = 16,
+                                                      .filter = render::Filter::Nearest,
+                                                      .render_target = true});
+            REQUIRE(target_fast.ok());
+            REQUIRE(target_ref.ok());
+
+            canvas::CanvasOptions options;
+            options.target = target_fast.value();
+            options.width = 40.0F;
+            options.height = 16.0F;
+            options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            const std::uint64_t draws_before = device->stats().draws;
+            REQUIRE(renderer.draw(scene.world, options).ok());
+            CHECK(device->stats().draws - draws_before == 3);
+
+            canvas::FrameContents contents;
+            canvas::CanvasOptions ref_options = options;
+            ref_options.target = target_ref.value();
+            ref_options.contents = &contents;
+            REQUIRE(renderer.draw(scene.world, ref_options).ok());
+
+            auto fast_img = device->read_texture(target_fast.value());
+            auto ref_img = device->read_texture(target_ref.value());
+            REQUIRE(fast_img.ok());
+            REQUIRE(ref_img.ok());
+            CHECK(fast_img.value().pixels == ref_img.value().pixels);
+            CHECK(pixel(fast_img.value(), 27, 7) == Rgba{255, 0, 0, 255});
+
+            device->destroy_texture(target_fast.value());
+            device->destroy_texture(target_ref.value());
+        }
+    };
+
+    run_case(true);
+    run_case(false);
+}
+
+TEST_CASE("sheared view2d prevents subpixel sprite coalescing reordering") {
+    Scene scene;
+    render::Image green_img;
+    green_img.width = 8;
+    green_img.height = 16;
+    green_img.pixels.reserve(std::size_t{8} * 16 * 4);
+    for (std::uint32_t i = 0; i < 8 * 16; ++i) {
+        green_img.pixels.insert(green_img.pixels.end(), {0, 255, 0, 255});
+    }
+    auto green_png = render::encode_png(green_img);
+    REQUIRE(green_png.ok());
+    scene.files.write("red.png", strip_png({{255, 0, 0, 255}}, 8));
+    scene.files.write("green.png", green_png.value());
+    scene.create("first_red", R"({"Transform2D": {"position": [20, 0]},
+        "Sprite2D": {"texture": "red.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("mid_green", R"({"Transform2D": {"position": [0, 0]},
+        "Sprite2D": {"texture": "green.png", "texture_filter": "nearest", "centered": false}})");
+    scene.create("last_red", R"({"Transform2D": {"position": [8.0001, 0]},
+        "Sprite2D": {"texture": "red.png", "texture_filter": "nearest", "centered": false}})");
+
+    world::Affine2D shear;
+    shear.x = {1.0F, 0.0F};
+    shear.y = {0.0002F, 1.0F};
+    shear.origin = {0.5F, 0.0F};
+
+    for (auto& device : drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        canvas::CanvasRenderer renderer(*device, scene.assets);
+        auto target_fast = device->create_texture(
+            {.width = 32, .height = 32, .filter = render::Filter::Nearest, .render_target = true});
+        auto target_ref = device->create_texture(
+            {.width = 32, .height = 32, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target_fast.ok());
+        REQUIRE(target_ref.ok());
+
+        canvas::CanvasOptions options;
+        options.target = target_fast.value();
+        options.width = 32.0F;
+        options.height = 32.0F;
+        options.view2d = shear;
+        options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+        const std::uint64_t draws_before = device->stats().draws;
+        REQUIRE(renderer.draw(scene.world, options).ok());
+        CHECK(device->stats().draws - draws_before == 3);
+
+        canvas::FrameContents contents;
+        canvas::CanvasOptions ref_options = options;
+        ref_options.target = target_ref.value();
+        ref_options.contents = &contents;
+        REQUIRE(renderer.draw(scene.world, ref_options).ok());
+
+        auto fast_img = device->read_texture(target_fast.value());
+        auto ref_img = device->read_texture(target_ref.value());
+        REQUIRE(fast_img.ok());
+        REQUIRE(ref_img.ok());
+        CHECK(fast_img.value().pixels == ref_img.value().pixels);
+        CHECK(pixel(fast_img.value(), 8, 5) == Rgba{255, 0, 0, 255});
+
+        device->destroy_texture(target_fast.value());
+        device->destroy_texture(target_ref.value());
+    }
+}
+
+TEST_CASE("sprite coalescing uses true default projection and minimum mirror pass scale") {
+    const auto populate = [](Scene& scene, bool with_mirror) {
+        scene.files.write("a.png", strip_png({{255, 0, 0, 255}}, 4));
+        scene.files.write("b.png", strip_png({{0, 255, 0, 255}}, 4));
+        scene.create("a_first", R"({"Transform2D": {"position": [2, 2]},
+            "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+        scene.create("b_mid", R"({"Transform2D": {"position": [10, 2]},
+            "Sprite2D": {"texture": "b.png", "texture_filter": "nearest", "centered": false}})");
+        scene.create("a_last", R"({"Transform2D": {"position": [14.75, 2]},
+            "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+        if (with_mirror) {
+            scene.create("mirror", R"({"Transform2D": {"position": [0, 8]},
+                "Reflection2D": {"size": [32, 16], "opacity": 1.0, "fade": 0.0}})");
+        }
+    };
+
+    {
+        Scene scene;
+        populate(scene, true);
+        for (auto& device : drawing_devices()) {
+            CAPTURE(render::backend_name(device->backend()));
+            canvas::CanvasRenderer renderer(*device, scene.assets);
+            auto target_fast = device->create_texture({.width = 64,
+                                                       .height = 48,
+                                                       .filter = render::Filter::Nearest,
+                                                       .render_target = true});
+            auto target_ref = device->create_texture({.width = 64,
+                                                      .height = 48,
+                                                      .filter = render::Filter::Nearest,
+                                                      .render_target = true});
+            REQUIRE(target_fast.ok());
+            REQUIRE(target_ref.ok());
+
+            canvas::CanvasOptions options;
+            options.target = target_fast.value();
+            options.width = 32.0F;
+            options.height = 24.0F;
+            options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            const std::uint64_t draws_before = device->stats().draws;
+            REQUIRE(renderer.draw(scene.world, options).ok());
+            CHECK(device->stats().draws - draws_before == 7);
+
+            canvas::FrameContents contents;
+            canvas::CanvasOptions ref_options = options;
+            ref_options.target = target_ref.value();
+            ref_options.contents = &contents;
+            REQUIRE(renderer.draw(scene.world, ref_options).ok());
+
+            auto fast_img = device->read_texture(target_fast.value());
+            auto ref_img = device->read_texture(target_ref.value());
+            REQUIRE(fast_img.ok());
+            REQUIRE(ref_img.ok());
+            CHECK(fast_img.value().pixels == ref_img.value().pixels);
+
+            device->destroy_texture(target_fast.value());
+            device->destroy_texture(target_ref.value());
+        }
+    }
+
+    {
+        Scene scene;
+        populate(scene, false);
+        for (auto& device : drawing_devices()) {
+            CAPTURE(render::backend_name(device->backend()));
+            canvas::CanvasRenderer renderer(*device, scene.assets);
+            auto target_fast = device->create_texture({.width = 32,
+                                                       .height = 24,
+                                                       .filter = render::Filter::Nearest,
+                                                       .render_target = true});
+            auto target_ref = device->create_texture({.width = 32,
+                                                      .height = 24,
+                                                      .filter = render::Filter::Nearest,
+                                                      .render_target = true});
+            REQUIRE(target_fast.ok());
+            REQUIRE(target_ref.ok());
+
+            canvas::CanvasOptions options;
+            options.target = target_fast.value();
+            options.pixel_width = 16;
+            options.pixel_height = 12;
+            options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+            const std::uint64_t draws_before = device->stats().draws;
+            REQUIRE(renderer.draw(scene.world, options).ok());
+            CHECK(device->stats().draws - draws_before == 3);
+
+            canvas::FrameContents contents;
+            canvas::CanvasOptions ref_options = options;
+            ref_options.target = target_ref.value();
+            ref_options.contents = &contents;
+            REQUIRE(renderer.draw(scene.world, ref_options).ok());
+
+            auto fast_img = device->read_texture(target_fast.value());
+            auto ref_img = device->read_texture(target_ref.value());
+            REQUIRE(fast_img.ok());
+            REQUIRE(ref_img.ok());
+            CHECK(fast_img.value().pixels == ref_img.value().pixels);
+
+            device->destroy_texture(target_fast.value());
+            device->destroy_texture(target_ref.value());
+        }
+    }
+
+    {
+        class FinalPassOrderDevice : public render::RenderDevice {
+        public:
+            explicit FinalPassOrderDevice(std::unique_ptr<render::RenderDevice> inner)
+                : inner_(std::move(inner)) {}
+            render::TextureId final_target = render::TextureId::None;
+            std::vector<render::TextureId> final_textures;
+            [[nodiscard]] render::Backend backend() const override { return inner_->backend(); }
+            [[nodiscard]] bool supports(render::TextureFormat format) const override {
+                return inner_->supports(format);
+            }
+            slash::Result<render::TextureId>
+            create_texture(const render::TextureDesc& desc,
+                           std::span<const std::uint8_t> texels = {}) override {
+                return inner_->create_texture(desc, texels);
+            }
+            slash::Result<void> update_texture(render::TextureId texture,
+                                               std::span<const std::uint8_t> texels) override {
+                return inner_->update_texture(texture, texels);
+            }
+            slash::Result<void>
+            update_texture_region(render::TextureId texture, std::uint32_t x, std::uint32_t y,
+                                  std::uint32_t width, std::uint32_t height,
+                                  std::span<const std::uint8_t> texels) override {
+                return inner_->update_texture_region(texture, x, y, width, height, texels);
+            }
+            void destroy_texture(render::TextureId texture) override {
+                inner_->destroy_texture(texture);
+            }
+            slash::Result<render::ShaderId>
+            create_shader(const render::CompiledShader& shader) override {
+                return inner_->create_shader(shader);
+            }
+            void destroy_shader(render::ShaderId shader) override {
+                inner_->destroy_shader(shader);
+            }
+            slash::Result<render::ParticlesId> create_particles(std::uint32_t amount,
+                                                                std::uint32_t trail) override {
+                return inner_->create_particles(amount, trail);
+            }
+            void destroy_particles(render::ParticlesId particles) override {
+                inner_->destroy_particles(particles);
+            }
+            slash::Result<void>
+            process_particle_chain(std::span<const render::ParticleRun> chain) override {
+                return inner_->process_particle_chain(chain);
+            }
+            slash::Result<void> draw_particles(render::ParticlesId particles,
+                                               render::TextureId texture,
+                                               const render::ParticleDraw& look,
+                                               const render::Material& material) override {
+                return inner_->draw_particles(particles, texture, look, material);
+            }
+            slash::Result<std::vector<render::Particle>>
+            read_particles(render::ParticlesId particles) override {
+                return inner_->read_particles(particles);
+            }
+            slash::Result<render::MeshId>
+            create_mesh(std::span<const render::Vertex3D> vertices,
+                        std::span<const std::uint32_t> indices,
+                        std::span<const std::span<const std::uint32_t>> lods) override {
+                return inner_->create_mesh(vertices, indices, lods);
+            }
+            slash::Result<void> update_mesh(render::MeshId mesh,
+                                            std::span<const render::Vertex3D> vertices) override {
+                return inner_->update_mesh(mesh, vertices);
+            }
+            slash::Result<void>
+            update_mesh_indices(render::MeshId mesh,
+                                std::span<const std::uint32_t> indices) override {
+                return inner_->update_mesh_indices(mesh, indices);
+            }
+            void destroy_mesh(render::MeshId mesh) override { inner_->destroy_mesh(mesh); }
+            slash::Result<bool> begin_frame(const render::Frame& frame) override {
+                in_final_ = frame.target == final_target;
+                if (in_final_) {
+                    final_textures.clear();
+                }
+                return inner_->begin_frame(frame);
+            }
+            slash::Result<void> draw(render::TextureId texture,
+                                     std::span<const render::Vertex2D> vertices,
+                                     const render::Material& material) override {
+                if (in_final_) {
+                    final_textures.push_back(texture);
+                }
+                return inner_->draw(texture, vertices, material);
+            }
+            slash::Result<void> draw_mesh(render::MeshId mesh, const render::Mat4& transform,
+                                          const render::Material3D& material, std::uint32_t layers,
+                                          render::ShadowCasting shadows,
+                                          const std::optional<render::Mat4>& previous,
+                                          std::uint32_t lod) override {
+                return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+            }
+            slash::Result<void> end_frame() override {
+                in_final_ = false;
+                return inner_->end_frame();
+            }
+            slash::Result<render::Image> read_texture(render::TextureId texture) override {
+                return inner_->read_texture(texture);
+            }
+            render::VsyncMode set_vsync(render::VsyncMode mode) override {
+                return inner_->set_vsync(mode);
+            }
+            [[nodiscard]] render::VsyncMode vsync() const override { return inner_->vsync(); }
+            [[nodiscard]] std::pair<std::uint32_t, std::uint32_t>
+            texture_size(render::TextureId texture) const override {
+                return inner_->texture_size(texture);
+            }
+            [[nodiscard]] render::Stats stats() const override { return inner_->stats(); }
+
+        private:
+            std::unique_ptr<render::RenderDevice> inner_;
+            bool in_final_ = false;
+        };
+
+        Scene scene;
+        scene.files.write("a.png", strip_png({{255, 0, 0, 255}}, 4));
+        scene.files.write("b.png", strip_png({{0, 255, 0, 255}}, 4));
+        scene.create("a1", R"({"Transform2D": {"position": [2, 2]},
+            "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+        scene.create("b1", R"({"Transform2D": {"position": [10, 2]},
+            "Sprite2D": {"texture": "b.png", "texture_filter": "nearest", "centered": false}})");
+        scene.create("a2", R"({"Transform2D": {"position": [15.75, 2]},
+            "Sprite2D": {"texture": "a.png", "texture_filter": "nearest", "centered": false}})");
+        scene.create("front", R"({"ScreenLayer": {"layer": 1, "children": ["a1", "b1", "a2"]}})");
+        scene.create("lens", R"({"Transform2D": {"position": [1, 1]},
+            "ScreenDistortion2D": {"mode": "lens", "radius": 1, "strength": 1}})");
+
+        FinalPassOrderDevice device(render::create_software_device());
+        canvas::CanvasRenderer renderer(device, scene.assets);
+        auto target_fast = device.create_texture(
+            {.width = 32, .height = 24, .filter = render::Filter::Nearest, .render_target = true});
+        auto target_ref = device.create_texture(
+            {.width = 32, .height = 24, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target_fast.ok());
+        REQUIRE(target_ref.ok());
+
+        device.final_target = target_fast.value();
+        canvas::CanvasOptions options;
+        options.target = target_fast.value();
+        options.pixel_width = 64;
+        options.pixel_height = 24;
+        options.clear = {0.0F, 0.0F, 0.0F, 1.0F};
+        REQUIRE(renderer.draw(scene.world, options).ok());
+        REQUIRE(device.final_textures.size() == 4);
+        CHECK(device.final_textures[1] == device.final_textures[3]);
+        CHECK(device.final_textures[1] != device.final_textures[2]);
+
+        canvas::FrameContents contents;
+        canvas::CanvasOptions ref_options = options;
+        ref_options.target = target_ref.value();
+        ref_options.contents = &contents;
+        REQUIRE(renderer.draw(scene.world, ref_options).ok());
+        auto fast_img = device.read_texture(target_fast.value());
+        auto ref_img = device.read_texture(target_ref.value());
+        REQUIRE(fast_img.ok());
+        REQUIRE(ref_img.ok());
+        CHECK(fast_img.value().pixels == ref_img.value().pixels);
+
+        device.destroy_texture(target_fast.value());
+        device.destroy_texture(target_ref.value());
+    }
 }
