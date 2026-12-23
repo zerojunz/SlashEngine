@@ -89,6 +89,7 @@ struct PlayerQueue {
     std::size_t error_frame = kNoFrame;
     std::string last_error;
     std::size_t failed_target_frame = kNoFrame;
+    std::string failed_target_error;
     std::size_t retry_frame = kNoFrame;
     std::uint8_t retry_count = 0;
     static constexpr std::uint8_t kMaxFrameErrorRetries = 2;
@@ -166,8 +167,8 @@ struct PlayerQueue {
         const bool cold_wrap_keep = !file_changed && !is_seek && !backward_jump && is_wrap &&
                                     active_play && has_target_time && cold_no_frames;
         const bool in_flight_frame_keep =
-            !file_changed && !explicit_discontinuity && active_play && !has_target_time &&
-            in_flight && !in_flight_resolving_time && in_flight_seek_gen == seek_gen;
+            !file_changed && !explicit_discontinuity && !has_target_time && in_flight &&
+            !in_flight_resolving_time && in_flight_seek_gen == seek_gen;
         bool wake = false;
         if (forward_advance || cold_wrap_keep) {
             target_seconds = next_seconds;
@@ -197,6 +198,7 @@ struct PlayerQueue {
             last_error.clear();
             if (file_changed || explicit_discontinuity) {
                 failed_target_frame = kNoFrame;
+                failed_target_error.clear();
                 retry_frame = kNoFrame;
                 retry_count = 0;
             }
@@ -234,11 +236,13 @@ struct PlayerQueue {
             error_frame = kNoFrame;
             last_error.clear();
             failed_target_frame = kNoFrame;
+            failed_target_error.clear();
             retry_frame = kNoFrame;
             retry_count = 0;
             wake = true;
         } else if (discontinuity) {
             failed_target_frame = kNoFrame;
+            failed_target_error.clear();
             retry_frame = kNoFrame;
             retry_count = 0;
             const bool already_ready_in_ring =
@@ -303,6 +307,7 @@ struct PlayerQueue {
                     retry_count = 1;
                 }
                 failed_target_frame = kNoFrame;
+                failed_target_error.clear();
                 ++seek_gen;
                 cancel_gen.fetch_add(1, std::memory_order_release);
                 target_frame = target;
@@ -322,6 +327,7 @@ struct PlayerQueue {
                 if (target != target_frame || was_time_job) {
                     if (target != target_frame) {
                         failed_target_frame = kNoFrame;
+                        failed_target_error.clear();
                         retry_frame = kNoFrame;
                         retry_count = 0;
                     }
@@ -329,9 +335,12 @@ struct PlayerQueue {
                     wake = true;
                 }
             } else if (target != target_frame || was_time_job) {
-                failed_target_frame = kNoFrame;
-                retry_frame = kNoFrame;
-                retry_count = 0;
+                if (target != target_frame) {
+                    failed_target_frame = kNoFrame;
+                    failed_target_error.clear();
+                    retry_frame = kNoFrame;
+                    retry_count = 0;
+                }
                 ++seek_gen;
                 cancel_gen.fetch_add(1, std::memory_order_release);
                 target_frame = target;
@@ -506,6 +515,7 @@ public:
                         if (!slot.error.empty()) {
                             error = slot.error;
                             q->failed_target_frame = target;
+                            q->failed_target_error = slot.error;
                             q->pop_head_locked();
                             freed = true;
                             return TakeStatus::Error;
@@ -515,10 +525,17 @@ public:
                         error.clear();
                         if (q->failed_target_frame == target) {
                             q->failed_target_frame = kNoFrame;
+                            q->failed_target_error.clear();
                         }
                         q->pop_head_locked();
                         freed = true;
                         return TakeStatus::Ready;
+                    }
+                    if (q->failed_target_frame == target && !q->failed_target_error.empty() &&
+                        q->retry_frame == target &&
+                        q->retry_count >= PlayerQueue::kMaxFrameErrorRetries) {
+                        error = q->failed_target_error;
+                        return TakeStatus::Error;
                     }
                 }
                 return TakeStatus::Pending;
@@ -564,6 +581,7 @@ public:
                     if (!slot.error.empty()) {
                         error = slot.error;
                         q->failed_target_frame = target;
+                        q->failed_target_error = slot.error;
                         q->pop_head_locked();
                         freed = true;
                         return TakeStatus::Error;
@@ -572,6 +590,7 @@ public:
                     error.clear();
                     if (q->failed_target_frame == target) {
                         q->failed_target_frame = kNoFrame;
+                        q->failed_target_error.clear();
                     }
                     q->pop_head_locked();
                     freed = true;
@@ -580,6 +599,13 @@ public:
                 if (q->error_frame == target && !q->last_error.empty()) {
                     error = q->last_error;
                     q->failed_target_frame = target;
+                    q->failed_target_error = q->last_error;
+                    return TakeStatus::Error;
+                }
+                if (q->failed_target_frame == target && !q->failed_target_error.empty() &&
+                    q->retry_frame == target &&
+                    q->retry_count >= PlayerQueue::kMaxFrameErrorRetries) {
+                    error = q->failed_target_error;
                     return TakeStatus::Error;
                 }
                 return TakeStatus::Pending;
@@ -915,8 +941,10 @@ private:
                                 q->retry_count = 1;
                             }
                             q->failed_target_frame = kNoFrame;
+                            q->failed_target_error.clear();
                         } else if (frame != q->retry_frame) {
                             q->failed_target_frame = kNoFrame;
+                            q->failed_target_error.clear();
                             q->retry_frame = kNoFrame;
                             q->retry_count = 0;
                         }
@@ -975,6 +1003,11 @@ private:
                         if (!error.empty()) {
                             q->error_frame = frame;
                             q->last_error = error;
+                            if (frame == q->target_frame || (q->resolved_time_gen == seek_gen &&
+                                                             q->resolved_target_frame == frame)) {
+                                q->failed_target_frame = frame;
+                                q->failed_target_error = error;
+                            }
                         }
                         if (q->count < kDecodeRingCapacity) {
                             const std::size_t tail = (q->head + q->count) % kDecodeRingCapacity;
@@ -985,6 +1018,10 @@ private:
                             slot.error = std::move(error);
                             if (slot.error.empty()) {
                                 std::swap(slot.image, scratch);
+                                if (q->failed_target_frame == frame) {
+                                    q->failed_target_frame = kNoFrame;
+                                    q->failed_target_error.clear();
+                                }
                                 if (q->retry_frame == frame) {
                                     q->retry_frame = kNoFrame;
                                     q->retry_count = 0;
