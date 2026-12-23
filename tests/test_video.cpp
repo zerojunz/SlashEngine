@@ -2473,6 +2473,8 @@ TEST_CASE("video: advancing clock with looping completes cold Matroska scan with
         bool saw_image_after_wrap = false;
         double prev_pos = 0.0;
         std::size_t frame_after_wrap = 0;
+        std::uint64_t version_at_wrap = 0;
+        std::uint64_t version_after_wrap = 0;
 
         for (int tick = 0; tick < 350; ++tick) {
             world.step(0.020);
@@ -2487,12 +2489,15 @@ TEST_CASE("video: advancing clock with looping completes cold Matroska scan with
             if (sa.image != nullptr && slow_first_tick < 0) {
                 slow_first_tick = tick;
             }
-            if (slow_first_tick >= 0 && cur_pos < prev_pos) {
+            if (slow_first_tick >= 0 && !saw_wrap_after_image && cur_pos < prev_pos) {
                 saw_wrap_after_image = true;
+                version_at_wrap = sa.version;
             }
-            if (saw_wrap_after_image && sa.image != nullptr && cur_pos >= 0.15) {
+            if (saw_wrap_after_image && sa.image != nullptr && cur_pos >= 0.15 && cur_pos < 0.85 &&
+                sa.version > version_at_wrap && sa.frame >= 1 && sa.frame < 9) {
                 saw_image_after_wrap = true;
                 frame_after_wrap = sa.frame;
+                version_after_wrap = sa.version;
             }
             prev_pos = cur_pos;
 
@@ -2518,7 +2523,9 @@ TEST_CASE("video: advancing clock with looping completes cold Matroska scan with
         }
         CHECK(saw_wrap_after_image);
         CHECK(saw_image_after_wrap);
+        CHECK(version_after_wrap > version_at_wrap);
         CHECK(frame_after_wrap >= 1);
+        CHECK(frame_after_wrap < 9);
         if (with_fast_player) {
             CHECK(fast_first_tick >= 0);
             CHECK(fast_first_tick < 20);
@@ -2528,6 +2535,132 @@ TEST_CASE("video: advancing clock with looping completes cold Matroska scan with
 
     run_case(false, 100);
     run_case(true, 60);
+}
+
+TEST_CASE("video: cached discontinuity cancels obsolete distant scan promptly (C1)") {
+    const auto f0 = video::encode_frame(video::to_yuv420(solid_img({255, 0, 0})));
+    REQUIRE(f0);
+    const EbmlBytes tracks = ebml_av1_track(1, 32, 16);
+
+    std::vector<EbmlBytes> items;
+    items.reserve(384);
+    for (int i = 0; i < 192; ++i) {
+        items.push_back(ebml_block(1, static_cast<std::int16_t>(i * 10), 0x80, f0.value()));
+        items.push_back(ebml_elem(0xEC, EbmlBytes(256, 0x00)));
+    }
+    const EbmlBytes padded_mkv = ebml_cued_file(tracks, 1920.0, {{0, ebml_cluster(0, items)}});
+
+    enum class DiscontinuityMode : std::uint8_t { ExplicitSeek, LoopWrap, AudioClockBackward };
+    auto run_mode = [&](DiscontinuityMode mode) {
+        auto opens = std::make_shared<std::atomic<int>>(0);
+        const auto scan_stats = std::make_shared<ReadStats>();
+        scan_stats->delay_ms.store(2, std::memory_order_relaxed);
+        auto clock_pos = std::make_shared<std::atomic<double>>(1.85);
+
+        asset::FileSource custom_src;
+        custom_src.open =
+            [padded_mkv, opens,
+             scan_stats](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
+            if (path == "long_scan.mkv") {
+                const int open_num = opens->fetch_add(1, std::memory_order_relaxed) + 1;
+                if (open_num == 2) {
+                    return make_counting_stream(padded_mkv, scan_stats);
+                }
+                return make_counting_stream(padded_mkv, nullptr);
+            }
+            return make_error(ErrorCode::NotFound, "missing");
+        };
+        custom_src.read = [](std::string_view) -> Result<std::string> {
+            return make_error(ErrorCode::NotFound, "stream only");
+        };
+        custom_src.stamp = [](std::string_view) -> std::optional<asset::FileStamp> {
+            return std::nullopt;
+        };
+
+        world::ComponentRegistry registry;
+        world::register_builtin_components(registry);
+        asset::Assets assets(std::move(custom_src));
+        world::World world(registry);
+        video::install(world, assets);
+        video::set_real_time(world, true);
+        if (mode == DiscontinuityMode::AudioClockBackward) {
+            video::set_audio_clock(world, [clock_pos](const video::AudioClockQuery&) {
+                return video::AudioClock{.position = clock_pos->load(std::memory_order_acquire),
+                                         .active = true,
+                                         .paused = false,
+                                         .live = true,
+                                         .hold = false};
+            });
+        }
+
+        const auto e = world.create("tv");
+        REQUIRE(e);
+        auto& v = world.ecs().emplace<world::Video>(e.value());
+        v.stream = "long_scan.mkv";
+        v.autoplay = false;
+        v.playing = true;
+        v.loop = true;
+        v.stream_position = 1.85;
+
+        bool saw_first_batch = false;
+        const auto wait_batch_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < wait_batch_deadline) {
+            world.step(0.0);
+            const auto p = video::playing(world, "tv");
+            if (p.file && p.file->try_frame_at_cached(0.0).has_value()) {
+                saw_first_batch = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(saw_first_batch);
+        const auto before_playing = video::playing(world, "tv");
+        REQUIRE(before_playing.file != nullptr);
+        REQUIRE_FALSE(before_playing.file->try_frame_at_cached(1.85).has_value());
+        const video::Shown before_shown = video::shown(world, "tv");
+        const std::uint64_t version_before = before_shown.version;
+
+        const auto change_at = std::chrono::steady_clock::now();
+        if (mode == DiscontinuityMode::ExplicitSeek) {
+            world.ecs().get<world::Video>(e.value()).stream_position = 0.0;
+            world.step(0.0);
+        } else if (mode == DiscontinuityMode::LoopWrap) {
+            world.step(0.10);
+        } else {
+            clock_pos->store(0.0, std::memory_order_release);
+            world.step(0.0);
+        }
+
+        bool presented = false;
+        const auto present_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (std::chrono::steady_clock::now() < present_deadline) {
+            const video::Shown s = video::shown(world, "tv");
+            if (s.image != nullptr && s.version > version_before) {
+                presented = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            world.step(0.0);
+        }
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - change_at)
+                                    .count();
+        const video::Shown after_shown = video::shown(world, "tv");
+        const auto after_playing = video::playing(world, "tv");
+        CHECK(presented);
+        CHECK(elapsed_ms < 100);
+        CHECK(after_shown.frame == 0);
+        CHECK(after_shown.version > version_before);
+        CHECK(after_playing.file != nullptr);
+        if (after_playing.file) {
+            CHECK_FALSE(after_playing.file->try_frame_at_cached(1.85).has_value());
+        }
+        video::set_real_time(world, false);
+    };
+
+    run_mode(DiscontinuityMode::ExplicitSeek);
+    run_mode(DiscontinuityMode::LoopWrap);
+    run_mode(DiscontinuityMode::AudioClockBackward);
 }
 
 TEST_CASE("video: concurrent scanner wakes waiters on batch publish and prompt cancel (C1)") {
@@ -2543,17 +2676,31 @@ TEST_CASE("video: concurrent scanner wakes waiters on batch publish and prompt c
     }
     const EbmlBytes padded_mkv = ebml_cued_file(tracks, 1920.0, {{0, ebml_cluster(0, items)}});
 
+    struct JoinGuard {
+        std::thread& t;
+        ~JoinGuard() {
+            if (t.joinable()) {
+                t.join();
+            }
+        }
+    };
+
     {
         const auto stats = std::make_shared<ReadStats>();
         stats->delay_ms.store(2, std::memory_order_relaxed);
         const video::VideoFile streamed =
             make_counted_stream_file(padded_mkv, "padded_cancel.mkv", stats);
+        const std::uint64_t probe_reads = stats->read_calls.load(std::memory_order_relaxed);
 
         std::size_t scanned_total = 0;
         std::thread scanner([&] { scanned_total = streamed.total_frames(); });
-        while (stats->read_calls.load(std::memory_order_relaxed) < 4) {
-            std::this_thread::yield();
+        const JoinGuard scanner_guard{scanner};
+        const auto setup_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (stats->read_calls.load(std::memory_order_relaxed) < probe_reads + 4 &&
+               std::chrono::steady_clock::now() < setup_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        REQUIRE(stats->read_calls.load(std::memory_order_relaxed) >= probe_reads + 4);
 
         std::atomic<std::uint64_t> cancel_gen{0};
         const video::DecodeCancel cancel{.generation = &cancel_gen, .expected = 0};
@@ -2566,6 +2713,7 @@ TEST_CASE("video: concurrent scanner wakes waiters on batch publish and prompt c
             waiter_res = dec.decode(streamed, 1, img, cancel);
             waiter_done_at = std::chrono::steady_clock::now();
         });
+        const JoinGuard waiter_guard{waiter};
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
         cancel_at = std::chrono::steady_clock::now();
         cancel_gen.fetch_add(1, std::memory_order_release);
@@ -2588,6 +2736,7 @@ TEST_CASE("video: concurrent scanner wakes waiters on batch publish and prompt c
         stats->delay_ms.store(2, std::memory_order_relaxed);
         const video::VideoFile streamed =
             make_counted_stream_file(padded_mkv, "padded_batch.mkv", stats);
+        const std::uint64_t probe_reads = stats->read_calls.load(std::memory_order_relaxed);
 
         std::atomic<bool> total_done{false};
         std::size_t scanned_total = 0;
@@ -2595,16 +2744,24 @@ TEST_CASE("video: concurrent scanner wakes waiters on batch publish and prompt c
             scanned_total = streamed.total_frames();
             total_done.store(true, std::memory_order_release);
         });
-        while (stats->read_calls.load(std::memory_order_relaxed) < 4) {
-            std::this_thread::yield();
+        const JoinGuard scanner_guard{scanner};
+        const auto setup_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (stats->read_calls.load(std::memory_order_relaxed) < probe_reads + 4 &&
+               std::chrono::steady_clock::now() < setup_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        REQUIRE(stats->read_calls.load(std::memory_order_relaxed) >= probe_reads + 4);
 
         video::Decoder dec;
         render::Image img;
         const auto waiter_res = dec.decode(streamed, 1, img);
         const bool finished_before_total = !total_done.load(std::memory_order_acquire);
+        const bool covered_first_batch = streamed.try_frame_at_cached(0.62).has_value();
+        const bool uncovered_next_batch = !streamed.try_frame_at_cached(0.64).has_value();
         CHECK(waiter_res);
         CHECK(finished_before_total);
+        CHECK(covered_first_batch);
+        CHECK(uncovered_next_batch);
         scanner.join();
         CHECK(scanned_total == 192);
     }
