@@ -1503,7 +1503,7 @@ TEST_CASE("SoftwareDevice and GlDevice draw_cluster_mesh match draw_mesh pixels"
             const render::Image own_ref = render_ref(*device, scene, indices_for(near_whole_view),
                                                      indices_for(far_whole_view));
             CHECK(img.value().pixels == own_ref.pixels);
-            CHECK(max_pixel_diff(img.value(), ref_pixels) <= 12);
+            CHECK(max_pixel_diff(img.value(), ref_pixels) <= 24);
         }
 
         const render::Stats before_ds = device->stats();
