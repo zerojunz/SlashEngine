@@ -3836,3 +3836,36 @@ TEST_CASE("scene3d virtualized models match unculled pixels under HZB occlusion 
     }
     CHECK(saw_software);
 }
+
+TEST_CASE("scene3d Renderer advances HZB origin revision across floating-origin boundaries") {
+    namespace render = slash::render;
+    auto components = std::make_shared<slash::world::ComponentRegistry>();
+    slash::world::register_builtin_components(*components);
+    slash::world::World world(*components);
+
+    const entt::entity cam = world.create("camera").value();
+    auto& cam_tf = world.ecs().emplace<slash::world::Transform3D>(cam);
+    cam_tf.position = {slash::real_t{511}, slash::real_t{0}, slash::real_t{0}};
+    world.ecs().emplace<slash::world::Camera3D>(cam);
+
+    auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    slash::scene3d::Renderer renderer(*device, {});
+
+    const std::array<slash::real_t, 5> xs{slash::real_t{511}, slash::real_t{511},
+                                          slash::real_t{513}, slash::real_t{513},
+                                          slash::real_t{511}};
+    std::vector<std::uint64_t> revs;
+    for (const slash::real_t x : xs) {
+        world.ecs().get<slash::world::Transform3D>(cam).position.x = x;
+        auto prepared =
+            renderer.prepare(world, 65.0F, 49.0F, 1.0, render::Color{0.0F, 0.0F, 0.0F, 1.0F});
+        REQUIRE(prepared.has_value());
+        revs.push_back(prepared->scene.hzb_origin_revision);
+    }
+    if constexpr (std::is_same_v<slash::real_t, double>) {
+        CHECK(revs == std::vector<std::uint64_t>{0U, 0U, 1U, 1U, 2U});
+    } else {
+        CHECK(revs == std::vector<std::uint64_t>{0U, 0U, 0U, 0U, 0U});
+    }
+}

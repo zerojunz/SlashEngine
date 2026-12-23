@@ -2090,6 +2090,108 @@ TEST_CASE("HZB history resets cleanly on floating-origin rebase") {
     const render::Mat4 back_model = translation_mat(0.0F, 0.0F, -6.0F);
     const std::size_t center = ((std::size_t{24} * kW) + 32U) * 4U;
 
+    {
+        auto soft = render::create_software_device();
+        REQUIRE(soft != nullptr);
+        auto wall = soft->create_mesh(QuadClusterMesh(4.0F, 4.0F).vertices,
+                                      QuadClusterMesh(4.0F, 4.0F).indices);
+        auto back = soft->create_cluster_mesh(back_src.desc());
+        REQUIRE(wall.ok());
+        REQUIRE(back.ok());
+        const render::TextureId target_a = make_target(*soft, kW, kH);
+        const render::TextureId target_b = make_target(*soft, kW, kH);
+
+        const auto run_stat = [&](render::TextureId target, std::uint64_t rev) {
+            const auto before = soft->stats();
+            render::Scene3D scene = base_scene();
+            scene.hzb_origin_revision = rev;
+            (void)render_hzb_frame(*soft, target, scene, wall.value(), wall_model, back.value(),
+                                   back_model, back_model, back_mat, default_view(kH, true));
+            const auto after = soft->stats();
+            return std::pair{after.clusters_drawn - before.clusters_drawn,
+                             after.clusters_culled - before.clusters_culled};
+        };
+        const auto [a1_drawn, a1_culled] = run_stat(target_a, 0U);
+        CHECK(a1_drawn == 1U);
+        CHECK(a1_culled == 0U);
+        const auto [a2_drawn, a2_culled] = run_stat(target_a, 0U);
+        CHECK(a2_drawn == 0U);
+        CHECK(a2_culled == 1U);
+        const auto [b1_drawn, b1_culled] = run_stat(target_b, 1U);
+        CHECK(b1_drawn == 1U);
+        CHECK(b1_culled == 0U);
+        const auto [a3_drawn, a3_culled] = run_stat(target_a, 1U);
+        CHECK(a3_drawn == 1U);
+        CHECK(a3_culled == 0U);
+        const auto [a4_drawn, a4_culled] = run_stat(target_a, 1U);
+        CHECK(a4_drawn == 0U);
+        CHECK(a4_culled == 1U);
+
+        soft->destroy_texture(target_a);
+        soft->destroy_texture(target_b);
+        soft->destroy_cluster_mesh(back.value());
+        soft->destroy_mesh(wall.value());
+    }
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto wall = device->create_mesh(QuadClusterMesh(4.0F, 4.0F).vertices,
+                                        QuadClusterMesh(4.0F, 4.0F).indices);
+        auto back = device->create_cluster_mesh(back_src.desc());
+        REQUIRE(wall.ok());
+        REQUIRE(back.ok());
+
+        const render::TextureId t_hzb_a = make_target(*device, kW, kH);
+        const render::TextureId t_hzb_b = make_target(*device, kW, kH);
+        const render::TextureId t_ref_a = make_target(*device, kW, kH);
+        render::Scene3D scene = base_scene();
+        (void)render_hzb_frame(*device, t_hzb_a, scene, wall.value(), wall_model, back.value(),
+                               back_model, back_model, back_mat, default_view(kH, true));
+        (void)render_hzb_frame(*device, t_hzb_a, scene, wall.value(), wall_model, back.value(),
+                               back_model, back_model, back_mat, default_view(kH, true));
+        (void)render_hzb_frame(*device, t_ref_a, scene, wall.value(), wall_model, back.value(),
+                               back_model, back_model, back_mat, default_view(kH, false));
+
+        render::Scene3D rebase_scene = scene;
+        rebase_scene.hzb_origin_revision = 1U;
+        (void)render_hzb_frame(*device, t_hzb_b, rebase_scene, wall.value(), wall_model,
+                               back.value(), back_model, back_model, back_mat,
+                               default_view(kH, true));
+
+        const render::Image img_hzb =
+            render_hzb_frame(*device, t_hzb_a, rebase_scene, wall.value(), wall_moved, back.value(),
+                             back_model, back_model, back_mat, default_view(kH, true));
+        const render::Image img_ref =
+            render_hzb_frame(*device, t_ref_a, rebase_scene, wall.value(), wall_moved, back.value(),
+                             back_model, back_model, back_mat, default_view(kH, false));
+        CHECK(img_hzb.pixels[center + 1U] > 100U);
+        CHECK(pixel_diffs_within(img_hzb, img_ref, 0) == 0U);
+
+        const render::Image img_hzb_after =
+            render_hzb_frame(*device, t_hzb_a, rebase_scene, wall.value(), wall_model, back.value(),
+                             back_model, back_model, back_mat, default_view(kH, true));
+        const render::Image img_ref_after =
+            render_hzb_frame(*device, t_ref_a, rebase_scene, wall.value(), wall_model, back.value(),
+                             back_model, back_model, back_mat, default_view(kH, false));
+        CHECK(pixel_diffs_within(img_hzb_after, img_ref_after, 0) == 0U);
+
+        device->destroy_texture(t_hzb_a);
+        device->destroy_texture(t_hzb_b);
+        device->destroy_texture(t_ref_a);
+        device->destroy_cluster_mesh(back.value());
+        device->destroy_mesh(wall.value());
+    }
+}
+
+TEST_CASE("HZB history invalidates across FSR2 render-scale growth and return") {
+    constexpr std::uint32_t kW = 160U;
+    constexpr std::uint32_t kH = 120U;
+    const QuadClusterMesh back_src(0.8F, 0.8F);
+    const render::Material3D back_mat = solid_material({0.1F, 0.9F, 0.2F, 1.0F});
+    const render::Mat4 wall_model = translation_mat(0.0F, 0.0F, -2.0F);
+    const render::Mat4 wall_moved = translation_mat(10.0F, 0.0F, -2.0F);
+    const render::Mat4 back_model = translation_mat(0.0F, 0.0F, -6.0F);
+
     for (auto& device : slash::test::drawing_devices()) {
         CAPTURE(render::backend_name(device->backend()));
         auto wall = device->create_mesh(QuadClusterMesh(4.0F, 4.0F).vertices,
@@ -2100,22 +2202,47 @@ TEST_CASE("HZB history resets cleanly on floating-origin rebase") {
 
         const render::TextureId t_hzb = make_target(*device, kW, kH);
         const render::TextureId t_ref = make_target(*device, kW, kH);
-        render::Scene3D scene = base_scene();
-        (void)render_hzb_frame(*device, t_hzb, scene, wall.value(), wall_model, back.value(),
-                               back_model, back_model, back_mat, default_view(kH, true));
-        (void)render_hzb_frame(*device, t_ref, scene, wall.value(), wall_model, back.value(),
-                               back_model, back_model, back_mat, default_view(kH, false));
 
-        render::Scene3D rebase_scene = scene;
-        rebase_scene.reset_hzb_history = true;
-        const render::Image img_hzb =
-            render_hzb_frame(*device, t_hzb, rebase_scene, wall.value(), wall_moved, back.value(),
+        render::Scene3D fsr2_scene = base_scene();
+        fsr2_scene.projection = render::perspective(
+            60.0F, static_cast<float>(kW) / static_cast<float>(kH), 0.1F, 100.0F);
+        fsr2_scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .sharpness = 0.0F};
+
+        render::Scene3D full_scene = base_scene();
+        full_scene.projection = fsr2_scene.projection;
+
+        for (int f = 0; f < 4; ++f) {
+            (void)render_hzb_frame(*device, t_hzb, fsr2_scene, wall.value(), wall_model,
+                                   back.value(), back_model, back_model, back_mat,
+                                   default_view(kH / 2U, true));
+            (void)render_hzb_frame(*device, t_ref, fsr2_scene, wall.value(), wall_model,
+                                   back.value(), back_model, back_model, back_mat,
+                                   default_view(kH / 2U, false));
+        }
+
+        const render::Image full_hzb =
+            render_hzb_frame(*device, t_hzb, full_scene, wall.value(), wall_model, back.value(),
                              back_model, back_model, back_mat, default_view(kH, true));
-        const render::Image img_ref =
-            render_hzb_frame(*device, t_ref, rebase_scene, wall.value(), wall_moved, back.value(),
+        const render::Image full_ref =
+            render_hzb_frame(*device, t_ref, full_scene, wall.value(), wall_model, back.value(),
                              back_model, back_model, back_mat, default_view(kH, false));
-        CHECK(img_hzb.pixels[center + 1U] > 100U);
-        CHECK(pixel_diffs_within(img_hzb, img_ref, 0) == 0U);
+        CHECK(pixel_diffs_within(full_hzb, full_ref, 0) == 0U);
+
+        const render::Image ret_hzb =
+            render_hzb_frame(*device, t_hzb, fsr2_scene, wall.value(), wall_moved, back.value(),
+                             back_model, back_model, back_mat, default_view(kH / 2U, true));
+        const render::Image ret_ref =
+            render_hzb_frame(*device, t_ref, fsr2_scene, wall.value(), wall_moved, back.value(),
+                             back_model, back_model, back_mat, default_view(kH / 2U, false));
+        CHECK(pixel_diffs_within(ret_hzb, ret_ref, 0) == 0U);
+
+        const render::Image next_hzb =
+            render_hzb_frame(*device, t_hzb, fsr2_scene, wall.value(), wall_model, back.value(),
+                             back_model, back_model, back_mat, default_view(kH / 2U, true));
+        const render::Image next_ref =
+            render_hzb_frame(*device, t_ref, fsr2_scene, wall.value(), wall_model, back.value(),
+                             back_model, back_model, back_mat, default_view(kH / 2U, false));
+        CHECK(pixel_diffs_within(next_hzb, next_ref, 0) == 0U);
 
         device->destroy_texture(t_hzb);
         device->destroy_texture(t_ref);

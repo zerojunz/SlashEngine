@@ -2892,6 +2892,7 @@ public:
                 encode_hzb(encoder, mesh_uniforms, *mesh_uniforms.hzb, prepass_.depth.view);
                 mesh_uniforms.hzb->last = 1 - mesh_uniforms.hzb->last;
                 mesh_uniforms.hzb->prev_jittered_vp = mesh_uniforms.drawn_view_projection;
+                mesh_uniforms.hzb->origin_revision = frame_.scene->hzb_origin_revision;
                 mesh_uniforms.hzb->primed = true;
                 hzb_committed_ = true;
             }
@@ -3341,6 +3342,7 @@ private:
         std::uint32_t levels = 0;
         std::array<std::uint32_t, detail::kHzbMaxLevels> offsets{};
         Mat4 prev_jittered_vp{};
+        std::uint64_t origin_revision = 0;
         bool primed = false;
     };
 
@@ -5982,6 +5984,7 @@ private:
             encode_hzb(encoder, at, *at.hzb, depth_.view);
             at.hzb->last = 1 - at.hzb->last;
             at.hzb->prev_jittered_vp = at.drawn_view_projection;
+            at.hzb->origin_revision = frame_.scene->hzb_origin_revision;
             at.hzb->primed = true;
             hzb_committed_ = true;
         }
@@ -7041,12 +7044,17 @@ private:
             hzb_histories_.emplace_back(target, std::move(made));
         }
         const bool size_match = found->width == width && found->height == height;
+        if (!size_match) {
+            found->primed = false;
+        }
         const bool ready =
             found->buffers[0].buffer != nullptr && found->buffers[1].buffer != nullptr &&
             found->buffers[0].capacity >= bytes && found->buffers[1].capacity >= bytes;
         if (ready) {
+            if (found->pending_pair) {
+                cancel_hzb_pair(*found);
+            }
             if (!size_match) {
-                found->primed = false;
                 found->last = 0;
                 found->width = width;
                 found->height = height;
@@ -7380,7 +7388,8 @@ private:
                                         pipeline_layouts_.at(kHzbLayout), "hzb pyramid");
                 if (cluster_cull_pipeline_ != nullptr && hzb_pipeline_ != nullptr) {
                     hzb = prepare_hzb_history(frame_.target, scene_width_, scene_height_);
-                    if (hzb != nullptr && frame_.scene->reset_hzb_history) {
+                    if (hzb != nullptr && hzb->primed &&
+                        hzb->origin_revision != frame_.scene->hzb_origin_revision) {
                         hzb->primed = false;
                     }
                 }

@@ -81,7 +81,7 @@ their [LODs](scene-format.md#mesh-lods):
   (`cut_args`) and transparent, custom-shader, double-sided, and shadow-only draws skip HZB
   occlusion. Per-target HZB history tracks `(scene_width_, scene_height_)` (render resolution under
   FSR2/FSR3) and is invalidated on target destruction (including mid-frame), device teardown,
-  resize, floating-origin rebase (`scene.reset_hzb_history`), empty or non-3D frames, path
+  resize, floating-origin rebase (`scene.hzb_origin_revision`), empty or non-3D frames, path
   tracing, ray tracing, and SDFGI, and is isolated from probe captures (`scene.capture`).
   Non-positive and subnormal floats for group error, projection `k`, scale, and threshold are
   treated identically across CPU and GPU using bit-level checks (flushed to zero, matching FTZ

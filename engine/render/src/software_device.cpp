@@ -175,6 +175,7 @@ struct HzbHistory {
     std::uint32_t levels = 0;
     std::array<std::uint32_t, detail::kHzbMaxLevels> offsets{};
     Mat4 prev_jittered_vp{};
+    std::uint64_t origin_revision = 0;
     bool primed = false;
     std::vector<float> pyramid;
 };
@@ -2489,7 +2490,7 @@ private:
                 forget(hzb_histories_, frame_.target);
             } else {
                 hzb_hist = &this->hzb_history(frame_.target, target.width(), target.height());
-                if (scene.reset_hzb_history) {
+                if (hzb_hist->primed && hzb_hist->origin_revision != scene.hzb_origin_revision) {
                     hzb_hist->primed = false;
                 }
             }
@@ -3015,6 +3016,7 @@ private:
             hzb_hist->levels = detail::hzb_mip_levels(w, h);
             hzb_hist->offsets = detail::hzb_level_offsets(w, h);
             hzb_hist->prev_jittered_vp = camera.view_projection;
+            hzb_hist->origin_revision = scene.hzb_origin_revision;
             hzb_hist->primed = true;
         };
         const auto effects_at = [&](EffectCallback point, std::span<const float> buffer) {

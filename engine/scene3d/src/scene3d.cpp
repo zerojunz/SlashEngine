@@ -4776,6 +4776,7 @@ Renderer::prepare(const world::World& world, float width, float height, double i
         destroy_voxel_gis();
         exposure_version_ = 0;
         drawn_.clear();
+        ++hzb_origin_revision_;
         return std::nullopt;
     }
 
@@ -5122,7 +5123,10 @@ Renderer::prepare(const world::World& world, float width, float height, double i
             drawn.emplace(key, draw.transform);
         }
     }
-    frame.scene.reset_hzb_history = drawn_origin_ != render_origin_;
+    if (drawn_origin_ != render_origin_) {
+        ++hzb_origin_revision_;
+    }
+    frame.scene.hzb_origin_revision = hzb_origin_revision_;
     drawn_ = std::move(drawn);
     drawn_origin_ = render_origin_;
     const double step = moving && drawn_time_ && *drawn_time_ <= time ? time - *drawn_time_ : 0.0;

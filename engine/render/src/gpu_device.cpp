@@ -3714,6 +3714,7 @@ private:
         std::uint32_t levels = 0;
         std::array<std::uint32_t, detail::kHzbMaxLevels> offsets{};
         Mat4 prev_jittered_vp{};
+        std::uint64_t origin_revision = 0;
         bool primed = false;
     };
 
@@ -5629,11 +5630,12 @@ private:
     }
 
     void commit_hzb(SDL_GPUCommandBuffer* commands, HzbHistory& hzb, SDL_GPUTexture* depth_texture,
-                    const Mat4& curr_vp, bool cycle_first) {
+                    const Mat4& curr_vp, std::uint64_t origin_revision, bool cycle_first) {
         SDL_GPUBuffer* curr_buf = hzb.buffers.at(1 - hzb.last);
         build_hzb(commands, depth_texture, curr_buf, hzb.width, hzb.height, cycle_first);
         hzb.last = 1 - hzb.last;
         hzb.prev_jittered_vp = curr_vp;
+        hzb.origin_revision = origin_revision;
         hzb.primed = true;
     }
 
@@ -5794,7 +5796,8 @@ private:
                 forget_hzb_history(frame_.target);
             } else {
                 hzb = prepare_hzb_history(frame_.target, scene_width_, scene_height_);
-                if (hzb != nullptr && scene.reset_hzb_history) {
+                if (hzb != nullptr && hzb->primed &&
+                    hzb->origin_revision != scene.hzb_origin_revision) {
                     hzb->primed = false;
                 }
             }
@@ -6026,7 +6029,8 @@ private:
                     draw_batches(replay, Draws::Prepass);
                     SDL_EndGPURenderPass(replay);
                 }
-                commit_hzb(commands, *hzb, prepass_.depth, camera.view_projection, !any_pass2_ran);
+                commit_hzb(commands, *hzb, prepass_.depth, camera.view_projection,
+                           scene.hzb_origin_revision, !any_pass2_ran);
                 hzb_committed = true;
             }
             if (generation != nullptr) {
@@ -6182,7 +6186,8 @@ private:
             draw_batches(pass, Draws::Opaque);
             SDL_EndGPURenderPass(pass);
             if (need_hzb_split) {
-                commit_hzb(commands, *hzb, depth_, camera.view_projection, !any_pass2_ran);
+                commit_hzb(commands, *hzb, depth_, camera.view_projection,
+                           scene.hzb_origin_revision, !any_pass2_ran);
                 hzb_committed = true;
             }
             if (subsurface) {
