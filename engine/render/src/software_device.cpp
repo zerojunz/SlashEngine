@@ -94,6 +94,8 @@ struct SoftwareMesh {
     detail::Bounds bounds;
     std::vector<Vertex3D> previous;
     bool moved = false;
+    std::uint32_t tie_mesh = 0;
+    std::vector<std::uint32_t> tri_ranks;
 
     [[nodiscard]] const std::vector<Vertex3D>& vertex_list() const {
         return shared_vertices ? *shared_vertices : vertices;
@@ -125,7 +127,9 @@ struct SoftwareClusterJob {
     std::uint32_t layers = 1;
     ShadowCasting shadows = ShadowCasting::On;
     std::uint64_t ordinal = 0;
+    MeshId vis_mesh_id = MeshId::None;
     MeshId vis2_mesh_id = MeshId::None;
+    bool has_vis_draw = false;
     detail::ClusterCullUniforms uniforms{};
     std::vector<std::uint32_t> scratch;
     std::vector<std::uint32_t> out_indices;
@@ -145,7 +149,7 @@ struct DepthTie {
 
 bool depth_tie_before(const DepthTie& a, const DepthTie& b) noexcept {
     if (!b.valid) {
-        return true;
+        return false;
     }
     if (a.layer != b.layer) {
         return a.layer < b.layer;
@@ -681,7 +685,9 @@ public:
                           .ranges = {},
                           .bounds = detail::mesh_bounds(vertices),
                           .previous = {},
-                          .moved = false};
+                          .moved = false,
+                          .tie_mesh = 0,
+                          .tri_ranks = {}};
         mesh.indices = detail::mesh_index_buffer(vertices.size(), indices, lods, mesh.ranges);
         const auto id = static_cast<MeshId>(next_mesh_++);
         meshes_[id] = std::move(mesh);
@@ -821,7 +827,9 @@ public:
                                  .layers = layers,
                                  .shadows = shadows,
                                  .ordinal = next_draw_ordinal_++,
+                                 .vis_mesh_id = MeshId::None,
                                  .vis2_mesh_id = MeshId::None,
+                                 .has_vis_draw = false,
                                  .uniforms = {},
                                  .scratch = {},
                                  .out_indices = {},
@@ -2534,15 +2542,33 @@ private:
             stats_.clusters_drawn += culled.clusters_drawn;
             stats_.clusters_culled += culled.clusters_culled;
             const bool any_culled = culled.clusters_culled > 0U || culled.clusters_pending > 0U;
+            const auto vis_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
+            job.vis_mesh_id = vis_id;
+            const std::uint32_t cut_counts_at = detail::cluster_cut_counts_at(0U, data.group_count);
+            const std::uint32_t vis_counts_at =
+                detail::cluster_vis_counts_at(0U, data.group_count, data.cluster_count);
+            const std::uint32_t vis_offsets_at =
+                detail::cluster_vis_offsets_at(0U, data.group_count, data.cluster_count);
+            const auto cut_counts = std::span<const std::uint32_t>(culled.scratch)
+                                        .subspan(cut_counts_at, data.cluster_count);
+            const auto vis_counts = std::span<const std::uint32_t>(culled.scratch)
+                                        .subspan(vis_counts_at, data.cluster_count);
+            const auto vis_offsets = std::span<const std::uint32_t>(culled.scratch)
+                                         .subspan(vis_offsets_at, data.cluster_count);
             if (culled.vis_args[0] > 0U) {
-                const auto vis_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
+                job.has_vis_draw = true;
+                std::vector<std::uint32_t> ranks =
+                    use_prev_hzb && culled.clusters_pending > 0U
+                        ? cluster_slice_tri_ranks(cut_counts, vis_counts, vis_offsets,
+                                                  culled.vis_args[0], capacity)
+                        : std::vector<std::uint32_t>{};
                 expanded_draws.push_back(
                     {job.ordinal,
-                     make_cluster_draw(data, culled.out_indices, vis_base, culled.vis_args[0], job,
-                                       (any_culled && job.shadows == ShadowCasting::On)
-                                           ? ShadowCasting::Off
-                                           : job.shadows,
-                                       vis_id)});
+                     make_cluster_draw(
+                         data, culled.out_indices, vis_base, culled.vis_args[0], job,
+                         (any_culled && job.shadows == ShadowCasting::On) ? ShadowCasting::Off
+                                                                          : job.shadows,
+                         vis_id, static_cast<std::uint32_t>(vis_id), std::move(ranks))});
             }
             if (any_culled && job.shadows == ShadowCasting::On && culled.cut_args[0] > 0U) {
                 const auto cut_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
@@ -2651,10 +2677,14 @@ private:
         };
         const auto make_depth_tie = [&](std::size_t draw_idx) {
             const detail::MeshDraw& draw = mesh_draws_[draw_idx];
-            const float d = detail::mesh_draw_depth(draw, find_mesh(draw.mesh).bounds, scene);
+            const SoftwareMesh& draw_mesh = find_mesh(draw.mesh);
+            const std::uint32_t tie_mesh = draw_mesh.tie_mesh != 0U
+                                               ? draw_mesh.tie_mesh
+                                               : static_cast<std::uint32_t>(draw.mesh);
+            const float d = detail::mesh_draw_depth(draw, draw_mesh.bounds, scene);
             return DepthTie{.valid = true,
                             .layer = tie_layer(d),
-                            .mesh = static_cast<std::uint32_t>(draw.mesh),
+                            .mesh = tie_mesh,
                             .lod = draw.lod,
                             .depth = d,
                             .ordinal = mesh_draw_ordinals_[draw_idx],
@@ -2812,7 +2842,24 @@ private:
         detail::SsaoImage normals{
             .width = target.width(), .height = target.height(), .channels = 4, .values = {}};
         bool pass2_done = false;
+        bool pass2_merged = false;
         std::vector<float> curr_hzb_pyramid;
+        const auto rebuild_order = [&]() {
+            std::vector<std::size_t> rebuilt;
+            rebuilt.reserve(mesh_draws_.size());
+            for (const std::size_t i : detail::mesh_draw_order(
+                     std::span<const detail::MeshDraw>(mesh_draws_), scene,
+                     [&](std::size_t at) { return find_mesh(mesh_draws_[at].mesh).bounds; })) {
+                const detail::MeshDraw& draw = mesh_draws_[i];
+                const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
+                if (draw.material.shader != ShaderId::None ||
+                    detail::box_in_view(multiply(seen_from, draw.transform), bounds.low,
+                                        bounds.high)) {
+                    rebuilt.push_back(i);
+                }
+            }
+            order.swap(rebuilt);
+        };
         const auto run_hzb_pass2 =
             [&](std::span<const float> pass1_depth) -> std::vector<std::size_t> {
             std::vector<std::size_t> drawn;
@@ -2839,6 +2886,7 @@ private:
                     continue;
                 }
                 const SoftwareClusterMesh& data = *found;
+                const auto capacity = static_cast<std::uint32_t>(data.indices.size());
                 const Mat4 curr_mvp = multiply(camera.view_projection, job.transform);
                 detail::set_cluster_cull_hzb(job.uniforms, 2U, curr_mvp, curr_hzb.width,
                                              curr_hzb.height, curr_hzb.levels, curr_hzb.offsets,
@@ -2849,31 +2897,122 @@ private:
                 stats_.clusters_drawn += res.clusters_drawn;
                 stats_.clusters_culled += res.clusters_culled;
                 if (res.vis2_args[0] > 0U) {
+                    const std::uint32_t cut_counts_at =
+                        detail::cluster_cut_counts_at(0U, data.group_count);
+                    const std::uint32_t vis_counts_at =
+                        detail::cluster_vis_counts_at(0U, data.group_count, data.cluster_count);
+                    const std::uint32_t vis_offsets_at =
+                        detail::cluster_vis_offsets_at(0U, data.group_count, data.cluster_count);
+                    const auto cut_counts = std::span<const std::uint32_t>(job.scratch)
+                                                .subspan(cut_counts_at, data.cluster_count);
+                    const auto vis2_counts = std::span<const std::uint32_t>(job.scratch)
+                                                 .subspan(vis_counts_at, data.cluster_count);
+                    const auto vis2_offsets = std::span<const std::uint32_t>(job.scratch)
+                                                  .subspan(vis_offsets_at, data.cluster_count);
+                    std::vector<std::uint32_t> ranks = cluster_slice_tri_ranks(
+                        cut_counts, vis2_counts, vis2_offsets, res.vis2_args[0], capacity);
                     const std::size_t draw_index = mesh_draws_.size();
-                    mesh_draws_.push_back(make_cluster_draw(data, job.out_indices, job.vis2_base,
-                                                            res.vis2_args[0], job,
-                                                            ShadowCasting::Off, job.vis2_mesh_id));
+                    mesh_draws_.push_back(make_cluster_draw(
+                        data, job.out_indices, job.vis2_base, res.vis2_args[0], job,
+                        ShadowCasting::Off, job.vis2_mesh_id,
+                        static_cast<std::uint32_t>(job.vis_mesh_id), std::move(ranks)));
                     mesh_draw_ordinals_.push_back(job.ordinal);
                     drawn.push_back(draw_index);
                 }
             }
             if (!drawn.empty()) {
-                std::vector<std::size_t> rebuilt;
-                rebuilt.reserve(order.size() + drawn.size());
-                for (const std::size_t i : detail::mesh_draw_order(
-                         std::span<const detail::MeshDraw>(mesh_draws_), scene,
-                         [&](std::size_t at) { return find_mesh(mesh_draws_[at].mesh).bounds; })) {
-                    const detail::MeshDraw& draw = mesh_draws_[i];
-                    const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
-                    if (draw.material.shader != ShaderId::None ||
-                        detail::box_in_view(multiply(seen_from, draw.transform), bounds.low,
-                                            bounds.high)) {
-                        rebuilt.push_back(i);
-                    }
-                }
-                order.swap(rebuilt);
+                rebuild_order();
             }
             return drawn;
+        };
+        const auto merge_hzb_pass2_draws = [&]() {
+            if (!pass2_done || pass2_merged) {
+                return;
+            }
+            pass2_merged = true;
+            std::vector<bool> drop(mesh_draws_.size(), false);
+            bool any_dropped = false;
+            for (const SoftwareClusterJob& job : cluster_jobs_) {
+                if (job.clusters_pending == 0U) {
+                    continue;
+                }
+                const auto vis_it = job.has_vis_draw ? frame_cluster_meshes_.find(job.vis_mesh_id)
+                                                     : frame_cluster_meshes_.end();
+                const auto vis2_it = frame_cluster_meshes_.find(job.vis2_mesh_id);
+                if (vis_it != frame_cluster_meshes_.end() &&
+                    vis2_it != frame_cluster_meshes_.end()) {
+                    SoftwareMesh& vis_mesh = vis_it->second;
+                    const SoftwareMesh& vis2_mesh = vis2_it->second;
+                    const std::size_t na = vis_mesh.indices.size() / 3U;
+                    const std::size_t nb = vis2_mesh.indices.size() / 3U;
+                    std::vector<std::uint32_t> merged_indices;
+                    merged_indices.reserve(vis_mesh.indices.size() + vis2_mesh.indices.size());
+                    std::size_t a = 0U;
+                    std::size_t b = 0U;
+                    while (a < na && b < nb) {
+                        const std::uint32_t ra = a < vis_mesh.tri_ranks.size()
+                                                     ? vis_mesh.tri_ranks[a]
+                                                     : static_cast<std::uint32_t>(a);
+                        const std::uint32_t rb = b < vis2_mesh.tri_ranks.size()
+                                                     ? vis2_mesh.tri_ranks[b]
+                                                     : static_cast<std::uint32_t>(b);
+                        if (ra <= rb) {
+                            merged_indices.push_back(vis_mesh.indices[a * 3U]);
+                            merged_indices.push_back(vis_mesh.indices[(a * 3U) + 1U]);
+                            merged_indices.push_back(vis_mesh.indices[(a * 3U) + 2U]);
+                            ++a;
+                        } else {
+                            merged_indices.push_back(vis2_mesh.indices[b * 3U]);
+                            merged_indices.push_back(vis2_mesh.indices[(b * 3U) + 1U]);
+                            merged_indices.push_back(vis2_mesh.indices[(b * 3U) + 2U]);
+                            ++b;
+                        }
+                    }
+                    while (a < na) {
+                        merged_indices.push_back(vis_mesh.indices[a * 3U]);
+                        merged_indices.push_back(vis_mesh.indices[(a * 3U) + 1U]);
+                        merged_indices.push_back(vis_mesh.indices[(a * 3U) + 2U]);
+                        ++a;
+                    }
+                    while (b < nb) {
+                        merged_indices.push_back(vis2_mesh.indices[b * 3U]);
+                        merged_indices.push_back(vis2_mesh.indices[(b * 3U) + 1U]);
+                        merged_indices.push_back(vis2_mesh.indices[(b * 3U) + 2U]);
+                        ++b;
+                    }
+                    vis_mesh.indices = std::move(merged_indices);
+                    vis_mesh.ranges = {
+                        {.first = 0U,
+                         .count = static_cast<std::uint32_t>(vis_mesh.indices.size())}};
+                    vis_mesh.tri_ranks.clear();
+                    for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                        if (mesh_draws_[i].mesh == job.vis2_mesh_id) {
+                            drop[i] = true;
+                            any_dropped = true;
+                        }
+                    }
+                    frame_cluster_meshes_.erase(vis2_it);
+                } else if (vis_it != frame_cluster_meshes_.end()) {
+                    vis_it->second.tri_ranks.clear();
+                } else if (vis2_it != frame_cluster_meshes_.end()) {
+                    vis2_it->second.tri_ranks.clear();
+                }
+            }
+            if (any_dropped) {
+                std::vector<detail::MeshDraw> kept_draws;
+                std::vector<std::uint64_t> kept_ordinals;
+                kept_draws.reserve(mesh_draws_.size());
+                kept_ordinals.reserve(mesh_draw_ordinals_.size());
+                for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                    if (!drop[i]) {
+                        kept_draws.push_back(std::move(mesh_draws_[i]));
+                        kept_ordinals.push_back(mesh_draw_ordinals_[i]);
+                    }
+                }
+                mesh_draws_.swap(kept_draws);
+                mesh_draw_ordinals_.swap(kept_ordinals);
+                rebuild_order();
+            }
         };
         const auto update_hzb_history = [&](std::span<const float> opaque_depth) {
             if (hzb_hist == nullptr) {
@@ -2905,7 +3044,7 @@ private:
                 effects_at(EffectCallback::PreOpaque, buffer);
             }
             std::vector<DepthTie> color_ties;
-            if (need_hzb_split && any_pass2_pending) {
+            if (need_hzb_split && any_pass2_pending && !pass2_done) {
                 color_ties.resize(pixels);
             }
             draw_some(buffer, true, false, shade_color, color_ties);
@@ -2916,6 +3055,7 @@ private:
                     draw_mesh(mesh_draws_[index], camera, *lights, maps, buffer, target,
                               shade_color, corners, false, color_ties, tie);
                 }
+                merge_hzb_pass2_draws();
                 update_hzb_history(buffer);
             }
             if (subsurface) {
@@ -3004,6 +3144,7 @@ private:
                 draw_mesh(mesh_draws_[index], camera, *lights, maps, prepass_depth, target,
                           shade_prepass, corners, false, prepass_ties, tie);
             }
+            merge_hzb_pass2_draws();
             if (!traced.empty() || occlusion || reflection || gi || sdfgi || many) {
                 const std::vector<detail::PathMesh> meshes = path_meshes();
                 detail::PathScene paths =
@@ -3495,10 +3636,36 @@ private:
         mix_in(detail::radiance_texture(scene));
     }
 
+    static std::vector<std::uint32_t>
+    cluster_slice_tri_ranks(std::span<const std::uint32_t> cut_counts,
+                            std::span<const std::uint32_t> slice_counts,
+                            std::span<const std::uint32_t> slice_offsets,
+                            std::uint32_t slice_index_count, std::uint32_t capacity) {
+        std::vector<std::uint32_t> ranks(slice_index_count / 3U, 0U);
+        std::uint32_t cut_idx_base = 0U;
+        for (std::size_t c = 0; c < slice_counts.size(); ++c) {
+            const std::uint32_t sc = slice_counts[c];
+            const std::uint32_t off = slice_offsets[c];
+            if (sc > 0U && off != detail::kClusterInvalidOffset && off < capacity) {
+                const std::uint32_t limit = std::min(sc, capacity - off);
+                for (std::uint32_t k = 0U; k + 2U < limit; k += 3U) {
+                    const std::uint32_t dst_tri = (off + k) / 3U;
+                    if (dst_tri < ranks.size()) {
+                        ranks[dst_tri] = (cut_idx_base + k) / 3U;
+                    }
+                }
+            }
+            cut_idx_base += cut_counts[c];
+        }
+        return ranks;
+    }
+
     detail::MeshDraw make_cluster_draw(const SoftwareClusterMesh& data,
                                        std::span<const std::uint32_t> indices, std::uint32_t base,
                                        std::uint32_t count, const SoftwareClusterJob& job,
-                                       ShadowCasting draw_shadows, MeshId sub_id) {
+                                       ShadowCasting draw_shadows, MeshId sub_id,
+                                       std::uint32_t tie_mesh = 0U,
+                                       std::vector<std::uint32_t> tri_ranks = {}) {
         SoftwareMesh sub{.vertices = {},
                          .shared_vertices = data.vertices,
                          .indices = {indices.begin() + static_cast<std::ptrdiff_t>(base),
@@ -3507,7 +3674,9 @@ private:
                          .ranges = {{.first = 0, .count = count}},
                          .bounds = data.bounds,
                          .previous = {},
-                         .moved = false};
+                         .moved = false,
+                         .tie_mesh = tie_mesh,
+                         .tri_ranks = std::move(tri_ranks)};
         frame_cluster_meshes_[sub_id] = std::move(sub);
         ++stats_.draws;
         stats_.triangles += count / 3;
@@ -3765,7 +3934,9 @@ private:
         };
         const std::span<const std::uint32_t> triangles = mesh.triangles(draw.lod);
         for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
-            raster.draw_tie.primitive = static_cast<std::uint32_t>(i / 3);
+            const std::size_t tri = i / 3;
+            raster.draw_tie.primitive =
+                tri < mesh.tri_ranks.size() ? mesh.tri_ranks[tri] : static_cast<std::uint32_t>(tri);
             clip_and_draw(
                 {corners[triangles[i]], corners[triangles[i + 1]], corners[triangles[i + 2]]},
                 raster, shade_pixel);
@@ -4016,7 +4187,7 @@ private:
                 if (raster.equal) {
                     return true;
                 }
-                if (!raster.ties.empty() && raster.draw_tie.valid) {
+                if (!raster.ties.empty() && raster.draw_tie.valid && raster.ties[at].valid) {
                     return depth_tie_before(raster.draw_tie, raster.ties[at]);
                 }
             }

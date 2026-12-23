@@ -86,6 +86,7 @@ bool hzb_aabb_occluded(const Mat4& mvp, const std::array<float, 3>& low,
     if (hzb.data.size() < hzb_pyramid_words(hzb.width, hzb.height)) {
         return false;
     }
+    constexpr float kDotErr = 4.0F * 1.1920929e-7F;
     float min_u = 1.0F;
     float max_u = 0.0F;
     float min_v = 1.0F;
@@ -96,42 +97,82 @@ bool hzb_aabb_occluded(const Mat4& mvp, const std::array<float, 3>& low,
         const float x = (corner & 1U) != 0U ? high[0] : low[0];
         const float y = (corner & 2U) != 0U ? high[1] : low[1];
         const float z = (corner & 4U) != 0U ? high[2] : low[2];
-        const float cx = (mvp[0] * x) + (mvp[4] * y) + (mvp[8] * z) + mvp[12];
-        const float cy = (mvp[1] * x) + (mvp[5] * y) + (mvp[9] * z) + mvp[13];
-        const float cz = (mvp[2] * x) + (mvp[6] * y) + (mvp[10] * z) + mvp[14];
-        const float cw = (mvp[3] * x) + (mvp[7] * y) + (mvp[11] * z) + mvp[15];
+        const float cx0 = mvp[0] * x;
+        const float cx1 = mvp[4] * y;
+        const float cx2 = mvp[8] * z;
+        const float cx3 = mvp[12];
+        const float cy0 = mvp[1] * x;
+        const float cy1 = mvp[5] * y;
+        const float cy2 = mvp[9] * z;
+        const float cy3 = mvp[13];
+        const float cz0 = mvp[2] * x;
+        const float cz1 = mvp[6] * y;
+        const float cz2 = mvp[10] * z;
+        const float cz3 = mvp[14];
+        const float cw0 = mvp[3] * x;
+        const float cw1 = mvp[7] * y;
+        const float cw2 = mvp[11] * z;
+        const float cw3 = mvp[15];
+        const float cx = cx0 + cx1 + cx2 + cx3;
+        const float cy = cy0 + cy1 + cy2 + cy3;
+        const float cz = cz0 + cz1 + cz2 + cz3;
+        const float cw = cw0 + cw1 + cw2 + cw3;
+        const float cx_abs = std::abs(cx0) + std::abs(cx1) + std::abs(cx2) + std::abs(cx3);
+        const float cy_abs = std::abs(cy0) + std::abs(cy1) + std::abs(cy2) + std::abs(cy3);
+        const float cz_abs = std::abs(cz0) + std::abs(cz1) + std::abs(cz2) + std::abs(cz3);
+        const float cw_abs = std::abs(cw0) + std::abs(cw1) + std::abs(cw2) + std::abs(cw3);
         if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz) || !std::isfinite(cw) ||
-            !(cw > 0.0F) || cz >= cw) {
+            !std::isfinite(cx_abs) || !std::isfinite(cy_abs) || !std::isfinite(cz_abs) ||
+            !std::isfinite(cw_abs)) {
             return false;
         }
-        const float ndc_x = cx / cw;
-        const float ndc_y = cy / cw;
-        const float ndc_z = cz / cw;
-        if (!std::isfinite(ndc_x) || !std::isfinite(ndc_y) || !std::isfinite(ndc_z) ||
-            ndc_z >= 1.0F) {
+        const float cx_err = kDotErr * cx_abs;
+        const float cy_err = kDotErr * cy_abs;
+        const float cz_err = kDotErr * cz_abs;
+        const float cw_err = kDotErr * cw_abs;
+        const float cw_lo = cw - cw_err;
+        const float cw_hi = cw + cw_err;
+        const float cz_hi = cz + cz_err;
+        if (!(cw_lo > 0.0F) || !std::isfinite(cw_hi) || !std::isfinite(cz_hi) || cz_hi >= cw_lo) {
             return false;
         }
-        const float u = (ndc_x * 0.5F) + 0.5F;
-        const float v = 0.5F - (ndc_y * 0.5F);
+        const float cx_lo = cx - cx_err;
+        const float cx_hi = cx + cx_err;
+        const float cy_lo = cy - cy_err;
+        const float cy_hi = cy + cy_err;
+        const float ndc_x_lo = (cx_lo >= 0.0F) ? (cx_lo / cw_hi) : (cx_lo / cw_lo);
+        const float ndc_x_hi = (cx_hi >= 0.0F) ? (cx_hi / cw_lo) : (cx_hi / cw_hi);
+        const float ndc_y_lo = (cy_lo >= 0.0F) ? (cy_lo / cw_hi) : (cy_lo / cw_lo);
+        const float ndc_y_hi = (cy_hi >= 0.0F) ? (cy_hi / cw_lo) : (cy_hi / cw_hi);
+        const float ndc_z_raw = (cz_hi >= 0.0F) ? (cz_hi / cw_lo) : (cz_hi / cw_hi);
+        const float ndc_z_hi = ndc_z_raw + std::max(1e-7F, std::abs(ndc_z_raw) * kDotErr);
+        if (!std::isfinite(ndc_x_lo) || !std::isfinite(ndc_x_hi) || !std::isfinite(ndc_y_lo) ||
+            !std::isfinite(ndc_y_hi) || !std::isfinite(ndc_z_hi) || ndc_z_hi >= 1.0F) {
+            return false;
+        }
+        const float u_lo = (ndc_x_lo * 0.5F) + 0.5F;
+        const float u_hi = (ndc_x_hi * 0.5F) + 0.5F;
+        const float v_lo = 0.5F - (ndc_y_hi * 0.5F);
+        const float v_hi = 0.5F - (ndc_y_lo * 0.5F);
         if (first) {
-            min_u = u;
-            max_u = u;
-            min_v = v;
-            max_v = v;
-            z_max = ndc_z;
+            min_u = u_lo;
+            max_u = u_hi;
+            min_v = v_lo;
+            max_v = v_hi;
+            z_max = ndc_z_hi;
             first = false;
         } else {
-            min_u = std::min(min_u, u);
-            max_u = std::max(max_u, u);
-            min_v = std::min(min_v, v);
-            max_v = std::max(max_v, v);
-            z_max = std::max(z_max, ndc_z);
+            min_u = std::min(min_u, u_lo);
+            max_u = std::max(max_u, u_hi);
+            min_v = std::min(min_v, v_lo);
+            max_v = std::max(max_v, v_hi);
+            z_max = std::max(z_max, ndc_z_hi);
         }
     }
     if (max_u < 0.0F || min_u > 1.0F || max_v < 0.0F || min_v > 1.0F) {
         return false;
     }
-    if (z_max <= 0.0F) {
+    if (z_max <= 0.0F || z_max >= 1.0F) {
         return false;
     }
     const auto fw = static_cast<float>(hzb.width);
@@ -165,8 +206,7 @@ bool hzb_aabb_occluded(const Mat4& mvp, const std::array<float, 3>& low,
     hzb_min = std::min(hzb_min, hzb.data[base + (std::size_t{ty0} * mip_w) + tx1]);
     hzb_min = std::min(hzb_min, hzb.data[base + (std::size_t{ty1} * mip_w) + tx0]);
     hzb_min = std::min(hzb_min, hzb.data[base + (std::size_t{ty1} * mip_w) + tx1]);
-    const float eps = std::max(1e-6F, z_max * 2e-6F);
-    return (z_max + eps) < hzb_min;
+    return z_max < hzb_min;
 }
 
 }
