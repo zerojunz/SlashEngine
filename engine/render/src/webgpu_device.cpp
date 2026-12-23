@@ -521,16 +521,7 @@ public:
             wgpuTextureViewRelease(frame_view_);
             wgpuTextureRelease(frame_texture_);
         }
-        for (StorageBuffer* storage :
-             {&cull_records_, &cull_outputs_, &mesh_instances_, &cluster_scratch_,
-              &cluster_indices_, &cluster_indices_stage_}) {
-            if (storage->watch) {
-                storage->watch->alive = false;
-                storage->watch->owner = nullptr;
-                storage->watch->slot = nullptr;
-                storage->watch.reset();
-            }
-        }
+        cancel_buffer_watches();
         release_pending();
         clear_texture_groups();
         for (const auto& [id, texture] : textures_) {
@@ -694,15 +685,10 @@ public:
         for (auto& [id, mesh] : cluster_meshes_) {
             release_cluster_mesh(mesh);
         }
+        cancel_buffer_watches();
         for (StorageBuffer* storage :
              {&cull_records_, &cull_outputs_, &mesh_instances_, &cluster_scratch_,
               &cluster_indices_, &cluster_indices_stage_}) {
-            if (storage->watch) {
-                storage->watch->alive = false;
-                storage->watch->owner = nullptr;
-                storage->watch->slot = nullptr;
-                storage->watch.reset();
-            }
             destroy_buffer(storage->buffer);
         }
         release_mesh_instances_group();
@@ -3154,8 +3140,11 @@ private:
 
     struct AsyncBufferWatch {
         bool alive = true;
+        bool superseded = false;
         bool check_inline = false;
         bool failed = false;
+        bool evicted = false;
+        bool reported = false;
         int remaining = 2;
         WebGpuDevice* owner = nullptr;
         StorageBuffer* slot = nullptr;
@@ -3516,6 +3505,9 @@ private:
             const std::string text = take_string(error);
             log::error("WebGPU reported an error", {{"error", text}});
             message += (message.empty() ? "" : "; ") + text;
+        }
+        if (!can_wait_ && !message.empty()) {
+            evict_unresolved_watched_storage();
         }
         if (pending_buffer_error_.has_value()) {
             Error err = std::move(*pending_buffer_error_);
@@ -6351,6 +6343,61 @@ private:
         }
     }
 
+    void evict_storage_slot(StorageBuffer& slot, WGPUBuffer expected) {
+        if (slot.buffer != expected || expected == nullptr) {
+            return;
+        }
+        if (in_frame_) {
+            retire_buffer(expected);
+        } else {
+            destroy_buffer(expected);
+        }
+        slot.buffer = nullptr;
+        slot.capacity = 0;
+    }
+
+    void evict_unresolved_watched_storage() {
+        for (StorageBuffer* storage :
+             {&cull_records_, &cull_outputs_, &mesh_instances_, &cluster_scratch_,
+              &cluster_indices_, &cluster_indices_stage_}) {
+            if (!storage->watch) {
+                continue;
+            }
+            WGPUBuffer suspect = storage->watch->handle;
+            storage->watch->evicted = true;
+            storage->watch->superseded = true;
+            storage->watch->slot = nullptr;
+            storage->watch.reset();
+            evict_storage_slot(*storage, suspect);
+        }
+    }
+
+    void cancel_buffer_watches() {
+        for (const std::shared_ptr<AsyncBufferWatch>& watch : active_buffer_watches_) {
+            if (watch) {
+                watch->alive = false;
+                watch->owner = nullptr;
+                watch->slot = nullptr;
+            }
+        }
+        active_buffer_watches_.clear();
+        for (StorageBuffer* storage :
+             {&cull_records_, &cull_outputs_, &mesh_instances_, &cluster_scratch_,
+              &cluster_indices_, &cluster_indices_stage_}) {
+            storage->watch.reset();
+        }
+    }
+
+    void record_buffer_error(const AsyncBufferWatch& watch) {
+        std::string msg =
+            watch.error.empty() ? "allocating " + watch.label + " failed" : watch.error;
+        if (!pending_buffer_error_.has_value()) {
+            pending_buffer_error_ = make_error(ErrorCode::PlatformFailure, std::move(msg));
+        } else {
+            pending_buffer_error_->message += "; " + msg;
+        }
+    }
+
     static void on_async_buffer_watch(WGPUPopErrorScopeStatus status, WGPUErrorType type,
                                       WGPUStringView text, void* userdata1, void* /*userdata2*/) {
         std::unique_ptr<std::shared_ptr<AsyncBufferWatch>> holder(
@@ -6363,32 +6410,28 @@ private:
             }
         }
         --watch.remaining;
-        if (watch.remaining != 0) {
+        if (!watch.alive || watch.owner == nullptr) {
             return;
         }
-        if (watch.alive && watch.owner != nullptr && watch.slot != nullptr) {
-            WebGpuDevice* owner = watch.owner;
-            StorageBuffer* slot = watch.slot;
-            if (watch.failed) {
-                if (slot->buffer == watch.handle) {
-                    owner->invalidate_buffer_bind_groups(watch.handle);
-                    if (owner->in_frame_) {
-                        owner->retire_buffer(watch.handle);
-                    } else {
-                        destroy_raw_buffer(watch.handle);
-                    }
-                    slot->buffer = nullptr;
-                    slot->capacity = 0;
+        WebGpuDevice* owner = watch.owner;
+        if (watch.failed) {
+            if (!watch.evicted && !watch.superseded && watch.slot != nullptr) {
+                owner->evict_storage_slot(*watch.slot, watch.handle);
+                if (watch.slot->watch == *holder) {
+                    watch.slot->watch.reset();
                 }
-                if (!watch.check_inline && !owner->pending_buffer_error_.has_value()) {
-                    std::string msg =
-                        watch.error.empty() ? "allocating " + watch.label + " failed" : watch.error;
-                    owner->pending_buffer_error_ = make_error(ErrorCode::PlatformFailure, msg);
-                }
+                watch.evicted = true;
             }
-            if (slot->watch == *holder) {
-                slot->watch.reset();
+            if (!watch.check_inline && !watch.reported) {
+                watch.reported = true;
+                owner->record_buffer_error(watch);
             }
+        }
+        if (watch.remaining == 0) {
+            if (watch.slot != nullptr && watch.slot->watch == *holder) {
+                watch.slot->watch.reset();
+            }
+            std::erase(owner->active_buffer_watches_, *holder);
         }
     }
 
@@ -6426,8 +6469,7 @@ private:
                                   std::string("allocating ") + std::string(label) + " failed");
             }
             if (storage.watch) {
-                storage.watch->alive = false;
-                storage.watch->owner = nullptr;
+                storage.watch->superseded = true;
                 storage.watch->slot = nullptr;
                 storage.watch.reset();
             }
@@ -6441,6 +6483,7 @@ private:
             watch->label = std::string(label);
             watch->check_inline = true;
             storage.watch = watch;
+            active_buffer_watches_.push_back(watch);
             const auto pop = [&](void* userdata) {
                 WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
                 cb.mode = WGPUCallbackMode_AllowSpontaneous;
@@ -6452,19 +6495,15 @@ private:
             pop(new std::shared_ptr<AsyncBufferWatch>(watch));
             watch->check_inline = false;
             if (watch->failed) {
-                if (watch->remaining != 0) {
-                    watch->alive = false;
-                    watch->owner = nullptr;
-                    watch->slot = nullptr;
-                    if (storage.buffer == candidate) {
-                        invalidate_buffer_bind_groups(candidate);
-                        retire_buffer(candidate);
-                        storage.buffer = nullptr;
-                        storage.capacity = 0;
-                    }
-                    if (storage.watch == watch) {
-                        storage.watch.reset();
-                    }
+                watch->reported = true;
+                watch->superseded = true;
+                watch->slot = nullptr;
+                if (!watch->evicted) {
+                    evict_storage_slot(storage, candidate);
+                    watch->evicted = true;
+                }
+                if (storage.watch == watch) {
+                    storage.watch.reset();
                 }
                 std::string msg = watch->error.empty()
                                       ? std::string("allocating ") + std::string(label) + " failed"
@@ -10018,6 +10057,7 @@ private:
     bool cluster_cull_pipeline_failed_ = false;
     std::optional<Error> cluster_cull_error_;
     std::optional<Error> pending_buffer_error_;
+    std::vector<std::shared_ptr<AsyncBufferWatch>> active_buffer_watches_;
     std::shared_ptr<AsyncClusterPipeline> cluster_cull_async_;
     WGPUComputePipeline cluster_cull_pipeline_ = nullptr;
     StorageBuffer cluster_scratch_;
