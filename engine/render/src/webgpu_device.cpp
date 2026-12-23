@@ -282,6 +282,8 @@ constexpr WGPUTextureFormat gpu_format(TextureFormat format, bool srgb = false) 
         return srgb ? WGPUTextureFormat_ASTC4x4UnormSrgb : WGPUTextureFormat_ASTC4x4Unorm;
     case TextureFormat::Rgba16F:
         return WGPUTextureFormat_RGBA16Float;
+    case TextureFormat::R8:
+        return WGPUTextureFormat_R8Unorm;
     case TextureFormat::Rgba8:
         return srgb ? WGPUTextureFormat_RGBA8UnormSrgb : kTextureFormat;
     }
@@ -960,6 +962,42 @@ public:
         return upload_texels(it->second.gpu.texture, desc, it->second.stored, texels);
     }
 
+    Result<void> update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y,
+                                       std::uint32_t width, std::uint32_t height,
+                                       std::span<const std::uint8_t> texels) override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return unknown_texture(texture);
+        }
+        const TextureDesc& desc = it->second.desc;
+        if (auto checked = check_texture_region(desc, x, y, width, height, texels); !checked) {
+            return checked;
+        }
+        std::vector<std::uint8_t> decoded;
+        TextureFormat upload_format = it->second.stored;
+        if (upload_format != desc.format) {
+            auto pixels = decode_mip_texels(desc.format, width, height, texels, desc.srgb);
+            if (!pixels) {
+                return pixels.error();
+            }
+            decoded = std::move(pixels.value());
+            texels = decoded;
+        }
+        if (radiance_.key && radiance_.key->texture == texture) {
+            radiance_.key.reset();
+        }
+        WGPUTexelCopyTextureInfo destination = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        destination.texture = it->second.gpu.texture;
+        destination.mipLevel = 0;
+        destination.origin = {.x = x, .y = y, .z = 0};
+        WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        layout.bytesPerRow = static_cast<std::uint32_t>(texture_mip_bytes(upload_format, width, 1));
+        layout.rowsPerImage = height;
+        const WGPUExtent3D extent{.width = width, .height = height, .depthOrArrayLayers = 1};
+        wgpuQueueWriteTexture(queue_, &destination, texels.data(), texels.size(), &layout, &extent);
+        return {};
+    }
+
     void destroy_texture(TextureId texture) override {
         const auto it = textures_.find(texture);
         if (it == textures_.end()) {
@@ -1197,6 +1235,12 @@ public:
         }
         if (!frame_drawn_) {
             return {};
+        }
+        if (material.scissor) {
+            const auto clamped = clamp_scissor(*material.scissor, frame_width_, frame_height_);
+            if (clamped[2] <= 0 || clamped[3] <= 0) {
+                return {};
+            }
         }
         if (auto pipeline = compute_pipeline(ComputeKind::Draw); !pipeline) {
             return pipeline.error();
@@ -2287,6 +2331,12 @@ public:
         if (vertices.empty() || !frame_drawn_) {
             return {};
         }
+        if (material.scissor) {
+            const auto clamped = clamp_scissor(*material.scissor, frame_width_, frame_height_);
+            if (clamped[2] <= 0 || clamped[3] <= 0) {
+                return {};
+            }
+        }
         const auto count = static_cast<std::uint32_t>(vertices.size());
         if (batches_.empty() || batches_.back().particles || batches_.back().texture != texture ||
             batches_.back().material != material) {
@@ -2838,8 +2888,27 @@ public:
         if (!batches_.empty()) {
             wgpuRenderPassEncoderSetVertexBuffer(pass, 0, vertex_buffer_, 0, WGPU_WHOLE_SIZE);
             WGPURenderPipeline bound = nullptr;
+            const std::array<std::int32_t, 4> full_scissor{
+                0, 0, static_cast<std::int32_t>(frame_width_),
+                static_cast<std::int32_t>(frame_height_)};
+            std::array<std::int32_t, 4> applied_scissor = full_scissor;
             for (std::size_t i = 0; i < batches_.size(); ++i) {
                 const Batch& batch = batches_[i];
+                const std::array<std::int32_t, 4> want_scissor =
+                    batch.material.scissor
+                        ? clamp_scissor(*batch.material.scissor, frame_width_, frame_height_)
+                        : full_scissor;
+                if (want_scissor[2] <= 0 || want_scissor[3] <= 0) {
+                    continue;
+                }
+                if (want_scissor != applied_scissor) {
+                    wgpuRenderPassEncoderSetScissorRect(
+                        pass, static_cast<std::uint32_t>(want_scissor[0]),
+                        static_cast<std::uint32_t>(want_scissor[1]),
+                        static_cast<std::uint32_t>(want_scissor[2]),
+                        static_cast<std::uint32_t>(want_scissor[3]));
+                    applied_scissor = want_scissor;
+                }
                 if (batch.pipeline != bound) {
                     wgpuRenderPassEncoderSetPipeline(pass, batch.pipeline);
                     bound = batch.pipeline;
@@ -2918,6 +2987,15 @@ public:
         return vsync_;
     }
     [[nodiscard]] VsyncMode vsync() const override { return vsync_; }
+
+    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t>
+    texture_size(TextureId texture) const override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return {0, 0};
+        }
+        return {it->second.desc.width, it->second.desc.height};
+    }
 
     [[nodiscard]] Stats stats() const override {
         Stats stats = stats_;
@@ -9774,7 +9852,7 @@ private:
         return surface;
     }
 
-    std::array<bool, 4> sampled_{true, false, false, true};
+    std::array<bool, 5> sampled_{true, false, false, true, true};
     std::array<WGPUShaderModule, kClusterCullModule + 1> modules_{};
     std::vector<Pipeline> pipelines_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;

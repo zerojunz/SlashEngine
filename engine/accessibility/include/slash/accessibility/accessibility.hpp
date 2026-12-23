@@ -45,6 +45,7 @@ struct Node {
     std::optional<std::array<double, 4>> range;
     std::optional<Vec4> color;
     std::optional<std::array<double, 4>> bounds;
+    std::optional<std::array<int, 2>> selection;
     bool selected = false;
     bool busy = false;
     std::vector<std::string> flags;

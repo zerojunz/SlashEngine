@@ -54,6 +54,7 @@ namespace {
 
 using detail::check_pixels;
 using detail::check_texture_desc;
+using detail::check_texture_region;
 using detail::check_vertices;
 
 constexpr std::int64_t kSubpixel = 256;
@@ -316,7 +317,8 @@ public:
     [[nodiscard]] Backend backend() const override { return Backend::Software; }
 
     [[nodiscard]] bool supports(TextureFormat format) const override {
-        return format == TextureFormat::Rgba8 || format == TextureFormat::Rgba16F;
+        return format == TextureFormat::Rgba8 || format == TextureFormat::Rgba16F ||
+               format == TextureFormat::R8;
     }
 
     Result<TextureId> create_texture(const TextureDesc& desc,
@@ -368,6 +370,49 @@ public:
         return {};
     }
 
+    Result<void> update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y,
+                                       std::uint32_t width, std::uint32_t height,
+                                       std::span<const std::uint8_t> texels) override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return detail::unknown_texture(texture);
+        }
+        const TextureDesc& desc = it->second.desc;
+        if (auto checked = check_texture_region(desc, x, y, width, height, texels); !checked) {
+            return checked;
+        }
+        auto decoded = decode_mip_texels(desc.format, width, height, texels, desc.srgb);
+        if (!decoded) {
+            return decoded.error();
+        }
+        std::vector<std::uint8_t>& dst = it->second.mips.at(0).pixels;
+        const std::vector<std::uint8_t>& src = decoded.value();
+        const std::size_t dst_stride = std::size_t{desc.width} * 4;
+        const std::size_t src_stride = std::size_t{width} * 4;
+        for (std::uint32_t row = 0; row < height; ++row) {
+            std::memcpy(dst.data() + ((std::size_t{y} + row) * dst_stride) + (std::size_t{x} * 4),
+                        src.data() + (std::size_t{row} * src_stride), src_stride);
+        }
+        if (desc.format == TextureFormat::Rgba16F) {
+            detail::FloatImage& floats = it->second.floats;
+            for (std::uint32_t row = 0; row < height; ++row) {
+                const std::size_t dst_base =
+                    (((std::size_t{y} + row) * floats.width) + std::size_t{x}) * 4;
+                const std::size_t src_base = std::size_t{row} * width * 8;
+                for (std::size_t i = 0; i < std::size_t{width} * 4; ++i) {
+                    const std::size_t at = src_base + (i * 2);
+                    floats.rgba[dst_base + i] = half_to_float(
+                        static_cast<std::uint16_t>(texels[at] | (texels[at + 1] << 8U)));
+                }
+            }
+        }
+        it->second.written = ++writes_;
+        if (radiance_key_ && radiance_key_->texture == texture) {
+            radiance_key_.reset();
+        }
+        return {};
+    }
+
     static Result<std::vector<Image>> decode_mips(const TextureDesc& desc,
                                                   std::span<const std::uint8_t> texels) {
         const std::uint32_t levels = effective_mip_levels(desc);
@@ -376,10 +421,14 @@ public:
         if (texels.empty()) {
             for (std::uint32_t level = 0; level < levels; ++level) {
                 const auto [w, h] = mip_size(desc.width, desc.height, level);
-                mips.push_back(Image{.width = w,
-                                     .height = h,
-                                     .pixels = std::vector<std::uint8_t>(std::size_t{w} * h * 4),
-                                     .srgb = desc.srgb});
+                std::vector<std::uint8_t> pixels(std::size_t{w} * h * 4);
+                if (desc.format == TextureFormat::R8) {
+                    for (std::size_t i = 0; i < std::size_t{w} * h; ++i) {
+                        pixels[(i * 4) + 3] = 255;
+                    }
+                }
+                mips.push_back(
+                    Image{.width = w, .height = h, .pixels = std::move(pixels), .srgb = desc.srgb});
             }
             return mips;
         }
@@ -509,6 +558,41 @@ public:
         if (auto made = particles_.vertices(particles, look, vertices_.size(), particle_vertices_);
             !made) {
             return made;
+        }
+        if (texture != TextureId::None && !textures_.contains(texture)) {
+            return detail::unknown_texture(texture);
+        }
+        if (texture != TextureId::None && texture == frame_.target) {
+            return detail::target_in_use(texture);
+        }
+        if (auto checked = detail::check_material(
+                material, frame_.target, [&](TextureId id) { return usable(id); },
+                [&](ShaderId id) {
+                    const auto found = shaders_.find(id);
+                    return found != shaders_.end() && found->second->type == ShaderType::Canvas;
+                });
+            !checked) {
+            return checked;
+        }
+        if (auto checked = check_vertices(particle_vertices_, vertices_.size()); !checked) {
+            return checked;
+        }
+        if (auto checked = detail::check_lighting_textures(
+                frame_.lighting, [&](TextureId id) { return usable(id); });
+            !checked) {
+            return checked;
+        }
+        if (particle_vertices_.empty()) {
+            return {};
+        }
+        if (material.scissor) {
+            if (const Texture* target = find(frame_.target); target != nullptr) {
+                const auto clamped = detail::clamp_scissor(*material.scissor, target->desc.width,
+                                                           target->desc.height);
+                if (clamped[2] <= 0 || clamped[3] <= 0) {
+                    return {};
+                }
+            }
         }
         break_batch_ = true;
         auto drawn = draw(texture, particle_vertices_, material);
@@ -898,6 +982,15 @@ public:
         if (vertices.empty()) {
             return {};
         }
+        if (material.scissor) {
+            if (const Texture* target = find(frame_.target); target != nullptr) {
+                const auto clamped = detail::clamp_scissor(*material.scissor, target->desc.width,
+                                                           target->desc.height);
+                if (clamped[2] <= 0 || clamped[3] <= 0) {
+                    return {};
+                }
+            }
+        }
         if (batches_.empty() || break_batch_ || batches_.back().texture != texture ||
             batches_.back().material != material) {
             batches_.push_back(
@@ -1209,12 +1302,25 @@ public:
     }
     [[nodiscard]] VsyncMode vsync() const override { return vsync_; }
 
+    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t>
+    texture_size(TextureId texture) const override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return {0, 0};
+        }
+        return {it->second.desc.width, it->second.desc.height};
+    }
+
     [[nodiscard]] Stats stats() const override {
         Stats stats = stats_;
         stats.textures = static_cast<std::uint32_t>(textures_.size());
         for (const auto& [id, texture] : textures_) {
-            for (const Image& mip : texture.mips) {
-                stats.texture_bytes += mip.pixels.size();
+            if (texture.desc.format == TextureFormat::R8) {
+                stats.texture_bytes += texture_bytes(texture.desc);
+            } else {
+                for (const Image& mip : texture.mips) {
+                    stats.texture_bytes += mip.pixels.size();
+                }
             }
         }
         return stats;
@@ -1475,6 +1581,15 @@ private:
 
     void draw_batch(const Batch& batch, const Mat4& view, Image& target) {
         const Material& material = batch.material;
+        std::optional<std::array<std::int32_t, 4>> scissor;
+        if (material.scissor) {
+            const auto clamped =
+                detail::clamp_scissor(*material.scissor, target.width, target.height);
+            if (clamped[2] <= 0 || clamped[3] <= 0) {
+                return;
+            }
+            scissor = clamped;
+        }
         std::array<Bound, kMaterialTextureSlots> slots{};
         slots[0] = bound(batch.texture, false);
         for (std::size_t slot = 1; slot < kMaterialTextureSlots; ++slot) {
@@ -1521,7 +1636,7 @@ private:
             const auto b = to_screen(corners[i + 1], view, target);
             const auto c = to_screen(corners[i + 2], view, target);
             if (a && b && c) {
-                rasterize(*a, *b, *c, shader, target);
+                rasterize(*a, *b, *c, shader, target, scissor);
             }
         }
     }
@@ -1610,8 +1725,9 @@ private:
         }
     };
 
-    static std::optional<Triangle> set_up(ScreenVertex a, ScreenVertex b, ScreenVertex c,
-                                          const Image& target) {
+    static std::optional<Triangle>
+    set_up(ScreenVertex a, ScreenVertex b, ScreenVertex c, const Image& target,
+           const std::optional<std::array<std::int32_t, 4>>& scissor = std::nullopt) {
         std::int64_t area = edge(a, b, c.x, c.y);
         if (area == 0) {
             return std::nullopt;
@@ -1620,18 +1736,28 @@ private:
             std::swap(b, c);
             area = -area;
         }
-        const std::int64_t width = target.width;
-        const std::int64_t height = target.height;
+        std::int64_t min_x = 0;
+        std::int64_t min_y = 0;
+        std::int64_t max_x = static_cast<std::int64_t>(target.width) - 1;
+        std::int64_t max_y = static_cast<std::int64_t>(target.height) - 1;
+        if (scissor) {
+            min_x = std::max<std::int64_t>(min_x, (*scissor)[0]);
+            min_y = std::max<std::int64_t>(min_y, (*scissor)[1]);
+            max_x = std::min<std::int64_t>(max_x, static_cast<std::int64_t>((*scissor)[0]) +
+                                                      (*scissor)[2] - 1);
+            max_y = std::min<std::int64_t>(max_y, static_cast<std::int64_t>((*scissor)[1]) +
+                                                      (*scissor)[3] - 1);
+        }
         const auto first_pixel = [](std::int64_t lowest) {
             const std::int64_t shifted = lowest - (kSubpixel / 2);
             return shifted <= 0 ? -((-shifted) / kSubpixel)
                                 : ((shifted + kSubpixel - 1) / kSubpixel);
         };
         Triangle out;
-        out.x0 = std::max<std::int64_t>(0, first_pixel(std::min({a.x, b.x, c.x})));
-        out.y0 = std::max<std::int64_t>(0, first_pixel(std::min({a.y, b.y, c.y})));
-        out.x1 = std::min<std::int64_t>(width - 1, first_pixel(std::max({a.x, b.x, c.x}) + 1) - 1);
-        out.y1 = std::min<std::int64_t>(height - 1, first_pixel(std::max({a.y, b.y, c.y}) + 1) - 1);
+        out.x0 = std::max<std::int64_t>(min_x, first_pixel(std::min({a.x, b.x, c.x})));
+        out.y0 = std::max<std::int64_t>(min_y, first_pixel(std::min({a.y, b.y, c.y})));
+        out.x1 = std::min<std::int64_t>(max_x, first_pixel(std::max({a.x, b.x, c.x}) + 1) - 1);
+        out.y1 = std::min<std::int64_t>(max_y, first_pixel(std::max({a.y, b.y, c.y}) + 1) - 1);
         if (out.x0 > out.x1 || out.y0 > out.y1) {
             return std::nullopt;
         }
@@ -1658,8 +1784,9 @@ private:
     }
 
     void rasterize(const ScreenVertex& a, const ScreenVertex& b, const ScreenVertex& c,
-                   const Shader& shader, Image& target) {
-        const auto triangle = set_up(a, b, c, target);
+                   const Shader& shader, Image& target,
+                   const std::optional<std::array<std::int32_t, 4>>& scissor = std::nullopt) {
+        const auto triangle = set_up(a, b, c, target, scissor);
         if (!triangle) {
             return;
         }
@@ -1798,6 +1925,9 @@ private:
                 const float scale = 0.5F * ((shader.texel[0] * across) + (shader.texel[1] * down));
                 color = {vertex_color[0], vertex_color[1], vertex_color[2],
                          vertex_color[3] * distance_field_coverage(sampled, material.field, scale)};
+            } else if (material.coverage) {
+                color = {vertex_color[0], vertex_color[1], vertex_color[2],
+                         vertex_color[3] * sampled[0]};
             } else {
                 for (std::size_t i = 0; i < 4; ++i) {
                     color.at(i) = sampled.at(i) * vertex_color.at(i);

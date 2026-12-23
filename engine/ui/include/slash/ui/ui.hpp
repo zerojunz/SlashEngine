@@ -43,6 +43,7 @@ struct Settings {
     double button_shortcut_feedback_highlight_time = 0.2;
     std::string accessibility_support = "auto";
     bool screen_reader_active = false;
+    bool operator==(const Settings&) const = default;
 };
 
 void read_settings(const json::Value& gui, Settings& settings);
@@ -408,6 +409,9 @@ struct Layout {
 };
 
 [[nodiscard]] Layout layout(const world::World& world, text::Fonts& fonts, Vec2 viewport);
+[[nodiscard]] std::shared_ptr<const Layout> cached_layout(const world::World& world,
+                                                          text::Fonts& fonts, Vec2 viewport);
+[[nodiscard]] std::uint64_t layout_rebuilds(const world::World& world);
 
 struct ThemeItems {
     std::map<std::string, Vec4, std::less<>> colors;
@@ -463,9 +467,12 @@ struct DrawCall {
     std::string texture;
     std::string filter = "inherit";
     std::uint32_t page = 0;
+    std::uint64_t incarnation = 0;
     render::DistanceField field;
     std::vector<render::Vertex2D> vertices;
     std::size_t canvas = 0;
+    int z_index = 0;
+    std::optional<Vec4> clip;
 };
 
 struct DrawSpan {
@@ -492,7 +499,8 @@ struct DrawList {
     std::size_t boxes = 0;
 };
 [[nodiscard]] DrawList draw_calls(const Layout& layout, const world::World& world,
-                                  text::Fonts& fonts);
+                                  text::Fonts& fonts, bool cpu_clip = true,
+                                  Vec2 overlap_pad = {0.0, 0.0});
 
 struct UiEvent {
     std::string kind;

@@ -107,6 +107,10 @@ Result<void> check_texture_desc(const TextureDesc& desc) {
         return make_error(ErrorCode::InvalidArgument,
                           "only RGBA8 textures are render targets, not rgba16f ones");
     }
+    if (desc.format == TextureFormat::R8 && desc.render_target) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "only RGBA8 textures are render targets, not r8 ones");
+    }
     return {};
 }
 
@@ -129,11 +133,56 @@ Result<void> check_pixels(const TextureDesc& desc, std::span<const std::uint8_t>
         what = std::string(texture_format_name(desc.format)) + " blocks";
     } else if (desc.format == TextureFormat::Rgba16F) {
         what = "half-float RGBA";
+    } else if (desc.format == TextureFormat::R8) {
+        what = "single-channel";
     }
     return make_error(ErrorCode::InvalidArgument,
                       "a " + std::to_string(desc.width) + "x" + std::to_string(desc.height) +
                           " texture takes " + std::to_string(expected) + " bytes of " + what +
                           ", not " + std::to_string(texels.size()));
+}
+
+Result<void> check_texture_region(const TextureDesc& desc, std::uint32_t x, std::uint32_t y,
+                                  std::uint32_t width, std::uint32_t height,
+                                  std::span<const std::uint8_t> texels) {
+    if (desc.cubes > 0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a reflection atlas takes no texels: captures draw its cubes");
+    }
+    if (is_compressed(desc.format)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a " + std::string(texture_format_name(desc.format)) +
+                              " texture can't update a region; upload the whole texture");
+    }
+    if (width == 0 || height == 0) {
+        return make_error(ErrorCode::InvalidArgument, "a texture region is at least 1x1, not " +
+                                                          std::to_string(width) + "x" +
+                                                          std::to_string(height));
+    }
+    if (x > desc.width || width > desc.width - x || y > desc.height || height > desc.height - y) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "region " + std::to_string(x) + "," + std::to_string(y) + " " +
+                              std::to_string(width) + "x" + std::to_string(height) +
+                              " is outside the " + std::to_string(desc.width) + "x" +
+                              std::to_string(desc.height) + " texture");
+    }
+    std::uint64_t bpp = 4;
+    std::string what = "RGBA";
+    if (desc.format == TextureFormat::R8) {
+        bpp = 1;
+        what = "single-channel";
+    } else if (desc.format == TextureFormat::Rgba16F) {
+        bpp = 8;
+        what = "half-float RGBA";
+    }
+    const std::uint64_t expected = std::uint64_t{width} * height * bpp;
+    if (texels.size() != expected) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a " + std::to_string(width) + "x" + std::to_string(height) +
+                              " region takes " + std::to_string(expected) + " bytes of " + what +
+                              ", not " + std::to_string(texels.size()));
+    }
+    return {};
 }
 
 Result<void> check_vertices(std::span<const Vertex2D> vertices, std::size_t in_frame) {
@@ -751,6 +800,16 @@ public:
         return check_pixels(it->second.desc, texels, false);
     }
 
+    Result<void> update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y,
+                                       std::uint32_t width, std::uint32_t height,
+                                       std::span<const std::uint8_t> texels) override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return detail::unknown_texture(texture);
+        }
+        return detail::check_texture_region(it->second.desc, x, y, width, height, texels);
+    }
+
     void destroy_texture(TextureId texture) override { textures_.erase(texture); }
 
     Result<ShaderId> create_shader(const CompiledShader& shader) override {
@@ -794,6 +853,15 @@ public:
         }
         if (auto checked = check_draw(texture, {}, material); !checked) {
             return checked;
+        }
+        if (material.scissor) {
+            if (const auto target = textures_.find(target_); target != textures_.end()) {
+                const auto clamped = detail::clamp_scissor(
+                    *material.scissor, target->second.desc.width, target->second.desc.height);
+                if (clamped[2] <= 0 || clamped[3] <= 0) {
+                    return {};
+                }
+            }
         }
         ++stats_.draws;
         last_texture_.reset();
@@ -1089,6 +1157,15 @@ public:
         if (vertices.empty()) {
             return {};
         }
+        if (material.scissor) {
+            if (const auto target = textures_.find(target_); target != textures_.end()) {
+                const auto clamped = detail::clamp_scissor(
+                    *material.scissor, target->second.desc.width, target->second.desc.height);
+                if (clamped[2] <= 0 || clamped[3] <= 0) {
+                    return {};
+                }
+            }
+        }
         if (last_texture_ != texture || last_material_ != material) {
             ++stats_.draws;
             last_texture_ = texture;
@@ -1164,6 +1241,15 @@ public:
         return vsync_;
     }
     [[nodiscard]] VsyncMode vsync() const override { return vsync_; }
+
+    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t>
+    texture_size(TextureId texture) const override {
+        const auto it = textures_.find(texture);
+        if (it == textures_.end()) {
+            return {0, 0};
+        }
+        return {it->second.desc.width, it->second.desc.height};
+    }
 
     [[nodiscard]] Stats stats() const override {
         Stats stats = stats_;

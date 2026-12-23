@@ -403,7 +403,7 @@ Result<render::Image> draw_text_stamp(Session& session, const json::Value& setti
                         placed.x + static_cast<std::size_t>(tx);
                     float cover = 0.0F;
                     if (info.msdf) {
-                        const std::uint8_t* c = &page.rgba[texel * 4];
+                        const std::uint8_t* c = &page.pixels[texel * 4];
                         const float median =
                             static_cast<float>(std::max(std::min(c[0], c[1]),
                                                         std::min(std::max(c[0], c[1]), c[2]))) /
@@ -414,7 +414,7 @@ Result<render::Image> draw_text_stamp(Session& session, const json::Value& setti
                                            0.5F,
                                        0.0F, 1.0F);
                     } else {
-                        cover = static_cast<float>(page.rgba[(texel * 4) + 3]) / 255.0F;
+                        cover = static_cast<float>(page.pixels[texel]) / 255.0F;
                     }
                     float& into = coverage[(static_cast<std::size_t>(y) * out.width) +
                                            static_cast<std::size_t>(x)];

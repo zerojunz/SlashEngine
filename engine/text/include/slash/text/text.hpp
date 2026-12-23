@@ -158,12 +158,29 @@ struct GlyphImage {
     float scale = 1.0F;
 };
 
+struct DirtyRect {
+    std::uint32_t x = 0;
+    std::uint32_t y = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint64_t version = 0;
+};
+
 struct AtlasPage {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
-    std::vector<std::uint8_t> rgba;
+    std::vector<std::uint8_t> pixels;
     std::uint64_t version = 0;
+    std::uint64_t epoch = 1;
+    std::uint64_t incarnation = 0;
+    std::uint64_t last_used = 0;
     bool msdf = false;
+    std::vector<DirtyRect> dirty;
+    std::uint64_t dirty_base = 0;
+
+    [[nodiscard]] std::uint32_t bytes_per_texel() const noexcept { return msdf ? 4U : 1U; }
+    [[nodiscard]] std::size_t byte_size() const noexcept { return pixels.size(); }
+    [[nodiscard]] std::vector<DirtyRect> dirty_regions_since(std::uint64_t uploaded_version) const;
 };
 
 struct FaceInfo {
@@ -176,6 +193,34 @@ struct FaceInfo {
 
 class Fonts {
 public:
+    static constexpr std::size_t kDefaultMaxAtlasPages = 16;
+
+    class FramePin {
+    public:
+        explicit FramePin(Fonts& fonts) noexcept : fonts_(&fonts) { fonts_->begin_frame(); }
+        ~FramePin() noexcept {
+            if (fonts_ != nullptr) {
+                fonts_->end_frame();
+            }
+        }
+        FramePin(const FramePin&) = delete;
+        FramePin& operator=(const FramePin&) = delete;
+        FramePin(FramePin&& other) noexcept : fonts_(other.fonts_) { other.fonts_ = nullptr; }
+        FramePin& operator=(FramePin&& other) noexcept {
+            if (this != &other) {
+                if (fonts_ != nullptr) {
+                    fonts_->end_frame();
+                }
+                fonts_ = other.fonts_;
+                other.fonts_ = nullptr;
+            }
+            return *this;
+        }
+
+    private:
+        Fonts* fonts_ = nullptr;
+    };
+
     explicit Fonts(asset::Assets& assets);
     ~Fonts();
     Fonts(const Fonts&) = delete;
@@ -183,10 +228,21 @@ public:
     Fonts(Fonts&&) = delete;
     Fonts& operator=(Fonts&&) = delete;
 
+    void begin_frame() noexcept;
+    void end_frame() noexcept;
+    [[nodiscard]] FramePin pin_frame() noexcept { return FramePin(*this); }
+
     [[nodiscard]] Result<TextLayout> layout(std::string_view text, const LayoutOptions& options);
 
     void set_system_fallback(bool on);
     [[nodiscard]] bool system_fallback() const;
+
+    void set_max_pages(std::size_t max_pages);
+    [[nodiscard]] std::size_t max_pages() const;
+    [[nodiscard]] std::uint64_t id() const noexcept;
+    [[nodiscard]] std::uint64_t generation() const;
+    [[nodiscard]] std::uint64_t shaping_generation() const;
+    [[nodiscard]] std::size_t face_count() const;
 
     [[nodiscard]] Result<FontMetrics> metrics(std::string_view font, int size);
 
@@ -200,6 +256,7 @@ public:
     [[nodiscard]] const std::vector<AtlasPage>& pages() const;
     [[nodiscard]] asset::Assets& assets() const;
     [[nodiscard]] std::size_t glyph_count() const;
+    [[nodiscard]] std::size_t failed_glyph_count() const;
 
 private:
     struct Impl;
