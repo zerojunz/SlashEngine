@@ -29,8 +29,8 @@ depths meet with no cracks.
   ways to cull.
 
 This is research with no commitment to ship. On Vulkan, Metal, Direct3D 12, and WebGPU, cluster
-selection, frustum culling, and backface cone culling run on the GPU in `cluster_cull.hlsl` with
-indirect draws; OpenGL keeps the CPU path, and `frame.capture` runs on the bit-exact fixed-point
-software twin. Two-pass HZB occlusion culling, GPU-feedback streaming, a visibility buffer, a
-software rasterizer, and virtual shadow maps are not built yet;
+selection, frustum culling, backface cone culling, and two-pass reverse-Z HZB occlusion culling run
+on the GPU in `hzb.hlsl` and `cluster_cull.hlsl` with indirect draws; OpenGL keeps the CPU path, and
+`frame.capture` runs on the bit-exact fixed-point software twin. GPU-feedback streaming, a
+visibility buffer, a software rasterizer, and virtual shadow maps are not built yet;
 [cluster-streaming](../cluster-streaming/) streams the moon's pages.

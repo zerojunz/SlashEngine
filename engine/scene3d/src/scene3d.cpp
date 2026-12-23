@@ -5097,11 +5097,16 @@ Renderer::prepare(const world::World& world, float width, float height, double i
         }
     }
     std::map<std::pair<entt::entity, std::size_t>, std::array<float, 16>> drawn;
+    const bool has_cuts =
+        std::ranges::any_of(draws_, [](const Draw& draw) { return !draw.cut.empty(); });
     const bool moving = taa_on || fsr2 || frame_generation_ || frame.scene.post.motion_blur > 0.0F;
-    if (moving && method == render::RenderMethod::ForwardPlus) {
+    if ((moving && method == render::RenderMethod::ForwardPlus) || has_cuts) {
         std::map<entt::entity, std::size_t> counts;
         for (Draw& draw : draws_) {
             const std::pair key{draw.entity, counts[draw.entity]++};
+            if (!moving && draw.cut.empty()) {
+                continue;
+            }
             if (const auto found = drawn_.find(key); found != drawn_.end()) {
                 std::array<float, 16> before = found->second;
                 if (drawn_origin_ != render_origin_) {

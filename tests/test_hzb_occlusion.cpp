@@ -1339,3 +1339,442 @@ TEST_CASE("SoftwareDevice preserves staged world-space rounding ties under HZB c
         }
     }
 }
+
+namespace {
+
+std::size_t pixel_diffs_within(const render::Image& a, const render::Image& b, int tol = 1) {
+    REQUIRE(a.pixels.size() == b.pixels.size());
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < a.pixels.size(); i += 4U) {
+        for (std::size_t c = 0; c < 4U; ++c) {
+            if (std::abs(int{a.pixels[i + c]} - int{b.pixels[i + c]}) > tol) {
+                ++count;
+                break;
+            }
+        }
+    }
+    return count;
+}
+
+render::Image render_hzb_frame(
+    render::RenderDevice& dev, render::TextureId target, const render::Scene3D& scene,
+    render::MeshId wall, const render::Mat4& wall_model, render::ClusterMeshId back_cluster,
+    const render::Mat4& back_model, const std::optional<render::Mat4>& back_prev,
+    const render::Material3D& back_mat, const render::ClusterDrawView& view,
+    render::ShadowCasting back_shadows = render::ShadowCasting::Off, bool draw_wall = true) {
+    const render::Material3D wall_mat = solid_material({0.2F, 0.2F, 0.2F, 1.0F});
+    REQUIRE(dev.begin_frame({.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                .ok());
+    if (draw_wall) {
+        REQUIRE(dev.draw_mesh(wall, wall_model, wall_mat, 1U, render::ShadowCasting::Off).ok());
+    }
+    REQUIRE(
+        dev.draw_cluster_mesh(back_cluster, back_model, back_mat, view, 1U, back_shadows, back_prev)
+            .ok());
+    REQUIRE(dev.end_frame().ok());
+    return read_target(dev, target);
+}
+
+}
+
+TEST_CASE("Two-pass HZB occlusion and Pass 2 disocclusion match no-HZB across backends") {
+    const QuadClusterMesh back_src(0.8F, 0.8F);
+    const render::Material3D back_mat = solid_material({0.9F, 0.1F, 0.1F, 1.0F});
+    const render::Mat4 wall_model = translation_mat(0.0F, 0.0F, -2.0F);
+    const render::Mat4 wall_moved = translation_mat(10.0F, 0.0F, -2.0F);
+    const render::Mat4 back_model = translation_mat(0.0F, 0.0F, -6.0F);
+
+    bool saw_software = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        CAPTURE(render::backend_name(backend));
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        }
+        auto wall_made = device->create_mesh(QuadClusterMesh(4.0F, 4.0F).vertices,
+                                             QuadClusterMesh(4.0F, 4.0F).indices);
+        auto back_made = device->create_cluster_mesh(back_src.desc());
+        REQUIRE(wall_made.ok());
+        REQUIRE(back_made.ok());
+
+        for (const bool use_taa : {false, true}) {
+            CAPTURE(use_taa);
+            render::Scene3D scene = base_scene();
+            scene.use_taa = use_taa;
+            const render::TextureId t_hzb = make_target(*device, 65, 49);
+            const render::TextureId t_ref = make_target(*device, 65, 49);
+            const render::ClusterDrawView v_hzb = default_view(49, true);
+            const render::ClusterDrawView v_ref = default_view(49, false);
+
+            (void)render_hzb_frame(*device, t_hzb, scene, wall_made.value(), wall_model,
+                                   back_made.value(), back_model, back_model, back_mat, v_hzb);
+            (void)render_hzb_frame(*device, t_ref, scene, wall_made.value(), wall_model,
+                                   back_made.value(), back_model, back_model, back_mat, v_ref);
+
+            const render::Image occ_hzb =
+                render_hzb_frame(*device, t_hzb, scene, wall_made.value(), wall_model,
+                                 back_made.value(), back_model, back_model, back_mat, v_hzb);
+            const render::Image occ_ref =
+                render_hzb_frame(*device, t_ref, scene, wall_made.value(), wall_model,
+                                 back_made.value(), back_model, back_model, back_mat, v_ref);
+            CHECK(pixel_diffs_within(occ_hzb, occ_ref, 0) == 0U);
+
+            const render::Image dis_hzb =
+                render_hzb_frame(*device, t_hzb, scene, wall_made.value(), wall_moved,
+                                 back_made.value(), back_model, back_model, back_mat, v_hzb);
+            const render::Image dis_ref =
+                render_hzb_frame(*device, t_ref, scene, wall_made.value(), wall_moved,
+                                 back_made.value(), back_model, back_model, back_mat, v_ref);
+            const std::size_t center = ((std::size_t{24} * 65U) + 32U) * 4U;
+            CHECK(dis_hzb.pixels[center] > 100U);
+            CHECK(pixel_diffs_within(dis_hzb, dis_ref, 0) == 0U);
+
+            device->destroy_texture(t_hzb);
+            device->destroy_texture(t_ref);
+        }
+
+        device->destroy_cluster_mesh(back_made.value());
+        device->destroy_mesh(wall_made.value());
+    }
+    CHECK(saw_software);
+}
+
+TEST_CASE("Two-pass HZB rescues moving cluster using previous transform across backends") {
+    const QuadClusterMesh back_src(0.8F, 0.8F);
+    const render::Material3D back_mat = solid_material({0.1F, 0.9F, 0.2F, 1.0F});
+    const render::Mat4 wall_model = translation_mat(-1.5F, 0.0F, -2.0F);
+    const render::Mat4 start_pos = translation_mat(-1.5F, 0.0F, -6.0F);
+    const render::Mat4 end_pos = translation_mat(2.5F, 0.0F, -6.0F);
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto wall_made = device->create_mesh(QuadClusterMesh(2.0F, 4.0F).vertices,
+                                             QuadClusterMesh(2.0F, 4.0F).indices);
+        auto back_made = device->create_cluster_mesh(back_src.desc());
+        REQUIRE(wall_made.ok());
+        REQUIRE(back_made.ok());
+
+        const render::TextureId t_hzb = make_target(*device, 65, 49);
+        const render::TextureId t_ref = make_target(*device, 65, 49);
+        const render::Scene3D scene = base_scene();
+        const render::ClusterDrawView v_hzb = default_view(49, true);
+        const render::ClusterDrawView v_ref = default_view(49, false);
+
+        (void)render_hzb_frame(*device, t_hzb, scene, wall_made.value(), wall_model,
+                               back_made.value(), start_pos, start_pos, back_mat, v_hzb);
+        (void)render_hzb_frame(*device, t_ref, scene, wall_made.value(), wall_model,
+                               back_made.value(), start_pos, start_pos, back_mat, v_ref);
+
+        const render::Image moved_hzb =
+            render_hzb_frame(*device, t_hzb, scene, wall_made.value(), wall_model,
+                             back_made.value(), end_pos, start_pos, back_mat, v_hzb);
+        const render::Image moved_ref =
+            render_hzb_frame(*device, t_ref, scene, wall_made.value(), wall_model,
+                             back_made.value(), end_pos, start_pos, back_mat, v_ref);
+        CHECK(pixel_diffs_within(moved_hzb, moved_ref, 0) == 0U);
+        bool saw_green = false;
+        for (std::size_t i = 0; i < moved_hzb.pixels.size(); i += 4U) {
+            if (moved_hzb.pixels[i + 1U] > 100U && moved_hzb.pixels[i] < 40U) {
+                saw_green = true;
+                break;
+            }
+        }
+        CHECK(saw_green);
+
+        device->destroy_texture(t_hzb);
+        device->destroy_texture(t_ref);
+        device->destroy_cluster_mesh(back_made.value());
+        device->destroy_mesh(wall_made.value());
+    }
+}
+
+TEST_CASE("Two-pass HZB matches no-HZB under FSR2 and FSR3 jitter across backends") {
+    const QuadClusterMesh back_src(0.8F, 0.8F);
+    const render::Material3D back_mat = solid_material({0.2F, 0.4F, 0.95F, 1.0F});
+    const render::Mat4 wall_model = translation_mat(0.0F, 0.0F, -2.0F);
+    const render::Mat4 back_model = translation_mat(0.0F, 0.0F, -6.0F);
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto wall_made = device->create_mesh(QuadClusterMesh(4.0F, 4.0F).vertices,
+                                             QuadClusterMesh(4.0F, 4.0F).indices);
+        auto back_made = device->create_cluster_mesh(back_src.desc());
+        REQUIRE(wall_made.ok());
+        REQUIRE(back_made.ok());
+
+        for (const bool use_fsr3 : {false, true}) {
+            CAPTURE(use_fsr3);
+            render::Scene3D scene = base_scene();
+            scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .sharpness = 0.0F, .fsr3 = use_fsr3};
+            const render::TextureId t_hzb = make_target(*device, 96, 64);
+            const render::TextureId t_ref = make_target(*device, 96, 64);
+            const render::ClusterDrawView v_hzb = default_view(32, true);
+            const render::ClusterDrawView v_ref = default_view(32, false);
+
+            for (int frame = 0; frame < 3; ++frame) {
+                const bool show_wall = frame < 2;
+                const render::Image hzb_img = render_hzb_frame(
+                    *device, t_hzb, scene, wall_made.value(), wall_model, back_made.value(),
+                    back_model, back_model, back_mat, v_hzb, render::ShadowCasting::Off, show_wall);
+                const render::Image ref_img = render_hzb_frame(
+                    *device, t_ref, scene, wall_made.value(), wall_model, back_made.value(),
+                    back_model, back_model, back_mat, v_ref, render::ShadowCasting::Off, show_wall);
+                CHECK(pixel_diffs_within(hzb_img, ref_img, 0) == 0U);
+            }
+
+            device->destroy_texture(t_hzb);
+            device->destroy_texture(t_ref);
+        }
+
+        device->destroy_cluster_mesh(back_made.value());
+        device->destroy_mesh(wall_made.value());
+    }
+}
+
+TEST_CASE("Two-pass HZB preserves shadows, excludes alpha, and isolates targets across backends") {
+    const QuadClusterMesh back_src(0.8F, 0.8F);
+    const render::Material3D alpha_mat =
+        solid_material({0.9F, 0.9F, 0.1F, 0.5F}, render::Transparency::Alpha);
+    const render::Material3D opaque_mat = solid_material({0.8F, 0.2F, 0.2F, 1.0F});
+    const render::Mat4 wall_model = translation_mat(0.0F, 0.0F, -2.0F);
+    const render::Mat4 back_model = translation_mat(0.0F, 0.0F, -6.0F);
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto wall_made = device->create_mesh(QuadClusterMesh(4.0F, 4.0F).vertices,
+                                             QuadClusterMesh(4.0F, 4.0F).indices);
+        auto floor_made = device->create_mesh(QuadClusterMesh(10.0F, 10.0F).vertices,
+                                              QuadClusterMesh(10.0F, 10.0F).indices);
+        auto back_made = device->create_cluster_mesh(back_src.desc());
+        REQUIRE(wall_made.ok());
+        REQUIRE(floor_made.ok());
+        REQUIRE(back_made.ok());
+
+        render::Scene3D scene = base_scene();
+        scene.projection = render::perspective(60.0F, 1.0F, 0.5F, 50.0F);
+        const render::TextureId t_alpha = make_target(*device, 65, 49);
+        const render::TextureId t_alpha_ref = make_target(*device, 65, 49);
+        const render::ClusterDrawView v_hzb = default_view(49, true);
+        const render::ClusterDrawView v_ref = default_view(49, false);
+
+        (void)render_hzb_frame(*device, t_alpha, scene, wall_made.value(), wall_model,
+                               back_made.value(), back_model, back_model, opaque_mat, v_hzb);
+        (void)render_hzb_frame(*device, t_alpha_ref, scene, wall_made.value(), wall_model,
+                               back_made.value(), back_model, back_model, opaque_mat, v_ref);
+        const render::Image alpha_hzb = render_hzb_frame(
+            *device, t_alpha, scene, wall_made.value(), wall_model, back_made.value(), back_model,
+            back_model, alpha_mat, v_hzb, render::ShadowCasting::Off, false);
+        const render::Image alpha_ref = render_hzb_frame(
+            *device, t_alpha_ref, scene, wall_made.value(), wall_model, back_made.value(),
+            back_model, back_model, alpha_mat, v_ref, render::ShadowCasting::Off, false);
+        CHECK(pixel_diffs_within(alpha_hzb, alpha_ref, 0) == 0U);
+
+        const render::TextureId t_mid = make_target(*device, 64, 64);
+        REQUIRE(device->begin_frame({.target = t_mid, .clear = {}, .scene = scene}).ok());
+        REQUIRE(device
+                    ->draw_cluster_mesh(back_made.value(), back_model, opaque_mat, v_hzb, 1U,
+                                        render::ShadowCasting::Off, back_model)
+                    .ok());
+        device->destroy_texture(t_mid);
+        REQUIRE(device->end_frame().ok());
+
+        const render::TextureId t_shadow = make_target(*device, 64, 64);
+        const render::TextureId t_shadow_ref = make_target(*device, 64, 64);
+        const render::TextureId t_shadow_off = make_target(*device, 64, 64);
+        const std::vector<render::Vertex3D> floor_v{
+            {.position = {-8.0F, -1.0F, -8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+            {.position = {8.0F, -1.0F, -8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+            {.position = {-8.0F, -1.0F, 8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+            {.position = {8.0F, -1.0F, 8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+        };
+        const std::vector<std::uint32_t> floor_i{0, 1, 2, 1, 3, 2};
+        const std::vector<render::Vertex3D> cube_v{
+            {.position = {-0.5F, -0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, -0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, 0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {-0.5F, 0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {-0.5F, -0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, -0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, 0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+            {.position = {-0.5F, 0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+        };
+        const std::vector<std::uint32_t> cube_i{
+            0, 1, 2, 0, 2, 3, 5, 4, 7, 5, 7, 6, 4, 0, 3, 4, 3, 7,
+            1, 5, 6, 1, 6, 2, 3, 2, 6, 3, 6, 7, 4, 5, 1, 4, 1, 0,
+        };
+        const std::vector<render::ClusterGroupDesc> cube_g{{
+            .center = {0.0F, 0.0F, 0.0F},
+            .radius = 0.87F,
+            .error = std::numeric_limits<float>::max(),
+        }};
+        const std::vector<render::ClusterDesc> cube_c{{
+            .first_index = 0,
+            .index_count = 36,
+            .center = {0.0F, 0.0F, 0.0F},
+            .radius = 0.87F,
+            .cone_apex = {0.0F, 0.0F, 0.0F},
+            .cone_axis = {0.0F, 0.0F, -1.0F},
+            .cone_cutoff = 1.0F,
+            .refined = -1,
+            .group = 0,
+        }};
+        auto sh_floor = device->create_mesh(floor_v, floor_i);
+        auto sh_blocker = device->create_mesh(QuadClusterMesh(1.15F, 1.15F).vertices,
+                                              QuadClusterMesh(1.15F, 1.15F).indices);
+        auto sh_caster = device->create_cluster_mesh(
+            {.vertices = cube_v, .indices = cube_i, .groups = cube_g, .clusters = cube_c});
+        REQUIRE(sh_floor.ok());
+        REQUIRE(sh_blocker.ok());
+        REQUIRE(sh_caster.ok());
+        const render::Mat4 cam =
+            render::look_at({0.0F, 6.0F, 6.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        const render::Mat4 proj = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+        const render::Mat4 blocker_xf{
+            cam[0],
+            cam[4],
+            cam[8],
+            0.0F,
+            cam[1],
+            cam[5],
+            cam[9],
+            0.0F,
+            cam[2],
+            cam[6],
+            cam[10],
+            0.0F,
+            -((cam[0] * cam[12]) + (cam[1] * cam[13]) + (cam[2] * cam[14])),
+            -((cam[4] * cam[12]) + (cam[5] * cam[13]) + (cam[6] * cam[14])),
+            -((cam[8] * cam[12]) + (cam[9] * cam[13]) + (cam[10] * cam[14])),
+            1.0F};
+        render::Scene3D shadow_scene;
+        shadow_scene.method = render::RenderMethod::ForwardPlus;
+        shadow_scene.camera = cam;
+        shadow_scene.projection = proj;
+        shadow_scene.ambient = {0.2F, 0.2F, 0.2F};
+        render::Light3D sun;
+        sun.type = render::LightType::Directional;
+        sun.direction = {-1.0F, -0.4F, -0.1F};
+        sun.energy = 2.5F;
+        sun.shadow = true;
+        shadow_scene.lights.push_back(sun);
+        render::Material3D floor_mat;
+        floor_mat.albedo = {0.8F, 0.8F, 0.8F, 1.0F};
+        floor_mat.cull = render::CullMode::Back;
+        const render::Material3D blocker_mat = solid_material({0.2F, 0.4F, 0.7F, 1.0F});
+        const render::Material3D caster_mat = solid_material({0.8F, 0.1F, 0.1F, 1.0F});
+        render::ClusterDrawView sv_hzb;
+        sv_hzb.camera = {0.0F, 6.0F, 6.0F};
+        sv_hzb.projection = proj[5];
+        sv_hzb.height = 64.0F;
+        sv_hzb.near = 0.05F;
+        sv_hzb.threshold = 1.0F;
+        sv_hzb.scale = 1.0F;
+        sv_hzb.plane_count = 0;
+        sv_hzb.cull_back_faces = false;
+        sv_hzb.enable_culling = true;
+        render::ClusterDrawView sv_ref = sv_hzb;
+        sv_ref.enable_culling = false;
+        const render::Mat4 id_tf = translation_mat(0.0F, 0.0F, 0.0F);
+        const render::Mat4 blk_tf = mul(blocker_xf, translation_mat(0.0F, 0.0F, -4.0F));
+        const auto run_shadow = [&](render::TextureId tgt, const render::ClusterDrawView& sv,
+                                    render::ShadowCasting casting) {
+            REQUIRE(device->begin_frame({.target = tgt, .clear = {}, .scene = shadow_scene}).ok());
+            REQUIRE(
+                device
+                    ->draw_mesh(sh_floor.value(), id_tf, floor_mat, 1U, render::ShadowCasting::Off)
+                    .ok());
+            REQUIRE(device
+                        ->draw_mesh(sh_blocker.value(), blk_tf, blocker_mat, 1U,
+                                    render::ShadowCasting::Off)
+                        .ok());
+            REQUIRE(device
+                        ->draw_cluster_mesh(sh_caster.value(), id_tf, caster_mat, sv, 1U, casting,
+                                            id_tf)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            return read_target(*device, tgt);
+        };
+        (void)run_shadow(t_shadow, sv_hzb, render::ShadowCasting::On);
+        (void)run_shadow(t_shadow_ref, sv_ref, render::ShadowCasting::On);
+        const render::Image sh_hzb = run_shadow(t_shadow, sv_hzb, render::ShadowCasting::On);
+        const render::Image sh_ref = run_shadow(t_shadow_ref, sv_ref, render::ShadowCasting::On);
+        const render::Image sh_off = run_shadow(t_shadow_off, sv_ref, render::ShadowCasting::Off);
+        CHECK(pixel_diffs_within(sh_hzb, sh_ref, 0) == 0U);
+        CHECK(pixel_diffs_within(sh_hzb, sh_off, 2) > 4U);
+
+        device->destroy_cluster_mesh(sh_caster.value());
+        device->destroy_mesh(sh_blocker.value());
+        device->destroy_mesh(sh_floor.value());
+
+        device->destroy_texture(t_alpha);
+        device->destroy_texture(t_alpha_ref);
+        device->destroy_texture(t_shadow);
+        device->destroy_texture(t_shadow_ref);
+        device->destroy_texture(t_shadow_off);
+        device->destroy_cluster_mesh(back_made.value());
+        device->destroy_mesh(floor_made.value());
+        device->destroy_mesh(wall_made.value());
+    }
+}
+
+TEST_CASE("Two-pass HZB handles resize and probe capture isolation across backends") {
+    const QuadClusterMesh back_src(0.8F, 0.8F);
+    const render::Material3D back_mat = solid_material({0.8F, 0.3F, 0.9F, 1.0F});
+    const render::Mat4 wall_model = translation_mat(0.0F, 0.0F, -2.0F);
+    const render::Mat4 back_model = translation_mat(0.0F, 0.0F, -6.0F);
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto wall_made = device->create_mesh(QuadClusterMesh(4.0F, 4.0F).vertices,
+                                             QuadClusterMesh(4.0F, 4.0F).indices);
+        auto back_made = device->create_cluster_mesh(back_src.desc());
+        REQUIRE(wall_made.ok());
+        REQUIRE(back_made.ok());
+
+        const render::Scene3D scene = base_scene();
+        const render::TextureId t_small = make_target(*device, 33, 25);
+        const render::TextureId t_large = make_target(*device, 65, 49);
+        const render::TextureId t_ref = make_target(*device, 65, 49);
+        const render::ClusterDrawView v_small = default_view(25, true);
+        const render::ClusterDrawView v_large = default_view(49, true);
+        const render::ClusterDrawView v_ref = default_view(49, false);
+
+        (void)render_hzb_frame(*device, t_small, scene, wall_made.value(), wall_model,
+                               back_made.value(), back_model, back_model, back_mat, v_small);
+        (void)render_hzb_frame(*device, t_large, scene, wall_made.value(), wall_model,
+                               back_made.value(), back_model, back_model, back_mat, v_large);
+        (void)render_hzb_frame(*device, t_ref, scene, wall_made.value(), wall_model,
+                               back_made.value(), back_model, back_model, back_mat, v_ref);
+
+        auto probe_atlas = device->create_texture({.width = 32, .height = 32, .cubes = 1});
+        if (probe_atlas.ok()) {
+            render::Scene3D probe_scene = base_scene();
+            probe_scene.capture =
+                render::ProbeCapture{.atlas = probe_atlas.value(), .cube = 0, .face = 0};
+            REQUIRE(device
+                        ->begin_frame(
+                            {.target = render::TextureId::None, .clear = {}, .scene = probe_scene})
+                        .ok());
+            REQUIRE(device
+                        ->draw_cluster_mesh(back_made.value(), back_model, back_mat, v_large, 1U,
+                                            render::ShadowCasting::Off, back_model)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            device->destroy_texture(probe_atlas.value());
+        }
+
+        const render::Image after_hzb = render_hzb_frame(
+            *device, t_large, scene, wall_made.value(), wall_model, back_made.value(), back_model,
+            back_model, back_mat, v_large, render::ShadowCasting::Off, false);
+        const render::Image after_ref = render_hzb_frame(
+            *device, t_ref, scene, wall_made.value(), wall_model, back_made.value(), back_model,
+            back_model, back_mat, v_ref, render::ShadowCasting::Off, false);
+        CHECK(pixel_diffs_within(after_hzb, after_ref, 0) == 0U);
+
+        device->destroy_texture(t_small);
+        device->destroy_texture(t_large);
+        device->destroy_texture(t_ref);
+        device->destroy_cluster_mesh(back_made.value());
+        device->destroy_mesh(wall_made.value());
+    }
+}
