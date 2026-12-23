@@ -334,6 +334,8 @@ include(CheckCSourceCompiles)
 include(CheckSymbolExists)
 include(CMakePushCheckState)
 
+option(SLASH_REQUIRE_DAV1D_ASM "Fail configuration if dav1d SIMD assembly cannot be enabled" OFF)
+
 slash_add_dependency(dav1d DOWNLOAD_ONLY TRUE)
 if(dav1d_ADDED)
     set(_slash_dav1d_config ${CMAKE_BINARY_DIR}/dav1d-config)
@@ -399,6 +401,13 @@ if(dav1d_ADDED)
         else()
             message(STATUS "dav1d: nasm not found; using HAVE_ASM=0 on x86_64")
         endif()
+    endif()
+
+    if(SLASH_REQUIRE_DAV1D_ASM AND NOT _slash_dav1d_arm64_asm AND NOT _slash_dav1d_x86_64_asm)
+        message(FATAL_ERROR
+            "SLASH_REQUIRE_DAV1D_ASM=ON, but dav1d SIMD assembly could not be enabled "
+            "(processor=${CMAKE_SYSTEM_PROCESSOR}, os=${CMAKE_SYSTEM_NAME}, "
+            "nasm=${_SLASH_DAV1D_NASM}, nasm_version=${_slash_dav1d_nasm_ver})")
     endif()
 
     set(_slash_dav1d_arm_pic "")

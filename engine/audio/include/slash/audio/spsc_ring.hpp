@@ -426,6 +426,10 @@ void convert_speaker_frames_for_testing(std::span<const Frame> src, SpeakerMode 
 void set_sdl_fail_resume_for_testing(bool fail) noexcept;
 void set_sdl_fail_put_for_testing(bool fail) noexcept;
 void set_server_next_id_for_testing(Server& server, std::uint32_t next_id) noexcept;
+void set_server_voice_status_seq_for_testing(Server& server, Server::PlaybackId id,
+                                             std::uint64_t seq) noexcept;
+[[nodiscard]] std::uint64_t server_voice_status_seq_for_testing(const Server& server,
+                                                                Server::PlaybackId id) noexcept;
 void set_stream_pool_running_for_testing(Server& server, bool value) noexcept;
 enum class StreamRtOp : std::uint8_t {
     DecoderOpen,

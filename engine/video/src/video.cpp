@@ -16,12 +16,27 @@
 #include <thread>
 #include <vector>
 
-#if !defined(_WIN32) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+// clang-format off
+#include <windows.h>
+#include <process.h>
+// clang-format on
+#elif !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 #include <pthread.h>
 #endif
 
 namespace slash::video {
 namespace {
+
+#ifdef SLASH_VIDEO_TEST_HOOKS
+std::atomic<std::uint32_t> g_worker_launch_fail_mask{0};
+#endif
 
 constexpr std::size_t kNoFrame = std::numeric_limits<std::size_t>::max();
 constexpr std::size_t kDecodeRingCapacity = 4;
@@ -217,9 +232,16 @@ public:
                 return false;
             }
             wake = q->publish_locked(file, file_version, target, active_play);
-            const std::size_t need = count_needed_locked();
-            if (need > 0 && workers_.size() < std::min(need, kMaxPoolWorkers)) {
+            const std::size_t active_need = count_active_needed_locked();
+            const std::size_t total_need = count_needed_locked();
+            std::size_t target_workers = workers_.empty() ? std::size_t{0} : std::size_t{1};
+            if (active_need > 0) {
+                target_workers = std::min(active_need, kMaxPoolWorkers);
+            }
+            if (total_need > 0 && workers_.size() < target_workers) {
                 ok = start_worker_locked() || !workers_.empty();
+            } else if (workers_.empty()) {
+                ok = false;
             }
         }
         if (wake) {
@@ -327,7 +349,16 @@ private:
     };
 
     struct WorkerHandle {
-#if !defined(_WIN32) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
+#if defined(_WIN32)
+        HANDLE handle = nullptr;
+        void join() noexcept {
+            if (handle != nullptr) {
+                WaitForSingleObject(handle, INFINITE);
+                CloseHandle(handle);
+                handle = nullptr;
+            }
+        }
+#elif !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
         pthread_t handle{};
         bool active = false;
         void join() noexcept {
@@ -346,7 +377,13 @@ private:
 #endif
     };
 
-#if !defined(_WIN32) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
+#if defined(_WIN32)
+    static unsigned __stdcall worker_entry(void* raw) {
+        std::unique_ptr<WorkerCtx> ctx(static_cast<WorkerCtx*>(raw));
+        ctx->pool->worker_loop(ctx->index);
+        return 0;
+    }
+#elif !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
     static void* worker_entry(void* raw) {
         std::unique_ptr<WorkerCtx> ctx(static_cast<WorkerCtx*>(raw));
         ctx->pool->worker_loop(ctx->index);
@@ -364,10 +401,41 @@ private:
         return needed;
     }
 
+    [[nodiscard]] std::size_t count_active_needed_locked() const noexcept {
+        std::size_t needed = 0;
+        for (const auto& q : queues_) {
+            if (q->playing && (q->in_flight || q->needs_decode_locked())) {
+                ++needed;
+            }
+        }
+        return needed;
+    }
+
     bool start_worker_locked() {
         const std::size_t index = workers_.size();
+#ifdef SLASH_VIDEO_TEST_HOOKS
+        const std::uint32_t mask = g_worker_launch_fail_mask.load(std::memory_order_relaxed);
+        const std::uint32_t bit = std::uint32_t{1} << std::min<std::size_t>(index, 30);
+        if ((mask & bit) != 0U) {
+            return false;
+        }
+#endif
         worker_scratch_bytes_.push_back(0);
-#if !defined(_WIN32) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
+#if defined(_WIN32)
+        auto ctx = std::make_unique<WorkerCtx>(WorkerCtx{.pool = this, .index = index});
+        const uintptr_t raw = _beginthreadex(nullptr, 0, &worker_entry, ctx.get(), 0, nullptr);
+        if (raw == 0U) {
+            worker_scratch_bytes_.pop_back();
+            return false;
+        }
+        WorkerCtx* const owned = ctx.release();
+        static_cast<void>(owned);
+        WorkerHandle handle;
+        handle.handle = reinterpret_cast<HANDLE>(raw);
+        workers_.push_back(handle);
+        worker_count_.store(workers_.size(), std::memory_order_relaxed);
+        return true;
+#elif !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
         auto ctx = std::make_unique<WorkerCtx>(WorkerCtx{.pool = this, .index = index});
         WorkerHandle handle;
         if (pthread_create(&handle.handle, nullptr, &worker_entry, ctx.get()) != 0) {
@@ -548,6 +616,11 @@ struct VideoSystem {
         player.queue.reset();
     }
 
+    void reset() {
+        stop_all_workers();
+        players.clear();
+    }
+
     void open(Player& player, const std::string& stream) const {
         player.stream = stream;
         player.handle = {};
@@ -653,14 +726,16 @@ struct VideoSystem {
             if (player.file) {
                 const std::size_t index =
                     player.file->frame_at(std::max(component.stream_position, 0.0));
-                if (use_workers) {
+                const bool active_play = component.playing && !component.paused;
+                const bool use_pool =
+                    use_workers && (active_play || (pool && pool->worker_count() > 0));
+                if (use_pool) {
                     if (!pool) {
                         pool = std::make_unique<DecodePool>();
                     }
                     if (!player.queue) {
                         player.queue = pool->add_queue();
                     }
-                    const bool active_play = component.playing && !component.paused;
                     const bool pool_ok = pool->publish(player.queue, player.file,
                                                        player.file_version, index, active_play);
                     if (pool_ok) {
@@ -678,14 +753,18 @@ struct VideoSystem {
                                 player.error = std::move(error);
                             }
                         }
-                    } else if (index != player.frame) {
-                        if (auto decoded = player.decoder.decode(*player.file, index, player.image);
-                            !decoded) {
-                            player.error = decoded.error().message;
-                        } else {
-                            player.frame = index;
-                            ++player.version;
-                            player.error.clear();
+                    } else {
+                        detach_queue(player);
+                        if (index != player.frame) {
+                            if (auto decoded =
+                                    player.decoder.decode(*player.file, index, player.image);
+                                !decoded) {
+                                player.error = decoded.error().message;
+                            } else {
+                                player.frame = index;
+                                ++player.version;
+                                player.error.clear();
+                            }
                         }
                     }
                 } else {
@@ -784,7 +863,7 @@ void install(world::World& world, asset::Assets& assets) {
     auto system = std::make_shared<VideoSystem>();
     system->assets = &assets;
     world.ecs().ctx().emplace<std::shared_ptr<VideoSystem>>(system);
-    world.add_reset([system](world::World& /*world*/) { system->players.clear(); });
+    world.add_reset([system](world::World& /*world*/) { system->reset(); });
     world.add_memory_source("video",
                             [system](const world::World& /*world*/) { return system->memory(); });
     world.add_system(
@@ -864,5 +943,13 @@ Playing playing(const world::World& world, std::string_view entity) {
             .version = found->second.file_version,
             .seek_serial = found->second.seek_serial};
 }
+
+#ifdef SLASH_VIDEO_TEST_HOOKS
+namespace detail {
+void set_worker_launch_fail_mask_for_testing(std::uint32_t mask) noexcept {
+    g_worker_launch_fail_mask.store(mask, std::memory_order_relaxed);
+}
+}
+#endif
 
 }

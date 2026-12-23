@@ -539,7 +539,9 @@ void check_mt_decoder_parity(const video::VideoFile& file,
 }
 
 TEST_CASE("video: dav1d SIMD assembly is enabled on supported targets") {
-#if (defined(__aarch64__) || defined(__arm64__)) && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if defined(SLASH_REQUIRE_DAV1D_ASM)
+    CHECK(video::simd_enabled());
+#elif (defined(__aarch64__) || defined(__arm64__)) && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
     CHECK(video::simd_enabled());
 #elif defined(SLASH_EXPECT_DAV1D_X86_64_ASM)
     CHECK(video::simd_enabled());
@@ -912,5 +914,184 @@ TEST_CASE("video: real_time background decode ring matches sync frames and survi
         video::set_real_time(engine.session->world(), false);
         CHECK_FALSE(video::real_time(engine.session->world()));
     }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("video: reset detaches queues, idle worlds start no workers, launch failure falls back, "
+          "and cancel aborts mid-GOP") {
+    const std::string root = "video_rt_fix2_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", R"({"format": 1, "name": "VideoFix2",
+        "main_scene": "main.scene.json", "version": "1.0.0", "window": {"width": 160, "height": 90}})")
+                .ok());
+    const std::vector<render::Image> frames = rolling_ball(12);
+    video::LossyOptions options;
+    options.cq_level = 20;
+    options.kf_interval = 0;
+    const auto clip = video::encode_lossy(frames, 10, 1, options);
+    REQUIRE(clip);
+    const std::string clip_bytes(clip.value().begin(), clip.value().end());
+    for (int i = 0; i < 5; ++i) {
+        REQUIRE(
+            platform::write_file(root + "/reset_" + std::to_string(i) + ".ivf", clip_bytes).ok());
+    }
+    const auto file = video::read_ivf(clip.value());
+    REQUIRE(file);
+    REQUIRE_FALSE(file.value().frames[5].key);
+    video::Decoder ref_decoder(1);
+    render::Image ref_f0;
+    render::Image ref_f5;
+    REQUIRE(ref_decoder.decode(file.value(), 0, ref_f0));
+    REQUIRE(ref_decoder.decode(file.value(), 5, ref_f5));
+
+    auto video_count = [](VideoEngine& engine, std::string_view name) -> std::uint64_t {
+        for (const auto& part : engine.session->world().memory()) {
+            if (part.name == "video") {
+                const auto it = part.counts.find(std::string(name));
+                return it != part.counts.end() ? it->second : 0;
+            }
+        }
+        return 0;
+    };
+
+    auto wait_frame = [](VideoEngine& engine, const std::string& id, std::size_t want) {
+        for (int attempt = 0; attempt < 200; ++attempt) {
+            const video::Shown s = video::shown(engine.session->world(), id);
+            if (s.image != nullptr && s.frame == want) {
+                return s;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            (void)engine.ok("step", R"({"tick_seconds": 0.001})");
+        }
+        return video::shown(engine.session->world(), id);
+    };
+
+    {
+        VideoEngine engine(root);
+        video::set_real_time(engine.session->world(), true);
+        std::vector<std::weak_ptr<const video::VideoFile>> weak_files;
+        for (int i = 0; i < 5; ++i) {
+            const std::string path = "reset_" + std::to_string(i) + ".ivf";
+            (void)engine.ok("entity.create",
+                            R"({"id": "tv", "components": {"Widget": {}, "Video": {"stream": ")" +
+                                path + R"(", "autoplay": true}}})");
+            (void)engine.ok("step", R"({"tick_seconds": 0.016})");
+            const std::weak_ptr<const video::VideoFile> w =
+                video::playing(engine.session->world(), "tv").file;
+            REQUIRE_FALSE(w.expired());
+            weak_files.push_back(w);
+            engine.session->world().clear();
+            engine.session->world().reset_state();
+            CHECK(w.expired());
+            CHECK(w.use_count() == 0);
+            CHECK(video_count(engine, "players") == 0);
+            CHECK(video_count(engine, "queued") == 0);
+            CHECK(video_count(engine, "workers") == 0);
+            CHECK(video_count(engine, "retained_bytes") == 0);
+        }
+        for (const auto& w : weak_files) {
+            CHECK(w.expired());
+        }
+    }
+
+    {
+        VideoEngine stopped_engine(root);
+        video::set_real_time(stopped_engine.session->world(), true);
+        (void)stopped_engine.ok("entity.create", R"({"id": "tv", "components": {
+            "Widget": {},
+            "Video": {"stream": "reset_0.ivf", "autoplay": false, "playing": false, "paused": false}}})");
+        (void)stopped_engine.ok("step", R"({"tick_seconds": 0.016})");
+        CHECK(video_count(stopped_engine, "workers") == 0);
+        const video::Shown s = video::shown(stopped_engine.session->world(), "tv");
+        REQUIRE(s.image != nullptr);
+        CHECK(s.frame == 0);
+        CHECK(s.image->pixels == ref_f0.pixels);
+    }
+
+    {
+        VideoEngine paused_engine(root);
+        video::set_real_time(paused_engine.session->world(), true);
+        (void)paused_engine.ok("entity.create", R"({"id": "tv", "components": {
+            "Widget": {},
+            "Video": {"stream": "reset_0.ivf", "autoplay": false, "playing": true, "paused": true}}})");
+        (void)paused_engine.ok("step", R"({"tick_seconds": 0.016})");
+        CHECK(video_count(paused_engine, "workers") == 0);
+        const video::Shown s = video::shown(paused_engine.session->world(), "tv");
+        REQUIRE(s.image != nullptr);
+        CHECK(s.frame == 0);
+        CHECK(s.image->pixels == ref_f0.pixels);
+    }
+
+    struct FailMaskGuard {
+        ~FailMaskGuard() noexcept { video::detail::set_worker_launch_fail_mask_for_testing(0U); }
+    };
+    {
+        const FailMaskGuard guard;
+        video::detail::set_worker_launch_fail_mask_for_testing(0x1U);
+        VideoEngine engine(root);
+        video::set_real_time(engine.session->world(), true);
+        (void)engine.ok("entity.create", R"({"id": "tv", "components": {
+            "Widget": {}, "Video": {"stream": "reset_0.ivf", "autoplay": true}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.016})");
+        CHECK(video_count(engine, "workers") == 0);
+        const video::Shown s = video::shown(engine.session->world(), "tv");
+        REQUIRE(s.image != nullptr);
+        CHECK(s.frame == 0);
+        CHECK(s.image->pixels == ref_f0.pixels);
+    }
+
+    {
+        const FailMaskGuard guard;
+        video::detail::set_worker_launch_fail_mask_for_testing(0x2U);
+        VideoEngine engine(root);
+        video::set_real_time(engine.session->world(), true);
+        (void)engine.ok("entity.create", R"({"id": "a", "components": {
+            "Widget": {}, "Video": {"stream": "reset_0.ivf", "autoplay": true}}})");
+        (void)engine.ok("entity.create", R"({"id": "b", "components": {
+            "Widget": {}, "Video": {"stream": "reset_1.ivf", "autoplay": true}}})");
+        (void)engine.ok("step", R"({"tick_seconds": 0.001})");
+        CHECK(video_count(engine, "workers") == 1);
+        const video::Shown sa = wait_frame(engine, "a", 0);
+        const video::Shown sb = wait_frame(engine, "b", 0);
+        REQUIRE(sa.image != nullptr);
+        REQUIRE(sb.image != nullptr);
+        CHECK(sa.image->pixels == ref_f0.pixels);
+        CHECK(sb.image->pixels == ref_f0.pixels);
+    }
+
+    {
+        struct HookState {
+            std::atomic<std::uint64_t> cancel_gen{0};
+            std::size_t packets_sent = 0;
+        } hook_state;
+        struct HookGuard {
+            ~HookGuard() noexcept {
+                video::detail::set_after_send_packet_hook_for_testing(nullptr, nullptr);
+            }
+        };
+        const HookGuard hook_guard;
+        video::detail::set_after_send_packet_hook_for_testing(
+            [](void* ctx, std::size_t packet_index) {
+                auto* st = static_cast<HookState*>(ctx);
+                ++st->packets_sent;
+                if (packet_index == 0) {
+                    st->cancel_gen.fetch_add(1, std::memory_order_release);
+                }
+            },
+            &hook_state);
+        video::Decoder decoder(1);
+        render::Image out;
+        const auto res = decoder.decode(
+            file.value(), 5, out,
+            video::DecodeCancel{.generation = &hook_state.cancel_gen, .expected = 0});
+        REQUIRE_FALSE(res);
+        CHECK(res.error().code == ErrorCode::Conflict);
+        CHECK(hook_state.packets_sent == 1);
+        video::detail::set_after_send_packet_hook_for_testing(nullptr, nullptr);
+        REQUIRE(decoder.decode(file.value(), 5, out));
+        CHECK(out.pixels == ref_f5.pixels);
+    }
+
     std::filesystem::remove_all(root);
 }

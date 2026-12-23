@@ -235,4 +235,11 @@ struct Playing {
 
 inline constexpr std::string_view kTexturePrefix = "video:";
 
+#ifdef SLASH_VIDEO_TEST_HOOKS
+namespace detail {
+void set_worker_launch_fail_mask_for_testing(std::uint32_t mask) noexcept;
+void set_after_send_packet_hook_for_testing(void (*fn)(void*, std::size_t), void* ctx) noexcept;
+}
+#endif
+
 }

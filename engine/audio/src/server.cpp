@@ -595,11 +595,14 @@ struct Server::Impl final : MixContext {
         st.seq.store(next_even_seq(seq), std::memory_order_release);
     }
 
-    static bool load_voice_status(const VoiceStatus& st, Server::VoiceSnapshot& out) noexcept {
+    enum class VoiceReadStatus : std::uint8_t { Empty, Ok, Busy };
+
+    static VoiceReadStatus load_voice_status(const VoiceStatus& st,
+                                             Server::VoiceSnapshot& out) noexcept {
         for (int attempt = 0; attempt < 64; ++attempt) {
             const std::uint64_t s1 = st.seq.load(std::memory_order_acquire);
             if (s1 == 0U) {
-                return false;
+                return VoiceReadStatus::Empty;
             }
             if ((s1 & 1U) != 0U) {
                 continue;
@@ -611,10 +614,10 @@ struct Server::Impl final : MixContext {
             std::atomic_thread_fence(std::memory_order_acquire);
             if (st.seq.load(std::memory_order_relaxed) == s1) {
                 out = {.state = state, .position = position, .completed = completed};
-                return true;
+                return VoiceReadStatus::Ok;
             }
         }
-        return false;
+        return VoiceReadStatus::Busy;
     }
 
     struct Node;
@@ -924,6 +927,8 @@ struct Server::Impl final : MixContext {
     }
 
     void erase_completed(PlaybackId id) {
+        tracked_completion_ids.erase(id);
+        tracked_completed_voices.erase(id);
         if (completed_voices.erase(id) > 0) {
             completed_order.remove(id);
         }
@@ -997,12 +1002,19 @@ struct Server::Impl final : MixContext {
             return;
         }
         collect_clip_changes(*node, sync_owned);
+        const bool is_tracked = tracked_completion_ids.contains(node->id);
         const bool completed = node->natural_finish &&
                                !node->stop_requested.load(std::memory_order_acquire) &&
                                !node->discard_clips.load(std::memory_order_acquire);
         const double final_pos = node_position(*node);
         if (completed) {
-            record_completed(node->id, final_pos);
+            if (is_tracked) {
+                tracked_completed_voices[node->id] = final_pos;
+            } else {
+                record_completed(node->id, final_pos);
+            }
+        } else if (is_tracked) {
+            tracked_completion_ids.erase(node->id);
         }
         if (node->slot < Server::kMaxVoices) {
             store_voice_status(voice_status[node->slot], Server::VoiceState::Finished, final_pos,
@@ -1358,7 +1370,7 @@ struct Server::Impl final : MixContext {
             if (node.draining_tail) {
                 node.lookahead.fill({});
                 node.draining_tail = false;
-                node.natural_finish = true;
+                node.natural_finish = !node.stop_requested.load(std::memory_order_acquire);
                 node.finish_position = node.playback != nullptr ? node.playback->position() : 0.0;
                 node.state = State::AwaitingDeletion;
             } else {
@@ -1412,7 +1424,8 @@ struct Server::Impl final : MixContext {
                         } else {
                             node.lookahead.fill({});
                             node.natural_finish =
-                                node.state == State::Playing &&
+                                (node.state == State::Playing ||
+                                 node.state == State::FadeOutToPause) &&
                                 !node.stop_requested.load(std::memory_order_acquire);
                             node.finish_position =
                                 node.playback != nullptr ? node.playback->position() : 0.0;
@@ -1746,6 +1759,8 @@ struct Server::Impl final : MixContext {
     std::list<PlaybackId> pending_clip_order;
     std::unordered_map<PlaybackId, double> completed_voices;
     std::list<PlaybackId> completed_order;
+    std::unordered_set<PlaybackId> tracked_completion_ids;
+    std::unordered_map<PlaybackId, double> tracked_completed_voices;
     std::size_t rt_pending_clip_count = 0;
     SpscRing<Command> command_queue{kCommandQueueSize};
     SpscRing<Event> event_queue{kEventQueueSize};
@@ -2260,7 +2275,8 @@ Server::PlaybackId Server::start(std::unique_ptr<Playback> playback, const std::
         const bool in_use =
             (rt ? impl_->find_shadow_slot(id) != Impl::kInvalidSlot : impl_->find(id) != nullptr) ||
             impl_->pending_clip_changes.contains(id) || impl_->retained_ids.contains(id) ||
-            impl_->completed_voices.contains(id);
+            impl_->completed_voices.contains(id) || impl_->tracked_completion_ids.contains(id) ||
+            impl_->tracked_completed_voices.contains(id);
         if (!in_use) {
             break;
         }
@@ -2435,9 +2451,18 @@ Server::VoiceSnapshot Server::voice_snapshot(PlaybackId id) const {
         const std::uint16_t slot = impl_->find_shadow_slot(id);
         if (slot != Impl::kInvalidSlot) {
             VoiceSnapshot snap{};
-            if (Impl::load_voice_status(impl_->voice_status[slot], snap)) {
+            const Impl::VoiceReadStatus status =
+                Impl::load_voice_status(impl_->voice_status[slot], snap);
+            if (status == Impl::VoiceReadStatus::Ok) {
                 return snap;
             }
+            if (status == Impl::VoiceReadStatus::Busy) {
+                return {.state = VoiceState::Busy, .position = 0.0, .completed = false};
+            }
+        }
+        const auto tracked = impl_->tracked_completed_voices.find(id);
+        if (tracked != impl_->tracked_completed_voices.end()) {
+            return {.state = VoiceState::Finished, .position = tracked->second, .completed = true};
         }
         const auto done = impl_->completed_voices.find(id);
         if (done != impl_->completed_voices.end()) {
@@ -2453,11 +2478,29 @@ Server::VoiceSnapshot Server::voice_snapshot(PlaybackId id) const {
         return {
             .state = Impl::map_node_state(node->state), .position = pos, .completed = completed};
     }
+    const auto tracked = impl_->tracked_completed_voices.find(id);
+    if (tracked != impl_->tracked_completed_voices.end()) {
+        return {.state = VoiceState::Finished, .position = tracked->second, .completed = true};
+    }
     const auto done = impl_->completed_voices.find(id);
     if (done != impl_->completed_voices.end()) {
         return {.state = VoiceState::Finished, .position = done->second, .completed = true};
     }
     return {};
+}
+
+void Server::track_completion(PlaybackId id) {
+    if (id == 0U) {
+        return;
+    }
+    if (const auto done = impl_->completed_voices.find(id); done != impl_->completed_voices.end()) {
+        impl_->tracked_completion_ids.insert(id);
+        impl_->tracked_completed_voices[id] = done->second;
+        impl_->completed_voices.erase(done);
+        impl_->completed_order.remove(id);
+        return;
+    }
+    impl_->tracked_completion_ids.insert(id);
 }
 
 void Server::clear_completed(PlaybackId id) {
@@ -2492,7 +2535,7 @@ double Server::position(PlaybackId id) const {
             return 0.0;
         }
         VoiceSnapshot snap{};
-        if (Impl::load_voice_status(impl_->voice_status[slot], snap)) {
+        if (Impl::load_voice_status(impl_->voice_status[slot], snap) == Impl::VoiceReadStatus::Ok) {
             return snap.position;
         }
         return impl_->voice_status[slot].position.load(std::memory_order_relaxed);
@@ -3144,6 +3187,20 @@ struct ServerTestHooksAccess {
     static std::size_t pending_clip_order_size(const Server& server) noexcept {
         return server.impl_->pending_clip_order.size();
     }
+    static void set_voice_status_seq(Server& server, Server::PlaybackId id,
+                                     std::uint64_t seq) noexcept {
+        const std::uint16_t slot = server.impl_->find_shadow_slot(id);
+        if (slot != Server::Impl::kInvalidSlot) {
+            server.impl_->voice_status[slot].seq.store(seq, std::memory_order_release);
+        }
+    }
+    static std::uint64_t voice_status_seq(const Server& server, Server::PlaybackId id) noexcept {
+        const std::uint16_t slot = server.impl_->find_shadow_slot(id);
+        if (slot != Server::Impl::kInvalidSlot) {
+            return server.impl_->voice_status[slot].seq.load(std::memory_order_acquire);
+        }
+        return 0U;
+    }
     static void set_stream_pool_running(Server& server, bool value) noexcept {
         if (server.impl_ != nullptr && server.impl_->stream_pool != nullptr) {
             server.impl_->stream_pool->set_paused_for_testing(!value);
@@ -3185,6 +3242,14 @@ void set_server_pause_hook_for_testing(void (*fn)(void*, std::uint32_t, bool), v
 }
 void set_server_next_id_for_testing(Server& server, std::uint32_t next_id) noexcept {
     ServerTestHooksAccess::set_next_id(server, next_id);
+}
+void set_server_voice_status_seq_for_testing(Server& server, Server::PlaybackId id,
+                                             std::uint64_t seq) noexcept {
+    ServerTestHooksAccess::set_voice_status_seq(server, id, seq);
+}
+std::uint64_t server_voice_status_seq_for_testing(const Server& server,
+                                                  Server::PlaybackId id) noexcept {
+    return ServerTestHooksAccess::voice_status_seq(server, id);
 }
 void set_stream_pool_running_for_testing(Server& server, bool value) noexcept {
     ServerTestHooksAccess::set_stream_pool_running(server, value);

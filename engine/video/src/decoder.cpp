@@ -16,6 +16,11 @@ std::uint64_t next_video_identity() noexcept {
 
 namespace {
 
+#ifdef SLASH_VIDEO_TEST_HOOKS
+thread_local void (*g_after_send_packet_hook)(void*, std::size_t) = nullptr;
+thread_local void* g_after_send_packet_ctx = nullptr;
+#endif
+
 struct DataGuard {
     Dav1dData data{};
     DataGuard() = default;
@@ -354,6 +359,11 @@ Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::
         if (auto sent = state.send_frame(video, i, index, target_pic); !sent) {
             return sent.error();
         }
+#ifdef SLASH_VIDEO_TEST_HOOKS
+        if (g_after_send_packet_hook != nullptr) {
+            g_after_send_packet_hook(g_after_send_packet_ctx, i);
+        }
+#endif
     }
     while (!target_pic.active) {
         if (cancel.cancelled()) {
@@ -377,5 +387,14 @@ Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::
     picture_to_rgba(target_pic.pic, out);
     return {};
 }
+
+#ifdef SLASH_VIDEO_TEST_HOOKS
+namespace detail {
+void set_after_send_packet_hook_for_testing(void (*fn)(void*, std::size_t), void* ctx) noexcept {
+    g_after_send_packet_hook = fn;
+    g_after_send_packet_ctx = ctx;
+}
+}
+#endif
 
 }

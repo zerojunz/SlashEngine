@@ -309,12 +309,16 @@ if(TARGET slash_tinyexr)
     target_link_libraries(slash_tests PRIVATE slash_tinyexr)
     target_compile_definitions(slash_tests PRIVATE SLASH_HAS_TINYEXR=1)
 endif()
+if(SLASH_REQUIRE_DAV1D_ASM)
+    target_compile_definitions(slash_tests PRIVATE SLASH_REQUIRE_DAV1D_ASM=1)
+endif()
 if(SLASH_DAV1D_X86_64_ASM)
     target_compile_definitions(slash_tests PRIVATE SLASH_EXPECT_DAV1D_X86_64_ASM=1)
 endif()
 target_include_directories(slash_tests SYSTEM PRIVATE ${SDL3_SOURCE_DIR}/src/video/khronos)
 target_compile_definitions(slash_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
     SLASH_AUDIO_TEST_HOOKS=1
+    SLASH_VIDEO_TEST_HOOKS=1
     SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data" SLASH_TEST_CMAKE="${CMAKE_COMMAND}")
 slash_target_warnings(slash_tests)
 slash_gameplay_host(slash_tests)

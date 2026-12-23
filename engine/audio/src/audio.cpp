@@ -1787,15 +1787,23 @@ void play_videos(State& state, world::World& world) {
             video.source_id = source_id;
             video.version = playing.version;
             video.track = track;
-            video.seek_serial = playing.seek_serial;
-            video.pending_seek_serial = 0;
-            video.pending_seek_position.reset();
+            if (server.real_time() && component.playing && playing.seek_serial != 0) {
+                video.pending_seek_serial = playing.seek_serial;
+                video.pending_seek_position = std::max(component.stream_position, 0.0);
+            } else {
+                video.seek_serial = playing.seek_serial;
+                video.pending_seek_serial = 0;
+                video.pending_seek_position.reset();
+            }
             video.finished = false;
             video.sound.reset();
             video.playable.reset();
             video.error.clear();
             auto decoded = video::decode_audio(*file, static_cast<std::size_t>(track));
             if (!decoded) {
+                video.seek_serial = playing.seek_serial;
+                video.pending_seek_serial = 0;
+                video.pending_seek_position.reset();
                 video.error = decoded.error().message;
                 continue;
             }
@@ -1834,9 +1842,12 @@ void play_videos(State& state, world::World& world) {
                 video.pending_seek_serial != 0 && video.pending_seek_position.has_value();
             const Server::VoiceSnapshot snap =
                 video.playback ? server.voice_snapshot(*video.playback) : Server::VoiceSnapshot{};
+            const bool voice_busy = snap.state == Server::VoiceState::Busy;
             const bool voice_live = snap.state == Server::VoiceState::Active ||
-                                    snap.state == Server::VoiceState::Paused;
-            if (has_pending_seek) {
+                                    snap.state == Server::VoiceState::Paused || voice_busy;
+            if (voice_busy) {
+                restart = false;
+            } else if (has_pending_seek) {
                 video.finished = false;
                 start_position = *video.pending_seek_position;
                 restart = true;
@@ -1864,6 +1875,7 @@ void play_videos(State& state, world::World& world) {
                 if (started != 0) {
                     stop_video(server, video);
                     video.playback = started;
+                    server.track_completion(started);
                     video.seek_serial = playing.seek_serial;
                     video.pending_seek_serial = 0;
                     video.pending_seek_position.reset();
@@ -2444,6 +2456,10 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
                     .position = 0.0, .active = false, .paused = false, .live = true, .hold = false};
             }
             const Server::VoiceSnapshot snap = state->server->voice_snapshot(*video.playback);
+            if (snap.state == Server::VoiceState::Busy) {
+                return {
+                    .position = 0.0, .active = false, .paused = false, .live = true, .hold = true};
+            }
             if (snap.completed || snap.state == Server::VoiceState::Finished ||
                 snap.state == Server::VoiceState::Retiring ||
                 snap.state == Server::VoiceState::Stopping) {

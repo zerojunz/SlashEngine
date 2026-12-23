@@ -9,6 +9,9 @@ add_library(slash_video
 add_library(slash::video ALIAS slash_video)
 
 target_include_directories(slash_video PUBLIC include)
+if(SLASH_BUILD_TESTS)
+    target_compile_definitions(slash_video PRIVATE SLASH_VIDEO_TEST_HOOKS=1)
+endif()
 target_link_libraries(slash_video PUBLIC slash::core slash::render slash::asset slash::world
                       PRIVATE slash_dav1d opus)
 slash_engine_target(slash_video)

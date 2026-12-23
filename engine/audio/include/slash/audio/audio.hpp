@@ -338,7 +338,15 @@ public:
     static constexpr std::size_t kMaxInFlightLayouts = 64;
     static constexpr std::size_t kMaxCommandsPerStep = 256;
 
-    enum class VoiceState : std::uint8_t { Inactive, Active, Paused, Stopping, Retiring, Finished };
+    enum class VoiceState : std::uint8_t {
+        Inactive,
+        Active,
+        Paused,
+        Stopping,
+        Retiring,
+        Finished,
+        Busy
+    };
 
     struct MixResult {
         std::size_t frames = 0;
@@ -420,6 +428,7 @@ public:
     };
     [[nodiscard]] VoiceState voice_state(PlaybackId id) const;
     [[nodiscard]] VoiceSnapshot voice_snapshot(PlaybackId id) const;
+    void track_completion(PlaybackId id);
     void clear_completed(PlaybackId id);
     [[nodiscard]] bool is_active(PlaybackId id) const;
     [[nodiscard]] bool is_paused(PlaybackId id) const;
