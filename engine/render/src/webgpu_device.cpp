@@ -6836,8 +6836,10 @@ private:
             encode_hzb(encoder, at, *at.hzb, depth_.view);
             encode_cluster_cull_pass2(encoder, at, *at.hzb);
         }
-        WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-        if (sky) {
+        const auto draw_sky_pass = [&](WGPURenderPassEncoder to) {
+            if (!sky) {
+                return;
+            }
             const auto [view, sampler] = binding(sky_texture(frame_.scene->sky), true);
             std::array<WGPUBindGroupEntry, 2> entries{};
             entries[0] = WGPU_BIND_GROUP_ENTRY_INIT;
@@ -6848,21 +6850,27 @@ private:
             entries[1].sampler = sampler;
             WGPUBindGroup texture = bind_group(sprite_textures_layout_, entries);
             wgpuRenderPassEncoderSetPipeline(
-                pass, sky_pipeline_for(world_format(*frame_.scene, frame_format_)));
-            wgpuRenderPassEncoderSetBindGroup(pass, 2, texture, 0, nullptr);
-            wgpuRenderPassEncoderSetBindGroup(pass, 3, sky_uniforms_group_, 1, &*sky);
-            wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+                to, sky_pipeline_for(world_format(*frame_.scene, frame_format_)));
+            wgpuRenderPassEncoderSetBindGroup(to, 2, texture, 0, nullptr);
+            wgpuRenderPassEncoderSetBindGroup(to, 3, sky_uniforms_group_, 1, &*sky);
+            wgpuRenderPassEncoderDraw(to, 3, 1, 0, 0);
             wgpuBindGroupRelease(texture);
             if (at.fog_frames != nullptr) {
                 const std::array froxels{buffer_entry(0, at.fog_frames->fog)};
                 WGPUBindGroup storage = bind_group(fog_sky_storage_layout_, froxels);
                 wgpuRenderPassEncoderSetPipeline(
-                    pass, fog_sky_pipeline_for(world_format(*frame_.scene, frame_format_)));
-                wgpuRenderPassEncoderSetBindGroup(pass, 0, storage, 0, nullptr);
-                wgpuRenderPassEncoderSetBindGroup(pass, 3, fog_sky_uniforms_group_, 1, &at.fog_sky);
-                wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+                    to, fog_sky_pipeline_for(world_format(*frame_.scene, frame_format_)));
+                wgpuRenderPassEncoderSetBindGroup(to, 0, storage, 0, nullptr);
+                wgpuRenderPassEncoderSetBindGroup(to, 3, fog_sky_uniforms_group_, 1, &at.fog_sky);
+                wgpuRenderPassEncoderDraw(to, 3, 1, 0, 0);
                 wgpuBindGroupRelease(storage);
             }
+        };
+        const bool forward_sky =
+            sky.has_value() && frame_.scene->method == RenderMethod::ForwardPlus;
+        WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+        if (!forward_sky) {
+            draw_sky_pass(pass);
         }
         if (pre_opaque) {
             wgpuRenderPassEncoderEnd(pass);
@@ -6876,15 +6884,27 @@ private:
         if (clustered) {
             wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
         }
-        encode_mesh_draws(pass, at, split ? MeshDraws::Opaque : MeshDraws::All, ssao, ssr);
-        wgpuRenderPassEncoderEnd(pass);
-        wgpuRenderPassEncoderRelease(pass);
         if (!split) {
+            if (forward_sky) {
+                encode_mesh_draws(pass, at, MeshDraws::Opaque, ssao, ssr);
+                draw_sky_pass(pass);
+                if (clustered) {
+                    wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+                }
+                encode_mesh_draws(pass, at, MeshDraws::Blended, ssao, ssr);
+            } else {
+                encode_mesh_draws(pass, at, MeshDraws::All, ssao, ssr);
+            }
+            wgpuRenderPassEncoderEnd(pass);
+            wgpuRenderPassEncoderRelease(pass);
             if (post_transparent) {
                 encode_effects(encoder, EffectCallback::PostTransparent);
             }
             return;
         }
+        encode_mesh_draws(pass, at, MeshDraws::Opaque, ssao, ssr);
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
         depth.depthLoadOp = WGPULoadOp_Load;
         depth.depthStoreOp = WGPUStoreOp_Store;
         if (need_hzb_split) {
@@ -6928,18 +6948,51 @@ private:
                 wgpuRenderPassEncoderRelease(draw);
             });
         }
-        for (const EffectCallback point : {EffectCallback::PostOpaque, EffectCallback::PostSky,
-                                           EffectCallback::PreTransparent}) {
-            if (runs(point)) {
-                encode_effects(encoder, point);
-            }
+        if (runs(EffectCallback::PostOpaque)) {
+            encode_effects(encoder, EffectCallback::PostOpaque);
         }
         color.loadOp = WGPULoadOp_Load;
-        depth.depthStoreOp = depth_store;
         descriptor.colorAttachments = &color;
-        pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-        if (clustered) {
-            wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+        const bool post_sky_effects =
+            runs(EffectCallback::PostSky) || runs(EffectCallback::PreTransparent);
+        if (forward_sky) {
+            if (post_sky_effects) {
+                depth.depthStoreOp = WGPUStoreOp_Store;
+                pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+                draw_sky_pass(pass);
+                wgpuRenderPassEncoderEnd(pass);
+                wgpuRenderPassEncoderRelease(pass);
+                for (const EffectCallback point :
+                     {EffectCallback::PostSky, EffectCallback::PreTransparent}) {
+                    if (runs(point)) {
+                        encode_effects(encoder, point);
+                    }
+                }
+                depth.depthStoreOp = depth_store;
+                pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+                if (clustered) {
+                    wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+                }
+            } else {
+                depth.depthStoreOp = depth_store;
+                pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+                draw_sky_pass(pass);
+                if (clustered) {
+                    wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+                }
+            }
+        } else {
+            for (const EffectCallback point :
+                 {EffectCallback::PostSky, EffectCallback::PreTransparent}) {
+                if (runs(point)) {
+                    encode_effects(encoder, point);
+                }
+            }
+            depth.depthStoreOp = depth_store;
+            pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+            if (clustered) {
+                wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+            }
         }
         encode_mesh_draws(pass, at, MeshDraws::Blended, ssao, ssr);
         wgpuRenderPassEncoderEnd(pass);
@@ -10047,7 +10100,7 @@ private:
         WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
         depth.format = kDepthFormat;
         depth.depthWriteEnabled = WGPUOptionalBool_False;
-        depth.depthCompare = WGPUCompareFunction_Always;
+        depth.depthCompare = WGPUCompareFunction_Equal;
         WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
         info.layout = pipeline_layouts_.at(kFogSkyLayout);
         info.vertex.module = module(kFogSkyVertexModule, shaders::kVolumetricFogSkyVertexWgsl);
@@ -11065,7 +11118,7 @@ private:
         WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
         depth.format = kDepthFormat;
         depth.depthWriteEnabled = WGPUOptionalBool_False;
-        depth.depthCompare = WGPUCompareFunction_Always;
+        depth.depthCompare = WGPUCompareFunction_Equal;
         WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
         info.layout = pipeline_layouts_.at(kSkyLayout);
         info.vertex.module = module(kSkyVertexModule, joined(shaders::kSkyVertexWgsl));

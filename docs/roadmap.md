@@ -1128,11 +1128,11 @@ launch rows and the after-launch features above.
 - Scriptable pipelines on that frame graph, in the style of Unity's SRP: a `.pipeline.json` file an
   agent edits that turns built-in passes on and off, reorders them and adds its own compute and
   fragment passes in the game's HLSL at named points, with C++ callbacks for what JSON can't say; no
-  scripting language (done: passes turned off over the environment's, fragment passes in the game's
-  HLSL at five named points reading the screen, depth and the prepass's normals, and C++ callbacks
-  by name; built-in passes keep their order). What remains: more pass names (shadows, sky,
-  probes, ray tracing, motion blur and scaling), and a `post_sky` that runs after the sky, which
-  draws before the meshes here; effect points after upscaling and after the tonemap; named and
+  scripting language (done: 19 built-in passes turned off over the environment's including
+  shadows, sky, probes, ray tracing, motion blur and scaling, fragment passes in the game's
+  HLSL at five named points reading the screen, depth and the prepass's normals with `post_sky`
+  running after the sky in the clustered renderer, and C++ callbacks by name; built-in passes
+  keep their order). What remains: effect points after upscaling and after the tonemap; named and
   sized textures, several outputs and history, with one effects graph per frame; mesh passes
   filtered by layer, as Unity's RenderObjects; compute effects; effects in the compatibility
   renderer and on OpenGL, fragment effects only, since those have no compute (the owner,
