@@ -103,11 +103,17 @@ their [LODs](scene-format.md#mesh-lods):
   (`RenderDevice::update_mesh_indices`), and the device grows its index buffer if the cut has more
   triangles than any before. A cut with no triangles draws nothing and keeps its mesh. On the
   streaming v2 paged-vertex path, each cut change replaces the cut's device mesh via
-  `cluster_geometry` (with no full-surface mesh uploaded to the device or kept in RAM when only
-  streaming instances use the surface), empty cuts destroy their cut meshes and hide the draw,
-  and visibility-only camera pans within an unchanged cut reuse the cut's vertex buffer and call
-  `update_mesh_indices` (while a failed cut replacement draws the previously committed full cut
-  directly so evicted groups never cause holes). Shadow maps draw the camera's cut, and
+  `cluster_geometry` (releasing the duplicate `Clustered::vertices` renderer copy and uploading no
+  full-surface device mesh when only streaming instances use the surface, though `CanvasRenderer`
+  and the asset cache can still retain the loaded source model asset while referenced), empty cuts
+  destroy their cut meshes and hide the draw, an initial partial-visibility slice allocates a
+  separate visible-slice device mesh via `create_mesh(cut.vertices, visible_indices)` (so a
+  partially visible cut holds both the full-cut mesh and a separate visible-slice mesh, each with
+  its own vertex buffer, and transitioning from an all-visible cut to its first partial slice
+  uploads vertices for the new visible mesh), and subsequent visibility-only camera pans on an
+  already-created visible mesh reuse that visible mesh's vertex buffer and call
+  `update_mesh_indices` only (while a failed cut replacement draws the previously committed full
+  cut directly so evicted groups never cause holes). Shadow maps draw the camera's cut, and
   reflection probes draw the last one (on the GPU path, reflection probes re-issue the last draw's
   view with culling disabled, or materialize that cut on the CPU when the capture requires
   ray/SDFGI/path buffers; on a cold-start streaming frame 1 before the camera cut runs, a probe
@@ -148,10 +154,13 @@ a cut that it can't see:
   meshes have, unless the `Model3D` has `skip_occlusion`.
 
 Culling never changes what the frame shows. On the CPU cut path, a cut with culled clusters draws
-its visible clusters as a second mesh, made once and with its indices replaced only when they
-change (on non-streaming CPU cuts it reuses the surface's vertex buffer; on streaming v2 paged cuts
-it reuses the current cut's vertex buffer and replaces only indices via `update_mesh_indices`), and
-its whole cut into shadow maps only. On the GPU path, indirect draw argument slices are recomputed
+its visible clusters as a separate second mesh with its own device vertex buffer, created once per
+cut and with its indices replaced only when they change (on non-streaming CPU cuts it is created
+from the surface's vertices; on streaming v2 paged cuts it is created via
+`create_mesh(cut.vertices, visible_indices)` when the cut first becomes partially visible, so
+transitioning from an all-visible cut to its first partial slice uploads vertices for that second
+mesh, while subsequent visibility-only changes on the already-created visible mesh reuse its vertex
+buffer and replace only indices via `update_mesh_indices`), and its whole cut into shadow maps only. On the GPU path, indirect draw argument slices are recomputed
 each frame. A cut whose every cluster is culled draws only into shadow maps, or not at all when it
 casts no shadow. Draws that cast from both sides (`cast_shadow` `"double_sided"`), shadow-only
 draws, and draws with custom spatial shaders keep their whole cut because custom vertex programs can
@@ -187,14 +196,18 @@ turns it on with `streaming_pool_kb`, the kilobytes each surface may keep, and
   non-lightmapped virtualized surfaces skip the eager full-surface device mesh upload (`kept_mesh`),
   encode v2 pages, and drop the full-surface CPU vertex array in `Clustered::vertices` once
   `ClusterStreamer::open` succeeds (if an ordinary or non-streaming instance shares the same model,
-  `shared_` is retained while needed and released once unused). On cut changes, only the resident
-  cut's vertices and rebased local indices are assembled via `cluster_geometry` (which returns the
-  compact vertex buffer, rebased indices, and per-cluster vertex bases) and uploaded as the cut's
-  device mesh. The first visible slice for a cold-start streaming surface is created directly from
-  those decoded resident pages (and if replacing an existing cut mesh fails, the previously
-  committed full cut is drawn directly without reconstructing visible indices from potentially
-  evicted hierarchy pages). On visibility-only changes within an unchanged cut, the renderer reuses
-  the cut's vertex buffer and calls `update_mesh_indices` for the visible slice. Evicting a page
+  `shared_` is retained while needed and released once unused; `CanvasRenderer` and the asset cache
+  can still retain the loaded source model asset while referenced). On cut changes, only the
+  resident cut's vertices and rebased local indices are assembled via `cluster_geometry` (which
+  returns the compact vertex buffer, rebased indices, and per-cluster vertex bases) and uploaded as
+  the cut's device mesh. A partially visible cut holds both the full-cut mesh and a separate
+  visible-slice mesh created via `create_mesh(cut.vertices, visible_indices)`, each with its own
+  vertex buffer (so the first partial slice for a cold-start streaming surface or after an
+  all-visible cut uploads `cut.vertices` for the new visible mesh, and if replacing an existing cut
+  mesh fails, the previously committed full cut is drawn directly without reconstructing visible
+  indices from potentially evicted hierarchy pages). Subsequent visibility-only changes on an
+  already-created visible mesh reuse that visible mesh's vertex buffer and call
+  `update_mesh_indices` only. Evicting a page
   frees both `Cluster::vertices` and `Cluster::indices` via `.swap(...)`.
 - **Cuts from what is loaded.** A view's cut counts a group whose page isn't loaded as fine
   enough, so the coarser clusters made from it are drawn in its place. A group loads only after

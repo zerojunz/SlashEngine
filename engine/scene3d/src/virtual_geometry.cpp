@@ -337,6 +337,8 @@ ClusterGeometry cluster_geometry(const ClusterHierarchy& hierarchy,
     constexpr std::uint64_t kMaxU32 = std::numeric_limits<std::uint32_t>::max();
     constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
     ClusterGeometry out;
+    const std::size_t max_vertices = out.vertices.max_size();
+    const std::size_t max_indices = out.indices.max_size();
     std::size_t total_vertices = 0;
     std::size_t total_indices = 0;
     for (const std::uint32_t c : clusters) {
@@ -344,11 +346,15 @@ ClusterGeometry cluster_geometry(const ClusterHierarchy& hierarchy,
         const std::size_t v = cluster.vertices.size();
         const std::size_t idx = cluster.indices.size();
         if (v > kMaxU32 || static_cast<std::uint64_t>(v) > kMaxU32 - total_vertices ||
-            idx > kMaxSize - total_indices) {
+            v > max_vertices - total_vertices || idx > kMaxSize - total_indices ||
+            idx > max_indices - total_indices) {
             return {};
         }
         total_vertices += v;
         total_indices += idx;
+    }
+    if (clusters.size() > out.bases.max_size()) {
+        return {};
     }
     out.vertices.reserve(total_vertices);
     out.indices.reserve(total_indices);

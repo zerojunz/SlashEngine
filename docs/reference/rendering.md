@@ -983,13 +983,19 @@ lossless meshoptimizer vertex and index codecs with per-cluster local vertices; 
 remain readable) whose groups' pages a `ClusterStreamer` loads as cuts ask for them, coarser groups
 first, and drops least recently used for room or when a nonzero pool shrinks (freeing both vertices
 and indices, tracking decoded `resident_bytes` and `compressed_bytes`, skipping the eager
-full-surface device mesh upload in `scene3d::Renderer` for eligible streaming surfaces, and dropping
-`Clustered::vertices` once opened). `select` cuts from what is loaded, counting missing groups as
-fine enough, so cuts stay crack-free. On cut changes, `cluster_geometry` assembles the paged cut's
-compact vertices, rebased indices, and per-cluster bases to replace the cut mesh (empty cuts destroy
-the mesh, and failed replacements draw the previously committed full cut directly without reading
-evicted pages); visibility-only pans within an unchanged cut reuse the cut's vertex buffer and call
-`update_mesh_indices`. `cluster_indices` concatenates local indices without rebasing for
+full-surface device mesh upload in `scene3d::Renderer` for eligible streaming surfaces when only
+streaming instances reference them, and dropping the duplicate `Clustered::vertices` renderer copy
+once opened; `CanvasRenderer` and the asset cache can still retain the loaded source model asset
+while referenced). `select` cuts from what is loaded, counting missing groups as fine enough, so
+cuts stay crack-free. On cut changes, `cluster_geometry` assembles the paged cut's compact
+vertices, rebased indices, and per-cluster bases to replace the cut mesh (empty cuts destroy the
+mesh, and failed replacements draw the previously committed full cut directly without reading
+evicted pages); a partially visible cut holds both the full-cut mesh and a separate visible-slice
+mesh created via `create_mesh(cut.vertices, visible_indices)`, each with its own vertex buffer (so
+transitioning from an all-visible cut to its first partial slice uploads vertices for the new
+visible mesh), while subsequent visibility-only pans on an already-created visible mesh reuse that
+visible mesh's vertex buffer and call `update_mesh_indices` only. `cluster_indices` concatenates
+local indices without rebasing for
 non-streaming and v1 hierarchies, and `stream_clusters` updates page pools after the camera's cuts
 (`pages`, `pending_pages`).
 `examples/cluster-streaming` streams a moon in. `examples/virtualized-geometry` cuts moons near

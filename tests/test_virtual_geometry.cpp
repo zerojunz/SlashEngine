@@ -10,10 +10,12 @@
 #include "slash/core/math.hpp"
 #include "slash/render/cluster_cull.hpp"
 #include "slash/render/device.hpp"
+#include "slash/runtime/project.hpp"
 #include "slash/scene3d/cluster_streaming.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/primitive.hpp"
 #include "slash/scene3d/virtual_geometry.hpp"
+#include "slash/scene3d/voxel_gi.hpp"
 #include "slash/shader_compiler/shader_compiler.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/component_registry.hpp"
@@ -880,6 +882,8 @@ TEST_CASE("streamed cuts cover the surface once while pages load and drop within
 }
 
 TEST_CASE("project.json's rendering.virtual_geometry sets the streaming pool") {
+    constexpr std::size_t kMaxPoolKb = std::numeric_limits<std::size_t>::max() / 1024U;
+    constexpr std::size_t kMaxPageLoads = std::numeric_limits<std::size_t>::max();
     const scene3d::ClusterStreamingSettings off =
         scene3d::cluster_streaming_settings(slash::json::Value(slash::json::Object{}));
     CHECK(off.pool_bytes == 0);
@@ -890,6 +894,72 @@ TEST_CASE("project.json's rendering.virtual_geometry sets the streaming pool") {
     const scene3d::ClusterStreamingSettings on = scene3d::cluster_streaming_settings(rendering);
     CHECK(on.pool_bytes == 256U * 1024U);
     CHECK(on.max_page_loads == 2);
+
+    slash::json::Value valid_max;
+    valid_max["virtual_geometry"]["streaming_pool_kb"] = static_cast<double>(kMaxPoolKb);
+    if constexpr (sizeof(std::size_t) <= 4U) {
+        const scene3d::ClusterStreamingSettings max_settings =
+            scene3d::cluster_streaming_settings(valid_max);
+        CHECK(max_settings.pool_bytes == kMaxPoolKb * 1024U);
+    }
+
+    slash::json::Value overflow;
+    if constexpr (sizeof(std::size_t) <= 4U) {
+        overflow["virtual_geometry"]["streaming_pool_kb"] =
+            static_cast<std::int64_t>(kMaxPoolKb) + 1;
+        overflow["virtual_geometry"]["max_page_loads_per_frame"] =
+            static_cast<std::int64_t>(kMaxPageLoads) + 1;
+    } else {
+        overflow["virtual_geometry"]["streaming_pool_kb"] = 18014398509481984.0;
+        overflow["virtual_geometry"]["max_page_loads_per_frame"] = 1e30;
+    }
+    const scene3d::ClusterStreamingSettings saturated =
+        scene3d::cluster_streaming_settings(overflow);
+    CHECK(saturated.pool_bytes == kMaxPoolKb * 1024U);
+    CHECK(saturated.max_page_loads == kMaxPageLoads);
+
+    const auto make_project = [](const slash::json::Value& vg) {
+        slash::json::Value project;
+        project["format"] = 1;
+        project["name"] = "vg-test";
+        project["main_scene"] = "scenes/main.scene.json";
+        project["rendering"]["virtual_geometry"] = vg;
+        return project;
+    };
+    slash::json::Value ok_vg;
+    ok_vg["streaming_pool_kb"] = 1536;
+    ok_vg["max_page_loads_per_frame"] = 2;
+    CHECK(slash::runtime::validate_project(make_project(ok_vg)).empty());
+
+    const auto pool_errors =
+        slash::runtime::validate_project(make_project(slash::json::Value(slash::json::Object{
+            {"streaming_pool_kb", *overflow["virtual_geometry"].find("streaming_pool_kb")}})));
+    REQUIRE(!pool_errors.empty());
+    CHECK(pool_errors.front().path == "/rendering/virtual_geometry/streaming_pool_kb");
+
+    const auto load_errors = slash::runtime::validate_project(make_project(slash::json::Value(
+        slash::json::Object{{"max_page_loads_per_frame",
+                             *overflow["virtual_geometry"].find("max_page_loads_per_frame")}})));
+    REQUIRE(!load_errors.empty());
+    CHECK(load_errors.front().path == "/rendering/virtual_geometry/max_page_loads_per_frame");
+
+    const auto neg_pool_errors = slash::runtime::validate_project(
+        make_project(slash::json::Value(slash::json::Object{{"streaming_pool_kb", -1}})));
+    REQUIRE(!neg_pool_errors.empty());
+    CHECK(neg_pool_errors.front().path == "/rendering/virtual_geometry/streaming_pool_kb");
+
+    const auto zero_load_errors = slash::runtime::validate_project(
+        make_project(slash::json::Value(slash::json::Object{{"max_page_loads_per_frame", 0}})));
+    REQUIRE(!zero_load_errors.empty());
+    CHECK(zero_load_errors.front().path == "/rendering/virtual_geometry/max_page_loads_per_frame");
+
+    slash::json::Value bad_types;
+    bad_types["virtual_geometry"]["streaming_pool_kb"] = -5;
+    bad_types["virtual_geometry"]["max_page_loads_per_frame"] = 0;
+    const scene3d::ClusterStreamingSettings defaults =
+        scene3d::cluster_streaming_settings(bad_types);
+    CHECK(defaults.pool_bytes == 0U);
+    CHECK(defaults.max_page_loads == 32U);
 }
 
 TEST_CASE("a broken cluster page file is refused") {
@@ -3960,6 +4030,7 @@ public:
     std::size_t meshes_destroyed = 0;
     std::size_t indices_replaced = 0;
     std::size_t vertices_uploaded = 0;
+    std::size_t vertex_updates = 0;
     std::size_t last_created_vertices = 0;
     std::size_t last_created_indices = 0;
     std::size_t last_replaced_indices = 0;
@@ -3967,7 +4038,10 @@ public:
     bool fail_creates = false;
     bool used_destroyed_id = false;
     bool saw_none_mesh_draw = false;
+    slash::render::MeshId last_drawn_mesh = slash::render::MeshId::None;
     std::map<slash::render::MeshId, std::pair<std::size_t, std::size_t>> live_meshes;
+    std::map<slash::render::MeshId, std::size_t> mesh_index_updates;
+    std::map<slash::render::TextureId, slash::render::TextureDesc> live_textures;
     std::set<slash::render::MeshId> destroyed_ids;
 
     [[nodiscard]] slash::render::Backend backend() const override { return inner_.backend(); }
@@ -3979,7 +4053,11 @@ public:
     slash::Result<slash::render::TextureId>
     create_texture(const slash::render::TextureDesc& desc,
                    std::span<const std::uint8_t> texels) override {
-        return inner_.create_texture(desc, texels);
+        auto made = inner_.create_texture(desc, texels);
+        if (made) {
+            live_textures[made.value()] = desc;
+        }
+        return made;
     }
     slash::Result<void> update_texture(slash::render::TextureId texture,
                                        std::span<const std::uint8_t> texels) override {
@@ -3992,6 +4070,9 @@ public:
         return inner_.update_texture_region(texture, x, y, width, height, texels);
     }
     void destroy_texture(slash::render::TextureId texture) override {
+        if (texture != slash::render::TextureId::None) {
+            live_textures.erase(texture);
+        }
         inner_.destroy_texture(texture);
     }
     slash::Result<slash::render::ShaderId>
@@ -4035,6 +4116,7 @@ public:
             last_created_indices = indices.size();
             max_created_vertices = std::max(max_created_vertices, vertices.size());
             live_meshes[made.value()] = {vertices.size(), indices.size()};
+            mesh_index_updates.erase(made.value());
             destroyed_ids.erase(made.value());
         }
         return made;
@@ -4044,7 +4126,15 @@ public:
         if (destroyed_ids.contains(mesh)) {
             used_destroyed_id = true;
         }
-        return inner_.update_mesh(mesh, vertices);
+        auto updated = inner_.update_mesh(mesh, vertices);
+        if (updated) {
+            ++vertex_updates;
+            vertices_uploaded += vertices.size();
+            if (auto it = live_meshes.find(mesh); it != live_meshes.end()) {
+                it->second.first = vertices.size();
+            }
+        }
+        return updated;
     }
     slash::Result<void> update_mesh_indices(slash::render::MeshId mesh,
                                             std::span<const std::uint32_t> indices) override {
@@ -4054,6 +4144,7 @@ public:
         auto updated = inner_.update_mesh_indices(mesh, indices);
         if (updated) {
             ++indices_replaced;
+            ++mesh_index_updates[mesh];
             last_replaced_indices = indices.size();
             if (auto it = live_meshes.find(mesh); it != live_meshes.end()) {
                 it->second.second = indices.size();
@@ -4065,6 +4156,7 @@ public:
         if (mesh != slash::render::MeshId::None) {
             ++meshes_destroyed;
             live_meshes.erase(mesh);
+            mesh_index_updates.erase(mesh);
             destroyed_ids.insert(mesh);
         }
         inner_.destroy_mesh(mesh);
@@ -4101,6 +4193,9 @@ public:
             saw_none_mesh_draw = true;
         } else if (destroyed_ids.contains(mesh)) {
             used_destroyed_id = true;
+        }
+        if (shadows != slash::render::ShadowCasting::ShadowsOnly) {
+            last_drawn_mesh = mesh;
         }
         return inner_.draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
     }
@@ -4627,22 +4722,32 @@ TEST_CASE("streamed v2 virtualized Model3D pages vertices and matches pixels acr
         CHECK(device.meshes_made > made_before_toggle);
         CHECK(max_pixel_diff(back_on, ref_img) <= (backend == render::Backend::Software ? 0U : 2U));
 
+        const render::MeshId before_pan_mesh = device.last_drawn_mesh;
+        REQUIRE(before_pan_mesh != render::MeshId::None);
+        const auto before_pan_live = device.live_meshes.find(before_pan_mesh);
+        REQUIRE(before_pan_live != device.live_meshes.end());
         const std::size_t before_pan_made = device.meshes_made;
         const std::size_t before_pan_uploads = device.vertices_uploaded;
+        const std::size_t before_pan_vertex_updates = device.vertex_updates;
         const std::size_t before_pan_idx = device.indices_replaced;
-        const std::size_t before_pan_count = device.last_replaced_indices > 0U
-                                                 ? device.last_replaced_indices
-                                                 : device.last_created_indices;
+        const std::size_t before_pan_mesh_idx = device.mesh_index_updates[before_pan_mesh];
+        const std::size_t before_pan_count = before_pan_live->second.second;
         cam_tf.rotation = {0.0F, 0.35F, 0.0F};
         static_cast<void>(draw_once());
         CHECK(device.meshes_made == before_pan_made);
         CHECK(device.vertices_uploaded == before_pan_uploads);
+        CHECK(device.vertex_updates == before_pan_vertex_updates);
         CHECK(device.indices_replaced == before_pan_idx + 1U);
-        CHECK(device.last_replaced_indices > 0U);
-        CHECK(device.last_replaced_indices != before_pan_count);
+        CHECK(device.last_drawn_mesh == before_pan_mesh);
+        const auto after_pan_live = device.live_meshes.find(before_pan_mesh);
+        REQUIRE(after_pan_live != device.live_meshes.end());
+        CHECK(device.mesh_index_updates[before_pan_mesh] == before_pan_mesh_idx + 1U);
+        CHECK(after_pan_live->second.second > 0U);
+        CHECK(after_pan_live->second.second != before_pan_count);
         CHECK_FALSE(device.used_destroyed_id);
         CHECK_FALSE(device.saw_none_mesh_draw);
         device.destroy_texture(target.value());
+        CHECK(device.live_textures.empty());
     }
     CHECK(saw_software);
 #if defined(__APPLE__)
@@ -4807,24 +4912,63 @@ TEST_CASE("cold-start streamed v2 virtualized Model3D avoids uploading full sour
             auto& rp = world.ecs().emplace<slash::world::ReflectionProbe>(probe);
             rp.size = {40.0F, 20.0F, 40.0F};
             rp.update_mode = "always";
-            slash::canvas::CanvasRenderer renderer(device, assets);
-            slash::canvas::FrameContents contents;
-            slash::canvas::CanvasOptions opts;
-            opts.target = target.value();
-            opts.width = 160.0F;
-            opts.height = 120.0F;
-            opts.pixel_width = 160;
-            opts.pixel_height = 120;
-            opts.clear = {0.05F, 0.06F, 0.08F, 1.0F};
-            opts.contents = &contents;
-            REQUIRE(renderer.draw(world, opts).ok());
-            CHECK(contents.problems.empty());
-            CHECK_FALSE(device.saw_none_mesh_draw);
-            CHECK_FALSE(has_full_mesh());
+            {
+                slash::canvas::CanvasRenderer renderer(device, assets);
+                slash::canvas::FrameContents contents;
+                slash::canvas::CanvasOptions opts;
+                opts.target = target.value();
+                opts.width = 160.0F;
+                opts.height = 120.0F;
+                opts.pixel_width = 160;
+                opts.pixel_height = 120;
+                opts.clear = {0.05F, 0.06F, 0.08F, 1.0F};
+                opts.contents = &contents;
+                REQUIRE(renderer.draw(world, opts).ok());
+                CHECK(contents.problems.empty());
+                CHECK_FALSE(device.saw_none_mesh_draw);
+                CHECK_FALSE(has_full_mesh());
+                bool saw_cube_atlas = false;
+                for (const auto& [tex_id, desc] : device.live_textures) {
+                    if (desc.cubes == 1U) {
+                        saw_cube_atlas = true;
+                    }
+                }
+                CHECK(saw_cube_atlas);
+            }
+            CHECK(device.live_meshes.empty());
+            CHECK(device.live_textures.size() == 1U);
+            CHECK(device.live_textures.contains(target.value()));
+
+            {
+                slash::canvas::CanvasRenderer renderer(device, assets);
+                slash::canvas::FrameContents contents;
+                slash::canvas::CanvasOptions opts;
+                opts.target = target.value();
+                opts.width = 160.0F;
+                opts.height = 120.0F;
+                opts.pixel_width = 160;
+                opts.pixel_height = 120;
+                opts.clear = {0.05F, 0.06F, 0.08F, 1.0F};
+                opts.contents = &contents;
+                device.fail_creates = true;
+                REQUIRE(renderer.draw(world, opts).ok());
+                CHECK_FALSE(contents.problems.empty());
+                CHECK_FALSE(device.saw_none_mesh_draw);
+                device.fail_creates = false;
+                contents.problems.clear();
+                REQUIRE(renderer.draw(world, opts).ok());
+                CHECK(contents.problems.empty());
+                CHECK_FALSE(device.saw_none_mesh_draw);
+                CHECK_FALSE(has_full_mesh());
+            }
+            CHECK(device.live_meshes.empty());
+            CHECK(device.live_textures.size() == 1U);
+            CHECK(device.live_textures.contains(target.value()));
         }
         CHECK(device.live_meshes.empty());
         CHECK_FALSE(device.used_destroyed_id);
         device.destroy_texture(target.value());
+        CHECK(device.live_textures.empty());
     }
     CHECK(saw_software);
 }
@@ -5175,4 +5319,310 @@ TEST_CASE("cluster_geometry populates per-cluster bases and rejects overflowed c
     CHECK(bad.vertices.empty());
     CHECK(bad.indices.empty());
     CHECK(bad.bases.empty());
+
+    scene3d::ClusterHierarchy repeated;
+    scene3d::Cluster big;
+    big.vertices.resize(65536U);
+    big.indices = {0U, 1U, 2U};
+    repeated.clusters.push_back(std::move(big));
+    const std::size_t max_vertices = std::vector<slash::render::Vertex3D>{}.max_size();
+    const std::size_t max_u32 = std::numeric_limits<std::uint32_t>::max();
+    const std::size_t vertex_limit = std::min(max_vertices, max_u32);
+    const std::size_t repeat_count = (vertex_limit / 65536U) + 1U;
+    const std::vector<std::uint32_t> too_many(repeat_count, 0U);
+    const scene3d::ClusterGeometry overflowed = scene3d::cluster_geometry(repeated, too_many);
+    CHECK(overflowed.vertices.empty());
+    CHECK(overflowed.indices.empty());
+    CHECK(overflowed.bases.empty());
+}
+
+TEST_CASE("cold-start streamed Model3D receives VoxelLighting3D on frame 1") {
+    namespace render = slash::render;
+    const scene3d::ModelSurface ground_surface = bumpy_ground();
+    std::map<std::string, std::string, std::less<>> files{
+        {"ground.gltf", surface_gltf(ground_surface)}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    std::string baked_voxel_json;
+    {
+        auto components = std::make_shared<slash::world::ComponentRegistry>();
+        slash::world::register_builtin_components(*components);
+        slash::world::World bake_world(*components);
+        const entt::entity emitter = bake_world.create("emitter").value();
+        bake_world.ecs().emplace<slash::world::Transform3D>(emitter).position = {0.0F, 4.5F,
+                                                                                 -25.0F};
+        bake_world.ecs().emplace<slash::world::Model3D>(emitter);
+        bake_world.ecs().emplace<slash::world::PlaneGeometry>(emitter).size = {28.0F, 28.0F};
+        auto& surf = bake_world.ecs().emplace<slash::world::Surface3D>(emitter);
+        surf.cull_mode = "disabled";
+        surf.emission_enabled = true;
+        surf.emission = {1.0F, 0.35F, 0.1F, 1.0F};
+        surf.emission_energy_multiplier = 6.0F;
+        const entt::entity gi = bake_world.create("gi").value();
+        bake_world.ecs().emplace<slash::world::Transform3D>(gi).position = {0.0F, -3.0F, -25.0F};
+        auto& vl = bake_world.ecs().emplace<slash::world::VoxelLighting3D>(gi);
+        vl.subdiv = "64";
+        vl.size = {40.0F, 40.0F, 40.0F};
+        vl.interior = true;
+        const auto baked = scene3d::bake_voxel_gi(bake_world, gi, {});
+        REQUIRE(baked.ok());
+        baked_voxel_json = slash::json::write(scene3d::voxel_gi_json(baked.value().data),
+                                              slash::json::Style::Compact);
+    }
+    files.emplace("gi.voxellight.json", baked_voxel_json);
+
+    bool saw_software = false;
+#if defined(__APPLE__)
+    bool saw_metal = false;
+#endif
+    for (auto& raw_device : slash::test::drawing_devices()) {
+        const render::Backend backend = raw_device->backend();
+        if (backend == render::Backend::OpenGl || backend == render::Backend::OpenGlEs) {
+            continue;
+        }
+        CAPTURE(render::backend_name(backend));
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        }
+#if defined(__APPLE__)
+        else if (backend == render::Backend::Metal) {
+            saw_metal = true;
+        }
+#endif
+
+        const auto run_scene = [&](bool with_voxel) -> std::pair<render::Image, render::Image> {
+            auto components = std::make_shared<slash::world::ComponentRegistry>();
+            slash::world::register_builtin_components(*components);
+            slash::world::World world(*components);
+            slash::canvas::install(world, assets);
+            slash::ui::Settings ui;
+            ui.viewport = {160.0F, 120.0F};
+            slash::ui::set_settings(world, ui);
+
+            const entt::entity camera = world.create("camera").value();
+            world.ecs().emplace<slash::world::Transform3D>(camera);
+            world.ecs().emplace<slash::world::Camera3D>(camera);
+            const entt::entity env_ent = world.create("env").value();
+            auto& env = world.ecs().emplace<slash::world::Environment3D>(env_ent);
+            env.ambient_light_source = "color";
+            env.ambient_light_color = {0.1F, 0.2F, 0.6F, 1.0F};
+            const entt::entity sun = world.create("sun").value();
+            world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+            world.ecs().emplace<slash::world::SunLight3D>(sun).light_energy = 0.1F;
+            const entt::entity ground = world.create("ground").value();
+            world.ecs().emplace<slash::world::Transform3D>(ground).position = {0.0F, -3.0F, -25.0F};
+            auto& instance = world.ecs().emplace<slash::world::Model3D>(ground);
+            instance.mesh = "ground.gltf";
+            instance.virtualized = true;
+            if (with_voxel) {
+                const entt::entity gi = world.create("gi").value();
+                world.ecs().emplace<slash::world::Transform3D>(gi).position = {0.0F, -3.0F, -25.0F};
+                auto& vl = world.ecs().emplace<slash::world::VoxelLighting3D>(gi);
+                vl.subdiv = "64";
+                vl.size = {40.0F, 40.0F, 40.0F};
+                vl.interior = true;
+                vl.data = "gi.voxellight.json";
+            }
+
+            slash::canvas::Settings s = slash::canvas::settings(world);
+            s.cluster_streaming = {.pool_bytes = 1024U, .max_page_loads = 4U};
+            slash::canvas::set_settings(world, s);
+
+            PagingProbeDevice device(*raw_device);
+            auto target =
+                device.create_texture({.width = 160, .height = 120, .render_target = true}, {});
+            REQUIRE(target.ok());
+            render::Image frame1;
+            render::Image frame2;
+            {
+                slash::canvas::CanvasRenderer renderer(device, assets);
+                const auto draw_once = [&] {
+                    slash::canvas::FrameContents contents;
+                    slash::canvas::CanvasOptions opts;
+                    opts.target = target.value();
+                    opts.width = 160.0F;
+                    opts.height = 120.0F;
+                    opts.pixel_width = 160;
+                    opts.pixel_height = 120;
+                    opts.clear = {0.05F, 0.06F, 0.08F, 1.0F};
+                    opts.contents = &contents;
+                    REQUIRE(renderer.draw(world, opts).ok());
+                    CHECK(contents.problems.empty());
+                    auto img = device.read_texture(target.value());
+                    REQUIRE(img.ok());
+                    return std::move(img).value();
+                };
+                frame1 = draw_once();
+                for (const auto& [id, sizes] : device.live_meshes) {
+                    CHECK(sizes.first != ground_surface.vertices.size());
+                }
+                frame2 = draw_once();
+                for (const auto& [id, sizes] : device.live_meshes) {
+                    CHECK(sizes.first != ground_surface.vertices.size());
+                }
+                CHECK_FALSE(device.saw_none_mesh_draw);
+                CHECK(device.max_created_vertices > 0U);
+                CHECK(device.max_created_vertices < ground_surface.vertices.size());
+            }
+            CHECK(device.live_meshes.empty());
+            device.destroy_texture(target.value());
+            CHECK(device.live_textures.empty());
+            return {std::move(frame1), std::move(frame2)};
+        };
+
+        const auto [lit1, lit2] = run_scene(true);
+        const auto [unlit1, unlit2] = run_scene(false);
+        CHECK(max_pixel_diff(lit1, lit2) == 0U);
+        CHECK(max_pixel_diff(unlit1, unlit2) == 0U);
+        CHECK(max_pixel_diff(lit1, unlit1) > 10U);
+    }
+    CHECK(saw_software);
+#if defined(__APPLE__)
+    const bool expect_gpu = !slash::platform::environment_variable("SLASH_EXPECT_GPU").empty();
+    if (expect_gpu) {
+        CHECK(saw_metal);
+    }
+#endif
+}
+
+TEST_CASE("cold-start streamed Model3D honors CPU whole-mesh occlusion on frame 1") {
+    namespace render = slash::render;
+    const scene3d::ModelSurface ground_surface = bumpy_ground();
+    std::map<std::string, std::string, std::less<>> files{
+        {"ground.gltf", surface_gltf(ground_surface)}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    bool saw_software = false;
+#if defined(__APPLE__)
+    bool saw_metal = false;
+    bool saw_opengl = false;
+#endif
+    for (auto& raw_device : slash::test::drawing_devices()) {
+        const render::Backend backend = raw_device->backend();
+        CAPTURE(render::backend_name(backend));
+        if (backend == render::Backend::Software) {
+            saw_software = true;
+        }
+#if defined(__APPLE__)
+        else if (backend == render::Backend::Metal) {
+            saw_metal = true;
+        } else if (backend == render::Backend::OpenGl) {
+            saw_opengl = true;
+        }
+#endif
+
+        for (const bool cull_clusters : {false, true}) {
+            CAPTURE(cull_clusters);
+            auto components = std::make_shared<slash::world::ComponentRegistry>();
+            slash::world::register_builtin_components(*components);
+            slash::world::World world(*components);
+            slash::canvas::install(world, assets);
+            slash::ui::Settings ui;
+            ui.viewport = {160.0F, 120.0F};
+            slash::ui::set_settings(world, ui);
+
+            const entt::entity camera = world.create("camera").value();
+            world.ecs().emplace<slash::world::Transform3D>(camera);
+            world.ecs().emplace<slash::world::Camera3D>(camera);
+            const entt::entity sun = world.create("sun").value();
+            world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+            world.ecs().emplace<slash::world::SunLight3D>(sun).light_energy = 2.0F;
+            const entt::entity ground = world.create("ground").value();
+            auto& gtf = world.ecs().emplace<slash::world::Transform3D>(ground);
+            gtf.position = {0.0F, 0.0F, -60.0F};
+            gtf.rotation = {1.3F, 0.0F, 0.0F};
+            auto& instance = world.ecs().emplace<slash::world::Model3D>(ground);
+            instance.mesh = "ground.gltf";
+            instance.virtualized = true;
+            instance.cast_shadow = "off";
+
+            const entt::entity wall = world.create("occluder").value();
+            world.ecs().emplace<slash::world::Transform3D>(wall).position = {0.0F, 0.0F, -5.0F};
+            auto& occluder = world.ecs().emplace<slash::world::Occluder3D>(wall);
+            occluder.shape = "quad";
+            occluder.size = {30.0F, 30.0F, 1.0F};
+
+            slash::canvas::Settings s = slash::canvas::settings(world);
+            s.cluster_streaming = {.pool_bytes = 1024U, .max_page_loads = 4U};
+            s.occlusion_culling = {.enabled = true, .rays_per_thread = 512, .jitter = false};
+            slash::canvas::set_settings(world, s);
+
+            PagingProbeDevice device(*raw_device);
+            auto target =
+                device.create_texture({.width = 160, .height = 120, .render_target = true}, {});
+            REQUIRE(target.ok());
+            {
+                slash::canvas::CanvasRenderer renderer(device, assets);
+                const auto draw_once = [&] {
+                    slash::canvas::FrameContents contents;
+                    slash::canvas::CanvasOptions opts;
+                    opts.target = target.value();
+                    opts.width = 160.0F;
+                    opts.height = 120.0F;
+                    opts.pixel_width = 160;
+                    opts.pixel_height = 120;
+                    opts.clear = {0.05F, 0.06F, 0.08F, 1.0F};
+                    opts.cull_clusters = cull_clusters;
+                    opts.contents = &contents;
+                    REQUIRE(renderer.draw(world, opts).ok());
+                    CHECK(contents.problems.empty());
+                    auto img = device.read_texture(target.value());
+                    REQUIRE(img.ok());
+                    return std::move(img).value();
+                };
+                const render::Image frame1 = draw_once();
+                CHECK(renderer.meshes_occluded() == 1U);
+                CHECK(device.meshes_made == 0U);
+                const render::Image frame2 = draw_once();
+                CHECK(renderer.meshes_occluded() == 1U);
+                CHECK(max_pixel_diff(frame1, frame2) == 0U);
+                for (const auto& [id, sizes] : device.live_meshes) {
+                    CHECK(sizes.first != ground_surface.vertices.size());
+                }
+                CHECK_FALSE(device.saw_none_mesh_draw);
+            }
+            CHECK(device.live_meshes.empty());
+            device.destroy_texture(target.value());
+            CHECK(device.live_textures.empty());
+        }
+    }
+    CHECK(saw_software);
+#if defined(__APPLE__)
+    const bool expect_gpu = !slash::platform::environment_variable("SLASH_EXPECT_GPU").empty();
+    const bool skip_gl = !slash::platform::environment_variable("SLASH_SKIP_GL_TESTS").empty();
+    if (expect_gpu) {
+        CHECK(saw_metal);
+        if (!skip_gl) {
+            CHECK(saw_opengl);
+        }
+    }
+#endif
 }

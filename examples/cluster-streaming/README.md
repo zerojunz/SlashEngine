@@ -15,11 +15,16 @@ The moon's hierarchy is kept as a compressed `SLCP` v2 page file: an index of ev
 cluster's bounds, errors, counts, and links, which stays loaded, and a meshoptimizer-compressed
 page per group of its clusters' local vertices and indices. When the moon first draws, only the
 coarsest group's page is loaded; eligible streaming surfaces skip uploading the full source mesh
-to the device and drop the full-surface CPU vertex array in `Clustered::vertices` once opened. Each
-frame the camera's cut is made from the pages that are loaded, coarser where finer ones are missing,
-and asks for the pages its full cut lacks, the most visible first. Cut changes replace the compact
-cut mesh via `cluster_geometry`, while visibility-only camera pans reuse the cut's vertex buffer
-and update only indices.
+to the device when only streaming instances use them and drop the duplicate `Clustered::vertices`
+renderer copy once opened (`CanvasRenderer` and the asset cache can still retain the loaded source
+model asset while referenced). Each frame the camera's cut is made from the pages that are loaded,
+coarser where finer ones are missing, and asks for the pages its full cut lacks, the most visible
+first. Cut changes replace the compact cut mesh via `cluster_geometry`. A partially visible cut
+holds both the full-cut mesh and a separate visible-slice mesh created via
+`create_mesh(cut.vertices, visible_indices)`, each with its own vertex buffer (so transitioning from
+an all-visible cut to its first partial slice uploads vertices for the new visible mesh), while
+subsequent visibility-only camera pans on an already-created visible mesh reuse that visible mesh's
+vertex buffer and update only indices via `update_mesh_indices`.
 
 [calls.jsonl](calls.jsonl) drives it the way an agent does over MCP or JSON-RPC, and
 [results.jsonl](results.jsonl) holds the replies. `frame.capture`'s `drawn` counts the pages

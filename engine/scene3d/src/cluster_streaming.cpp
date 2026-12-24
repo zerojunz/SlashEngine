@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <meshoptimizer.h>
 #include <string>
@@ -545,19 +546,54 @@ Result<ClusterPageIndex> read_cluster_page_index(const ClusterPageReader& read) 
     return out;
 }
 
+std::optional<std::size_t> bounded_integral_setting(const json::Value& value, std::size_t min_value,
+                                                    std::size_t max_value) {
+    if (!value.is_integral()) {
+        return std::nullopt;
+    }
+    if (value.is_int()) {
+        const std::int64_t signed_value = value.as_int();
+        if (signed_value < 0) {
+            return std::nullopt;
+        }
+        const auto unsigned_value = static_cast<std::uint64_t>(signed_value);
+        if (unsigned_value < min_value) {
+            return std::nullopt;
+        }
+        return unsigned_value > max_value ? max_value : static_cast<std::size_t>(unsigned_value);
+    }
+    const double number = value.as_double();
+    if (!std::isfinite(number) || number < static_cast<double>(min_value)) {
+        return std::nullopt;
+    }
+    constexpr double kTwoTo64 = 18446744073709551616.0;
+    if (number >= kTwoTo64) {
+        return max_value;
+    }
+    const auto unsigned_value = static_cast<std::uint64_t>(number);
+    if (unsigned_value < min_value) {
+        return std::nullopt;
+    }
+    return unsigned_value > max_value ? max_value : static_cast<std::size_t>(unsigned_value);
+}
+
 ClusterStreamingSettings cluster_streaming_settings(const json::Value& rendering) {
+    constexpr std::size_t kMaxPoolKb = std::numeric_limits<std::size_t>::max() / 1024U;
+    constexpr std::size_t kMaxPageLoads = std::numeric_limits<std::size_t>::max();
     ClusterStreamingSettings out;
     const json::Value* found = rendering.is_object() ? rendering.find("virtual_geometry") : nullptr;
     if (found == nullptr || !found->is_object()) {
         return out;
     }
-    if (const json::Value* pool = found->find("streaming_pool_kb");
-        pool != nullptr && pool->is_integral() && pool->as_double() >= 0.0) {
-        out.pool_bytes = static_cast<std::size_t>(pool->as_double()) * 1024;
+    if (const json::Value* pool = found->find("streaming_pool_kb"); pool != nullptr) {
+        if (const auto kb = bounded_integral_setting(*pool, 0U, kMaxPoolKb)) {
+            out.pool_bytes = *kb * 1024U;
+        }
     }
-    if (const json::Value* loads = found->find("max_page_loads_per_frame");
-        loads != nullptr && loads->is_integral() && loads->as_double() >= 1.0) {
-        out.max_page_loads = static_cast<std::size_t>(loads->as_double());
+    if (const json::Value* loads = found->find("max_page_loads_per_frame"); loads != nullptr) {
+        if (const auto count = bounded_integral_setting(*loads, 1U, kMaxPageLoads)) {
+            out.max_page_loads = *count;
+        }
     }
     return out;
 }

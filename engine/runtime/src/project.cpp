@@ -11,8 +11,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
+#include <limits>
 #include <utility>
 
 namespace slash::runtime {
@@ -1199,6 +1202,44 @@ std::vector<json::ValidationError> validate_project(const json::Value& given) {
                     errors.push_back({"/rendering/shadows/" + std::string(key),
                                       "expected a power of two from 256 to 16384"});
                 }
+            }
+        }
+        if (const json::Value* virtual_geometry = rendering->find("virtual_geometry");
+            virtual_geometry != nullptr) {
+            const auto fits_size = [](const json::Value& value, std::size_t min_value,
+                                      std::size_t max_value) {
+                if (!value.is_integral()) {
+                    return false;
+                }
+                if (value.is_int()) {
+                    const std::int64_t signed_value = value.as_int();
+                    if (signed_value < 0) {
+                        return false;
+                    }
+                    const auto unsigned_value = static_cast<std::uint64_t>(signed_value);
+                    return unsigned_value >= min_value && unsigned_value <= max_value;
+                }
+                const double number = value.as_double();
+                constexpr double kTwoTo64 = 18446744073709551616.0;
+                if (!std::isfinite(number) || number < static_cast<double>(min_value) ||
+                    number >= kTwoTo64) {
+                    return false;
+                }
+                const auto unsigned_value = static_cast<std::uint64_t>(number);
+                return unsigned_value >= min_value && unsigned_value <= max_value;
+            };
+            constexpr std::size_t kMaxPoolKb = std::numeric_limits<std::size_t>::max() / 1024U;
+            constexpr std::size_t kMaxPageLoads = std::numeric_limits<std::size_t>::max();
+            if (const json::Value* pool = virtual_geometry->find("streaming_pool_kb");
+                pool != nullptr && !fits_size(*pool, 0U, kMaxPoolKb)) {
+                errors.push_back({"/rendering/virtual_geometry/streaming_pool_kb",
+                                  "expected an integer from 0 to " + std::to_string(kMaxPoolKb)});
+            }
+            if (const json::Value* loads = virtual_geometry->find("max_page_loads_per_frame");
+                loads != nullptr && !fits_size(*loads, 1U, kMaxPageLoads)) {
+                errors.push_back(
+                    {"/rendering/virtual_geometry/max_page_loads_per_frame",
+                     "expected an integer from 1 to " + std::to_string(kMaxPageLoads)});
             }
         }
     }

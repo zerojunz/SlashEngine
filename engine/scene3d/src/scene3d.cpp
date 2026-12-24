@@ -1585,6 +1585,13 @@ Renderer::~Renderer() {
     destroy_cuts(false);
     destroy_lightmaps(false);
     destroy_voxel_gis();
+    if (atlas_ != render::TextureId::None) {
+        device_->destroy_texture(atlas_);
+        atlas_ = render::TextureId::None;
+    }
+    atlas_size_ = 0;
+    atlas_cubes_ = 0;
+    probe_slots_.clear();
 }
 
 void Renderer::destroy_cuts(bool unused_only) {
@@ -4761,11 +4768,16 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
             material.lightmap.texture != render::TextureId::None || material.capture.enabled) {
             continue;
         }
-        const auto box = boxes.find(draw.mesh);
-        if (box == boxes.end()) {
+        const Bounds* draw_bounds = nullptr;
+        if (!draw.cut.empty()) {
+            draw_bounds = &draw.box;
+        } else if (const auto box = boxes.find(draw.mesh); box != boxes.end()) {
+            draw_bounds = &box->second;
+        }
+        if (draw_bounds == nullptr) {
             continue;
         }
-        const Bounds placed = placed_bounds(box->second, draw.transform);
+        const Bounds placed = placed_bounds(*draw_bounds, draw.transform);
         render::VoxelGIShading shading{.atlas = voxel_atlas_, .probes = {}, .count = 0};
         for (std::size_t i = 0; i < traced.size() && shading.count < shading.probes.size(); ++i) {
             if (touches(placed, traced[i].box)) {
@@ -6453,10 +6465,15 @@ void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tre
     for (Draw& draw : draws_) {
         const std::pair key{draw.entity, counts[draw.entity]++};
         const auto* instance = ecs.try_get<const world::Model3D>(draw.entity);
-        const auto box = boxes.find(draw.mesh);
+        const Bounds* draw_bounds = nullptr;
+        if (!draw.cut.empty()) {
+            draw_bounds = &draw.box;
+        } else if (const auto box = boxes.find(draw.mesh); box != boxes.end()) {
+            draw_bounds = &box->second;
+        }
         bool hidden = false;
         if (draw.shadows != render::ShadowCasting::ShadowsOnly &&
-            draw.shadows != render::ShadowCasting::DoubleSided && box != boxes.end() &&
+            draw.shadows != render::ShadowCasting::DoubleSided && draw_bounds != nullptr &&
             (instance == nullptr || !instance->skip_occlusion)) {
             std::uint64_t timeout = 0;
             if (const auto found = occlusion_timeouts_.find(key);
@@ -6464,7 +6481,7 @@ void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tre
                 timeout = found->second;
             }
             hidden =
-                occlusion_buffer_.occluded(placed_bounds(box->second, draw.transform), timeout);
+                occlusion_buffer_.occluded(placed_bounds(*draw_bounds, draw.transform), timeout);
             timeouts.emplace(key, timeout);
         }
         if (!hidden) {
