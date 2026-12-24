@@ -2086,9 +2086,9 @@ float4 load_float4(uint word) {
     return asfloat(records.Load4(word * 4u));
 }
 
-bool in_pass(uint pass, uint draw, uint passes_at) {
+bool in_pass(uint pass_idx, uint draw, uint passes_at) {
     uint draw_at = draw * kRecordWords;
-    uint pass_at = passes_at + pass * kPassWords;
+    uint pass_at = passes_at + pass_idx * kPassWords;
     float3 low = load_float3(draw_at + 16u);
     float3 high = load_float3(draw_at + 19u);
     bool shown = low.x > high.x || low.y > high.y || low.z > high.z;
@@ -2135,10 +2135,10 @@ bool in_pass(uint pass, uint draw, uint passes_at) {
     uint flags_at = runs * kArgsWords;
     if (counts.w == 0u) {
         uint draw = id.x;
-        uint pass = id.y;
-        if (draw < draws && pass < passes) {
-            outputs.Store((flags_at + pass * draws + draw) * 4u,
-                          in_pass(pass, draw, passes_at) ? 1u : 0u);
+        uint pass_idx = id.y;
+        if (draw < draws && pass_idx < passes) {
+            outputs.Store((flags_at + pass_idx * draws + draw) * 4u,
+                          in_pass(pass_idx, draw, passes_at) ? 1u : 0u);
         }
         return;
     }
@@ -2152,7 +2152,7 @@ bool in_pass(uint pass, uint draw, uint passes_at) {
     uint run_at = runs_at + run * kRunWords;
     uint first = load_uint(run_at);
     uint count = load_uint(run_at + 1u);
-    uint pass = load_uint(run_at + 2u);
+    uint pass_idx = load_uint(run_at + 2u);
     uint out_at = run * kArgsWords;
     if (count == 0u) {
         outputs.Store(out_at * 4u, 0u);
@@ -2162,7 +2162,7 @@ bool in_pass(uint pass, uint draw, uint passes_at) {
         outputs.Store((out_at + 4u) * 4u, 0u);
         return;
     }
-    uint pass_flags_at = flags_at + pass * draws;
+    uint pass_flags_at = flags_at + pass_idx * draws;
     uint shown = 0u;
     for (uint i = 0u; i < count; ++i) {
         uint draw = load_uint(order_at + first + i);
