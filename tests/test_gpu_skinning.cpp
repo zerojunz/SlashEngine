@@ -1,4 +1,5 @@
 
+#include "../engine/render/src/gpu_device.hpp"
 #include "../engine/render/src/skin_gpu.hpp"
 #include "devices.hpp"
 
@@ -240,6 +241,78 @@ int differing(const Image& a, const Image& b) {
     return count;
 }
 
+#ifdef SLASH_RENDER_TEST_HOOKS
+struct CopyPassGuard {
+    bool previous;
+    explicit CopyPassGuard(bool forced) noexcept
+        : previous(render::detail::vertex_copy_pass_forced_for_test()) {
+        render::detail::set_vertex_copy_pass_forced_for_test(forced);
+    }
+    CopyPassGuard(const CopyPassGuard&) = delete;
+    CopyPassGuard& operator=(const CopyPassGuard&) = delete;
+    CopyPassGuard(CopyPassGuard&&) = delete;
+    CopyPassGuard& operator=(CopyPassGuard&&) = delete;
+    ~CopyPassGuard() { render::detail::set_vertex_copy_pass_forced_for_test(previous); }
+};
+
+Image draw_many(RenderDevice& device, std::span<const MeshId> meshes, bool use_taa = false) {
+    auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
+    REQUIRE(target.ok());
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 0.0F, 3.2F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+    scene.ambient = {0.2F, 0.2F, 0.25F};
+    scene.use_taa = use_taa;
+    scene.lights = {{.type = render::LightType::Directional,
+                     .color = {1.0F, 0.95F, 0.9F},
+                     .direction = {-0.5F, -0.3F, -0.8F}}};
+    REQUIRE(
+        device.begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+    const std::array<float, 16> identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    for (const MeshId mesh : meshes) {
+        CHECK(device
+                  .draw_mesh(mesh, identity,
+                             {.albedo = {0.9F, 0.6F, 0.3F, 1.0F},
+                              .roughness = 0.5F,
+                              .cull = render::CullMode::Disabled})
+                  .ok());
+    }
+    REQUIRE(device.end_frame().ok());
+    auto image = device.read_texture(target.value());
+    REQUIRE(image.ok());
+    device.destroy_texture(target.value());
+    return image.value();
+}
+
+std::vector<Vertex3D> large_strip(int rows) {
+    std::vector<Vertex3D> out;
+    out.reserve(static_cast<std::size_t>(rows) * 2U);
+    for (int row = 0; row < rows; ++row) {
+        const float t = static_cast<float>(row) / static_cast<float>(rows - 1);
+        const float y = -1.0F + (2.0F * t);
+        for (int column = 0; column < 2; ++column) {
+            const float x = column == 0 ? -0.3F : 0.3F;
+            out.push_back({.position = {x, y, 0.0F},
+                           .normal = {0.0F, 0.0F, 1.0F},
+                           .tangent = {1.0F, 0.0F, 0.0F, -1.0F},
+                           .uv = {static_cast<float>(column), t},
+                           .rgba = {224, 160, 64, 255}});
+        }
+    }
+    return out;
+}
+
+std::vector<std::uint32_t> large_strip_indices(int rows) {
+    std::vector<std::uint32_t> out;
+    out.reserve(static_cast<std::size_t>(rows - 1) * 6U);
+    for (int row = 0; row < rows - 1; ++row) {
+        const auto a = static_cast<std::uint32_t>(row * 2);
+        out.insert(out.end(), {a, a + 2, a + 1, a + 1, a + 2, a + 3});
+    }
+    return out;
+}
+#endif
+
 }
 
 TEST_CASE("a skin's words are its rest vertices, weights two joints a word and shapes' offsets") {
@@ -480,3 +553,141 @@ TEST_CASE("GPU skinning draws what scene3d's CPU twins make of the skin") {
         MESSAGE("no device here skins on the GPU, so GPU skinning's pixels aren't checked");
     }
 }
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+TEST_CASE("GPU skinning through the copy-pass path matches direct skinning and CPU twins") {
+    const std::vector<Vertex3D> small_vertices = strip();
+    const std::vector<std::uint32_t> small_indices = strip_indices();
+    const std::vector<render::SkinWeights> small_weights = strip_weights(small_vertices);
+    const std::vector<render::SkinShape> small_shapes{lean(small_vertices)};
+
+    const std::vector<Vertex3D> big_vertices = large_strip(600);
+    const std::vector<std::uint32_t> big_indices = large_strip_indices(600);
+    const std::vector<render::SkinWeights> big_weights = strip_weights(big_vertices);
+    const std::vector<render::SkinShape> big_shapes{lean(big_vertices)};
+
+    const std::array<float, 1> weight_a{0.6F};
+    const std::array<float, 1> weight_b{0.9F};
+    const std::vector<render::SkinJoint> pose_a = pose(40.0F);
+    const std::vector<render::SkinJoint> pose_b = pose(-30.0F);
+    const std::vector<Vertex3D> cpu_small =
+        moved_on_cpu(small_vertices, small_weights, small_shapes, weight_a, pose_a);
+    const std::vector<Vertex3D> cpu_big =
+        moved_on_cpu(big_vertices, big_weights, big_shapes, weight_b, pose_b);
+    const Box box_small = bounds_of(cpu_small);
+    const Box box_big = bounds_of(cpu_big);
+
+    bool tested_any = false;
+    for (auto& device : slash::test::hardware_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        if (!device->gpu_skinning()) {
+            continue;
+        }
+        tested_any = true;
+        Image direct_small;
+        {
+            const CopyPassGuard direct(false);
+            auto skin = device->create_skin(
+                {.vertices = small_vertices, .weights = small_weights, .shapes = small_shapes});
+            auto mesh = device->create_mesh(small_vertices, small_indices);
+            REQUIRE(skin.ok());
+            REQUIRE(mesh.ok());
+            REQUIRE(device
+                        ->skin_mesh(mesh.value(), skin.value(), pose_a, weight_a, box_small.low,
+                                    box_small.high)
+                        .ok());
+            direct_small = draw(*device, mesh.value());
+            device->destroy_skin(skin.value());
+            device->destroy_mesh(mesh.value());
+        }
+
+        const CopyPassGuard copy_pass(true);
+        auto small_skin = device->create_skin(
+            {.vertices = small_vertices, .weights = small_weights, .shapes = small_shapes});
+        auto big_skin = device->create_skin(
+            {.vertices = big_vertices, .weights = big_weights, .shapes = big_shapes});
+        auto dropped_skin = device->create_skin(
+            {.vertices = small_vertices, .weights = small_weights, .shapes = small_shapes});
+        REQUIRE(small_skin.ok());
+        REQUIRE(big_skin.ok());
+        REQUIRE(dropped_skin.ok());
+
+        auto small_gpu = device->create_mesh(small_vertices, small_indices);
+        auto small_cpu = device->create_mesh(small_vertices, small_indices);
+        auto big_gpu = device->create_mesh(big_vertices, big_indices);
+        auto big_cpu = device->create_mesh(big_vertices, big_indices);
+        auto dropped_mesh = device->create_mesh(small_vertices, small_indices);
+        REQUIRE(small_gpu.ok());
+        REQUIRE(small_cpu.ok());
+        REQUIRE(big_gpu.ok());
+        REQUIRE(big_cpu.ok());
+        REQUIRE(dropped_mesh.ok());
+
+        REQUIRE(device->update_mesh(small_cpu.value(), cpu_small).ok());
+        REQUIRE(device->update_mesh(big_cpu.value(), cpu_big).ok());
+
+        REQUIRE(device
+                    ->skin_mesh(small_gpu.value(), small_skin.value(), pose_a, weight_a,
+                                box_small.low, box_small.high)
+                    .ok());
+        CHECK(differing(draw(*device, small_gpu.value()), direct_small) == 0);
+
+        REQUIRE(device
+                    ->skin_mesh(dropped_mesh.value(), dropped_skin.value(), pose_b, weight_b,
+                                box_small.low, box_small.high)
+                    .ok());
+        device->destroy_mesh(dropped_mesh.value());
+        device->destroy_skin(dropped_skin.value());
+
+        REQUIRE(device
+                    ->skin_mesh(small_gpu.value(), small_skin.value(), pose_b, weight_b,
+                                box_small.low, box_small.high)
+                    .ok());
+        REQUIRE(device
+                    ->skin_mesh(small_gpu.value(), small_skin.value(), pose_a, weight_a,
+                                box_small.low, box_small.high)
+                    .ok());
+        REQUIRE(device
+                    ->skin_mesh(big_gpu.value(), big_skin.value(), pose_b, weight_b, box_big.low,
+                                box_big.high)
+                    .ok());
+
+        const std::array<MeshId, 1> small_list{small_gpu.value()};
+        const std::array<MeshId, 1> small_cpu_list{small_cpu.value()};
+        const std::array<MeshId, 1> big_list{big_gpu.value()};
+        const std::array<MeshId, 1> big_cpu_list{big_cpu.value()};
+
+        const Image copy_small = draw_many(*device, small_list, true);
+        const Image expected_small = draw_many(*device, small_cpu_list, true);
+        CHECK(differing(copy_small, expected_small) <= 6);
+
+        const Image copy_big = draw_many(*device, big_list, true);
+        const Image expected_big = draw_many(*device, big_cpu_list, true);
+        CHECK(differing(copy_big, expected_big) <= 6);
+
+        REQUIRE(device
+                    ->skin_mesh(small_gpu.value(), small_skin.value(), pose_b, weight_b,
+                                box_small.low, box_small.high)
+                    .ok());
+        REQUIRE(device->update_mesh(small_gpu.value(), cpu_small).ok());
+        CHECK(differing(draw(*device, small_gpu.value()), draw(*device, small_cpu.value())) == 0);
+
+        REQUIRE(device->update_mesh(small_gpu.value(), small_vertices).ok());
+        REQUIRE(device
+                    ->skin_mesh(small_gpu.value(), small_skin.value(), pose_a, weight_a,
+                                box_small.low, box_small.high)
+                    .ok());
+        CHECK(differing(draw(*device, small_gpu.value()), direct_small) == 0);
+
+        device->destroy_skin(big_skin.value());
+        device->destroy_skin(small_skin.value());
+        device->destroy_mesh(big_gpu.value());
+        device->destroy_mesh(big_cpu.value());
+        device->destroy_mesh(small_gpu.value());
+        device->destroy_mesh(small_cpu.value());
+    }
+    if (!tested_any) {
+        MESSAGE("no device here skins on the GPU, so copy-pass skinning isn't checked");
+    }
+}
+#endif

@@ -1,3 +1,4 @@
+#include "../engine/render/src/gpu_device.hpp"
 #include "../engine/render/src/particle_layout_3d.hpp"
 #include "devices.hpp"
 
@@ -992,3 +993,83 @@ TEST_CASE("devices destroyed with live 3D particle systems shut down, and new on
         }
     }
 }
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+TEST_CASE("3D particle meshes through the copy-pass path match the software device") {
+    struct CopyPassGuard {
+        bool previous;
+        explicit CopyPassGuard(bool forced) noexcept
+            : previous(render::detail::vertex_copy_pass_forced_for_test()) {
+            render::detail::set_vertex_copy_pass_forced_for_test(forced);
+        }
+        CopyPassGuard(const CopyPassGuard&) = delete;
+        CopyPassGuard& operator=(const CopyPassGuard&) = delete;
+        CopyPassGuard(CopyPassGuard&&) = delete;
+        CopyPassGuard& operator=(CopyPassGuard&&) = delete;
+        ~CopyPassGuard() { render::detail::set_vertex_copy_pass_forced_for_test(previous); }
+    };
+
+    const auto software = render::create_software_device();
+    const Image expected = draw_particles(*software, 128);
+    const CopyPassGuard guard(true);
+    for (auto& device : slash::test::hardware_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const bool opengl = device->backend() == render::Backend::OpenGl ||
+                            device->backend() == render::Backend::OpenGlEs;
+        if (opengl) {
+            continue;
+        }
+        const Image image = draw_particles(*device, 128);
+        int differing = 0;
+        int worst = 0;
+        for (std::uint32_t y = 0; y < image.height; ++y) {
+            for (std::uint32_t x = 0; x < image.width; ++x) {
+                const std::array<int, 4> a = pixel(image, x, y);
+                const std::array<int, 4> b = pixel(expected, x, y);
+                int most = 0;
+                for (std::size_t c = 0; c < 4; ++c) {
+                    most = std::max(most, std::abs(a.at(c) - b.at(c)));
+                }
+                differing += most > 2 ? 1 : 0;
+                worst = std::max(worst, most);
+            }
+        }
+        CAPTURE(worst);
+        CHECK(differing <= 40);
+
+        constexpr std::uint32_t kAmount = 16;
+        auto system = device->create_particles_3d(kAmount);
+        REQUIRE(system.ok());
+        const std::vector<ParticleStep3D> steps = run_steps(4, 1.0F / 60.0F, 2.0F, 1.0F);
+        REQUIRE(device->process_particles_3d(system.value(), flock_process(false), steps).ok());
+        const std::vector<Vertex3D> source = card(0.4F);
+        auto mesh = device->create_mesh(std::vector<Vertex3D>(source.size() * kAmount), {});
+        REQUIRE(mesh.ok());
+        ParticleMeshDraw3D draw;
+        draw.box_low = {-5.0F, -5.0F, -5.0F};
+        draw.box_high = {5.0F, 5.0F, 5.0F};
+        REQUIRE(device->fill_particle_mesh(system.value(), mesh.value(), source, draw).ok());
+        draw.order = render::ParticleOrder3D::ViewDepth;
+        draw.sort_direction = {0.0F, 0.0F, 1.0F};
+        REQUIRE(device->fill_particle_mesh(system.value(), mesh.value(), source, draw).ok());
+        auto target = device->create_texture({.width = 32, .height = 32, .render_target = true});
+        REQUIRE(target.ok());
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 0.0F, 5.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+        scene.use_taa = true;
+        REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        const std::array<float, 16> identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        CHECK(device
+                  ->draw_mesh(mesh.value(), identity,
+                              {.albedo = {1.0F, 1.0F, 1.0F, 1.0F},
+                               .unshaded = true,
+                               .cull = render::CullMode::Disabled})
+                  .ok());
+        REQUIRE(device->end_frame().ok());
+        device->destroy_texture(target.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_particles_3d(system.value());
+    }
+}
+#endif

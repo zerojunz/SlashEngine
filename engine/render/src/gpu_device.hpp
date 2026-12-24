@@ -17,4 +17,9 @@ namespace slash::render::detail {
 
 [[nodiscard]] Result<void> init_video();
 
+#ifdef SLASH_RENDER_TEST_HOOKS
+void set_vertex_copy_pass_forced_for_test(bool forced) noexcept;
+[[nodiscard]] bool vertex_copy_pass_forced_for_test() noexcept;
+#endif
+
 }
