@@ -1101,7 +1101,12 @@ launch rows and the after-launch features above.
   and rounding in whole numbers, and run in compute shaders on Vulkan, Metal, Direct3D 12 and
   WebGPU
 - GPU-driven rendering, after Unity 7's Graphics Kernel (2026-11-17, queued after the field lighting
-  spike): skinning on the GPU (done: skin.hlsl on Vulkan, Metal and WebGPU, its CPU twin elsewhere),
+  spike): skinning on the GPU (skin.hlsl on Vulkan, Metal, WebGPU, and Direct3D 12 via copy pass
+  so 3D mesh vertex buffers never carry unordered-access usage; Direct3D 12 pending Windows CI
+  verification; its CPU twin elsewhere),
+  3D particle meshes on the GPU (particles_mesh_3d.hlsl on Vulkan, Metal, WebGPU, and Direct3D 12
+  via copy pass for boxed draws, with unboxed draws still placed on the CPU; Direct3D 12 pending
+  Windows CI verification),
   culling in compute with indirect draws (done: mesh_cull.hlsl on Vulkan, Metal, Direct3D 12 and
   WebGPU, its CPU twin on the software device and OpenGL), instanced multi-draws (done: runs of one
   mesh and material drawn as instances of one indirect draw, culled per instance), and a frame
@@ -1110,8 +1115,7 @@ launch rows and the after-launch features above.
   post-processing, compositor effect points, SSAO, SSR, subsurface and mesh blending passes on the
   GPU and WebGPU devices; the graph merges independent compute work so it shares barriers, but only
   `FrameGraph` and its test have such a pass, since no device graph has a compute pass yet; FSR's
-  and the mesh passes' own textures stay theirs for now). What remains: skinning and particle
-  meshes on Direct3D 12, which still run on the CPU; shadow culling on the
+  and the mesh passes' own textures stay theirs for now). What remains: shadow culling on the
   GPU with instanced shadow draws (the CPU culls casters per pass); a persistent GPU scene, so
   draws stay on the GPU between frames; LOD picks in compute (they wait for that scene: while the
   CPU hands every draw over each frame, its pick is a few multiplies, and the order already keeps

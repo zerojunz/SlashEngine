@@ -31,9 +31,9 @@ cbuffer Params : UNIFORMS {
     float4 uv;
 };
 
-StructuredBuffer<uint4> data : READ_ONLY_DATA;
-StructuredBuffer<Particle3D> particles : READ_ONLY_PARTICLES;
-StructuredBuffer<uint2> keys : READ_ONLY_KEYS;
+ByteAddressBuffer data : READ_ONLY_DATA;
+ByteAddressBuffer particles : READ_ONLY_PARTICLES;
+ByteAddressBuffer keys : READ_ONLY_KEYS;
 RWByteAddressBuffer vertices : READ_WRITE_VERTICES;
 
 static const uint kVertexWords = 15u;
@@ -51,8 +51,7 @@ static const uint kLifetime = 8u;
 static const uint kReverseLifetime = 16u;
 
 uint source_word(uint at) {
-    uint w = counts.z + (at / 4u);
-    return data[w][at % 4u];
+    return data.Load((counts.z * 16u) + (at * 4u));
 }
 
 float source_float(uint at) {
@@ -82,15 +81,16 @@ Affine times(Affine a, Affine b) {
 }
 
 uint draw_index(uint slot) {
-    uint total = counts.x;
-    bool reverse = (look.w & kReverseLifetime) != 0u;
-    if ((look.w & (kLifetime | kReverseLifetime)) == 0u) {
-        return slot;
+    uint result = slot;
+    if ((look.w & (kLifetime | kReverseLifetime)) != 0u) {
+        uint total = counts.x;
+        bool reverse = (look.w & kReverseLifetime) != 0u;
+        uint split = min(look.x, total - 1u);
+        uint limit = total - split;
+        uint particle = reverse ? total - slot - 1u : slot;
+        result = particle < limit ? split + particle : particle - limit;
     }
-    uint split = min(look.x, total - 1u);
-    uint limit = total - split;
-    uint particle = reverse ? total - slot - 1u : slot;
-    return particle < limit ? split + particle : particle - limit;
+    return result;
 }
 
 void store(uint address, uint value) {
@@ -112,8 +112,13 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     }
     uint slot = thread / corners;
     uint c = thread % corners;
-    uint index = (look.w & kSorted) != 0u ? keys[slot].y : draw_index(slot);
-    Particle3D particle = particles[index];
+    uint index = 0u;
+    if ((look.w & kSorted) != 0u) {
+        index = keys.Load((slot * 8u) + 4u);
+    } else {
+        index = draw_index(slot);
+    }
+    Particle3D particle = load_particle_3d(particles, index);
     uint from = c * kVertexWords;
     uint address = thread * kVertexWords * 4u;
     store(address + 52u, source_word(from + 13u));
