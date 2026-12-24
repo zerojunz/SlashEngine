@@ -118,12 +118,7 @@ jobs:
       - name: Build
         run: cmake --build --preset ci
 
-      - name: Test
-        env:
-          SLASH_SKIP_GL_TESTS: ${{ runner.os == 'macOS' && '1' || '' }}
-        run: ctest --preset ci --parallel ${{ matrix.jobs }}
-
-      - name: Verify Direct3D 12 skinning and 3D particle meshes (Windows)
+      - name: Verify Direct3D 12 compute and cluster culling (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -134,8 +129,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--source-file=*test_particle_compute_3d.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/ci/tests/slash_tests.exe '--source-file=*test_cluster_cull.cpp' '--no-intro=true'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe "--test-case=every shader compiles with Windows' HLSL compiler" '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test
+        env:
+          SLASH_SKIP_GL_TESTS: ${{ runner.os == 'macOS' && '1' || '' }}
+        run: ctest --preset ci --parallel ${{ matrix.jobs }}
 
       - name: Show the slowest unit test cases
         if: always()
