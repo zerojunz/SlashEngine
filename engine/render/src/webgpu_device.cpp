@@ -10965,7 +10965,7 @@ private:
         if (mesh_draws_.empty() && !sky_draws(*frame_.scene) &&
             !(frame_.scene->method == RenderMethod::ForwardPlus &&
               (detail::uses_effects(*frame_.scene) || detail::uses_dof(frame_.scene->post) ||
-               detail::uses_fsr2(*frame_.scene)))) {
+               detail::uses_fsr2(*frame_.scene) || detail::uses_motion_blur(*frame_.scene)))) {
             WGPURenderPassEncoder pass = begin(world_view(*frame_.scene), WGPULoadOp_Clear);
             wgpuRenderPassEncoderEnd(pass);
             wgpuRenderPassEncoderRelease(pass);

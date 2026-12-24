@@ -1317,10 +1317,54 @@ TEST_CASE("post_upscale and post_tonemap run at display size with fallback depth
         empty_world.effects = {empty_pre, empty_up, empty_tm};
         out.emplace_back("empty world chained", draw(device, empty_world, false));
 
+        render::Scene3D mixed_prepass = hdr_scene(false);
+        mixed_prepass.effects = {
+            pre_add,
+            {.shader = probe.value(),
+             .callback = EffectCallback::PostUpscale,
+             .normal_roughness = true},
+        };
+        mixed_prepass.effects[0].normal_roughness = true;
+        out.emplace_back("mixed prepass and post_upscale", draw(device, mixed_prepass));
+
         render::Scene3D empty_fsr2 = hdr_scene(true, false);
         empty_fsr2.effects = {{.shader = coords.value(), .callback = EffectCallback::PostUpscale},
                               empty_tm};
         out.emplace_back("empty world fsr2", draw(device, empty_fsr2, false));
+
+        {
+            auto target = device.create_texture({.width = 64,
+                                                 .height = 64,
+                                                 .filter = render::Filter::Nearest,
+                                                 .render_target = true});
+            REQUIRE(target.ok());
+            const std::array<std::uint8_t, 4> white_px{255, 255, 255, 255};
+            auto white = device.create_texture(
+                {.width = 1, .height = 1, .filter = render::Filter::Nearest}, white_px);
+            REQUIRE(white.ok());
+            render::Scene3D overlay_scene = hdr_scene(false, false);
+            overlay_scene.effects = {tm_add1};
+            REQUIRE(device
+                        .begin_frame({.target = target.value(),
+                                      .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                      .scene = overlay_scene})
+                        .ok());
+            const std::array<render::Vertex2D, 6> quad{{
+                {.x = 16.0F, .y = 16.0F, .u = 0.0F, .v = 0.0F, .rgba = {0, 255, 0, 255}},
+                {.x = 48.0F, .y = 16.0F, .u = 1.0F, .v = 0.0F, .rgba = {0, 255, 0, 255}},
+                {.x = 48.0F, .y = 48.0F, .u = 1.0F, .v = 1.0F, .rgba = {0, 255, 0, 255}},
+                {.x = 16.0F, .y = 16.0F, .u = 0.0F, .v = 0.0F, .rgba = {0, 255, 0, 255}},
+                {.x = 48.0F, .y = 48.0F, .u = 1.0F, .v = 1.0F, .rgba = {0, 255, 0, 255}},
+                {.x = 16.0F, .y = 48.0F, .u = 0.0F, .v = 1.0F, .rgba = {0, 255, 0, 255}},
+            }};
+            REQUIRE(device.draw(white.value(), quad).ok());
+            REQUIRE(device.end_frame().ok());
+            auto overlay_img = device.read_texture(target.value());
+            REQUIRE(overlay_img.ok());
+            device.destroy_texture(white.value());
+            device.destroy_texture(target.value());
+            out.emplace_back("post_tonemap before 2d overlay", std::move(overlay_img).value());
+        }
 
         device.destroy_shader(probe.value());
         device.destroy_shader(coords.value());
@@ -1333,13 +1377,19 @@ TEST_CASE("post_upscale and post_tonemap run at display size with fallback depth
     const auto sw = run_suite(*software);
     CHECK(pixel(sw[0].second, 2, 2)[1] > pixel(sw[0].second, 2, 2)[2] + 150);
     CHECK(pixel(sw[0].second, 2, 2)[0] < 10);
+    CHECK(pixel(sw[0].second, 32, 32)[0] < 10);
     CHECK(pixel(sw[1].second, 2, 2)[2] > pixel(sw[1].second, 2, 2)[1] + 150);
     CHECK(pixel(sw[1].second, 2, 2)[0] < 10);
+    CHECK(pixel(sw[1].second, 32, 32)[0] < 10);
     CHECK(std::abs(pixel(sw[2].second, 32, 32)[0] - 188) <= 4);
     CHECK(pixel(sw[2].second, 32, 32)[2] == 0);
     CHECK(pixel(sw[3].second, 10, 10)[0] != pixel(sw[3].second, 54, 10)[0]);
     CHECK(pixel(sw[4].second, 32, 32)[1] > 100);
     CHECK(pixel(sw[4].second, 32, 32)[2] > pixel(sw[4].second, 32, 32)[0]);
+    CHECK(pixel(sw[5].second, 32, 32)[0] < 10);
+    CHECK(pixel(sw[7].second, 32, 32)[0] < 10);
+    CHECK(pixel(sw[7].second, 32, 32)[1] > 200);
+    CHECK(pixel(sw[7].second, 2, 2)[0] >= 10);
 
     for (auto& device : slash::test::hardware_devices()) {
         if (device->backend() == render::Backend::OpenGl ||
