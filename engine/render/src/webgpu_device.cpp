@@ -706,6 +706,7 @@ public:
         for (auto& [id, mesh] : cluster_meshes_) {
             release_cluster_mesh(mesh);
         }
+        release_cluster_feedback_resources();
         cancel_buffer_watches();
         for (StorageBuffer* storage :
              {&cull_records_, &cull_outputs_, &mesh_instances_, &cluster_scratch_,
@@ -2015,7 +2016,11 @@ public:
         mesh.clusters_bytes = clusters_bytes;
         mesh.src_indices_bytes = src_indices_bytes;
         mesh.bounds = detail::resolve_cluster_mesh_bounds(desc);
+        const std::array<float, 3> zero_bounds{};
+        mesh.has_base_bounds = desc.low != zero_bounds || desc.high != zero_bounds;
+        mesh.base_bounds = {.low = desc.low, .high = desc.high};
         mesh.max_extent = detail::cluster_mesh_max_extent(desc);
+        mesh.feedback.assign(mesh.group_count, 0U);
         mesh.vertices =
             create_buffer(WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst, vertex_bytes);
         mesh.groups_buf =
@@ -2061,6 +2066,174 @@ public:
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_.emplace(id, std::move(mesh));
         return id;
+    }
+
+    Result<void> update_cluster_mesh_pages(ClusterMeshId mesh,
+                                           const ClusterMeshPageUpdate& update) override {
+        if (in_frame_) {
+            return frame_in_progress("update_cluster_mesh_pages");
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        WebGpuClusterMesh& data = it->second;
+        if (!data.fallback) {
+            return make_error(ErrorCode::PlatformFailure, "cluster mesh metadata is missing");
+        }
+        if (auto checked = detail::validate_cluster_mesh_page_update(
+                data.group_count, data.cluster_count, data.fallback->clusters, update);
+            !checked) {
+            return checked;
+        }
+        std::uint64_t total_indices = 0;
+        for (const ClusterIndexRange& range : update.cluster_ranges) {
+            total_indices += range.index_count;
+        }
+        if (total_indices > std::numeric_limits<std::uint32_t>::max()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a cluster mesh's aggregate index count exceeds 32-bit indexing");
+        }
+        std::vector<std::uint32_t> next_groups = data.fallback->groups;
+        std::vector<std::uint32_t> next_clusters = data.fallback->clusters;
+        std::vector<std::uint32_t> next_src_indices(update.indices.begin(), update.indices.end());
+        detail::apply_cluster_mesh_page_update(next_groups, next_clusters, update);
+
+        const std::uint64_t limit = std::min<std::uint64_t>(
+            std::min(max_storage_binding_, max_buffer_), std::numeric_limits<std::size_t>::max());
+        const std::uint64_t max_vertex =
+            std::min<std::uint64_t>(max_buffer_, std::numeric_limits<std::size_t>::max());
+        const Vertex3D dummy_vertex{};
+        const std::span<const Vertex3D> upload_vertices =
+            update.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : update.vertices;
+        const std::uint32_t dummy_index = 0U;
+        const std::span<const std::uint32_t> upload_indices =
+            next_src_indices.empty() ? std::span<const std::uint32_t>(&dummy_index, 1)
+                                     : std::span<const std::uint32_t>(next_src_indices);
+        const std::uint64_t vertex_bytes = upload_vertices.size_bytes();
+        const std::uint64_t groups_bytes =
+            static_cast<std::uint64_t>(next_groups.size()) * sizeof(std::uint32_t);
+        const std::uint64_t clusters_bytes =
+            static_cast<std::uint64_t>(next_clusters.size()) * sizeof(std::uint32_t);
+        const std::uint64_t src_indices_bytes = upload_indices.size_bytes();
+        if (vertex_bytes > max_vertex || groups_bytes > limit || clusters_bytes > limit ||
+            src_indices_bytes > limit) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a cluster mesh page update exceeds WebGPU buffer binding limits");
+        }
+        if (cluster_hzb_dummy_ == nullptr) {
+            auto dummy = create_validated_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                                 sizeof(float), "a cluster HZB placeholder");
+            if (!dummy) {
+                return dummy.error();
+            }
+            const float zero = 0.0F;
+            cluster_hzb_dummy_ = dummy.value();
+            wgpuQueueWriteBuffer(queue_, cluster_hzb_dummy_, 0, &zero, sizeof(float));
+        }
+
+        WGPUBuffer next_vb = nullptr;
+        WGPUBuffer next_gb = nullptr;
+        WGPUBuffer next_cb = nullptr;
+        WGPUBuffer next_ib = nullptr;
+        WGPUBindGroup next_group = nullptr;
+        const auto release_next = [&] {
+            if (next_group != nullptr) {
+                wgpuBindGroupRelease(next_group);
+                next_group = nullptr;
+            }
+            destroy_buffer(next_vb);
+            destroy_buffer(next_gb);
+            destroy_buffer(next_cb);
+            destroy_buffer(next_ib);
+        };
+        auto vb = create_validated_buffer(WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst,
+                                          vertex_bytes, "cluster mesh vertices");
+        if (!vb) {
+            return vb.error();
+        }
+        next_vb = vb.value();
+        auto gb = create_validated_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                          groups_bytes, "cluster mesh groups");
+        if (!gb) {
+            release_next();
+            return gb.error();
+        }
+        next_gb = gb.value();
+        auto cb = create_validated_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                          clusters_bytes, "cluster mesh clusters");
+        if (!cb) {
+            release_next();
+            return cb.error();
+        }
+        next_cb = cb.value();
+        auto ib = create_validated_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                          src_indices_bytes, "cluster mesh indices");
+        if (!ib) {
+            release_next();
+            return ib.error();
+        }
+        next_ib = ib.value();
+        const std::array entries{buffer_entry(0, next_gb, groups_bytes),
+                                 buffer_entry(1, next_cb, clusters_bytes),
+                                 buffer_entry(2, next_ib, src_indices_bytes),
+                                 buffer_entry(3, cluster_hzb_dummy_, sizeof(float))};
+        next_group = bind_group(cluster_cull_inputs_layout_, entries);
+        if (next_group == nullptr) {
+            release_next();
+            return make_error(ErrorCode::PlatformFailure,
+                              "creating cluster mesh input bindings failed");
+        }
+        wgpuQueueWriteBuffer(queue_, next_vb, 0, upload_vertices.data(),
+                             static_cast<std::size_t>(vertex_bytes));
+        wgpuQueueWriteBuffer(queue_, next_gb, 0, next_groups.data(),
+                             static_cast<std::size_t>(groups_bytes));
+        wgpuQueueWriteBuffer(queue_, next_cb, 0, next_clusters.data(),
+                             static_cast<std::size_t>(clusters_bytes));
+        wgpuQueueWriteBuffer(queue_, next_ib, 0, upload_indices.data(),
+                             static_cast<std::size_t>(src_indices_bytes));
+
+        release_cluster_mesh(data);
+        data.vertices = next_vb;
+        data.groups_buf = next_gb;
+        data.clusters_buf = next_cb;
+        data.source_indices_buf = next_ib;
+        data.input_group = next_group;
+        data.groups_bytes = groups_bytes;
+        data.clusters_bytes = clusters_bytes;
+        data.src_indices_bytes = src_indices_bytes;
+        data.vertex_count = update.vertices.size();
+        data.total_cluster_indices = static_cast<std::uint32_t>(total_indices);
+        data.fallback->groups = std::move(next_groups);
+        data.fallback->clusters = std::move(next_clusters);
+        data.fallback->source_indices = std::move(next_src_indices);
+        data.feedback.assign(data.group_count, 0U);
+        ++data.page_revision;
+        if (update.vertices.empty()) {
+            data.bounds = data.base_bounds;
+        } else {
+            Bounds bounds = detail::mesh_bounds(update.vertices);
+            if (data.has_base_bounds) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    bounds.low.at(i) = std::min(bounds.low.at(i), data.base_bounds.low.at(i));
+                    bounds.high.at(i) = std::max(bounds.high.at(i), data.base_bounds.high.at(i));
+                }
+            }
+            data.bounds = bounds;
+        }
+        return {};
+    }
+
+    Result<std::vector<std::uint32_t>> read_cluster_feedback(ClusterMeshId mesh) override {
+        if (in_frame_) {
+            return frame_in_progress("read_cluster_feedback");
+        }
+        harvest_cluster_feedback();
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        return it->second.feedback;
     }
 
     void destroy_cluster_mesh(ClusterMeshId mesh) override {
@@ -2931,6 +3104,9 @@ public:
         const std::uint32_t vis2_index_base = 0U;
         const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
         ClusterCullJob job{
+            .mesh = mesh,
+            .page_revision = data.page_revision,
+            .group_count = data.group_count,
             .input_group = data.input_group,
             .groups_buf = data.groups_buf,
             .clusters_buf = data.clusters_buf,
@@ -2939,6 +3115,7 @@ public:
             .clusters_bytes = data.clusters_bytes,
             .src_indices_bytes = data.src_indices_bytes,
             .fallback = data.fallback,
+            .cpu_feedback = {},
             .uniforms = detail::make_cluster_cull_uniforms(
                 data.group_count, data.cluster_count, data.total_cluster_indices, cut_index_base,
                 vis_index_base, scratch_base, want_cut, max_extent, effective),
@@ -3350,8 +3527,112 @@ public:
         }
         wgpuRenderPassEncoderEnd(pass);
         wgpuRenderPassEncoderRelease(pass);
+        const bool record_feedback =
+            frame_.scene && !frame_.scene->capture && cluster_cull_ready_ && !cluster_jobs_.empty();
+        const bool sync_feedback = !frame_.scene || frame_.scene->sync_cluster_feedback;
+        WGPUBuffer feedback_staging = nullptr;
+        std::vector<ClusterFeedbackEntry> feedback_entries;
+        std::uint64_t feedback_total_bytes = 0;
+        if (record_feedback) {
+            if (cluster_cull_pipeline_ == nullptr) {
+                std::unordered_map<ClusterMeshId, bool> reset;
+                for (const ClusterCullJob& job : cluster_jobs_) {
+                    const auto live_it = cluster_meshes_.find(job.mesh);
+                    if (live_it == cluster_meshes_.end() ||
+                        live_it->second.page_revision != job.page_revision) {
+                        continue;
+                    }
+                    std::vector<std::uint32_t>& dst = live_it->second.feedback;
+                    if (reset.try_emplace(job.mesh, true).second) {
+                        dst.assign(live_it->second.group_count, 0U);
+                    }
+                    const std::size_t n = std::min(dst.size(), job.cpu_feedback.size());
+                    for (std::size_t g = 0; g < n; ++g) {
+                        dst[g] = merge_cluster_feedback(dst[g], job.cpu_feedback[g]);
+                    }
+                }
+            } else if (cluster_scratch_.buffer != nullptr) {
+                harvest_cluster_feedback();
+                std::uint32_t total_words = 0;
+                feedback_entries.reserve(cluster_jobs_.size());
+                for (const ClusterCullJob& job : cluster_jobs_) {
+                    if (job.mesh == ClusterMeshId::None || job.group_count == 0U) {
+                        continue;
+                    }
+                    const std::uint32_t src_word =
+                        detail::cluster_group_feedback_at(job.scratch_base, job.group_count);
+                    if (static_cast<std::uint64_t>(src_word) + job.group_count >
+                        cluster_scratch_words_) {
+                        continue;
+                    }
+                    feedback_entries.push_back({.mesh = job.mesh,
+                                                .page_revision = job.page_revision,
+                                                .dst_offset = total_words,
+                                                .group_count = job.group_count,
+                                                .src_word = src_word});
+                    total_words += job.group_count;
+                }
+                if (total_words > 0U) {
+                    feedback_total_bytes = std::uint64_t{total_words} * sizeof(std::uint32_t);
+                    feedback_staging = create_buffer(
+                        WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, feedback_total_bytes);
+                    if (feedback_staging != nullptr) {
+                        for (const ClusterFeedbackEntry& entry : feedback_entries) {
+                            wgpuCommandEncoderCopyBufferToBuffer(
+                                encoder, cluster_scratch_.buffer,
+                                std::uint64_t{entry.src_word} * sizeof(std::uint32_t),
+                                feedback_staging,
+                                std::uint64_t{entry.dst_offset} * sizeof(std::uint32_t),
+                                std::uint64_t{entry.group_count} * sizeof(std::uint32_t));
+                        }
+                    }
+                }
+            }
+        }
         count_generated_frame();
         submit(encoder);
+        if (feedback_staging != nullptr) {
+            if (sync_feedback && can_wait_) {
+                std::vector<std::uint32_t> words(
+                    static_cast<std::size_t>(feedback_total_bytes / sizeof(std::uint32_t)), 0U);
+                if (auto mapped =
+                        map_and_read(feedback_staging, std::as_writable_bytes(std::span(words)));
+                    mapped) {
+                    apply_cluster_feedback_entries(feedback_entries, words);
+                }
+                destroy_buffer(feedback_staging);
+            } else {
+                auto slot = std::make_shared<PendingClusterFeedback>();
+                slot->buffer = feedback_staging;
+                slot->byte_size = static_cast<std::size_t>(feedback_total_bytes);
+                slot->words.resize(slot->byte_size / sizeof(std::uint32_t), 0U);
+                slot->entries = std::move(feedback_entries);
+                WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+                callback.mode =
+                    can_wait_ ? WGPUCallbackMode_WaitAnyOnly : WGPUCallbackMode_AllowSpontaneous;
+                callback.callback = [](WGPUMapAsyncStatus status, WGPUStringView /*message*/,
+                                       void* userdata, void* /*unused*/) {
+                    std::unique_ptr<std::shared_ptr<PendingClusterFeedback>> holder(
+                        static_cast<std::shared_ptr<PendingClusterFeedback>*>(userdata));
+                    PendingClusterFeedback& pending = **holder;
+                    if (!pending.alive) {
+                        return;
+                    }
+                    if (status == WGPUMapAsyncStatus_Success && pending.buffer != nullptr) {
+                        if (wgpuBufferReadMappedRange(pending.buffer, 0, pending.words.data(),
+                                                      pending.byte_size) == WGPUStatus_Success) {
+                            pending.ok = true;
+                        }
+                        wgpuBufferUnmap(pending.buffer);
+                    }
+                    pending.done = true;
+                };
+                callback.userdata1 = new std::shared_ptr<PendingClusterFeedback>(slot);
+                slot->future = wgpuBufferMapAsync(feedback_staging, WGPUMapMode_Read, 0,
+                                                  slot->byte_size, callback);
+                pending_cluster_feedback_.push_back(std::move(slot));
+            }
+        }
         ++stats_.frames;
         finish_frame();
         return {};
@@ -3570,8 +3851,31 @@ private:
         std::uint32_t cluster_count = 0;
         std::uint32_t total_cluster_indices = 0;
         Bounds bounds;
+        Bounds base_bounds;
+        bool has_base_bounds = false;
         double max_extent = 0.0;
+        std::uint64_t page_revision = 0;
+        std::vector<std::uint32_t> feedback;
         std::shared_ptr<ClusterFallback> fallback;
+    };
+
+    struct ClusterFeedbackEntry {
+        ClusterMeshId mesh = ClusterMeshId::None;
+        std::uint64_t page_revision = 0;
+        std::uint32_t dst_offset = 0;
+        std::uint32_t group_count = 0;
+        std::uint32_t src_word = 0;
+    };
+
+    struct PendingClusterFeedback {
+        bool alive = true;
+        bool done = false;
+        bool ok = false;
+        WGPUBuffer buffer = nullptr;
+        std::size_t byte_size = 0;
+        WGPUFuture future = WGPU_FUTURE_INIT;
+        std::vector<std::uint32_t> words;
+        std::vector<ClusterFeedbackEntry> entries;
     };
 
     static bool scene_uses_ray_tracing(const Scene3D& scene) noexcept {
@@ -3582,6 +3886,9 @@ private:
     struct HzbHistory;
 
     struct ClusterCullJob {
+        ClusterMeshId mesh = ClusterMeshId::None;
+        std::uint64_t page_revision = 0;
+        std::uint32_t group_count = 0;
         WGPUBindGroup input_group = nullptr;
         WGPUBuffer groups_buf = nullptr;
         WGPUBuffer clusters_buf = nullptr;
@@ -3590,6 +3897,7 @@ private:
         std::uint64_t clusters_bytes = 0;
         std::uint64_t src_indices_bytes = 0;
         std::shared_ptr<ClusterFallback> fallback;
+        std::vector<std::uint32_t> cpu_feedback;
         detail::ClusterCullUniforms uniforms{};
         Mat4 transform{};
         Mat4 previous{};
@@ -3625,6 +3933,57 @@ private:
         destroy_buffer(mesh.groups_buf);
         destroy_buffer(mesh.clusters_buf);
         destroy_buffer(mesh.source_indices_buf);
+    }
+
+    void apply_cluster_feedback_entries(std::span<const ClusterFeedbackEntry> entries,
+                                        std::span<const std::uint32_t> words) {
+        std::unordered_map<ClusterMeshId, bool> reset;
+        for (const ClusterFeedbackEntry& entry : entries) {
+            const auto live_it = cluster_meshes_.find(entry.mesh);
+            if (live_it == cluster_meshes_.end() ||
+                live_it->second.page_revision != entry.page_revision) {
+                continue;
+            }
+            if (static_cast<std::size_t>(entry.dst_offset) + entry.group_count > words.size()) {
+                continue;
+            }
+            std::vector<std::uint32_t>& dst = live_it->second.feedback;
+            if (reset.try_emplace(entry.mesh, true).second) {
+                dst.assign(live_it->second.group_count, 0U);
+            }
+            const std::size_t n = std::min<std::size_t>(dst.size(), entry.group_count);
+            for (std::size_t g = 0; g < n; ++g) {
+                dst[g] = merge_cluster_feedback(dst[g], words[entry.dst_offset + g]);
+            }
+        }
+    }
+
+    void harvest_cluster_feedback() {
+        for (auto it = pending_cluster_feedback_.begin(); it != pending_cluster_feedback_.end();) {
+            PendingClusterFeedback& slot = **it;
+            if (!slot.done && can_wait_) {
+                WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
+                wait.future = slot.future;
+                (void)wgpuInstanceWaitAny(instance_, 1, &wait, 0);
+            }
+            if (!slot.done) {
+                ++it;
+                continue;
+            }
+            if (slot.ok) {
+                apply_cluster_feedback_entries(slot.entries, slot.words);
+            }
+            destroy_buffer(slot.buffer);
+            it = pending_cluster_feedback_.erase(it);
+        }
+    }
+
+    void release_cluster_feedback_resources() {
+        for (const std::shared_ptr<PendingClusterFeedback>& slot : pending_cluster_feedback_) {
+            slot->alive = false;
+            destroy_buffer(slot->buffer);
+        }
+        pending_cluster_feedback_.clear();
     }
 
     struct MeshBatch {
@@ -7710,7 +8069,7 @@ private:
         };
         check_room(reserve_storage(cluster_scratch_, scratch_bytes,
                                    WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect |
-                                       WGPUBufferUsage_CopyDst,
+                                       WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc,
                                    "WebGPU cluster scratch buffer"));
         check_room(reserve_storage(cluster_indices_, index_bytes,
                                    WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst,
@@ -7879,6 +8238,7 @@ private:
                 const detail::ClusterCullOutput result =
                     detail::cull_clusters(job.fallback->groups, job.fallback->clusters,
                                           job.fallback->source_indices, local_u);
+                job.cpu_feedback = result.group_feedback;
                 stats_.clusters_drawn += result.clusters_drawn;
                 stats_.clusters_culled += result.clusters_culled;
                 stats_.triangles += result.vis_args[0] / 3U;
@@ -10745,6 +11105,7 @@ private:
         particle_vertices_ = 0;
         clear_particle_jobs();
         in_frame_ = false;
+        harvest_cluster_feedback();
         release_pending();
         for (const ShaderId shader : std::exchange(retired_shaders_, {})) {
             release_shader(shader);
@@ -11357,6 +11718,7 @@ private:
     StorageBuffer cluster_scratch_;
     StorageBuffer cluster_indices_;
     StorageBuffer cluster_indices_stage_;
+    std::vector<std::shared_ptr<PendingClusterFeedback>> pending_cluster_feedback_;
     WGPUBuffer cluster_hzb_dummy_ = nullptr;
     WGPUBindGroup mesh_instances_group_ = nullptr;
     WGPUBuffer mesh_instances_group_instances_ = nullptr;

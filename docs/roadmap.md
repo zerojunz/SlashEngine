@@ -1086,10 +1086,13 @@ launch rows and the after-launch features above.
   `cluster_cull.hlsl`) run in compute shaders with indirect draws on Vulkan, Metal, Direct3D 12 and
   WebGPU, with a CPU twin for direct `SoftwareDevice::draw_cluster_mesh` calls while software
   `scene3d` draws, `frame.capture`, and OpenGL use the CPU cut path, and pages compressed with
-  meshoptimizer (`SLCP` v2, paging per-cluster local vertices and indices) streamed within a pool as
-  cuts need them ([virtualized-geometry.md](reference/virtualized-geometry.md)); what remains:
-  GPU-feedback streaming, a visibility buffer with a material pass, a software rasterizer for small
-  triangles, and per-light cuts and virtual shadow maps
+  meshoptimizer (`SLCP` v2, paging per-cluster local vertices and indices) streamed within a shared
+  global `ClusterStreamPool` driven by zero-atomic GPU feedback (`read_cluster_feedback` and paged
+  `update_cluster_mesh_pages`, synchronous for headless captures and optional non-blocking
+  `async_reads` interactively) as cuts need them
+  ([virtualized-geometry.md](reference/virtualized-geometry.md)); what remains: a visibility buffer
+  with a material pass, a software rasterizer for small triangles, and per-light cuts and virtual
+  shadow maps
 - Fully dynamic global illumination at Lumen quality, after probe GI ships. Spike: field lighting
   on the CPU (cascades of distance fields that follow the camera, lit cells and
   probes with spherical harmonics history), behind `Environment3D.field_lighting_enabled` on the

@@ -1028,6 +1028,7 @@ struct ClusterStreamPool::Surface {
     std::vector<std::uint8_t> in_flight;
     std::vector<std::uint64_t> used;
     std::vector<std::uint32_t> wanted;
+    std::vector<std::uint32_t> effective;
     std::vector<std::vector<std::uint32_t>> coarser;
     std::vector<std::vector<std::uint32_t>> finer;
     std::uint64_t residency_revision = 1;
@@ -1615,11 +1616,13 @@ Result<void> ClusterStreamPool::update() {
                 }
             }
         }
+        surface.effective = std::move(effective);
         for (std::size_t g = 0; g < groups; ++g) {
             if (surface.in_flight[g] != 0 && surface.resident[g] == 0) {
                 mark_ancestors_used(surface, g);
             }
-            if (effective[g] == 0 || surface.resident[g] != 0 || surface.in_flight[g] != 0) {
+            if (surface.effective[g] == 0 || surface.resident[g] != 0 ||
+                surface.in_flight[g] != 0) {
                 continue;
             }
             if (!parents_resident(surface, g) || parents_in_flight(surface, g)) {
@@ -1627,12 +1630,12 @@ Result<void> ClusterStreamPool::update() {
             }
             candidates.push_back({.surface = &surface,
                                   .group = g,
-                                  .priority = effective[g],
+                                  .priority = surface.effective[g],
                                   .depth = surface.index.hierarchy.groups[g].depth});
         }
     }
 
-    std::ranges::sort(candidates, [](const Candidate& a, const Candidate& b) {
+    const auto candidate_better = [](const Candidate& a, const Candidate& b) {
         if (a.priority != b.priority) {
             return a.priority > b.priority;
         }
@@ -1644,24 +1647,25 @@ Result<void> ClusterStreamPool::update() {
                    static_cast<std::uint32_t>(b.surface->id);
         }
         return a.group < b.group;
-    });
+    };
+    std::ranges::sort(candidates, candidate_better);
 
     std::size_t loads_left = settings_.max_page_loads;
     constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
 
-    for (const Candidate& cand : candidates) {
-        if (loads_left == 0) {
-            break;
-        }
-        Surface& surface = *cand.surface;
-        const std::size_t g = cand.group;
-        if (surface.resident[g] != 0 || surface.in_flight[g] != 0 ||
-            !parents_resident(surface, g)) {
-            continue;
-        }
-        const ClusterPage& page = surface.index.pages[g];
-        const bool is_non_root = !surface.coarser[g].empty();
-        if (use_async) {
+    if (use_async) {
+        for (const Candidate& cand : candidates) {
+            if (loads_left == 0) {
+                break;
+            }
+            Surface& surface = *cand.surface;
+            const std::size_t g = cand.group;
+            if (surface.resident[g] != 0 || surface.in_flight[g] != 0 ||
+                !parents_resident(surface, g)) {
+                continue;
+            }
+            const ClusterPage& page = surface.index.pages[g];
+            const bool is_non_root = !surface.coarser[g].empty();
             if (is_non_root) {
                 const std::size_t resident_add = page.decoded_bytes;
                 if (resident_add > kMaxSize - in_flight_bytes_) {
@@ -1692,7 +1696,19 @@ Result<void> ClusterStreamPool::update() {
             }
             async_->cv.notify_one();
             --loads_left;
-        } else {
+        }
+    } else {
+        while (loads_left > 0 && !candidates.empty()) {
+            const Candidate cand = candidates.front();
+            candidates.erase(candidates.begin());
+            Surface& surface = *cand.surface;
+            const std::size_t g = cand.group;
+            if (surface.resident[g] != 0 || surface.in_flight[g] != 0 ||
+                !parents_resident(surface, g)) {
+                continue;
+            }
+            const ClusterPage& page = surface.index.pages[g];
+            const bool is_non_root = !surface.coarser[g].empty();
             if (settings_.pool_bytes > 0 && is_non_root) {
                 const std::size_t resident_add = page.decoded_bytes;
                 if (resident_add > settings_.pool_bytes) {
@@ -1735,6 +1751,24 @@ Result<void> ClusterStreamPool::update() {
                 break;
             }
             --loads_left;
+            if (loads_left > 0) {
+                bool added = false;
+                for (const std::uint32_t child : surface.finer[g]) {
+                    if (surface.effective[child] == 0 || surface.resident[child] != 0 ||
+                        surface.in_flight[child] != 0 || !parents_resident(surface, child) ||
+                        parents_in_flight(surface, child)) {
+                        continue;
+                    }
+                    candidates.push_back({.surface = &surface,
+                                          .group = child,
+                                          .priority = surface.effective[child],
+                                          .depth = surface.index.hierarchy.groups[child].depth});
+                    added = true;
+                }
+                if (added) {
+                    std::ranges::sort(candidates, candidate_better);
+                }
+            }
         }
     }
 

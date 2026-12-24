@@ -3216,6 +3216,7 @@ ready_scene3d(scene3d::Renderer& scene3d, const render::RenderDevice& device,
     scene3d.set_view(options.view3d);
     scene3d.set_frame_generation(generate);
     scene3d.set_cluster_culling(options.cull_clusters && !traced);
+    scene3d.set_sync_cluster_streaming(options.sync_cluster_streaming);
     scene3d.set_cluster_streaming(settings.cluster_streaming);
     scene3d.set_ggx_samples(settings.ggx_samples);
     scene3d.set_max_anisotropy(settings.max_anisotropy);
@@ -5396,8 +5397,16 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
             }
         }
     };
+    bool scene_drawn = false;
     const auto draw_scene = [&]() -> Result<void> {
-        return submission.scene ? scene3d_.draw() : Result<void>{};
+        if (!submission.scene) {
+            return {};
+        }
+        if (auto drawn = scene3d_.draw(); !drawn) {
+            return drawn;
+        }
+        scene_drawn = true;
+        return {};
     };
     if (has_logical_view) {
         frame.view = render::pixel_projection(options.width, options.height);
@@ -5539,7 +5548,12 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
                 return end_after(drawn.error());
             }
         }
-        return device_->end_frame();
+        auto ended = device_->end_frame();
+        if (ended && scene_drawn) {
+            scene_drawn = false;
+            scene3d_.after_frame();
+        }
+        return ended;
     };
     const std::array<render::Vertex2D, 6> screen{
         render::Vertex2D{.x = 0.0F, .y = 0.0F, .u = 0.0F, .v = 0.0F},
@@ -5746,6 +5760,10 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         }
         if (auto ended = device_->end_frame(); !ended) {
             return ended.error();
+        }
+        if (scene_drawn) {
+            scene_drawn = false;
+            scene3d_.after_frame();
         }
         return began.value();
     };

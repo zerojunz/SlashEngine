@@ -2641,15 +2641,17 @@ private:
             detail::ClusterCullOutput culled =
                 detail::cull_clusters(data.groups, data.clusters, data.indices, uniforms,
                                       use_prev_hzb ? &prev_hzb_view : nullptr);
-            if (const auto live_it = cluster_meshes_.find(job.mesh);
-                live_it != cluster_meshes_.end()) {
-                std::vector<std::uint32_t>& dst = live_it->second.feedback;
-                if (feedback_reset.try_emplace(job.mesh, true).second) {
-                    dst.assign(live_it->second.group_count, 0U);
-                }
-                const std::size_t n = std::min(dst.size(), culled.group_feedback.size());
-                for (std::size_t g = 0; g < n; ++g) {
-                    dst[g] = merge_cluster_feedback(dst[g], culled.group_feedback[g]);
+            if (!scene.capture) {
+                if (const auto live_it = cluster_meshes_.find(job.mesh);
+                    live_it != cluster_meshes_.end()) {
+                    std::vector<std::uint32_t>& dst = live_it->second.feedback;
+                    if (feedback_reset.try_emplace(job.mesh, true).second) {
+                        dst.assign(live_it->second.group_count, 0U);
+                    }
+                    const std::size_t n = std::min(dst.size(), culled.group_feedback.size());
+                    for (std::size_t g = 0; g < n; ++g) {
+                        dst[g] = merge_cluster_feedback(dst[g], culled.group_feedback[g]);
+                    }
                 }
             }
             stats_.clusters_drawn += culled.clusters_drawn;
@@ -3845,15 +3847,17 @@ private:
                 max_extent, effective);
             const detail::ClusterCullOutput culled =
                 detail::cull_clusters(data.groups, data.clusters, data.indices, uniforms, nullptr);
-            if (const auto live_it = cluster_meshes_.find(job.mesh);
-                live_it != cluster_meshes_.end()) {
-                std::vector<std::uint32_t>& dst = live_it->second.feedback;
-                if (feedback_reset.try_emplace(job.mesh, true).second) {
-                    dst.assign(live_it->second.group_count, 0U);
-                }
-                const std::size_t n = std::min(dst.size(), culled.group_feedback.size());
-                for (std::size_t g = 0; g < n; ++g) {
-                    dst[g] = merge_cluster_feedback(dst[g], culled.group_feedback[g]);
+            if (!frame_.scene || !frame_.scene->capture) {
+                if (const auto live_it = cluster_meshes_.find(job.mesh);
+                    live_it != cluster_meshes_.end()) {
+                    std::vector<std::uint32_t>& dst = live_it->second.feedback;
+                    if (feedback_reset.try_emplace(job.mesh, true).second) {
+                        dst.assign(live_it->second.group_count, 0U);
+                    }
+                    const std::size_t n = std::min(dst.size(), culled.group_feedback.size());
+                    for (std::size_t g = 0; g < n; ++g) {
+                        dst[g] = merge_cluster_feedback(dst[g], culled.group_feedback[g]);
+                    }
                 }
             }
             stats_.clusters_drawn += culled.clusters_drawn;

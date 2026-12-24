@@ -90,11 +90,20 @@ their [LODs](scene-format.md#mesh-lods):
   `cluster_cull_pipeline_`, `hzb_pipeline_`, and HZB pyramid buffer pairs initialize asynchronously
   inside error scopes and fall back cleanly (CPU twin until `cluster_cull_pipeline_` is ready,
   single-pass `mode = 0` until both `hzb_pipeline_` and both pyramid buffers pass validation and
-  OOM checks). Direct `RenderDevice::draw_cluster_mesh` calls on `SoftwareDevice` run the CPU
-  two-pass HZB twin, whereas `scene3d` software scenes and `frame.capture` select clusters on the
-  CPU and submit ordinary meshes. OpenGL keeps the CPU cut path, and streaming (which still
-  selects on the CPU using floating-point projected error), CPU occlusion culling, ray-traced
-  frames, path-traced frames, and SDFGI fall back to the CPU cut path. Direct
+  OOM checks). Streaming surfaces on Vulkan, Metal, Direct3D 12, and WebGPU upload only their
+  currently resident pages into a paged `ClusterMesh` (updated via
+  `RenderDevice::update_cluster_mesh_pages` when `ClusterStreamPool::residency_revision` changes),
+  emit zero-atomic deterministic per-group feedback (`kClusterFeedbackUsed`,
+  `kClusterFeedbackWanted`, and 30-bit priority) from `cluster_cull.hlsl`, read it back via
+  `RenderDevice::read_cluster_feedback` after `end_frame()` (synchronously when headless or
+  `Scene3D::sync_cluster_feedback` is `true`, and via non-blocking fence/MapAsync rings when
+  interactive `async_reads` is `true`), and feed it into the renderer's global
+  `ClusterStreamPool`. Probe captures (`scene.capture`) skip feedback updates on every backend so
+  camera feedback is never overwritten. Direct `RenderDevice::draw_cluster_mesh` calls on
+  `SoftwareDevice` run the CPU two-pass HZB and feedback twin, whereas `scene3d` software scenes,
+  `frame.capture`, OpenGL, CPU occlusion culling, custom shaders, double-sided or shadow-only
+  draws, ray-traced frames, path-traced frames, and SDFGI fall back seamlessly to the CPU cut path
+  using the same global `ClusterStreamPool`. Direct
   `RenderDevice::draw_cluster_mesh` calls on `GpuDevice` and `WebGpuDevice` reject frames with
   SDFGI, ray-traced effects, or path tracing enabled (`ErrorCode::InvalidArgument`) before
   recording any job.
@@ -175,10 +184,13 @@ culling off to compare frames.
 
 ## Streaming
 
-As Nanite streams its pages, a virtualized surface can keep only some of its clusters' triangles
-loaded. Project.json's [`rendering.virtual_geometry`](project-format.md#virtualized-geometry-streaming)
-turns it on with `streaming_pool_kb`, the kilobytes each surface may keep, and
-`max_page_loads_per_frame`, how many pages it loads at most in a frame.
+As Nanite streams its pages, virtualized surfaces can keep only some of their clusters' triangles
+loaded inside one renderer-owned global pool (`ClusterStreamPool`). Project.json's
+[`rendering.virtual_geometry`](project-format.md#virtualized-geometry-streaming) turns it on with
+`streaming_pool_kb`, the kilobytes all streaming surfaces share, `max_page_loads_per_frame`, how
+many pages load at most in a frame globally, and optional `async_reads` (default `false`), which
+reads and decodes pages and reads back GPU feedback asynchronously during interactive frames while
+headless `frame.capture` forces synchronous deterministic reads.
 
 - **Page files.** The hierarchy is written as a page file: a 16-byte header (`SLCP`, the
   version, the index's size and the group count), an index of every cluster's and group's
@@ -229,9 +241,9 @@ turns it on with `streaming_pool_kb`, the kilobytes each surface may keep, and
   capture loads more, as frames of a game do.
 
 In C++, `slash/scene3d/cluster_streaming.hpp` has `write_cluster_pages`,
-`read_cluster_page_index` (which checks every link and page size) and `ClusterStreamer`, whose
-`select` cuts a view from what is loaded and whose `update` loads what was asked for.
-`examples/cluster-streaming` draws a moon as it streams in.
+`read_cluster_page_index` (which checks every link and page size), `ClusterStreamPool` (shared
+global budgeting, `apply_feedback`, CPU `select` fallback, and optional worker-thread
+`async_reads`), and `ClusterStreamer`. `examples/cluster-streaming` draws a moon as it streams in.
 
 In C++, `slash/scene3d/virtual_geometry.hpp` has the parts:
 

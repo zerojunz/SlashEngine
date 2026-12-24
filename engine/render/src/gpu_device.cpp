@@ -810,6 +810,7 @@ public:
         for (auto& [id, cluster_mesh] : cluster_meshes_) {
             release_cluster_mesh(cluster_mesh);
         }
+        release_cluster_feedback_resources();
         for (SDL_GPUComputePipeline* pipeline :
              {sdfgi_pipeline_, sdfgi_voxelize_pipeline_, skin_pipeline_, cull_pipeline_,
               cluster_cull_pipeline_, hzb_pipeline_, graph_pipeline_, grains_pipeline_}) {
@@ -2235,7 +2236,11 @@ public:
         mesh.cluster_count = static_cast<std::uint32_t>(desc.clusters.size());
         mesh.total_cluster_indices = static_cast<std::uint32_t>(total_indices);
         mesh.bounds = detail::resolve_cluster_mesh_bounds(desc);
+        const std::array<float, 3> zero{};
+        mesh.has_base_bounds = desc.low != zero || desc.high != zero;
+        mesh.base_bounds = {.low = desc.low, .high = desc.high};
         mesh.max_extent = detail::cluster_mesh_max_extent(desc);
+        mesh.feedback.assign(mesh.group_count, 0U);
         const Vertex3D dummy_vertex{};
         const std::span<const Vertex3D> upload_vertices =
             desc.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : desc.vertices;
@@ -2281,6 +2286,126 @@ public:
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_.emplace(id, std::move(mesh));
         return id;
+    }
+
+    Result<void> update_cluster_mesh_pages(ClusterMeshId mesh,
+                                           const ClusterMeshPageUpdate& update) override {
+        if (in_frame_) {
+            return frame_in_progress("update_cluster_mesh_pages");
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        GpuClusterMesh& data = it->second;
+        if (!data.fallback) {
+            return make_error(ErrorCode::PlatformFailure, "cluster mesh metadata is missing");
+        }
+        if (auto checked = detail::validate_cluster_mesh_page_update(
+                data.group_count, data.cluster_count, data.fallback->clusters, update);
+            !checked) {
+            return checked;
+        }
+        std::uint64_t total_indices = 0;
+        for (const ClusterIndexRange& range : update.cluster_ranges) {
+            total_indices += range.index_count;
+        }
+        if (total_indices > std::numeric_limits<std::uint32_t>::max()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a cluster mesh's aggregate index count exceeds 32-bit indexing");
+        }
+        std::vector<std::uint32_t> next_groups = data.fallback->groups;
+        std::vector<std::uint32_t> next_clusters = data.fallback->clusters;
+        std::vector<std::uint32_t> next_src_indices(update.indices.begin(), update.indices.end());
+        detail::apply_cluster_mesh_page_update(next_groups, next_clusters, update);
+
+        const Vertex3D dummy_vertex{};
+        const std::span<const Vertex3D> upload_vertices =
+            update.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : update.vertices;
+        const std::uint32_t dummy_index = 0U;
+        const std::span<const std::uint32_t> upload_indices =
+            next_src_indices.empty() ? std::span<const std::uint32_t>(&dummy_index, 1)
+                                     : std::span<const std::uint32_t>(next_src_indices);
+
+        SDL_GPUBuffer* next_vb = nullptr;
+        SDL_GPUBuffer* next_gb = nullptr;
+        SDL_GPUBuffer* next_cb = nullptr;
+        SDL_GPUBuffer* next_ib = nullptr;
+        const auto release_next = [&] {
+            for (SDL_GPUBuffer* buffer : {next_vb, next_gb, next_cb, next_ib}) {
+                if (buffer != nullptr) {
+                    SDL_ReleaseGPUBuffer(device_, buffer);
+                }
+            }
+        };
+        auto vb = make_graph_buffer(std::as_bytes(upload_vertices), SDL_GPU_BUFFERUSAGE_VERTEX,
+                                    "a cluster mesh's vertices");
+        if (!vb) {
+            return vb.error();
+        }
+        next_vb = vb.value();
+        auto gb =
+            make_graph_buffer(std::as_bytes(std::span<const std::uint32_t>(next_groups)),
+                              SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, "a cluster mesh's groups");
+        if (!gb) {
+            release_next();
+            return gb.error();
+        }
+        next_gb = gb.value();
+        auto cb = make_graph_buffer(std::as_bytes(std::span<const std::uint32_t>(next_clusters)),
+                                    SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
+                                    "a cluster mesh's clusters");
+        if (!cb) {
+            release_next();
+            return cb.error();
+        }
+        next_cb = cb.value();
+        auto ib =
+            make_graph_buffer(std::as_bytes(upload_indices),
+                              SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, "a cluster mesh's indices");
+        if (!ib) {
+            release_next();
+            return ib.error();
+        }
+        next_ib = ib.value();
+
+        release_cluster_mesh(data);
+        data.vertices = next_vb;
+        data.groups_buf = next_gb;
+        data.clusters_buf = next_cb;
+        data.source_indices_buf = next_ib;
+        data.vertex_count = update.vertices.size();
+        data.total_cluster_indices = static_cast<std::uint32_t>(total_indices);
+        data.fallback->groups = std::move(next_groups);
+        data.fallback->clusters = std::move(next_clusters);
+        data.fallback->source_indices = std::move(next_src_indices);
+        data.feedback.assign(data.group_count, 0U);
+        ++data.page_revision;
+        if (update.vertices.empty()) {
+            data.bounds = data.base_bounds;
+        } else {
+            Bounds bounds = detail::mesh_bounds(update.vertices);
+            if (data.has_base_bounds) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    bounds.low.at(i) = std::min(bounds.low.at(i), data.base_bounds.low.at(i));
+                    bounds.high.at(i) = std::max(bounds.high.at(i), data.base_bounds.high.at(i));
+                }
+            }
+            data.bounds = bounds;
+        }
+        return {};
+    }
+
+    Result<std::vector<std::uint32_t>> read_cluster_feedback(ClusterMeshId mesh) override {
+        if (in_frame_) {
+            return frame_in_progress("read_cluster_feedback");
+        }
+        harvest_cluster_feedback(false);
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        return it->second.feedback;
     }
 
     void destroy_cluster_mesh(ClusterMeshId mesh) override {
@@ -3404,10 +3529,14 @@ public:
         const std::uint32_t vis2_index_base = 0U;
         const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
         ClusterCullJob job{
+            .mesh = mesh,
+            .page_revision = data.page_revision,
+            .group_count = data.group_count,
             .groups_buf = data.groups_buf,
             .clusters_buf = data.clusters_buf,
             .source_indices_buf = data.source_indices_buf,
             .fallback = data.fallback,
+            .cpu_feedback = {},
             .uniforms = detail::make_cluster_cull_uniforms(
                 data.group_count, data.cluster_count, data.total_cluster_indices, cut_index_base,
                 vis_index_base, scratch_base, want_cut, max_extent, effective),
@@ -3574,14 +3703,109 @@ public:
             }
         }
         SDL_EndGPURenderPass(pass);
+        const bool record_feedback =
+            frame_.scene && !frame_.scene->capture && cluster_cull_ready_ && !cluster_jobs_.empty();
+        PendingClusterFeedback queued_feedback;
+        const bool sync_feedback = !frame_.scene || frame_.scene->sync_cluster_feedback;
+        if (record_feedback) {
+            if (cluster_cull_pipeline_ == nullptr) {
+                std::unordered_map<ClusterMeshId, bool> reset;
+                for (const ClusterCullJob& job : cluster_jobs_) {
+                    const auto live_it = cluster_meshes_.find(job.mesh);
+                    if (live_it == cluster_meshes_.end() ||
+                        live_it->second.page_revision != job.page_revision) {
+                        continue;
+                    }
+                    std::vector<std::uint32_t>& dst = live_it->second.feedback;
+                    if (reset.try_emplace(job.mesh, true).second) {
+                        dst.assign(live_it->second.group_count, 0U);
+                    }
+                    const std::size_t n = std::min(dst.size(), job.cpu_feedback.size());
+                    for (std::size_t g = 0; g < n; ++g) {
+                        dst[g] = merge_cluster_feedback(dst[g], job.cpu_feedback[g]);
+                    }
+                }
+            } else if (cluster_scratch_.buffer != nullptr) {
+                harvest_cluster_feedback(false);
+                if (!sync_feedback &&
+                    pending_cluster_feedback_.size() >= kMaxPendingClusterFeedback) {
+                    harvest_oldest_cluster_feedback();
+                }
+                std::uint32_t total_words = 0;
+                std::vector<ClusterFeedbackEntry> entries;
+                entries.reserve(cluster_jobs_.size());
+                for (const ClusterCullJob& job : cluster_jobs_) {
+                    if (job.mesh == ClusterMeshId::None || job.group_count == 0U) {
+                        continue;
+                    }
+                    const std::uint32_t src_word =
+                        detail::cluster_group_feedback_at(job.scratch_base, job.group_count);
+                    if (static_cast<std::uint64_t>(src_word) + job.group_count >
+                        cluster_scratch_words_) {
+                        continue;
+                    }
+                    entries.push_back({.mesh = job.mesh,
+                                       .page_revision = job.page_revision,
+                                       .dst_offset = total_words,
+                                       .group_count = job.group_count,
+                                       .src_word = src_word});
+                    total_words += job.group_count;
+                }
+                if (total_words > 0U) {
+                    const auto total_bytes =
+                        static_cast<std::uint32_t>(total_words * sizeof(std::uint32_t));
+                    SDL_GPUTransferBuffer* transfer =
+                        acquire_cluster_feedback_transfer(total_bytes);
+                    if (transfer != nullptr) {
+                        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+                        for (const ClusterFeedbackEntry& entry : entries) {
+                            const SDL_GPUBufferRegion src{
+                                .buffer = cluster_scratch_.buffer,
+                                .offset = static_cast<std::uint32_t>(entry.src_word *
+                                                                     sizeof(std::uint32_t)),
+                                .size = static_cast<std::uint32_t>(entry.group_count *
+                                                                   sizeof(std::uint32_t))};
+                            const SDL_GPUTransferBufferLocation dst{
+                                .transfer_buffer = transfer,
+                                .offset = static_cast<std::uint32_t>(entry.dst_offset *
+                                                                     sizeof(std::uint32_t))};
+                            SDL_DownloadFromGPUBuffer(copy, &src, &dst);
+                        }
+                        SDL_EndGPUCopyPass(copy);
+                        queued_feedback.transfer = transfer;
+                        queued_feedback.capacity = std::max(total_bytes, queued_feedback_cap_);
+                        queued_feedback.entries = std::move(entries);
+                    }
+                }
+            }
+        }
         count_generated_frame();
         const bool shown = frame_.target == TextureId::None;
         if (shown) {
             presenting(false);
         }
-        const bool submitted = SDL_SubmitGPUCommandBuffer(commands);
+        bool submitted = false;
+        SDL_GPUFence* fence = nullptr;
+        if (queued_feedback.transfer != nullptr) {
+            fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+            submitted = fence != nullptr;
+        } else {
+            submitted = SDL_SubmitGPUCommandBuffer(commands);
+        }
         if (shown) {
             presenting(true);
+        }
+        if (queued_feedback.transfer != nullptr) {
+            if (fence == nullptr) {
+                recycle_cluster_feedback_transfer(queued_feedback.transfer,
+                                                  queued_feedback.capacity);
+            } else if (sync_feedback) {
+                queued_feedback.fence = fence;
+                finish_cluster_feedback_slot(queued_feedback, true);
+            } else {
+                queued_feedback.fence = fence;
+                pending_cluster_feedback_.push_back(std::move(queued_feedback));
+            }
         }
         ++stats_.frames;
         finish_frame();
@@ -4042,9 +4266,36 @@ private:
         std::uint32_t cluster_count = 0;
         std::uint32_t total_cluster_indices = 0;
         Bounds bounds;
+        Bounds base_bounds;
+        bool has_base_bounds = false;
         double max_extent = 0.0;
+        std::uint64_t page_revision = 0;
+        std::vector<std::uint32_t> feedback;
         std::shared_ptr<ClusterFallback> fallback;
     };
+
+    struct ClusterFeedbackEntry {
+        ClusterMeshId mesh = ClusterMeshId::None;
+        std::uint64_t page_revision = 0;
+        std::uint32_t dst_offset = 0;
+        std::uint32_t group_count = 0;
+        std::uint32_t src_word = 0;
+    };
+
+    struct FeedbackTransfer {
+        SDL_GPUTransferBuffer* buffer = nullptr;
+        std::uint32_t capacity = 0;
+    };
+
+    struct PendingClusterFeedback {
+        SDL_GPUTransferBuffer* transfer = nullptr;
+        std::uint32_t capacity = 0;
+        SDL_GPUFence* fence = nullptr;
+        std::vector<ClusterFeedbackEntry> entries;
+    };
+
+    static constexpr std::size_t kMaxPendingClusterFeedback = 3;
+    static constexpr std::size_t kMaxFreeClusterFeedback = 4;
 
     struct HzbHistory {
         std::array<SDL_GPUBuffer*, 2> buffers{};
@@ -4060,10 +4311,14 @@ private:
     };
 
     struct ClusterCullJob {
+        ClusterMeshId mesh = ClusterMeshId::None;
+        std::uint64_t page_revision = 0;
+        std::uint32_t group_count = 0;
         SDL_GPUBuffer* groups_buf = nullptr;
         SDL_GPUBuffer* clusters_buf = nullptr;
         SDL_GPUBuffer* source_indices_buf = nullptr;
         std::shared_ptr<ClusterFallback> fallback;
+        std::vector<std::uint32_t> cpu_feedback;
         detail::ClusterCullUniforms uniforms{};
         Mat4 transform{};
         Mat4 previous{};
@@ -4091,6 +4346,113 @@ private:
         mesh.groups_buf = nullptr;
         mesh.clusters_buf = nullptr;
         mesh.source_indices_buf = nullptr;
+    }
+
+    SDL_GPUTransferBuffer* acquire_cluster_feedback_transfer(std::uint32_t bytes) {
+        for (auto it = free_cluster_feedback_.begin(); it != free_cluster_feedback_.end(); ++it) {
+            if (it->capacity >= bytes) {
+                SDL_GPUTransferBuffer* buffer = it->buffer;
+                queued_feedback_cap_ = it->capacity;
+                free_cluster_feedback_.erase(it);
+                return buffer;
+            }
+        }
+        SDL_GPUTransferBufferCreateInfo info{};
+        info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+        info.size = bytes;
+        SDL_GPUTransferBuffer* buffer = SDL_CreateGPUTransferBuffer(device_, &info);
+        queued_feedback_cap_ = buffer != nullptr ? bytes : 0U;
+        return buffer;
+    }
+
+    void recycle_cluster_feedback_transfer(SDL_GPUTransferBuffer* buffer, std::uint32_t capacity) {
+        if (buffer == nullptr) {
+            return;
+        }
+        if (free_cluster_feedback_.size() < kMaxFreeClusterFeedback) {
+            free_cluster_feedback_.push_back({.buffer = buffer, .capacity = capacity});
+        } else {
+            SDL_ReleaseGPUTransferBuffer(device_, buffer);
+        }
+    }
+
+    void finish_cluster_feedback_slot(PendingClusterFeedback& slot, bool wait) {
+        bool ready = true;
+        if (slot.fence != nullptr) {
+            if (wait) {
+                ready = SDL_WaitForGPUFences(device_, true, &slot.fence, 1);
+            }
+            SDL_ReleaseGPUFence(device_, slot.fence);
+            slot.fence = nullptr;
+        }
+        if (slot.transfer != nullptr) {
+            const auto* mapped = ready ? static_cast<const std::uint32_t*>(SDL_MapGPUTransferBuffer(
+                                             device_, slot.transfer, false))
+                                       : nullptr;
+            if (mapped != nullptr) {
+                std::unordered_map<ClusterMeshId, bool> reset;
+                for (const ClusterFeedbackEntry& entry : slot.entries) {
+                    const auto live_it = cluster_meshes_.find(entry.mesh);
+                    if (live_it == cluster_meshes_.end() ||
+                        live_it->second.page_revision != entry.page_revision) {
+                        continue;
+                    }
+                    std::vector<std::uint32_t>& dst = live_it->second.feedback;
+                    if (reset.try_emplace(entry.mesh, true).second) {
+                        dst.assign(live_it->second.group_count, 0U);
+                    }
+                    const std::size_t n = std::min<std::size_t>(dst.size(), entry.group_count);
+                    const std::uint32_t* src = mapped + entry.dst_offset;
+                    for (std::size_t g = 0; g < n; ++g) {
+                        dst[g] = merge_cluster_feedback(dst[g], src[g]);
+                    }
+                }
+                SDL_UnmapGPUTransferBuffer(device_, slot.transfer);
+            }
+            recycle_cluster_feedback_transfer(slot.transfer, slot.capacity);
+            slot.transfer = nullptr;
+            slot.capacity = 0;
+        }
+        slot.entries.clear();
+    }
+
+    void harvest_cluster_feedback(bool wait_all) {
+        for (auto it = pending_cluster_feedback_.begin(); it != pending_cluster_feedback_.end();) {
+            if (wait_all || it->fence == nullptr || SDL_QueryGPUFence(device_, it->fence)) {
+                finish_cluster_feedback_slot(*it, wait_all);
+                it = pending_cluster_feedback_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void harvest_oldest_cluster_feedback() {
+        if (pending_cluster_feedback_.empty()) {
+            return;
+        }
+        finish_cluster_feedback_slot(pending_cluster_feedback_.front(), true);
+        pending_cluster_feedback_.erase(pending_cluster_feedback_.begin());
+    }
+
+    void release_cluster_feedback_resources() {
+        for (PendingClusterFeedback& slot : pending_cluster_feedback_) {
+            if (slot.fence != nullptr) {
+                SDL_ReleaseGPUFence(device_, slot.fence);
+                slot.fence = nullptr;
+            }
+            if (slot.transfer != nullptr) {
+                SDL_ReleaseGPUTransferBuffer(device_, slot.transfer);
+                slot.transfer = nullptr;
+            }
+        }
+        pending_cluster_feedback_.clear();
+        for (const FeedbackTransfer& free : free_cluster_feedback_) {
+            if (free.buffer != nullptr) {
+                SDL_ReleaseGPUTransferBuffer(device_, free.buffer);
+            }
+        }
+        free_cluster_feedback_.clear();
     }
 
     struct MeshBatch {
@@ -5763,6 +6125,7 @@ private:
                 const detail::ClusterCullOutput result =
                     detail::cull_clusters(job.fallback->groups, job.fallback->clusters,
                                           job.fallback->source_indices, local_u);
+                job.cpu_feedback = result.group_feedback;
                 stats_.clusters_drawn += result.clusters_drawn;
                 stats_.clusters_culled += result.clusters_culled;
                 stats_.triangles += result.vis_args[0] / 3U;
@@ -11192,6 +11555,7 @@ private:
         radiance_draws_ = false;
         particle_vertices_ = 0;
         clear_particle_jobs();
+        harvest_cluster_feedback(false);
         release_pending();
         for (const ShaderId shader : std::exchange(retired_shaders_, {})) {
             destroy_shader(shader);
@@ -11477,6 +11841,9 @@ private:
     std::vector<std::pair<TextureId, HzbHistory>> hzb_histories_;
     StorageBuffer cluster_scratch_;
     StorageBuffer cluster_indices_;
+    std::vector<PendingClusterFeedback> pending_cluster_feedback_;
+    std::vector<FeedbackTransfer> free_cluster_feedback_;
+    std::uint32_t queued_feedback_cap_ = 0;
     SDL_GPUBuffer* cluster_indices_stage_ = nullptr;
     SDL_GPUBuffer* cluster_hzb_dummy_ = nullptr;
     std::uint32_t cluster_indices_stage_capacity_ = 0;

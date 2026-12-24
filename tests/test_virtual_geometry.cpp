@@ -940,7 +940,15 @@ TEST_CASE("project.json's rendering.virtual_geometry sets the streaming pool") {
     slash::json::Value ok_vg;
     ok_vg["streaming_pool_kb"] = 1536;
     ok_vg["max_page_loads_per_frame"] = 2;
+    ok_vg["async_reads"] = true;
     CHECK(slash::runtime::validate_project(make_project(ok_vg)).empty());
+    ok_vg["async_reads"] = false;
+    CHECK(slash::runtime::validate_project(make_project(ok_vg)).empty());
+
+    const auto bad_async_errors = slash::runtime::validate_project(
+        make_project(slash::json::Value(slash::json::Object{{"async_reads", "yes"}})));
+    REQUIRE(!bad_async_errors.empty());
+    CHECK(bad_async_errors.front().path == "/rendering/virtual_geometry/async_reads");
 
     const auto pool_errors =
         slash::runtime::validate_project(make_project(slash::json::Value(slash::json::Object{
@@ -4048,11 +4056,19 @@ public:
     std::size_t last_created_indices = 0;
     std::size_t last_replaced_indices = 0;
     std::size_t max_created_vertices = 0;
+    std::size_t cluster_meshes_made = 0;
+    std::size_t cluster_meshes_destroyed = 0;
+    std::size_t cluster_mesh_page_updates = 0;
+    std::size_t cluster_feedback_reads = 0;
+    std::size_t cluster_mesh_draws = 0;
+    std::size_t max_cluster_vertices = 0;
     bool fail_creates = false;
+    bool force_cpu_culling = false;
     bool used_destroyed_id = false;
     bool saw_none_mesh_draw = false;
     slash::render::MeshId last_drawn_mesh = slash::render::MeshId::None;
     std::map<slash::render::MeshId, std::pair<std::size_t, std::size_t>> live_meshes;
+    std::map<slash::render::ClusterMeshId, std::size_t> live_cluster_meshes;
     std::map<slash::render::MeshId, std::size_t> mesh_index_updates;
     std::map<slash::render::TextureId, slash::render::TextureDesc> live_textures;
     std::set<slash::render::MeshId> destroyed_ids;
@@ -4061,7 +4077,9 @@ public:
     [[nodiscard]] bool supports(slash::render::TextureFormat format) const override {
         return inner_.supports(format);
     }
-    [[nodiscard]] bool gpu_cluster_culling() const override { return inner_.gpu_cluster_culling(); }
+    [[nodiscard]] bool gpu_cluster_culling() const override {
+        return !force_cpu_culling && inner_.gpu_cluster_culling();
+    }
     [[nodiscard]] bool ray_tracing() const override { return inner_.ray_tracing(); }
     slash::Result<slash::render::TextureId>
     create_texture(const slash::render::TextureDesc& desc,
@@ -4176,9 +4194,37 @@ public:
     }
     slash::Result<slash::render::ClusterMeshId>
     create_cluster_mesh(const slash::render::ClusterMeshDesc& desc) override {
-        return inner_.create_cluster_mesh(desc);
+        auto made = inner_.create_cluster_mesh(desc);
+        if (made) {
+            ++cluster_meshes_made;
+            max_cluster_vertices = std::max(max_cluster_vertices, desc.vertices.size());
+            live_cluster_meshes[made.value()] = desc.vertices.size();
+        }
+        return made;
+    }
+    slash::Result<void>
+    update_cluster_mesh_pages(slash::render::ClusterMeshId mesh,
+                              const slash::render::ClusterMeshPageUpdate& update) override {
+        auto updated = inner_.update_cluster_mesh_pages(mesh, update);
+        if (updated) {
+            ++cluster_mesh_page_updates;
+            max_cluster_vertices = std::max(max_cluster_vertices, update.vertices.size());
+            if (auto it = live_cluster_meshes.find(mesh); it != live_cluster_meshes.end()) {
+                it->second = update.vertices.size();
+            }
+        }
+        return updated;
+    }
+    slash::Result<std::vector<std::uint32_t>>
+    read_cluster_feedback(slash::render::ClusterMeshId mesh) override {
+        ++cluster_feedback_reads;
+        return inner_.read_cluster_feedback(mesh);
     }
     void destroy_cluster_mesh(slash::render::ClusterMeshId mesh) override {
+        if (mesh != slash::render::ClusterMeshId::None) {
+            ++cluster_meshes_destroyed;
+            live_cluster_meshes.erase(mesh);
+        }
         inner_.destroy_cluster_mesh(mesh);
     }
     slash::Result<void>
@@ -4187,6 +4233,7 @@ public:
                       const slash::render::ClusterDrawView& view, std::uint32_t layers,
                       slash::render::ShadowCasting shadows,
                       const std::optional<slash::render::Mat4>& previous) override {
+        ++cluster_mesh_draws;
         return inner_.draw_cluster_mesh(mesh, transform, material, view, layers, shadows, previous);
     }
     slash::Result<bool> begin_frame(const slash::render::Frame& frame) override {
@@ -4701,9 +4748,17 @@ TEST_CASE("streamed v2 virtualized Model3D pages vertices and matches pixels acr
 
         s.cluster_streaming = {.pool_bytes = 8U * 1024U * 1024U, .max_page_loads = 4U};
         slash::canvas::set_settings(world, s);
+        const std::size_t cm_made_before = device.cluster_meshes_made;
+        const std::size_t cm_destroyed_before = device.cluster_meshes_destroyed;
         const render::Image first_streamed = draw_once();
-        CHECK(device.last_created_vertices > 0U);
-        CHECK(device.last_created_vertices < ground_surface.vertices.size());
+        if (device.gpu_cluster_culling()) {
+            CHECK(device.cluster_meshes_made > cm_made_before);
+            CHECK(device.max_cluster_vertices > 0U);
+            CHECK(device.live_meshes.empty());
+        } else {
+            CHECK(device.last_created_vertices > 0U);
+            CHECK(device.last_created_vertices < ground_surface.vertices.size());
+        }
         CHECK(first_streamed.pixels.size() == ref_img.pixels.size());
 
         render::Image streamed_img = first_streamed;
@@ -4719,44 +4774,61 @@ TEST_CASE("streamed v2 virtualized Model3D pages vertices and matches pixels acr
 
         const std::size_t made_before_toggle = device.meshes_made;
         const std::size_t destroyed_before_toggle = device.meshes_destroyed;
+        const std::size_t cm_destroyed_before_toggle = device.cluster_meshes_destroyed;
         s.cluster_streaming = {};
         slash::canvas::set_settings(world, s);
         const render::Image back_off = draw_once();
         CHECK(max_pixel_diff(back_off, ref_img) == 0U);
-        CHECK(device.meshes_destroyed >= destroyed_before_toggle + 1U);
+        if (device.gpu_cluster_culling()) {
+            CHECK(device.cluster_meshes_destroyed >= cm_destroyed_before_toggle + 1U);
+            CHECK(device.cluster_meshes_destroyed > cm_destroyed_before);
+        } else {
+            CHECK(device.meshes_destroyed >= destroyed_before_toggle + 1U);
+        }
 
         s.cluster_streaming = {.pool_bytes = 8U * 1024U * 1024U, .max_page_loads = 4U};
         slash::canvas::set_settings(world, s);
+        const std::size_t cm_made_before_re = device.cluster_meshes_made;
         render::Image back_on = draw_once();
         for (int k = 0; k < 120 && renderer.cluster_pages_pending() > 0; ++k) {
             back_on = draw_once();
         }
         back_on = draw_once();
-        CHECK(device.meshes_made > made_before_toggle);
-        CHECK(max_pixel_diff(back_on, ref_img) <= (backend == render::Backend::Software ? 0U : 2U));
+        if (device.gpu_cluster_culling()) {
+            CHECK(device.cluster_meshes_made > cm_made_before_re);
+            CHECK(max_pixel_diff(back_on, ref_img) <= 2U);
+            const std::size_t draws_before_pan = device.cluster_mesh_draws;
+            cam_tf.rotation = {0.0F, 0.35F, 0.0F};
+            static_cast<void>(draw_once());
+            CHECK(device.cluster_mesh_draws > draws_before_pan);
+        } else {
+            CHECK(device.meshes_made > made_before_toggle);
+            CHECK(max_pixel_diff(back_on, ref_img) <=
+                  (backend == render::Backend::Software ? 0U : 2U));
 
-        const render::MeshId before_pan_mesh = device.last_drawn_mesh;
-        REQUIRE(before_pan_mesh != render::MeshId::None);
-        const auto before_pan_live = device.live_meshes.find(before_pan_mesh);
-        REQUIRE(before_pan_live != device.live_meshes.end());
-        const std::size_t before_pan_made = device.meshes_made;
-        const std::size_t before_pan_uploads = device.vertices_uploaded;
-        const std::size_t before_pan_vertex_updates = device.vertex_updates;
-        const std::size_t before_pan_idx = device.indices_replaced;
-        const std::size_t before_pan_mesh_idx = device.mesh_index_updates[before_pan_mesh];
-        const std::size_t before_pan_count = before_pan_live->second.second;
-        cam_tf.rotation = {0.0F, 0.35F, 0.0F};
-        static_cast<void>(draw_once());
-        CHECK(device.meshes_made == before_pan_made);
-        CHECK(device.vertices_uploaded == before_pan_uploads);
-        CHECK(device.vertex_updates == before_pan_vertex_updates);
-        CHECK(device.indices_replaced == before_pan_idx + 1U);
-        CHECK(device.last_drawn_mesh == before_pan_mesh);
-        const auto after_pan_live = device.live_meshes.find(before_pan_mesh);
-        REQUIRE(after_pan_live != device.live_meshes.end());
-        CHECK(device.mesh_index_updates[before_pan_mesh] == before_pan_mesh_idx + 1U);
-        CHECK(after_pan_live->second.second > 0U);
-        CHECK(after_pan_live->second.second != before_pan_count);
+            const render::MeshId before_pan_mesh = device.last_drawn_mesh;
+            REQUIRE(before_pan_mesh != render::MeshId::None);
+            const auto before_pan_live = device.live_meshes.find(before_pan_mesh);
+            REQUIRE(before_pan_live != device.live_meshes.end());
+            const std::size_t before_pan_made = device.meshes_made;
+            const std::size_t before_pan_uploads = device.vertices_uploaded;
+            const std::size_t before_pan_vertex_updates = device.vertex_updates;
+            const std::size_t before_pan_idx = device.indices_replaced;
+            const std::size_t before_pan_mesh_idx = device.mesh_index_updates[before_pan_mesh];
+            const std::size_t before_pan_count = before_pan_live->second.second;
+            cam_tf.rotation = {0.0F, 0.35F, 0.0F};
+            static_cast<void>(draw_once());
+            CHECK(device.meshes_made == before_pan_made);
+            CHECK(device.vertices_uploaded == before_pan_uploads);
+            CHECK(device.vertex_updates == before_pan_vertex_updates);
+            CHECK(device.indices_replaced == before_pan_idx + 1U);
+            CHECK(device.last_drawn_mesh == before_pan_mesh);
+            const auto after_pan_live = device.live_meshes.find(before_pan_mesh);
+            REQUIRE(after_pan_live != device.live_meshes.end());
+            CHECK(device.mesh_index_updates[before_pan_mesh] == before_pan_mesh_idx + 1U);
+            CHECK(after_pan_live->second.second > 0U);
+            CHECK(after_pan_live->second.second != before_pan_count);
+        }
         CHECK_FALSE(device.used_destroyed_id);
         CHECK_FALSE(device.saw_none_mesh_draw);
         device.destroy_texture(target.value());
@@ -4863,8 +4935,11 @@ TEST_CASE("cold-start streamed v2 virtualized Model3D avoids uploading full sour
             const render::Image first = draw_once();
             CHECK_FALSE(device.saw_none_mesh_draw);
             CHECK_FALSE(has_full_mesh());
-            CHECK(device.max_created_vertices > 0U);
-            CHECK(device.max_created_vertices < ground_surface.vertices.size());
+            const std::size_t first_max_verts = device.gpu_cluster_culling()
+                                                    ? device.max_cluster_vertices
+                                                    : device.max_created_vertices;
+            CHECK(first_max_verts > 0U);
+            CHECK(first_max_verts < ground_surface.vertices.size());
 
             render::Image settled = first;
             for (int k = 0; k < 120 && renderer.cluster_pages_pending() > 0; ++k) {
@@ -4873,7 +4948,11 @@ TEST_CASE("cold-start streamed v2 virtualized Model3D avoids uploading full sour
             settled = draw_once();
             CHECK(renderer.cluster_pages_pending() == 0U);
             CHECK_FALSE(has_full_mesh());
-            CHECK(device.max_created_vertices < ground_surface.vertices.size());
+            if (device.gpu_cluster_culling()) {
+                CHECK(device.cluster_mesh_page_updates > 0U);
+            } else {
+                CHECK(device.max_created_vertices < ground_surface.vertices.size());
+            }
 
             if (backend != render::Backend::OpenGl && backend != render::Backend::OpenGlEs) {
                 const entt::entity probe = world.create("probe").value();
@@ -5042,6 +5121,7 @@ TEST_CASE("failed paged cut replacement preserves full fallback cut across evict
             slash::canvas::set_settings(world, s);
 
             PagingProbeDevice device(*raw_device);
+            device.force_cpu_culling = true;
             auto target =
                 device.create_texture({.width = 160, .height = 120, .render_target = true}, {});
             REQUIRE(target.ok());
@@ -5488,8 +5568,14 @@ TEST_CASE("cold-start streamed Model3D receives VoxelLighting3D on frame 1") {
                     CHECK(sizes.first != ground_surface.vertices.size());
                 }
                 CHECK_FALSE(device.saw_none_mesh_draw);
-                CHECK(device.max_created_vertices > 0U);
-                CHECK(device.max_created_vertices < ground_surface.vertices.size());
+                const std::size_t max_verts = device.gpu_cluster_culling()
+                                                  ? device.max_cluster_vertices
+                                                  : device.max_created_vertices;
+                CHECK(max_verts > 0U);
+                CHECK(max_verts < ground_surface.vertices.size());
+                for (const auto& [id, verts] : device.live_cluster_meshes) {
+                    CHECK(verts != ground_surface.vertices.size());
+                }
             }
             CHECK(device.live_meshes.empty());
             device.destroy_texture(target.value());
@@ -5699,15 +5785,20 @@ TEST_CASE("ClusterStreamPool async reads match sync mode and handle removal and 
     const auto sync_s = sync_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
     const auto async_s = async_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
 
-    for (int step = 0; step < 6; ++step) {
+    for (int step = 0; step < 30; ++step) {
         (void)sync_pool.select(sync_s, close);
         REQUIRE(sync_pool.update().ok());
-
-        (void)async_pool.select(async_s, close);
-        REQUIRE(async_pool.update().ok());
+        if (sync_pool.stats().pending_pages == 0U) {
+            break;
+        }
+    }
+    for (int step = 0; step < 30; ++step) {
         (void)async_pool.select(async_s, close);
         REQUIRE(async_pool.update().ok());
         REQUIRE(async_pool.wait_idle().ok());
+        if (async_pool.stats().pending_pages == 0U && async_pool.stats().in_flight_pages == 0U) {
+            break;
+        }
     }
 
     CHECK(async_pool.stats().resident_pages == sync_pool.stats().resident_pages);
@@ -6243,4 +6334,141 @@ TEST_CASE("ClusterStreamPool apply_feedback matches CPU select on SoftwareDevice
 
     sw->destroy_cluster_mesh(cm.value());
     sw->destroy_texture(target.value());
+}
+
+TEST_CASE("global ClusterStreamPool budgets multiple virtualized surfaces and uses GPU feedback") {
+    namespace render = slash::render;
+    const scene3d::ModelSurface ground_a = bumpy_ground();
+    const scene3d::ModelSurface ground_b = bumpy_ground();
+    std::map<std::string, std::string, std::less<>> files{
+        {"a.gltf", surface_gltf(ground_a)},
+        {"b.gltf", surface_gltf(ground_b)},
+    };
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    const auto run_world = [&](render::RenderDevice& raw_device, bool async_reads,
+                               bool sync_override, int frames,
+                               PagingProbeDevice* out_probe) -> render::Image {
+        auto components = std::make_shared<slash::world::ComponentRegistry>();
+        slash::world::register_builtin_components(*components);
+        slash::world::World world(*components);
+        slash::canvas::install(world, assets);
+        slash::ui::Settings ui;
+        ui.viewport = {160.0F, 120.0F};
+        slash::ui::set_settings(world, ui);
+
+        const entt::entity camera = world.create("camera").value();
+        world.ecs().emplace<slash::world::Transform3D>(camera);
+        world.ecs().emplace<slash::world::Camera3D>(camera);
+        const entt::entity sun = world.create("sun").value();
+        world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+        world.ecs().emplace<slash::world::SunLight3D>(sun).light_energy = 2.0F;
+
+        const entt::entity model_a = world.create("a").value();
+        world.ecs().emplace<slash::world::Transform3D>(model_a).position = {-8.0F, -3.0F, -25.0F};
+        auto& inst_a = world.ecs().emplace<slash::world::Model3D>(model_a);
+        inst_a.mesh = "a.gltf";
+        inst_a.virtualized = true;
+
+        const entt::entity model_b = world.create("b").value();
+        world.ecs().emplace<slash::world::Transform3D>(model_b).position = {8.0F, -3.0F, -25.0F};
+        auto& inst_b = world.ecs().emplace<slash::world::Model3D>(model_b);
+        inst_b.mesh = "b.gltf";
+        inst_b.virtualized = true;
+
+        slash::canvas::Settings s = slash::canvas::settings(world);
+        s.cluster_streaming = {
+            .pool_bytes = 2U * 1024U * 1024U,
+            .max_page_loads = 2U,
+            .async_reads = async_reads,
+        };
+        slash::canvas::set_settings(world, s);
+
+        PagingProbeDevice local_probe(raw_device);
+        PagingProbeDevice& probe = out_probe != nullptr ? *out_probe : local_probe;
+        auto target =
+            probe.create_texture({.width = 160, .height = 120, .render_target = true}, {});
+        REQUIRE(target.ok());
+
+        render::Image last;
+        {
+            slash::canvas::CanvasRenderer renderer(probe, assets);
+            std::size_t prev_pages = 0;
+            for (int f = 0; f < frames; ++f) {
+                slash::canvas::FrameContents contents;
+                slash::canvas::CanvasOptions opts;
+                opts.target = target.value();
+                opts.width = 160.0F;
+                opts.height = 120.0F;
+                opts.pixel_width = 160;
+                opts.pixel_height = 120;
+                opts.clear = {0.05F, 0.06F, 0.08F, 1.0F};
+                opts.contents = &contents;
+                opts.sync_cluster_streaming = sync_override;
+                REQUIRE(renderer.draw(world, opts).ok());
+                CHECK(contents.problems.empty());
+                const std::size_t pages = renderer.cluster_pages();
+                if (f > 0 && pages > prev_pages && !async_reads) {
+                    CHECK(pages - prev_pages <= 2U);
+                }
+                prev_pages = pages;
+                auto img = probe.read_texture(target.value());
+                REQUIRE(img.ok());
+                last = std::move(img).value();
+            }
+        }
+        CHECK(probe.live_cluster_meshes.empty());
+        probe.destroy_texture(target.value());
+        return last;
+    };
+
+    auto sw = render::create_software_device();
+    const render::Image sw_img_1 = run_world(*sw, true, true, 10, nullptr);
+    const render::Image sw_img_2 = run_world(*sw, true, true, 10, nullptr);
+    CHECK(sw_img_1.pixels == sw_img_2.pixels);
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        PagingProbeDevice sync_probe(*device);
+        const render::Image sync_img = run_world(*device, false, true, 12, &sync_probe);
+        if (device->gpu_cluster_culling()) {
+            CHECK(sync_probe.cluster_meshes_made == 2U);
+            CHECK(sync_probe.max_cluster_vertices < ground_a.vertices.size());
+            CHECK(sync_probe.cluster_mesh_draws > 0U);
+            CHECK(sync_probe.cluster_feedback_reads > 0U);
+            CHECK(sync_probe.cluster_meshes_destroyed == sync_probe.cluster_meshes_made);
+            CHECK(sync_probe.live_meshes.empty());
+
+            const render::Image async_img = run_world(*device, true, false, 20, nullptr);
+            const auto diff_share = [](const render::Image& a, const render::Image& b, int tol) {
+                REQUIRE(a.pixels.size() == b.pixels.size());
+                std::size_t diff = 0;
+                for (std::size_t i = 0; i < a.pixels.size(); i += 4U) {
+                    for (std::size_t c = 0; c < 4U; ++c) {
+                        if (std::abs(int{a.pixels[i + c]} - int{b.pixels[i + c]}) > tol) {
+                            ++diff;
+                            break;
+                        }
+                    }
+                }
+                return static_cast<double>(diff) / static_cast<double>(a.pixels.size() / 4U);
+            };
+            CHECK(diff_share(sync_img, async_img, 4) < 0.01);
+            CHECK(diff_share(sync_img, sw_img_1, 4) < 0.02);
+        }
+    }
 }
