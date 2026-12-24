@@ -36,14 +36,14 @@ cbuffer InstanceBase : register(b1, space1) {
     uint4 instance_base;
 };
 #if defined(SLASH_MSL)
-StructuredBuffer<float4> instance_data : register(t2, space0);
-StructuredBuffer<uint> instance_draws : register(t3, space0);
+ByteAddressBuffer instance_data : register(t2, space0);
+ByteAddressBuffer instance_draws : register(t3, space0);
 #elif defined(SLASH_WGSL)
-StructuredBuffer<float4> instance_data : register(t6, space0);
-StructuredBuffer<uint> instance_draws : register(t7, space0);
+ByteAddressBuffer instance_data : register(t6, space0);
+ByteAddressBuffer instance_draws : register(t7, space0);
 #else
-StructuredBuffer<float4> instance_data : register(t0, space0);
-StructuredBuffer<uint> instance_draws : register(t1, space0);
+ByteAddressBuffer instance_data : register(t0, space0);
+ByteAddressBuffer instance_draws : register(t1, space0);
 #endif
 static float4x4 model;
 static float4x4 normal_model;
@@ -51,9 +51,17 @@ static float4 uv1;
 static float4 lightmap_uv;
 static float4x4 previous_model;
 
+uint load_draw_index(uint word) {
+    return instance_draws.Load(word * 4u);
+}
+
+float4 load_instance_vec4(uint index) {
+    return asfloat(instance_data.Load4(index * 16u));
+}
+
 float4x4 instance_matrix(uint at) {
-    return transpose(float4x4(instance_data[at], instance_data[at + 1u], instance_data[at + 2u],
-                              instance_data[at + 3u]));
+    return transpose(float4x4(load_instance_vec4(at), load_instance_vec4(at + 1u),
+                              load_instance_vec4(at + 2u), load_instance_vec4(at + 3u)));
 }
 #else
 cbuffer Instance : register(b1, space1) {
@@ -97,11 +105,11 @@ struct VertexOutput {
 
 #ifdef INSTANCED
 VertexOutput vs_main(VertexInput input, uint instance : SV_InstanceID) {
-    uint at = instance_draws[instance_base.x + instance] * 14u;
+    uint at = load_draw_index(instance_base.x + instance) * 14u;
     model = instance_matrix(at);
     normal_model = instance_matrix(at + 4u);
-    uv1 = instance_data[at + 8u];
-    lightmap_uv = instance_data[at + 9u];
+    uv1 = load_instance_vec4(at + 8u);
+    lightmap_uv = load_instance_vec4(at + 9u);
     previous_model = instance_matrix(at + 10u);
 #else
 VertexOutput vs_main(VertexInput input) {

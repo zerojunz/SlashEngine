@@ -69,6 +69,7 @@
 #include "sdfgi_shaders.hpp"
 #include "sdfgi_voxelize_shaders.hpp"
 #include "shader_code.hpp"
+#include "shadow_instanced_shaders.hpp"
 #include "shadow_shaders.hpp"
 #include "skin_gpu.hpp"
 #include "skin_shaders.hpp"
@@ -94,6 +95,7 @@
 #include "yuv_mip_shaders.hpp"
 #include "yuv_to_rgba_shaders.hpp"
 
+#include "slash/core/bits.hpp"
 #include "slash/core/log.hpp"
 #include "slash/render/image.hpp"
 
@@ -729,6 +731,11 @@ public:
                 wgpuRenderPipelineRelease(pipeline);
             }
         }
+        for (WGPURenderPipeline pipeline : shadow_instanced_pipelines_) {
+            if (pipeline != nullptr) {
+                wgpuRenderPipelineRelease(pipeline);
+            }
+        }
         for (const GameShadowPipeline& made : game_shadow_pipelines_) {
             wgpuRenderPipelineRelease(made.pipeline);
         }
@@ -820,6 +827,7 @@ public:
                                            mesh_clusters_layout_,
                                            mesh_instances_layout_,
                                            shadow_vertex_layout_,
+                                           shadow_instanced_vertex_layout_,
                                            shadow_fragment_layout_,
                                            post_textures_layout_,
                                            post_uniforms_layout_,
@@ -3756,6 +3764,11 @@ private:
         bool primed = false;
     };
 
+    struct ShadowRunRange {
+        std::uint32_t first = 0;
+        std::uint32_t count = 0;
+    };
+
     struct MeshUniforms {
         std::uint32_t camera = 0;
         std::uint32_t scene = 0;
@@ -3770,6 +3783,10 @@ private:
         std::vector<std::uint32_t> shadow_games;
         std::vector<std::size_t> order;
         std::vector<CullRun> runs;
+        std::uint32_t camera_runs = 0;
+        std::uint32_t cull_passes = 1;
+        std::vector<ShadowRunRange> shadow_ranges;
+        std::vector<std::vector<std::size_t>> shadow_direct;
         std::vector<std::uint32_t> bases;
         std::array<std::uint32_t, 2> cull{};
         std::vector<std::array<std::uint32_t, 4>> cluster_cull;
@@ -4306,6 +4323,10 @@ private:
             uniform_entry(0, WGPUShaderStage_Vertex, sizeof(MeshShadowPassUniforms)),
             uniform_entry(1, WGPUShaderStage_Vertex, sizeof(MeshInstanceUniforms))};
         shadow_vertex_layout_ = layout(shadow_vertex);
+        const std::array shadow_instanced_vertex{
+            uniform_entry(0, WGPUShaderStage_Vertex, sizeof(MeshShadowPassUniforms)),
+            uniform_entry(1, WGPUShaderStage_Vertex, sizeof(InstanceBaseUniforms))};
+        shadow_instanced_vertex_layout_ = layout(shadow_instanced_vertex);
         const std::array shadow_fragment{
             uniform_entry(0, WGPUShaderStage_Fragment, sizeof(MeshSurfaceUniforms))};
         shadow_fragment_layout_ = layout(shadow_fragment);
@@ -4633,6 +4654,9 @@ private:
         pipeline_layouts_.at(kShadowLayout) =
             pipeline_layout({empty_layout_, shadow_vertex_layout_, sprite_textures_layout_,
                              shadow_fragment_layout_});
+        pipeline_layouts_.at(kShadowInstancedLayout) =
+            pipeline_layout({mesh_instances_layout_, shadow_instanced_vertex_layout_,
+                             sprite_textures_layout_, shadow_fragment_layout_});
         pipeline_layouts_.at(kPostLayout) = pipeline_layout(
             {empty_layout_, empty_layout_, post_textures_layout_, post_uniforms_layout_});
         yuv_pipeline_layout_ = pipeline_layout(
@@ -4972,6 +4996,11 @@ private:
             buffer_entry(0, uniform_buffer_, sizeof(MeshShadowPassUniforms)),
             buffer_entry(1, uniform_buffer_, sizeof(MeshInstanceUniforms))};
         shadow_vertex_group_ = bind_group(shadow_vertex_layout_, shadow_vertex);
+        const std::array shadow_instanced_vertex{
+            buffer_entry(0, uniform_buffer_, sizeof(MeshShadowPassUniforms)),
+            buffer_entry(1, uniform_buffer_, sizeof(InstanceBaseUniforms))};
+        shadow_instanced_vertex_group_ =
+            bind_group(shadow_instanced_vertex_layout_, shadow_instanced_vertex);
         const std::array shadow_fragment{
             buffer_entry(0, uniform_buffer_, sizeof(MeshSurfaceUniforms))};
         shadow_fragment_group_ = bind_group(shadow_fragment_layout_, shadow_fragment);
@@ -5057,6 +5086,7 @@ private:
                                      &shadow_game_vertex_group_,
                                      &shadow_game_fragment_group_,
                                      &shadow_vertex_group_,
+                                     &shadow_instanced_vertex_group_,
                                      &shadow_fragment_group_,
                                      &post_uniforms_group_,
                                      &forward_uniforms_group_,
@@ -5729,6 +5759,40 @@ private:
         return made;
     }
 
+    WGPURenderPipeline shadow_instanced_pipeline(CullMode cull) {
+        WGPURenderPipeline& made = shadow_instanced_pipelines_.at(static_cast<std::size_t>(cull));
+        if (made != nullptr) {
+            return made;
+        }
+        const std::array attributes = mesh_attributes();
+        WGPUVertexBufferLayout buffer = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+        buffer.stepMode = WGPUVertexStepMode_Vertex;
+        buffer.arrayStride = sizeof(Vertex3D);
+        buffer.attributeCount = attributes.size();
+        buffer.attributes = attributes.data();
+        WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+        fragment.module = module(kShadowFragmentModule, shaders::kShadowFragmentWgsl);
+        fragment.entryPoint = text_view("fs_main");
+        WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
+        depth.format = kDepthFormat;
+        depth.depthWriteEnabled = WGPUOptionalBool_True;
+        depth.depthCompare = WGPUCompareFunction_Greater;
+        WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        info.layout = pipeline_layouts_.at(kShadowInstancedLayout);
+        info.vertex.module =
+            module(kShadowInstancedVertexModule, shaders::kShadowInstancedVertexWgsl);
+        info.vertex.entryPoint = text_view("vs_main");
+        info.vertex.bufferCount = 1;
+        info.vertex.buffers = &buffer;
+        info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+        info.primitive.frontFace = WGPUFrontFace_CW;
+        info.primitive.cullMode = gpu_cull(cull);
+        info.depthStencil = &depth;
+        info.fragment = &fragment;
+        made = wgpuDeviceCreateRenderPipeline(device_, &info);
+        return made;
+    }
+
     WGPUBindGroup albedo_group(const std::pair<WGPUTextureView, WGPUSampler>& albedo) {
         TextureBindings key{};
         key[0] = albedo;
@@ -5806,6 +5870,8 @@ private:
 
     void encode_shadows(WGPUCommandEncoder encoder, const MeshUniforms& at) {
         const ShadowPlan& plan = *shadow_plan_;
+        const bool gpu_shadows = cull_pipeline_ != nullptr && mesh_instances_group_ != nullptr &&
+                                 cull_outputs_.buffer != nullptr && !at.shadow_ranges.empty();
         for (std::size_t atlas = 0; atlas < 2; ++atlas) {
             const bool positional = atlas == 1;
             if (std::ranges::none_of(plan.passes, [&](const ShadowPass& pass) {
@@ -5823,6 +5889,7 @@ private:
             descriptor.depthStencilAttachment = &depth;
             WGPURenderPassEncoder render = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
             WGPURenderPipeline bound = nullptr;
+            bool instances_bound = false;
             for (std::size_t p = 0; p < plan.passes.size(); ++p) {
                 const ShadowPass& pass = plan.passes[p];
                 if (pass.positional != positional) {
@@ -5835,16 +5902,67 @@ private:
                 wgpuRenderPassEncoderSetViewport(render, x, y, w, h, 0.0F, 1.0F);
                 wgpuRenderPassEncoderSetScissorRect(render, pass.rect.x, pass.rect.y,
                                                     pass.rect.width, pass.rect.height);
-                for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                bool used_gpu = false;
+                if (gpu_shadows && p < at.shadow_ranges.size()) {
+                    const ShadowRunRange& range = at.shadow_ranges[p];
+                    bool pipelines_ready = true;
+                    for (std::uint32_t k = 0; k < range.count; ++k) {
+                        const std::size_t i = at.order[at.runs[range.first + k].first];
+                        if (shadow_instanced_pipeline(shadow_cull(pass, mesh_draws_[i])) ==
+                            nullptr) {
+                            pipelines_ready = false;
+                            break;
+                        }
+                    }
+                    if (pipelines_ready) {
+                        used_gpu = true;
+                        for (std::uint32_t k = 0; k < range.count; ++k) {
+                            const std::uint32_t r = range.first + k;
+                            const std::size_t i = at.order[at.runs[r].first];
+                            const MeshDraw& draw = mesh_draws_[i];
+                            const MeshBatch& batch = mesh_batches_[i];
+                            WGPURenderPipeline pipeline =
+                                shadow_instanced_pipeline(shadow_cull(pass, draw));
+                            if (pipeline != bound) {
+                                wgpuRenderPassEncoderSetPipeline(render, pipeline);
+                                bound = pipeline;
+                            }
+                            if (!instances_bound) {
+                                wgpuRenderPassEncoderSetBindGroup(render, 0, mesh_instances_group_,
+                                                                  0, nullptr);
+                                instances_bound = true;
+                            }
+                            const std::array<std::uint32_t, 2> vertex_offsets{at.passes[p],
+                                                                              at.bases[r]};
+                            wgpuRenderPassEncoderSetBindGroup(render, 1,
+                                                              shadow_instanced_vertex_group_, 2,
+                                                              vertex_offsets.data());
+                            wgpuRenderPassEncoderSetBindGroup(
+                                render, 2, albedo_group(batch.bindings[0]), 0, nullptr);
+                            const std::array<std::uint32_t, 1> fragment_offsets{at.draws[i].second};
+                            wgpuRenderPassEncoderSetBindGroup(render, 3, shadow_fragment_group_, 1,
+                                                              fragment_offsets.data());
+                            wgpuRenderPassEncoderSetVertexBuffer(render, 0, batch.vertices, 0,
+                                                                 WGPU_WHOLE_SIZE);
+                            wgpuRenderPassEncoderSetIndexBuffer(
+                                render, batch.indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+                            wgpuRenderPassEncoderDrawIndexedIndirect(render, cull_outputs_.buffer,
+                                                                     r * kCullArgsWords *
+                                                                         sizeof(std::uint32_t));
+                        }
+                    }
+                }
+                const auto draw_direct = [&](std::size_t i) {
                     const MeshDraw& draw = mesh_draws_[i];
                     const MeshBatch& batch = mesh_batches_[i];
                     if (!shadow_pass_draws(pass, draw, batch.bounds)) {
-                        continue;
+                        return;
                     }
                     const bool clustered_draw = batch.cluster_job != kNoClusterJob;
                     if (clustered_draw && !cluster_cull_ready_) {
-                        continue;
+                        return;
                     }
+                    instances_bound = false;
                     const std::uint32_t game = at.shadow_games.at((p * mesh_draws_.size()) + i);
                     WGPURenderPipeline pipeline =
                         game != 0
@@ -5879,6 +5997,17 @@ private:
                     } else {
                         wgpuRenderPassEncoderDrawIndexed(render, batch.range.count, 1,
                                                          batch.range.first, 0, 0);
+                    }
+                };
+                if (used_gpu) {
+                    if (p < at.shadow_direct.size()) {
+                        for (const std::size_t i : at.shadow_direct[p]) {
+                            draw_direct(i);
+                        }
+                    }
+                } else {
+                    for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                        draw_direct(i);
                     }
                 }
             }
@@ -6868,7 +6997,7 @@ private:
             wgpuRenderPassEncoderSetBindGroup(pass, 0, mesh_instances_group_, 0, nullptr);
         }
         WGPURenderPipeline bound = nullptr;
-        for (std::size_t r = 0; r < at.runs.size(); ++r) {
+        for (std::size_t r = 0; r < at.camera_runs; ++r) {
             const std::size_t i = at.order[at.runs[r].first];
             const MeshBatch& batch = mesh_batches_[i];
             WGPURenderPipeline pipeline = batch.pipeline;
@@ -7281,6 +7410,32 @@ private:
                                   std::as_bytes(surfaces.subspan(b, 1)));
     }
 
+    [[nodiscard]] bool same_shadow_run(const ShadowPass& pass, std::size_t a, std::size_t b,
+                                       std::span<const MeshSurfaceUniforms> surfaces) const {
+        const MeshDraw& x = mesh_draws_[a];
+        const MeshDraw& y = mesh_draws_[b];
+        const MeshBatch& p = mesh_batches_[a];
+        const MeshBatch& q = mesh_batches_[b];
+        if (shadow_cull(pass, x) != shadow_cull(pass, y) || p.vertices != q.vertices ||
+            p.indices != q.indices || p.range.first != q.range.first ||
+            p.range.count != q.range.count) {
+            return false;
+        }
+        const bool scissor_x = (surfaces[a].options[0] & kMeshAlphaScissor) != 0;
+        const bool scissor_y = (surfaces[b].options[0] & kMeshAlphaScissor) != 0;
+        if (scissor_x != scissor_y) {
+            return false;
+        }
+        if (!scissor_x) {
+            return true;
+        }
+        return p.bindings[0] == q.bindings[0] &&
+               slash::bit_cast<std::uint32_t>(surfaces[a].albedo[3]) ==
+                   slash::bit_cast<std::uint32_t>(surfaces[b].albedo[3]) &&
+               surfaces[a].options[0] == surfaces[b].options[0] &&
+               surfaces[a].options[1] == surfaces[b].options[1];
+    }
+
     Result<bool> prepare_cull(MeshUniforms& at, const Mat4& view_projection) {
         at.order = mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), *frame_.scene,
                                    [&](std::size_t draw) { return mesh_batches_[draw].bounds; });
@@ -7290,27 +7445,134 @@ private:
             surfaces.push_back(surface_uniforms(draw));
         }
         prepare_mesh_blend(at, surfaces);
-        at.runs = cull_runs(std::span<const std::size_t>(at.order),
-                            [&](std::size_t a, std::size_t b) { return same_run(a, b, surfaces); });
+        at.runs = cull_runs(
+            std::span<const std::size_t>(at.order),
+            [&](std::size_t a, std::size_t b) { return same_run(a, b, surfaces); }, 0);
+        at.camera_runs = static_cast<std::uint32_t>(at.runs.size());
+        const ShadowPlan* plan = shadow_plan_.has_value() ? &*shadow_plan_ : nullptr;
+        at.cull_passes =
+            static_cast<std::uint32_t>(1 + (plan != nullptr ? plan->passes.size() : 0));
+        if (plan != nullptr) {
+            at.shadow_ranges.resize(plan->passes.size());
+            at.shadow_direct.resize(plan->passes.size());
+            std::vector<std::size_t> shadow_order;
+            shadow_order.reserve(mesh_draws_.size());
+            for (std::size_t p = 0; p < plan->passes.size(); ++p) {
+                const ShadowPass& pass = plan->passes[p];
+                shadow_order.clear();
+                for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                    const MeshDraw& draw = mesh_draws_[i];
+                    const MeshBatch& batch = mesh_batches_[i];
+                    if (!shadow_pass_eligible(pass, draw)) {
+                        continue;
+                    }
+                    if (draw.material.shader != ShaderId::None ||
+                        batch.cluster_job != kNoClusterJob) {
+                        at.shadow_direct[p].push_back(i);
+                        continue;
+                    }
+                    shadow_order.push_back(i);
+                }
+                if (shadow_order.empty()) {
+                    continue;
+                }
+                std::ranges::sort(shadow_order, [&](std::size_t a, std::size_t b) {
+                    const auto cull_a =
+                        static_cast<std::uint8_t>(shadow_cull(pass, mesh_draws_[a]));
+                    const auto cull_b =
+                        static_cast<std::uint8_t>(shadow_cull(pass, mesh_draws_[b]));
+                    if (cull_a != cull_b) {
+                        return cull_a < cull_b;
+                    }
+                    const bool scissor_a = (surfaces[a].options[0] & kMeshAlphaScissor) != 0;
+                    const bool scissor_b = (surfaces[b].options[0] & kMeshAlphaScissor) != 0;
+                    if (scissor_a != scissor_b) {
+                        return !scissor_a;
+                    }
+                    const auto addr = [](const void* pointer) {
+                        return reinterpret_cast<std::uintptr_t>(pointer);
+                    };
+                    const MeshBatch& batch_a = mesh_batches_[a];
+                    const MeshBatch& batch_b = mesh_batches_[b];
+                    const auto key_a = std::tuple{addr(batch_a.vertices), addr(batch_a.indices),
+                                                  batch_a.range.first, batch_a.range.count};
+                    const auto key_b = std::tuple{addr(batch_b.vertices), addr(batch_b.indices),
+                                                  batch_b.range.first, batch_b.range.count};
+                    if (key_a != key_b) {
+                        return key_a < key_b;
+                    }
+                    if (!scissor_a) {
+                        return a < b;
+                    }
+                    const auto bind_a = std::tuple{addr(batch_a.bindings[0].first),
+                                                   addr(batch_a.bindings[0].second)};
+                    const auto bind_b = std::tuple{addr(batch_b.bindings[0].first),
+                                                   addr(batch_b.bindings[0].second)};
+                    if (bind_a != bind_b) {
+                        return bind_a < bind_b;
+                    }
+                    const auto surface_a =
+                        std::tuple{slash::bit_cast<std::uint32_t>(surfaces[a].albedo[3]),
+                                   surfaces[a].options[0], surfaces[a].options[1]};
+                    const auto surface_b =
+                        std::tuple{slash::bit_cast<std::uint32_t>(surfaces[b].albedo[3]),
+                                   surfaces[b].options[0], surfaces[b].options[1]};
+                    return surface_a != surface_b ? surface_a < surface_b : a < b;
+                });
+                const auto base_order = static_cast<std::uint32_t>(at.order.size());
+                const auto base_run = static_cast<std::uint32_t>(at.runs.size());
+                const std::vector<CullRun> pass_runs = cull_runs(
+                    shadow_order,
+                    [&](std::size_t a, std::size_t b) {
+                        return same_shadow_run(pass, a, b, surfaces);
+                    },
+                    static_cast<std::uint32_t>(1 + p));
+                for (CullRun run : pass_runs) {
+                    run.first += base_order;
+                    at.runs.push_back(run);
+                }
+                at.order.insert(at.order.end(), shadow_order.begin(), shadow_order.end());
+                at.shadow_ranges[p] = {.first = base_run,
+                                       .count = static_cast<std::uint32_t>(pass_runs.size())};
+            }
+        }
         std::vector<std::uint32_t> records;
-        records.reserve((mesh_draws_.size() * (kCullRecordWords + 1)) + (at.runs.size() * 2));
+        records.reserve((mesh_draws_.size() * kCullRecordWords) +
+                        (static_cast<std::size_t>(at.cull_passes) * kCullPassWords) +
+                        (at.runs.size() * kCullRunWords) + at.order.size());
         std::vector<MeshInstanceUniforms> instances;
         instances.reserve(mesh_draws_.size());
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshDraw& draw = mesh_draws_[i];
             const MeshBatch& batch = mesh_batches_[i];
-            push_cull_record(records, view_projection, draw.transform, batch.bounds, batch.range,
+            push_cull_record(records, draw.transform, batch.bounds, batch.range,
                              draw.material.shader != ShaderId::None ||
                                  batch.cluster_job != kNoClusterJob);
             push_instance(instances, draw.transform, draw.material, draw.previous);
         }
+        push_cull_pass(records, view_projection, false);
+        if (plan != nullptr) {
+            for (const ShadowPass& shadow : plan->passes) {
+                push_cull_pass(records, multiply(shadow.uniforms.projection, shadow.uniforms.view),
+                               true);
+            }
+        }
         push_cull_runs(records, at.runs, at.order);
+        if (mesh_draws_.size() > std::numeric_limits<std::uint32_t>::max() ||
+            at.runs.size() > std::numeric_limits<std::uint32_t>::max() ||
+            at.order.size() > std::numeric_limits<std::uint32_t>::max()) {
+            return Error{ErrorCode::InvalidArgument, "mesh culling dispatch exceeds GPU limits"};
+        }
         const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
         const auto runs = static_cast<std::uint32_t>(at.runs.size());
+        const auto places = static_cast<std::uint32_t>(at.order.size());
+        if (!cull_dispatch_fits(draws, at.cull_passes, runs, places, records.size())) {
+            return Error{ErrorCode::InvalidArgument, "mesh culling dispatch exceeds GPU limits"};
+        }
         upload_storage(cull_records_, std::as_bytes(std::span(records)));
         bool grew = upload_storage(mesh_instances_, std::as_bytes(std::span(instances)));
         const std::uint64_t outputs =
-            std::uint64_t{cull_output_words(draws, runs, draws)} * sizeof(std::uint32_t);
+            cull_output_words_u64(draws, at.cull_passes, runs, places) * sizeof(std::uint32_t);
         auto outputs_grew = reserve_storage(cull_outputs_, outputs,
                                             WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect,
                                             "WebGPU cull output buffer");
@@ -7329,14 +7591,15 @@ private:
             mesh_instances_group_instances_ = mesh_instances_.buffer;
             mesh_instances_group_cull_ = cull_outputs_.buffer;
         }
-        const std::uint32_t list = cull_list_at(draws, runs);
+        const std::uint32_t list = cull_list_at(draws, at.cull_passes, runs);
         at.bases.reserve(at.runs.size());
         for (const CullRun& run : at.runs) {
             at.bases.push_back(
                 uniforms_.add(InstanceBaseUniforms{.base = {list + run.first, 0, 0, 0}}));
         }
         for (std::uint32_t step = 0; step < at.cull.size(); ++step) {
-            at.cull.at(step) = uniforms_.add(CullUniforms{.counts = {draws, runs, draws, step}});
+            at.cull.at(step) =
+                uniforms_.add(CullUniforms{.counts = {draws, runs, at.cull_passes, step}});
         }
         return grew;
     }
@@ -8008,22 +8271,36 @@ private:
             info.compute.entryPoint = text_view("cs_main");
             cull_pipeline_ = wgpuDeviceCreateComputePipeline(device_, &info);
         }
+        if (cull_pipeline_ == nullptr || cull_records_.buffer == nullptr ||
+            cull_outputs_.buffer == nullptr) {
+            return;
+        }
+        const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
+        const auto runs = static_cast<std::uint32_t>(at.runs.size());
+        const std::array<std::uint32_t, 2> groups_x{cull_groups(draws), cull_groups(runs)};
+        const std::array<std::uint32_t, 2> groups_y{at.cull_passes, 1U};
+        if (groups_x[0] > kCullMaxGroups || groups_x[1] > kCullMaxGroups ||
+            groups_y[0] > kCullMaxGroups) {
+            return;
+        }
         const std::array input_entries{
             buffer_entry(0, cull_records_.buffer, cull_records_.capacity)};
         WGPUBindGroup inputs = bind_group(cull_inputs_layout_, input_entries);
         const std::array output_entries{
             buffer_entry(0, cull_outputs_.buffer, cull_outputs_.capacity)};
         WGPUBindGroup output = bind_group(skin_output_layout_, output_entries);
-        const std::array<std::uint32_t, 2> threads{static_cast<std::uint32_t>(mesh_draws_.size()),
-                                                   static_cast<std::uint32_t>(at.runs.size())};
         WGPUComputePassEncoder compute = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
         wgpuComputePassEncoderSetPipeline(compute, cull_pipeline_);
         wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
         wgpuComputePassEncoderSetBindGroup(compute, 1, output, 0, nullptr);
         for (std::size_t step = 0; step < at.cull.size(); ++step) {
+            if (groups_x.at(step) == 0 || groups_y.at(step) == 0) {
+                continue;
+            }
             wgpuComputePassEncoderSetBindGroup(compute, 2, cull_uniforms_group_, 1,
                                                &at.cull.at(step));
-            wgpuComputePassEncoderDispatchWorkgroups(compute, cull_groups(threads.at(step)), 1, 1);
+            wgpuComputePassEncoderDispatchWorkgroups(compute, groups_x.at(step), groups_y.at(step),
+                                                     1);
         }
         wgpuComputePassEncoderEnd(compute);
         wgpuComputePassEncoderRelease(compute);
@@ -10830,6 +11107,7 @@ private:
     static constexpr std::size_t kYuvFragmentModule = kYuvVertexModule + 1;
     static constexpr std::size_t kYuvMipVertexModule = kYuvFragmentModule + 1;
     static constexpr std::size_t kYuvMipFragmentModule = kYuvMipVertexModule + 1;
+    static constexpr std::size_t kShadowInstancedVertexModule = kYuvMipFragmentModule + 1;
     static constexpr std::size_t kSpriteLayout = 0;
     static constexpr std::size_t kMaterialLayout = 1;
     static constexpr std::size_t kProcessLayout = 2;
@@ -10871,6 +11149,7 @@ private:
     static constexpr std::size_t kMeshBlendIdLayout = kMeshBlendLayout + 1;
     static constexpr std::size_t kClusterCullLayout = kMeshBlendIdLayout + 1;
     static constexpr std::size_t kHzbLayout = kClusterCullLayout + 1;
+    static constexpr std::size_t kShadowInstancedLayout = kHzbLayout + 1;
 
     WGPUInstance instance_;
     WGPUDevice device_;
@@ -10897,7 +11176,7 @@ private:
     }
 
     std::array<bool, 6> sampled_{true, false, false, true, true, false};
-    std::array<WGPUShaderModule, kYuvMipFragmentModule + 1> modules_{};
+    std::array<WGPUShaderModule, kShadowInstancedVertexModule + 1> modules_{};
     std::vector<Pipeline> pipelines_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;
     std::vector<ShaderId> retired_shaders_;
@@ -10927,6 +11206,7 @@ private:
     WGPUBindGroupLayout mesh_clusters_layout_ = nullptr;
     WGPUBindGroupLayout mesh_instances_layout_ = nullptr;
     WGPUBindGroupLayout shadow_vertex_layout_ = nullptr;
+    WGPUBindGroupLayout shadow_instanced_vertex_layout_ = nullptr;
     WGPUBindGroupLayout shadow_fragment_layout_ = nullptr;
     Result<WGPURenderPipeline> yuv_pipeline_for(WGPUTextureFormat format) {
         for (const auto& [made, pipeline] : yuv_pipelines_) {
@@ -11144,7 +11424,7 @@ private:
     WGPUBindGroupLayout hzb_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout compositor_textures_layout_ = nullptr;
     WGPUBindGroupLayout compositor_uniforms_layout_ = nullptr;
-    std::array<WGPUPipelineLayout, kHzbLayout + 1> pipeline_layouts_{};
+    std::array<WGPUPipelineLayout, kShadowInstancedLayout + 1> pipeline_layouts_{};
     mutable std::map<SamplerKey, WGPUSampler> samplers_;
     GpuTexture white_;
     std::unordered_map<TextureId, Texture> textures_;
@@ -11167,6 +11447,7 @@ private:
     WGPUBindGroup shadow_game_vertex_group_ = nullptr;
     WGPUBindGroup shadow_game_fragment_group_ = nullptr;
     WGPUBindGroup shadow_vertex_group_ = nullptr;
+    WGPUBindGroup shadow_instanced_vertex_group_ = nullptr;
     WGPUBindGroup shadow_fragment_group_ = nullptr;
     WGPUBindGroup post_uniforms_group_ = nullptr;
     WGPUBindGroup forward_uniforms_group_ = nullptr;
@@ -11230,6 +11511,7 @@ private:
     GpuTexture no_shadows_;
     WGPUSampler shadow_sampler_ = nullptr;
     std::array<WGPURenderPipeline, 3> shadow_pipelines_{};
+    std::array<WGPURenderPipeline, 3> shadow_instanced_pipelines_{};
     struct GameShadowPipeline {
         ShaderId game = ShaderId::None;
         CullMode cull = CullMode::Back;

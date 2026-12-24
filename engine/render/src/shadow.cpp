@@ -767,10 +767,19 @@ std::optional<VirtualShadowHit> virtual_shadow_at(const MeshShadowUniforms& unif
     return std::nullopt;
 }
 
+bool shadow_pass_eligible(const ShadowPass& pass, const MeshDraw& draw) {
+    return draw.shadows != ShadowCasting::Off &&
+           draw.material.transparency != Transparency::Alpha &&
+           (draw.layers & pass.caster_mask) != 0;
+}
+
 bool shadow_pass_draws(const ShadowPass& pass, const MeshDraw& draw, const Bounds& bounds) {
-    if (draw.shadows == ShadowCasting::Off || draw.material.transparency == Transparency::Alpha ||
-        (draw.layers & pass.caster_mask) == 0) {
+    if (!shadow_pass_eligible(pass, draw)) {
         return false;
+    }
+    if (bounds.low[0] > bounds.high[0] || bounds.low[1] > bounds.high[1] ||
+        bounds.low[2] > bounds.high[2]) {
+        return true;
     }
     const Mat4 to_clip =
         multiply(pass.uniforms.projection, multiply(pass.uniforms.view, draw.transform));

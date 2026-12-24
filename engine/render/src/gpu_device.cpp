@@ -72,6 +72,7 @@
 #include "sdfgi_shaders.hpp"
 #include "sdfgi_voxelize_shaders.hpp"
 #include "shader_code.hpp"
+#include "shadow_instanced_shaders.hpp"
 #include "shadow_shaders.hpp"
 #include "skin_gpu.hpp"
 #include "skin_shaders.hpp"
@@ -97,6 +98,7 @@
 #include "yuv_mip_shaders.hpp"
 #include "yuv_to_rgba_shaders.hpp"
 
+#include "slash/core/bits.hpp"
 #include "slash/core/log.hpp"
 #include "slash/render/denoiser.hpp"
 #include "slash/render/frame_generator.hpp"
@@ -631,6 +633,11 @@ public:
                 SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
             }
         }
+        for (SDL_GPUGraphicsPipeline* pipeline : shadow_instanced_pipelines_) {
+            if (pipeline != nullptr) {
+                SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+            }
+        }
         for (const GameShadowPipeline& made : game_shadow_pipelines_) {
             SDL_ReleaseGPUGraphicsPipeline(device_, made.pipeline);
         }
@@ -899,6 +906,9 @@ public:
             if (shader != nullptr) {
                 SDL_ReleaseGPUShader(device_, shader);
             }
+        }
+        if (shadow_instanced_vertex_ != nullptr) {
+            SDL_ReleaseGPUShader(device_, shadow_instanced_vertex_);
         }
         for (SDL_GPUShader* shader : post_shaders_) {
             if (shader != nullptr) {
@@ -5618,7 +5628,9 @@ private:
     }
 
     Result<void> make_shadow_pipelines() {
-        if (shadow_pipelines_[0] != nullptr) {
+        if (std::ranges::all_of(shadow_pipelines_, [](const auto* p) { return p != nullptr; }) &&
+            std::ranges::all_of(shadow_instanced_pipelines_,
+                                [](const auto* p) { return p != nullptr; })) {
             return {};
         }
         if (shadow_shaders_[0] == nullptr) {
@@ -5638,12 +5650,30 @@ private:
             }
             shadow_shaders_ = {vertex.value(), fragment.value()};
         }
+        if (shadow_instanced_vertex_ == nullptr) {
+            auto vertex = make_instanced_vertex(shaders::kShadowInstancedVertexSpirv,
+                                                shaders::kShadowInstancedVertexMsl,
+                                                shaders::kShadowInstancedHlsl);
+            if (!vertex) {
+                return vertex.error();
+            }
+            shadow_instanced_vertex_ = vertex.value();
+        }
         constexpr std::array kCullModes{CullMode::Back, CullMode::Front, CullMode::Disabled};
         for (std::size_t i = 0; i < shadow_pipelines_.size(); ++i) {
-            shadow_pipelines_.at(i) =
-                make_shadow_pipeline(shadow_shaders_[0], shadow_shaders_[1], kCullModes.at(i));
             if (shadow_pipelines_.at(i) == nullptr) {
-                return sdl_error("creating the shadow pipeline failed");
+                shadow_pipelines_.at(i) =
+                    make_shadow_pipeline(shadow_shaders_[0], shadow_shaders_[1], kCullModes.at(i));
+                if (shadow_pipelines_.at(i) == nullptr) {
+                    return sdl_error("creating the shadow pipeline failed");
+                }
+            }
+            if (shadow_instanced_pipelines_.at(i) == nullptr) {
+                shadow_instanced_pipelines_.at(i) = make_shadow_pipeline(
+                    shadow_instanced_vertex_, shadow_shaders_[1], kCullModes.at(i));
+                if (shadow_instanced_pipelines_.at(i) == nullptr) {
+                    return sdl_error("creating the instanced shadow pipeline failed");
+                }
             }
         }
         return {};
@@ -5702,7 +5732,17 @@ private:
         return out;
     }
 
-    void draw_shadows(SDL_GPUCommandBuffer* commands, const ShadowPlan& plan) {
+    struct ShadowRunRange {
+        std::uint32_t first = 0;
+        std::uint32_t count = 0;
+    };
+
+    void draw_shadows(SDL_GPUCommandBuffer* commands, const ShadowPlan& plan,
+                      std::span<const ShadowRunRange> shadow_ranges,
+                      std::span<const std::vector<std::size_t>> direct_draws,
+                      std::span<const std::size_t> all_order, std::span<const CullRun> all_runs,
+                      std::span<const MeshSurfaceUniforms> surfaces, std::uint32_t list_at,
+                      bool culled_ready) {
         for (std::size_t atlas = 0; atlas < 2; ++atlas) {
             const bool positional = atlas == 1;
             if (std::ranges::none_of(plan.passes, [&](const ShadowPass& pass) {
@@ -5714,7 +5754,8 @@ private:
                 shadow_target(shadow_atlases_.at(atlas).texture);
             SDL_GPURenderPass* render = SDL_BeginGPURenderPass(commands, nullptr, 0, &depth);
             SDL_GPUGraphicsPipeline* bound = nullptr;
-            for (const ShadowPass& pass : plan.passes) {
+            for (std::size_t p = 0; p < plan.passes.size(); ++p) {
+                const ShadowPass& pass = plan.passes[p];
                 if (pass.positional != positional) {
                     continue;
                 }
@@ -5732,59 +5773,100 @@ private:
                 SDL_SetGPUScissor(render, &scissor);
                 SDL_PushGPUVertexUniformData(commands, 0, &pass.uniforms,
                                              static_cast<std::uint32_t>(sizeof(pass.uniforms)));
-                for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
-                    const MeshDraw& draw = mesh_draws_[i];
-                    const MeshBatch& batch = mesh_batches_[i];
-                    if (!shadow_pass_draws(pass, draw, batch.bounds)) {
-                        continue;
-                    }
-                    const bool clustered_draw = batch.cluster_job != kNoClusterJob;
-                    if (clustered_draw && !cluster_cull_ready_) {
-                        continue;
-                    }
-                    const auto cull = static_cast<std::size_t>(shadow_cull(pass, draw));
-                    SDL_GPUGraphicsPipeline* pipeline = batch.shadow_pipelines.at(cull);
-                    const bool game = pipeline != nullptr;
-                    if (!game) {
-                        pipeline = shadow_pipelines_.at(cull);
-                    }
-                    if (pipeline != bound) {
-                        SDL_BindGPUGraphicsPipeline(render, pipeline);
-                        bound = pipeline;
-                    }
-                    const MeshInstanceUniforms instance =
-                        mesh_instance_uniforms(draw.transform, draw.material);
-                    SDL_PushGPUVertexUniformData(commands, 1, &instance,
-                                                 static_cast<std::uint32_t>(sizeof(instance)));
-                    const MeshSurfaceUniforms surface = surface_uniforms(draw);
-                    SDL_PushGPUFragmentUniformData(commands, 0, &surface,
-                                                   static_cast<std::uint32_t>(sizeof(surface)));
-                    const SDL_GPUBufferBinding vertices{.buffer = batch.vertices, .offset = 0};
-                    SDL_BindGPUVertexBuffers(render, 0, &vertices, 1);
-                    const SDL_GPUBufferBinding indices{
-                        .buffer = clustered_draw ? cluster_indices_.buffer : batch.indices,
-                        .offset = 0};
-                    SDL_BindGPUIndexBuffer(render, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-                    if (game) {
-                        const SpatialUniforms uniforms = shadow_spatial_uniforms(pass, draw);
-                        SDL_PushGPUVertexUniformData(commands, 2, &uniforms,
-                                                     static_cast<std::uint32_t>(sizeof(uniforms)));
+                if (culled_ready && p < shadow_ranges.size()) {
+                    const ShadowRunRange& range = shadow_ranges[p];
+                    for (std::uint32_t k = 0; k < range.count; ++k) {
+                        const std::uint32_t r = range.first + k;
+                        const std::size_t i = all_order[all_runs[r].first];
+                        const MeshDraw& draw = mesh_draws_[i];
+                        const MeshBatch& batch = mesh_batches_[i];
+                        const auto cull = static_cast<std::size_t>(shadow_cull(pass, draw));
+                        SDL_GPUGraphicsPipeline* pipeline = shadow_instanced_pipelines_.at(cull);
+                        if (pipeline != bound) {
+                            SDL_BindGPUGraphicsPipeline(render, pipeline);
+                            bound = pipeline;
+                        }
+                        const InstanceBaseUniforms base{
+                            .base = {list_at + all_runs[r].first, 0, 0, 0}};
+                        SDL_PushGPUVertexUniformData(commands, 1, &base,
+                                                     static_cast<std::uint32_t>(sizeof(base)));
+                        const std::array instances{mesh_instances_.buffer, cull_outputs_.buffer};
+                        SDL_BindGPUVertexStorageBuffers(
+                            render, 0, instances.data(),
+                            static_cast<std::uint32_t>(instances.size()));
                         SDL_PushGPUFragmentUniformData(
-                            commands, 1, &uniforms, static_cast<std::uint32_t>(sizeof(uniforms)));
-                        SDL_BindGPUVertexSamplers(render, 0, batch.samplers.data(),
-                                                  kSpatialShaderTextures);
-                        SDL_BindGPUFragmentSamplers(render, 0, batch.samplers.data(),
-                                                    kSpatialShaderTextures);
-                    } else {
+                            commands, 0, &surfaces[i],
+                            static_cast<std::uint32_t>(sizeof(surfaces[i])));
+                        const SDL_GPUBufferBinding vertices{.buffer = batch.vertices, .offset = 0};
+                        SDL_BindGPUVertexBuffers(render, 0, &vertices, 1);
+                        const SDL_GPUBufferBinding indices{.buffer = batch.indices, .offset = 0};
+                        SDL_BindGPUIndexBuffer(render, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
                         SDL_BindGPUFragmentSamplers(render, 0, batch.samplers.data(), 1);
-                    }
-                    if (clustered_draw) {
                         SDL_DrawGPUIndexedPrimitivesIndirect(
-                            render, cluster_scratch_.buffer,
-                            cluster_jobs_[batch.cluster_job].cut_args_byte_offset, 1);
-                    } else {
-                        SDL_DrawGPUIndexedPrimitives(render, batch.range.count, 1,
-                                                     batch.range.first, 0, 0);
+                            render, cull_outputs_.buffer,
+                            static_cast<std::uint32_t>(std::size_t{r} * kCullArgsWords *
+                                                       sizeof(std::uint32_t)),
+                            1);
+                    }
+                }
+                if (p < direct_draws.size()) {
+                    for (const std::size_t i : direct_draws[p]) {
+                        const MeshDraw& draw = mesh_draws_[i];
+                        const MeshBatch& batch = mesh_batches_[i];
+                        if (!shadow_pass_draws(pass, draw, batch.bounds)) {
+                            continue;
+                        }
+                        const bool clustered_draw = batch.cluster_job != kNoClusterJob;
+                        if (clustered_draw && !cluster_cull_ready_) {
+                            continue;
+                        }
+                        const auto cull = static_cast<std::size_t>(shadow_cull(pass, draw));
+                        SDL_GPUGraphicsPipeline* pipeline = batch.shadow_pipelines.at(cull);
+                        const bool game = pipeline != nullptr;
+                        if (!game) {
+                            pipeline = shadow_pipelines_.at(cull);
+                        }
+                        if (pipeline != bound) {
+                            SDL_BindGPUGraphicsPipeline(render, pipeline);
+                            bound = pipeline;
+                        }
+                        const MeshInstanceUniforms instance =
+                            mesh_instance_uniforms(draw.transform, draw.material);
+                        SDL_PushGPUVertexUniformData(commands, 1, &instance,
+                                                     static_cast<std::uint32_t>(sizeof(instance)));
+                        const MeshSurfaceUniforms surface =
+                            i < surfaces.size() ? surfaces[i] : surface_uniforms(draw);
+                        SDL_PushGPUFragmentUniformData(commands, 0, &surface,
+                                                       static_cast<std::uint32_t>(sizeof(surface)));
+                        const SDL_GPUBufferBinding vertices{.buffer = batch.vertices, .offset = 0};
+                        SDL_BindGPUVertexBuffers(render, 0, &vertices, 1);
+                        const SDL_GPUBufferBinding indices{
+                            .buffer = clustered_draw ? cluster_indices_.buffer : batch.indices,
+                            .offset = 0};
+                        SDL_BindGPUIndexBuffer(render, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+                        if (game) {
+                            const SpatialUniforms uniforms = shadow_spatial_uniforms(pass, draw);
+                            SDL_PushGPUVertexUniformData(
+                                commands, 2, &uniforms,
+                                static_cast<std::uint32_t>(sizeof(uniforms)));
+                            SDL_PushGPUFragmentUniformData(
+                                commands, 1, &uniforms,
+                                static_cast<std::uint32_t>(sizeof(uniforms)));
+                            SDL_BindGPUVertexSamplers(render, 0, batch.samplers.data(),
+                                                      kSpatialShaderTextures);
+                            SDL_BindGPUFragmentSamplers(render, 0, batch.samplers.data(),
+                                                        kSpatialShaderTextures);
+                        } else {
+                            SDL_BindGPUFragmentSamplers(render, 0, batch.samplers.data(), 1);
+                        }
+                        if (clustered_draw) {
+                            SDL_DrawGPUIndexedPrimitivesIndirect(
+                                render, cluster_scratch_.buffer,
+                                cluster_jobs_[batch.cluster_job].cut_args_byte_offset, 1);
+                        } else {
+                            SDL_DrawGPUIndexedPrimitives(render, batch.range.count, 1,
+                                                         batch.range.first, 0, 0);
+                        }
                     }
                 }
             }
@@ -6212,20 +6294,51 @@ private:
     }
 
     Result<void> cull_meshes(SDL_GPUCommandBuffer* commands, const Mat4& view_projection,
-                             std::span<const std::size_t> order, std::span<const CullRun> runs) {
+                             const ShadowPlan* plan, std::span<const std::size_t> order,
+                             std::span<const CullRun> runs) {
+        const std::uint64_t raw_passes =
+            std::uint64_t{1} + (plan != nullptr ? plan->passes.size() : std::size_t{0});
+        if (mesh_draws_.size() > std::numeric_limits<std::uint32_t>::max() ||
+            raw_passes > std::numeric_limits<std::uint32_t>::max() ||
+            runs.size() > std::numeric_limits<std::uint32_t>::max() ||
+            order.size() > std::numeric_limits<std::uint32_t>::max()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "mesh culling dispatch exceeds GPU limits");
+        }
         const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
+        const auto pass_count = static_cast<std::uint32_t>(raw_passes);
         const auto run_count = static_cast<std::uint32_t>(runs.size());
+        const auto places = static_cast<std::uint32_t>(order.size());
+        const std::uint64_t record_words = (std::uint64_t{draws} * kCullRecordWords) +
+                                           (std::uint64_t{pass_count} * kCullPassWords) +
+                                           (std::uint64_t{run_count} * kCullRunWords) +
+                                           std::uint64_t{places};
+        constexpr std::uint64_t kMaxWords =
+            std::numeric_limits<std::uint32_t>::max() / sizeof(std::uint32_t);
+        if (record_words > kMaxWords ||
+            !cull_dispatch_fits(draws, pass_count, run_count, places,
+                                static_cast<std::size_t>(record_words))) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "mesh culling dispatch exceeds GPU limits");
+        }
         std::vector<std::uint32_t> records;
-        records.reserve((mesh_draws_.size() * kCullRecordWords) + (runs.size() * 2) + order.size());
+        records.reserve(static_cast<std::size_t>(record_words));
         std::vector<MeshInstanceUniforms> instances;
         instances.reserve(mesh_draws_.size());
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshDraw& draw = mesh_draws_[i];
             const MeshBatch& batch = mesh_batches_[i];
-            push_cull_record(records, view_projection, draw.transform, batch.bounds, batch.range,
+            push_cull_record(records, draw.transform, batch.bounds, batch.range,
                              draw.material.shader != ShaderId::None ||
                                  batch.cluster_job != kNoClusterJob);
             push_instance(instances, draw.transform, draw.material, draw.previous);
+        }
+        push_cull_pass(records, view_projection, false);
+        if (plan != nullptr) {
+            for (const ShadowPass& shadow : plan->passes) {
+                push_cull_pass(records, multiply(shadow.uniforms.projection, shadow.uniforms.view),
+                               true);
+            }
         }
         push_cull_runs(records, runs, order);
         constexpr SDL_GPUBufferUsageFlags kOutputs = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE |
@@ -6258,32 +6371,66 @@ private:
             uploaded = upload_storage(copy, cull_records_, std::as_bytes(std::span(records)));
         } else if (uploaded) {
             const std::vector<std::uint32_t> all =
-                detail::cull_meshes(records, draws, run_count, true);
+                detail::cull_meshes(records, draws, pass_count, run_count, true);
             uploaded = upload_storage(copy, cull_outputs_, std::as_bytes(std::span(all)), kOutputs);
         }
         SDL_EndGPUCopyPass(copy);
         if (!uploaded || cull_pipeline_ == nullptr) {
             return uploaded;
         }
-        const std::uint32_t output_words =
-            cull_output_words(draws, run_count, static_cast<std::uint32_t>(order.size()));
-        if (auto room = reserve_storage(cull_outputs_, output_words * 4, kOutputs); !room) {
+        const std::uint64_t output_bytes =
+            cull_output_words_u64(draws, pass_count, run_count, places) * sizeof(std::uint32_t);
+        if (auto room =
+                reserve_storage(cull_outputs_, static_cast<std::uint32_t>(output_bytes), kOutputs);
+            !room) {
             return room;
         }
         for (std::uint32_t step = 0; step < 2; ++step) {
+            const std::uint32_t groups_x = step == 0 ? cull_groups(draws) : cull_groups(run_count);
+            const std::uint32_t groups_y = step == 0 ? pass_count : 1U;
+            if (groups_x == 0 || groups_y == 0) {
+                continue;
+            }
             SDL_GPUStorageBufferReadWriteBinding output{};
             output.buffer = cull_outputs_.buffer;
             output.cycle = step == 0;
             SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(commands, nullptr, 0, &output, 1);
             SDL_BindGPUComputePipeline(pass, cull_pipeline_);
             SDL_BindGPUComputeStorageBuffers(pass, 0, &cull_records_.buffer, 1);
-            const CullUniforms uniforms{.counts = {draws, run_count, 0, step}};
+            const CullUniforms uniforms{.counts = {draws, run_count, pass_count, step}};
             SDL_PushGPUComputeUniformData(commands, 0, &uniforms,
                                           static_cast<std::uint32_t>(sizeof(uniforms)));
-            SDL_DispatchGPUCompute(pass, cull_groups(step == 0 ? draws : run_count), 1, 1);
+            SDL_DispatchGPUCompute(pass, groups_x, groups_y, 1);
             SDL_EndGPUComputePass(pass);
         }
         return {};
+    }
+
+    [[nodiscard]] bool same_shadow_run(const ShadowPass& pass, std::size_t a, std::size_t b,
+                                       std::span<const MeshSurfaceUniforms> surfaces) const {
+        const MeshDraw& x = mesh_draws_[a];
+        const MeshDraw& y = mesh_draws_[b];
+        const MeshBatch& p = mesh_batches_[a];
+        const MeshBatch& q = mesh_batches_[b];
+        if (shadow_cull(pass, x) != shadow_cull(pass, y) || p.vertices != q.vertices ||
+            p.indices != q.indices || p.range.first != q.range.first ||
+            p.range.count != q.range.count) {
+            return false;
+        }
+        const bool scissor_x = (surfaces[a].options[0] & kMeshAlphaScissor) != 0;
+        const bool scissor_y = (surfaces[b].options[0] & kMeshAlphaScissor) != 0;
+        if (scissor_x != scissor_y) {
+            return false;
+        }
+        if (!scissor_x) {
+            return true;
+        }
+        return p.samplers[0].texture == q.samplers[0].texture &&
+               p.samplers[0].sampler == q.samplers[0].sampler &&
+               slash::bit_cast<std::uint32_t>(surfaces[a].albedo[3]) ==
+                   slash::bit_cast<std::uint32_t>(surfaces[b].albedo[3]) &&
+               surfaces[a].options[0] == surfaces[b].options[0] &&
+               surfaces[a].options[1] == surfaces[b].options[1];
     }
 
     [[nodiscard]] bool same_run(std::size_t a, std::size_t b,
@@ -6374,11 +6521,154 @@ private:
                 }
             }
         }
+        const bool clustered = scene.method == RenderMethod::ForwardPlus;
+        MeshBlendTable blend_table;
+        bool blending = false;
+        std::vector<std::size_t> order;
+        std::size_t camera_order_count = 0;
+        std::vector<MeshSurfaceUniforms> surfaces;
+        std::vector<CullRun> all_runs;
+        std::vector<ShadowRunRange> shadow_ranges;
+        std::vector<std::vector<std::size_t>> direct_shadow_draws;
+        std::uint32_t camera_run_count = 0;
+        std::uint32_t pass_count = 1;
+        bool cull_ready = false;
         if (plan != nullptr) {
+            order = mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
+                                    [&](std::size_t at) { return mesh_batches_[at].bounds; });
+            camera_order_count = order.size();
+            if (!mesh_draws_.empty()) {
+                surfaces.reserve(mesh_draws_.size());
+                for (const MeshDraw& draw : mesh_draws_) {
+                    surfaces.push_back(surface_uniforms(draw));
+                }
+                if (clustered && uses_mesh_blend(scene)) {
+                    std::vector<MeshBlendDraw> blend_draws;
+                    std::vector<std::size_t> blend_at;
+                    for (const std::size_t i : order) {
+                        const MeshBatch& batch = mesh_batches_[i];
+                        const MeshDraw& draw = mesh_draws_[i];
+                        if (batch.blend_pipeline != nullptr &&
+                            draw.shadows != ShadowCasting::ShadowsOnly) {
+                            blend_draws.push_back(mesh_blend_draw(draw.material, batch.bounds.low,
+                                                                  batch.bounds.high,
+                                                                  draw.transform));
+                            blend_at.push_back(i);
+                        }
+                    }
+                    blend_table = mesh_blend_table(blend_draws);
+                    for (std::size_t d = 0; d < blend_at.size(); ++d) {
+                        mesh_batches_[blend_at[d]].blend_slot = blend_table.slots[d];
+                        blending = blending || blend_table.slots[d] != 0;
+                    }
+                }
+                all_runs = cull_runs(
+                    order, [&](std::size_t a, std::size_t b) { return same_run(a, b, surfaces); },
+                    0);
+                camera_run_count = static_cast<std::uint32_t>(all_runs.size());
+                pass_count = static_cast<std::uint32_t>(1 + plan->passes.size());
+                shadow_ranges.resize(plan->passes.size());
+                direct_shadow_draws.resize(plan->passes.size());
+                std::vector<std::size_t> shadow_order;
+                shadow_order.reserve(mesh_draws_.size());
+                for (std::size_t p = 0; p < plan->passes.size(); ++p) {
+                    const ShadowPass& pass = plan->passes[p];
+                    shadow_order.clear();
+                    for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                        const MeshDraw& draw = mesh_draws_[i];
+                        const MeshBatch& batch = mesh_batches_[i];
+                        if (!shadow_pass_eligible(pass, draw)) {
+                            continue;
+                        }
+                        if (draw.material.shader != ShaderId::None ||
+                            batch.cluster_job != kNoClusterJob) {
+                            direct_shadow_draws[p].push_back(i);
+                            continue;
+                        }
+                        shadow_order.push_back(i);
+                    }
+                    if (shadow_order.empty()) {
+                        continue;
+                    }
+                    std::ranges::sort(shadow_order, [&](std::size_t a, std::size_t b) {
+                        const auto cull_a =
+                            static_cast<std::uint8_t>(shadow_cull(pass, mesh_draws_[a]));
+                        const auto cull_b =
+                            static_cast<std::uint8_t>(shadow_cull(pass, mesh_draws_[b]));
+                        if (cull_a != cull_b) {
+                            return cull_a < cull_b;
+                        }
+                        const bool scissor_a = (surfaces[a].options[0] & kMeshAlphaScissor) != 0;
+                        const bool scissor_b = (surfaces[b].options[0] & kMeshAlphaScissor) != 0;
+                        if (scissor_a != scissor_b) {
+                            return !scissor_a;
+                        }
+                        const auto addr = [](const void* pointer) {
+                            return reinterpret_cast<std::uintptr_t>(pointer);
+                        };
+                        const MeshBatch& batch_a = mesh_batches_[a];
+                        const MeshBatch& batch_b = mesh_batches_[b];
+                        const auto key_a = std::tuple{addr(batch_a.vertices), addr(batch_a.indices),
+                                                      batch_a.range.first, batch_a.range.count};
+                        const auto key_b = std::tuple{addr(batch_b.vertices), addr(batch_b.indices),
+                                                      batch_b.range.first, batch_b.range.count};
+                        if (key_a != key_b) {
+                            return key_a < key_b;
+                        }
+                        if (!scissor_a) {
+                            return a < b;
+                        }
+                        const auto tex_a = std::tuple{addr(batch_a.samplers[0].texture),
+                                                      addr(batch_a.samplers[0].sampler)};
+                        const auto tex_b = std::tuple{addr(batch_b.samplers[0].texture),
+                                                      addr(batch_b.samplers[0].sampler)};
+                        if (tex_a != tex_b) {
+                            return tex_a < tex_b;
+                        }
+                        const auto surface_a =
+                            std::tuple{slash::bit_cast<std::uint32_t>(surfaces[a].albedo[3]),
+                                       surfaces[a].options[0], surfaces[a].options[1]};
+                        const auto surface_b =
+                            std::tuple{slash::bit_cast<std::uint32_t>(surfaces[b].albedo[3]),
+                                       surfaces[b].options[0], surfaces[b].options[1]};
+                        return surface_a != surface_b ? surface_a < surface_b : a < b;
+                    });
+                    const auto base_order = static_cast<std::uint32_t>(order.size());
+                    const auto base_run = static_cast<std::uint32_t>(all_runs.size());
+                    const std::vector<CullRun> pass_runs = cull_runs(
+                        shadow_order,
+                        [&](std::size_t a, std::size_t b) {
+                            return same_shadow_run(pass, a, b, surfaces);
+                        },
+                        static_cast<std::uint32_t>(1 + p));
+                    for (CullRun run : pass_runs) {
+                        run.first += base_order;
+                        all_runs.push_back(run);
+                    }
+                    order.insert(order.end(), shadow_order.begin(), shadow_order.end());
+                    shadow_ranges[p] = {.first = base_run,
+                                        .count = static_cast<std::uint32_t>(pass_runs.size())};
+                }
+                if (!all_runs.empty()) {
+                    if (auto made = cull_meshes(commands, view_projection, plan, order, all_runs);
+                        !made) {
+                        log::error("drawing the frame's meshes failed",
+                                   {{"error", made.error().message}});
+                        all_runs.clear();
+                        camera_run_count = 0;
+                    } else {
+                        cull_ready = true;
+                    }
+                }
+            }
             if (auto culled = run_cluster_cull(commands, hzb); !culled) {
                 return culled;
             }
-            draw_shadows(commands, *plan);
+            const auto list_at =
+                cull_list_at(static_cast<std::uint32_t>(mesh_draws_.size()), pass_count,
+                             static_cast<std::uint32_t>(all_runs.size()));
+            draw_shadows(commands, *plan, shadow_ranges, direct_shadow_draws, order, all_runs,
+                         surfaces, list_at, cull_ready);
         }
         if (radiance_draws_) {
             draw_radiance(commands, scene);
@@ -6389,7 +6679,6 @@ private:
             });
         bool hzb_committed = false;
         const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
-        const bool clustered = scene.method == RenderMethod::ForwardPlus;
         if (clustered) {
             set_cluster_uniforms(*lights, clusters_, &decal_atlas_.atlas(), scene.decals.filter);
         }
@@ -6397,7 +6686,6 @@ private:
         const bool traced_reflections = traced && ray_reflection(scene).has_value();
         const bool ssr = plan != nullptr && uses_ssr(scene) && !traced_reflections;
         std::array<SDL_GPUTextureSamplerBinding, kMeshTextures + 5> samplers{};
-        std::vector<std::size_t> order;
         if (plan != nullptr) {
             for (std::size_t atlas = 0; atlas < 2; ++atlas) {
                 const ShadowAtlasTexture& made = shadow_atlases_.at(atlas);
@@ -6416,45 +6704,9 @@ private:
                 .texture = lights->reflections[0] > 0.0F ? textures_.at(scene.reflections.atlas).gpu
                                                          : no_probes_,
                 .sampler = radiance_sampler_};
-            order = mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
-                                    [&](std::size_t at) { return mesh_batches_[at].bounds; });
-        }
-        MeshBlendTable blend_table;
-        bool blending = false;
-        if (plan != nullptr && clustered && uses_mesh_blend(scene)) {
-            std::vector<MeshBlendDraw> blend_draws;
-            std::vector<std::size_t> blend_at;
-            for (const std::size_t i : order) {
-                const MeshBatch& batch = mesh_batches_[i];
-                const MeshDraw& draw = mesh_draws_[i];
-                if (batch.blend_pipeline != nullptr && draw.shadows != ShadowCasting::ShadowsOnly) {
-                    blend_draws.push_back(mesh_blend_draw(draw.material, batch.bounds.low,
-                                                          batch.bounds.high, draw.transform));
-                    blend_at.push_back(i);
-                }
-            }
-            blend_table = mesh_blend_table(blend_draws);
-            for (std::size_t d = 0; d < blend_at.size(); ++d) {
-                mesh_batches_[blend_at[d]].blend_slot = blend_table.slots[d];
-                blending = blending || blend_table.slots[d] != 0;
-            }
-        }
-        std::vector<MeshSurfaceUniforms> surfaces;
-        std::vector<CullRun> runs;
-        if (plan != nullptr && !order.empty()) {
-            surfaces.reserve(mesh_draws_.size());
-            for (const MeshDraw& draw : mesh_draws_) {
-                surfaces.push_back(surface_uniforms(draw));
-            }
-            runs = cull_runs(
-                order, [&](std::size_t a, std::size_t b) { return same_run(a, b, surfaces); });
-            if (auto made = cull_meshes(commands, view_projection, order, runs); !made) {
-                log::error("drawing the frame's meshes failed", {{"error", made.error().message}});
-                runs.clear();
-            }
         }
         const auto list_at = cull_list_at(static_cast<std::uint32_t>(mesh_draws_.size()),
-                                          static_cast<std::uint32_t>(runs.size()));
+                                          pass_count, static_cast<std::uint32_t>(all_runs.size()));
         FogFrames* fog = clustered && plan != nullptr && uses_volumetric_fog(scene)
                              ? find_fog_frames(frame_.target)
                              : nullptr;
@@ -6475,8 +6727,8 @@ private:
             const std::size_t bound_samplers =
                 clustered && !prepass && !slots ? kMeshTextures + 5 : kMeshTextures + 3;
             SDL_GPUGraphicsPipeline* bound = nullptr;
-            for (std::size_t r = 0; r < runs.size(); ++r) {
-                const std::size_t i = order[runs[r].first];
+            for (std::size_t r = 0; r < camera_run_count; ++r) {
+                const std::size_t i = order[all_runs[r].first];
                 const MeshDraw& draw = mesh_draws_[i];
                 const MeshBatch& batch = mesh_batches_[i];
                 SDL_GPUGraphicsPipeline* pipeline = batch.pipeline;
@@ -6504,7 +6756,7 @@ private:
                     SDL_PushGPUVertexUniformData(commands, 1, &instance,
                                                  static_cast<std::uint32_t>(sizeof(instance)));
                 } else {
-                    const InstanceBaseUniforms base{.base = {list_at + runs[r].first, 0, 0, 0}};
+                    const InstanceBaseUniforms base{.base = {list_at + all_runs[r].first, 0, 0, 0}};
                     SDL_PushGPUVertexUniformData(commands, 1, &base,
                                                  static_cast<std::uint32_t>(sizeof(base)));
                     const std::array instances{mesh_instances_.buffer, cull_outputs_.buffer};
@@ -6653,8 +6905,10 @@ private:
             clear_texture(commands, fsr2_textures_.velocity,
                           {kInvalidMotion, kInvalidMotion, 0.0F, 0.0F});
         }
-        const bool subsurface = plan != nullptr && clustered && uses_subsurface(scene) &&
-                                std::ranges::any_of(order, [&](std::size_t i) {
+        const bool subsurface =
+            plan != nullptr && clustered && uses_subsurface(scene) &&
+            std::ranges::any_of(std::span<const std::size_t>(order).first(camera_order_count),
+                                [&](std::size_t i) {
                                     return mesh_batches_[i].subsurface_pipeline != nullptr &&
                                            mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly;
                                 });
@@ -11554,7 +11808,9 @@ private:
     SDL_GPUTextureFormat shadow_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
     SDL_GPUSampler* shadow_sampler_ = nullptr;
     std::array<SDL_GPUShader*, 2> shadow_shaders_{};
+    SDL_GPUShader* shadow_instanced_vertex_ = nullptr;
     std::array<SDL_GPUGraphicsPipeline*, 3> shadow_pipelines_{};
+    std::array<SDL_GPUGraphicsPipeline*, 3> shadow_instanced_pipelines_{};
     struct GameShadowPipeline {
         ShaderId game = ShaderId::None;
         CullMode cull = CullMode::Back;

@@ -13,12 +13,43 @@ cbuffer LightView : register(b0, space1) {
     float4 pass_options;
 };
 
+#ifdef INSTANCED
+cbuffer InstanceBase : register(b1, space1) {
+    uint4 instance_base;
+};
+#if defined(SLASH_MSL)
+ByteAddressBuffer instance_data : register(t2, space0);
+ByteAddressBuffer instance_draws : register(t3, space0);
+#elif defined(SLASH_WGSL)
+ByteAddressBuffer instance_data : register(t6, space0);
+ByteAddressBuffer instance_draws : register(t7, space0);
+#else
+ByteAddressBuffer instance_data : register(t0, space0);
+ByteAddressBuffer instance_draws : register(t1, space0);
+#endif
+static float4x4 model;
+static float4 uv1;
+
+uint load_draw_index(uint word) {
+    return instance_draws.Load(word * 4u);
+}
+
+float4 load_instance_vec4(uint index) {
+    return asfloat(instance_data.Load4(index * 16u));
+}
+
+float4x4 instance_matrix(uint at) {
+    return transpose(float4x4(load_instance_vec4(at), load_instance_vec4(at + 1u),
+                              load_instance_vec4(at + 2u), load_instance_vec4(at + 3u)));
+}
+#else
 cbuffer Instance : register(b1, space1) {
     float4x4 model;
     float4x4 normal_model;
     float4 uv1;
     float4 lightmap_uv;
 };
+#endif
 
 struct VertexInput {
     float3 position : TEXCOORD0;
@@ -51,7 +82,14 @@ struct VertexOutput {
 };
 #endif
 
+#ifdef INSTANCED
+VertexOutput vs_main(VertexInput input, uint instance : SV_InstanceID) {
+    uint at = load_draw_index(instance_base.x + instance) * 14u;
+    model = instance_matrix(at);
+    uv1 = load_instance_vec4(at + 8u);
+#else
 VertexOutput vs_main(VertexInput input) {
+#endif
     VertexOutput output;
 #ifdef GAME_VERTEX
     GameVertex moved = game_vertex(input.position, input.normal, input.tangent, input.uv,

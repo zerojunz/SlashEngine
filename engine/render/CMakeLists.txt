@@ -152,6 +152,7 @@ endif()
 set_source_files_properties(src/cluster_cull.cpp src/clusters.cpp src/compositor.cpp src/decal.cpp src/device.cpp src/forward_post.cpp
     src/frame_generation.cpp src/fsr2.cpp src/fsr3.cpp src/hzb.cpp src/ies.cpp src/material.cpp src/mesh.cpp
     src/mesh_blend.cpp
+    src/mesh_cull.cpp
     src/mipmap.cpp
     src/particle_layout_3d.cpp
     src/particles.cpp src/particles3d.cpp
@@ -172,6 +173,7 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     mesh_motion:MeshMotion:motion mesh_subsurface:MeshSubsurface:clustered
     mesh_blend_id:MeshBlendId:normal_alone shadow:Shadow:depth
     mesh_plain:MeshPlain:3d_plain shadow_plain:ShadowPlain:depth_plain
+    shadow_instanced:ShadowInstanced:depth_instanced
     mesh_instanced:MeshInstanced:instanced
     mesh_motion_instanced:MeshMotionInstanced:instanced
     post:Post:post yuv_to_rgba:YuvToRgba:post yuv_mip:YuvMip:post sky:Sky:sky forward_post:ForwardPost:ssao ssao:Ssao:ssao ssr:Ssr:ssao
@@ -260,6 +262,12 @@ foreach(entry IN LISTS slash_shaders)
             set(interface v_uv,v_color)
             set(fixup ON)
             set(glsl_only ON)
+        elseif(kind STREQUAL "depth_instanced")
+            set(include shadow)
+            set(interface v_uv,v_color,v_object)
+            set(fixup ON)
+            set(vertex_only ON)
+            set(storage_buffers ON)
         elseif(kind STREQUAL "post" OR kind STREQUAL "post16" OR kind STREQUAL "ssao"
                OR kind STREQUAL "ssr_trace" OR kind STREQUAL "sky" OR kind STREQUAL "post_alone")
             set(include tonemap)
