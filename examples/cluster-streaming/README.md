@@ -5,17 +5,26 @@ A research spike of Nanite-style streaming for virtualized geometry
 [props/moon.model.json](props/moon.model.json) is the cratered moon of
 [virtualized-geometry](../virtualized-geometry/), 41,018 triangles, drawn with
 `Model3D.virtualized`. [project.json](project.json) gives each virtualized surface a pool of
-256 KB for its cluster pages and lets it load two pages a frame:
+1,536 KB for its decoded cluster pages (vertices and indices) and lets it load two pages a frame:
 
 ```json
-"rendering": {"virtual_geometry": {"max_page_loads_per_frame": 2, "streaming_pool_kb": 256}}
+"rendering": {"virtual_geometry": {"max_page_loads_per_frame": 2, "streaming_pool_kb": 1536}}
 ```
 
-The moon's hierarchy is kept as a page file: an index of every group's and cluster's bounds,
-errors and links, which stays loaded, and a page per group of its clusters' triangles. When the
-moon first draws, only the coarsest group's page is loaded. Each frame the camera's cut is made
-from the pages that are loaded, coarser where finer ones are missing, and asks for the pages its
-full cut lacks, the most visible first.
+The moon's hierarchy is kept as a compressed `SLCP` v2 page file: an index of every group's and
+cluster's bounds, errors, counts, and links, which stays loaded, and a meshoptimizer-compressed
+page per group of its clusters' local vertices and indices. When the moon first draws, only the
+coarsest group's page is loaded; eligible streaming surfaces skip uploading the full source mesh
+to the device when only streaming instances use them and drop the duplicate `Clustered::vertices`
+renderer copy once opened (`CanvasRenderer` and the asset cache can still retain the loaded source
+model asset while referenced). Each frame the camera's cut is made from the pages that are loaded,
+coarser where finer ones are missing, and asks for the pages its full cut lacks, the most visible
+first. Cut changes replace the compact cut mesh via `cluster_geometry`. A partially visible cut
+holds both the full-cut mesh and a separate visible-slice mesh created via
+`create_mesh(cut.vertices, visible_indices)`, each with its own vertex buffer (so transitioning from
+an all-visible cut to its first partial slice uploads vertices for the new visible mesh), while
+subsequent visibility-only camera pans on an already-created visible mesh reuse that visible mesh's
+vertex buffer and update only indices via `update_mesh_indices`.
 
 [calls.jsonl](calls.jsonl) drives it the way an agent does over MCP or JSON-RPC, and
 [results.jsonl](results.jsonl) holds the replies. `frame.capture`'s `drawn` counts the pages
@@ -30,9 +39,10 @@ loaded (`pages`) and those asked for and still missing (`pending_pages`):
 - By the fifth frame all 11 pages are loaded and the cut is the one drawn without streaming: 58
   clusters drawn and 16 culled, into `shots/close.png`.
 
-With a smaller pool the moon holds fewer pages and stops short of the full cut: at 128 KB it
-keeps 8 pages and draws 38 clusters close up, with 3 pages still asked for. Pages no cut uses are
-dropped, least recently used first, when a page needs room.
+With a smaller pool the moon holds fewer pages and stops short of the full cut: at 768 KB it
+keeps 9 pages and draws 45 clusters close up (10 culled), with 2 pages still asked for. Pages no
+cut uses are dropped (freeing both their vertex and index buffers), least recently used first,
+when a page needs room.
 
 This is research with no commitment to ship. The page file is written in memory when the moon
 first draws, standing in for one read from disk, and pages load on the CPU between frames.

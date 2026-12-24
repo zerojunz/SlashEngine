@@ -1585,6 +1585,13 @@ Renderer::~Renderer() {
     destroy_cuts(false);
     destroy_lightmaps(false);
     destroy_voxel_gis();
+    if (atlas_ != render::TextureId::None) {
+        device_->destroy_texture(atlas_);
+        atlas_ = render::TextureId::None;
+    }
+    atlas_size_ = 0;
+    atlas_cubes_ = 0;
+    probe_slots_.clear();
 }
 
 void Renderer::destroy_cuts(bool unused_only) {
@@ -2451,8 +2458,61 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
             }
             const bool simulated = cloth != nullptr && moved < cloth->surfaces.size();
             const bool deformed = skinned || morphed || simulated;
+            const std::string mesh_key =
+                prefix + std::to_string(part.mesh) + "/" + std::to_string(i);
             const std::string deformed_key =
                 skin_prefix + std::to_string(p) + "/" + std::to_string(i) + (simulated ? "c" : "");
+            const auto reset_cuts = [&](const std::string& key) {
+                for (auto& [cut_key, existing] : cuts_) {
+                    if (existing.clustered != key) {
+                        continue;
+                    }
+                    if (existing.id != render::MeshId::None) {
+                        device_->destroy_mesh(existing.id);
+                        existing.id = render::MeshId::None;
+                    }
+                    if (existing.seen_id != render::MeshId::None) {
+                        device_->destroy_mesh(existing.seen_id);
+                        existing.seen_id = render::MeshId::None;
+                    }
+                    existing.clusters.clear();
+                    existing.seen.clear();
+                    std::vector<render::Vertex3D>().swap(existing.vertices);
+                    existing.cluster_bases.clear();
+                    existing.triangles = 0;
+                    existing.seen_triangles = 0;
+                    existing.has_cut = false;
+                    existing.last_gpu_view.reset();
+                }
+            };
+            const bool streaming = cluster_streaming_.pool_bytes > 0;
+            const bool can_stream_virtual =
+                instance.virtualized && !deformed && streaming &&
+                (instance.lighting_mode != "static" || part.skin >= 0 ||
+                 !lit_.contains({entity, static_cast<std::uint32_t>(p)}));
+            bool using_streamer = false;
+            bool clusters_prepared = false;
+            if (can_stream_virtual) {
+                Clustered& clustered = clustered_[mesh_key];
+                const bool changed_mode =
+                    (clustered.hierarchy != nullptr || clustered.streamer != nullptr) &&
+                    clustered.streamer == nullptr;
+                if (changed_mode) {
+                    reset_cuts(mesh_key);
+                }
+                if ((clustered.hierarchy == nullptr && clustered.streamer == nullptr) ||
+                    changed_mode) {
+                    clustered.box = bounds_of(surface.vertices);
+                    clustered.vertices = surface.vertices;
+                    keep_clusters(clustered, entity, build_cluster_hierarchy(surface), true);
+                }
+                clusters_prepared = true;
+                if (clustered.streamer != nullptr) {
+                    clustered.streamer->set_settings(cluster_streaming_);
+                    clustered.used = frame_;
+                    using_streamer = true;
+                }
+            }
             Result<render::MeshId> made = render::MeshId::None;
             if (simulated) {
                 made = cloth_mesh(deformed_key, surface, cloth, moved);
@@ -2470,28 +2530,29 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
                                     morphed ? surface_weights : std::vector<float>{},
                                     moved_by_flesh ? flesh : nullptr, fleshed,
                                     std::clamp(interpolation, 0.0F, 1.0F));
-            } else {
-                made = kept_mesh(prefix + std::to_string(part.mesh) + "/" + std::to_string(i),
-                                 surface.vertices, surface.indices, surface.lods);
+            } else if (!using_streamer) {
+                made = kept_mesh(mesh_key, surface.vertices, surface.indices, surface.lods);
             }
             if (!made) {
                 problems_.push_back({entity, std::string(kMeshField), made.error().message});
                 continue;
             }
-            if (made.value() == render::MeshId::None) {
+            if (!using_streamer && made.value() == render::MeshId::None) {
                 continue;
             }
             Draw draw;
             draw.mesh = made.value();
             draw.entity = entity;
             draw.transform = skinned || simulated ? place.matrix() : transform;
-            if (deformed) {
+            if (using_streamer) {
+                draw.lods = nullptr;
+                draw.box = clustered_.at(mesh_key).box;
+            } else if (deformed) {
                 const Skinned& kept = skinned_.at(deformed_key);
                 draw.lods = &kept.lods;
                 draw.box = kept.box;
             } else {
-                const Shared& kept =
-                    shared_.at(prefix + std::to_string(part.mesh) + "/" + std::to_string(i));
+                const Shared& kept = shared_.at(mesh_key);
                 draw.lods = &kept.lods;
                 draw.box = kept.box;
             }
@@ -2528,24 +2589,32 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
                 draw.mesh = lit;
                 draw.material.lightmap = *lightmap;
             }
-            if (instance.virtualized && !deformed && draw.mesh == made.value()) {
-                const std::string key =
-                    prefix + std::to_string(part.mesh) + "/" + std::to_string(i);
-                Clustered& clustered = clustered_[key];
-                const bool streaming = cluster_streaming_.pool_bytes > 0;
-                if ((clustered.hierarchy == nullptr && clustered.streamer == nullptr) ||
-                    streaming != (clustered.streamer != nullptr)) {
-                    clustered.vertices = surface.vertices;
-                    keep_clusters(clustered, entity, build_cluster_hierarchy(surface), streaming);
-                }
-                if (clustered.streamer != nullptr) {
-                    clustered.streamer->set_settings(cluster_streaming_);
+            if (instance.virtualized && !deformed &&
+                (using_streamer || draw.mesh == made.value())) {
+                Clustered& clustered = clustered_[mesh_key];
+                if (!clusters_prepared) {
+                    const bool changed_mode =
+                        (clustered.hierarchy != nullptr || clustered.streamer != nullptr) &&
+                        streaming != (clustered.streamer != nullptr);
+                    if (changed_mode) {
+                        reset_cuts(mesh_key);
+                    }
+                    if ((clustered.hierarchy == nullptr && clustered.streamer == nullptr) ||
+                        changed_mode) {
+                        clustered.box = bounds_of(surface.vertices);
+                        clustered.vertices = surface.vertices;
+                        keep_clusters(clustered, entity, build_cluster_hierarchy(surface),
+                                      streaming);
+                    }
+                    if (clustered.streamer != nullptr) {
+                        clustered.streamer->set_settings(cluster_streaming_);
+                    }
                 }
                 clustered.used = frame_;
-                draw.cut =
-                    key + "@" + std::to_string(entt::to_integral(entity)) + "/" + std::to_string(p);
+                draw.cut = mesh_key + "@" + std::to_string(entt::to_integral(entity)) + "/" +
+                           std::to_string(p);
                 Cut& cut = cuts_[draw.cut];
-                cut.clustered = key;
+                cut.clustered = mesh_key;
                 cut.place = part_place;
                 cut.box = draw.box;
                 cut.used = frame_;
@@ -4699,11 +4768,16 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
             material.lightmap.texture != render::TextureId::None || material.capture.enabled) {
             continue;
         }
-        const auto box = boxes.find(draw.mesh);
-        if (box == boxes.end()) {
+        const Bounds* draw_bounds = nullptr;
+        if (!draw.cut.empty()) {
+            draw_bounds = &draw.box;
+        } else if (const auto box = boxes.find(draw.mesh); box != boxes.end()) {
+            draw_bounds = &box->second;
+        }
+        if (draw_bounds == nullptr) {
             continue;
         }
-        const Bounds placed = placed_bounds(box->second, draw.transform);
+        const Bounds placed = placed_bounds(*draw_bounds, draw.transform);
         render::VoxelGIShading shading{.atlas = voxel_atlas_, .probes = {}, .count = 0};
         for (std::size_t i = 0; i < traced.size() && shading.count < shading.probes.size(); ++i) {
             if (touches(placed, traced[i].box)) {
@@ -5582,66 +5656,99 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
             const std::array<float, 3> offset{static_cast<float>(p.origin_offset.x),
                                               static_cast<float>(p.origin_offset.y),
                                               static_cast<float>(p.origin_offset.z)};
-            pick_lods(f.place.apply(p.origin_offset),
-                      render::probe_face_projection(size, offset, p.max_distance, 0), false,
+            const std::array<float, 16> probe_projection =
+                render::probe_face_projection(size, offset, p.max_distance, 0);
+            const Vec3 probe_origin = f.place.apply(p.origin_offset);
+            pick_lods(probe_origin, probe_projection, false,
                       static_cast<float>(settings.reflection_size), p.mesh_lod_threshold, false);
-            if (force_cpu_cuts) {
-                for (const Draw& draw : draws_) {
-                    if ((draw.layers & p.layer_filter) == 0 || draw.cut.empty()) {
+            for (const Draw& draw : draws_) {
+                if ((draw.layers & p.layer_filter) == 0 || draw.cut.empty()) {
+                    continue;
+                }
+                const auto cut_it = cuts_.find(draw.cut);
+                if (cut_it == cuts_.end()) {
+                    continue;
+                }
+                const bool need_initial_cut = draw.mesh == render::MeshId::None &&
+                                              cut_it->second.id == render::MeshId::None &&
+                                              !cut_it->second.last_gpu_view.has_value();
+                if (!need_initial_cut &&
+                    (!force_cpu_cuts || !cut_it->second.last_gpu_view.has_value())) {
+                    continue;
+                }
+                const auto cl_it = clustered_.find(cut_it->second.clustered);
+                if (cl_it == clustered_.end() ||
+                    (cl_it->second.hierarchy == nullptr && cl_it->second.streamer == nullptr)) {
+                    cut_it->second.last_gpu_view.reset();
+                    continue;
+                }
+                ClusterView sv{};
+                if (cut_it->second.last_gpu_view.has_value()) {
+                    const render::ClusterDrawView last = *cut_it->second.last_gpu_view;
+                    sv = {.camera = {last.camera[0], last.camera[1], last.camera[2]},
+                          .projection = last.projection,
+                          .height = last.height,
+                          .near = last.near,
+                          .threshold = last.threshold,
+                          .scale = last.scale};
+                } else {
+                    const std::array<float, 16>& m = draw.transform;
+                    const float scale =
+                        std::max({std::sqrt((m[0] * m[0]) + (m[1] * m[1]) + (m[2] * m[2])),
+                                  std::sqrt((m[4] * m[4]) + (m[5] * m[5]) + (m[6] * m[6])),
+                                  std::sqrt((m[8] * m[8]) + (m[9] * m[9]) + (m[10] * m[10]))});
+                    sv = {.camera = to_float(cut_it->second.place.inverse().apply(probe_origin)),
+                          .projection = probe_projection[0] * 0.5F *
+                                        static_cast<float>(settings.reflection_size),
+                          .height = 2.0F,
+                          .near = 0.05F,
+                          .threshold = p.mesh_lod_threshold,
+                          .scale = scale};
+                }
+                std::vector<std::uint32_t> chosen =
+                    cl_it->second.streamer != nullptr
+                        ? cl_it->second.streamer->select(sv)
+                        : select_clusters(*cl_it->second.hierarchy, sv);
+                if (cut_it->second.id == render::MeshId::None ||
+                    chosen != cut_it->second.clusters) {
+                    const bool paged = cl_it->second.streamer != nullptr &&
+                                       cl_it->second.streamer->paged_vertices();
+                    if (paged) {
+                        auto replaced = replace_paged_cut(cut_it->second, cl_it->second.active(),
+                                                          std::move(chosen));
+                        if (!replaced) {
+                            return replaced.error();
+                        }
                         continue;
                     }
-                    const auto cut_it = cuts_.find(draw.cut);
-                    if (cut_it == cuts_.end() || !cut_it->second.last_gpu_view.has_value()) {
-                        continue;
-                    }
-                    const auto cl_it = clustered_.find(cut_it->second.clustered);
-                    if (cl_it == clustered_.end() ||
-                        (cl_it->second.hierarchy == nullptr && cl_it->second.streamer == nullptr)) {
+                    const std::vector<std::uint32_t> indices =
+                        cluster_indices(cl_it->second.active(), chosen);
+                    if (indices.empty()) {
+                        cut_it->second.clusters = std::move(chosen);
+                        cut_it->second.triangles = 0;
+                        cut_it->second.has_cut = true;
                         cut_it->second.last_gpu_view.reset();
                         continue;
                     }
-                    const render::ClusterDrawView last = *cut_it->second.last_gpu_view;
-                    const ClusterView sv{.camera = {last.camera[0], last.camera[1], last.camera[2]},
-                                         .projection = last.projection,
-                                         .height = last.height,
-                                         .near = last.near,
-                                         .threshold = last.threshold,
-                                         .scale = last.scale};
-                    std::vector<std::uint32_t> chosen =
-                        cl_it->second.streamer != nullptr
-                            ? cl_it->second.streamer->select(sv)
-                            : select_clusters(*cl_it->second.hierarchy, sv);
-                    if (cut_it->second.id == render::MeshId::None ||
-                        chosen != cut_it->second.clusters) {
-                        const std::vector<std::uint32_t> indices =
-                            cluster_indices(cl_it->second.active(), chosen);
-                        if (indices.empty()) {
-                            cut_it->second.clusters = std::move(chosen);
-                            cut_it->second.triangles = 0;
-                            cut_it->second.has_cut = true;
-                            cut_it->second.last_gpu_view.reset();
-                            continue;
-                        }
-                        Result<void> made;
-                        if (cut_it->second.id == render::MeshId::None) {
-                            auto created = device_->create_mesh(cl_it->second.vertices, indices);
-                            if (created) {
-                                cut_it->second.id = created.value();
-                            } else {
-                                made = created.error();
-                            }
+                    Result<void> made;
+                    if (cut_it->second.id == render::MeshId::None) {
+                        auto created = device_->create_mesh(cl_it->second.vertices, indices);
+                        if (created) {
+                            cut_it->second.id = created.value();
                         } else {
-                            made = device_->update_mesh_indices(cut_it->second.id, indices);
+                            made = created.error();
                         }
-                        if (!made) {
-                            return made;
-                        }
-                        cut_it->second.clusters = std::move(chosen);
-                        cut_it->second.triangles = indices.size() / 3;
+                    } else {
+                        made = device_->update_mesh_indices(cut_it->second.id, indices);
                     }
-                    cut_it->second.has_cut = true;
-                    cut_it->second.last_gpu_view.reset();
+                    if (!made) {
+                        return made;
+                    }
+                    cut_it->second.clusters = std::move(chosen);
+                    cut_it->second.triangles = indices.size() / 3;
                 }
+                cut_it->second.has_cut = true;
+                cut_it->second.last_gpu_view.reset();
             }
             for (std::uint32_t face = 0; face < 6; ++face) {
                 scene.camera = render::probe_face_view(transform, offset, face);
@@ -5690,7 +5797,8 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                                 cut_it->second.triangles == 0) {
                                 continue;
                             }
-                            if (force_cpu_cuts && cut_it->second.has_cut) {
+                            if ((force_cpu_cuts || draw.mesh == render::MeshId::None) &&
+                                cut_it->second.has_cut) {
                                 if (cut_it->second.id != render::MeshId::None &&
                                     cut_it->second.triangles > 0) {
                                     drawn = device_->draw_mesh(cut_it->second.id, draw.transform,
@@ -5704,6 +5812,9 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                                 continue;
                             }
                         }
+                    }
+                    if (draw.mesh == render::MeshId::None) {
+                        continue;
                     }
                     drawn = device_->draw_mesh(draw.mesh, draw.transform, draw.material,
                                                draw.layers, draw.shadows, std::nullopt, draw.lod);
@@ -5798,12 +5909,13 @@ void Renderer::keep_clusters(Clustered& clustered, entt::entity entity, ClusterH
     clustered.streamer = nullptr;
     clustered.hierarchy = nullptr;
     if (streaming) {
-        auto file =
-            std::make_shared<const std::vector<std::uint8_t>>(write_cluster_pages(hierarchy));
+        auto file = std::make_shared<const std::vector<std::uint8_t>>(
+            write_cluster_pages(hierarchy, clustered.vertices));
         auto opened =
             ClusterStreamer::open(cluster_pages_in_memory(std::move(file)), cluster_streaming_);
         if (opened) {
             clustered.streamer = std::make_shared<ClusterStreamer>(std::move(opened).value());
+            std::vector<render::Vertex3D>().swap(clustered.vertices);
             return;
         }
         problems_.push_back({entity, std::string(kMeshField), opened.error().message});
@@ -5853,6 +5965,55 @@ void Renderer::keep_clusters(Clustered& clustered, entt::entity entity, ClusterH
         }
     }
     clustered.hierarchy = std::make_shared<const ClusterHierarchy>(std::move(hierarchy));
+}
+
+Result<bool> Renderer::replace_paged_cut(Cut& cut, const ClusterHierarchy& active,
+                                         std::vector<std::uint32_t> chosen) {
+    ClusterGeometry geom = cluster_geometry(active, chosen);
+    if (geom.indices.empty()) {
+        if (cut.id != render::MeshId::None) {
+            device_->destroy_mesh(cut.id);
+            cut.id = render::MeshId::None;
+        }
+        if (cut.seen_id != render::MeshId::None) {
+            device_->destroy_mesh(cut.seen_id);
+            cut.seen_id = render::MeshId::None;
+        }
+        cut.clusters = std::move(chosen);
+        std::vector<render::Vertex3D>().swap(cut.vertices);
+        cut.cluster_bases.clear();
+        cut.seen.clear();
+        cut.seen_triangles = 0;
+        cut.triangles = 0;
+        cut.has_cut = true;
+        cut.last_gpu_view.reset();
+        return false;
+    }
+    auto created = device_->create_mesh(geom.vertices, geom.indices);
+    if (!created) {
+        return created.error();
+    }
+    if (cut.id != render::MeshId::None) {
+        device_->destroy_mesh(cut.id);
+    }
+    if (cut.seen_id != render::MeshId::None) {
+        device_->destroy_mesh(cut.seen_id);
+        cut.seen_id = render::MeshId::None;
+    }
+    cut.cluster_bases.clear();
+    cut.cluster_bases.reserve(chosen.size());
+    for (std::size_t idx = 0; idx < chosen.size(); ++idx) {
+        cut.cluster_bases.emplace(chosen[idx], geom.bases[idx]);
+    }
+    cut.id = created.value();
+    cut.vertices = std::move(geom.vertices);
+    cut.seen.clear();
+    cut.seen_triangles = 0;
+    cut.clusters = std::move(chosen);
+    cut.triangles = geom.indices.size() / 3;
+    cut.has_cut = true;
+    cut.last_gpu_view.reset();
+    return true;
 }
 
 void Renderer::stream_clusters() {
@@ -5973,43 +6134,62 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
         return;
     }
     draw.cluster_mesh = render::ClusterMeshId::None;
+    const bool paged = clustered.streamer != nullptr && clustered.streamer->paged_vertices();
     std::vector<std::uint32_t> chosen = clustered.streamer != nullptr
                                             ? clustered.streamer->select(view)
                                             : select_clusters(*clustered.hierarchy, view);
+    bool replacement_failed = false;
     if (cut.id == render::MeshId::None || chosen != cut.clusters) {
-        const std::vector<std::uint32_t> indices = cluster_indices(clustered.active(), chosen);
-        if (indices.empty()) {
-            cut.clusters = std::move(chosen);
-            cut.triangles = 0;
-            cut.has_cut = true;
-            cut.last_gpu_view.reset();
-            draw.hidden = true;
-            return;
-        }
-        Result<void> made;
-        if (cut.id == render::MeshId::None) {
-            auto created = device_->create_mesh(clustered.vertices, indices);
-            if (created) {
-                cut.id = created.value();
+        if (paged) {
+            auto replaced = replace_paged_cut(cut, clustered.active(), std::move(chosen));
+            if (replaced) {
+                if (!replaced.value()) {
+                    draw.hidden = true;
+                    return;
+                }
             } else {
-                made = created.error();
+                replacement_failed = true;
+                problems_.push_back(
+                    {draw.entity, std::string(kMeshField), replaced.error().message});
             }
         } else {
-            made = device_->update_mesh_indices(cut.id, indices);
-        }
-        if (made) {
-            cut.clusters = std::move(chosen);
-            cut.triangles = indices.size() / 3;
-            cut.has_cut = true;
-            cut.last_gpu_view.reset();
-        } else {
-            problems_.push_back({draw.entity, std::string(kMeshField), made.error().message});
+            const std::vector<std::uint32_t> indices = cluster_indices(clustered.active(), chosen);
+            if (indices.empty()) {
+                cut.clusters = std::move(chosen);
+                cut.triangles = 0;
+                cut.has_cut = true;
+                cut.last_gpu_view.reset();
+                draw.hidden = true;
+                return;
+            }
+            Result<void> made;
+            if (cut.id == render::MeshId::None) {
+                auto created = device_->create_mesh(clustered.vertices, indices);
+                if (created) {
+                    cut.id = created.value();
+                } else {
+                    made = created.error();
+                }
+            } else {
+                made = device_->update_mesh_indices(cut.id, indices);
+            }
+            if (made) {
+                cut.clusters = std::move(chosen);
+                cut.triangles = indices.size() / 3;
+                cut.has_cut = true;
+                cut.last_gpu_view.reset();
+            } else {
+                problems_.push_back({draw.entity, std::string(kMeshField), made.error().message});
+            }
         }
     } else {
         cut.has_cut = true;
         cut.last_gpu_view.reset();
     }
     if (cut.id == render::MeshId::None) {
+        if (draw.mesh == render::MeshId::None) {
+            draw.hidden = true;
+        }
         return;
     }
     if (cut.triangles == 0) {
@@ -6017,6 +6197,11 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
         return;
     }
     draw.mesh = cut.id;
+    if (replacement_failed) {
+        clusters_drawn_ += cut.clusters.size();
+        cluster_triangles_drawn_ += cut.triangles;
+        return;
+    }
     if (culled != nullptr) {
         cull_clusters(draw, cut, view, *culled);
         return;
@@ -6085,10 +6270,34 @@ void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_vi
         return;
     }
     if (cut.seen_id == render::MeshId::None || seen != cut.seen) {
-        const std::vector<std::uint32_t> indices = cluster_indices(hierarchy, seen);
+        const Clustered& clustered = clustered_.at(cut.clustered);
+        const bool paged = clustered.streamer != nullptr && clustered.streamer->paged_vertices();
+        std::vector<std::uint32_t> indices;
+        if (paged) {
+            for (const std::uint32_t c : seen) {
+                const int group = hierarchy.clusters.at(c).group;
+                if (group < 0 || !clustered.streamer->resident(static_cast<std::size_t>(group))) {
+                    keep_all();
+                    return;
+                }
+            }
+            std::size_t total = 0;
+            for (const std::uint32_t c : seen) {
+                total += hierarchy.clusters.at(c).indices.size();
+            }
+            indices.reserve(total);
+            for (const std::uint32_t c : seen) {
+                const auto base = cut.cluster_bases.at(c);
+                for (const std::uint32_t local_idx : hierarchy.clusters.at(c).indices) {
+                    indices.push_back(base + local_idx);
+                }
+            }
+        } else {
+            indices = cluster_indices(hierarchy, seen);
+        }
         Result<void> made;
         if (cut.seen_id == render::MeshId::None) {
-            auto created = device_->create_mesh(clustered_.at(cut.clustered).vertices, indices);
+            auto created = device_->create_mesh(paged ? cut.vertices : clustered.vertices, indices);
             if (created) {
                 cut.seen_id = created.value();
             } else {
@@ -6256,10 +6465,15 @@ void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tre
     for (Draw& draw : draws_) {
         const std::pair key{draw.entity, counts[draw.entity]++};
         const auto* instance = ecs.try_get<const world::Model3D>(draw.entity);
-        const auto box = boxes.find(draw.mesh);
+        const Bounds* draw_bounds = nullptr;
+        if (!draw.cut.empty()) {
+            draw_bounds = &draw.box;
+        } else if (const auto box = boxes.find(draw.mesh); box != boxes.end()) {
+            draw_bounds = &box->second;
+        }
         bool hidden = false;
         if (draw.shadows != render::ShadowCasting::ShadowsOnly &&
-            draw.shadows != render::ShadowCasting::DoubleSided && box != boxes.end() &&
+            draw.shadows != render::ShadowCasting::DoubleSided && draw_bounds != nullptr &&
             (instance == nullptr || !instance->skip_occlusion)) {
             std::uint64_t timeout = 0;
             if (const auto found = occlusion_timeouts_.find(key);
@@ -6267,7 +6481,7 @@ void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tre
                 timeout = found->second;
             }
             hidden =
-                occlusion_buffer_.occluded(placed_bounds(box->second, draw.transform), timeout);
+                occlusion_buffer_.occluded(placed_bounds(*draw_bounds, draw.transform), timeout);
             timeouts.emplace(key, timeout);
         }
         if (!hidden) {

@@ -3,7 +3,7 @@
   "main_scene": "main.scene.json",
   "name": "Cluster streaming",
   "rendering": {
-    "virtual_geometry": {"max_page_loads_per_frame": 2, "streaming_pool_kb": 256}
+    "virtual_geometry": {"max_page_loads_per_frame": 2, "streaming_pool_kb": 1536}
   },
   "version": "1.0.0",
   "window": {

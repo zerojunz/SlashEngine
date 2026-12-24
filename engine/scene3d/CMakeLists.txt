@@ -16,10 +16,12 @@ target_compile_options(slash_xatlas PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w
 
 add_library(slash_meshoptimizer STATIC ${meshoptimizer_SOURCE_DIR}/src/allocator.cpp
     ${meshoptimizer_SOURCE_DIR}/src/clusterizer.cpp
+    ${meshoptimizer_SOURCE_DIR}/src/indexcodec.cpp
     ${meshoptimizer_SOURCE_DIR}/src/indexgenerator.cpp
     ${meshoptimizer_SOURCE_DIR}/src/partition.cpp
     ${meshoptimizer_SOURCE_DIR}/src/simplifier.cpp
     ${meshoptimizer_SOURCE_DIR}/src/spatialorder.cpp
+    ${meshoptimizer_SOURCE_DIR}/src/vertexcodec.cpp
     src/clusterlod_build.cpp)
 target_include_directories(slash_meshoptimizer SYSTEM PUBLIC ${meshoptimizer_SOURCE_DIR}/src
     ${meshoptimizer_SOURCE_DIR}/demo)
