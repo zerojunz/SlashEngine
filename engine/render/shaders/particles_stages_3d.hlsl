@@ -34,9 +34,9 @@ cbuffer Params : UNIFORMS {
     float pad2;
 };
 
-RWStructuredBuffer<Particle3D> particles : READ_WRITE_PARTICLES;
-RWStructuredBuffer<float4> snapshot : READ_WRITE_SNAPSHOT;
-RWStructuredBuffer<uint2> keys : READ_WRITE_KEYS;
+RWByteAddressBuffer particles : READ_WRITE_PARTICLES;
+RWByteAddressBuffer snapshot : READ_WRITE_SNAPSHOT;
+RWByteAddressBuffer keys : READ_WRITE_KEYS;
 
 static const uint kMostNeighbors = 32u;
 
@@ -155,31 +155,31 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
             return;
         }
         if (slot >= amount) {
-            keys[slot] = uint2(0xFFFFFFFFu, 0xFFFFFFFFu);
+            keys.Store2(slot * 8u, uint2(0xFFFFFFFFu, 0xFFFFFFFFu));
             return;
         }
-        Particle3D particle = particles[slot];
+        Particle3D particle = load_particle_3d_rw(particles, slot);
         float3 place = flattened(particle.origin.xyz, flat);
-        snapshot[slot * 2u] = float4(place, 0.0);
-        snapshot[(slot * 2u) + 1u] = float4(particle.velocity, 0.0);
+        snapshot.Store4((slot * 2u) * 16u, asuint(float4(place, 0.0)));
+        snapshot.Store4(((slot * 2u) + 1u) * 16u, asuint(float4(particle.velocity, 0.0)));
         uint code = 0xFFFFFFFFu;
         if ((particle.flags & kParticleActive) != 0u) {
             code = cell_code(stage_cell(place.x, inverse), stage_cell(place.y, inverse),
                              flat ? 0 : stage_cell(place.z, inverse));
         }
-        keys[slot] = uint2(code, slot);
+        keys.Store2(slot * 8u, uint2(code, slot));
         return;
     }
     if (slot >= amount) {
         return;
     }
-    Particle3D particle = particles[slot];
+    Particle3D particle = load_particle_3d_rw(particles, slot);
     if ((particle.flags & kParticleActive) == 0u) {
         return;
     }
     float dt = delta;
-    float3 p = snapshot[slot * 2u].xyz;
-    float3 before = snapshot[(slot * 2u) + 1u].xyz;
+    float3 p = asfloat(snapshot.Load4((slot * 2u) * 16u)).xyz;
+    float3 before = asfloat(snapshot.Load4(((slot * 2u) + 1u) * 16u)).xyz;
     float3 v = before;
     uint count = 0u;
     if (radius > 0.0) {
@@ -198,14 +198,14 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
                     uint high = amount;
                     while (low < high) {
                         uint middle = low + ((high - low) / 2u);
-                        if (keys[middle].x < code) {
+                        if (keys.Load(middle * 8u) < code) {
                             low = middle + 1u;
                         } else {
                             high = middle;
                         }
                     }
                     for (uint k = low; k < amount; ++k) {
-                        uint2 key = keys[k];
+                        uint2 key = keys.Load2(k * 8u);
                         if (key.x != code) {
                             break;
                         }
@@ -213,7 +213,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
                         if (other == slot) {
                             continue;
                         }
-                        float d = length_of(p - snapshot[other * 2u].xyz);
+                        float d = length_of(p - asfloat(snapshot.Load4((other * 2u) * 16u)).xyz);
                         if (!(d < radius)) {
                             continue;
                         }
@@ -244,12 +244,12 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
             for (uint n = 0u; n < count; ++n) {
                 uint other = near_i[n];
                 float d = near_d[n];
-                float3 q = snapshot[other * 2u].xyz;
+                float3 q = asfloat(snapshot.Load4((other * 2u) * 16u)).xyz;
                 if (d > 1e-6) {
                     push = push + ((p - q) * ((1.0 - (d / radius)) / d));
                 }
                 center = center + q;
-                heading = heading + snapshot[(other * 2u) + 1u].xyz;
+                heading = heading + asfloat(snapshot.Load4(((other * 2u) + 1u) * 16u)).xyz;
             }
             float share = 1.0 / float(count);
             center = center * share;
@@ -278,5 +278,5 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     particle.origin = float4(particle.origin.xyz + ((v - before) * dt), 0.0);
     particle.velocity = v;
     particle.userdata.x = float(count);
-    particles[slot] = particle;
+    store_particle_3d(particles, slot, particle);
 }

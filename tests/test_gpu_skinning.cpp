@@ -255,6 +255,47 @@ struct CopyPassGuard {
     ~CopyPassGuard() { render::detail::set_vertex_copy_pass_forced_for_test(previous); }
 };
 
+struct StageAllocFailGuard {
+    bool previous;
+    explicit StageAllocFailGuard(bool fail) noexcept
+        : previous(render::detail::vertex_stage_alloc_fail_for_test()) {
+        render::detail::set_vertex_stage_alloc_fail_for_test(fail);
+    }
+    StageAllocFailGuard(const StageAllocFailGuard&) = delete;
+    StageAllocFailGuard& operator=(const StageAllocFailGuard&) = delete;
+    StageAllocFailGuard(StageAllocFailGuard&&) = delete;
+    StageAllocFailGuard& operator=(StageAllocFailGuard&&) = delete;
+    ~StageAllocFailGuard() { render::detail::set_vertex_stage_alloc_fail_for_test(previous); }
+};
+
+std::vector<render::SkinJoint> pose_shift(float x) {
+    return {{.origin = {x, 0.0F, 0.0F}}, {.origin = {x, 0.0F, 0.0F}}};
+}
+
+Image draw_motion_frame(RenderDevice& device, render::TextureId target, MeshId mesh) {
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 0.0F, 3.2F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+    scene.ambient = {0.2F, 0.2F, 0.25F};
+    scene.post.motion_blur = 1.0F;
+    scene.post.motion_blur_max = 0.25F;
+    scene.lights = {{.type = render::LightType::Directional,
+                     .color = {1.0F, 0.95F, 0.9F},
+                     .direction = {-0.5F, -0.3F, -0.8F}}};
+    REQUIRE(device.begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+    const std::array<float, 16> identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    CHECK(device
+              .draw_mesh(mesh, identity,
+                         {.albedo = {0.9F, 0.6F, 0.3F, 1.0F},
+                          .roughness = 0.5F,
+                          .cull = render::CullMode::Disabled})
+              .ok());
+    REQUIRE(device.end_frame().ok());
+    auto image = device.read_texture(target);
+    REQUIRE(image.ok());
+    return image.value();
+}
+
 Image draw_many(RenderDevice& device, std::span<const MeshId> meshes, bool use_taa = false) {
     auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
     REQUIRE(target.ok());
@@ -578,8 +619,13 @@ TEST_CASE("GPU skinning through the copy-pass path matches direct skinning and C
     const Box box_big = bounds_of(cpu_big);
 
     bool tested_any = false;
+    bool saw_d3d12 = false;
     for (auto& device : slash::test::hardware_devices()) {
         CAPTURE(render::backend_name(device->backend()));
+        if (device->backend() == render::Backend::D3D12) {
+            saw_d3d12 = true;
+            CHECK(device->gpu_skinning());
+        }
         if (!device->gpu_skinning()) {
             continue;
         }
@@ -626,11 +672,76 @@ TEST_CASE("GPU skinning through the copy-pass path matches direct skinning and C
         REQUIRE(device->update_mesh(small_cpu.value(), cpu_small).ok());
         REQUIRE(device->update_mesh(big_cpu.value(), cpu_big).ok());
 
+        const Image original_small = draw(*device, small_gpu.value());
+        const Image original_big = draw(*device, big_gpu.value());
+
+        {
+            auto cancel_skin = device->create_skin(
+                {.vertices = small_vertices, .weights = small_weights, .shapes = small_shapes});
+            REQUIRE(cancel_skin.ok());
+            REQUIRE(device
+                        ->skin_mesh(small_gpu.value(), cancel_skin.value(), pose_a, weight_a,
+                                    box_small.low, box_small.high)
+                        .ok());
+            device->destroy_skin(cancel_skin.value());
+            CHECK(differing(draw(*device, small_gpu.value()), original_small) == 0);
+
+            auto cancel_again = device->create_skin(
+                {.vertices = small_vertices, .weights = small_weights, .shapes = small_shapes});
+            REQUIRE(cancel_again.ok());
+            REQUIRE(device
+                        ->skin_mesh(small_gpu.value(), cancel_again.value(), pose_b, weight_b,
+                                    box_small.low, box_small.high)
+                        .ok());
+            device->destroy_skin(cancel_again.value());
+            CHECK(differing(draw(*device, small_gpu.value()), original_small) == 0);
+        }
+
+        {
+            const StageAllocFailGuard fail(true);
+            REQUIRE(device
+                        ->skin_mesh(small_gpu.value(), small_skin.value(), pose_a, weight_a,
+                                    box_small.low, box_small.high)
+                        .ok());
+            REQUIRE(device
+                        ->skin_mesh(big_gpu.value(), big_skin.value(), pose_b, weight_b,
+                                    box_big.low, box_big.high)
+                        .ok());
+            auto target =
+                device->create_texture({.width = 64, .height = 64, .render_target = true});
+            REQUIRE(target.ok());
+            CHECK_FALSE(
+                device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}}).ok());
+            device->destroy_texture(target.value());
+        }
+        CHECK(differing(draw(*device, small_gpu.value()), original_small) == 0);
+        CHECK(differing(draw(*device, big_gpu.value()), original_big) == 0);
+
         REQUIRE(device
                     ->skin_mesh(small_gpu.value(), small_skin.value(), pose_a, weight_a,
                                 box_small.low, box_small.high)
                     .ok());
         CHECK(differing(draw(*device, small_gpu.value()), direct_small) == 0);
+
+        {
+            const StageAllocFailGuard fail(true);
+            REQUIRE(device
+                        ->skin_mesh(small_gpu.value(), small_skin.value(), pose_b, weight_b,
+                                    box_small.low, box_small.high)
+                        .ok());
+            REQUIRE(device
+                        ->skin_mesh(big_gpu.value(), big_skin.value(), pose_b, weight_b,
+                                    box_big.low, box_big.high)
+                        .ok());
+            auto target =
+                device->create_texture({.width = 64, .height = 64, .render_target = true});
+            REQUIRE(target.ok());
+            CHECK_FALSE(
+                device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}}).ok());
+            device->destroy_texture(target.value());
+        }
+        CHECK(differing(draw(*device, small_gpu.value()), direct_small) == 0);
+        CHECK(differing(draw(*device, big_gpu.value()), original_big) == 0);
 
         REQUIRE(device
                     ->skin_mesh(dropped_mesh.value(), dropped_skin.value(), pose_b, weight_b,
@@ -677,7 +788,76 @@ TEST_CASE("GPU skinning through the copy-pass path matches direct skinning and C
                     ->skin_mesh(small_gpu.value(), small_skin.value(), pose_a, weight_a,
                                 box_small.low, box_small.high)
                     .ok());
-        CHECK(differing(draw(*device, small_gpu.value()), direct_small) == 0);
+        {
+            const CopyPassGuard direct(false);
+            CHECK(differing(draw(*device, small_gpu.value()), direct_small) == 0);
+        }
+
+        const std::vector<render::SkinJoint> shift_prev = pose_shift(-0.5F);
+        const std::vector<render::SkinJoint> shift_mid = pose_shift(0.13F);
+        const std::vector<render::SkinJoint> shift_curr = pose_shift(0.0F);
+        const std::vector<Vertex3D> cpu_prev =
+            moved_on_cpu(small_vertices, small_weights, {}, {}, shift_prev);
+        const std::vector<Vertex3D> cpu_mid =
+            moved_on_cpu(small_vertices, small_weights, {}, {}, shift_mid);
+        const std::vector<Vertex3D> cpu_curr =
+            moved_on_cpu(small_vertices, small_weights, {}, {}, shift_curr);
+        const Box box_prev = bounds_of(cpu_prev);
+        const Box box_curr = bounds_of(cpu_curr);
+        for (const bool forced : {false, true}) {
+            CAPTURE(forced);
+            const CopyPassGuard mode(forced);
+            auto motion_skin =
+                device->create_skin({.vertices = small_vertices, .weights = small_weights});
+            auto motion_mesh = device->create_mesh(small_vertices, small_indices);
+            auto ref_mesh = device->create_mesh(cpu_prev, small_indices);
+            auto still_mesh = device->create_mesh(cpu_curr, small_indices);
+            auto target_gpu =
+                device->create_texture({.width = 64, .height = 64, .render_target = true});
+            auto target_ref =
+                device->create_texture({.width = 64, .height = 64, .render_target = true});
+            auto target_still =
+                device->create_texture({.width = 64, .height = 64, .render_target = true});
+            REQUIRE(motion_skin.ok());
+            REQUIRE(motion_mesh.ok());
+            REQUIRE(ref_mesh.ok());
+            REQUIRE(still_mesh.ok());
+            REQUIRE(target_gpu.ok());
+            REQUIRE(target_ref.ok());
+            REQUIRE(target_still.ok());
+
+            REQUIRE(device
+                        ->skin_mesh(motion_mesh.value(), motion_skin.value(), shift_prev, {},
+                                    box_prev.low, box_prev.high)
+                        .ok());
+            (void)draw_motion_frame(*device, target_gpu.value(), motion_mesh.value());
+            (void)draw_motion_frame(*device, target_ref.value(), ref_mesh.value());
+            (void)draw_motion_frame(*device, target_still.value(), still_mesh.value());
+
+            REQUIRE(device->update_mesh(motion_mesh.value(), cpu_mid).ok());
+            REQUIRE(device
+                        ->skin_mesh(motion_mesh.value(), motion_skin.value(), shift_curr, {},
+                                    box_curr.low, box_curr.high)
+                        .ok());
+            REQUIRE(device->update_mesh(ref_mesh.value(), cpu_curr).ok());
+            REQUIRE(device->update_mesh(still_mesh.value(), cpu_curr).ok());
+
+            const Image gpu_img =
+                draw_motion_frame(*device, target_gpu.value(), motion_mesh.value());
+            const Image ref_img = draw_motion_frame(*device, target_ref.value(), ref_mesh.value());
+            const Image still_img =
+                draw_motion_frame(*device, target_still.value(), still_mesh.value());
+            CHECK(differing(gpu_img, ref_img) <= 6);
+            CHECK(differing(gpu_img, still_img) > 100);
+
+            device->destroy_texture(target_still.value());
+            device->destroy_texture(target_ref.value());
+            device->destroy_texture(target_gpu.value());
+            device->destroy_mesh(still_mesh.value());
+            device->destroy_mesh(ref_mesh.value());
+            device->destroy_mesh(motion_mesh.value());
+            device->destroy_skin(motion_skin.value());
+        }
 
         device->destroy_skin(big_skin.value());
         device->destroy_skin(small_skin.value());
@@ -685,6 +865,12 @@ TEST_CASE("GPU skinning through the copy-pass path matches direct skinning and C
         device->destroy_mesh(big_cpu.value());
         device->destroy_mesh(small_gpu.value());
         device->destroy_mesh(small_cpu.value());
+    }
+    if (!slash::platform::environment_variable("SLASH_EXPECT_GPU").empty()) {
+        CHECK(tested_any);
+    }
+    if (slash::platform::environment_variable("SDL_GPU_DRIVER") == "direct3d12") {
+        CHECK(saw_d3d12);
     }
     if (!tested_any) {
         MESSAGE("no device here skins on the GPU, so copy-pass skinning isn't checked");

@@ -13,8 +13,8 @@ cbuffer Params : UNIFORMS {
     float4 sort_direction;
 };
 
-StructuredBuffer<Particle3D> particles : READ_ONLY;
-RWStructuredBuffer<uint2> keys : READ_WRITE;
+ByteAddressBuffer particles : READ_ONLY;
+RWByteAddressBuffer keys : READ_WRITE;
 
 uint order_bits(float value) {
     uint bits = value == 0.0 ? 0u : asuint(value);
@@ -33,10 +33,11 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     }
     if (stage == 0u) {
         if (slot < amount) {
-            float depth = dot(sort_direction.xyz, particles[slot].origin.xyz);
-            keys[slot] = uint2(order_bits(depth), slot);
+            float3 origin = asfloat(particles.Load3((slot * 128u) + 48u));
+            float depth = dot(sort_direction.xyz, origin);
+            keys.Store2(slot * 8u, uint2(order_bits(depth), slot));
         } else {
-            keys[slot] = uint2(0xFFFFFFFFu, 0xFFFFFFFFu);
+            keys.Store2(slot * 8u, uint2(0xFFFFFFFFu, 0xFFFFFFFFu));
         }
         return;
     }
@@ -44,11 +45,11 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     if (other <= slot) {
         return;
     }
-    uint2 a = keys[slot];
-    uint2 b = keys[other];
+    uint2 a = keys.Load2(slot * 8u);
+    uint2 b = keys.Load2(other * 8u);
     bool ascending = (slot & k) == 0u;
     if (ascending ? after(a, b) : after(b, a)) {
-        keys[slot] = b;
-        keys[other] = a;
+        keys.Store2(slot * 8u, b);
+        keys.Store2(other * 8u, a);
     }
 }

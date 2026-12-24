@@ -20,6 +20,8 @@ namespace slash::render::detail {
 #ifdef SLASH_RENDER_TEST_HOOKS
 void set_vertex_copy_pass_forced_for_test(bool forced) noexcept;
 [[nodiscard]] bool vertex_copy_pass_forced_for_test() noexcept;
+void set_vertex_stage_alloc_fail_for_test(bool fail) noexcept;
+[[nodiscard]] bool vertex_stage_alloc_fail_for_test() noexcept;
 #endif
 
 }

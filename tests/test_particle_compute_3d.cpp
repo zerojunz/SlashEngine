@@ -1009,9 +1009,108 @@ TEST_CASE("3D particle meshes through the copy-pass path match the software devi
         ~CopyPassGuard() { render::detail::set_vertex_copy_pass_forced_for_test(previous); }
     };
 
+    struct StageAllocFailGuard {
+        bool previous;
+        explicit StageAllocFailGuard(bool fail) noexcept
+            : previous(render::detail::vertex_stage_alloc_fail_for_test()) {
+            render::detail::set_vertex_stage_alloc_fail_for_test(fail);
+        }
+        StageAllocFailGuard(const StageAllocFailGuard&) = delete;
+        StageAllocFailGuard& operator=(const StageAllocFailGuard&) = delete;
+        StageAllocFailGuard(StageAllocFailGuard&&) = delete;
+        StageAllocFailGuard& operator=(StageAllocFailGuard&&) = delete;
+        ~StageAllocFailGuard() { render::detail::set_vertex_stage_alloc_fail_for_test(previous); }
+    };
+
+    auto diff_pixels = [](const Image& a, const Image& b) {
+        REQUIRE(a.pixels.size() == b.pixels.size());
+        int count = 0;
+        for (std::size_t at = 0; at < a.pixels.size(); at += 4) {
+            for (std::size_t c = 0; c < 4; ++c) {
+                if (std::abs(int{a.pixels.at(at + c)} - int{b.pixels.at(at + c)}) > 2) {
+                    ++count;
+                    break;
+                }
+            }
+        }
+        return count;
+    };
+
+    auto draw_single = [](RenderDevice& device, render::MeshId mesh) {
+        auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
+        REQUIRE(target.ok());
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 0.0F, 3.2F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+        scene.ambient = {0.2F, 0.2F, 0.25F};
+        scene.lights = {{.type = render::LightType::Directional,
+                         .color = {1.0F, 0.95F, 0.9F},
+                         .direction = {-0.5F, -0.3F, -0.8F}}};
+        REQUIRE(
+            device.begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        const std::array<float, 16> identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        CHECK(device
+                  .draw_mesh(mesh, identity,
+                             {.albedo = {0.9F, 0.6F, 0.3F, 1.0F},
+                              .roughness = 0.5F,
+                              .cull = render::CullMode::Disabled})
+                  .ok());
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_texture(target.value());
+        return image.value();
+    };
+
+    auto draw_motion = [](RenderDevice& device, render::TextureId target, render::MeshId mesh) {
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 0.0F, 3.2F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+        scene.ambient = {0.2F, 0.2F, 0.25F};
+        scene.post.motion_blur = 1.0F;
+        scene.post.motion_blur_max = 0.25F;
+        scene.lights = {{.type = render::LightType::Directional,
+                         .color = {1.0F, 0.95F, 0.9F},
+                         .direction = {-0.5F, -0.3F, -0.8F}}};
+        REQUIRE(device.begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+        const std::array<float, 16> identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        CHECK(device
+                  .draw_mesh(mesh, identity,
+                             {.albedo = {0.9F, 0.6F, 0.3F, 1.0F},
+                              .roughness = 0.5F,
+                              .cull = render::CullMode::Disabled})
+                  .ok());
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target);
+        REQUIRE(image.ok());
+        return image.value();
+    };
+
+    auto place_one = [](RenderDevice& device, render::Particles3DId system, float x) {
+        ParticleProcess3D process;
+        process.emission_shape = EmissionShape::Point;
+        process.emission_shape_offset = {x, 0.0F, 0.0F};
+        process.direction = {1.0F, 0.0F, 0.0F};
+        process.spread = 0.0F;
+        process.gravity = {0.0F, 0.0F, 0.0F};
+        set_range(process, ParticleParam::InitialVelocity, 0.0F, 0.0F);
+        set_range(process, ParticleParam::Scale, 1.0F, 1.0F);
+        ParticleStep3D step;
+        step.delta = 0.01F;
+        step.lifetime = 1.0F;
+        step.system_phase = 1.0F;
+        step.prev_system_phase = 0.0F;
+        step.emitting = true;
+        step.clear = true;
+        REQUIRE(device.process_particles_3d(system, process, std::span(&step, 1)).ok());
+    };
+
     const auto software = render::create_software_device();
     const Image expected = draw_particles(*software, 128);
     const CopyPassGuard guard(true);
+    bool tested_any = false;
+    bool saw_d3d12 = false;
     for (auto& device : slash::test::hardware_devices()) {
         CAPTURE(render::backend_name(device->backend()));
         const bool opengl = device->backend() == render::Backend::OpenGl ||
@@ -1019,6 +1118,35 @@ TEST_CASE("3D particle meshes through the copy-pass path match the software devi
         if (opengl) {
             continue;
         }
+        if (device->backend() == render::Backend::D3D12) {
+            saw_d3d12 = true;
+            CHECK(device->gpu_skinning());
+        }
+        tested_any = true;
+
+        const std::vector<Vertex3D> strip_source = card(0.6F);
+        {
+            auto system = device->create_particles_3d(1);
+            REQUIRE(system.ok());
+            auto mesh = device->create_mesh(strip_source, {});
+            REQUIRE(mesh.ok());
+            const Image original = draw_single(*device, mesh.value());
+            ParticleMeshDraw3D draw;
+            draw.box_low = {-5.0F, -5.0F, -5.0F};
+            draw.box_high = {5.0F, 5.0F, 5.0F};
+            {
+                const StageAllocFailGuard fail(true);
+                CHECK_FALSE(
+                    device->fill_particle_mesh(system.value(), mesh.value(), strip_source, draw)
+                        .ok());
+            }
+            CHECK(diff_pixels(draw_single(*device, mesh.value()), original) == 0);
+            REQUIRE(
+                device->fill_particle_mesh(system.value(), mesh.value(), strip_source, draw).ok());
+            device->destroy_mesh(mesh.value());
+            device->destroy_particles_3d(system.value());
+        }
+
         const Image image = draw_particles(*device, 128);
         int differing = 0;
         int worst = 0;
@@ -1036,6 +1164,34 @@ TEST_CASE("3D particle meshes through the copy-pass path match the software devi
         }
         CAPTURE(worst);
         CHECK(differing <= 40);
+
+        constexpr std::uint32_t kBigAmount = 300;
+        {
+            auto big_system = device->create_particles_3d(kBigAmount);
+            REQUIRE(big_system.ok());
+            auto big_mesh = device->create_mesh(
+                std::vector<Vertex3D>(strip_source.size() * kBigAmount, strip_source[0]), {});
+            REQUIRE(big_mesh.ok());
+            const std::vector<Vertex3D> seed(strip_source.size() * kBigAmount, strip_source[0]);
+            REQUIRE(device->update_mesh(big_mesh.value(), seed).ok());
+            const Image original_big = draw_single(*device, big_mesh.value());
+            ParticleMeshDraw3D draw;
+            draw.box_low = {-5.0F, -5.0F, -5.0F};
+            draw.box_high = {5.0F, 5.0F, 5.0F};
+            {
+                const StageAllocFailGuard fail(true);
+                CHECK_FALSE(device
+                                ->fill_particle_mesh(big_system.value(), big_mesh.value(),
+                                                     strip_source, draw)
+                                .ok());
+            }
+            CHECK(diff_pixels(draw_single(*device, big_mesh.value()), original_big) == 0);
+            REQUIRE(
+                device->fill_particle_mesh(big_system.value(), big_mesh.value(), strip_source, draw)
+                    .ok());
+            device->destroy_mesh(big_mesh.value());
+            device->destroy_particles_3d(big_system.value());
+        }
 
         constexpr std::uint32_t kAmount = 16;
         auto system = device->create_particles_3d(kAmount);
@@ -1070,6 +1226,186 @@ TEST_CASE("3D particle meshes through the copy-pass path match the software devi
         device->destroy_texture(target.value());
         device->destroy_mesh(mesh.value());
         device->destroy_particles_3d(system.value());
+
+        {
+            auto one = device->create_particles_3d(1);
+            REQUIRE(one.ok());
+            auto skin_ref_mesh = device->create_mesh(strip_source, {});
+            auto part_ref_mesh = device->create_mesh(strip_source, {});
+            auto seq_mesh = device->create_mesh(strip_source, {});
+            auto skin = device->create_skin({.vertices = strip_source});
+            REQUIRE(skin_ref_mesh.ok());
+            REQUIRE(part_ref_mesh.ok());
+            REQUIRE(seq_mesh.ok());
+            REQUIRE(skin.ok());
+            ParticleMeshDraw3D box_draw;
+            box_draw.box_low = {-5.0F, -5.0F, -5.0F};
+            box_draw.box_high = {5.0F, 5.0F, 5.0F};
+
+            REQUIRE(device
+                        ->skin_mesh(skin_ref_mesh.value(), skin.value(), {}, {}, box_draw.box_low,
+                                    box_draw.box_high)
+                        .ok());
+            const Image skin_only = draw_single(*device, skin_ref_mesh.value());
+
+            REQUIRE(
+                device
+                    ->fill_particle_mesh(one.value(), part_ref_mesh.value(), strip_source, box_draw)
+                    .ok());
+            const Image particle_only = draw_single(*device, part_ref_mesh.value());
+
+            REQUIRE(device
+                        ->skin_mesh(seq_mesh.value(), skin.value(), {}, {}, box_draw.box_low,
+                                    box_draw.box_high)
+                        .ok());
+            REQUIRE(
+                device->fill_particle_mesh(one.value(), seq_mesh.value(), strip_source, box_draw)
+                    .ok());
+            CHECK(diff_pixels(draw_single(*device, seq_mesh.value()), particle_only) == 0);
+
+            REQUIRE(
+                device->fill_particle_mesh(one.value(), seq_mesh.value(), strip_source, box_draw)
+                    .ok());
+            REQUIRE(device
+                        ->skin_mesh(seq_mesh.value(), skin.value(), {}, {}, box_draw.box_low,
+                                    box_draw.box_high)
+                        .ok());
+            CHECK(diff_pixels(draw_single(*device, seq_mesh.value()), skin_only) == 0);
+
+            REQUIRE(device
+                        ->skin_mesh(seq_mesh.value(), skin.value(), {}, {}, box_draw.box_low,
+                                    box_draw.box_high)
+                        .ok());
+            const std::vector<Vertex3D> wrong_source(strip_source.begin(),
+                                                     strip_source.begin() + 3);
+            CHECK_FALSE(
+                device->fill_particle_mesh(one.value(), seq_mesh.value(), wrong_source, box_draw)
+                    .ok());
+            CHECK(diff_pixels(draw_single(*device, seq_mesh.value()), skin_only) == 0);
+
+            {
+                constexpr std::uint32_t kFailAmount = 400;
+                const std::vector<Vertex3D> fail_vertices(strip_source.size() * kFailAmount,
+                                                          strip_source[0]);
+                std::vector<Vertex3D> tiled_vertices;
+                tiled_vertices.reserve(strip_source.size() * kFailAmount);
+                for (std::uint32_t i = 0; i < kFailAmount; ++i) {
+                    tiled_vertices.insert(tiled_vertices.end(), strip_source.begin(),
+                                          strip_source.end());
+                }
+                auto fail_system = device->create_particles_3d(kFailAmount);
+                auto fail_skin = device->create_skin({.vertices = tiled_vertices});
+                auto fail_mesh = device->create_mesh(fail_vertices, {});
+                auto fail_ref = device->create_mesh(fail_vertices, {});
+                REQUIRE(fail_system.ok());
+                REQUIRE(fail_skin.ok());
+                REQUIRE(fail_mesh.ok());
+                REQUIRE(fail_ref.ok());
+                REQUIRE(device
+                            ->skin_mesh(fail_mesh.value(), fail_skin.value(), {}, {},
+                                        box_draw.box_low, box_draw.box_high)
+                            .ok());
+                {
+                    const StageAllocFailGuard fail(true);
+                    CHECK_FALSE(device
+                                    ->fill_particle_mesh(fail_system.value(), fail_mesh.value(),
+                                                         strip_source, box_draw)
+                                    .ok());
+                }
+                const Image fail_skinned = draw_single(*device, fail_mesh.value());
+                REQUIRE(device
+                            ->skin_mesh(fail_ref.value(), fail_skin.value(), {}, {},
+                                        box_draw.box_low, box_draw.box_high)
+                            .ok());
+                const Image fail_skin_only = draw_single(*device, fail_ref.value());
+                CHECK(diff_pixels(fail_skinned, fail_skin_only) == 0);
+                device->destroy_mesh(fail_ref.value());
+                device->destroy_mesh(fail_mesh.value());
+                device->destroy_skin(fail_skin.value());
+                device->destroy_particles_3d(fail_system.value());
+            }
+
+            device->destroy_skin(skin.value());
+            device->destroy_mesh(seq_mesh.value());
+            device->destroy_mesh(part_ref_mesh.value());
+            device->destroy_mesh(skin_ref_mesh.value());
+            device->destroy_particles_3d(one.value());
+        }
+
+        for (const bool forced : {false, true}) {
+            CAPTURE(forced);
+            const CopyPassGuard mode(forced);
+            const std::vector<Vertex3D> quad = card(0.8F);
+            ParticleMeshDraw3D box_draw;
+            box_draw.box_low = {-5.0F, -5.0F, -5.0F};
+            box_draw.box_high = {5.0F, 5.0F, 5.0F};
+
+            auto mover = device->create_particles_3d(1);
+            REQUIRE(mover.ok());
+            place_one(*device, mover.value(), -0.5F);
+            auto live_prev = device->read_particles_3d(mover.value());
+            REQUIRE(live_prev.ok());
+            std::vector<Vertex3D> ref_prev(quad.size());
+            render::particle_mesh_vertices_3d(live_prev.value(), quad, box_draw, ref_prev);
+
+            auto gpu_mesh = device->create_mesh(quad, {});
+            auto ref_mesh = device->create_mesh(ref_prev, {});
+            auto still_mesh = device->create_mesh(quad, {});
+            auto target_gpu =
+                device->create_texture({.width = 64, .height = 64, .render_target = true});
+            auto target_ref =
+                device->create_texture({.width = 64, .height = 64, .render_target = true});
+            auto target_still =
+                device->create_texture({.width = 64, .height = 64, .render_target = true});
+            REQUIRE(gpu_mesh.ok());
+            REQUIRE(ref_mesh.ok());
+            REQUIRE(still_mesh.ok());
+            REQUIRE(target_gpu.ok());
+            REQUIRE(target_ref.ok());
+            REQUIRE(target_still.ok());
+
+            REQUIRE(
+                device->fill_particle_mesh(mover.value(), gpu_mesh.value(), quad, box_draw).ok());
+            place_one(*device, mover.value(), 0.0F);
+            auto live_curr = device->read_particles_3d(mover.value());
+            REQUIRE(live_curr.ok());
+            std::vector<Vertex3D> ref_curr(quad.size());
+            render::particle_mesh_vertices_3d(live_curr.value(), quad, box_draw, ref_curr);
+            REQUIRE(device->update_mesh(still_mesh.value(), ref_curr).ok());
+
+            (void)draw_motion(*device, target_gpu.value(), gpu_mesh.value());
+            (void)draw_motion(*device, target_ref.value(), ref_mesh.value());
+            (void)draw_motion(*device, target_still.value(), still_mesh.value());
+
+            place_one(*device, mover.value(), 0.13F);
+            REQUIRE(
+                device->fill_particle_mesh(mover.value(), gpu_mesh.value(), quad, box_draw).ok());
+            place_one(*device, mover.value(), 0.0F);
+            REQUIRE(
+                device->fill_particle_mesh(mover.value(), gpu_mesh.value(), quad, box_draw).ok());
+            REQUIRE(device->update_mesh(ref_mesh.value(), ref_curr).ok());
+            REQUIRE(device->update_mesh(still_mesh.value(), ref_curr).ok());
+
+            const Image gpu_img = draw_motion(*device, target_gpu.value(), gpu_mesh.value());
+            const Image ref_img = draw_motion(*device, target_ref.value(), ref_mesh.value());
+            const Image still_img = draw_motion(*device, target_still.value(), still_mesh.value());
+            CHECK(diff_pixels(gpu_img, ref_img) <= 6);
+            CHECK(diff_pixels(gpu_img, still_img) > 100);
+
+            device->destroy_texture(target_still.value());
+            device->destroy_texture(target_ref.value());
+            device->destroy_texture(target_gpu.value());
+            device->destroy_mesh(still_mesh.value());
+            device->destroy_mesh(ref_mesh.value());
+            device->destroy_mesh(gpu_mesh.value());
+            device->destroy_particles_3d(mover.value());
+        }
+    }
+    if (!slash::platform::environment_variable("SLASH_EXPECT_GPU").empty()) {
+        CHECK(tested_any);
+    }
+    if (slash::platform::environment_variable("SDL_GPU_DRIVER") == "direct3d12") {
+        CHECK(saw_d3d12);
     }
 }
 #endif

@@ -1098,10 +1098,12 @@ launch rows and the after-launch features above.
   and rounding in whole numbers, and run in compute shaders on Vulkan, Metal, Direct3D 12 and
   WebGPU
 - GPU-driven rendering, after Unity 7's Graphics Kernel (2026-11-17, queued after the field lighting
-  spike): skinning on the GPU (done: skin.hlsl on Vulkan, Metal, Direct3D 12 via copy pass, and
-  WebGPU, its CPU twin elsewhere),
-  3D particle meshes on the GPU (done: particles_mesh_3d.hlsl on Vulkan, Metal, Direct3D 12 via copy
-  pass, and WebGPU),
+  spike): skinning on the GPU (skin.hlsl on Vulkan, Metal, WebGPU, and Direct3D 12 via copy pass
+  so 3D mesh vertex buffers never carry unordered-access usage; Direct3D 12 pending Windows CI
+  verification; its CPU twin elsewhere),
+  3D particle meshes on the GPU (particles_mesh_3d.hlsl on Vulkan, Metal, WebGPU, and Direct3D 12
+  via copy pass for boxed draws, with unboxed draws still placed on the CPU; Direct3D 12 pending
+  Windows CI verification),
   culling in compute with indirect draws (done: mesh_cull.hlsl on Vulkan, Metal, Direct3D 12 and
   WebGPU, its CPU twin on the software device and OpenGL), instanced multi-draws (done: runs of one
   mesh and material drawn as instances of one indirect draw, culled per instance), and a frame
