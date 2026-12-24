@@ -4157,6 +4157,7 @@ private:
         SDL_GPUBuffer* replaced_target = nullptr;
         std::uint32_t bytes = 0;
         bool created_previous_storage = false;
+        bool replaced_target_storage = false;
         bool swaps = false;
         bool copy_pass = false;
     };
@@ -4736,12 +4737,14 @@ private:
                 target_storage = found.previous_storage;
             }
         }
-        if (!copy_pass && !target_storage) {
-            write.replaced_target = make_mesh_vertices(write.bytes, true);
+        if (found.moved || (!copy_pass && !target_storage)) {
+            const bool storage_write = !copy_pass;
+            write.replaced_target = make_mesh_vertices(write.bytes, storage_write);
             if (write.replaced_target == nullptr) {
                 release_prepared_write(write);
                 return sdl_error("making room for a mesh's vertices failed");
             }
+            write.replaced_target_storage = storage_write;
             write.target = write.replaced_target;
         }
         return write;
@@ -4771,7 +4774,7 @@ private:
         if (write.replaced_target != nullptr) {
             SDL_ReleaseGPUBuffer(device_, found.vertices);
             found.vertices = write.replaced_target;
-            found.storage = true;
+            found.storage = write.replaced_target_storage;
         }
         found.version = ++mesh_versions_;
     }
