@@ -78,8 +78,8 @@ alike); `src/particle_layout_3d.cpp` lays out the words they read. On Direct3D 1
 writes into a storage-only staging buffer and copies into the vertex buffer via a copy pass so
 these 3D mesh vertex buffers never carry unordered-access usage (the separate 2D particle vertex
 buffer still requests compute writes). Particle draws without a valid visibility box still place
-vertices on the CPU via `update_mesh`. Direct3D 12 runtime validation remains provisional until
-the Windows CI checks pass on the runner.
+vertices on the CPU via `update_mesh`, and the Direct3D 12 copy-pass path is verified in Windows
+CI.
 `render::process_particles_3d` and `particle_mesh_vertices_3d` (`engine/render/src/particles3d.cpp`,
 built with `-ffp-contract=off`) are their CPU twin, which the software and OpenGL devices run, and
 `tests/test_particle_compute_3d.cpp` holds every device to it; a change to one goes in both, and

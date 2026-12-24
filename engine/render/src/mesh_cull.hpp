@@ -15,7 +15,10 @@ namespace slash::render::detail {
 
 inline constexpr std::uint32_t kCullThreads = 64;
 inline constexpr std::uint32_t kCullRecordWords = 24;
+inline constexpr std::uint32_t kCullPassWords = 20;
+inline constexpr std::uint32_t kCullRunWords = 3;
 inline constexpr std::uint32_t kCullArgsWords = 5;
+inline constexpr std::uint32_t kCullPassShadow = 1;
 inline constexpr std::uint32_t kInstanceFloat4s = 14;
 inline constexpr float kCullMargin = 1.0F / 64.0F;
 
@@ -33,24 +36,30 @@ static_assert(sizeof(InstanceBaseUniforms) == 16);
 struct CullRun {
     std::uint32_t first = 0;
     std::uint32_t count = 0;
+    std::uint32_t pass = 0;
 };
 
 template <typename Same>
-[[nodiscard]] std::vector<CullRun> cull_runs(std::span<const std::size_t> order, const Same& same) {
+[[nodiscard]] std::vector<CullRun> cull_runs(std::span<const std::size_t> order, const Same& same,
+                                             std::uint32_t pass = 0) {
     std::vector<CullRun> runs;
     for (std::size_t place = 0; place < order.size(); ++place) {
         if (runs.empty() || !same(order[place - 1], order[place])) {
-            runs.push_back({.first = static_cast<std::uint32_t>(place), .count = 0});
+            runs.push_back({.first = static_cast<std::uint32_t>(place), .count = 0, .pass = pass});
         }
         ++runs.back().count;
     }
     return runs;
 }
 
-void push_cull_record(std::vector<std::uint32_t>& words, const Mat4& view_projection,
-                      const Mat4& transform, const Bounds& bounds, IndexRange range, bool keep);
+void push_cull_record(std::vector<std::uint32_t>& words, const Mat4& transform,
+                      const Bounds& bounds, IndexRange range, bool keep);
 
-[[nodiscard]] bool box_in_view(const Mat4& clip, const Float3& low, const Float3& high);
+void push_cull_pass(std::vector<std::uint32_t>& words, const Mat4& view_projection, bool shadow,
+                    std::uint32_t caster_mask = 0xFFFFFFFFU);
+
+[[nodiscard]] bool box_in_view(const Mat4& clip, const Float3& low, const Float3& high,
+                               bool shadow = false);
 
 void push_cull_runs(std::vector<std::uint32_t>& words, std::span<const CullRun> runs,
                     std::span<const std::size_t> order);
@@ -58,17 +67,18 @@ void push_cull_runs(std::vector<std::uint32_t>& words, std::span<const CullRun> 
 [[nodiscard]] constexpr std::uint32_t cull_flags_at(std::uint32_t runs) {
     return runs * kCullArgsWords;
 }
-[[nodiscard]] constexpr std::uint32_t cull_list_at(std::uint32_t draws, std::uint32_t runs) {
-    return cull_flags_at(runs) + draws;
+[[nodiscard]] constexpr std::uint32_t cull_list_at(std::uint32_t draws, std::uint32_t passes,
+                                                   std::uint32_t runs) {
+    return cull_flags_at(runs) + (draws * passes);
 }
-[[nodiscard]] constexpr std::uint32_t cull_output_words(std::uint32_t draws, std::uint32_t runs,
-                                                        std::uint32_t places) {
-    return cull_list_at(draws, runs) + places;
+[[nodiscard]] constexpr std::uint32_t cull_output_words(std::uint32_t draws, std::uint32_t passes,
+                                                        std::uint32_t runs, std::uint32_t places) {
+    return cull_list_at(draws, passes, runs) + places;
 }
 
 [[nodiscard]] std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> words,
-                                                     std::uint32_t draws, std::uint32_t runs,
-                                                     bool keep = false);
+                                                     std::uint32_t draws, std::uint32_t passes,
+                                                     std::uint32_t runs, bool keep = false);
 
 void push_instance(std::vector<MeshInstanceUniforms>& instances, const Mat4& transform,
                    const Material3D& material, const Mat4& previous);

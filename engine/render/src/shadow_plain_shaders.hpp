@@ -32,30 +32,23 @@ mediump mat4 spvWorkaroundRowMajorMP(mediump mat4 wrap) { return wrap; }
 void main()
 {
     vec3 _197 = ((vec4(input_position, 1.0) * spvWorkaroundRowMajor(_32.model)) * spvWorkaroundRowMajor(_41.view)).xyz;
-    vec3 _313;
+    vec3 _299;
     if (_41.pass_options.y != 0.0)
     {
-        _313 = _197 + (_197 * (_41.pass_options.x / max(length(_197), 9.9999999747524270787835121154785e-07)));
+        _299 = _197 + (_197 * (_41.pass_options.x / max(length(_197), 9.9999999747524270787835121154785e-07)));
     }
     else
     {
-        _313 = _197 + (_197 * (_41.pass_options.x / max(dot(_197, _197), 9.9999999600419720025001879548654e-13)));
+        _299 = _197 + (_197 * (_41.pass_options.x / max(dot(_197, _197), 9.9999999600419720025001879548654e-13)));
     }
-    vec4 _232 = vec4(_313, 1.0) * spvWorkaroundRowMajor(_41.projection);
-    vec4 _314;
+    vec4 _263 = vec4(_299, 1.0) * spvWorkaroundRowMajor(_41.projection);
     if (_41.pass_options.z != 0.0)
     {
-        vec4 _312 = _232;
-        _312.z = min(_232.z, _232.w * 0.99989998340606689453125);
-        _314 = _312;
-    }
-    else
-    {
-        _314 = _232;
+        _263.z = min(_263.z, _263.w * 0.99989998340606689453125);
     }
     v_uv = (input_uv * _32.uv1.xy) + _32.uv1.zw;
     v_color = input_color;
-    gl_Position = _314;
+    gl_Position = _263;
     gl_Position.z = 2.0 * gl_Position.z - gl_Position.w;
 }
 
@@ -82,20 +75,20 @@ in highp vec4 v_color;
 
 void main()
 {
-    highp vec4 _107 = texture(albedo_texture, v_uv);
+    highp vec4 _100 = texture(albedo_texture, v_uv);
     if ((_32.options.x & 4u) != 0u)
     {
-        highp float _117 = _32.albedo.w * _107.w;
-        highp float _153;
+        highp float _117 = _32.albedo.w * _100.w;
+        highp float _151;
         if ((_32.options.x & 2u) != 0u)
         {
-            _153 = _117 * v_color.w;
+            _151 = _117 * v_color.w;
         }
         else
         {
-            _153 = _117;
+            _151 = _117;
         }
-        if (_153 < uintBitsToFloat(_32.options.y))
+        if (_151 < uintBitsToFloat(_32.options.y))
         {
             discard;
         }
@@ -120,12 +113,43 @@ cbuffer LightView : register(b0, space1) {
     float4 pass_options;
 };
 
+#ifdef INSTANCED
+cbuffer InstanceBase : register(b1, space1) {
+    uint4 instance_base;
+};
+#if defined(SLASH_MSL)
+ByteAddressBuffer instance_data : register(t2, space0);
+ByteAddressBuffer instance_draws : register(t3, space0);
+#elif defined(SLASH_WGSL)
+ByteAddressBuffer instance_data : register(t6, space0);
+ByteAddressBuffer instance_draws : register(t7, space0);
+#else
+ByteAddressBuffer instance_data : register(t0, space0);
+ByteAddressBuffer instance_draws : register(t1, space0);
+#endif
+static float4x4 model;
+static float4 uv1;
+
+uint load_draw_index(uint word) {
+    return instance_draws.Load(word * 4u);
+}
+
+float4 load_instance_vec4(uint index) {
+    return asfloat(instance_data.Load4(index * 16u));
+}
+
+float4x4 instance_matrix(uint at) {
+    return transpose(float4x4(load_instance_vec4(at), load_instance_vec4(at + 1u),
+                              load_instance_vec4(at + 2u), load_instance_vec4(at + 3u)));
+}
+#else
 cbuffer Instance : register(b1, space1) {
     float4x4 model;
     float4x4 normal_model;
     float4 uv1;
     float4 lightmap_uv;
 };
+#endif
 
 struct VertexInput {
     float3 position : TEXCOORD0;
@@ -158,7 +182,14 @@ struct VertexOutput {
 };
 #endif
 
+#ifdef INSTANCED
+VertexOutput vs_main(VertexInput input, uint instance : SV_InstanceID) {
+    uint at = load_draw_index(instance_base.x + instance) * 14u;
+    model = instance_matrix(at);
+    uv1 = load_instance_vec4(at + 8u);
+#else
 VertexOutput vs_main(VertexInput input) {
+#endif
     VertexOutput output;
 #ifdef GAME_VERTEX
     GameVertex moved = game_vertex(input.position, input.normal, input.tangent, input.uv,

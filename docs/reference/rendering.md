@@ -927,28 +927,34 @@ when they don't. `scene3d::Renderer::pick_lods` picks each draw's LOD
 draw the camera's LODs and reflection probes pick their own. `examples/mesh-lods` draws boulders
 near and far.
 
-The camera's mesh draws are culled by the view on the GPU and drawn as instances, as Unity's
-GPU-driven pipeline does: draws next to each other in the camera's order that share a mesh, a
-material and their pipelines form a run (`cull_runs` in `src/mesh_cull.hpp`), each device writes a
-record a draw (`push_cull_record`: the view projection times its transform, its box and its
-indices), the runs and the order (`push_cull_runs`) and each draw's Instance (`push_instance`), then
-`shaders/mesh_cull.hlsl` tests each draw in a thread (counts.w 0) and lists each run's draws in view
-in a thread of its own (counts.w 1), writing the run's indexed indirect arguments with as many
-instances as draws in view, which the camera's passes draw with `shaders/mesh_instanced.hlsl` and
-`mesh_motion_instanced.hlsl` (`mesh.hlsl` with `INSTANCED`: `InstanceBase` says where its run's list
-starts) on the GPU device and WebGPU (`cull_meshes`, `prepare_cull` and `encode_cull`).
-`box_in_view` and `detail::cull_meshes` are its CPU twin, which the software device and OpenGL skip
-draws by (`Stats::meshes_culled` counts them, leaving out shadows-only draws; the GPU
-devices cull in compute and report 0). Shadow
-passes are never culled on the GPU or drawn as instances: the CPU leaves out the casters outside
-each pass (`shadow_pass_draws` in `src/shadow.cpp`). A draw with a game shader is never culled (an
-inside-out box), since `vertex()` moves its corners, and draws alone with its own stages. Opaque
-draws go in this order (`mesh_draw_order`: by depth in `kMeshDepthLayers` slices of the far plane,
-then mesh, then LOD, then nearest first), so a mesh's copies sit next to each other.
+The camera's and shadow maps' mesh draws are culled on the GPU and drawn as instances, as Unity's
+GPU-driven pipeline does: draws next to each other in a pass's order that share a mesh, a
+material and their pipelines form a run (`cull_runs` in `src/mesh_cull.hpp`), each device writes
+one draw-record table (`push_cull_record`: the model transform, local box and index range), a pass
+table (`push_cull_pass`: each pass's view projection and `kCullPassShadow` flag covering the camera
+and every directional cascade, spot light and omnidirectional shadow face), the runs with their pass
+indices and draw order (`push_cull_runs`), and each draw's Instance (`push_instance`). One dispatch
+of `shaders/mesh_cull.hlsl` (backed by raw `ByteAddressBuffer` / `RWByteAddressBuffer` views for
+Direct3D 12 compatibility) tests each `(pass, draw)` pair in a thread (`counts.w == 0`) — keeping
+the camera's near plane and `1/64` margin while shadow passes follow `shadow_pass_draws` with no near
+plane and no margin — and lists each run's visible draws in a thread of its own (`counts.w == 1`),
+emitting indexed indirect arguments. Camera passes draw with `shaders/mesh_instanced.hlsl` and
+`mesh_motion_instanced.hlsl` (`mesh.hlsl` with `INSTANCED`), and ordinary shadow passes draw with
+`shaders/shadow_instanced.hlsl` (`shadow.hlsl` with `INSTANCED`, where `InstanceBase` gives the
+run's list offset) on the GPU device and WebGPU (`cull_meshes`, `prepare_cull` and `encode_cull`).
+Opaque non-scissor shadow draws group by cull mode, mesh and index range regardless of albedo color
+so differently colored copies share one indirect draw; alpha-scissor and alpha-hash shadow draws
+also group by albedo texture and surface uniforms. Custom spatial shaders and clustered meshes stay
+on their direct shadow draw paths (and a draw with a game shader or cluster job keeps an inside-out
+box so `vertex()` displacement is never culled). `box_in_view` and `detail::cull_meshes` are the
+CPU twin, which the software device and OpenGL skip draws by (`Stats::meshes_culled` counts camera
+culls, leaving out shadows-only draws; the GPU devices cull in compute and report 0). Opaque
+camera draws go in this order (`mesh_draw_order`: by depth in `kMeshDepthLayers` slices of the far
+plane, then mesh, then LOD, then nearest first), so a mesh's copies sit next to each other.
 `RenderDevice::gpu_culling()` says a device culls on the GPU (the GPU device on every backend and
-the WebGPU device); `tests/test_mesh_cull.cpp` holds every device to the software device and, on
-those, gives a mesh a box out of view (`fill_particle_mesh`, and `skin_mesh` where `gpu_skinning()`)
-to show the GPU chose.
+the WebGPU device); `tests/test_mesh_cull.cpp` holds every device to the software device for both
+camera and multi-pass shadow culling and, on those, gives a mesh a box out of view
+(`fill_particle_mesh`, and `skin_mesh` where `gpu_skinning()`) to show the GPU chose.
 
 Occlusion culling is a raycast culler (`slash/scene3d/occlusion.hpp`,
 `src/occlusion.cpp`). `Occluder3D`'s quad, box, sphere,

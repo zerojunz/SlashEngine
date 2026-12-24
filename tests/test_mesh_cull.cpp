@@ -7,6 +7,9 @@
 #include "slash/render/image.hpp"
 #include "slash/render/mesh.hpp"
 #include "slash/render/particles3d.hpp"
+#ifndef __EMSCRIPTEN__
+#include "slash/shader_compiler/shader_compiler.hpp"
+#endif
 
 #include <doctest/doctest.h>
 
@@ -154,17 +157,77 @@ TEST_CASE("a box turned inside out is never culled") {
     CHECK(render::detail::box_in_view(far_away, {-1, 1, -1}, {1, -1, 1}));
 }
 
+std::vector<Vertex3D> cube() {
+    struct Face {
+        std::array<float, 3> normal;
+        std::array<float, 3> right;
+        std::array<float, 3> up;
+    };
+    constexpr std::array<Face, 6> kFaces{{
+        {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},
+        {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}},
+        {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}},
+        {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
+        {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}},
+        {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
+    }};
+    std::vector<Vertex3D> out;
+    for (const Face& face : kFaces) {
+        for (const auto& [sx, sy] : std::array<std::array<float, 2>, 4>{
+                 {{-0.5F, -0.5F}, {0.5F, -0.5F}, {-0.5F, 0.5F}, {0.5F, 0.5F}}}) {
+            out.push_back(
+                {.position = {(face.normal[0] * 0.5F) + (face.right[0] * sx) + (face.up[0] * sy),
+                              (face.normal[1] * 0.5F) + (face.right[1] * sx) + (face.up[1] * sy),
+                              (face.normal[2] * 0.5F) + (face.right[2] * sx) + (face.up[2] * sy)},
+                 .normal = face.normal,
+                 .tangent = {face.right[0], face.right[1], face.right[2], 1.0F},
+                 .uv = {sx + 0.5F, 0.5F - sy},
+                 .rgba = {255, 255, 255, 255}});
+        }
+    }
+    return out;
+}
+
+std::vector<std::uint32_t> cube_indices() {
+    std::vector<std::uint32_t> out;
+    for (std::uint32_t face = 0; face < 6; ++face) {
+        const std::uint32_t b = face * 4;
+        for (const std::uint32_t idx : {b + 0, b + 2, b + 1, b + 1, b + 2, b + 3}) {
+            out.push_back(idx);
+        }
+    }
+    return out;
+}
+
+Mat4 floor_transform() {
+    return {12, 0, 0, 0, 0, 0, -12, 0, 0, 1, 0, 0, 0, 0, 0, 1};
+}
+
+Mat4 scale_translate(float sx, float sy, float sz, float x, float y, float z) {
+    return {sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, x, y, z, 1};
+}
+
+std::vector<std::uint8_t> cutout_pixels() {
+    std::vector<std::uint8_t> out(4 * 4 * 4, 255);
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            const bool hole = (x == 1 || x == 2) && (y == 1 || y == 2);
+            out.at(((static_cast<std::size_t>(y) * 4) + static_cast<std::size_t>(x)) * 4 + 3) =
+                hole ? 0 : 255;
+        }
+    }
+    return out;
+}
+
 TEST_CASE(
-    "a draw's record is its clip matrix, its box and its indices; kept draws turn inside out") {
+    "a draw's record is its model matrix, its box and its indices; kept draws turn inside out") {
     std::vector<std::uint32_t> records;
     const Mat4 transform = translation(1.0F, 2.0F, 3.0F);
-    render::detail::push_cull_record(records, view_projection(), transform,
-                                     {.low = {-1, -2, -3}, .high = {4, 5, 6}},
+    render::detail::push_cull_record(records, transform, {.low = {-1, -2, -3}, .high = {4, 5, 6}},
                                      {.first = 12, .count = 36}, false);
     REQUIRE(records.size() == render::detail::kCullRecordWords);
-    const Mat4 clip = render::multiply(view_projection(), transform);
     for (std::size_t k = 0; k < 16; ++k) {
-        CHECK(records.at(k) == word(clip.at(k)));
+        CHECK(records.at(k) == word(transform.at(k)));
     }
     CHECK(records.at(16) == word(-1.0F));
     CHECK(records.at(18) == word(-3.0F));
@@ -173,8 +236,7 @@ TEST_CASE(
     CHECK(records.at(22) == 12);
     CHECK(records.at(23) == 36);
 
-    render::detail::push_cull_record(records, view_projection(), transform,
-                                     {.low = {-1, -2, -3}, .high = {4, 5, 6}},
+    render::detail::push_cull_record(records, transform, {.low = {-1, -2, -3}, .high = {4, 5, 6}},
                                      {.first = 0, .count = 6}, true);
     REQUIRE(records.size() == 2 * render::detail::kCullRecordWords);
     CHECK(records.at(24 + 16) == word(1.0F));
@@ -184,14 +246,15 @@ TEST_CASE(
 TEST_CASE("culling lists each run's draws in view and gives it as many instances") {
     std::vector<std::uint32_t> records;
     const render::detail::Bounds unit{.low = {-0.5F, -0.5F, -0.5F}, .high = {0.5F, 0.5F, 0.5F}};
-    render::detail::push_cull_record(records, view_projection(), translation(0, 0, 0), unit,
-                                     {.first = 6, .count = 30}, false);
-    render::detail::push_cull_record(records, view_projection(), translation(9, 0, 0), unit,
+    render::detail::push_cull_record(records, translation(0, 0, 0), unit, {.first = 6, .count = 30},
+                                     false);
+    render::detail::push_cull_record(records, translation(9, 0, 0), unit,
                                      {.first = 36, .count = 12}, false);
-    render::detail::push_cull_record(records, view_projection(), translation(9, 0, 0), unit,
-                                     {.first = 6, .count = 30}, false);
-    render::detail::push_cull_record(records, view_projection(), translation(0, 9, 0), unit,
-                                     {.first = 6, .count = 30}, true);
+    render::detail::push_cull_record(records, translation(9, 0, 0), unit, {.first = 6, .count = 30},
+                                     false);
+    render::detail::push_cull_record(records, translation(0, 9, 0), unit, {.first = 6, .count = 30},
+                                     true);
+    render::detail::push_cull_pass(records, view_projection(), false);
     const std::vector<std::size_t> order{3, 2, 0, 1};
     const std::vector<render::detail::CullRun> runs = render::detail::cull_runs(
         std::span<const std::size_t>(order),
@@ -199,24 +262,156 @@ TEST_CASE("culling lists each run's draws in view and gives it as many instances
     REQUIRE(runs.size() == 2);
     CHECK(runs[0].first == 0);
     CHECK(runs[0].count == 3);
+    CHECK(runs[0].pass == 0);
     CHECK(runs[1].first == 3);
     CHECK(runs[1].count == 1);
     render::detail::push_cull_runs(records, runs, order);
-    const std::vector<std::uint32_t> out = render::detail::cull_meshes(records, 4, 2);
-    REQUIRE(out.size() == render::detail::cull_output_words(4, 2, 4));
+    const std::vector<std::uint32_t> out = render::detail::cull_meshes(records, 4, 1, 2);
+    REQUIRE(out.size() == render::detail::cull_output_words(4, 1, 2, 4));
     CHECK(std::vector<std::uint32_t>(out.begin(), out.begin() + 10) ==
           std::vector<std::uint32_t>{30, 2, 6, 0, 0, 12, 0, 36, 0, 0});
     CHECK(std::vector<std::uint32_t>(out.begin() + 10, out.begin() + 14) ==
           std::vector<std::uint32_t>{1, 0, 0, 1});
-    CHECK(out.at(render::detail::cull_list_at(4, 2)) == 3);
-    CHECK(out.at(render::detail::cull_list_at(4, 2) + 1) == 0);
-    const std::vector<std::uint32_t> kept = render::detail::cull_meshes(records, 4, 2, true);
+    CHECK(out.at(render::detail::cull_list_at(4, 1, 2)) == 3);
+    CHECK(out.at(render::detail::cull_list_at(4, 1, 2) + 1) == 0);
+    const std::vector<std::uint32_t> kept = render::detail::cull_meshes(records, 4, 1, 2, true);
     CHECK(kept.at(1) == 3);
     CHECK(kept.at(6) == 1);
-    CHECK(kept.at(render::detail::cull_list_at(4, 2) + 1) == 2);
+    CHECK(kept.at(render::detail::cull_list_at(4, 1, 2) + 1) == 2);
     CHECK(render::detail::cull_runs(std::span<const std::size_t>(), [](auto, auto) {
               return true;
           }).empty());
+}
+
+TEST_CASE("multi-pass culling applies camera margin and near plane while shadow passes omit both") {
+    const float edge = 4.0F * std::numbers::inv_sqrt3_v<float>;
+    const render::detail::Bounds unit{.low = {-0.5F, -0.5F, -0.5F}, .high = {0.5F, 0.5F, 0.5F}};
+    const Mat4 vp = view_projection();
+    CHECK(render::detail::box_in_view(vp, {edge + 0.02F, -0.5F, 0.0F}, {edge + 1.0F, 0.5F, 0.0F},
+                                      false));
+    CHECK_FALSE(render::detail::box_in_view(vp, {edge + 0.02F, -0.5F, 0.0F},
+                                            {edge + 1.0F, 0.5F, 0.0F}, true));
+    const Mat4 behind_near = render::multiply(vp, translation(0.0F, 0.0F, 3.95F));
+    CHECK_FALSE(render::detail::box_in_view(behind_near, {-0.01F, -0.01F, -0.01F},
+                                            {0.01F, 0.01F, 0.01F}, false));
+    CHECK(render::detail::box_in_view(behind_near, {-0.01F, -0.01F, -0.01F}, {0.01F, 0.01F, 0.01F},
+                                      true));
+    const Mat4 past_far = render::multiply(vp, translation(0.0F, 0.0F, -120.0F));
+    CHECK(render::detail::box_in_view(past_far, {-0.5F, -0.5F, -0.5F}, {0.5F, 0.5F, 0.5F}, false));
+    CHECK_FALSE(
+        render::detail::box_in_view(past_far, {-0.5F, -0.5F, -0.5F}, {0.5F, 0.5F, 0.5F}, true));
+    const Mat4 far_away = render::multiply(vp, translation(80.0F, 0.0F, 0.0F));
+    CHECK(render::detail::box_in_view(far_away, {1.0F, 1.0F, 1.0F}, {-1.0F, -1.0F, -1.0F}, true));
+
+    std::vector<std::uint32_t> records;
+    render::detail::push_cull_record(
+        records, translation(0.0F, 0.0F, 3.95F),
+        {.low = {-0.01F, -0.01F, -0.01F}, .high = {0.01F, 0.01F, 0.01F}}, {.first = 0, .count = 6},
+        false);
+    render::detail::push_cull_record(records, translation(edge + 0.5F, 0.0F, 0.0F),
+                                     {.low = {-0.48F, -0.5F, 0.0F}, .high = {0.5F, 0.5F, 0.0F}},
+                                     {.first = 6, .count = 12}, false);
+    render::detail::push_cull_record(records, translation(0.0F, 0.0F, 0.0F), unit,
+                                     {.first = 12, .count = 18}, false);
+    render::detail::push_cull_pass(records, vp, false);
+    render::detail::push_cull_pass(records, vp, true);
+    const std::vector<std::size_t> order{0, 1, 2, 0, 1, 2};
+    const std::vector<render::detail::CullRun> runs{
+        {.first = 0, .count = 3, .pass = 0},
+        {.first = 3, .count = 3, .pass = 1},
+        {.first = 6, .count = 0, .pass = 1},
+    };
+    render::detail::push_cull_runs(records, runs, order);
+    const std::vector<std::uint32_t> out = render::detail::cull_meshes(records, 3, 2, 3);
+    REQUIRE(out.size() == render::detail::cull_output_words(3, 2, 3, 6));
+    const std::uint32_t flags = render::detail::cull_flags_at(3);
+    CHECK(out.at(flags + 0) == 0);
+    CHECK(out.at(flags + 1) == 1);
+    CHECK(out.at(flags + 2) == 1);
+    CHECK(out.at(flags + 3) == 1);
+    CHECK(out.at(flags + 4) == 0);
+    CHECK(out.at(flags + 5) == 1);
+    CHECK(out.at(1) == 2);
+    CHECK(out.at(6) == 2);
+    CHECK(out.at(10) == 0);
+    CHECK(out.at(11) == 0);
+    const std::uint32_t list = render::detail::cull_list_at(3, 2, 3);
+    CHECK(out.at(list + 0) == 1);
+    CHECK(out.at(list + 1) == 2);
+    CHECK(out.at(list + 3) == 0);
+    CHECK(out.at(list + 4) == 2);
+}
+
+TEST_CASE("multi-pass shadow culling matches shadow_pass_draws across directional spot and omni") {
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 4.0F, 8.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 50.0F);
+    render::Light3D dir;
+    dir.type = render::LightType::Directional;
+    dir.direction = {0.3F, -1.0F, -0.2F};
+    dir.shadow = true;
+    dir.shadow_mode = render::DirectionalShadowMode::Parallel4Splits;
+    render::Light3D spot;
+    spot.type = render::LightType::Spot;
+    spot.position = {-2.0F, 5.0F, 2.0F};
+    spot.direction = {0.2F, -1.0F, -0.2F};
+    spot.range = 12.0F;
+    spot.spot_angle = 40.0F;
+    spot.shadow = true;
+    render::Light3D omni;
+    omni.type = render::LightType::Omni;
+    omni.position = {3.0F, 3.0F, 0.0F};
+    omni.range = 8.0F;
+    omni.shadow = true;
+    scene.lights = {dir, spot, omni};
+    const render::detail::ShadowPlan plan = render::detail::plan_shadows(scene, 1024);
+    REQUIRE(plan.passes.size() >= 11);
+
+    const render::detail::Bounds unit{.low = {-0.5F, -0.5F, -0.5F}, .high = {0.5F, 0.5F, 0.5F}};
+    std::vector<render::detail::MeshDraw> draws;
+    for (const Float3& at :
+         {Float3{0, 1, 0}, Float3{-2, 1, 1}, Float3{3, 1, 0}, Float3{100, 1, 0}, Float3{0, 1, -25},
+          Float3{0, 200, 0}, Float3{-4, 1, -4}, Float3{2, 0.5F, 2}}) {
+        render::detail::MeshDraw draw;
+        draw.transform = translation(at[0], at[1], at[2]);
+        draws.push_back(draw);
+    }
+    std::vector<std::uint32_t> records;
+    for (const render::detail::MeshDraw& draw : draws) {
+        render::detail::push_cull_record(records, draw.transform, unit, {.first = 0, .count = 36},
+                                         false);
+    }
+    render::detail::push_cull_pass(records, render::multiply(scene.projection, scene.camera),
+                                   false);
+    for (const render::detail::ShadowPass& pass : plan.passes) {
+        render::detail::push_cull_pass(
+            records, render::multiply(pass.uniforms.projection, pass.uniforms.view), true,
+            pass.caster_mask);
+    }
+    const auto num_draws = static_cast<std::uint32_t>(draws.size());
+    const auto num_passes = static_cast<std::uint32_t>(1 + plan.passes.size());
+    std::vector<std::size_t> order;
+    std::vector<render::detail::CullRun> runs;
+    for (std::uint32_t p = 0; p < num_passes; ++p) {
+        const auto first = static_cast<std::uint32_t>(order.size());
+        for (std::uint32_t i = 0; i < num_draws; ++i) {
+            order.push_back(i);
+        }
+        runs.push_back({.first = first, .count = num_draws, .pass = p});
+    }
+    render::detail::push_cull_runs(records, runs, order);
+    const std::vector<std::uint32_t> out = render::detail::cull_meshes(
+        records, num_draws, num_passes, static_cast<std::uint32_t>(runs.size()));
+    const std::uint32_t flags =
+        render::detail::cull_flags_at(static_cast<std::uint32_t>(runs.size()));
+    for (std::size_t s = 0; s < plan.passes.size(); ++s) {
+        const std::uint32_t p = static_cast<std::uint32_t>(1 + s);
+        for (std::uint32_t i = 0; i < num_draws; ++i) {
+            const bool gpu = out.at(flags + (p * num_draws) + i) != 0;
+            const bool cpu = render::detail::shadow_pass_draws(plan.passes[s], draws[i], unit);
+            CHECK(gpu == cpu);
+        }
+    }
 }
 
 TEST_CASE("an Instance is fourteen float4s, as mesh_instanced.hlsl reads them") {
@@ -446,3 +641,281 @@ TEST_CASE("every device draws a run of one mesh's instances as the software devi
         device->destroy_mesh(mesh.value());
     }
 }
+
+TEST_CASE(
+    "every device draws cascaded spot omni and instanced shadows as the software device does") {
+    const std::vector<Vertex3D> cube_verts = cube();
+    const std::vector<std::uint32_t> cube_tris = cube_indices();
+    const std::vector<Vertex3D> quad_verts = square();
+    const std::vector<std::uint8_t> hole_tex = cutout_pixels();
+
+    const auto render_scene = [&](RenderDevice& device, const render::Scene3D& scene,
+                                  bool include_casters) {
+        auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
+        REQUIRE(target.ok());
+        auto cube_mesh = device.create_mesh(cube_verts, cube_tris);
+        auto quad_mesh = device.create_mesh(quad_verts, kSquareIndices);
+        auto cutout = device.create_texture(
+            {.width = 4, .height = 4, .filter = render::Filter::Nearest}, hole_tex);
+        REQUIRE(cube_mesh.ok());
+        REQUIRE(quad_mesh.ok());
+        REQUIRE(cutout.ok());
+        REQUIRE(
+            device.begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device
+                  .draw_mesh(quad_mesh.value(), floor_transform(),
+                             {.albedo = {0.8F, 0.8F, 0.8F, 1.0F}, .roughness = 0.8F}, 1,
+                             render::ShadowCasting::Off)
+                  .ok());
+        if (include_casters) {
+            for (int i = 0; i < 6; ++i) {
+                const float x = -2.5F + (static_cast<float>(i) * 1.0F);
+                const float z = (i % 2 == 0) ? -1.0F : 0.8F;
+                CHECK(device
+                          .draw_mesh(cube_mesh.value(),
+                                     scale_translate(0.55F, 1.2F, 0.55F, x, 0.6F, z),
+                                     {.albedo = {0.2F + (0.12F * static_cast<float>(i)), 0.35F,
+                                                 0.7F - (0.08F * static_cast<float>(i)), 1.0F},
+                                      .roughness = 0.6F})
+                          .ok());
+            }
+            CHECK(device
+                      .draw_mesh(cube_mesh.value(), translation(150.0F, 1.0F, 0.0F),
+                                 {.albedo = {0.9F, 0.1F, 0.1F, 1.0F}})
+                      .ok());
+            CHECK(device
+                      .draw_mesh(quad_mesh.value(),
+                                 scale_translate(1.4F, 1.4F, 1.0F, -1.2F, 1.1F, 2.0F),
+                                 {.albedo = {0.9F, 0.9F, 0.2F, 1.0F},
+                                  .albedo_texture = {.texture = cutout.value(), .repeat = false},
+                                  .transparency = render::Transparency::AlphaScissor,
+                                  .alpha_scissor_threshold = 0.5F,
+                                  .cull = render::CullMode::Disabled},
+                                 1, render::ShadowCasting::DoubleSided)
+                      .ok());
+            CHECK(device
+                      .draw_mesh(cube_mesh.value(),
+                                 scale_translate(0.8F, 1.0F, 0.8F, 1.4F, 0.8F, 1.8F),
+                                 {.albedo = {0.4F, 0.9F, 0.4F, 1.0F},
+                                  .transparency = render::Transparency::AlphaHash,
+                                  .alpha_hash_scale = 1.0F},
+                                 1, render::ShadowCasting::On)
+                      .ok());
+            CHECK(device
+                      .draw_mesh(cube_mesh.value(),
+                                 scale_translate(0.7F, 1.4F, 0.7F, 0.0F, 0.7F, 2.2F),
+                                 {.albedo = {1.0F, 0.0F, 1.0F, 1.0F}}, 1,
+                                 render::ShadowCasting::ShadowsOnly)
+                      .ok());
+        }
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_texture(cutout.value());
+        device.destroy_mesh(quad_mesh.value());
+        device.destroy_mesh(cube_mesh.value());
+        device.destroy_texture(target.value());
+        return image.value();
+    };
+
+    render::Scene3D directional;
+    directional.camera =
+        render::look_at({0.0F, 4.5F, 6.5F}, {0.0F, 0.4F, 0.5F}, {0.0F, 1.0F, 0.0F});
+    directional.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+    directional.ambient = {0.15F, 0.15F, 0.15F};
+    directional.shadows.directional_quality = render::ShadowQuality::Hard;
+    directional.shadows.positional_quality = render::ShadowQuality::Hard;
+    render::Light3D dir;
+    dir.type = render::LightType::Directional;
+    dir.color = {1.0F, 0.98F, 0.95F};
+    dir.energy = 1.4F;
+    dir.direction = {-0.4F, -1.0F, -0.35F};
+    dir.shadow = true;
+    dir.shadow_mode = render::DirectionalShadowMode::Parallel4Splits;
+    directional.lights = {dir};
+
+    render::Scene3D positional = directional;
+    render::Light3D spot;
+    spot.type = render::LightType::Spot;
+    spot.color = {1.0F, 0.9F, 0.8F};
+    spot.energy = 2.0F;
+    spot.position = {-2.2F, 4.2F, 2.2F};
+    spot.direction = {0.35F, -1.0F, -0.3F};
+    spot.range = 14.0F;
+    spot.spot_angle = 48.0F;
+    spot.shadow = true;
+    render::Light3D omni;
+    omni.type = render::LightType::Omni;
+    omni.color = {0.8F, 0.9F, 1.0F};
+    omni.energy = 1.6F;
+    omni.position = {2.4F, 3.2F, 1.8F};
+    omni.range = 12.0F;
+    omni.shadow = true;
+    positional.lights = {spot, omni};
+
+    render::Scene3D empty_pass = directional;
+
+    std::optional<Image> expected_dir;
+    std::optional<Image> expected_pos;
+    std::optional<Image> expected_empty;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image dir_img = render_scene(*device, directional, true);
+        const Image pos_img = render_scene(*device, positional, true);
+        const Image empty_img = render_scene(*device, empty_pass, false);
+        if (!expected_dir) {
+            expected_dir = dir_img;
+            expected_pos = pos_img;
+            expected_empty = empty_img;
+            CHECK(differing(dir_img, empty_img) > 100);
+            CHECK(differing(pos_img, empty_img) > 100);
+        } else {
+            CHECK(differing(dir_img, *expected_dir) <= 64);
+            CHECK(differing(pos_img, *expected_pos) <= 64);
+            CHECK(differing(empty_img, *expected_empty) <= 16);
+        }
+    }
+}
+
+TEST_CASE("every device keeps shadow casters behind the light near plane") {
+    const std::vector<Vertex3D> cube_verts = cube();
+    const std::vector<std::uint32_t> cube_tris = cube_indices();
+    const std::vector<Vertex3D> quad_verts = square();
+    const auto render_near = [&](RenderDevice& device, bool cast_near) {
+        auto target = device.create_texture({.width = 48, .height = 48, .render_target = true});
+        auto cube_mesh = device.create_mesh(cube_verts, cube_tris);
+        auto quad_mesh = device.create_mesh(quad_verts, kSquareIndices);
+        REQUIRE(target.ok());
+        REQUIRE(cube_mesh.ok());
+        REQUIRE(quad_mesh.ok());
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 5.0F, 5.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+        scene.ambient = {0.15F, 0.15F, 0.15F};
+        scene.shadows.directional_quality = render::ShadowQuality::Hard;
+        render::Light3D dir;
+        dir.type = render::LightType::Directional;
+        dir.color = {1.0F, 1.0F, 1.0F};
+        dir.energy = 1.5F;
+        dir.direction = {0.0F, -1.0F, 0.0F};
+        dir.shadow = true;
+        dir.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+        dir.shadow_max_distance = 12.0F;
+        scene.lights = {dir};
+        REQUIRE(
+            device.begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device
+                  .draw_mesh(quad_mesh.value(), floor_transform(),
+                             {.albedo = {0.9F, 0.9F, 0.9F, 1.0F}, .roughness = 0.9F}, 1,
+                             render::ShadowCasting::Off)
+                  .ok());
+        if (cast_near) {
+            CHECK(device
+                      .draw_mesh(cube_mesh.value(),
+                                 scale_translate(1.5F, 0.6F, 1.5F, 0.0F, 10.5F, 0.0F),
+                                 {.albedo = {0.5F, 0.5F, 0.5F, 1.0F}})
+                      .ok());
+        }
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_mesh(quad_mesh.value());
+        device.destroy_mesh(cube_mesh.value());
+        device.destroy_texture(target.value());
+        return image.value();
+    };
+    std::optional<Image> expected;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image with = render_near(*device, true);
+        const Image without = render_near(*device, false);
+        CHECK(differing(with, without) > 20);
+        if (!expected) {
+            expected = with;
+        } else {
+            CHECK(differing(with, *expected) <= 24);
+        }
+    }
+}
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("every device draws custom spatial shader shadows alongside instanced shadow runs") {
+    render::ShaderSource source;
+    source.code = R"(
+void fragment() {
+    ALBEDO = float3(0.9, 0.5, 0.2);
+    ALPHA = UV.x > 0.35 && UV.x < 0.65 ? 0.0 : 1.0;
+    ALPHA_SCISSOR_THRESHOLD = 0.5;
+}
+)";
+    source.type = render::ShaderType::Spatial;
+    auto compiled = slash::shader_compiler::compile(source);
+    REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
+    const std::vector<Vertex3D> cube_verts = cube();
+    const std::vector<std::uint32_t> cube_tris = cube_indices();
+    const std::vector<Vertex3D> quad_verts = square();
+    std::optional<Image> expected;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto shader = device->create_shader(compiled.value());
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto cube_mesh = device->create_mesh(cube_verts, cube_tris);
+        auto quad_mesh = device->create_mesh(quad_verts, kSquareIndices);
+        REQUIRE(shader.ok());
+        REQUIRE(target.ok());
+        REQUIRE(cube_mesh.ok());
+        REQUIRE(quad_mesh.ok());
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 4.0F, 5.5F}, {0.0F, 0.3F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+        scene.ambient = {0.15F, 0.15F, 0.15F};
+        scene.shadows.directional_quality = render::ShadowQuality::Hard;
+        render::Light3D dir;
+        dir.type = render::LightType::Directional;
+        dir.color = {1.0F, 1.0F, 1.0F};
+        dir.energy = 1.4F;
+        dir.direction = {0.0F, -1.0F, -0.3F};
+        dir.shadow = true;
+        dir.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+        scene.lights = {dir};
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device
+                  ->draw_mesh(quad_mesh.value(), floor_transform(),
+                              {.albedo = {0.85F, 0.85F, 0.85F, 1.0F}, .roughness = 0.85F}, 1,
+                              render::ShadowCasting::Off)
+                  .ok());
+        render::Material3D custom;
+        custom.shader = shader.value();
+        custom.transparency = render::Transparency::AlphaScissor;
+        custom.alpha_scissor_threshold = 0.5F;
+        custom.cull = render::CullMode::Disabled;
+        CHECK(device
+                  ->draw_mesh(quad_mesh.value(),
+                              scale_translate(1.5F, 1.5F, 1.0F, -1.0F, 1.0F, 0.5F), custom, 1,
+                              render::ShadowCasting::DoubleSided)
+                  .ok());
+        CHECK(device
+                  ->draw_mesh(cube_mesh.value(),
+                              scale_translate(0.7F, 1.0F, 0.7F, 1.2F, 0.5F, 0.2F),
+                              {.albedo = {0.3F, 0.6F, 0.9F, 1.0F}})
+                  .ok());
+        REQUIRE(device->end_frame().ok());
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        if (!expected) {
+            expected = image.value();
+            CHECK(lit(*expected) > 200);
+        } else {
+            CHECK(differing(image.value(), *expected) <= 48);
+        }
+        device->destroy_mesh(quad_mesh.value());
+        device->destroy_mesh(cube_mesh.value());
+        device->destroy_texture(target.value());
+        device->destroy_shader(shader.value());
+    }
+}
+#endif
