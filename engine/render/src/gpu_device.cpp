@@ -6959,7 +6959,10 @@ private:
                 run_cluster_cull_pass2(commands, *hzb, depth_, camera.view_projection);
             }
             SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &color, 1, &depth);
-            if (sky_draws(scene)) {
+            const auto draw_sky_pass = [&](SDL_GPURenderPass* to) {
+                if (!sky_draws(scene)) {
+                    return;
+                }
                 const SDL_GPUTextureFormat format = world_format(scene, frame_format_);
                 const SkyUniforms sky = sky_uniforms(
                     scene, scene_width_, scene_height_,
@@ -6967,24 +6970,43 @@ private:
                 SDL_PushGPUFragmentUniformData(commands, 0, &sky,
                                                static_cast<std::uint32_t>(sizeof(sky)));
                 const SDL_GPUTextureSamplerBinding texture = binding(sky_texture(scene.sky), true);
-                SDL_BindGPUGraphicsPipeline(pass, sky_pipeline(format, sky_variant(sky)));
-                SDL_BindGPUFragmentSamplers(pass, 0, &texture, 1);
-                SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+                SDL_BindGPUGraphicsPipeline(to, sky_pipeline(format, sky_variant(sky)));
+                SDL_BindGPUFragmentSamplers(to, 0, &texture, 1);
+                SDL_DrawGPUPrimitives(to, 3, 1, 0, 0);
                 if (fog != nullptr) {
                     const FogSkyUniforms seen = fog_sky_uniforms(*lights);
                     SDL_PushGPUFragmentUniformData(commands, 0, &seen,
                                                    static_cast<std::uint32_t>(sizeof(seen)));
-                    SDL_BindGPUGraphicsPipeline(pass, fog_sky_pipeline(format));
-                    SDL_BindGPUFragmentStorageBuffers(pass, 0, &fog->fog, 1);
-                    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+                    SDL_BindGPUGraphicsPipeline(to, fog_sky_pipeline(format));
+                    SDL_BindGPUFragmentStorageBuffers(to, 0, &fog->fog, 1);
+                    SDL_DrawGPUPrimitives(to, 3, 1, 0, 0);
                 }
+            };
+            const bool forward_sky = scene.method == RenderMethod::ForwardPlus && sky_draws(scene);
+            if (!forward_sky) {
+                draw_sky_pass(pass);
             }
+            SDL_GPUDepthStencilTargetInfo kept = depth;
+            kept.load_op = SDL_GPU_LOADOP_LOAD;
+            kept.store_op = SDL_GPU_STOREOP_STORE;
+            kept.cycle = false;
             if (plan == nullptr) {
+                if (forward_sky && !effect) {
+                    draw_sky_pass(pass);
+                }
                 SDL_EndGPURenderPass(pass);
                 if (effect) {
+                    draw_effects(commands, scene, EffectCallback::PreOpaque);
+                    draw_effects(commands, scene, EffectCallback::PostOpaque);
+                    if (forward_sky) {
+                        color.load_op = SDL_GPU_LOADOP_LOAD;
+                        color.cycle = false;
+                        pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
+                        draw_sky_pass(pass);
+                        SDL_EndGPURenderPass(pass);
+                    }
                     for (const EffectCallback point :
-                         {EffectCallback::PreOpaque, EffectCallback::PostOpaque,
-                          EffectCallback::PostSky, EffectCallback::PreTransparent,
+                         {EffectCallback::PostSky, EffectCallback::PreTransparent,
                           EffectCallback::PostTransparent}) {
                         draw_effects(commands, scene, point);
                     }
@@ -6993,14 +7015,17 @@ private:
             }
             bind_storage(pass);
             if (!subsurface && !effect && !blending && !need_hzb_split) {
-                draw_batches(pass, Draws::All);
+                if (forward_sky) {
+                    draw_batches(pass, Draws::Opaque);
+                    draw_sky_pass(pass);
+                    bind_storage(pass);
+                    draw_batches(pass, Draws::Blended);
+                } else {
+                    draw_batches(pass, Draws::All);
+                }
                 SDL_EndGPURenderPass(pass);
                 return;
             }
-            SDL_GPUDepthStencilTargetInfo kept = depth;
-            kept.load_op = SDL_GPU_LOADOP_LOAD;
-            kept.store_op = SDL_GPU_STOREOP_STORE;
-            kept.cycle = false;
             if (effect && !effects_at(scene, EffectCallback::PreOpaque).empty()) {
                 SDL_EndGPURenderPass(pass);
                 draw_effects(commands, scene, EffectCallback::PreOpaque);
@@ -7042,17 +7067,38 @@ private:
                 });
             }
             if (effect) {
-                for (const EffectCallback point :
-                     {EffectCallback::PostOpaque, EffectCallback::PostSky,
-                      EffectCallback::PreTransparent}) {
-                    draw_effects(commands, scene, point);
-                }
+                draw_effects(commands, scene, EffectCallback::PostOpaque);
             }
             color.load_op = SDL_GPU_LOADOP_LOAD;
             color.cycle = false;
             kept.store_op = effect ? SDL_GPU_STOREOP_STORE : depth_store;
-            pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
-            bind_storage(pass);
+            const bool post_sky_effects =
+                effect && (!effects_at(scene, EffectCallback::PostSky).empty() ||
+                           !effects_at(scene, EffectCallback::PreTransparent).empty());
+            if (forward_sky) {
+                if (post_sky_effects) {
+                    SDL_GPUDepthStencilTargetInfo sky_depth = kept;
+                    sky_depth.store_op = SDL_GPU_STOREOP_STORE;
+                    pass = SDL_BeginGPURenderPass(commands, &color, 1, &sky_depth);
+                    draw_sky_pass(pass);
+                    SDL_EndGPURenderPass(pass);
+                    draw_effects(commands, scene, EffectCallback::PostSky);
+                    draw_effects(commands, scene, EffectCallback::PreTransparent);
+                    pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
+                    bind_storage(pass);
+                } else {
+                    pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
+                    draw_sky_pass(pass);
+                    bind_storage(pass);
+                }
+            } else {
+                if (effect) {
+                    draw_effects(commands, scene, EffectCallback::PostSky);
+                    draw_effects(commands, scene, EffectCallback::PreTransparent);
+                }
+                pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
+                bind_storage(pass);
+            }
             draw_batches(pass, Draws::Blended);
             SDL_EndGPURenderPass(pass);
             if (effect) {
@@ -9407,6 +9453,9 @@ private:
             info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
             info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
             info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+            info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_EQUAL;
+            info.depth_stencil_state.enable_depth_test = true;
+            info.depth_stencil_state.enable_depth_write = false;
             info.target_info.color_target_descriptions = &color;
             info.target_info.num_color_targets = 1;
             info.target_info.has_depth_stencil_target = true;
@@ -10761,6 +10810,9 @@ private:
         info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
         info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
         info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_EQUAL;
+        info.depth_stencil_state.enable_depth_test = true;
+        info.depth_stencil_state.enable_depth_write = false;
         info.target_info.color_target_descriptions = &color;
         info.target_info.num_color_targets = 1;
         info.target_info.has_depth_stencil_target = true;

@@ -4157,22 +4157,25 @@ An effect's fields:
 | `name` | | Unique in the file |
 | `material` | | A `.material.json` file with `"shader_type": "compositor"` |
 | `material_params` | `{}` | Its params' values over the material's |
-| `effect_callback_type` | `"post_transparent"` | Where it draws: `pre_opaque` over the sky before the opaque meshes; `post_opaque`, `post_sky` and `pre_transparent`, in that order, after the opaque meshes and subsurface scattering; `post_transparent` after the blended meshes, before TAA, FSR and post-processing |
+| `effect_callback_type` | `"post_transparent"` | Where it draws: `pre_opaque` before the opaque meshes and sky; `post_opaque` after the opaque meshes and subsurface scattering and before the sky; `post_sky` and `pre_transparent`, in that order, after the sky; `post_transparent` after the blended meshes, before TAA, FSR and post-processing |
 | `needs_normal_roughness` | `false` | Draws the prepass, so `normal_roughness_texture` reads the meshes' normals and roughness |
 | `enabled` | `true` | Whether it draws |
 | `code` | `""` | A C++ callback the game's code registers with `scene3d::add_compositor_code(name, fn)` (`slash/scene3d/pipeline.hpp`) in its `SLASH_GAME_MODULE` function: run each frame before the effect draws, with the world and the effect to change (its params, `enabled` and the rest) |
 
 `passes` turns off what the environment and project.json would draw, by name: `ssao`, `ssr`,
 `glow`, `adjustments`, `subsurface`, `volumetric_fog`, `sdfgi`, `dof`, `auto_exposure`, `taa`,
-`decals`, `fog` and `mesh_blend`. `true`, or leaving one out, leaves it to them. The renderer reads
-the file before it gathers decals and fog volumes and keeps TAA's previous transforms, so with
-`decals`, `volumetric_fog` or `taa` off it gathers no decals or fog volumes and keeps no previous
-transforms for TAA (FSR 2, frame generation and motion blur still keep them); decal problems, such
-as a missing texture or an atlas overflow, aren't reported while `decals` is off, nor fog volume
-problems while `volumetric_fog` is.
+`decals`, `fog`, `mesh_blend`, `shadows`, `sky`, `probes`, `ray_tracing`, `motion_blur` and
+`scaling`. `true`, or leaving one out, leaves it to them. The renderer reads the file before it
+gathers sky data, lights' shadows, decals, fog volumes, ray tracing, motion blur, scaling and
+reflection probes and keeps TAA's or motion blur's previous transforms, so with `shadows`, `sky`,
+`probes`, `ray_tracing`, `motion_blur`, `scaling`, `decals`, `volumetric_fog` or `taa` off that
+work is skipped (other enabled passes still keep previous transforms when needed); decal problems,
+such as a missing texture or an atlas overflow, aren't reported while `decals` is off, nor fog
+volume problems while `volumetric_fog` is, nor sky texture problems while `sky` is (unless
+`Environment3D` radiance still reads the sky).
 `apply_pipeline_passes` then runs again after the project's settings as the final say for every
-pass. Reflection probes' captures are copied from the frame before that, so they leave out decals a
-pipeline turns off too.
+pass. Reflection probes' captures are copied from the frame before that, so they leave out decals,
+shadows, sky, volumetric fog and ray tracing a pipeline turns off too.
 
 In a compositor shader's `fragment()`:
 
