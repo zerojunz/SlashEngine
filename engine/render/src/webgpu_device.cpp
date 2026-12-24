@@ -1847,6 +1847,7 @@ public:
             return flushed;
         }
         found.bounds = {.low = draw.box_low, .high = draw.box_high};
+        mark_mesh_instances_dirty(mesh);
         return {};
     }
 
@@ -2129,13 +2130,16 @@ public:
             return checked.error();
         }
         const auto count = static_cast<std::uint32_t>(desc.transforms.size());
-        const std::uint32_t base = persistent_slots_.allocate(count);
+        const std::optional<std::uint32_t> base = persistent_slots_.allocate(count);
+        if (!base) {
+            return instance_slots_overflow();
+        }
         sync_persistent_cpu_size();
         const auto id = static_cast<MeshInstanceId>(next_instance_++);
         PersistentInstance inst;
         inst.mesh = desc.mesh;
         inst.material = desc.material;
-        inst.slot_base = base;
+        inst.slot_base = *base;
         inst.slot_count = count;
         inst.layers = desc.layers;
         inst.shadows = desc.shadows;
@@ -2173,8 +2177,12 @@ public:
         const auto count = static_cast<std::uint32_t>(desc.transforms.size());
         PersistentInstance& inst = it->second;
         if (count != inst.slot_count) {
-            persistent_slots_.free(inst.slot_base, inst.slot_count);
-            inst.slot_base = persistent_slots_.allocate(count);
+            const std::optional<std::uint32_t> next_base =
+                persistent_slots_.reallocate(inst.slot_base, inst.slot_count, count);
+            if (!next_base) {
+                return instance_slots_overflow();
+            }
+            inst.slot_base = *next_base;
             inst.slot_count = count;
             sync_persistent_cpu_size();
         }
@@ -2682,6 +2690,7 @@ public:
             found.moved = true;
         }
         found.bounds = {.low = low, .high = high};
+        mark_mesh_instances_dirty(mesh);
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.mesh == mesh; });
         SkinJob job{.mesh = mesh,
                     .skin = skin,
@@ -6560,13 +6569,14 @@ private:
             at.passes.push_back(uniforms_.add(uniforms));
         }
         at.draws.reserve(mesh_draws_.size());
-        for (const MeshDraw& draw : mesh_draws_) {
+        for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+            const MeshDraw& draw = mesh_draws_[i];
             MeshInstanceUniforms instance =
                 mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
             instance.model = transposed(instance.model);
             instance.normal_model = transposed(instance.normal_model);
             instance.previous_model = transposed(instance.previous_model);
-            at.draws.emplace_back(uniforms_.add(instance), uniforms_.add(surface_uniforms(draw)));
+            at.draws.emplace_back(uniforms_.add(instance), uniforms_.add(surface_uniforms_for(i)));
             std::uint32_t game = 0;
             if (draw.material.shader != ShaderId::None) {
                 SpatialUniforms uniforms =
@@ -7675,6 +7685,7 @@ private:
                 storage.watch->slot = nullptr;
                 storage.watch.reset();
             }
+            invalidate_buffer_bind_groups(storage.buffer);
             retire_buffer(storage.buffer);
             storage.buffer = candidate;
             storage.capacity = size;
@@ -7718,6 +7729,7 @@ private:
         if (!next) {
             return next.error();
         }
+        invalidate_buffer_bind_groups(storage.buffer);
         retire_buffer(storage.buffer);
         storage.buffer = next.value();
         storage.capacity = size;

@@ -594,6 +594,10 @@ public:
             SDL_SubmitGPUCommandBuffer(frame_commands_);
         }
         SDL_WaitForGPUIdle(device_);
+        if (scene_read_fence_ != nullptr) {
+            SDL_ReleaseGPUFence(device_, scene_read_fence_);
+            scene_read_fence_ = nullptr;
+        }
         rays_.reset();
         release_ray_shadows();
         release_pending();
@@ -2019,6 +2023,7 @@ public:
         }
         commit_mesh_write(found, write);
         found.bounds = {.low = draw.box_low, .high = draw.box_high};
+        mark_mesh_instances_dirty(mesh);
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.mesh == mesh; });
         clear_idle_skin_poses();
         return {};
@@ -2390,13 +2395,16 @@ public:
             return checked.error();
         }
         const auto count = static_cast<std::uint32_t>(desc.transforms.size());
-        const std::uint32_t base = persistent_slots_.allocate(count);
+        const std::optional<std::uint32_t> base = persistent_slots_.allocate(count);
+        if (!base) {
+            return instance_slots_overflow();
+        }
         sync_persistent_cpu_size();
         const auto id = static_cast<MeshInstanceId>(next_instance_++);
         PersistentInstance inst;
         inst.mesh = desc.mesh;
         inst.material = desc.material;
-        inst.slot_base = base;
+        inst.slot_base = *base;
         inst.slot_count = count;
         inst.layers = desc.layers;
         inst.shadows = desc.shadows;
@@ -2434,8 +2442,12 @@ public:
         const auto count = static_cast<std::uint32_t>(desc.transforms.size());
         PersistentInstance& inst = it->second;
         if (count != inst.slot_count) {
-            persistent_slots_.free(inst.slot_base, inst.slot_count);
-            inst.slot_base = persistent_slots_.allocate(count);
+            const std::optional<std::uint32_t> next_base =
+                persistent_slots_.reallocate(inst.slot_base, inst.slot_count, count);
+            if (!next_base) {
+                return instance_slots_overflow();
+            }
+            inst.slot_base = *next_base;
             inst.slot_count = count;
             sync_persistent_cpu_size();
         }
@@ -3190,6 +3202,7 @@ public:
             Mesh& found = meshes_.at(live_jobs[i].mesh);
             commit_mesh_write(found, writes[i]);
             found.bounds = live_jobs[i].bounds;
+            mark_mesh_instances_dirty(live_jobs[i].mesh);
         }
         return {};
     }
@@ -3945,7 +3958,7 @@ public:
         Result<void> uploaded = upload_frame(commands);
         if (!uploaded) {
             particle_jobs_.clear();
-            SDL_SubmitGPUCommandBuffer(commands);
+            submit_frame_commands(commands);
             finish_frame();
             return uploaded;
         }
@@ -3968,7 +3981,7 @@ public:
         }
         if (!drawn) {
             particle_jobs_.clear();
-            SDL_SubmitGPUCommandBuffer(commands);
+            submit_frame_commands(commands);
             finish_frame();
             return drawn;
         }
@@ -3982,8 +3995,11 @@ public:
         }
         if (frame_.scene && frame_.scene->capture) {
             Result<void> captured = finish_capture(commands, *frame_.scene->capture);
-            SDL_SubmitGPUCommandBuffer(commands);
+            const bool submitted = submit_frame_commands(commands);
             finish_frame();
+            if (captured && !submitted) {
+                return sdl_error("sending the frame to the GPU failed");
+            }
             return captured;
         }
         if (forward) {
@@ -4067,7 +4083,7 @@ public:
         if (shown) {
             presenting(false);
         }
-        const bool submitted = SDL_SubmitGPUCommandBuffer(commands);
+        const bool submitted = submit_frame_commands(commands);
         if (shown) {
             presenting(true);
         }
@@ -6753,6 +6769,39 @@ private:
         }
         const std::vector<SlotSpan> inst_spans = dirty_instances_.flush(high_water);
         const std::vector<SlotSpan> rec_spans = dirty_records_.flush(high_water);
+        const auto restore_spans = [](DirtySpanTracker& tracker, bool full,
+                                      std::span<const SlotSpan> spans, std::uint32_t limit) {
+            if (full) {
+                tracker.mark(0, limit);
+            } else {
+                for (const SlotSpan& span : spans) {
+                    tracker.mark(span.start, span.count);
+                }
+            }
+        };
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+        Result<void> inst_uploaded = upload_persistent_spans(
+            copy, scene_instances_, std::as_bytes(std::span(scene_instances_cpu_)),
+            static_cast<std::uint32_t>(sizeof(MeshInstanceUniforms)), high_water, inst_spans,
+            std::as_bytes(std::span(scratch_instances)), inst_full);
+        Result<void> rec_uploaded;
+        if (inst_uploaded) {
+            rec_uploaded = upload_persistent_spans(
+                copy, scene_cull_records_, std::as_bytes(std::span(scene_records_cpu_)),
+                static_cast<std::uint32_t>(kCullRecordWords * sizeof(std::uint32_t)), high_water,
+                rec_spans, std::as_bytes(std::span(scratch_records)), rec_full);
+        }
+        if (!inst_uploaded) {
+            restore_spans(dirty_instances_, inst_full, inst_spans, high_water);
+            restore_spans(dirty_records_, rec_full, rec_spans, high_water);
+            SDL_EndGPUCopyPass(copy);
+            return inst_uploaded;
+        }
+        if (!rec_uploaded) {
+            restore_spans(dirty_records_, rec_full, rec_spans, high_water);
+            SDL_EndGPUCopyPass(copy);
+            return rec_uploaded;
+        }
         std::vector<SlotSpan> union_spans = inst_spans;
         union_spans.insert(union_spans.end(), rec_spans.begin(), rec_spans.end());
         std::sort(union_spans.begin(), union_spans.end(),
@@ -6767,20 +6816,10 @@ private:
             }
         }
         stats_.scene_instance_uploads += uploaded_slots;
-        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
-        Result<void> uploaded = upload_persistent_spans(
-            copy, scene_instances_, std::as_bytes(std::span(scene_instances_cpu_)),
-            static_cast<std::uint32_t>(sizeof(MeshInstanceUniforms)), high_water, inst_spans,
-            std::as_bytes(std::span(scratch_instances)), inst_full);
-        if (uploaded) {
-            uploaded = upload_persistent_spans(
-                copy, scene_cull_records_, std::as_bytes(std::span(scene_records_cpu_)),
-                static_cast<std::uint32_t>(kCullRecordWords * sizeof(std::uint32_t)), high_water,
-                rec_spans, std::as_bytes(std::span(scratch_records)), rec_full);
-        }
-        if (uploaded && cull_pipeline_ != nullptr) {
+        Result<void> uploaded;
+        if (cull_pipeline_ != nullptr) {
             uploaded = upload_storage(copy, cull_frame_data_, std::as_bytes(std::span(frame_data)));
-        } else if (uploaded) {
+        } else {
             std::vector<std::uint32_t> all_records;
             all_records.reserve(scene_records_cpu_.size() + scratch_records.size());
             all_records.insert(all_records.end(), scene_records_cpu_.begin(),
@@ -6791,7 +6830,11 @@ private:
             uploaded = upload_storage(copy, cull_outputs_, std::as_bytes(std::span(all)), kOutputs);
         }
         SDL_EndGPUCopyPass(copy);
-        if (!uploaded || cull_pipeline_ == nullptr) {
+        if (!uploaded) {
+            return uploaded;
+        }
+        if (cull_pipeline_ == nullptr) {
+            frame_read_scene_buffers_ = true;
             return uploaded;
         }
         const std::uint64_t output_bytes =
@@ -6801,6 +6844,7 @@ private:
             !room) {
             return room;
         }
+        frame_read_scene_buffers_ = true;
         for (std::uint32_t step = 0; step < 2; ++step) {
             const std::uint32_t groups_x = step == 0 ? cull_groups(draws) : cull_groups(run_count);
             const std::uint32_t groups_y = step == 0 ? pass_count : 1U;
@@ -12073,6 +12117,7 @@ private:
         cluster_scratch_words_ = 0;
         cluster_out_indices_ = 0;
         cluster_cull_ready_ = false;
+        frame_read_scene_buffers_ = false;
         shadow_plan_.reset();
         radiance_prepared_ = false;
         radiance_draws_ = false;
@@ -12097,6 +12142,7 @@ private:
         cluster_scratch_words_ = 0;
         cluster_out_indices_ = 0;
         cluster_cull_ready_ = false;
+        frame_read_scene_buffers_ = false;
         traced_ = false;
         path_traced_ = false;
         shadow_plan_.reset();
@@ -12478,6 +12524,36 @@ private:
         return {};
     }
 
+    Result<void> wait_for_scene_reads() {
+        if (scene_read_fence_ == nullptr) {
+            return {};
+        }
+        const bool finished = SDL_WaitForGPUFences(device_, true, &scene_read_fence_, 1);
+        SDL_ReleaseGPUFence(device_, scene_read_fence_);
+        scene_read_fence_ = nullptr;
+        if (!finished) {
+            return sdl_error("waiting for the GPU failed");
+        }
+        return {};
+    }
+
+    bool submit_frame_commands(SDL_GPUCommandBuffer* commands) {
+        if (!frame_read_scene_buffers_) {
+            return SDL_SubmitGPUCommandBuffer(commands);
+        }
+        frame_read_scene_buffers_ = false;
+        if (scene_read_fence_ != nullptr) {
+            SDL_ReleaseGPUFence(device_, scene_read_fence_);
+            scene_read_fence_ = nullptr;
+        }
+        SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+        if (fence == nullptr) {
+            return false;
+        }
+        scene_read_fence_ = fence;
+        return true;
+    }
+
     Result<void> upload_persistent_spans(SDL_GPUCopyPass* copy, StorageBuffer& storage,
                                          std::span<const std::byte> persistent_bytes,
                                          std::uint32_t stride, std::uint32_t high_water,
@@ -12488,6 +12564,11 @@ private:
         const bool upload_persistent = full_upload ? (persistent_size > 0U) : !dirty_spans.empty();
         if (!upload_persistent && scratch_bytes.empty()) {
             return {};
+        }
+        if (!full_upload) {
+            if (auto waited = wait_for_scene_reads(); !waited) {
+                return waited;
+            }
         }
         auto* mapped =
             static_cast<std::byte*>(SDL_MapGPUTransferBuffer(device_, storage.transfer, true));
@@ -12536,6 +12617,8 @@ private:
     StorageBuffer cull_outputs_;
     StorageBuffer scene_cull_records_;
     StorageBuffer scene_instances_;
+    SDL_GPUFence* scene_read_fence_ = nullptr;
+    bool frame_read_scene_buffers_ = false;
     std::unordered_map<MaterialId, StoredMaterial> materials_;
     std::uint32_t next_material_ = 1;
     std::unordered_map<MeshInstanceId, PersistentInstance> instances_;

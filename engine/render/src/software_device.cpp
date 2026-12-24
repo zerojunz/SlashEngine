@@ -917,12 +917,15 @@ public:
             return checked.error();
         }
         const auto count = static_cast<std::uint32_t>(desc.transforms.size());
-        const std::uint32_t base = persistent_slots_.allocate(count);
+        const std::optional<std::uint32_t> base = persistent_slots_.allocate(count);
+        if (!base) {
+            return detail::instance_slots_overflow();
+        }
         const auto id = static_cast<MeshInstanceId>(next_instance_++);
         PersistentInstance inst;
         inst.mesh = desc.mesh;
         inst.material = desc.material;
-        inst.slot_base = base;
+        inst.slot_base = *base;
         inst.slot_count = count;
         inst.layers = desc.layers;
         inst.shadows = desc.shadows;
@@ -966,8 +969,12 @@ public:
         const auto count = static_cast<std::uint32_t>(desc.transforms.size());
         PersistentInstance& inst = it->second;
         if (count != inst.slot_count) {
-            persistent_slots_.free(inst.slot_base, inst.slot_count);
-            inst.slot_base = persistent_slots_.allocate(count);
+            const std::optional<std::uint32_t> next_base =
+                persistent_slots_.reallocate(inst.slot_base, inst.slot_count, count);
+            if (!next_base) {
+                return detail::instance_slots_overflow();
+            }
+            inst.slot_base = *next_base;
             inst.slot_count = count;
         }
         inst.mesh = desc.mesh;

@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -23,7 +25,7 @@ struct SlotSpan {
 
 class SlotAllocator {
 public:
-    [[nodiscard]] std::uint32_t allocate(std::uint32_t count) {
+    [[nodiscard]] std::optional<std::uint32_t> allocate(std::uint32_t count) {
         if (count == 0U) {
             return 0U;
         }
@@ -40,10 +42,39 @@ public:
                 return start;
             }
         }
+        if (count > std::numeric_limits<std::uint32_t>::max() - high_water_) {
+            return std::nullopt;
+        }
         const std::uint32_t start = high_water_;
         high_water_ += count;
         live_ += count;
         return start;
+    }
+
+    [[nodiscard]] std::optional<std::uint32_t>
+    reallocate(std::uint32_t old_start, std::uint32_t old_count, std::uint32_t count) {
+        if (count == old_count) {
+            return old_start;
+        }
+        const bool might_overflow = count > std::numeric_limits<std::uint32_t>::max() - high_water_;
+        std::vector<SlotSpan> saved_free;
+        std::uint32_t saved_high = 0;
+        std::uint32_t saved_live = 0;
+        if (might_overflow) {
+            saved_free = free_;
+            saved_high = high_water_;
+            saved_live = live_;
+        }
+        free(old_start, old_count);
+        if (const std::optional<std::uint32_t> next = allocate(count); next) {
+            return next;
+        }
+        if (might_overflow) {
+            free_ = std::move(saved_free);
+            high_water_ = saved_high;
+            live_ = saved_live;
+        }
+        return std::nullopt;
     }
 
     void free(std::uint32_t start, std::uint32_t count) {
@@ -148,6 +179,11 @@ private:
                       "no mesh instance " + std::to_string(static_cast<std::uint32_t>(id)));
 }
 
+[[nodiscard]] inline Error instance_slots_overflow() {
+    return make_error(ErrorCode::InvalidArgument,
+                      "persistent instance slots exceed the 32-bit limit");
+}
+
 [[nodiscard]] inline Result<void> check_finite_transform(const Mat4& transform) {
     if (!std::ranges::all_of(transform, [](float value) { return std::isfinite(value); })) {
         return make_error(ErrorCode::InvalidArgument, "a mesh's transform is finite");
@@ -158,6 +194,10 @@ private:
 [[nodiscard]] inline Result<void>
 check_transforms_and_previous(std::span<const Mat4> transforms,
                               std::span<const Mat4> previous_transforms) {
+    if (transforms.size() > std::numeric_limits<std::uint32_t>::max()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "transforms count exceeds the 32-bit instance limit");
+    }
     if (!previous_transforms.empty() && previous_transforms.size() != transforms.size()) {
         return make_error(ErrorCode::InvalidArgument,
                           "previous_transforms must be empty or match transforms' size");
