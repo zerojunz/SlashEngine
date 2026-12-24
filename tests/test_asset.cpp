@@ -3,7 +3,10 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
+#include <cstddef>
 #include <entt/entity/registry.hpp>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -311,4 +314,38 @@ TEST_CASE("a world keeps the assets its modules load from") {
     CHECK(asset::assets_of(registry) == nullptr);
     asset::attach(registry, assets);
     CHECK(asset::assets_of(registry) == &assets);
+}
+
+TEST_CASE("folder_source open validates paths and streams files without escapes") {
+    const std::filesystem::path root = std::filesystem::absolute("slash_test_folder_stream");
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories((root / "audio").string()).ok());
+    REQUIRE(slash::platform::write_file((root / "audio" / "clip.bin").string(), "abcdef").ok());
+    REQUIRE(slash::platform::write_file((root / "secret.bin").string(), "nope").ok());
+
+    auto source = asset::folder_source((root / "audio").string());
+    REQUIRE(source.open);
+
+    auto ok = source.open("clip.bin");
+    REQUIRE(ok.ok());
+    std::array<std::byte, 6> buf{};
+    CHECK(ok.value()->read(buf) == 6);
+    CHECK(std::string_view(reinterpret_cast<const char*>(buf.data()), 6) == "abcdef");
+    ok.value()->close();
+
+    CHECK_FALSE(source.open("../secret.bin").ok());
+    CHECK_FALSE(source.open("./clip.bin").ok());
+    CHECK_FALSE(source.open("/etc/passwd").ok());
+    CHECK_FALSE(source.open("sub\\clip.bin").ok());
+    CHECK_FALSE(source.open("CON.txt").ok());
+
+    asset::Assets assets(source);
+    CHECK(assets.can_open_stream());
+    auto opened = assets.open_stream("clip.bin::stream");
+    REQUIRE(opened.ok());
+    CHECK(opened.value()->size() == 6);
+    opened.value()->close();
+    CHECK_FALSE(assets.open_stream("../secret.bin").ok());
+
+    std::filesystem::remove_all(root);
 }

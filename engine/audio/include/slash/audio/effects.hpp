@@ -3,9 +3,13 @@
 #pragma once
 
 #include "slash/audio/audio.hpp"
+#include "slash/audio/spsc_ring.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -25,6 +29,15 @@ public:
 
     [[nodiscard]] virtual int mix_rate() const = 0;
     [[nodiscard]] virtual Frame* bus_buffer(std::string_view bus, int channel) = 0;
+    [[nodiscard]] virtual Frame* bus_buffer_at(int bus_index, int channel) {
+        (void)bus_index;
+        (void)channel;
+        return nullptr;
+    }
+    [[nodiscard]] virtual int bus_index(std::string_view bus) const {
+        (void)bus;
+        return -1;
+    }
 };
 
 class EffectInstance {
@@ -38,6 +51,7 @@ public:
 
     virtual void process(const Frame* src, Frame* dst, int frames) = 0;
     [[nodiscard]] virtual bool process_silence() const { return false; }
+    virtual void resolve_buses(const MixContext& /*context*/) {}
 };
 
 class SpectrumAnalyzerInstance final : public EffectInstance {
@@ -57,9 +71,16 @@ private:
     float mix_rate_;
     std::vector<float> temporal_fft_;
     int temporal_fft_pos_ = 0;
-    std::vector<Frame> magnitudes_;
+    std::array<std::vector<Frame>, 3> magnitudes_;
+    std::size_t write_slot_ = 2;
+    mutable std::size_t read_slot_ = 0;
+    mutable std::atomic<std::size_t> shared_slot_{std::size_t{1} << 1U};
 };
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 class CaptureInstance final : public EffectInstance {
 public:
     CaptureInstance(float buffer_length_seconds, int mix_rate);
@@ -72,40 +93,117 @@ public:
     void clear_buffer();
     [[nodiscard]] int frames_available() const;
     [[nodiscard]] int buffer_length_frames() const;
-    [[nodiscard]] std::int64_t discarded_frames() const noexcept { return discarded_; }
-    [[nodiscard]] std::int64_t pushed_frames() const noexcept { return pushed_; }
+    [[nodiscard]] std::int64_t discarded_frames() const noexcept {
+        return discarded_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::int64_t pushed_frames() const noexcept {
+        return pushed_.load(std::memory_order_relaxed);
+    }
 
 private:
     [[nodiscard]] int space_left() const;
 
     std::vector<Frame> buffer_;
-    int read_ = 0;
-    int write_ = 0;
-    std::int64_t discarded_ = 0;
-    std::int64_t pushed_ = 0;
+    alignas(64) std::atomic<int> read_{0};
+    alignas(64) std::atomic<int> write_{0};
+    std::atomic<std::int64_t> discarded_{0};
+    std::atomic<std::int64_t> pushed_{0};
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 class RecordInstance final : public EffectInstance {
 public:
     enum class Format : std::uint8_t { Bits8, Bits16 };
+    static constexpr std::size_t kRingFrames = 262144;
+    static constexpr std::size_t kChunkFrames = 512;
 
-    RecordInstance(Format format, int mix_rate) : format_(format), mix_rate_(mix_rate) {}
+    RecordInstance(Format format, int mix_rate) : format_(format), mix_rate_(mix_rate) {
+        static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    }
 
     void process(const Frame* src, Frame* dst, int frames) override;
     [[nodiscard]] bool process_silence() const override { return true; }
 
     void set_recording_active(bool record);
-    [[nodiscard]] bool is_recording_active() const noexcept { return recording_; }
+    [[nodiscard]] bool is_recording_active() const noexcept {
+        return (control_.load(std::memory_order_acquire) & 1U) != 0U;
+    }
     [[nodiscard]] Format format() const noexcept { return format_; }
-    [[nodiscard]] std::span<const Frame> frames() const noexcept { return frames_; }
+    void drain() const;
+    [[nodiscard]] std::size_t ring_available_read() const noexcept;
+    [[nodiscard]] std::uint64_t dropped_frames() const noexcept;
+    [[nodiscard]] std::span<const Frame> frames() const;
     [[nodiscard]] Sound recording() const;
 
 private:
+    friend struct AudioRtTestAccess;
+
+    struct TakeSlot {
+        SpscRing<Frame> ring{kRingFrames};
+        std::atomic<std::uint64_t> dropped{0};
+    };
+
+    template <typename BeforeGuard, typename BeforeValidate, typename OnAdmitted,
+              typename BeforePush>
+    void process_impl(const Frame* src, Frame* dst, int frames, BeforeGuard&& before_guard,
+                      BeforeValidate&& before_validate, OnAdmitted&& on_admitted,
+                      BeforePush&& before_push) noexcept {
+        std::copy_n(src, frames, dst);
+        if (frames <= 0) {
+            return;
+        }
+        const std::uint64_t cur = control_.load(std::memory_order_acquire);
+        if ((cur & 1U) == 0U) {
+            return;
+        }
+        before_guard();
+        producer_guard_.store(cur, std::memory_order_seq_cst);
+        before_validate();
+        const std::uint64_t check = control_.load(std::memory_order_seq_cst);
+        if (check != cur) {
+            producer_guard_.store(0, std::memory_order_release);
+            return;
+        }
+        on_admitted();
+        TakeSlot& slot = slots_[(cur & 2U) != 0U ? 1U : 0U];
+        const auto total = static_cast<std::size_t>(frames);
+        std::size_t offset = 0;
+        while (offset < total) {
+            if (control_.load(std::memory_order_relaxed) != cur) {
+                break;
+            }
+            before_push(offset);
+            const std::size_t chunk = std::min(total - offset, kChunkFrames);
+            const std::size_t pushed = slot.ring.push(std::span<const Frame>(src + offset, chunk));
+            if (pushed < chunk) {
+                const auto missed = static_cast<std::uint64_t>(total - offset - pushed);
+                slot.dropped.fetch_add(missed, std::memory_order_relaxed);
+                break;
+            }
+            offset += chunk;
+        }
+        producer_guard_.store(0, std::memory_order_release);
+    }
+
     Format format_;
     int mix_rate_;
-    bool recording_ = false;
-    std::vector<Frame> frames_;
+    std::atomic<std::uint64_t> control_{0};
+    std::atomic<std::uint64_t> producer_guard_{0};
+    std::uint8_t active_slot_ = 0;
+    mutable std::uint64_t take_dropped_ = 0;
+    mutable bool sealed_ = true;
+    mutable std::array<TakeSlot, 2> slots_{};
+    mutable std::vector<Frame> frames_;
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 [[nodiscard]] std::vector<std::string_view> effect_types();
 

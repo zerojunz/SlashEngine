@@ -49,6 +49,24 @@ int sample(const void* plane, std::ptrdiff_t stride, std::uint32_t x, std::uint3
 
 }
 
+YuvPicture YuvFrame::picture() const noexcept {
+    YuvPicture pic;
+    pic.width = width;
+    pic.height = height;
+    pic.bits = bits;
+    pic.ss_x = ss_x;
+    pic.ss_y = ss_y;
+    pic.monochrome = monochrome;
+    pic.full_range = full_range;
+    pic.matrix = matrix;
+    pic.planes[0] = y.empty() ? nullptr : y.data();
+    pic.planes[1] = u.empty() ? nullptr : u.data();
+    pic.planes[2] = v.empty() ? nullptr : v.data();
+    pic.strides[0] = strides[0];
+    pic.strides[1] = strides[1];
+    return pic;
+}
+
 void to_rgba(const YuvPicture& picture, render::Image& out) {
     out.width = picture.width;
     out.height = picture.height;

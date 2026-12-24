@@ -93,6 +93,9 @@
 #include "volumetric_fog.hpp"
 #include "volumetric_fog_shaders.hpp"
 #include "volumetric_fog_sky_shaders.hpp"
+#include "yuv.hpp"
+#include "yuv_mip_shaders.hpp"
+#include "yuv_to_rgba_shaders.hpp"
 
 #include "slash/core/log.hpp"
 #include "slash/render/denoiser.hpp"
@@ -124,6 +127,7 @@ namespace {
 constexpr SDL_GPUTextureFormat kTextureFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 constexpr SDL_GPUTextureFormat kRadianceFormat = SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM;
 constexpr SDL_GPUTextureFormat kHdrFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+constexpr SDL_GPUTextureFormat kYuvMipScratchFormat = SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;
 constexpr SDL_GPUTextureFormat kLuminanceFormat = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
 constexpr SDL_GPUTextureFormat kNormalFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 constexpr SDL_GPUTextureFormat kMeshBlendSlotFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -278,6 +282,8 @@ constexpr SDL_GPUTextureFormat gpu_format(TextureFormat format, bool srgb = fals
         return SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     case TextureFormat::R8:
         return SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+    case TextureFormat::R16:
+        return SDL_GPU_TEXTUREFORMAT_R16_UNORM;
     case TextureFormat::Rgba8:
         return srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : kTextureFormat;
     }
@@ -897,6 +903,35 @@ public:
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
         release_post_targets();
+        for (SDL_GPUShader* shader : yuv_shaders_) {
+            if (shader != nullptr) {
+                SDL_ReleaseGPUShader(device_, shader);
+            }
+        }
+        for (const auto& [format, pipeline] : yuv_pipelines_) {
+            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+        }
+        for (const YuvPlane& plane : yuv_planes_) {
+            if (plane.texture != nullptr) {
+                SDL_ReleaseGPUTexture(device_, plane.texture);
+            }
+        }
+        for (SDL_GPUShader* shader : yuv_mip_shaders_) {
+            if (shader != nullptr) {
+                SDL_ReleaseGPUShader(device_, shader);
+            }
+        }
+        for (const auto& [format, pipeline] : yuv_mip_pipelines_) {
+            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+        }
+        for (const YuvMipScratch& scratch : yuv_mip_scratch_) {
+            if (scratch.texture != nullptr) {
+                SDL_ReleaseGPUTexture(device_, scratch.texture);
+            }
+        }
+        if (yuv_mip_base_.texture != nullptr) {
+            SDL_ReleaseGPUTexture(device_, yuv_mip_base_.texture);
+        }
         for (SDL_GPUShader* shader : forward_shaders_) {
             if (shader != nullptr) {
                 SDL_ReleaseGPUShader(device_, shader);
@@ -968,7 +1003,7 @@ public:
             return made;
         }
         for (const TextureFormat format :
-             {TextureFormat::Bc7, TextureFormat::Astc4x4, TextureFormat::R8}) {
+             {TextureFormat::Bc7, TextureFormat::Astc4x4, TextureFormat::R8, TextureFormat::R16}) {
             sampled_.at(static_cast<std::size_t>(format)) =
                 SDL_GPUTextureSupportsFormat(device_, gpu_format(format, false),
                                              SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER);
@@ -977,6 +1012,9 @@ public:
                 SDL_GPUTextureSupportsFormat(device_, gpu_format(format, true),
                                              SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER);
         }
+        yuv_mip_rgba32f_ = SDL_GPUTextureSupportsFormat(
+            device_, kYuvMipScratchFormat, SDL_GPU_TEXTURETYPE_2D,
+            SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
         for (const Filter filter : {Filter::Linear, Filter::Nearest}) {
             for (const bool repeat : {false, true}) {
                 const SamplerKey key{.filter = filter, .repeat = repeat};
@@ -1043,7 +1081,10 @@ public:
             return filled.error();
         }
         const auto id = static_cast<TextureId>(next_texture_++);
-        textures_[id] = Texture{.gpu = gpu.value(), .desc = desc, .stored = stored.format};
+        textures_[id] = Texture{.gpu = gpu.value(),
+                                .desc = desc,
+                                .stored = stored.format,
+                                .renderable = desc.render_target};
         return id;
     }
 
@@ -1088,6 +1129,296 @@ public:
             radiance_.key.reset();
         }
         return upload_region(it->second.gpu, x, y, width, height, texels);
+    }
+
+    struct YuvPlane {
+        SDL_GPUTexture* texture = nullptr;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        TextureFormat format = TextureFormat::R8;
+    };
+
+    struct YuvMipScratch {
+        SDL_GPUTexture* texture = nullptr;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
+    };
+
+    Result<void> convert_yuv_to_rgba(const YuvUpload& yuv, TextureId target) override {
+        return convert_yuv_impl(yuv, target, true, std::nullopt);
+    }
+
+    Result<void> convert_yuv_to_sampled(const YuvUpload& yuv, TextureId target,
+                                        std::optional<MipMode> mip_mode) override {
+        return convert_yuv_impl(yuv, target, false, mip_mode);
+    }
+
+    Result<void> convert_yuv_impl(const YuvUpload& yuv, TextureId target,
+                                  bool require_render_target, std::optional<MipMode> mip_mode) {
+        const std::string_view op =
+            require_render_target ? "convert_yuv_to_rgba" : "convert_yuv_to_sampled";
+        if (in_frame_) {
+            return frame_in_progress(op);
+        }
+        const auto it = textures_.find(target);
+        if (it == textures_.end()) {
+            return unknown_texture(target);
+        }
+        const TextureDesc& target_desc = it->second.desc;
+        if (auto checked = check_yuv_upload(yuv, target_desc, target, require_render_target);
+            !checked) {
+            return checked;
+        }
+        const TextureFormat plane_format = yuv.bits > 8 ? TextureFormat::R16 : TextureFormat::R8;
+        const std::uint32_t target_levels = effective_mip_levels(target_desc);
+        if (!supports(plane_format) || (target_levels > 1U && !yuv_mip_rgba32f_)) {
+            auto payload =
+                yuv_to_sampled_cpu_chain(yuv, target_desc, require_render_target, mip_mode);
+            if (!payload) {
+                return payload.error();
+            }
+            return update_texture(target, payload.value());
+        }
+        const MipMode resolved_mode = resolve_yuv_mip_mode(target_desc, mip_mode);
+        const SDL_GPUTextureFormat target_gpu_format =
+            gpu_format(target_desc.format, target_desc.srgb);
+        if (!it->second.renderable) {
+            if (!SDL_GPUTextureSupportsFormat(device_, target_gpu_format, SDL_GPU_TEXTURETYPE_2D,
+                                              SDL_GPU_TEXTUREUSAGE_SAMPLER |
+                                                  SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "target texture format does not support GPU YUV rendering");
+            }
+            SDL_GPUTextureCreateInfo info{};
+            info.type = SDL_GPU_TEXTURETYPE_2D;
+            info.format = target_gpu_format;
+            info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+            info.width = target_desc.width;
+            info.height = target_desc.height;
+            info.layer_count_or_depth = 1;
+            info.num_levels = target_levels;
+            SDL_GPUTexture* replacement = SDL_CreateGPUTexture(device_, &info);
+            if (replacement == nullptr) {
+                return sdl_error("creating a renderable video texture failed");
+            }
+            SDL_ReleaseGPUTexture(device_, it->second.gpu);
+            it->second.gpu = replacement;
+            it->second.renderable = true;
+        }
+        if (auto ready = ensure_yuv_pipeline(
+                target_levels > 1U ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : target_gpu_format);
+            !ready) {
+            return ready.error();
+        }
+        if (target_levels > 1U) {
+            if (auto ready = ensure_yuv_mip_pipeline(kYuvMipScratchFormat); !ready) {
+                return ready.error();
+            }
+            if (auto ready = ensure_yuv_mip_pipeline(target_gpu_format); !ready) {
+                return ready.error();
+            }
+            if (auto ready =
+                    ensure_yuv_mip_scratch(yuv_mip_base_, target_desc.width, target_desc.height,
+                                           SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+                !ready) {
+                return ready.error();
+            }
+            const auto [mip1_w, mip1_h] = mip_size(target_desc.width, target_desc.height, 1U);
+            if (auto ready = ensure_yuv_mip_scratch(yuv_mip_scratch_[0], mip1_w, mip1_h,
+                                                    kYuvMipScratchFormat);
+                !ready) {
+                return ready.error();
+            }
+            if (target_levels > 2U) {
+                const auto [mip2_w, mip2_h] = mip_size(target_desc.width, target_desc.height, 2U);
+                if (auto ready = ensure_yuv_mip_scratch(yuv_mip_scratch_[1], mip2_w, mip2_h,
+                                                        kYuvMipScratchFormat);
+                    !ready) {
+                    return ready.error();
+                }
+            }
+        }
+        const YuvPlaneSize chroma = yuv_chroma_size(yuv);
+        const std::size_t plane_count = yuv.monochrome ? 1U : 3U;
+        for (std::size_t i = 0; i < plane_count; ++i) {
+            const std::uint32_t w = i == 0 ? yuv.width : chroma.width;
+            const std::uint32_t h = i == 0 ? yuv.height : chroma.height;
+            if (auto ready = ensure_yuv_plane(yuv_planes_.at(i), w, h, plane_format); !ready) {
+                return ready;
+            }
+        }
+        constexpr std::size_t kOffsetAlign = 512;
+        const std::size_t bpp = yuv.bits > 8 ? 2U : 1U;
+        std::array<std::size_t, 3> offsets{};
+        std::array<std::size_t, 3> widths{};
+        std::array<std::size_t, 3> heights{};
+        std::size_t total = 0;
+        for (std::size_t i = 0; i < plane_count; ++i) {
+            widths.at(i) = i == 0 ? yuv.width : chroma.width;
+            heights.at(i) = i == 0 ? yuv.height : chroma.height;
+            const std::size_t aligned = (total + kOffsetAlign - 1U) & ~(kOffsetAlign - 1U);
+            offsets.at(i) = aligned;
+            total = aligned + (widths.at(i) * heights.at(i) * bpp);
+        }
+        const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                                      static_cast<std::uint32_t>(total));
+        if (transfer.get() == nullptr) {
+            return sdl_error("making room to upload YUV planes failed");
+        }
+        void* mapped = SDL_MapGPUTransferBuffer(device_, transfer.get(), false);
+        if (mapped == nullptr) {
+            return sdl_error("mapping YUV upload buffer failed");
+        }
+        auto* dst = static_cast<std::uint8_t*>(mapped);
+        for (std::size_t i = 0; i < plane_count; ++i) {
+            const std::ptrdiff_t stride = i == 0 ? yuv.strides[0] : yuv.strides[1];
+            const std::size_t row_bytes = widths.at(i) * bpp;
+            const auto* src = static_cast<const std::uint8_t*>(yuv.planes[i]);
+            std::uint8_t* out = dst + offsets.at(i);
+            for (std::size_t y = 0; y < heights.at(i); ++y) {
+                std::memcpy(out + (y * row_bytes), src + (static_cast<std::ptrdiff_t>(y) * stride),
+                            row_bytes);
+            }
+        }
+        SDL_UnmapGPUTransferBuffer(device_, transfer.get());
+        SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
+        if (commands == nullptr) {
+            return sdl_error("converting YUV failed");
+        }
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+        for (std::size_t i = 0; i < plane_count; ++i) {
+            SDL_GPUTextureTransferInfo source{};
+            source.transfer_buffer = transfer.get();
+            source.offset = static_cast<std::uint32_t>(offsets.at(i));
+            source.pixels_per_row = static_cast<std::uint32_t>(widths.at(i));
+            source.rows_per_layer = static_cast<std::uint32_t>(heights.at(i));
+            SDL_GPUTextureRegion region{};
+            region.texture = yuv_planes_.at(i).texture;
+            region.w = static_cast<std::uint32_t>(widths.at(i));
+            region.h = static_cast<std::uint32_t>(heights.at(i));
+            region.d = 1;
+            SDL_UploadToGPUTexture(copy, &source, &region, true);
+        }
+        SDL_EndGPUCopyPass(copy);
+        SDL_GPUColorTargetInfo color{};
+        color.texture = target_levels > 1U ? yuv_mip_base_.texture : it->second.gpu;
+        color.mip_level = 0;
+        color.load_op = SDL_GPU_LOADOP_DONT_CARE;
+        color.store_op = SDL_GPU_STOREOP_STORE;
+        auto pipeline = fullscreen_pipeline(
+            yuv_pipelines_, yuv_shaders_,
+            target_levels > 1U ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : target_gpu_format);
+        if (!pipeline) {
+            (void)SDL_CancelGPUCommandBuffer(commands);
+            return pipeline.error();
+        }
+        SDL_GPURenderPass* render = SDL_BeginGPURenderPass(commands, &color, 1, nullptr);
+        const SDL_GPUViewport base_viewport{0.0F,
+                                            0.0F,
+                                            static_cast<float>(target_desc.width),
+                                            static_cast<float>(target_desc.height),
+                                            0.0F,
+                                            1.0F};
+        SDL_SetGPUViewport(render, &base_viewport);
+        const SDL_Rect base_scissor{0, 0, static_cast<int>(target_desc.width),
+                                    static_cast<int>(target_desc.height)};
+        SDL_SetGPUScissor(render, &base_scissor);
+        SDL_BindGPUGraphicsPipeline(render, pipeline.value());
+        const YuvUniforms uniforms = yuv_uniforms(yuv, target_levels == 1U && target_desc.srgb);
+        SDL_PushGPUFragmentUniformData(commands, 0, &uniforms,
+                                       static_cast<std::uint32_t>(sizeof(uniforms)));
+        SDL_GPUSampler* y_sampler = sampler_for({.filter = Filter::Nearest, .repeat = false});
+        SDL_GPUSampler* c_sampler = sampler_for({.filter = yuv.chroma_filter, .repeat = false});
+        SDL_GPUTexture* u_tex = yuv.monochrome ? yuv_planes_[0].texture : yuv_planes_[1].texture;
+        SDL_GPUTexture* v_tex = yuv.monochrome ? yuv_planes_[0].texture : yuv_planes_[2].texture;
+        const std::array<SDL_GPUTextureSamplerBinding, 3> bindings{{
+            {.texture = yuv_planes_[0].texture, .sampler = y_sampler},
+            {.texture = u_tex, .sampler = c_sampler},
+            {.texture = v_tex, .sampler = c_sampler},
+        }};
+        SDL_BindGPUFragmentSamplers(render, 0, bindings.data(),
+                                    static_cast<std::uint32_t>(bindings.size()));
+        SDL_DrawGPUPrimitives(render, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(render);
+        if (target_levels > 1U) {
+            auto scratch_pipeline =
+                fullscreen_pipeline(yuv_mip_pipelines_, yuv_mip_shaders_, kYuvMipScratchFormat);
+            if (!scratch_pipeline) {
+                (void)SDL_CancelGPUCommandBuffer(commands);
+                return scratch_pipeline.error();
+            }
+            auto publish_pipeline =
+                fullscreen_pipeline(yuv_mip_pipelines_, yuv_mip_shaders_, target_gpu_format);
+            if (!publish_pipeline) {
+                (void)SDL_CancelGPUCommandBuffer(commands);
+                return publish_pipeline.error();
+            }
+            const std::uint32_t mode_flag = yuv_mip_mode_flag(resolved_mode);
+            const std::uint32_t srgb_flag = target_desc.srgb ? 1U : 0U;
+            const auto run_mip_pass = [&](SDL_GPUTexture* dst_tex, std::uint32_t dst_mip,
+                                          SDL_GPUTexture* src_tex, std::uint32_t dst_w,
+                                          std::uint32_t dst_h,
+                                          SDL_GPUGraphicsPipeline* pass_pipeline,
+                                          const YuvMipUniforms& mip_uniforms) {
+                SDL_GPUColorTargetInfo mip_color{};
+                mip_color.texture = dst_tex;
+                mip_color.mip_level = dst_mip;
+                mip_color.load_op = SDL_GPU_LOADOP_DONT_CARE;
+                mip_color.store_op = SDL_GPU_STOREOP_STORE;
+                SDL_GPURenderPass* mip_render =
+                    SDL_BeginGPURenderPass(commands, &mip_color, 1, nullptr);
+                const SDL_GPUViewport viewport{
+                    0.0F, 0.0F, static_cast<float>(dst_w), static_cast<float>(dst_h), 0.0F, 1.0F};
+                SDL_SetGPUViewport(mip_render, &viewport);
+                const SDL_Rect scissor{0, 0, static_cast<int>(dst_w), static_cast<int>(dst_h)};
+                SDL_SetGPUScissor(mip_render, &scissor);
+                SDL_BindGPUGraphicsPipeline(mip_render, pass_pipeline);
+                SDL_PushGPUFragmentUniformData(commands, 0, &mip_uniforms,
+                                               static_cast<std::uint32_t>(sizeof(mip_uniforms)));
+                const SDL_GPUTextureSamplerBinding src_binding{.texture = src_tex,
+                                                               .sampler = y_sampler};
+                SDL_BindGPUFragmentSamplers(mip_render, 0, &src_binding, 1);
+                SDL_DrawGPUPrimitives(mip_render, 3, 1, 0, 0);
+                SDL_EndGPURenderPass(mip_render);
+            };
+            const YuvMipUniforms pub0_uniforms{
+                .dims = {target_desc.width, target_desc.height, target_desc.width,
+                         target_desc.height},
+                .flags = {static_cast<std::uint32_t>(YuvMipPass::Publish), mode_flag, 1U,
+                          srgb_flag}};
+            run_mip_pass(it->second.gpu, 0U, yuv_mip_base_.texture, target_desc.width,
+                         target_desc.height, publish_pipeline.value(), pub0_uniforms);
+            std::uint32_t src_w = target_desc.width;
+            std::uint32_t src_h = target_desc.height;
+            for (std::uint32_t level = 1U; level < target_levels; ++level) {
+                const auto [dst_w, dst_h] = mip_size(target_desc.width, target_desc.height, level);
+                const YuvMipScratch& src_scratch =
+                    level == 1U ? yuv_mip_base_ : yuv_mip_scratch_.at((level - 2U) & 1U);
+                const YuvMipScratch& dst_scratch = yuv_mip_scratch_.at((level - 1U) & 1U);
+                const YuvMipUniforms down_uniforms{
+                    .dims = {src_w, src_h, dst_w, dst_h},
+                    .flags = {static_cast<std::uint32_t>(YuvMipPass::Downsample), mode_flag,
+                              level == 1U ? 1U : 0U, 0U}};
+                run_mip_pass(dst_scratch.texture, 0U, src_scratch.texture, dst_w, dst_h,
+                             scratch_pipeline.value(), down_uniforms);
+                const YuvMipUniforms pub_uniforms{
+                    .dims = {dst_w, dst_h, dst_w, dst_h},
+                    .flags = {static_cast<std::uint32_t>(YuvMipPass::Publish), mode_flag, 0U,
+                              srgb_flag}};
+                run_mip_pass(it->second.gpu, level, dst_scratch.texture, dst_w, dst_h,
+                             publish_pipeline.value(), pub_uniforms);
+                src_w = dst_w;
+                src_h = dst_h;
+            }
+        }
+        if (!SDL_SubmitGPUCommandBuffer(commands)) {
+            return sdl_error("converting YUV failed");
+        }
+        if (radiance_.key && radiance_.key->texture == target) {
+            radiance_.key.reset();
+        }
+        return {};
     }
 
     void destroy_texture(TextureId texture) override {
@@ -3635,6 +3966,7 @@ private:
         SDL_GPUTexture* gpu = nullptr;
         TextureDesc desc;
         TextureFormat stored = TextureFormat::Rgba8;
+        bool renderable = false;
     };
 
     struct Batch {
@@ -10006,6 +10338,104 @@ private:
         return fullscreen_pipeline(post_pipelines_, post_shaders_, format);
     }
 
+    Result<void> ensure_yuv_pipeline(SDL_GPUTextureFormat format) {
+        if (yuv_shaders_[0] == nullptr) {
+            const ShaderCode code{.vertex_spirv = shaders::kYuvToRgbaVertexSpirv,
+                                  .fragment_spirv = shaders::kYuvToRgbaFragmentSpirv,
+                                  .vertex_msl = shaders::kYuvToRgbaVertexMsl,
+                                  .fragment_msl = shaders::kYuvToRgbaFragmentMsl,
+                                  .hlsl = shaders::kYuvToRgbaHlsl};
+            auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
+            if (!vertex) {
+                return vertex.error();
+            }
+            auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 3, 1);
+            if (!fragment) {
+                SDL_ReleaseGPUShader(device_, vertex.value());
+                return fragment.error();
+            }
+            yuv_shaders_ = {vertex.value(), fragment.value()};
+        }
+        auto pipeline = fullscreen_pipeline(yuv_pipelines_, yuv_shaders_, format);
+        if (!pipeline) {
+            return pipeline.error();
+        }
+        return {};
+    }
+
+    Result<void> ensure_yuv_mip_pipeline(SDL_GPUTextureFormat format) {
+        if (yuv_mip_shaders_[0] == nullptr) {
+            const ShaderCode code{.vertex_spirv = shaders::kYuvMipVertexSpirv,
+                                  .fragment_spirv = shaders::kYuvMipFragmentSpirv,
+                                  .vertex_msl = shaders::kYuvMipVertexMsl,
+                                  .fragment_msl = shaders::kYuvMipFragmentMsl,
+                                  .hlsl = shaders::kYuvMipHlsl};
+            auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
+            if (!vertex) {
+                return vertex.error();
+            }
+            auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 1, 1);
+            if (!fragment) {
+                SDL_ReleaseGPUShader(device_, vertex.value());
+                return fragment.error();
+            }
+            yuv_mip_shaders_ = {vertex.value(), fragment.value()};
+        }
+        auto pipeline = fullscreen_pipeline(yuv_mip_pipelines_, yuv_mip_shaders_, format);
+        if (!pipeline) {
+            return pipeline.error();
+        }
+        return {};
+    }
+
+    Result<void> ensure_yuv_mip_scratch(YuvMipScratch& scratch, std::uint32_t width,
+                                        std::uint32_t height, SDL_GPUTextureFormat format) {
+        if (scratch.texture != nullptr && scratch.width >= width && scratch.height >= height &&
+            scratch.format == format) {
+            return {};
+        }
+        const std::uint32_t alloc_w =
+            scratch.format == format ? std::max(scratch.width, width) : width;
+        const std::uint32_t alloc_h =
+            scratch.format == format ? std::max(scratch.height, height) : height;
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = format;
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        info.width = alloc_w;
+        info.height = alloc_h;
+        info.layer_count_or_depth = 1;
+        info.num_levels = 1;
+        SDL_GPUTexture* created = SDL_CreateGPUTexture(device_, &info);
+        if (created == nullptr) {
+            return sdl_error("creating a YUV mip scratch texture failed");
+        }
+        if (scratch.texture != nullptr) {
+            SDL_ReleaseGPUTexture(device_, scratch.texture);
+        }
+        scratch = {.texture = created, .width = alloc_w, .height = alloc_h, .format = format};
+        return {};
+    }
+
+    Result<void> ensure_yuv_plane(YuvPlane& plane, std::uint32_t width, std::uint32_t height,
+                                  TextureFormat format) {
+        if (plane.texture != nullptr && plane.width == width && plane.height == height &&
+            plane.format == format) {
+            return {};
+        }
+        if (plane.texture != nullptr) {
+            SDL_ReleaseGPUTexture(device_, plane.texture);
+            plane = {};
+        }
+        auto created = create_gpu_texture(
+            {.width = width, .height = height, .filter = Filter::Linear, .format = format});
+        if (!created) {
+            return created.error();
+        }
+        plane = {.texture = created.value(), .width = width, .height = height, .format = format};
+        return {};
+    }
+
     void release_post_targets() {
         const auto release = [this](SDL_GPUTexture*& texture) {
             if (texture != nullptr) {
@@ -10799,8 +11229,8 @@ private:
         return surface;
     }
 
-    std::array<bool, 5> sampled_{true, false, false, true, false};
-    std::array<bool, 5> sampled_srgb_{true, false, false, false, false};
+    std::array<bool, 6> sampled_{true, false, false, true, false, false};
+    std::array<bool, 6> sampled_srgb_{true, false, false, false, false, false};
     SDL_GPUBuffer* vertex_buffer_ = nullptr;
     SDL_GPUTransferBuffer* vertex_transfer_ = nullptr;
     std::uint32_t vertex_capacity_ = 0;
@@ -10901,6 +11331,14 @@ private:
     std::array<SDL_GPUShader*, 2> post_shaders_{};
     std::array<SDL_GPUShader*, 5> sky_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> post_pipelines_;
+    std::array<SDL_GPUShader*, 2> yuv_shaders_{};
+    std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> yuv_pipelines_;
+    std::array<YuvPlane, 3> yuv_planes_{};
+    std::array<SDL_GPUShader*, 2> yuv_mip_shaders_{};
+    std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> yuv_mip_pipelines_;
+    YuvMipScratch yuv_mip_base_{};
+    std::array<YuvMipScratch, 2> yuv_mip_scratch_{};
+    bool yuv_mip_rgba32f_ = false;
     std::vector<std::tuple<SDL_GPUTextureFormat, std::uint32_t, SDL_GPUGraphicsPipeline*>>
         sky_pipelines_;
     PostTargets post_targets_;

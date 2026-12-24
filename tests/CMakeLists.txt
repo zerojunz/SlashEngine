@@ -68,6 +68,7 @@ add_executable(slash_tests
     test_asset.cpp
     test_audio.cpp
     test_audio_analysis.cpp
+    test_audio_rt.cpp
     test_bench.cpp
     test_blend.cpp
     test_blender_nodes.cpp
@@ -312,8 +313,17 @@ if(TARGET slash_tinyexr)
     target_link_libraries(slash_tests PRIVATE slash_tinyexr)
     target_compile_definitions(slash_tests PRIVATE SLASH_HAS_TINYEXR=1)
 endif()
+if(SLASH_REQUIRE_DAV1D_ASM)
+    target_compile_definitions(slash_tests PRIVATE SLASH_REQUIRE_DAV1D_ASM=1)
+endif()
+if(SLASH_DAV1D_X86_64_ASM)
+    target_compile_definitions(slash_tests PRIVATE SLASH_EXPECT_DAV1D_X86_64_ASM=1)
+endif()
 target_include_directories(slash_tests SYSTEM PRIVATE ${SDL3_SOURCE_DIR}/src/video/khronos)
 target_compile_definitions(slash_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
+    SLASH_AUDIO_TEST_HOOKS=1
+    SLASH_RENDER_TEST_HOOKS=1
+    SLASH_VIDEO_TEST_HOOKS=1
     SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data" SLASH_TEST_CMAKE="${CMAKE_COMMAND}")
 slash_target_warnings(slash_tests)
 slash_gameplay_host(slash_tests)
@@ -457,7 +467,7 @@ endforeach()
 
 foreach(shader IN ITEMS sprite material mesh mesh_blend_id mesh_clustered mesh_normal mesh_motion mesh_plain
         mesh_subsurface subsurface
-        shadow shadow_plain post
+        shadow shadow_plain post yuv_to_rgba yuv_mip
         forward_post ssao ssr ssr_trace sky radiance taa particles_process particles_emit
         particles_draw particles_process_3d particles_sort_3d particles_mesh_3d particles_stages_3d fsr2_luma fsr2_dilate fsr2_reconstruct fsr2_depth_clip fsr2_lock
         fsr2_accumulate fsr2_rcas fsr3_prepare fsr3_reconstruct fsr3_pyramid fsr3_reduce

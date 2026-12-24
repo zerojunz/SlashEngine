@@ -82,6 +82,7 @@ enum class TextureFormat : std::uint8_t {
     Astc4x4,
     Rgba16F,
     R8,
+    R16,
 };
 
 [[nodiscard]] std::string_view texture_format_name(TextureFormat format);
@@ -172,6 +173,9 @@ mip_size(std::uint32_t width, std::uint32_t height, std::uint32_t level) noexcep
     }
     if (format == TextureFormat::R8) {
         return texels;
+    }
+    if (format == TextureFormat::R16) {
+        return texels * 2U;
     }
     return texels * 4U;
 }
@@ -474,6 +478,32 @@ struct NativeTexture {
     std::span<float> pixels{}; // NOLINT(readability-redundant-member-init)
 };
 
+enum class MipMode : std::uint8_t {
+    Linear,
+    Srgb,
+    Normal,
+};
+
+enum class YuvMatrix : std::uint8_t { Bt709, Bt601, Bt2020, Identity };
+
+struct YuvUpload {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    int bits = 8;
+    bool ss_x = true;
+    bool ss_y = true;
+    bool monochrome = false;
+    bool full_range = false;
+    YuvMatrix matrix = YuvMatrix::Bt709;
+    Filter chroma_filter = Filter::Linear;
+    const void* planes[3] = {nullptr, nullptr, nullptr};
+    std::ptrdiff_t strides[2] = {0, 0};
+};
+
+namespace detail {
+void yuv_to_rgba_cpu(const YuvUpload& yuv, Image& out);
+}
+
 class RenderDevice {
 public:
     RenderDevice() = default;
@@ -493,6 +523,17 @@ public:
     [[nodiscard]] virtual Result<void>
     update_texture_region(TextureId texture, std::uint32_t x, std::uint32_t y, std::uint32_t width,
                           std::uint32_t height, std::span<const std::uint8_t> texels) = 0;
+    [[nodiscard]] virtual Result<void> convert_yuv_to_rgba(const YuvUpload& /*yuv*/,
+                                                           TextureId /*target*/) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "YUV conversion is not supported on this device");
+    }
+    [[nodiscard]] virtual Result<void>
+    convert_yuv_to_sampled(const YuvUpload& /*yuv*/, TextureId /*target*/,
+                           std::optional<MipMode> /*mip_mode*/ = std::nullopt) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "YUV conversion is not supported on this device");
+    }
     virtual void destroy_texture(TextureId texture) = 0;
 
     [[nodiscard]] virtual Result<ShaderId> create_shader(const CompiledShader& shader) = 0;

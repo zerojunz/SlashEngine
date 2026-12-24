@@ -71,11 +71,17 @@ if(SLASH_SANITIZER)
     if(EMSCRIPTEN)
         message(FATAL_ERROR "SLASH_SANITIZER=${SLASH_SANITIZER} is not supported on Emscripten")
     endif()
+    set(_slash_c_family
+        "$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>,$<COMPILE_LANGUAGE:OBJC>,$<COMPILE_LANGUAGE:OBJCXX>>")
     if(SLASH_SANITIZER STREQUAL "asan-ubsan")
-        add_compile_options(-fsanitize=address -fno-omit-frame-pointer -g1)
+        add_compile_options($<${_slash_c_family}:-fsanitize=address>
+                            $<${_slash_c_family}:-fno-omit-frame-pointer>
+                            $<${_slash_c_family}:-g1>)
         add_link_options(-fsanitize=address -fsanitize=undefined)
     elseif(SLASH_SANITIZER STREQUAL "tsan")
-        add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -g1)
+        add_compile_options($<${_slash_c_family}:-fsanitize=thread>
+                            $<${_slash_c_family}:-fno-omit-frame-pointer>
+                            $<${_slash_c_family}:-g1>)
         add_link_options(-fsanitize=thread)
     endif()
 endif()

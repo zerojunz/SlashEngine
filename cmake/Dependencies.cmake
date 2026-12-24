@@ -354,30 +354,279 @@ if(NOT EMSCRIPTEN AND NOT IOS)
     endif()
 endif()
 
+include(CheckCSourceCompiles)
+include(CheckSymbolExists)
+include(CMakePushCheckState)
+
+option(SLASH_REQUIRE_DAV1D_ASM "Fail configuration if dav1d SIMD assembly cannot be enabled" OFF)
+
 slash_add_dependency(dav1d DOWNLOAD_ONLY TRUE)
 if(dav1d_ADDED)
     set(_slash_dav1d_config ${CMAKE_BINARY_DIR}/dav1d-config)
-    set(_slash_dav1d_defines
-        ARCH_AARCH64=0 ARCH_ARM=0 ARCH_LOONGARCH=0 ARCH_LOONGARCH32=0 ARCH_LOONGARCH64=0
-        ARCH_PPC64LE=0 ARCH_RISCV=0 ARCH_RV32=0 ARCH_RV64=0 ARCH_X86=0 ARCH_X86_32=0
-        ARCH_X86_64=0 CONFIG_16BPC=1 CONFIG_8BPC=1 CONFIG_LOG=0 CONFIG_MACOS_KPERF=0
-        ENDIANNESS_BIG=0 HAVE_ASM=0 HAVE_C11_GENERIC=0 HAVE_DLSYM=0 HAVE_ELF_AUX_INFO=0
-        HAVE_GETAUXVAL=0 HAVE_MEMALIGN=0 HAVE_PTHREAD_GETAFFINITY_NP=0 HAVE_PTHREAD_NP_H=0
-        HAVE_PTHREAD_SETAFFINITY_NP=0 HAVE_PTHREAD_SETNAME_NP=0 HAVE_PTHREAD_SET_NAME_NP=0
-        HAVE_SYS_TYPES_H=1 TRIM_DSP_FUNCTIONS=0)
-    if(WIN32)
-        list(APPEND _slash_dav1d_defines HAVE_ALIGNED_ALLOC=0 HAVE_CLOCK_GETTIME=0 HAVE_IO_H=1
-            HAVE_POSIX_MEMALIGN=0 HAVE_UNISTD_H=0 _WIN32_WINNT=0x0601 UNICODE=1 _UNICODE=1
-            _CRT_DECLARE_NONSTDC_NAMES=1 __USE_MINGW_ANSI_STDIO=1)
-    else()
-        list(APPEND _slash_dav1d_defines HAVE_ALIGNED_ALLOC=0 HAVE_CLOCK_GETTIME=1 HAVE_IO_H=0
-            HAVE_POSIX_MEMALIGN=1 HAVE_UNISTD_H=1)
+    file(MAKE_DIRECTORY ${_slash_dav1d_config})
+
+    set(_slash_dav1d_osx_arch_count 0)
+    set(_slash_dav1d_osx_has_arm64 FALSE)
+    set(_slash_dav1d_is_universal FALSE)
+    if(CMAKE_OSX_ARCHITECTURES)
+        list(LENGTH CMAKE_OSX_ARCHITECTURES _slash_dav1d_osx_arch_count)
+        if(_slash_dav1d_osx_arch_count GREATER 1)
+            set(_slash_dav1d_is_universal TRUE)
+        endif()
+        if("arm64" IN_LIST CMAKE_OSX_ARCHITECTURES OR "arm64e" IN_LIST CMAKE_OSX_ARCHITECTURES)
+            set(_slash_dav1d_osx_has_arm64 TRUE)
+        endif()
     endif()
+
+    set(_slash_dav1d_arm64_asm FALSE)
+    if(NOT EMSCRIPTEN AND NOT WIN32)
+        if(_slash_dav1d_osx_has_arm64)
+            set(_slash_dav1d_arm64_asm TRUE)
+        elseif(NOT CMAKE_OSX_ARCHITECTURES AND
+               (CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)" OR
+                ANDROID_ABI STREQUAL "arm64-v8a"))
+            set(_slash_dav1d_arm64_asm TRUE)
+        endif()
+    endif()
+
+    set(_slash_dav1d_x86_64_asm FALSE)
+    set(_slash_dav1d_x86_64_candidate FALSE)
+    if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT _slash_dav1d_is_universal)
+        if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+            set(_slash_dav1d_x86_64_candidate TRUE)
+        elseif(NOT CMAKE_OSX_ARCHITECTURES AND
+               (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)" OR
+                CMAKE_VS_PLATFORM_NAME STREQUAL "x64"))
+            set(_slash_dav1d_x86_64_candidate TRUE)
+        endif()
+    endif()
+
+    if(_slash_dav1d_x86_64_candidate)
+        find_program(_SLASH_DAV1D_NASM nasm
+            HINTS
+                "$ENV{ProgramFiles}/NASM"
+                "$ENV{LOCALAPPDATA}/bin/NASM"
+            PATHS
+                "C:/Program Files/NASM"
+                "C:/Program Files (x86)/NASM")
+        if(_SLASH_DAV1D_NASM)
+            execute_process(COMMAND "${_SLASH_DAV1D_NASM}" -v
+                OUTPUT_VARIABLE _slash_dav1d_nasm_out
+                ERROR_VARIABLE _slash_dav1d_nasm_err
+                RESULT_VARIABLE _slash_dav1d_nasm_rc
+                OUTPUT_STRIP_TRAILING_WHITESPACE)
+            set(_slash_dav1d_nasm_ver "")
+            if(_slash_dav1d_nasm_rc EQUAL 0 AND
+               _slash_dav1d_nasm_out MATCHES "[Nn][Aa][Ss][Mm] version ([0-9]+\\.[0-9]+(\\.[0-9]+)?)")
+                set(_slash_dav1d_nasm_ver "${CMAKE_MATCH_1}")
+            endif()
+            if(_slash_dav1d_nasm_ver AND _slash_dav1d_nasm_ver VERSION_GREATER_EQUAL "2.14")
+                set(CMAKE_ASM_NASM_COMPILER "${_SLASH_DAV1D_NASM}")
+                enable_language(ASM_NASM)
+                set(_slash_dav1d_x86_64_asm TRUE)
+                message(STATUS "dav1d: enabling x86_64 NASM assembly (nasm ${_slash_dav1d_nasm_ver})")
+            else()
+                message(STATUS "dav1d: nasm >= 2.14 required (found '${_slash_dav1d_nasm_ver}'); using HAVE_ASM=0 on x86_64")
+            endif()
+        else()
+            message(STATUS "dav1d: nasm not found; using HAVE_ASM=0 on x86_64")
+        endif()
+    endif()
+
+    if(SLASH_REQUIRE_DAV1D_ASM AND NOT _slash_dav1d_arm64_asm AND NOT _slash_dav1d_x86_64_asm)
+        message(FATAL_ERROR
+            "SLASH_REQUIRE_DAV1D_ASM=ON, but dav1d SIMD assembly could not be enabled "
+            "(processor=${CMAKE_SYSTEM_PROCESSOR}, os=${CMAKE_SYSTEM_NAME}, "
+            "nasm=${_SLASH_DAV1D_NASM}, nasm_version=${_slash_dav1d_nasm_ver})")
+    endif()
+
+    set(_slash_dav1d_arm_pic "")
+    set(_slash_dav1d_have_as_func 0)
+    set(_slash_dav1d_have_as_arch 0)
+    set(_slash_dav1d_as_arch_level "armv8-a")
+    set(_slash_dav1d_have_getauxval 0)
+    set(_slash_dav1d_have_elf_aux_info 0)
+    set(_slash_dav1d_ext_names dotprod i8mm sve sve2)
+    set(_slash_dav1d_ext_dotprod_instr "udot v0.4s, v0.16b, v0.16b")
+    set(_slash_dav1d_ext_i8mm_instr "usdot v0.4s, v0.16b, v0.16b")
+    set(_slash_dav1d_ext_sve_instr "whilelt p0.s, x0, x1")
+    set(_slash_dav1d_ext_sve2_instr "sqrdmulh z0.s, z0.s, z0.s")
+    foreach(_ext IN LISTS _slash_dav1d_ext_names)
+        set(_slash_dav1d_archext_${_ext} 0)
+        set(_slash_dav1d_have_${_ext} 0)
+    endforeach()
+
+    if(_slash_dav1d_arm64_asm)
+        if(CMAKE_C_COMPILER_TARGET AND NOT CMAKE_ASM_COMPILER_TARGET)
+            set(CMAKE_ASM_COMPILER_TARGET "${CMAKE_C_COMPILER_TARGET}")
+        endif()
+        enable_language(ASM)
+        message(STATUS "dav1d: enabling arm64 NEON assembly")
+        cmake_push_check_state(RESET)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
+            set(CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+        endif()
+        if(NOT APPLE)
+            check_symbol_exists(getauxval "sys/auxv.h" _SLASH_DAV1D_HAS_GETAUXVAL)
+            if(_SLASH_DAV1D_HAS_GETAUXVAL)
+                set(_slash_dav1d_have_getauxval 1)
+            endif()
+            check_symbol_exists(elf_aux_info "sys/auxv.h" _SLASH_DAV1D_HAS_ELF_AUX_INFO)
+            if(_SLASH_DAV1D_HAS_ELF_AUX_INFO)
+                set(_slash_dav1d_have_elf_aux_info 1)
+            endif()
+        endif()
+
+        function(_slash_dav1d_check_c_compiles _var _source)
+            if(DEFINED ${_var})
+                return()
+            endif()
+            set(_src_file "${_slash_dav1d_config}/probe_${_var}.c")
+            file(WRITE "${_src_file}" "${_source}")
+            try_compile(${_var} "${CMAKE_BINARY_DIR}" SOURCES "${_src_file}")
+            set(${_var} "${${_var}}" CACHE INTERNAL "dav1d probe ${_var}")
+        endfunction()
+
+        _slash_dav1d_check_c_compiles(_SLASH_DAV1D_ARM_PIC
+            "#if defined(__aarch64__) || defined(__arm64__)\n#if defined(PIC)\n#error \"PIC already defined\"\n#elif !(defined(__PIC__) || defined(__pic__))\n#error \"no pic\"\n#endif\n#endif\nint main(void) { return 0; }\n")
+        if(_SLASH_DAV1D_ARM_PIC)
+            set(_slash_dav1d_arm_pic "3")
+        endif()
+
+        _slash_dav1d_check_c_compiles(_SLASH_DAV1D_HAVE_AS_FUNC
+            "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(\".func slash_dav1d_test\\n.endfunc\\n\");\n#endif\nint main(void) { return 0; }\n")
+        if(_SLASH_DAV1D_HAVE_AS_FUNC)
+            set(_slash_dav1d_have_as_func 1)
+        endif()
+
+        _slash_dav1d_check_c_compiles(_SLASH_DAV1D_HAVE_AS_ARCH
+            "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(\".arch armv8-a\\n\");\n#endif\nint main(void) { return 0; }\n")
+        set(_slash_dav1d_as_arch_str "")
+        if(_SLASH_DAV1D_HAVE_AS_ARCH)
+            set(_slash_dav1d_have_as_arch 1)
+            foreach(_arch IN ITEMS armv8.2-a armv8.4-a armv8.6-a)
+                string(MAKE_C_IDENTIFIER "${_arch}" _arch_id)
+                _slash_dav1d_check_c_compiles(_SLASH_DAV1D_AS_ARCH_${_arch_id}
+                    "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(\".arch ${_arch}\\n\");\n#endif\nint main(void) { return 0; }\n")
+                if(_SLASH_DAV1D_AS_ARCH_${_arch_id})
+                    set(_slash_dav1d_as_arch_level "${_arch}")
+                endif()
+            endforeach()
+            string(MAKE_C_IDENTIFIER "${_slash_dav1d_as_arch_level}_crc" _arch_crc_id)
+            _slash_dav1d_check_c_compiles(_SLASH_DAV1D_AS_ARCH_${_arch_crc_id}
+                "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(\".arch ${_slash_dav1d_as_arch_level}+crc\\n\");\n#endif\nint main(void) { return 0; }\n")
+            if(_SLASH_DAV1D_AS_ARCH_${_arch_crc_id})
+                set(_slash_dav1d_as_arch_level "${_slash_dav1d_as_arch_level}+crc")
+            endif()
+            set(_slash_dav1d_as_arch_str "\".arch ${_slash_dav1d_as_arch_level}\\n\"")
+        endif()
+
+        foreach(_ext IN LISTS _slash_dav1d_ext_names)
+            string(TOUPPER "${_ext}" _ext_upper)
+            _slash_dav1d_check_c_compiles(_SLASH_DAV1D_ARCHEXT_${_ext_upper}
+                "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(${_slash_dav1d_as_arch_str}\".arch_extension ${_ext}\\n\");\n#endif\nint main(void) { return 0; }\n")
+            set(_slash_dav1d_ext_directive "")
+            if(_SLASH_DAV1D_ARCHEXT_${_ext_upper})
+                set(_slash_dav1d_archext_${_ext} 1)
+                set(_slash_dav1d_ext_directive "\".arch_extension ${_ext}\\n\"")
+            endif()
+            _slash_dav1d_check_c_compiles(_SLASH_DAV1D_HAS_${_ext_upper}
+                "#if defined(__aarch64__) || defined(__arm64__)\n__asm__(${_slash_dav1d_as_arch_str}${_slash_dav1d_ext_directive}\"${_slash_dav1d_ext_${_ext}_instr}\\n\");\n#endif\nint main(void) { return 0; }\n")
+            if(_SLASH_DAV1D_HAS_${_ext_upper})
+                set(_slash_dav1d_have_${_ext} 1)
+            endif()
+        endforeach()
+        cmake_pop_check_state()
+    endif()
+
+    set(_slash_dav1d_arm64_asm_int 0)
+    if(_slash_dav1d_arm64_asm)
+        set(_slash_dav1d_arm64_asm_int 1)
+    endif()
+    set(SLASH_DAV1D_X86_64_ASM ${_slash_dav1d_x86_64_asm} CACHE INTERNAL "")
+    set(_slash_dav1d_x86_64_asm_int 0)
+    if(_slash_dav1d_x86_64_asm)
+        set(_slash_dav1d_x86_64_asm_int 1)
+    endif()
+
     set(_slash_dav1d_config_h "/* Written by cmake/Dependencies.cmake, as dav1d's Meson build would. */\n#pragma once\n")
-    foreach(define IN LISTS _slash_dav1d_defines)
+    foreach(define IN ITEMS
+            ARCH_ARM=0 ARCH_LOONGARCH=0 ARCH_LOONGARCH32=0 ARCH_LOONGARCH64=0
+            ARCH_PPC64LE=0 ARCH_RISCV=0 ARCH_RV32=0 ARCH_RV64=0
+            CONFIG_16BPC=1 CONFIG_8BPC=1 CONFIG_LOG=0 CONFIG_MACOS_KPERF=0
+            ENDIANNESS_BIG=0 HAVE_C11_GENERIC=0 HAVE_DLSYM=0 HAVE_MEMALIGN=0
+            HAVE_PTHREAD_GETAFFINITY_NP=0 HAVE_PTHREAD_NP_H=0
+            HAVE_PTHREAD_SETAFFINITY_NP=0 HAVE_PTHREAD_SETNAME_NP=0
+            HAVE_PTHREAD_SET_NAME_NP=0 HAVE_SYS_TYPES_H=1 TRIM_DSP_FUNCTIONS=0)
         string(REPLACE "=" " " define "${define}")
         string(APPEND _slash_dav1d_config_h "#define ${define}\n")
     endforeach()
+    if(WIN32)
+        foreach(define IN ITEMS
+                HAVE_ALIGNED_ALLOC=0 HAVE_CLOCK_GETTIME=0 HAVE_IO_H=1
+                HAVE_POSIX_MEMALIGN=0 HAVE_UNISTD_H=0 _WIN32_WINNT=0x0601
+                UNICODE=1 _UNICODE=1 _CRT_DECLARE_NONSTDC_NAMES=1 __USE_MINGW_ANSI_STDIO=1)
+            string(REPLACE "=" " " define "${define}")
+            string(APPEND _slash_dav1d_config_h "#define ${define}\n")
+        endforeach()
+    else()
+        foreach(define IN ITEMS
+                HAVE_ALIGNED_ALLOC=0 HAVE_CLOCK_GETTIME=1 HAVE_IO_H=0
+                HAVE_POSIX_MEMALIGN=1 HAVE_UNISTD_H=1)
+            string(REPLACE "=" " " define "${define}")
+            string(APPEND _slash_dav1d_config_h "#define ${define}\n")
+        endforeach()
+    endif()
+    string(APPEND _slash_dav1d_config_h
+        "#if defined(__aarch64__) || defined(_M_ARM64) || defined(__arm64__)\n"
+        "#define ARCH_AARCH64 1\n"
+        "#define ARCH_X86 0\n"
+        "#define ARCH_X86_32 0\n"
+        "#define ARCH_X86_64 0\n"
+        "#define HAVE_ASM ${_slash_dav1d_arm64_asm_int}\n"
+        "#define HAVE_GETAUXVAL ${_slash_dav1d_have_getauxval}\n"
+        "#define HAVE_ELF_AUX_INFO ${_slash_dav1d_have_elf_aux_info}\n")
+    if(_slash_dav1d_arm64_asm)
+        string(APPEND _slash_dav1d_config_h
+            "#define HAVE_AS_FUNC ${_slash_dav1d_have_as_func}\n"
+            "#define HAVE_AS_ARCH_DIRECTIVE ${_slash_dav1d_have_as_arch}\n"
+            "#define AS_ARCH_LEVEL ${_slash_dav1d_as_arch_level}\n"
+            "#define HAVE_AS_ARCHEXT_DOTPROD_DIRECTIVE ${_slash_dav1d_archext_dotprod}\n"
+            "#define HAVE_AS_ARCHEXT_I8MM_DIRECTIVE ${_slash_dav1d_archext_i8mm}\n"
+            "#define HAVE_AS_ARCHEXT_SVE_DIRECTIVE ${_slash_dav1d_archext_sve}\n"
+            "#define HAVE_AS_ARCHEXT_SVE2_DIRECTIVE ${_slash_dav1d_archext_sve2}\n"
+            "#define HAVE_DOTPROD ${_slash_dav1d_have_dotprod}\n"
+            "#define HAVE_I8MM ${_slash_dav1d_have_i8mm}\n"
+            "#define HAVE_SVE ${_slash_dav1d_have_sve}\n"
+            "#define HAVE_SVE2 ${_slash_dav1d_have_sve2}\n")
+        if(_slash_dav1d_arm_pic)
+            string(APPEND _slash_dav1d_config_h "#define PIC ${_slash_dav1d_arm_pic}\n")
+        endif()
+    endif()
+    string(APPEND _slash_dav1d_config_h
+        "#if defined(__APPLE__)\n"
+        "#define PREFIX 1\n"
+        "#endif\n"
+        "#elif defined(__x86_64__) || defined(_M_X64)\n"
+        "#define ARCH_AARCH64 0\n"
+        "#define ARCH_X86 1\n"
+        "#define ARCH_X86_32 0\n"
+        "#define ARCH_X86_64 1\n"
+        "#define HAVE_ASM ${_slash_dav1d_x86_64_asm_int}\n"
+        "#define HAVE_GETAUXVAL 0\n"
+        "#define HAVE_ELF_AUX_INFO 0\n"
+        "#if defined(__APPLE__)\n"
+        "#define PREFIX 1\n"
+        "#endif\n"
+        "#else\n"
+        "#define ARCH_AARCH64 0\n"
+        "#define ARCH_X86 0\n"
+        "#define ARCH_X86_32 0\n"
+        "#define ARCH_X86_64 0\n"
+        "#define HAVE_ASM 0\n"
+        "#define HAVE_GETAUXVAL 0\n"
+        "#define HAVE_ELF_AUX_INFO 0\n"
+        "#endif\n")
     file(WRITE ${_slash_dav1d_config}/config.h.new "${_slash_dav1d_config_h}")
     file(WRITE ${_slash_dav1d_config}/vcs_version.h.new
         "/* auto-generated, do not edit */\n#define DAV1D_VERSION \"1.5.3\"\n")
@@ -385,6 +634,23 @@ if(dav1d_ADDED)
         file(COPY_FILE ${_slash_dav1d_config}/${header}.new ${_slash_dav1d_config}/${header}
             ONLY_IF_DIFFERENT)
     endforeach()
+
+    if(_slash_dav1d_x86_64_asm)
+        set(_slash_dav1d_config_asm
+            "%define private_prefix dav1d\n"
+            "%define ARCH_X86_64 1\n"
+            "%define ARCH_X86_32 0\n"
+            "%define PIC 1\n"
+            "%define STACK_ALIGNMENT 16\n"
+            "%define FORCE_VEX_ENCODING 0\n")
+        string(JOIN "" _slash_dav1d_config_asm_text ${_slash_dav1d_config_asm})
+        if(APPLE)
+            string(APPEND _slash_dav1d_config_asm_text "%define PREFIX 1\n")
+        endif()
+        file(WRITE ${_slash_dav1d_config}/config.asm.new "${_slash_dav1d_config_asm_text}")
+        file(COPY_FILE ${_slash_dav1d_config}/config.asm.new ${_slash_dav1d_config}/config.asm
+            ONLY_IF_DIFFERENT)
+    endif()
 
     set(_slash_dav1d_sources cdf.c cpu.c ctx.c data.c decode.c dequant_tables.c getbits.c
         intra_edge.c itx_1d.c lf_mask.c lib.c log.c mem.c msac.c obu.c pal.c picture.c qm.c ref.c
@@ -397,12 +663,80 @@ if(dav1d_ADDED)
         loopfilter_tmpl.c looprestoration_tmpl.c lr_apply_tmpl.c mc_tmpl.c recon_tmpl.c)
     list(TRANSFORM _slash_dav1d_sources PREPEND ${dav1d_SOURCE_DIR}/src/)
     list(TRANSFORM _slash_dav1d_bitdepth_sources PREPEND ${dav1d_SOURCE_DIR}/src/)
+
+    if(_slash_dav1d_arm64_asm)
+        set(_slash_dav1d_arm64_asm_files
+            arm/64/itx.S arm/64/looprestoration_common.S arm/64/msac.S arm/64/refmvs.S
+            arm/64/cdef.S arm/64/filmgrain.S arm/64/ipred.S arm/64/loopfilter.S
+            arm/64/looprestoration.S arm/64/mc.S arm/64/mc_dotprod.S
+            arm/64/cdef16.S arm/64/filmgrain16.S arm/64/ipred16.S arm/64/itx16.S
+            arm/64/loopfilter16.S arm/64/looprestoration16.S arm/64/mc16.S arm/64/mc16_sve.S)
+        if(_slash_dav1d_is_universal)
+            set(_slash_dav1d_wrappers ${_slash_dav1d_config}/asm_wrappers)
+            file(MAKE_DIRECTORY ${_slash_dav1d_wrappers})
+            set(_slash_dav1d_arm_cpu_wrap "${_slash_dav1d_wrappers}/arm_cpu.c")
+            file(WRITE "${_slash_dav1d_arm_cpu_wrap}.new"
+                "#if defined(__aarch64__) || defined(__arm64__)\n"
+                "#include \"${dav1d_SOURCE_DIR}/src/arm/cpu.c\"\n"
+                "#endif\n")
+            file(COPY_FILE "${_slash_dav1d_arm_cpu_wrap}.new" "${_slash_dav1d_arm_cpu_wrap}"
+                ONLY_IF_DIFFERENT)
+            list(APPEND _slash_dav1d_sources "${_slash_dav1d_arm_cpu_wrap}")
+            foreach(_asm_file IN LISTS _slash_dav1d_arm64_asm_files)
+                get_filename_component(_asm_name "${_asm_file}" NAME)
+                set(_asm_wrap "${_slash_dav1d_wrappers}/${_asm_name}")
+                file(WRITE "${_asm_wrap}.new"
+                    "#if defined(__aarch64__) || defined(__arm64__)\n"
+                    "#include \"${dav1d_SOURCE_DIR}/src/${_asm_file}\"\n"
+                    "#endif\n")
+                file(COPY_FILE "${_asm_wrap}.new" "${_asm_wrap}" ONLY_IF_DIFFERENT)
+                list(APPEND _slash_dav1d_sources "${_asm_wrap}")
+            endforeach()
+        else()
+            list(APPEND _slash_dav1d_sources "${dav1d_SOURCE_DIR}/src/arm/cpu.c")
+            foreach(_asm_file IN LISTS _slash_dav1d_arm64_asm_files)
+                list(APPEND _slash_dav1d_sources "${dav1d_SOURCE_DIR}/src/${_asm_file}")
+            endforeach()
+        endif()
+    endif()
+
     set(_slash_dav1d_includes ${_slash_dav1d_config} ${dav1d_SOURCE_DIR}
         ${dav1d_SOURCE_DIR}/include ${dav1d_SOURCE_DIR}/include/dav1d)
     if(MSVC)
         list(APPEND _slash_dav1d_includes ${dav1d_SOURCE_DIR}/include/compat/msvc)
     endif()
     add_library(slash_dav1d STATIC ${_slash_dav1d_sources})
+    if(_slash_dav1d_arm64_asm)
+        target_compile_definitions(slash_dav1d INTERFACE SLASH_DAV1D_ASM_ARM64=1)
+    endif()
+    if(_slash_dav1d_x86_64_asm)
+        list(APPEND _slash_dav1d_sources "${dav1d_SOURCE_DIR}/src/x86/cpu.c")
+        target_sources(slash_dav1d PRIVATE "${dav1d_SOURCE_DIR}/src/x86/cpu.c")
+        set(_slash_dav1d_x86_asm_files
+            x86/cpuid.asm x86/msac.asm x86/pal.asm x86/refmvs.asm
+            x86/itx_avx512.asm x86/cdef_avx2.asm x86/itx_avx2.asm x86/cdef_sse.asm x86/itx_sse.asm
+            x86/cdef_avx512.asm x86/filmgrain_avx512.asm x86/ipred_avx512.asm
+            x86/loopfilter_avx512.asm x86/looprestoration_avx512.asm x86/mc_avx512.asm
+            x86/filmgrain_avx2.asm x86/ipred_avx2.asm x86/loopfilter_avx2.asm
+            x86/looprestoration_avx2.asm x86/mc_avx2.asm
+            x86/filmgrain_sse.asm x86/ipred_sse.asm x86/loopfilter_sse.asm
+            x86/looprestoration_sse.asm x86/mc_sse.asm
+            x86/cdef16_avx512.asm x86/filmgrain16_avx512.asm x86/ipred16_avx512.asm
+            x86/itx16_avx512.asm x86/loopfilter16_avx512.asm x86/looprestoration16_avx512.asm
+            x86/mc16_avx512.asm
+            x86/cdef16_avx2.asm x86/filmgrain16_avx2.asm x86/ipred16_avx2.asm
+            x86/itx16_avx2.asm x86/loopfilter16_avx2.asm x86/looprestoration16_avx2.asm
+            x86/mc16_avx2.asm
+            x86/cdef16_sse.asm x86/filmgrain16_sse.asm x86/ipred16_sse.asm
+            x86/itx16_sse.asm x86/loopfilter16_sse.asm x86/looprestoration16_sse.asm
+            x86/mc16_sse.asm)
+        list(TRANSFORM _slash_dav1d_x86_asm_files PREPEND ${dav1d_SOURCE_DIR}/src/)
+        add_library(slash_dav1d_x86_asm OBJECT ${_slash_dav1d_x86_asm_files})
+        target_compile_options(slash_dav1d_x86_asm PRIVATE
+            -I${_slash_dav1d_config}/ -I${dav1d_SOURCE_DIR}/src/)
+        target_sources(slash_dav1d PRIVATE $<TARGET_OBJECTS:slash_dav1d_x86_asm>)
+        target_compile_definitions(slash_dav1d INTERFACE SLASH_DAV1D_ASM_X86_64=1)
+    endif()
     foreach(bitdepth IN ITEMS 8 16)
         add_library(slash_dav1d_${bitdepth} OBJECT ${_slash_dav1d_bitdepth_sources})
         target_compile_definitions(slash_dav1d_${bitdepth} PRIVATE BITDEPTH=${bitdepth})
@@ -425,7 +759,7 @@ if(dav1d_ADDED)
         target_link_libraries(slash_dav1d PRIVATE Threads::Threads)
     endif()
     if(NOT MSVC)
-        target_compile_options(slash_dav1d PRIVATE -w)
+        target_compile_options(slash_dav1d PRIVATE $<$<COMPILE_LANGUAGE:C>:-w>)
         foreach(bitdepth IN ITEMS 8 16)
             target_compile_options(slash_dav1d_${bitdepth} PRIVATE -w)
         endforeach()

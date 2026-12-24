@@ -11,10 +11,13 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -482,4 +485,102 @@ TEST_CASE("headless platform relative mouse mode is a safe no-op returning false
     CHECK_FALSE(platform.value().set_relative_mouse_mode(true));
     CHECK_FALSE(platform.value().relative_mouse_mode());
     CHECK_FALSE(platform.value().set_relative_mouse_mode(false));
+}
+
+TEST_CASE("ReadStream reads, seeks, moves, and reports missing files cleanly") {
+    using slash::platform::ReadStream;
+    const auto missing = ReadStream::open("no/such/slash_read_stream_missing.bin");
+    REQUIRE_FALSE(missing.ok());
+
+    const std::filesystem::path folder = std::filesystem::absolute("slash_test_read_stream");
+    std::filesystem::remove_all(folder);
+    REQUIRE(slash::platform::create_directories(folder.string()).ok());
+    const std::string path = (folder / "sample.bin").string();
+    const std::string payload = "0123456789abcdef";
+    REQUIRE(slash::platform::write_file(path, payload).ok());
+
+    auto opened = ReadStream::open(path);
+    REQUIRE(opened.ok());
+    ReadStream stream = std::move(opened).value();
+    CHECK(stream.is_open());
+    CHECK(stream.ok());
+    CHECK(stream.size() == static_cast<std::int64_t>(payload.size()));
+    CHECK(stream.tell() == 0);
+
+    std::array<std::byte, 4> buf{};
+    CHECK(stream.read(buf) == 4);
+    CHECK(std::string_view(reinterpret_cast<const char*>(buf.data()), 4) == "0123");
+    CHECK(stream.tell() == 4);
+
+    CHECK(stream.seek(2, ReadStream::SeekOrigin::Current));
+    CHECK(stream.tell() == 6);
+    CHECK(stream.read(buf) == 4);
+    CHECK(std::string_view(reinterpret_cast<const char*>(buf.data()), 4) == "6789");
+
+    CHECK(stream.seek(-4, ReadStream::SeekOrigin::End));
+    CHECK(stream.tell() == 12);
+    std::array<std::byte, 8> tail{};
+    CHECK(stream.read(tail) == 4);
+    CHECK(std::string_view(reinterpret_cast<const char*>(tail.data()), 4) == "cdef");
+    CHECK(stream.eof());
+
+    CHECK(stream.seek(0, ReadStream::SeekOrigin::Start));
+    ReadStream moved(std::move(stream));
+    CHECK_FALSE(stream.is_open());
+    CHECK(moved.is_open());
+    CHECK(moved.tell() == 0);
+    CHECK(moved.read(buf) == 4);
+    CHECK(std::string_view(reinterpret_cast<const char*>(buf.data()), 4) == "0123");
+
+    ReadStream assigned;
+    assigned = std::move(moved);
+    CHECK_FALSE(moved.is_open());
+    CHECK(assigned.is_open());
+    CHECK(assigned.tell() == 4);
+
+    auto mem = ReadStream::open_memory("hello!");
+    REQUIRE(mem.ok());
+    CHECK(mem.value().size() == 6);
+    std::array<std::byte, 6> mbuf{};
+    CHECK(mem.value().read(mbuf) == 6);
+    CHECK(std::string_view(reinterpret_cast<const char*>(mbuf.data()), 6) == "hello!");
+    CHECK_FALSE(mem.value().eof());
+    std::array<std::byte, 1> one{};
+    CHECK(mem.value().read(one) == 0);
+    CHECK(mem.value().eof());
+    CHECK(mem.value().read(std::span<std::byte>{}) == 0);
+    CHECK(mem.value().eof());
+    CHECK(mem.value().seek(0, ReadStream::SeekOrigin::Start));
+    CHECK_FALSE(mem.value().eof());
+    CHECK(mem.value().tell() == 0);
+    CHECK_FALSE(mem.value().seek(-1, ReadStream::SeekOrigin::Start));
+    CHECK(mem.value().tell() == 0);
+    CHECK_FALSE(mem.value().seek(1, ReadStream::SeekOrigin::End));
+    CHECK(mem.value().tell() == 0);
+    CHECK_FALSE(
+        mem.value().seek(std::numeric_limits<std::int64_t>::max(), ReadStream::SeekOrigin::End));
+    CHECK(mem.value().seek(0, ReadStream::SeekOrigin::End));
+    CHECK(mem.value().tell() == 6);
+    CHECK(mem.value().read(std::span<std::byte>{}) == 0);
+    CHECK_FALSE(mem.value().eof());
+
+    CHECK(assigned.seek(0, ReadStream::SeekOrigin::End));
+    CHECK(assigned.tell() == 16);
+    CHECK_FALSE(assigned.eof());
+    CHECK(assigned.read(one) == 0);
+    CHECK(assigned.eof());
+    CHECK(assigned.read(std::span<std::byte>{}) == 0);
+    CHECK(assigned.eof());
+    CHECK(assigned.seek(0, ReadStream::SeekOrigin::Start));
+    CHECK_FALSE(assigned.eof());
+    CHECK_FALSE(assigned.seek(-1, ReadStream::SeekOrigin::Start));
+    CHECK(assigned.tell() == 0);
+    CHECK_FALSE(assigned.seek(1, ReadStream::SeekOrigin::End));
+    CHECK(assigned.tell() == 0);
+    CHECK_FALSE(
+        assigned.seek(std::numeric_limits<std::int64_t>::max(), ReadStream::SeekOrigin::End));
+
+    assigned.close();
+    CHECK_FALSE(assigned.is_open());
+    std::filesystem::remove_all(folder);
 }

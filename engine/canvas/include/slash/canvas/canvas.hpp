@@ -208,6 +208,7 @@ private:
         asset::Handle<render::Image> image;
         const render::Image* builtin = nullptr;
         std::string path;
+        std::uint64_t video_generation = 0;
         std::uint64_t video_version = 0;
         std::uint64_t assets_revision = 0;
         render::TextureId id = render::TextureId::None;
@@ -217,9 +218,16 @@ private:
         render::TextureFormat format = render::TextureFormat::Rgba8;
         std::uint32_t mip_levels = 1;
         bool srgb = false;
+        bool render_target = false;
 
         [[nodiscard]] const render::Image& pixels() const {
             return builtin != nullptr ? *builtin : *image;
+        }
+        [[nodiscard]] const render::Image* image_ptr() const noexcept {
+            if (builtin != nullptr) {
+                return builtin;
+            }
+            return image ? &*image : nullptr;
         }
         [[nodiscard]] std::uint64_t image_version() const {
             if (video_version != 0) {
@@ -297,6 +305,7 @@ private:
                                                                 render::Filter filter);
     void release_generation_targets();
     void drop_unseen_gpu_systems();
+    void prune_orphaned_video_textures(const world::World& world, bool world_changed);
     struct LayerCells;
 
     Result<const TileSet*> tile_set(const std::string& path);

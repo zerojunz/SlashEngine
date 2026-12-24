@@ -1,5 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
+#include "sound_io.hpp"
+
 #include "slash/audio/audio.hpp"
 #include "slash/audio/sound_graph.hpp"
 #include "slash/core/text.hpp"
@@ -15,6 +17,12 @@
 namespace slash::audio {
 
 namespace {
+
+constexpr std::array<std::pair<std::string_view, LoadMode>, 3> kLoadModes{{
+    {"auto", LoadMode::Auto},
+    {"memory", LoadMode::Memory},
+    {"stream", LoadMode::Stream},
+}};
 
 constexpr std::array<std::pair<std::string_view, LoopMode>, 4> kLoopModes{{
     {"disabled", LoopMode::Disabled},
@@ -243,6 +251,363 @@ Result<Sound> decode_sound(std::string_view data, std::string_view path) {
     return sound;
 }
 
+namespace {
+
+[[nodiscard]] std::uint32_t read_u32_le(const std::byte* p) noexcept {
+    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8U) |
+           (static_cast<std::uint32_t>(p[2]) << 16U) | (static_cast<std::uint32_t>(p[3]) << 24U);
+}
+
+[[nodiscard]] std::int64_t read_i64_le(const std::byte* p) noexcept {
+    std::uint64_t v = 0;
+    for (unsigned i = 0; i < 8U; ++i) {
+        v |= static_cast<std::uint64_t>(p[i]) << (i * 8U);
+    }
+    return static_cast<std::int64_t>(v);
+}
+
+[[nodiscard]] std::uint32_t read_u32_be(const std::byte* p) noexcept {
+    return (static_cast<std::uint32_t>(p[0]) << 24U) | (static_cast<std::uint32_t>(p[1]) << 16U) |
+           (static_cast<std::uint32_t>(p[2]) << 8U) | static_cast<std::uint32_t>(p[3]);
+}
+
+[[nodiscard]] std::int64_t probe_ogg_frames(platform::ReadStream& stream) {
+    const std::int64_t size = stream.size();
+    if (size < 27 || !stream.seek(0, platform::ReadStream::SeekOrigin::Start)) {
+        return 0;
+    }
+    std::array<std::byte, 27> head{};
+    if (stream.read(head) < 27 || head[0] != std::byte{'O'} || head[1] != std::byte{'g'} ||
+        head[2] != std::byte{'g'} || head[3] != std::byte{'S'} || head[4] != std::byte{0}) {
+        return 0;
+    }
+    const std::uint32_t serial = read_u32_le(head.data() + 14);
+    const std::int64_t tail_len = std::min<std::int64_t>(size, 70000);
+    if (!stream.seek(size - tail_len, platform::ReadStream::SeekOrigin::Start)) {
+        return 0;
+    }
+    std::vector<std::byte> tail(static_cast<std::size_t>(tail_len));
+    const std::size_t got = stream.read(tail);
+    if (got < 27) {
+        return 0;
+    }
+    for (std::size_t i = got - 27;; --i) {
+        if (tail[i] == std::byte{'O'} && tail[i + 1] == std::byte{'g'} &&
+            tail[i + 2] == std::byte{'g'} && tail[i + 3] == std::byte{'S'} &&
+            tail[i + 4] == std::byte{0}) {
+            const auto header_type = static_cast<std::uint8_t>(tail[i + 5]);
+            const auto seg_count = static_cast<std::size_t>(tail[i + 26]);
+            if ((header_type & ~0x07U) == 0U && i + 27 + seg_count <= got &&
+                read_u32_le(tail.data() + i + 14) == serial) {
+                std::size_t body = 0;
+                for (std::size_t s = 0; s < seg_count; ++s) {
+                    body += static_cast<std::size_t>(tail[i + 27 + s]);
+                }
+                if (i + 27 + seg_count + body <= got) {
+                    const std::int64_t granule = read_i64_le(tail.data() + i + 6);
+                    if (granule > 0) {
+                        return granule;
+                    }
+                }
+            }
+        }
+        if (i == 0) {
+            break;
+        }
+    }
+    return 0;
+}
+
+struct Mp3Header {
+    int version = 0;
+    int layer = 0;
+    int bitrate_kbps = 0;
+    int sample_rate = 0;
+    int channels = 0;
+    int padding = 0;
+    int samples_per_frame = 0;
+    int frame_bytes = 0;
+};
+
+[[nodiscard]] bool parse_mp3_header(const std::byte* p, Mp3Header& out) noexcept {
+    const auto b0 = static_cast<std::uint8_t>(p[0]);
+    const auto b1 = static_cast<std::uint8_t>(p[1]);
+    const auto b2 = static_cast<std::uint8_t>(p[2]);
+    const auto b3 = static_cast<std::uint8_t>(p[3]);
+    if (b0 != 0xFFU || (b1 & 0xE0U) != 0xE0U) {
+        return false;
+    }
+    const auto ver_id = static_cast<int>((b1 >> 3U) & 0x03U);
+    const auto layer_id = static_cast<int>((b1 >> 1U) & 0x03U);
+    const auto br_idx = static_cast<int>((b2 >> 4U) & 0x0FU);
+    const auto sr_idx = static_cast<int>((b2 >> 2U) & 0x03U);
+    if (ver_id == 1 || layer_id == 0 || br_idx == 0 || br_idx == 15 || sr_idx == 3) {
+        return false;
+    }
+    constexpr std::array<int, 16> kBrV1L1{0,   32,  64,  96,  128, 160, 192, 224,
+                                          256, 288, 320, 352, 384, 416, 448, 0};
+    constexpr std::array<int, 16> kBrV1L2{0,   32,  48,  56,  64,  80,  96,  112,
+                                          128, 160, 192, 224, 256, 320, 384, 0};
+    constexpr std::array<int, 16> kBrV1L3{0,   32,  40,  48,  56,  64,  80,  96,
+                                          112, 128, 160, 192, 224, 256, 320, 0};
+    constexpr std::array<int, 16> kBrV2L1{0,   32,  48,  56,  64,  80,  96,  112,
+                                          128, 144, 160, 176, 192, 224, 256, 0};
+    constexpr std::array<int, 16> kBrV2L23{0,  8,  16, 24,  32,  40,  48,  56,
+                                           64, 80, 96, 112, 128, 144, 160, 0};
+    constexpr std::array<int, 3> kSrV1{44100, 48000, 32000};
+    constexpr std::array<int, 3> kSrV2{22050, 24000, 16000};
+    constexpr std::array<int, 3> kSrV25{11025, 12000, 8000};
+
+    if (ver_id == 3) {
+        out.version = 1;
+    } else if (ver_id == 2) {
+        out.version = 2;
+    } else {
+        out.version = 25;
+    }
+    out.layer = 4 - layer_id;
+    out.padding = static_cast<int>((b2 >> 1U) & 0x01U);
+    out.channels = ((b3 >> 6U) & 0x03U) == 3 ? 1 : 2;
+    if (out.version == 1) {
+        out.sample_rate = kSrV1[static_cast<std::size_t>(sr_idx)];
+        if (out.layer == 1) {
+            out.bitrate_kbps = kBrV1L1[static_cast<std::size_t>(br_idx)];
+        } else if (out.layer == 2) {
+            out.bitrate_kbps = kBrV1L2[static_cast<std::size_t>(br_idx)];
+        } else {
+            out.bitrate_kbps = kBrV1L3[static_cast<std::size_t>(br_idx)];
+        }
+    } else {
+        out.sample_rate = out.version == 2 ? kSrV2[static_cast<std::size_t>(sr_idx)]
+                                           : kSrV25[static_cast<std::size_t>(sr_idx)];
+        out.bitrate_kbps = out.layer == 1 ? kBrV2L1[static_cast<std::size_t>(br_idx)]
+                                          : kBrV2L23[static_cast<std::size_t>(br_idx)];
+    }
+    if (out.bitrate_kbps <= 0 || out.sample_rate <= 0) {
+        return false;
+    }
+    if (out.layer == 1) {
+        out.samples_per_frame = 384;
+        out.frame_bytes = ((12 * out.bitrate_kbps * 1000) / out.sample_rate + out.padding) * 4;
+    } else if (out.layer == 2) {
+        out.samples_per_frame = 1152;
+        out.frame_bytes = (144 * out.bitrate_kbps * 1000) / out.sample_rate + out.padding;
+    } else {
+        out.samples_per_frame = out.version == 1 ? 1152 : 576;
+        const int coef = out.version == 1 ? 144 : 72;
+        out.frame_bytes = (coef * out.bitrate_kbps * 1000) / out.sample_rate + out.padding;
+    }
+    return out.frame_bytes >= 4;
+}
+
+[[nodiscard]] std::int64_t probe_mp3_frames(platform::ReadStream& stream, int expected_rate) {
+    const std::int64_t size = stream.size();
+    if (size < 4 || !stream.seek(0, platform::ReadStream::SeekOrigin::Start)) {
+        return 0;
+    }
+    std::int64_t audio_start = 0;
+    std::array<std::byte, 10> id3{};
+    if (stream.read(id3) == 10 && id3[0] == std::byte{'I'} && id3[1] == std::byte{'D'} &&
+        id3[2] == std::byte{'3'}) {
+        const std::uint32_t tag_size = (static_cast<std::uint32_t>(id3[6]) << 21U) |
+                                       (static_cast<std::uint32_t>(id3[7]) << 14U) |
+                                       (static_cast<std::uint32_t>(id3[8]) << 7U) |
+                                       static_cast<std::uint32_t>(id3[9]);
+        audio_start = 10 + static_cast<std::int64_t>(tag_size);
+        if ((static_cast<std::uint8_t>(id3[5]) & 0x10U) != 0U) {
+            audio_start += 10;
+        }
+        if (audio_start >= size) {
+            return 0;
+        }
+    }
+    std::int64_t audio_end = size;
+    if (size - audio_start >= 128 &&
+        stream.seek(size - 128, platform::ReadStream::SeekOrigin::Start)) {
+        std::array<std::byte, 3> tag{};
+        if (stream.read(tag) == 3 && tag[0] == std::byte{'T'} && tag[1] == std::byte{'A'} &&
+            tag[2] == std::byte{'G'}) {
+            audio_end = size - 128;
+        }
+    }
+    const auto win =
+        static_cast<std::size_t>(std::min<std::int64_t>(audio_end - audio_start, 65536));
+    if (win < 4 || !stream.seek(audio_start, platform::ReadStream::SeekOrigin::Start)) {
+        return 0;
+    }
+    std::vector<std::byte> buf(win);
+    const std::size_t got = stream.read(buf);
+    if (got < 4) {
+        return 0;
+    }
+    std::size_t first_at = 0;
+    Mp3Header first{};
+    bool found = false;
+    for (std::size_t i = 0; i + 4 <= got; ++i) {
+        Mp3Header h{};
+        if (parse_mp3_header(buf.data() + i, h) &&
+            (expected_rate <= 0 || h.sample_rate == expected_rate)) {
+            first_at = i;
+            first = h;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        return 0;
+    }
+    int xing_delta = 21;
+    if (first.version == 1) {
+        xing_delta = first.channels == 1 ? 21 : 36;
+    } else {
+        xing_delta = first.channels == 1 ? 13 : 21;
+    }
+    const std::size_t xing_off = first_at + static_cast<std::size_t>(xing_delta);
+    if (xing_off + 12 <= got) {
+        const bool is_xing =
+            (buf[xing_off] == std::byte{'X'} && buf[xing_off + 1] == std::byte{'i'} &&
+             buf[xing_off + 2] == std::byte{'n'} && buf[xing_off + 3] == std::byte{'g'}) ||
+            (buf[xing_off] == std::byte{'I'} && buf[xing_off + 1] == std::byte{'n'} &&
+             buf[xing_off + 2] == std::byte{'f'} && buf[xing_off + 3] == std::byte{'o'});
+        if (is_xing) {
+            const std::uint32_t flags = read_u32_be(buf.data() + xing_off + 4);
+            if ((flags & 0x01U) != 0U) {
+                const std::uint32_t mp3_frames = read_u32_be(buf.data() + xing_off + 8);
+                auto total = static_cast<std::int64_t>(mp3_frames) * first.samples_per_frame;
+                std::size_t lame_off = xing_off + 12;
+                if ((flags & 0x02U) != 0U) {
+                    lame_off += 4;
+                }
+                if ((flags & 0x04U) != 0U) {
+                    lame_off += 100;
+                }
+                if ((flags & 0x08U) != 0U) {
+                    lame_off += 4;
+                }
+                if (lame_off + 24 <= got &&
+                    ((buf[lame_off] == std::byte{'L'} && buf[lame_off + 1] == std::byte{'A'} &&
+                      buf[lame_off + 2] == std::byte{'M'} && buf[lame_off + 3] == std::byte{'E'}) ||
+                     (buf[lame_off] == std::byte{'L'} && buf[lame_off + 1] == std::byte{'a'} &&
+                      buf[lame_off + 2] == std::byte{'v'}))) {
+                    const auto b0 = static_cast<std::uint32_t>(buf[lame_off + 21]);
+                    const auto b1 = static_cast<std::uint32_t>(buf[lame_off + 22]);
+                    const auto b2 = static_cast<std::uint32_t>(buf[lame_off + 23]);
+                    const std::uint32_t delay = (b0 << 4U) | (b1 >> 4U);
+                    const std::uint32_t pad = ((b1 & 0x0FU) << 8U) | b2;
+                    total =
+                        std::max<std::int64_t>(0, total - static_cast<std::int64_t>(delay + pad));
+                }
+                return total;
+            }
+        }
+    }
+    const std::size_t vbri_off = first_at + 36;
+    if (vbri_off + 18 <= got && buf[vbri_off] == std::byte{'V'} &&
+        buf[vbri_off + 1] == std::byte{'B'} && buf[vbri_off + 2] == std::byte{'R'} &&
+        buf[vbri_off + 3] == std::byte{'I'}) {
+        const std::uint32_t mp3_frames = read_u32_be(buf.data() + vbri_off + 14);
+        return static_cast<std::int64_t>(mp3_frames) * first.samples_per_frame;
+    }
+    constexpr int kMaxHeaderHops = 4096;
+    std::int64_t cursor = audio_start + static_cast<std::int64_t>(first_at);
+    std::int64_t total_frames = 0;
+    int hops = 0;
+    std::array<std::byte, 4> hdr{};
+    while (cursor + 4 <= audio_end && hops < kMaxHeaderHops) {
+        if (!stream.seek(cursor, platform::ReadStream::SeekOrigin::Start) || stream.read(hdr) < 4) {
+            break;
+        }
+        Mp3Header h{};
+        if (!parse_mp3_header(hdr.data(), h)) {
+            break;
+        }
+        if (cursor + h.frame_bytes > audio_end) {
+            break;
+        }
+        total_frames += h.samples_per_frame;
+        cursor += h.frame_bytes;
+        ++hops;
+    }
+    if (cursor < audio_end && hops > 0 &&
+        cursor > audio_start + static_cast<std::int64_t>(first_at)) {
+        const auto bytes_done =
+            static_cast<double>(cursor - (audio_start + static_cast<std::int64_t>(first_at)));
+        const auto bytes_all =
+            static_cast<double>(audio_end - (audio_start + static_cast<std::int64_t>(first_at)));
+        total_frames = static_cast<std::int64_t>(
+            std::llround(static_cast<double>(total_frames) * (bytes_all / bytes_done)));
+    }
+    return total_frames;
+}
+
+}
+
+Result<Sound> probe_sound_stream(std::unique_ptr<platform::ReadStream> stream,
+                                 std::string_view path) {
+    const std::string extension = lower_extension(path);
+    Sound sound;
+    std::string_view name = "WAV";
+    if (extension == ".ogg") {
+        sound.format = Sound::Format::Vorbis;
+        name = "Ogg Vorbis";
+    } else if (extension == ".mp3") {
+        sound.format = Sound::Format::Mp3;
+        name = "MP3";
+    } else if (extension != ".wav") {
+        return make_error(ErrorCode::InvalidArgument,
+                          "\"" + std::string(path) + "\" is not a .wav, .ogg or .mp3 file");
+    }
+    if (stream == nullptr || !stream->is_open() || stream->size() <= 0) {
+        return make_error(ErrorCode::InvalidArgument, "\"" + std::string(path) + "\" is empty");
+    }
+    sound.file_bytes = static_cast<std::uint64_t>(stream->size());
+    sound.streamed = true;
+    const auto invalid = [&] {
+        return make_error(ErrorCode::InvalidArgument, "\"" + std::string(path) +
+                                                          "\" is not a valid " + std::string(name) +
+                                                          " file");
+    };
+    detail::StreamDecoder decoder;
+    int channels = 0;
+    int rate = 0;
+    bool integer_pcm = false;
+    if (!decoder.open_pcm_exact(std::move(stream), sound.format, channels, rate, integer_pcm)) {
+        return invalid();
+    }
+    sound.channels = channels;
+    sound.mix_rate = rate;
+    ma_uint64 length = 0;
+    if (sound.format == Sound::Format::Wav) {
+        if (ma_decoder_get_length_in_pcm_frames(decoder.raw(), &length) != MA_SUCCESS ||
+            length == 0) {
+            return invalid();
+        }
+    } else if (sound.format == Sound::Format::Vorbis) {
+        if (decoder.stream() != nullptr) {
+            const std::int64_t ogg_frames = probe_ogg_frames(*decoder.stream());
+            if (ogg_frames > 0) {
+                length = static_cast<ma_uint64>(ogg_frames);
+            }
+        }
+    } else if (sound.format == Sound::Format::Mp3) {
+        if (decoder.stream() != nullptr) {
+            const std::int64_t mp3_frames = probe_mp3_frames(*decoder.stream(), sound.mix_rate);
+            if (mp3_frames > 0) {
+                length = static_cast<ma_uint64>(mp3_frames);
+            }
+        }
+    }
+    if (length == 0 && sound.format != Sound::Format::Wav) {
+        return invalid();
+    }
+    sound.frames = static_cast<std::int64_t>(length);
+    if (sound.frames == 0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "\"" + std::string(path) + "\" has no sound in it");
+    }
+    return sound;
+}
+
 std::string encode_wav(std::span<const Frame> frames, int mix_rate, int bits, int pairs) {
     const bool eight = bits == 8;
     const auto channels = static_cast<std::uint16_t>(2 * std::max(pairs, 1));
@@ -292,6 +657,15 @@ std::string encode_wav(std::span<const Frame> frames, int mix_rate, int bits, in
     return out;
 }
 
+std::string_view load_mode_name(LoadMode mode) {
+    for (const auto& [name, each] : kLoadModes) {
+        if (each == mode) {
+            return name;
+        }
+    }
+    return "auto";
+}
+
 std::string_view loop_mode_name(LoopMode mode) {
     for (const auto& [name, each] : kLoopModes) {
         if (each == mode) {
@@ -328,6 +702,10 @@ json::Value stream_file_schema() {
     properties["source"]["type"] = "string";
     properties["source"]["minLength"] = 1;
     properties["source"]["description"] = "The .wav, .ogg or .mp3 file.";
+    properties["load_mode"] =
+        choice("How the sound loads: auto streams files larger than 256 KiB or longer than 10 s, "
+               "memory keeps the whole sound in RAM, and stream reads it from disk as it plays.",
+               kLoadModes, "auto");
     properties["loop_mode"] =
         choice(".wav: how it loops between loop_begin and loop_end.", kLoopModes, "disabled");
     json::Value& begin = properties["loop_begin"];
@@ -516,7 +894,8 @@ constexpr std::string_view kRandomizerOnly = "only a randomizer (\"streams\") ta
 constexpr std::string_view kPlaylistOnly = "only a playlist takes this";
 constexpr std::string_view kInteractiveOnly = "only interactive music (\"clips\") takes this";
 
-constexpr std::array<KindKey, 15> kKindKeys{{
+constexpr std::array<KindKey, 16> kKindKeys{{
+    {"load_mode", bit(StreamFile::Kind::Sound), kSoundOnly},
     {"loop_mode", bit(StreamFile::Kind::Sound), kSoundOnly},
     {"loop_begin", bit(StreamFile::Kind::Sound), kSoundOnly},
     {"loop_end", bit(StreamFile::Kind::Sound), kSoundOnly},
@@ -719,6 +1098,7 @@ Result<StreamFile> parse_stream_file(const json::Value& doc) {
     if (const json::Value* graph = doc.find("graph"); graph != nullptr) {
         out.graph = std::make_shared<const SoundGraph>(parse_sound_graph(*graph));
     }
+    out.load_mode = parse_choice(doc.find("load_mode"), kLoadModes, out.load_mode);
     out.loop_mode = parse_choice(doc.find("loop_mode"), kLoopModes, out.loop_mode);
     if (const json::Value* begin = doc.find("loop_begin"); begin != nullptr) {
         out.loop_begin = begin->as_int();

@@ -22,6 +22,7 @@ FileSource folder_source(std::string folder) {
     if (!folder.empty() && folder.back() != '/' && folder.back() != '\\') {
         folder += '/';
     }
+    const std::size_t folder_bytes = folder.capacity() + sizeof(std::string);
     return {
         .read =
             [folder](std::string_view path) {
@@ -31,6 +32,23 @@ FileSource folder_source(std::string folder) {
             [folder](std::string_view path) {
                 return platform::file_stamp(folder + std::string(path));
             },
+        .open = [folder](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
+            if (!is_project_path(path)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "asset paths are relative to the project folder and separated by "
+                                  "'/', with no \".\" or \"..\" parts; got " +
+                                      quoted(path));
+            }
+            if (!platform::reserved_device_name(path).empty()) {
+                return platform::reserved_device_error(path);
+            }
+            auto stream = platform::ReadStream::open(folder + std::string(path));
+            if (!stream) {
+                return stream.error();
+            }
+            return std::make_unique<platform::ReadStream>(std::move(stream).value());
+        },
+        .source_bytes = folder_bytes,
     };
 }
 
@@ -48,8 +66,8 @@ Assets::Assets(FileSource source) : source_(std::move(source)) {
 }
 
 void Assets::add_loader(std::string name, entt::id_type id, std::vector<std::string> suffixes,
-                        detail::Loader load) {
-    Type type{std::move(name), id, std::move(suffixes), std::move(load)};
+                        detail::Loader load, detail::StreamLoader load_stream) {
+    Type type{std::move(name), id, std::move(suffixes), std::move(load), std::move(load_stream)};
     const auto same = std::ranges::find(types_, type.name, &Type::name);
     if (same != types_.end()) {
         *same = std::move(type);
@@ -99,6 +117,16 @@ Result<detail::Loaded> Assets::run_loader(const Type& type, std::string_view tex
                                           std::string_view path) {
     loading_.emplace_back(path);
     auto loaded = type.load(text, path);
+    loading_.pop_back();
+    return loaded;
+}
+
+Result<detail::Loaded> Assets::run_stream_loader(const Type& type, std::string_view path) {
+    loading_.emplace_back(path);
+    auto loaded = type.load_stream(path, source_.open);
+    if (loaded && loaded.value().retains_opener) {
+        loaded.value().bytes += source_.source_bytes;
+    }
     loading_.pop_back();
     return loaded;
 }
@@ -208,23 +236,37 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
     } else {
         seen_stamps_.emplace(std::string(file), stamp);
     }
-    auto text = source_.read(file);
-    if (!text) {
-        return make_error(ErrorCode::NotFound,
-                          "asset " + quoted(path) + " could not be read: " + text.error().message);
-    }
-    auto loaded = run_loader(*type, text.value(), path);
-    if (!loaded) {
-        return make_error(loaded.error().code,
-                          "asset " + quoted(path) + " did not load: " + loaded.error().message);
+    std::optional<Result<detail::Loaded>> loaded;
+    if (type->load_stream && source_.open) {
+        loaded = run_stream_loader(*type, path);
+        if (!*loaded) {
+            if (loaded->error().code == ErrorCode::NotFound && !stamp) {
+                return make_error(ErrorCode::NotFound,
+                                  "asset " + quoted(path) + " could not be read: no such file");
+            }
+            return make_error(loaded->error().code, "asset " + quoted(path) + " did not load: " +
+                                                        loaded->error().message);
+        }
+    } else {
+        auto text = source_.read(file);
+        if (!text) {
+            return make_error(ErrorCode::NotFound,
+                              "asset " + quoted(path) +
+                                  " could not be read: " + text.error().message);
+        }
+        loaded = run_loader(*type, text.value(), path);
+        if (!*loaded) {
+            return make_error(loaded->error().code, "asset " + quoted(path) + " did not load: " +
+                                                        loaded->error().message);
+        }
     }
     auto record = std::make_shared<detail::Record>(detail::Record{
         .path = std::string(path),
         .type = type->name,
-        .value = std::move(loaded.value().value),
+        .value = std::move((*loaded).value().value),
         .version = 1,
         .stamp = stamp,
-        .bytes = loaded.value().bytes,
+        .bytes = (*loaded).value().bytes,
     });
     if (const auto it = loaded_.find(key); it != loaded_.end()) {
         if (it->second.retained_after_error) {
@@ -242,6 +284,21 @@ std::optional<FileStamp> Assets::stamp(std::string_view path) const {
         return std::nullopt;
     }
     return source_.stamp(path);
+}
+
+Result<std::unique_ptr<platform::ReadStream>> Assets::open_stream(std::string_view path) const {
+    const std::string_view file = file_of(path);
+    if (!is_project_path(file)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "asset paths are relative to the project folder and separated by '/', "
+                          "with no \".\" or \"..\" parts; got " +
+                              quoted(path));
+    }
+    if (!source_.open) {
+        return make_error(ErrorCode::NotFound,
+                          "this asset source does not support streaming " + quoted(path));
+    }
+    return source_.open(file);
 }
 
 Result<std::string> Assets::read(std::string_view path, std::string_view type) {
@@ -324,11 +381,21 @@ std::vector<Assets::Change> Assets::poll() {
         if (!stamp) {
             change.error = "the file is missing";
             entry.retained_after_error = true;
-        } else if (auto text = source_.read(file); !text) {
-            change.error = text.error().message;
-            entry.retained_after_error = true;
         } else if (const Type* type = type_named(record->type); type == nullptr) {
             change.error = "no asset type " + record->type + " loads it any more";
+            entry.retained_after_error = true;
+        } else if (type->load_stream && source_.open) {
+            if (auto loaded = run_stream_loader(*type, record->path); !loaded) {
+                change.error = loaded.error().message;
+                entry.retained_after_error = true;
+            } else {
+                record->value = std::move(loaded.value().value);
+                record->bytes = loaded.value().bytes;
+                change.version = ++record->version;
+                entry.retained_after_error = false;
+            }
+        } else if (auto text = source_.read(file); !text) {
+            change.error = text.error().message;
             entry.retained_after_error = true;
         } else if (auto loaded = run_loader(*type, text.value(), record->path); !loaded) {
             change.error = loaded.error().message;

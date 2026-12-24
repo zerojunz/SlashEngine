@@ -15,7 +15,7 @@ env:
     -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
   CCACHE_MAX_SIZE: 1G
   LINUX_SDL_DEPS: >-
-    ninja-build libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev
+    ninja-build nasm libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev
     libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libdrm-dev
     libgbm-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev
 
@@ -51,6 +51,7 @@ jobs:
       - name: Configure
         run: >-
           cmake --preset asan-ubsan -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
+          -DSLASH_REQUIRE_DAV1D_ASM=ON
           ${{ env.CCACHE_CMAKE_ARGS }}
 
       - name: Build
@@ -133,7 +134,7 @@ jobs:
           evict-old-files: job
 
       - name: Configure
-        run: cmake --preset double ${{ env.CCACHE_CMAKE_ARGS }}
+        run: cmake --preset double -DSLASH_REQUIRE_DAV1D_ASM=ON ${{ env.CCACHE_CMAKE_ARGS }}
 
       - name: Build
         run: cmake --build --preset double --target slash_tests slash-cli slash-mcp

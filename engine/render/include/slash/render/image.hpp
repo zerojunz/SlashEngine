@@ -35,12 +35,6 @@ decode_mip_texels(TextureFormat format, std::uint32_t width, std::uint32_t heigh
 [[nodiscard]] Result<std::vector<std::uint8_t>> decode_image_pixels(const Image& image);
 [[nodiscard]] Result<void> ensure_pixels(Image& image);
 
-enum class MipMode : std::uint8_t {
-    Linear,
-    Srgb,
-    Normal,
-};
-
 struct MipOptions {
     MipMode mode = MipMode::Srgb;
     bool premultiply_alpha = true;

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <limits>
 #include <system_error>
 
 #if defined(_WIN32)
@@ -130,6 +131,366 @@ Result<std::string> read_file_from(std::string_view path, std::uint64_t offset) 
     }
     bytes.resize(done);
     return bytes;
+}
+
+ReadStream::~ReadStream() {
+    close();
+}
+
+ReadStream::ReadStream(ReadStream&& other) noexcept
+    : stream_(other.stream_), size_(other.size_), pos_(other.pos_), eof_(other.eof_),
+      owned_(std::move(other.owned_)) {
+    other.stream_ = nullptr;
+    other.size_ = -1;
+    other.pos_ = 0;
+    other.eof_ = false;
+}
+
+ReadStream& ReadStream::operator=(ReadStream&& other) noexcept {
+    if (this != &other) {
+        close();
+        stream_ = other.stream_;
+        size_ = other.size_;
+        pos_ = other.pos_;
+        eof_ = other.eof_;
+        owned_ = std::move(other.owned_);
+        other.stream_ = nullptr;
+        other.size_ = -1;
+        other.pos_ = 0;
+        other.eof_ = false;
+    }
+    return *this;
+}
+
+Result<ReadStream> ReadStream::open(std::string_view path) {
+    const std::string name(path);
+#if defined(_WIN32)
+    if (name.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not convert \"" + name + "\" to a wide path: path too long");
+    }
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.c_str(),
+                                           static_cast<int>(name.size()), nullptr, 0);
+    if (needed <= 0) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not convert \"" + name + "\" to a wide path: " +
+                              std::system_category().message(static_cast<int>(GetLastError())));
+    }
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    const int written = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.c_str(),
+                                            static_cast<int>(name.size()), wide.data(), needed);
+    if (written != needed) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not convert \"" + name + "\" to a wide path: " +
+                              std::system_category().message(static_cast<int>(GetLastError())));
+    }
+    const HANDLE raw_handle = CreateFileW(wide.c_str(), GENERIC_READ,
+                                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (raw_handle == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        const ErrorCode code = (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+                                   ? ErrorCode::NotFound
+                                   : ErrorCode::PlatformFailure;
+        return make_error(code, "could not open \"" + name +
+                                    "\": " + std::system_category().message(static_cast<int>(err)));
+    }
+    struct HandleGuard {
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        explicit HandleGuard(HANDLE h) noexcept : handle(h) {}
+        ~HandleGuard() noexcept {
+            if (handle != INVALID_HANDLE_VALUE) {
+                CloseHandle(handle);
+            }
+        }
+        HANDLE release() noexcept {
+            const HANDLE h = handle;
+            handle = INVALID_HANDLE_VALUE;
+            return h;
+        }
+        HandleGuard(const HandleGuard&) = delete;
+        HandleGuard& operator=(const HandleGuard&) = delete;
+        HandleGuard(HandleGuard&&) = delete;
+        HandleGuard& operator=(HandleGuard&&) = delete;
+    } guard(raw_handle);
+    LARGE_INTEGER file_size{};
+    if (!GetFileSizeEx(guard.handle, &file_size) || file_size.QuadPart < 0) {
+        const DWORD err = GetLastError();
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not stat \"" + name +
+                              "\": " + std::system_category().message(static_cast<int>(err)));
+    }
+    struct Win32ReadContext {
+        HANDLE handle = INVALID_HANDLE_VALUE;
+    };
+    auto ctx = std::make_unique<Win32ReadContext>(Win32ReadContext{.handle = guard.handle});
+    SDL_IOStreamInterface iface;
+    SDL_INIT_INTERFACE(&iface);
+    iface.size = [](void* userdata) -> Sint64 {
+        auto* c = static_cast<Win32ReadContext*>(userdata);
+        LARGE_INTEGER sz{};
+        if (c == nullptr || !GetFileSizeEx(c->handle, &sz)) {
+            const DWORD err = GetLastError();
+            SDL_SetError("Win32 GetFileSizeEx failed: %s",
+                         std::system_category().message(static_cast<int>(err)).c_str());
+            return -1;
+        }
+        return static_cast<Sint64>(sz.QuadPart);
+    };
+    iface.seek = [](void* userdata, Sint64 offset, SDL_IOWhence whence) -> Sint64 {
+        auto* c = static_cast<Win32ReadContext*>(userdata);
+        if (c == nullptr) {
+            SDL_SetError("Win32 seek on null context");
+            return -1;
+        }
+        DWORD method = FILE_BEGIN;
+        if (whence == SDL_IO_SEEK_CUR) {
+            method = FILE_CURRENT;
+        } else if (whence == SDL_IO_SEEK_END) {
+            method = FILE_END;
+        }
+        LARGE_INTEGER dist{};
+        dist.QuadPart = offset;
+        LARGE_INTEGER next{};
+        if (!SetFilePointerEx(c->handle, dist, &next, method)) {
+            const DWORD err = GetLastError();
+            SDL_SetError("Win32 SetFilePointerEx failed: %s",
+                         std::system_category().message(static_cast<int>(err)).c_str());
+            return -1;
+        }
+        return static_cast<Sint64>(next.QuadPart);
+    };
+    iface.read = [](void* userdata, void* ptr, size_t size, SDL_IOStatus* status) -> size_t {
+        auto* c = static_cast<Win32ReadContext*>(userdata);
+        if (c == nullptr) {
+            if (status != nullptr) {
+                *status = SDL_IO_STATUS_ERROR;
+            }
+            SDL_SetError("Win32 read on null context");
+            return 0;
+        }
+        std::byte* dst = static_cast<std::byte*>(ptr);
+        size_t total = 0;
+        while (total < size) {
+            const DWORD want = static_cast<DWORD>(
+                std::min<size_t>(size - total, std::numeric_limits<DWORD>::max()));
+            DWORD got = 0;
+            if (!ReadFile(c->handle, dst + total, want, &got, nullptr)) {
+                const DWORD err = GetLastError();
+                SDL_SetError("Win32 ReadFile failed: %s",
+                             std::system_category().message(static_cast<int>(err)).c_str());
+                if (status != nullptr) {
+                    *status = SDL_IO_STATUS_ERROR;
+                }
+                return total;
+            }
+            total += got;
+            if (got < want) {
+                if (status != nullptr) {
+                    *status = SDL_IO_STATUS_EOF;
+                }
+                return total;
+            }
+        }
+        if (status != nullptr) {
+            *status = SDL_IO_STATUS_READY;
+        }
+        return total;
+    };
+    iface.close = [](void* userdata) -> bool {
+        auto* c = static_cast<Win32ReadContext*>(userdata);
+        if (c == nullptr) {
+            return true;
+        }
+        const bool ok = CloseHandle(c->handle) != 0;
+        if (!ok) {
+            const DWORD err = GetLastError();
+            SDL_SetError("Win32 CloseHandle failed: %s",
+                         std::system_category().message(static_cast<int>(err)).c_str());
+        }
+        delete c;
+        return ok;
+    };
+    SDL_IOStream* stream = SDL_OpenIO(&iface, ctx.get());
+    if (stream == nullptr) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not open \"" + name + "\": " + SDL_GetError());
+    }
+    guard.release();
+    ctx.release();
+    return ReadStream(stream, static_cast<std::int64_t>(file_size.QuadPart));
+#else
+    SDL_IOStream* stream = SDL_IOFromFile(name.c_str(), "rb");
+    if (stream == nullptr) {
+        return make_error(ErrorCode::NotFound,
+                          "could not open \"" + name + "\": " + SDL_GetError());
+    }
+    const Sint64 size = SDL_GetIOSize(stream);
+    if (size < 0) {
+        std::string message = "could not stat \"" + name + "\": " + SDL_GetError();
+        SDL_CloseIO(stream);
+        return make_error(ErrorCode::PlatformFailure, std::move(message));
+    }
+    return ReadStream(stream, static_cast<std::int64_t>(size));
+#endif
+}
+
+Result<ReadStream> ReadStream::open_memory(std::string bytes) {
+    auto owned = std::make_unique<std::string>(std::move(bytes));
+    SDL_IOStream* stream = SDL_IOFromConstMem(owned->data(), owned->size());
+    if (stream == nullptr) {
+        return make_error(ErrorCode::PlatformFailure,
+                          std::string("could not open memory stream: ") + SDL_GetError());
+    }
+    const auto size = static_cast<std::int64_t>(owned->size());
+    return ReadStream(stream, size, std::move(owned));
+}
+
+Result<ReadStream> ReadStream::open_custom(std::int64_t size, CustomCallbacks callbacks) {
+    if (size < 0 || !callbacks.read) {
+        return make_error(ErrorCode::InvalidArgument, "invalid custom read stream");
+    }
+    struct CustomCtx {
+        std::int64_t total_size = 0;
+        std::int64_t pos = 0;
+        CustomCallbacks cb;
+    };
+    auto ctx = std::make_unique<CustomCtx>(
+        CustomCtx{.total_size = size, .pos = 0, .cb = std::move(callbacks)});
+    SDL_IOStreamInterface iface{};
+    SDL_INIT_INTERFACE(&iface);
+    iface.size = [](void* userdata) -> Sint64 {
+        return static_cast<CustomCtx*>(userdata)->total_size;
+    };
+    iface.seek = [](void* userdata, Sint64 offset, SDL_IOWhence whence) -> Sint64 {
+        auto* c = static_cast<CustomCtx*>(userdata);
+        std::int64_t base = 0;
+        if (whence == SDL_IO_SEEK_CUR) {
+            base = c->pos;
+        } else if (whence == SDL_IO_SEEK_END) {
+            base = c->total_size;
+        }
+        const std::int64_t target = base + static_cast<std::int64_t>(offset);
+        if (target < 0 || target > c->total_size) {
+            return -1;
+        }
+        c->pos = target;
+        return static_cast<Sint64>(c->pos);
+    };
+    iface.read = [](void* userdata, void* ptr, std::size_t bytes,
+                    SDL_IOStatus* status) -> std::size_t {
+        auto* c = static_cast<CustomCtx*>(userdata);
+        bool err = false;
+        const std::size_t got =
+            c->cb.read(static_cast<std::uint64_t>(c->pos),
+                       std::span<std::byte>(static_cast<std::byte*>(ptr), bytes), err);
+        c->pos += static_cast<std::int64_t>(got);
+        if (err && status != nullptr) {
+            *status = SDL_IO_STATUS_ERROR;
+        } else if (got == 0 && c->pos >= c->total_size && status != nullptr) {
+            *status = SDL_IO_STATUS_EOF;
+        }
+        return got;
+    };
+    iface.close = [](void* userdata) -> bool {
+        delete static_cast<CustomCtx*>(userdata);
+        return true;
+    };
+    SDL_IOStream* stream = SDL_OpenIO(&iface, ctx.get());
+    if (stream == nullptr) {
+        return make_error(ErrorCode::PlatformFailure,
+                          std::string("could not open custom stream: ") + SDL_GetError());
+    }
+    CustomCtx* const raw = ctx.release();
+    static_cast<void>(raw);
+    return ReadStream(stream, size);
+}
+
+std::size_t ReadStream::read(std::span<std::byte> out) {
+    if (stream_ == nullptr || out.empty()) {
+        return 0;
+    }
+    auto* io = static_cast<SDL_IOStream*>(stream_);
+    std::size_t done = 0;
+    while (done < out.size()) {
+        const std::size_t got = SDL_ReadIO(io, out.data() + done, out.size() - done);
+        if (got == 0) {
+            if (SDL_GetIOStatus(io) == SDL_IO_STATUS_EOF ||
+                (size_ >= 0 && pos_ + static_cast<std::int64_t>(done) >= size_)) {
+                eof_ = true;
+            }
+            break;
+        }
+        done += got;
+    }
+    pos_ += static_cast<std::int64_t>(done);
+    return done;
+}
+
+bool ReadStream::seek(std::int64_t offset, SeekOrigin origin) {
+    if (stream_ == nullptr || size_ < 0) {
+        return false;
+    }
+    std::int64_t base = 0;
+    switch (origin) {
+    case SeekOrigin::Start:
+        base = 0;
+        break;
+    case SeekOrigin::Current:
+        base = pos_;
+        break;
+    case SeekOrigin::End:
+        base = size_;
+        break;
+    }
+    constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+    constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+    if ((offset > 0 && base > kMax - offset) || (offset < 0 && base < kMin - offset)) {
+        return false;
+    }
+    const std::int64_t target = base + offset;
+    if (target < 0 || target > size_) {
+        return false;
+    }
+    if (SDL_SeekIO(static_cast<SDL_IOStream*>(stream_), static_cast<Sint64>(target),
+                   SDL_IO_SEEK_SET) < 0) {
+        return false;
+    }
+    pos_ = target;
+    eof_ = false;
+    return true;
+}
+
+std::int64_t ReadStream::tell() const {
+    if (stream_ == nullptr) {
+        return -1;
+    }
+    return pos_;
+}
+
+bool ReadStream::eof() const {
+    if (stream_ == nullptr) {
+        return true;
+    }
+    return eof_;
+}
+
+bool ReadStream::ok() const {
+    if (stream_ == nullptr) {
+        return false;
+    }
+    return SDL_GetIOStatus(static_cast<SDL_IOStream*>(stream_)) != SDL_IO_STATUS_ERROR;
+}
+
+void ReadStream::close() noexcept {
+    if (stream_ != nullptr) {
+        SDL_CloseIO(static_cast<SDL_IOStream*>(stream_));
+        stream_ = nullptr;
+    }
+    size_ = -1;
+    pos_ = 0;
+    eof_ = false;
+    owned_.reset();
 }
 
 Result<std::string> read_file_in(std::string_view folder, std::string_view path) {

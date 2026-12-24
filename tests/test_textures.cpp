@@ -123,8 +123,10 @@ TEST_CASE("texture formats have names") {
     CHECK(render::texture_format_name(TextureFormat::Bc7) == "bc7");
     CHECK(render::texture_format_name(TextureFormat::Astc4x4) == "astc_4x4");
     CHECK(render::texture_format_name(TextureFormat::R8) == "r8");
+    CHECK(render::texture_format_name(TextureFormat::R16) == "r16");
     CHECK(render::parse_texture_format("astc_4x4") == TextureFormat::Astc4x4);
     CHECK(render::parse_texture_format("r8") == TextureFormat::R8);
+    CHECK(render::parse_texture_format("r16") == TextureFormat::R16);
     CHECK_FALSE(render::parse_texture_format("etc2").has_value());
     CHECK(render::texture_bytes({.width = 8,
                                  .height = 4,
@@ -144,6 +146,19 @@ TEST_CASE("texture formats have names") {
                                  .render_target = false,
                                  .format = TextureFormat::R8,
                                  .mip_levels = 0}) == 21);
+    CHECK(render::texture_bytes({.width = 5,
+                                 .height = 3,
+                                 .filter = Filter::Nearest,
+                                 .render_target = false,
+                                 .format = TextureFormat::R16}) == 30);
+    CHECK(render::texture_bytes({.width = 4,
+                                 .height = 4,
+                                 .filter = Filter::Linear,
+                                 .render_target = false,
+                                 .format = TextureFormat::R16,
+                                 .mip_levels = 0}) == 42);
+    CHECK_FALSE(render::is_compressed(TextureFormat::R16));
+    CHECK_FALSE(render::is_srgb_compatible(TextureFormat::R16));
 }
 
 TEST_CASE("BC7 and ASTC blocks decode as their formats specify") {
@@ -453,6 +468,13 @@ TEST_CASE("decode_mip_texels decodes sub-4x4 BC7 and ASTC mip levels") {
     auto plain = render::decode_mip_texels(TextureFormat::Rgba8, 3, 1, row);
     REQUIRE(plain.ok());
     CHECK(plain.value() == row);
+    const std::vector<std::uint8_t> r16{0x00, 0x00, 0x01, 0x01, 0x00, 0x80, 0xFF, 0xFF};
+    auto r16_decoded = render::decode_mip_texels(TextureFormat::R16, 2, 2, r16);
+    REQUIRE(r16_decoded.ok());
+    CHECK(r16_decoded.value() ==
+          std::vector<std::uint8_t>{0, 0, 0, 255, 1, 0, 0, 255, 128, 0, 0, 255, 255, 0, 0, 255});
+    CHECK_FALSE(
+        render::decode_mip_texels(TextureFormat::R16, 2, 2, std::vector<std::uint8_t>(7)).ok());
 }
 
 namespace {
@@ -783,6 +805,19 @@ TEST_CASE("KTX2 round-trips multi-level and sRGB RGBA8, BC7 and ASTC textures") 
     Image bad_rgba = mipped_rgba.value();
     bad_rgba.mip_pixels.pop_back();
     CHECK_FALSE(render::encode_ktx2(bad_rgba).ok());
+
+    for (const TextureFormat unsupported :
+         {TextureFormat::R16, TextureFormat::R8, TextureFormat::Rgba16F}) {
+        CAPTURE(render::texture_format_name(unsupported));
+        Image image;
+        image.width = 2;
+        image.height = 2;
+        image.block_format = unsupported;
+        image.pixels.assign(static_cast<std::size_t>(render::texture_bytes(
+                                {.width = 2, .height = 2, .format = unsupported})),
+                            0);
+        CHECK_FALSE(render::encode_ktx2(image).ok());
+    }
 }
 
 TEST_CASE("is_srgb_compatible and create_texture validate sRGB textures") {
@@ -791,6 +826,7 @@ TEST_CASE("is_srgb_compatible and create_texture validate sRGB textures") {
     CHECK(render::is_srgb_compatible(TextureFormat::Astc4x4));
     CHECK_FALSE(render::is_srgb_compatible(TextureFormat::Rgba16F));
     CHECK_FALSE(render::is_srgb_compatible(TextureFormat::R8));
+    CHECK_FALSE(render::is_srgb_compatible(TextureFormat::R16));
 
     auto null = render::create_null_device();
     CHECK(null->create_texture(
@@ -802,6 +838,12 @@ TEST_CASE("is_srgb_compatible and create_texture validate sRGB textures") {
     CHECK(error_of(null->create_texture(
               {.width = 4, .height = 4, .format = TextureFormat::R8, .srgb = true})) ==
           "sRGB sampling is only supported on sampled RGBA8, BC7 and ASTC 4x4 2D textures");
+    CHECK(error_of(null->create_texture(
+              {.width = 4, .height = 4, .format = TextureFormat::R16, .srgb = true})) ==
+          "sRGB sampling is only supported on sampled RGBA8, BC7 and ASTC 4x4 2D textures");
+    CHECK(error_of(null->create_texture(
+              {.width = 4, .height = 4, .render_target = true, .format = TextureFormat::R16})) ==
+          "only RGBA8 textures are render targets, not r16 ones");
     CHECK(error_of(null->create_texture({.width = 4,
                                          .height = 4,
                                          .render_target = true,

@@ -1,10 +1,12 @@
 
+#include "demux_internal.hpp"
 #include "opus.hpp"
 
 #include "slash/core/bits.hpp"
 #include "slash/video/video.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <dav1d/dav1d.h>
@@ -623,6 +625,14 @@ Result<VideoFile> read_matroska(std::span<const std::uint8_t> bytes) {
     file.height = parse.video->height;
     file.rate = static_cast<std::uint32_t>(kNanoseconds);
     file.scale = static_cast<std::uint32_t>(parse.timestamp_scale);
+    file.container = VideoFile::Container::Matroska;
+    file.file_bytes = bytes.size();
+    file.frame_count = file.frames.size();
+    file.first_pts_ticks = first;
+    file.has_first_pts = true;
+    for (std::size_t i = 0; i < file.audio.size() && i < parse.audio_tracks.size(); ++i) {
+        file.audio[i].track_number = parse.audio_tracks[i].first;
+    }
     if (parse.duration_ticks > 0.0) {
         file.duration = (parse.duration_ticks - static_cast<double>(first)) *
                         static_cast<double>(parse.timestamp_scale) / kNanoseconds;
@@ -979,39 +989,9 @@ Result<std::vector<std::uint8_t>> encode_matroska(std::span<const render::Image>
                           opus);
 }
 
-namespace {
+namespace detail {
 
-std::vector<float> read_pcm(const VideoFile& video, const AudioTrack& source) {
-    std::vector<float> input;
-    const auto bytes_per_sample = static_cast<std::size_t>(source.bits / 8);
-    for (const AudioTrack::Packet& packet : source.packets) {
-        const std::uint8_t* data = video.data.data() + packet.offset;
-        for (std::size_t at = 0; at + bytes_per_sample <= packet.size; at += bytes_per_sample) {
-            std::uint64_t bits = 0;
-            for (std::size_t i = 0; i < bytes_per_sample; ++i) {
-                bits |= static_cast<std::uint64_t>(data[at + i]) << (8U * i);
-            }
-            float value = 0.0F;
-            if (source.codec == AudioTrack::Codec::Float) {
-                value = source.bits == 32 ? slash::bit_cast<float>(static_cast<std::uint32_t>(bits))
-                                          : static_cast<float>(slash::bit_cast<double>(bits));
-            } else if (source.bits == 8) {
-                value = (static_cast<float>(bits) - 128.0F) / 128.0F;
-            } else {
-                const unsigned shift = 64U - static_cast<unsigned>(source.bits);
-                const auto signed_bits = static_cast<std::int64_t>(bits << shift) >> shift;
-                value = static_cast<float>(signed_bits) /
-                        static_cast<float>(std::int64_t{1} << (source.bits - 1));
-            }
-            input.push_back(value);
-        }
-    }
-    return input;
-}
-
-}
-
-Result<DecodedAudio> decode_audio(const VideoFile& video, std::size_t track) {
+Result<void> validate_audio_track(const VideoFile& video, std::size_t track) {
     if (track >= video.audio.size()) {
         return make_error(ErrorCode::NotFound,
                           "the video has " + std::to_string(video.audio.size()) +
@@ -1038,9 +1018,117 @@ Result<DecodedAudio> decode_audio(const VideoFile& video, std::size_t track) {
         return make_error(ErrorCode::InvalidArgument,
                           "the video's audio track has no channels or sample rate");
     }
+    return {};
+}
+
+void decode_pcm_bytes(const AudioTrack& source, std::span<const std::uint8_t> data,
+                      std::vector<float>& out) {
+    const auto bytes_per_sample = static_cast<std::size_t>(source.bits / 8);
+    if (bytes_per_sample == 0) {
+        return;
+    }
+    for (std::size_t at = 0; at + bytes_per_sample <= data.size(); at += bytes_per_sample) {
+        std::uint64_t bits = 0;
+        for (std::size_t i = 0; i < bytes_per_sample; ++i) {
+            bits |= static_cast<std::uint64_t>(data[at + i]) << (8U * i);
+        }
+        float value = 0.0F;
+        if (source.codec == AudioTrack::Codec::Float) {
+            value = source.bits == 32 ? slash::bit_cast<float>(static_cast<std::uint32_t>(bits))
+                                      : static_cast<float>(slash::bit_cast<double>(bits));
+        } else if (source.bits == 8) {
+            value = (static_cast<float>(bits) - 128.0F) / 128.0F;
+        } else {
+            const unsigned shift = 64U - static_cast<unsigned>(source.bits);
+            const auto signed_bits = static_cast<std::int64_t>(bits << shift) >> shift;
+            value = static_cast<float>(signed_bits) /
+                    static_cast<float>(std::int64_t{1} << (source.bits - 1));
+        }
+        out.push_back(value);
+    }
+}
+
+void downmix_interleaved_to_stereo(std::span<const float> input, std::size_t channels,
+                                   std::vector<float>& out) {
+    const std::size_t frames = input.size() / channels;
+    if (channels <= 2) {
+        out.insert(out.end(), input.begin(),
+                   input.begin() + static_cast<std::ptrdiff_t>(frames * channels));
+        return;
+    }
+    constexpr float kMinus3Db = 0.70710678F;
+    out.reserve(out.size() + (frames * 2));
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        const float* in = input.data() + (frame * channels);
+        float left = in[0];
+        float right = in[1];
+        if (channels % 2 == 0 && channels <= 8) {
+            if (channels >= 6) {
+                left += kMinus3Db * in[2];
+                right += kMinus3Db * in[2];
+            }
+            for (std::size_t pair = channels >= 6 ? 2 : 1; pair < channels / 2; ++pair) {
+                left += kMinus3Db * in[pair * 2];
+                right += kMinus3Db * in[(pair * 2) + 1];
+            }
+        }
+        out.push_back(left);
+        out.push_back(right);
+    }
+}
+
+}
+
+namespace {
+
+std::vector<float> read_pcm(const VideoFile& video, const AudioTrack& source) {
+    std::vector<float> input;
+    for (const AudioTrack::Packet& packet : source.packets) {
+        detail::decode_pcm_bytes(
+            source, std::span<const std::uint8_t>(video.data.data() + packet.offset, packet.size),
+            input);
+    }
+    return input;
+}
+
+}
+
+Result<DecodedAudio> decode_audio(const VideoFile& video, std::size_t track) {
+    if (auto valid = detail::validate_audio_track(video, track); !valid) {
+        return valid.error();
+    }
+    if (video.is_streamed()) {
+        auto shared = std::make_shared<VideoFile>(video);
+        auto stream = AudioStream::open(std::move(shared), track);
+        if (!stream) {
+            return stream.error();
+        }
+        DecodedAudio sound;
+        sound.sample_rate = stream.value()->sample_rate();
+        sound.channels = stream.value()->channels();
+        std::array<float, 4096> chunk{};
+        while (!stream.value()->eof()) {
+            const std::size_t cap_frames = chunk.size() / static_cast<std::size_t>(sound.channels);
+            const std::span<float> dst(chunk.data(),
+                                       cap_frames * static_cast<std::size_t>(sound.channels));
+            auto got = stream.value()->read(dst);
+            if (!got) {
+                return got.error();
+            }
+            if (got.value() == 0) {
+                break;
+            }
+            sound.samples.insert(sound.samples.end(), dst.begin(),
+                                 dst.begin() +
+                                     static_cast<std::ptrdiff_t>(
+                                         got.value() * static_cast<std::size_t>(sound.channels)));
+        }
+        return sound;
+    }
+    const AudioTrack& source = video.audio[track];
     const auto channels = static_cast<std::size_t>(source.channels);
     std::vector<float> input;
-    if (opus) {
+    if (source.codec == AudioTrack::Codec::Opus) {
         auto decoded = detail::decode_opus(video, source);
         if (!decoded) {
             return decoded.error();
@@ -1058,26 +1146,8 @@ Result<DecodedAudio> decode_audio(const VideoFile& video, std::size_t track) {
         sound.samples.resize(frames * channels);
         return sound;
     }
-    constexpr float kMinus3Db = 0.70710678F;
     sound.channels = 2;
-    sound.samples.reserve(frames * 2);
-    for (std::size_t frame = 0; frame < frames; ++frame) {
-        const float* in = input.data() + (frame * channels);
-        float left = in[0];
-        float right = in[1];
-        if (channels % 2 == 0 && channels <= 8) {
-            if (channels >= 6) {
-                left += kMinus3Db * in[2];
-                right += kMinus3Db * in[2];
-            }
-            for (std::size_t pair = channels >= 6 ? 2 : 1; pair < channels / 2; ++pair) {
-                left += kMinus3Db * in[pair * 2];
-                right += kMinus3Db * in[(pair * 2) + 1];
-            }
-        }
-        sound.samples.push_back(left);
-        sound.samples.push_back(right);
-    }
+    detail::downmix_interleaved_to_stereo(input, channels, sound.samples);
     return sound;
 }
 

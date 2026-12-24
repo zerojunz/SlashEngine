@@ -30,6 +30,9 @@ add_library(slash_audio
 add_library(slash::audio ALIAS slash_audio)
 
 target_include_directories(slash_audio PUBLIC include)
+if(SLASH_BUILD_TESTS)
+    target_compile_definitions(slash_audio PRIVATE SLASH_AUDIO_TEST_HOOKS=1)
+endif()
 target_link_libraries(slash_audio
     PUBLIC slash::asset slash::core slash::world
     PRIVATE slash::l10n slash::physics2d slash::physics3d slash::ui slash::video slash_ebur128 slash_miniaudio SDL3::SDL3-static)

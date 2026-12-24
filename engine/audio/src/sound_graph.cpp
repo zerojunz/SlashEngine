@@ -3,7 +3,9 @@
 #include "slash/core/text.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <memory>
 #include <numbers>
 #include <utility>
 
@@ -488,9 +490,14 @@ public:
     GraphPlayback(std::shared_ptr<const SoundGraph> graph,
                   const std::vector<std::shared_ptr<const Stream>>& waves, int mix_rate,
                   std::uint32_t random)
-        : graph_(std::move(graph)), mix_rate_(std::max(mix_rate, 1)), inputs_(graph_->defaults),
+        : graph_(std::move(graph)), mix_rate_(std::max(mix_rate, 1)),
+          input_count_(graph_->defaults.size()),
+          inputs_(std::make_unique<std::atomic<float>[]>(input_count_)),
           states_(graph_->nodes.size()),
           buffers_(graph_->nodes.size(), std::vector<float>(kGraphControlFrames, 0.0F)) {
+        for (std::size_t i = 0; i < input_count_; ++i) {
+            inputs_[i].store(graph_->defaults[i], std::memory_order_relaxed);
+        }
         std::size_t wave = 0;
         for (std::size_t i = 0; i < graph_->nodes.size(); ++i) {
             const GraphNode& node = graph_->nodes[i];
@@ -507,6 +514,7 @@ public:
                                   0.0F);
             }
             if (node.type == GraphNodeType::Wave && wave < waves.size() && waves[wave] != nullptr) {
+                state.frames.assign(static_cast<std::size_t>(kGraphControlFrames), Frame{});
                 state.playback =
                     waves[wave]->instantiate(mix_rate_, random + static_cast<std::uint32_t>(i));
                 ++wave;
@@ -514,9 +522,39 @@ public:
         }
     }
 
-    void start(double from_seconds) override {
-        time_ = std::max(from_seconds, 0.0);
-        playing_ = graph_->length <= 0.0 || time_ < graph_->length;
+    void attach(Server& server) override {
+        for (NodeState& state : states_) {
+            if (state.playback != nullptr) {
+                state.playback->attach(server);
+            }
+        }
+    }
+
+    void set_stream_async(bool enabled) override {
+        for (NodeState& state : states_) {
+            if (state.playback != nullptr) {
+                state.playback->set_stream_async(enabled);
+            }
+        }
+    }
+
+    [[nodiscard]] std::size_t buffer_bytes() const override {
+        std::size_t total = 0;
+        for (const NodeState& state : states_) {
+            if (state.playback != nullptr) {
+                total += state.playback->buffer_bytes();
+            }
+        }
+        return total;
+    }
+
+    void start(double from_seconds) override { start_impl(from_seconds, false); }
+    void start_rt(double from_seconds) override { start_impl(from_seconds, true); }
+    void start_impl(double from_seconds, bool from_rt) {
+        const double start_time = std::max(from_seconds, 0.0);
+        time_.store(start_time, std::memory_order_relaxed);
+        playing_.store(graph_->length <= 0.0 || start_time < graph_->length,
+                       std::memory_order_release);
         for (NodeState& state : states_) {
             state.phase = 0.0;
             state.level = 0.0F;
@@ -525,20 +563,50 @@ public:
             state.history = {};
             std::ranges::fill(state.line, 0.0F);
             if (state.playback != nullptr) {
-                state.playback->start(from_seconds);
+                if (from_rt) {
+                    state.playback->start_rt(from_seconds);
+                } else {
+                    state.playback->start(from_seconds);
+                }
             }
         }
     }
     void stop() override {
-        playing_ = false;
+        playing_.store(false, std::memory_order_release);
         for (NodeState& state : states_) {
             if (state.playback != nullptr) {
                 state.playback->stop();
             }
         }
     }
-    [[nodiscard]] bool is_playing() const override { return playing_; }
-    [[nodiscard]] double position() const override { return time_; }
+    [[nodiscard]] bool is_playing() const override {
+        return playing_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool is_ready() const override {
+        if (!playing_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        for (std::size_t i = 0; i < states_.size() && i < graph_->nodes.size(); ++i) {
+            if (graph_->nodes[i].type == GraphNodeType::Wave &&
+                (states_[i].playback == nullptr || !states_[i].playback->is_ready())) {
+                return false;
+            }
+        }
+        return true;
+    }
+    [[nodiscard]] bool is_failed() const override {
+        if (!playing_.load(std::memory_order_acquire)) {
+            return true;
+        }
+        for (std::size_t i = 0; i < states_.size() && i < graph_->nodes.size(); ++i) {
+            if (graph_->nodes[i].type == GraphNodeType::Wave &&
+                (states_[i].playback == nullptr || states_[i].playback->is_failed())) {
+                return true;
+            }
+        }
+        return false;
+    }
+    [[nodiscard]] double position() const override { return time_.load(std::memory_order_relaxed); }
 
     void set_parameter(std::string_view name, const json::Value& value) override {
         const auto found = std::ranges::find(graph_->inputs, name);
@@ -546,10 +614,13 @@ public:
             return;
         }
         const auto i = static_cast<std::size_t>(found - graph_->inputs.begin());
+        if (i >= input_count_) {
+            return;
+        }
         if (value.is_number()) {
-            inputs_[i] = static_cast<float>(value.as_double());
+            inputs_[i].store(static_cast<float>(value.as_double()), std::memory_order_relaxed);
         } else if (value.is_bool()) {
-            inputs_[i] = value.as_bool() ? 1.0F : 0.0F;
+            inputs_[i].store(value.as_bool() ? 1.0F : 0.0F, std::memory_order_relaxed);
         }
     }
     [[nodiscard]] json::Value parameter(std::string_view name) const override {
@@ -557,16 +628,20 @@ public:
         if (found == graph_->inputs.end()) {
             return {};
         }
-        return static_cast<double>(
-            inputs_[static_cast<std::size_t>(found - graph_->inputs.begin())]);
+        const auto i = static_cast<std::size_t>(found - graph_->inputs.begin());
+        if (i >= input_count_) {
+            return {};
+        }
+        return static_cast<double>(inputs_[i].load(std::memory_order_relaxed));
     }
 
     int mix(Frame* buffer, float rate_scale, int frames) override {
         int made = 0;
-        while (made < frames && playing_) {
+        double time = time_.load(std::memory_order_relaxed);
+        while (made < frames && playing_.load(std::memory_order_acquire)) {
             int count = std::min(frames - made, kGraphControlFrames);
             if (graph_->length > 0.0) {
-                const double left = (graph_->length - time_) * static_cast<double>(mix_rate_) /
+                const double left = (graph_->length - time) * static_cast<double>(mix_rate_) /
                                     std::max(static_cast<double>(rate_scale), 1e-6);
                 count = std::min(count, std::max(1, static_cast<int>(std::ceil(left))));
             }
@@ -575,10 +650,11 @@ public:
                 buffer[made + f] = {value(graph_->left, f), value(graph_->right, f)};
             }
             made += count;
-            time_ += static_cast<double>(count) * static_cast<double>(rate_scale) /
-                     static_cast<double>(mix_rate_);
-            if (graph_->length > 0.0 && time_ >= graph_->length - 1e-9) {
-                playing_ = false;
+            time += static_cast<double>(count) * static_cast<double>(rate_scale) /
+                    static_cast<double>(mix_rate_);
+            time_.store(time, std::memory_order_relaxed);
+            if (graph_->length > 0.0 && time >= graph_->length - 1e-9) {
+                playing_.store(false, std::memory_order_release);
             }
         }
         for (int f = made; f < frames; ++f) {
@@ -592,8 +668,8 @@ private:
         if (pin.node >= 0) {
             return buffers_[static_cast<std::size_t>(pin.node)][static_cast<std::size_t>(frame)];
         }
-        if (pin.input >= 0) {
-            return inputs_[static_cast<std::size_t>(pin.input)];
+        if (pin.input >= 0 && static_cast<std::size_t>(pin.input) < input_count_) {
+            return inputs_[static_cast<std::size_t>(pin.input)].load(std::memory_order_relaxed);
         }
         return pin.constant;
     }
@@ -769,10 +845,10 @@ private:
             }
             case GraphNodeType::Wave: {
                 std::fill_n(out.begin(), count, 0.0F);
-                if (state.playback == nullptr || !state.playback->is_playing()) {
+                if (state.playback == nullptr ||
+                    (!state.playback->is_playing() && !state.playback->is_ready())) {
                     break;
                 }
-                state.frames.resize(static_cast<std::size_t>(count));
                 const float pitch = std::max(pin(0, 0), 0.0F) * rate_scale;
                 const int played = state.playback->mix(state.frames.data(), pitch, count);
                 for (int f = 0; f < played; ++f) {
@@ -787,11 +863,12 @@ private:
 
     std::shared_ptr<const SoundGraph> graph_;
     int mix_rate_;
-    std::vector<float> inputs_;
+    std::size_t input_count_ = 0;
+    std::unique_ptr<std::atomic<float>[]> inputs_;
     std::vector<NodeState> states_;
     std::vector<std::vector<float>> buffers_;
-    double time_ = 0.0;
-    bool playing_ = false;
+    std::atomic<double> time_{0.0};
+    std::atomic<bool> playing_{false};
 };
 
 class GraphStream final : public Stream {

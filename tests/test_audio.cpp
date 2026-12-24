@@ -470,8 +470,28 @@ TEST_CASE("a playlist plays its streams in turn, each for its beats or its lengt
     CHECK(out[4500].left > 0.25F);
     CHECK(out[4500].left < 0.75F);
     check_frame(out[6000], 0.25F, 0.25F);
-    CHECK(mixed == 8821);
+    CHECK(mixed == 8822);
+    check_frame(out[8821], 0.25F, 0.25F);
     CHECK_FALSE(playback->is_playing());
+    auto split_pb = list->instantiate(kRate, 7);
+    split_pb->start(0.0);
+    std::vector<Frame> split_out;
+    std::vector<Frame> chunk(128);
+    int split_total = 0;
+    while (split_pb->is_playing() && split_total < kRate) {
+        const int got = split_pb->mix(chunk.data(), 1.0F, static_cast<int>(chunk.size()));
+        split_out.insert(split_out.end(), chunk.begin(), chunk.begin() + got);
+        split_total += got;
+        if (got < static_cast<int>(chunk.size())) {
+            break;
+        }
+    }
+    REQUIRE(split_total == mixed);
+    for (int idx = 0; idx < mixed; ++idx) {
+        check_frame(split_out[static_cast<std::size_t>(idx)],
+                    out[static_cast<std::size_t>(idx)].left,
+                    out[static_cast<std::size_t>(idx)].right);
+    }
     std::vector<audio::ClipChange> changes;
     playback->take_clip_changes(changes);
     REQUIRE(changes.size() == 2);

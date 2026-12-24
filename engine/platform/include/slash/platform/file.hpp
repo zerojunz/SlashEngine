@@ -2,9 +2,12 @@
 
 #include "slash/core/result.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +19,47 @@ namespace slash::platform {
 [[nodiscard]] Result<std::string> read_file_tail(std::string_view path, std::size_t max_bytes);
 
 [[nodiscard]] Result<std::string> read_file_from(std::string_view path, std::uint64_t offset);
+
+class ReadStream {
+public:
+    enum class SeekOrigin : std::uint8_t { Start, Current, End };
+
+    ReadStream() = default;
+    ~ReadStream();
+    ReadStream(ReadStream&& other) noexcept;
+    ReadStream& operator=(ReadStream&& other) noexcept;
+    ReadStream(const ReadStream&) = delete;
+    ReadStream& operator=(const ReadStream&) = delete;
+
+    [[nodiscard]] static Result<ReadStream> open(std::string_view path);
+    [[nodiscard]] static Result<ReadStream> open_memory(std::string bytes);
+    struct CustomCallbacks {
+        std::function<std::size_t(std::uint64_t pos, std::span<std::byte> out, bool& out_error)>
+            read;
+    };
+    [[nodiscard]] static Result<ReadStream> open_custom(std::int64_t size,
+                                                        CustomCallbacks callbacks);
+
+    [[nodiscard]] bool is_open() const noexcept { return stream_ != nullptr; }
+    [[nodiscard]] std::size_t read(std::span<std::byte> out);
+    [[nodiscard]] bool seek(std::int64_t offset, SeekOrigin origin);
+    [[nodiscard]] std::int64_t tell() const;
+    [[nodiscard]] std::int64_t size() const noexcept { return size_; }
+    [[nodiscard]] bool eof() const;
+    [[nodiscard]] bool ok() const;
+    void close() noexcept;
+
+private:
+    explicit ReadStream(void* stream, std::int64_t size,
+                        std::unique_ptr<std::string> owned = nullptr) noexcept
+        : stream_(stream), size_(size), owned_(std::move(owned)) {}
+
+    void* stream_ = nullptr;
+    std::int64_t size_ = -1;
+    std::int64_t pos_ = 0;
+    bool eof_ = false;
+    std::unique_ptr<std::string> owned_;
+};
 
 [[nodiscard]] Result<std::string> read_file_in(std::string_view folder, std::string_view path);
 

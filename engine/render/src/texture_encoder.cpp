@@ -157,6 +157,15 @@ Result<std::vector<std::uint8_t>> encode_mip_texels(TextureFormat format, std::u
         }
         return red;
     }
+    case TextureFormat::R16: {
+        std::vector<std::uint8_t> red(std::size_t{width} * height * 2U);
+        for (std::size_t i = 0; i < std::size_t{width} * height; ++i) {
+            const std::uint32_t value = std::uint32_t{rgba[i * 4]} * 257U;
+            red[i * 2U] = static_cast<std::uint8_t>(value & 0xFFU);
+            red[(i * 2U) + 1U] = static_cast<std::uint8_t>((value >> 8U) & 0xFFU);
+        }
+        return red;
+    }
     }
     return std::vector<std::uint8_t>(rgba.begin(), rgba.end());
 }

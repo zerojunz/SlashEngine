@@ -16,6 +16,7 @@
 #include "slash/scene3d/grains.hpp"
 #include "slash/scene3d/scene3d.hpp"
 #include "slash/ui/ui.hpp"
+#include "slash/video/video.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/grains.hpp"
 #include "slash/world/scene.hpp"
@@ -359,13 +360,21 @@ Game::Game(Project project, platform::Platform platform, const std::string& data
     l10n::install(world_, assets_, project_.internationalization, l10n::preferred_locale());
     platform_.set_event_handler([this](const SDL_Event& event) { handle_event(event); });
     if (!platform_.headless()) {
-        auto output =
-            audio::SdlOutput::open(project_.audio.mix_rate, project_.audio.output_latency);
-        if (output) {
-            audio_output_ = std::move(output).value();
-            audio::set_sink(world_, audio_output_->sink(), audio_output_->speaker_mode());
-        } else {
-            log::warn("no sound", {{"error", output.error().message}});
+        video::set_real_time(world_, true);
+        auto attach_output = [this](audio::Server& srv) {
+            const audio::Settings current = audio::settings(world_);
+            auto output = audio::SdlOutput::open(srv, current.output_latency, current.speaker_mode);
+            if (output) {
+                audio_output_ = std::move(output).value();
+                audio::set_sink(world_, nullptr, audio_output_->speaker_mode());
+            } else {
+                log::warn("no sound", {{"error", output.error().message}});
+            }
+        };
+        audio::set_output_binding(world_, {.before_replace = [this] { audio_output_.reset(); },
+                                           .after_replace = attach_output});
+        if (audio::Server* srv = audio::server(world_); srv != nullptr) {
+            attach_output(*srv);
         }
         if (project_.audio.enable_input) {
             audio_input_ = std::make_unique<audio::SdlInput>();
@@ -390,8 +399,15 @@ Game::Game(Project project, platform::Platform platform, const std::string& data
 Game::~Game() {
     world::set_grains_solver(world_, {});
     services::stop(world_);
+    audio::set_output_binding(world_, {});
     audio::set_sink(world_, nullptr);
+    audio_output_.reset();
+    video::set_real_time(world_, false);
+    if (audio::Server* srv = audio::server(world_); srv != nullptr) {
+        srv->pump_events();
+    }
     audio::set_input_device(world_, nullptr);
+    audio_input_.reset();
     platform::uninstall_crash_handler();
 }
 
