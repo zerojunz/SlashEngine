@@ -4567,6 +4567,10 @@ private:
         if (slot.fence != nullptr) {
             if (wait) {
                 ready = SDL_WaitForGPUFences(device_, true, &slot.fence, 1);
+                if (!ready) {
+                    log::warn("waiting for cluster feedback fence failed",
+                              {{"error", SDL_GetError()}});
+                }
             }
             SDL_ReleaseGPUFence(device_, slot.fence);
             slot.fence = nullptr;
@@ -4575,6 +4579,10 @@ private:
             const auto* mapped = ready ? static_cast<const std::uint32_t*>(SDL_MapGPUTransferBuffer(
                                              device_, slot.transfer, false))
                                        : nullptr;
+            if (ready && mapped == nullptr) {
+                log::warn("mapping cluster feedback transfer buffer failed",
+                          {{"error", SDL_GetError()}});
+            }
             if (mapped != nullptr) {
                 std::unordered_map<ClusterMeshId, bool> reset;
                 for (const ClusterFeedbackEntry& entry : slot.entries) {

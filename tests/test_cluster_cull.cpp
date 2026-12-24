@@ -185,7 +185,7 @@ TEST_CASE("cluster cull handles subnormal group errors consistently across devic
                         .ok());
             REQUIRE(device->end_frame().ok());
             auto img = device->read_texture(target.value());
-            REQUIRE(img.ok());
+            REQUIRE_MESSAGE(img.ok(), (img.ok() ? std::string() : img.error().message));
             if (expect_lit.at(i)) {
                 CHECK(lit_pixels(img.value()) > 100U);
             } else {
@@ -331,7 +331,7 @@ TEST_CASE("direct cluster draws cover multi-job, shadow cut_args, and in-frame d
                         .ok());
             REQUIRE(device->end_frame().ok());
             auto img = device->read_texture(target.value());
-            REQUIRE(img.ok());
+            REQUIRE_MESSAGE(img.ok(), (img.ok() ? std::string() : img.error().message));
             device->destroy_texture(target.value());
             return std::move(img).value();
         };
@@ -812,7 +812,7 @@ TEST_CASE("GPU paged cluster meshes and feedback match SoftwareDevice bit-for-bi
                             std::vector<std::uint32_t>& fb_after_probe, render::Image& img_root,
                             render::Image& img_both) {
         auto cm = dev.create_cluster_mesh(initial_desc);
-        REQUIRE(cm.ok());
+        REQUIRE_MESSAGE(cm.ok(), (cm.ok() ? std::string() : cm.error().message));
         auto target = dev.create_texture(
             {.width = 64, .height = 64, .filter = render::Filter::Nearest, .render_target = true});
         REQUIRE(target.ok());
@@ -954,7 +954,7 @@ TEST_CASE("GPU paged cluster meshes and feedback match SoftwareDevice bit-for-bi
 
     const auto check_probe_isolation = [&](render::RenderDevice& dev) {
         auto cm = dev.create_cluster_mesh(initial_desc);
-        REQUIRE(cm.ok());
+        REQUIRE_MESSAGE(cm.ok(), (cm.ok() ? std::string() : cm.error().message));
         auto target = dev.create_texture(
             {.width = 64, .height = 64, .filter = render::Filter::Nearest, .render_target = true});
         REQUIRE(target.ok());

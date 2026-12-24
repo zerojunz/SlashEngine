@@ -125,13 +125,13 @@ jobs:
           SDL_GPU_DRIVER: direct3d12
           SLASH_EXPECT_GPU: "1"
         run: |
+          build/ci/tests/slash_tests.exe '--source-file=*test_cluster_cull.cpp' '--no-intro=true'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--source-file=*test_gpu_skinning.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--source-file=*test_particle_compute_3d.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--source-file=*test_mesh_cull.cpp' '--no-intro=true'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          build/ci/tests/slash_tests.exe '--source-file=*test_cluster_cull.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe "--test-case=every shader compiles with Windows' HLSL compiler" '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

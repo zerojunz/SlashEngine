@@ -401,7 +401,7 @@ uint u32_msb(uint v) {
 uint isqrt_u64(uint2 n) {
     uint res = 0u;
     uint bit = 1u << 28u;
-    for (uint i = 0u; i < 29u; ++i) {
+    [loop] for (uint i = 0u; i < 29u; ++i) {
         uint cand = res | bit;
         if (u64_ge(n, u64_mul(cand, cand))) {
             res = cand;
@@ -433,7 +433,7 @@ uint feedback_ratio_priority(uint num, uint den) {
     }
     uint rem = num_n - den_n;
     uint frac = 0u;
-    for (uint i = 0u; i < 20u; ++i) {
+    [loop] for (uint i = 0u; i < 20u; ++i) {
         rem <<= 1u;
         frac <<= 1u;
         if (rem >= den_n) {
