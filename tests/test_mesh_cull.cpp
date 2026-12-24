@@ -385,8 +385,7 @@ TEST_CASE("multi-pass shadow culling matches shadow_pass_draws across directiona
                                    false);
     for (const render::detail::ShadowPass& pass : plan.passes) {
         render::detail::push_cull_pass(
-            records, render::multiply(pass.uniforms.projection, pass.uniforms.view), true,
-            pass.caster_mask);
+            records, render::multiply(pass.uniforms.projection, pass.uniforms.view), true);
     }
     const auto num_draws = static_cast<std::uint32_t>(draws.size());
     const auto num_passes = static_cast<std::uint32_t>(1 + plan.passes.size());
@@ -454,11 +453,19 @@ TEST_CASE("opaque draws go by depth layer, then mesh, so a layer's draws of a me
 }
 
 TEST_CASE("a culling dispatch runs a thread a draw, 64 to a group") {
+    using render::detail::cull_dispatch_fits;
     using render::detail::cull_groups;
     CHECK(cull_groups(1) == 1);
     CHECK(cull_groups(64) == 1);
     CHECK(cull_groups(65) == 2);
     CHECK(cull_groups(1000) == 16);
+    CHECK(cull_groups(UINT32_MAX) == 67108864U);
+    CHECK(cull_dispatch_fits(12000, 365, 1000, 12000 * 365));
+    CHECK_FALSE(cull_dispatch_fits(100, render::detail::kCullMaxGroups + 1U, 100, 100));
+    CHECK_FALSE(cull_dispatch_fits((render::detail::kCullMaxGroups * 64U) + 1U, 1, 1, 1));
+    CHECK_FALSE(cull_dispatch_fits(1, 1, (render::detail::kCullMaxGroups * 64U) + 1U, 1));
+    CHECK_FALSE(cull_dispatch_fits(1000000U, 2000U, 1, 1));
+    CHECK_FALSE(cull_dispatch_fits(1, 1, 1, 1, (std::size_t{UINT32_MAX} / 4U) + 1U));
 }
 
 TEST_CASE("every device draws the meshes culling leaves as the software device does") {
@@ -754,26 +761,306 @@ TEST_CASE(
     omni.shadow = true;
     positional.lights = {spot, omni};
 
+    render::Scene3D combined = directional;
+    combined.lights = {dir, spot, omni};
+
     render::Scene3D empty_pass = directional;
 
     std::optional<Image> expected_dir;
     std::optional<Image> expected_pos;
+    std::optional<Image> expected_combined;
     std::optional<Image> expected_empty;
     for (auto& device : slash::test::drawing_devices()) {
         CAPTURE(render::backend_name(device->backend()));
         const Image dir_img = render_scene(*device, directional, true);
         const Image pos_img = render_scene(*device, positional, true);
+        const Image combined_img = render_scene(*device, combined, true);
         const Image empty_img = render_scene(*device, empty_pass, false);
         if (!expected_dir) {
             expected_dir = dir_img;
             expected_pos = pos_img;
+            expected_combined = combined_img;
             expected_empty = empty_img;
             CHECK(differing(dir_img, empty_img) > 100);
             CHECK(differing(pos_img, empty_img) > 100);
+            CHECK(differing(combined_img, empty_img) > 100);
         } else {
             CHECK(differing(dir_img, *expected_dir) <= 64);
             CHECK(differing(pos_img, *expected_pos) <= 64);
+            CHECK(differing(combined_img, *expected_combined) <= 64);
             CHECK(differing(empty_img, *expected_empty) <= 16);
+        }
+    }
+}
+
+TEST_CASE("devices that cull on the GPU drop a shadow caster whose box is out of view") {
+    const std::vector<Vertex3D> cube_verts = cube();
+    const std::vector<std::uint32_t> cube_tris = cube_indices();
+    const std::vector<Vertex3D> quad_verts = square();
+    std::vector<render::SkinWeights> weights(cube_verts.size());
+    for (render::SkinWeights& w : weights) {
+        w.joints = {0, 0, 0, 0, 0, 0, 0, 0};
+        w.weights = {1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+    }
+    const std::vector<render::SkinJoint> joints{render::SkinJoint{}};
+    render::ParticleProcess3D process;
+    process.gravity = {0.0F, 0.0F, 0.0F};
+    render::ParticleStep3D step;
+    step.delta = 1.0F / 60.0F;
+    step.system_phase = step.delta;
+    step.lifetime = 1.0F;
+    step.explosiveness = 1.0F;
+    step.time = step.delta;
+    step.seed = 11;
+    step.clear = true;
+
+    const auto render_shadow = [&](RenderDevice& device, std::optional<MeshId> caster) {
+        auto target = device.create_texture({.width = 48, .height = 48, .render_target = true});
+        auto floor_mesh = device.create_mesh(quad_verts, kSquareIndices);
+        REQUIRE(target.ok());
+        REQUIRE(floor_mesh.ok());
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 5.0F, 5.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+        scene.ambient = {0.15F, 0.15F, 0.15F};
+        scene.shadows.directional_quality = render::ShadowQuality::Hard;
+        render::Light3D dir;
+        dir.type = render::LightType::Directional;
+        dir.color = {1.0F, 1.0F, 1.0F};
+        dir.energy = 1.6F;
+        dir.direction = {0.0F, -1.0F, 0.0F};
+        dir.shadow = true;
+        dir.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+        dir.shadow_max_distance = 12.0F;
+        scene.lights = {dir};
+        REQUIRE(
+            device.begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device
+                  .draw_mesh(floor_mesh.value(), floor_transform(),
+                             {.albedo = {0.9F, 0.9F, 0.9F, 1.0F}, .roughness = 0.9F}, 1,
+                             render::ShadowCasting::Off)
+                  .ok());
+        if (caster) {
+            CHECK(device
+                      .draw_mesh(*caster, translation(0.0F, 1.5F, 0.0F),
+                                 {.albedo = {0.5F, 0.5F, 0.5F, 1.0F}}, 1,
+                                 render::ShadowCasting::ShadowsOnly)
+                      .ok());
+        }
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_mesh(floor_mesh.value());
+        device.destroy_texture(target.value());
+        return image.value();
+    };
+
+    bool culled_any = false;
+    for (auto& device : slash::test::hardware_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        if (!device->gpu_culling()) {
+            continue;
+        }
+        culled_any = true;
+        const Image no_caster = render_shadow(*device, std::nullopt);
+        {
+            auto system = device->create_particles_3d(1);
+            REQUIRE(system.ok());
+            REQUIRE(device->process_particles_3d(system.value(), process, {&step, 1}).ok());
+            auto mesh = device->create_mesh(std::vector<Vertex3D>(cube_verts.size()), cube_tris);
+            REQUIRE(mesh.ok());
+            render::ParticleMeshDraw3D in_frustum;
+            in_frustum.box_low = {-0.8F, -0.8F, -0.8F};
+            in_frustum.box_high = {0.8F, 0.8F, 0.8F};
+            REQUIRE(device->fill_particle_mesh(system.value(), mesh.value(), cube_verts, in_frustum)
+                        .ok());
+            CHECK(differing(render_shadow(*device, mesh.value()), no_caster) > 20);
+            render::ParticleMeshDraw3D out_of_frustum;
+            out_of_frustum.box_low = {40.0F, 40.0F, 40.0F};
+            out_of_frustum.box_high = {41.0F, 41.0F, 41.0F};
+            REQUIRE(
+                device->fill_particle_mesh(system.value(), mesh.value(), cube_verts, out_of_frustum)
+                    .ok());
+            CHECK(differing(render_shadow(*device, mesh.value()), no_caster) == 0);
+            device->destroy_mesh(mesh.value());
+            device->destroy_particles_3d(system.value());
+        }
+        if (!device->gpu_skinning()) {
+            continue;
+        }
+        auto skin = device->create_skin({.vertices = cube_verts, .weights = weights});
+        REQUIRE(skin.ok());
+        auto mesh = device->create_mesh(cube_verts, cube_tris);
+        REQUIRE(mesh.ok());
+        REQUIRE(device
+                    ->skin_mesh(mesh.value(), skin.value(), joints, {}, {-0.8F, -0.8F, -0.8F},
+                                {0.8F, 0.8F, 0.8F})
+                    .ok());
+        CHECK(differing(render_shadow(*device, mesh.value()), no_caster) > 20);
+        REQUIRE(device
+                    ->skin_mesh(mesh.value(), skin.value(), joints, {}, {40.0F, 40.0F, 40.0F},
+                                {41.0F, 41.0F, 41.0F})
+                    .ok());
+        CHECK(differing(render_shadow(*device, mesh.value()), no_caster) == 0);
+        device->destroy_mesh(mesh.value());
+        device->destroy_skin(skin.value());
+    }
+    if (!culled_any) {
+        MESSAGE("no device here culls on the GPU, so GPU shadow culling isn't checked");
+    }
+}
+
+TEST_CASE("every device keeps distinct mesh blend slots for identical camera draws") {
+    const std::vector<Vertex3D> cube_verts = cube();
+    const std::vector<std::uint32_t> cube_tris = cube_indices();
+    const auto render_blend = [&](RenderDevice& device, std::uint32_t second_id,
+                                  render::MeshBlendDebug debug) {
+        auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
+        auto mesh = device.create_mesh(cube_verts, cube_tris);
+        REQUIRE(target.ok());
+        REQUIRE(mesh.ok());
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.camera = render::look_at({0.0F, 1.4F, 2.8F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(50.0F, 1.0F, 0.1F, 20.0F);
+        scene.ambient = {0.25F, 0.25F, 0.25F};
+        scene.mesh_blend.quality = render::MeshBlendQuality::High;
+        scene.mesh_blend.frame_dither = false;
+        scene.mesh_blend.debug = debug;
+        render::Light3D dir;
+        dir.type = render::LightType::Directional;
+        dir.color = {1.0F, 1.0F, 1.0F};
+        dir.energy = 1.3F;
+        dir.direction = {-0.4F, -1.0F, -0.5F};
+        scene.lights = {dir};
+        render::Material3D first;
+        first.albedo = {0.75F, 0.65F, 0.55F, 1.0F};
+        first.roughness = 0.7F;
+        first.mesh_blend = {.enabled = true, .id = 1, .size = 0.25F, .noise = 0.0F};
+        render::Material3D second = first;
+        second.mesh_blend.id = second_id;
+        REQUIRE(
+            device.begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        const Mat4 tilted{0.7071F,  0.0F, 0.7071F, 0.0F, 0.0F,  1.0F,  0.0F,  0.0F,
+                          -0.7071F, 0.0F, 0.7071F, 0.0F, 0.32F, 0.25F, 0.15F, 1.0F};
+        CHECK(device.draw_mesh(mesh.value(), translation(-0.32F, 0.0F, 0.0F), first).ok());
+        CHECK(device.draw_mesh(mesh.value(), tilted, second).ok());
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_mesh(mesh.value());
+        device.destroy_texture(target.value());
+        return image.value();
+    };
+    const auto software = render::create_software_device();
+    const Image expected_blend = render_blend(*software, 2, render::MeshBlendDebug::None);
+    const Image same_id_blend = render_blend(*software, 1, render::MeshBlendDebug::None);
+    const Image expected_slots = render_blend(*software, 2, render::MeshBlendDebug::Slots);
+    const Image same_id_slots = render_blend(*software, 1, render::MeshBlendDebug::Slots);
+    CHECK(differing(expected_blend, same_id_blend) > 10);
+    CHECK(differing(expected_slots, same_id_slots) > 100);
+    for (auto& device : slash::test::hardware_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        if (device->backend() == render::Backend::OpenGl ||
+            device->backend() == render::Backend::OpenGlEs) {
+            continue;
+        }
+        const Image blend = render_blend(*device, 2, render::MeshBlendDebug::None);
+        const Image slots = render_blend(*device, 2, render::MeshBlendDebug::Slots);
+        CHECK(differing(blend, expected_blend) <= 30);
+        CHECK(differing(blend, same_id_blend) > 10);
+        CHECK(differing(slots, expected_slots) <= 30);
+        CHECK(differing(slots, same_id_slots) > 100);
+    }
+}
+
+TEST_CASE("every device preserves per-instance uv1 across a shared alpha-scissor shadow run") {
+    std::vector<Vertex3D> colored_quad = square();
+    for (Vertex3D& v : colored_quad) {
+        v.rgba = {220, 120, 60, 255};
+    }
+    std::vector<std::uint8_t> half_tex(4 * 4 * 4, 255);
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 2; x < 4; ++x) {
+            half_tex.at((((static_cast<std::size_t>(y) * 4) + static_cast<std::size_t>(x)) * 4) +
+                        3) = 0;
+        }
+    }
+    const auto render_pair = [&](RenderDevice& device, bool swap_uv) {
+        auto target = device.create_texture({.width = 48, .height = 48, .render_target = true});
+        auto quad_mesh = device.create_mesh(colored_quad, kSquareIndices);
+        auto half = device.create_texture(
+            {.width = 4, .height = 4, .filter = render::Filter::Nearest}, half_tex);
+        REQUIRE(target.ok());
+        REQUIRE(quad_mesh.ok());
+        REQUIRE(half.ok());
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 5.0F, 5.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+        scene.ambient = {0.15F, 0.15F, 0.15F};
+        scene.shadows.directional_quality = render::ShadowQuality::Hard;
+        render::Light3D dir;
+        dir.type = render::LightType::Directional;
+        dir.color = {1.0F, 1.0F, 1.0F};
+        dir.energy = 1.6F;
+        dir.direction = {0.0F, -1.0F, 0.0F};
+        dir.shadow = true;
+        dir.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+        dir.shadow_max_distance = 12.0F;
+        scene.lights = {dir};
+        render::Material3D base;
+        base.albedo = {1.0F, 1.0F, 1.0F, 1.0F};
+        base.albedo_texture = {.texture = half.value(), .repeat = false};
+        base.vertex_color_use_as_albedo = true;
+        base.transparency = render::Transparency::AlphaScissor;
+        base.alpha_scissor_threshold = 0.5F;
+        base.cull = render::CullMode::Disabled;
+        base.uv1_scale = {0.5F, 1.0F};
+        render::Material3D left = base;
+        left.uv1_offset = {swap_uv ? 0.5F : 0.0F, 0.0F};
+        render::Material3D right = base;
+        right.uv1_offset = {swap_uv ? 0.0F : 0.5F, 0.0F};
+        const Mat4 flat_left{1.6F, 0, 0, 0, 0, 0, -1.6F, 0, 0, 1, 0, 0, -1.2F, 1.0F, 0.0F, 1};
+        const Mat4 flat_right{1.6F, 0, 0, 0, 0, 0, -1.6F, 0, 0, 1, 0, 0, 1.2F, 1.0F, 0.0F, 1};
+        REQUIRE(
+            device.begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device
+                  .draw_mesh(quad_mesh.value(), floor_transform(),
+                             {.albedo = {0.9F, 0.9F, 0.9F, 1.0F}, .roughness = 0.9F}, 1,
+                             render::ShadowCasting::Off)
+                  .ok());
+        CHECK(device
+                  .draw_mesh(quad_mesh.value(), flat_left, left, 1,
+                             render::ShadowCasting::DoubleSided)
+                  .ok());
+        CHECK(device
+                  .draw_mesh(quad_mesh.value(), flat_right, right, 1,
+                             render::ShadowCasting::DoubleSided)
+                  .ok());
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_texture(half.value());
+        device.destroy_mesh(quad_mesh.value());
+        device.destroy_texture(target.value());
+        return image.value();
+    };
+    std::optional<Image> expected_a;
+    std::optional<Image> expected_b;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image a = render_pair(*device, false);
+        const Image b = render_pair(*device, true);
+        if (!expected_a) {
+            expected_a = a;
+            expected_b = b;
+            CHECK(differing(a, b) > 40);
+        } else {
+            CHECK(differing(a, *expected_a) <= 32);
+            CHECK(differing(b, *expected_b) <= 32);
         }
     }
 }

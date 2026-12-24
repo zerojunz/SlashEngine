@@ -3651,14 +3651,14 @@ cbuffer InstanceBase : register(b1, space1) {
     uint4 instance_base;
 };
 #if defined(SLASH_MSL)
-StructuredBuffer<float4> instance_data : register(t2, space0);
-StructuredBuffer<uint> instance_draws : register(t3, space0);
+ByteAddressBuffer instance_data : register(t2, space0);
+ByteAddressBuffer instance_draws : register(t3, space0);
 #elif defined(SLASH_WGSL)
-StructuredBuffer<float4> instance_data : register(t6, space0);
-StructuredBuffer<uint> instance_draws : register(t7, space0);
+ByteAddressBuffer instance_data : register(t6, space0);
+ByteAddressBuffer instance_draws : register(t7, space0);
 #else
-StructuredBuffer<float4> instance_data : register(t0, space0);
-StructuredBuffer<uint> instance_draws : register(t1, space0);
+ByteAddressBuffer instance_data : register(t0, space0);
+ByteAddressBuffer instance_draws : register(t1, space0);
 #endif
 static float4x4 model;
 static float4x4 normal_model;
@@ -3666,9 +3666,17 @@ static float4 uv1;
 static float4 lightmap_uv;
 static float4x4 previous_model;
 
+uint load_draw_index(uint word) {
+    return instance_draws.Load(word * 4u);
+}
+
+float4 load_instance_vec4(uint index) {
+    return asfloat(instance_data.Load4(index * 16u));
+}
+
 float4x4 instance_matrix(uint at) {
-    return transpose(float4x4(instance_data[at], instance_data[at + 1u], instance_data[at + 2u],
-                              instance_data[at + 3u]));
+    return transpose(float4x4(load_instance_vec4(at), load_instance_vec4(at + 1u),
+                              load_instance_vec4(at + 2u), load_instance_vec4(at + 3u)));
 }
 #else
 cbuffer Instance : register(b1, space1) {
@@ -3712,11 +3720,11 @@ struct VertexOutput {
 
 #ifdef INSTANCED
 VertexOutput vs_main(VertexInput input, uint instance : SV_InstanceID) {
-    uint at = instance_draws[instance_base.x + instance] * 14u;
+    uint at = load_draw_index(instance_base.x + instance) * 14u;
     model = instance_matrix(at);
     normal_model = instance_matrix(at + 4u);
-    uv1 = instance_data[at + 8u];
-    lightmap_uv = instance_data[at + 9u];
+    uv1 = load_instance_vec4(at + 8u);
+    lightmap_uv = load_instance_vec4(at + 9u);
     previous_model = instance_matrix(at + 10u);
 #else
 VertexOutput vs_main(VertexInput input) {
@@ -3913,7 +3921,8 @@ cbuffer Scene : register(b1, space3) {
     float4 screen;
     float4 clip_rows[3];
     float4 volumetric_fog;
-    float4 fog_volume;
+)hlsl",
+R"hlsl(    float4 fog_volume;
     Light lights[64];
 };
 
@@ -3925,8 +3934,7 @@ struct DirectionalShadow {
     float4 options;
 };
 
-)hlsl",
-R"hlsl(static const uint kVirtualShadowLevels = 4u;
+static const uint kVirtualShadowLevels = 4u;
 static const uint kVirtualShadowPages = 16u;
 static const float kVirtualShadowBorder = 4.0;
 
@@ -4242,12 +4250,12 @@ struct Layers {
     bool skin;
     float4 transmittance_color;
     float transmittance_depth;
-    float transmittance_boost;
+)hlsl",
+R"hlsl(    float transmittance_boost;
 };
 
 void light_compute(float3 n, float3 l, float3 v, float3 light_color, float attenuation, float3 f0,
-)hlsl",
-R"hlsl(                   float roughness, float metallic, float specular_amount, Layers layers,
+                   float roughness, float metallic, float specular_amount, Layers layers,
                    float transmittance_z, inout float3 diffuse_light,
                    inout float3 specular_light) {
     float n_dot_l = min(dot(n, l), 1.0);
@@ -4530,12 +4538,12 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
 #ifdef CLUSTERED
 float atlas_depth(bool positional, float2 uv, float texel) {
     float size = round(1.0 / texel);
-    float2 p = clamp(uv, -1.0, 2.0) * size - 0.5;
+)hlsl",
+R"hlsl(    float2 p = clamp(uv, -1.0, 2.0) * size - 0.5;
     float2 base = floor(p);
     float2 f = p - base;
     int last = (int)size - 1;
-)hlsl",
-R"hlsl(    int2 low = clamp((int2)base, int2(0, 0), int2(last, last));
+    int2 low = clamp((int2)base, int2(0, 0), int2(last, last));
     int2 high = clamp((int2)base + int2(1, 1), int2(0, 0), int2(last, last));
     float4 d;
     [branch] if (positional) {
@@ -4841,10 +4849,10 @@ void surface_steps(float3 world, float3 geometry, out float3 dx, out float3 dy) 
     float x = dot(clip_rows[0], p);
     float y = dot(clip_rows[1], p);
     float w = dot(clip_rows[2], p);
-    float dw1 = dot(clip_rows[2].xyz, t1);
-    float dw2 = dot(clip_rows[2].xyz, t2);
 )hlsl",
-R"hlsl(    float2 s1 = float2((dot(clip_rows[0].xyz, t1) * w - x * dw1) / (w * w) * (0.5 * screen.x),
+R"hlsl(    float dw1 = dot(clip_rows[2].xyz, t1);
+    float dw2 = dot(clip_rows[2].xyz, t2);
+    float2 s1 = float2((dot(clip_rows[0].xyz, t1) * w - x * dw1) / (w * w) * (0.5 * screen.x),
                        -((dot(clip_rows[1].xyz, t1) * w - y * dw1) / (w * w)) * (0.5 * screen.y));
     float2 s2 = float2((dot(clip_rows[0].xyz, t2) * w - x * dw2) / (w * w) * (0.5 * screen.x),
                        -((dot(clip_rows[1].xyz, t2) * w - y * dw2) / (w * w)) * (0.5 * screen.y));
@@ -5112,10 +5120,10 @@ void voxel_gi_compute(uint index, float3 world, float3 normal, float3 reflection
                              dot(gi.rows[1], float4(world, 1.0)),
                              dot(gi.rows[2], float4(world, 1.0)));
     float3 ref_vec = normalize(float3(dot(gi.rows[0].xyz, reflection),
-                                      dot(gi.rows[1].xyz, reflection),
-                                      dot(gi.rows[2].xyz, reflection)));
 )hlsl",
-R"hlsl(    float3 n = normalize(float3(dot(gi.rows[0].xyz, normal), dot(gi.rows[1].xyz, normal),
+R"hlsl(                                      dot(gi.rows[1].xyz, reflection),
+                                      dot(gi.rows[2].xyz, reflection)));
+    float3 n = normalize(float3(dot(gi.rows[0].xyz, normal), dot(gi.rows[1].xyz, normal),
                                 dot(gi.rows[2].xyz, normal)));
     position += n * gi.params.z;
     float3 bounds = gi.size.xyz;
@@ -5381,11 +5389,11 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         ((options.x & kHasAlpha) == 0u || (options.x & kAlphaScissor) != 0u)) {
         float4 sdfgi_ambient = screen_texture.Load(int4((int2)input.position.xy, 5, 0));
         float4 sdfgi_reflection = screen_texture.Load(int4((int2)input.position.xy, 6, 0));
-        ambient_light = lerp(ambient_light, sdfgi_ambient.rgb, sdfgi_ambient.a);
+)hlsl",
+R"hlsl(        ambient_light = lerp(ambient_light, sdfgi_ambient.rgb, sdfgi_ambient.a);
         reflected = lerp(reflected, sdfgi_reflection.rgb, sdfgi_reflection.a);
     }
-)hlsl",
-R"hlsl(    if (scene_voxel_gi.x != 0.0 && voxel_gi.x > 0.0 && !lightmapped && !captured) {
+    if (scene_voxel_gi.x != 0.0 && voxel_gi.x > 0.0 && !lightmapped && !captured) {
         float4 gi_ambient;
         float4 gi_reflection;
         trace_voxel_gis(input.world, normal, view, roughness, gi_ambient, gi_reflection);
@@ -5636,14 +5644,14 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         mapped.xy = mapped.xy * 2.0 - 1.0;
         mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
         normal = normalize(lerp(
-            normal, input.tangent * mapped.x + input.binormal * mapped.y + normal * mapped.z,
+)hlsl",
+R"hlsl(            normal, input.tangent * mapped.x + input.binormal * mapped.y + normal * mapped.z,
             surface.w));
     } else {
         normal = normalize(normal);
     }
 #endif
-)hlsl",
-R"hlsl(#ifdef NORMAL_ROUGHNESS
+#ifdef NORMAL_ROUGHNESS
     float3 view_normal =
         normalize(float3(dot(view_rows[0].xyz, normal), dot(view_rows[1].xyz, normal),
                          dot(view_rows[2].xyz, normal)));

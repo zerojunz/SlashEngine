@@ -933,9 +933,10 @@ material and their pipelines form a run (`cull_runs` in `src/mesh_cull.hpp`), ea
 one draw-record table (`push_cull_record`: the model transform, local box and index range), a pass
 table (`push_cull_pass`: each pass's view projection and `kCullPassShadow` flag covering the camera
 and every directional cascade, spot light and omnidirectional shadow face), the runs with their pass
-indices and draw order (`push_cull_runs`), and each draw's Instance (`push_instance`). One dispatch
+indices and draw order (`push_cull_runs`), and each draw's Instance (`push_instance`). One 2D `(cull_groups(draws), pass_count, 1)` dispatch
 of `shaders/mesh_cull.hlsl` (backed by raw `ByteAddressBuffer` / `RWByteAddressBuffer` views for
-Direct3D 12 compatibility) tests each `(pass, draw)` pair in a thread (`counts.w == 0`) — keeping
+Direct3D 12 compatibility) tests each `(pass, draw)` pair in a thread (`counts.w == 0`, with
+`draw = id.x` and `pass = id.y`) — keeping
 the camera's near plane and `1/64` margin while shadow passes follow `shadow_pass_draws` with no near
 plane and no margin — and lists each run's visible draws in a thread of its own (`counts.w == 1`),
 emitting indexed indirect arguments. Camera passes draw with `shaders/mesh_instanced.hlsl` and
@@ -945,8 +946,9 @@ run's list offset) on the GPU device and WebGPU (`cull_meshes`, `prepare_cull` a
 Opaque non-scissor shadow draws group by cull mode, mesh and index range regardless of albedo color
 so differently colored copies share one indirect draw; alpha-scissor and alpha-hash shadow draws
 also group by albedo texture and surface uniforms. Custom spatial shaders and clustered meshes stay
-on their direct shadow draw paths (and a draw with a game shader or cluster job keeps an inside-out
-box so `vertex()` displacement is never culled). `box_in_view` and `detail::cull_meshes` are the
+on their direct shadow draw paths (a draw with a game shader or cluster job keeps an inside-out box
+in its camera cull record so `vertex()` displacement is never culled; the direct shadow path still
+tests `shadow_pass_draws` with the draw's bounds, matching the software and OpenGL devices). `box_in_view` and `detail::cull_meshes` are the
 CPU twin, which the software device and OpenGL skip draws by (`Stats::meshes_culled` counts camera
 culls, leaving out shadows-only draws; the GPU devices cull in compute and report 0). Opaque
 camera draws go in this order (`mesh_draw_order`: by depth in `kMeshDepthLayers` slices of the far

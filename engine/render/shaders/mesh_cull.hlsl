@@ -83,11 +83,11 @@ bool in_pass(uint pass, uint draw, uint passes_at) {
     uint passes_at = draws * kRecordWords;
     uint flags_at = runs * kArgsWords;
     if (counts.w == 0u) {
-        uint total = draws * passes;
-        if (id.x < total) {
-            uint pass = id.x / draws;
-            uint draw = id.x - pass * draws;
-            outputs.Store((flags_at + id.x) * 4u, in_pass(pass, draw, passes_at) ? 1u : 0u);
+        uint draw = id.x;
+        uint pass = id.y;
+        if (draw < draws && pass < passes) {
+            outputs.Store((flags_at + pass * draws + draw) * 4u,
+                          in_pass(pass, draw, passes_at) ? 1u : 0u);
         }
         return;
     }

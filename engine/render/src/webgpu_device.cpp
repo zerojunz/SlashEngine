@@ -7489,20 +7489,27 @@ private:
                     if (scissor_a != scissor_b) {
                         return !scissor_a;
                     }
+                    const auto addr = [](const void* pointer) {
+                        return reinterpret_cast<std::uintptr_t>(pointer);
+                    };
                     const MeshBatch& batch_a = mesh_batches_[a];
                     const MeshBatch& batch_b = mesh_batches_[b];
-                    const auto key_a = std::tie(batch_a.vertices, batch_a.indices,
-                                                batch_a.range.first, batch_a.range.count);
-                    const auto key_b = std::tie(batch_b.vertices, batch_b.indices,
-                                                batch_b.range.first, batch_b.range.count);
+                    const auto key_a = std::tuple{addr(batch_a.vertices), addr(batch_a.indices),
+                                                  batch_a.range.first, batch_a.range.count};
+                    const auto key_b = std::tuple{addr(batch_b.vertices), addr(batch_b.indices),
+                                                  batch_b.range.first, batch_b.range.count};
                     if (key_a != key_b) {
                         return key_a < key_b;
                     }
                     if (!scissor_a) {
                         return a < b;
                     }
-                    if (batch_a.bindings[0] != batch_b.bindings[0]) {
-                        return batch_a.bindings[0] < batch_b.bindings[0];
+                    const auto bind_a = std::tuple{addr(batch_a.bindings[0].first),
+                                                   addr(batch_a.bindings[0].second)};
+                    const auto bind_b = std::tuple{addr(batch_b.bindings[0].first),
+                                                   addr(batch_b.bindings[0].second)};
+                    if (bind_a != bind_b) {
+                        return bind_a < bind_b;
                     }
                     const auto surface_a =
                         std::tuple{slash::bit_cast<std::uint32_t>(surfaces[a].albedo[3]),
@@ -7547,18 +7554,25 @@ private:
         if (plan != nullptr) {
             for (const ShadowPass& shadow : plan->passes) {
                 push_cull_pass(records, multiply(shadow.uniforms.projection, shadow.uniforms.view),
-                               true, shadow.caster_mask);
+                               true);
             }
         }
         push_cull_runs(records, at.runs, at.order);
+        if (mesh_draws_.size() > std::numeric_limits<std::uint32_t>::max() ||
+            at.runs.size() > std::numeric_limits<std::uint32_t>::max() ||
+            at.order.size() > std::numeric_limits<std::uint32_t>::max()) {
+            return Error{ErrorCode::InvalidArgument, "mesh culling dispatch exceeds GPU limits"};
+        }
         const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
         const auto runs = static_cast<std::uint32_t>(at.runs.size());
         const auto places = static_cast<std::uint32_t>(at.order.size());
+        if (!cull_dispatch_fits(draws, at.cull_passes, runs, places, records.size())) {
+            return Error{ErrorCode::InvalidArgument, "mesh culling dispatch exceeds GPU limits"};
+        }
         upload_storage(cull_records_, std::as_bytes(std::span(records)));
         bool grew = upload_storage(mesh_instances_, std::as_bytes(std::span(instances)));
         const std::uint64_t outputs =
-            std::uint64_t{cull_output_words(draws, at.cull_passes, runs, places)} *
-            sizeof(std::uint32_t);
+            cull_output_words_u64(draws, at.cull_passes, runs, places) * sizeof(std::uint32_t);
         auto outputs_grew = reserve_storage(cull_outputs_, outputs,
                                             WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect,
                                             "WebGPU cull output buffer");
@@ -8257,26 +8271,36 @@ private:
             info.compute.entryPoint = text_view("cs_main");
             cull_pipeline_ = wgpuDeviceCreateComputePipeline(device_, &info);
         }
+        if (cull_pipeline_ == nullptr || cull_records_.buffer == nullptr ||
+            cull_outputs_.buffer == nullptr) {
+            return;
+        }
+        const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
+        const auto runs = static_cast<std::uint32_t>(at.runs.size());
+        const std::array<std::uint32_t, 2> groups_x{cull_groups(draws), cull_groups(runs)};
+        const std::array<std::uint32_t, 2> groups_y{at.cull_passes, 1U};
+        if (groups_x[0] > kCullMaxGroups || groups_x[1] > kCullMaxGroups ||
+            groups_y[0] > kCullMaxGroups) {
+            return;
+        }
         const std::array input_entries{
             buffer_entry(0, cull_records_.buffer, cull_records_.capacity)};
         WGPUBindGroup inputs = bind_group(cull_inputs_layout_, input_entries);
         const std::array output_entries{
             buffer_entry(0, cull_outputs_.buffer, cull_outputs_.capacity)};
         WGPUBindGroup output = bind_group(skin_output_layout_, output_entries);
-        const std::array<std::uint32_t, 2> threads{static_cast<std::uint32_t>(mesh_draws_.size()) *
-                                                       at.cull_passes,
-                                                   static_cast<std::uint32_t>(at.runs.size())};
         WGPUComputePassEncoder compute = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
         wgpuComputePassEncoderSetPipeline(compute, cull_pipeline_);
         wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
         wgpuComputePassEncoderSetBindGroup(compute, 1, output, 0, nullptr);
         for (std::size_t step = 0; step < at.cull.size(); ++step) {
-            if (threads.at(step) == 0) {
+            if (groups_x.at(step) == 0 || groups_y.at(step) == 0) {
                 continue;
             }
             wgpuComputePassEncoderSetBindGroup(compute, 2, cull_uniforms_group_, 1,
                                                &at.cull.at(step));
-            wgpuComputePassEncoderDispatchWorkgroups(compute, cull_groups(threads.at(step)), 1, 1);
+            wgpuComputePassEncoderDispatchWorkgroups(compute, groups_x.at(step), groups_y.at(step),
+                                                     1);
         }
         wgpuComputePassEncoderEnd(compute);
         wgpuComputePassEncoderRelease(compute);

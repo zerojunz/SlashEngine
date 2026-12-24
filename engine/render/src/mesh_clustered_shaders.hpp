@@ -19241,14 +19241,14 @@ cbuffer InstanceBase : register(b1, space1) {
     uint4 instance_base;
 };
 #if defined(SLASH_MSL)
-StructuredBuffer<float4> instance_data : register(t2, space0);
-StructuredBuffer<uint> instance_draws : register(t3, space0);
+ByteAddressBuffer instance_data : register(t2, space0);
+ByteAddressBuffer instance_draws : register(t3, space0);
 #elif defined(SLASH_WGSL)
-StructuredBuffer<float4> instance_data : register(t6, space0);
-StructuredBuffer<uint> instance_draws : register(t7, space0);
+ByteAddressBuffer instance_data : register(t6, space0);
+ByteAddressBuffer instance_draws : register(t7, space0);
 #else
-StructuredBuffer<float4> instance_data : register(t0, space0);
-StructuredBuffer<uint> instance_draws : register(t1, space0);
+ByteAddressBuffer instance_data : register(t0, space0);
+ByteAddressBuffer instance_draws : register(t1, space0);
 #endif
 static float4x4 model;
 static float4x4 normal_model;
@@ -19256,9 +19256,17 @@ static float4 uv1;
 static float4 lightmap_uv;
 static float4x4 previous_model;
 
+uint load_draw_index(uint word) {
+    return instance_draws.Load(word * 4u);
+}
+
+float4 load_instance_vec4(uint index) {
+    return asfloat(instance_data.Load4(index * 16u));
+}
+
 float4x4 instance_matrix(uint at) {
-    return transpose(float4x4(instance_data[at], instance_data[at + 1u], instance_data[at + 2u],
-                              instance_data[at + 3u]));
+    return transpose(float4x4(load_instance_vec4(at), load_instance_vec4(at + 1u),
+                              load_instance_vec4(at + 2u), load_instance_vec4(at + 3u)));
 }
 #else
 cbuffer Instance : register(b1, space1) {
@@ -19302,11 +19310,11 @@ struct VertexOutput {
 
 #ifdef INSTANCED
 VertexOutput vs_main(VertexInput input, uint instance : SV_InstanceID) {
-    uint at = instance_draws[instance_base.x + instance] * 14u;
+    uint at = load_draw_index(instance_base.x + instance) * 14u;
     model = instance_matrix(at);
     normal_model = instance_matrix(at + 4u);
-    uv1 = instance_data[at + 8u];
-    lightmap_uv = instance_data[at + 9u];
+    uv1 = load_instance_vec4(at + 8u);
+    lightmap_uv = load_instance_vec4(at + 9u);
     previous_model = instance_matrix(at + 10u);
 #else
 VertexOutput vs_main(VertexInput input) {
@@ -19485,7 +19493,8 @@ static const float kSpot = 2.0;
 static const float kPi = 3.14159265358979323;
 static const float kRadianceMaxLevel = 5.0;
 
-cbuffer Scene : register(b1, space3) {
+)hlsl",
+R"hlsl(cbuffer Scene : register(b1, space3) {
     float4 camera;
     float4 ambient;
     float4 tonemap;
@@ -19493,8 +19502,7 @@ cbuffer Scene : register(b1, space3) {
     float4 fog;
     float4 fog_depth;
     float4 sky;
-)hlsl",
-R"hlsl(    float4 sky_rows[3];
+    float4 sky_rows[3];
     float4 cluster;
     float4 ssao;
     float4 view_rows[3];
@@ -19814,7 +19822,8 @@ float d_ggx_anisotropic(float cos_theta_m, float alpha_x, float alpha_y, float c
 float v_ggx_anisotropic(float alpha_x, float alpha_y, float t_dot_v, float t_dot_l, float b_dot_v,
                         float b_dot_l, float n_dot_v, float n_dot_l) {
     float lambda_v = n_dot_l * length(float3(alpha_x * t_dot_v, alpha_y * b_dot_v, n_dot_v));
-    float lambda_l = n_dot_v * length(float3(alpha_x * t_dot_l, alpha_y * b_dot_l, n_dot_l));
+)hlsl",
+R"hlsl(    float lambda_l = n_dot_v * length(float3(alpha_x * t_dot_l, alpha_y * b_dot_l, n_dot_l));
     return saturate(0.5 / (lambda_v + lambda_l));
 }
 
@@ -19822,8 +19831,7 @@ struct Layers {
     float rim;
     float rim_tint;
     float clearcoat;
-)hlsl",
-R"hlsl(    float clearcoat_roughness;
+    float clearcoat_roughness;
     float anisotropy;
     float3 albedo;
     float3 geometry;
@@ -20107,14 +20115,14 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
         }
     }
     if (!directional) {
-        return lerp(1.0, shadow, positional_shadows[slot].params.y);
+)hlsl",
+R"hlsl(        return lerp(1.0, shadow, positional_shadows[slot].params.y);
     }
     if (lookups == 2u) {
         shadow = lerp(shadow, next, blend);
     }
     float4 params = directional_shadows[slot].params;
-)hlsl",
-R"hlsl(    shadow = lerp(shadow, 1.0, smooth(params.x, params.y, view_z));
+    shadow = lerp(shadow, 1.0, smooth(params.x, params.y, view_z));
     return lerp(1.0, shadow, params.z);
 }
 
@@ -20423,10 +20431,10 @@ void add_light(Light light, float3 world, float3 normal, float3 geometry, float3
 
 #ifdef CLUSTERED
 
-void surface_steps(float3 world, float3 geometry, out float3 dx, out float3 dy) {
-    float3 helper = abs(geometry.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
 )hlsl",
-R"hlsl(    float3 t1 = normalize(cross(helper, geometry));
+R"hlsl(void surface_steps(float3 world, float3 geometry, out float3 dx, out float3 dy) {
+    float3 helper = abs(geometry.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+    float3 t1 = normalize(cross(helper, geometry));
     float3 t2 = cross(geometry, t1);
     float4 p = float4(world, 1.0);
     float x = dot(clip_rows[0], p);
@@ -20696,11 +20704,11 @@ static const float3 kCones[4] = {float3(0.707107, 0.0, 0.707107), float3(0.0, 0.
 
 void voxel_gi_compute(uint index, float3 world, float3 normal, float3 reflection, float3 tangent,
                       float3 bitangent, float roughness, inout float4 ambient_accum,
-                      inout float4 reflection_accum, inout float blend_accum) {
+)hlsl",
+R"hlsl(                      inout float4 reflection_accum, inout float blend_accum) {
     VoxelLighting3D gi = voxel_gis[index];
     float3 position = float3(dot(gi.rows[0], float4(world, 1.0)),
-)hlsl",
-R"hlsl(                             dot(gi.rows[1], float4(world, 1.0)),
+                             dot(gi.rows[1], float4(world, 1.0)),
                              dot(gi.rows[2], float4(world, 1.0)));
     float3 ref_vec = normalize(float3(dot(gi.rows[0].xyz, reflection),
                                       dot(gi.rows[1].xyz, reflection),
@@ -20964,13 +20972,13 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
                                dot(sky_rows[2].xyz, ray));
         float level = lerp(0.001, 0.1, sqrt(layers.clearcoat_roughness)) * kRadianceMaxLevel;
         float3 texel = radiance_map.SampleLevel(radiance_sampler, turned, level).rgb;
-        reflected += srgb_to_linear(texel) * horizon * horizon * fc * sky.z;
+)hlsl",
+R"hlsl(        reflected += srgb_to_linear(texel) * horizon * horizon * fc * sky.z;
     }
 #ifdef CLUSTERED
     if (scene_voxel_gi.z != 0.0 && !lightmapped && !captured &&
         ((options.x & kHasAlpha) == 0u || (options.x & kAlphaScissor) != 0u)) {
-)hlsl",
-R"hlsl(        float4 sdfgi_ambient = screen_texture.Load(int4((int2)input.position.xy, 5, 0));
+        float4 sdfgi_ambient = screen_texture.Load(int4((int2)input.position.xy, 5, 0));
         float4 sdfgi_reflection = screen_texture.Load(int4((int2)input.position.xy, 6, 0));
         ambient_light = lerp(ambient_light, sdfgi_ambient.rgb, sdfgi_ambient.a);
         reflected = lerp(reflected, sdfgi_reflection.rgb, sdfgi_reflection.a);
@@ -21216,14 +21224,14 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         roughness = surface.y * dot(roughness_texel, roughness_channel);
     }
     float3 normal = terrain ? frame_direction(input, normalize(float3(shape.x + ground.x, shape.y,
-                                                                      shape.z + ground.z)))
+)hlsl",
+R"hlsl(                                                                      shape.z + ground.z)))
                             : input.normal;
     if ((flags & kSideCheck) != 0u && !front) {
         normal = -normal;
     }
     if ((flags & kNormalMap) != 0u) {
-)hlsl",
-R"hlsl(        float3 mapped = mapped_texel.rgb;
+        float3 mapped = mapped_texel.rgb;
         mapped.xy = mapped.xy * 2.0 - 1.0;
         mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
         normal = normalize(lerp(

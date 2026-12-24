@@ -8,12 +8,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
 namespace slash::render::detail {
 
 inline constexpr std::uint32_t kCullThreads = 64;
+inline constexpr std::uint32_t kCullMaxGroups = 65535;
 inline constexpr std::uint32_t kCullRecordWords = 24;
 inline constexpr std::uint32_t kCullPassWords = 20;
 inline constexpr std::uint32_t kCullRunWords = 3;
@@ -55,8 +57,7 @@ template <typename Same>
 void push_cull_record(std::vector<std::uint32_t>& words, const Mat4& transform,
                       const Bounds& bounds, IndexRange range, bool keep);
 
-void push_cull_pass(std::vector<std::uint32_t>& words, const Mat4& view_projection, bool shadow,
-                    std::uint32_t caster_mask = 0xFFFFFFFFU);
+void push_cull_pass(std::vector<std::uint32_t>& words, const Mat4& view_projection, bool shadow);
 
 [[nodiscard]] bool box_in_view(const Mat4& clip, const Float3& low, const Float3& high,
                                bool shadow = false);
@@ -64,16 +65,47 @@ void push_cull_pass(std::vector<std::uint32_t>& words, const Mat4& view_projecti
 void push_cull_runs(std::vector<std::uint32_t>& words, std::span<const CullRun> runs,
                     std::span<const std::size_t> order);
 
+[[nodiscard]] constexpr std::uint64_t cull_flags_at_u64(std::uint32_t runs) {
+    return std::uint64_t{runs} * kCullArgsWords;
+}
+[[nodiscard]] constexpr std::uint64_t cull_list_at_u64(std::uint32_t draws, std::uint32_t passes,
+                                                       std::uint32_t runs) {
+    return cull_flags_at_u64(runs) + (std::uint64_t{draws} * std::uint64_t{passes});
+}
+[[nodiscard]] constexpr std::uint64_t cull_output_words_u64(std::uint32_t draws,
+                                                            std::uint32_t passes,
+                                                            std::uint32_t runs,
+                                                            std::uint32_t places) {
+    return cull_list_at_u64(draws, passes, runs) + std::uint64_t{places};
+}
 [[nodiscard]] constexpr std::uint32_t cull_flags_at(std::uint32_t runs) {
-    return runs * kCullArgsWords;
+    return static_cast<std::uint32_t>(cull_flags_at_u64(runs));
 }
 [[nodiscard]] constexpr std::uint32_t cull_list_at(std::uint32_t draws, std::uint32_t passes,
                                                    std::uint32_t runs) {
-    return cull_flags_at(runs) + (draws * passes);
+    return static_cast<std::uint32_t>(cull_list_at_u64(draws, passes, runs));
 }
 [[nodiscard]] constexpr std::uint32_t cull_output_words(std::uint32_t draws, std::uint32_t passes,
                                                         std::uint32_t runs, std::uint32_t places) {
-    return cull_list_at(draws, passes, runs) + places;
+    return static_cast<std::uint32_t>(cull_output_words_u64(draws, passes, runs, places));
+}
+
+[[nodiscard]] std::uint32_t cull_groups(std::uint32_t count);
+
+[[nodiscard]] inline bool cull_dispatch_fits(std::uint32_t draws, std::uint32_t passes,
+                                             std::uint32_t runs, std::uint32_t places,
+                                             std::size_t record_words = 0) {
+    if (passes > kCullMaxGroups || cull_groups(draws) > kCullMaxGroups ||
+        cull_groups(runs) > kCullMaxGroups) {
+        return false;
+    }
+    constexpr std::uint64_t kMaxWords =
+        std::numeric_limits<std::uint32_t>::max() / sizeof(std::uint32_t);
+    if (record_words > kMaxWords) {
+        return false;
+    }
+    const std::uint64_t words = cull_output_words_u64(draws, passes, runs, places);
+    return words <= kMaxWords;
 }
 
 [[nodiscard]] std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> words,
@@ -82,7 +114,5 @@ void push_cull_runs(std::vector<std::uint32_t>& words, std::span<const CullRun> 
 
 void push_instance(std::vector<MeshInstanceUniforms>& instances, const Mat4& transform,
                    const Material3D& material, const Mat4& previous);
-
-[[nodiscard]] std::uint32_t cull_groups(std::uint32_t count);
 
 }

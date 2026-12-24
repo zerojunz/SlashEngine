@@ -5628,7 +5628,9 @@ private:
     }
 
     Result<void> make_shadow_pipelines() {
-        if (shadow_pipelines_[0] != nullptr && shadow_instanced_pipelines_[0] != nullptr) {
+        if (std::ranges::all_of(shadow_pipelines_, [](const auto* p) { return p != nullptr; }) &&
+            std::ranges::all_of(shadow_instanced_pipelines_,
+                                [](const auto* p) { return p != nullptr; })) {
             return {};
         }
         if (shadow_shaders_[0] == nullptr) {
@@ -6294,14 +6296,33 @@ private:
     Result<void> cull_meshes(SDL_GPUCommandBuffer* commands, const Mat4& view_projection,
                              const ShadowPlan* plan, std::span<const std::size_t> order,
                              std::span<const CullRun> runs) {
+        const std::uint64_t raw_passes =
+            std::uint64_t{1} + (plan != nullptr ? plan->passes.size() : std::size_t{0});
+        if (mesh_draws_.size() > std::numeric_limits<std::uint32_t>::max() ||
+            raw_passes > std::numeric_limits<std::uint32_t>::max() ||
+            runs.size() > std::numeric_limits<std::uint32_t>::max() ||
+            order.size() > std::numeric_limits<std::uint32_t>::max()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "mesh culling dispatch exceeds GPU limits");
+        }
         const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
-        const auto pass_count =
-            static_cast<std::uint32_t>(1 + (plan != nullptr ? plan->passes.size() : 0));
+        const auto pass_count = static_cast<std::uint32_t>(raw_passes);
         const auto run_count = static_cast<std::uint32_t>(runs.size());
+        const auto places = static_cast<std::uint32_t>(order.size());
+        const std::uint64_t record_words = (std::uint64_t{draws} * kCullRecordWords) +
+                                           (std::uint64_t{pass_count} * kCullPassWords) +
+                                           (std::uint64_t{run_count} * kCullRunWords) +
+                                           std::uint64_t{places};
+        constexpr std::uint64_t kMaxWords =
+            std::numeric_limits<std::uint32_t>::max() / sizeof(std::uint32_t);
+        if (record_words > kMaxWords ||
+            !cull_dispatch_fits(draws, pass_count, run_count, places,
+                                static_cast<std::size_t>(record_words))) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "mesh culling dispatch exceeds GPU limits");
+        }
         std::vector<std::uint32_t> records;
-        records.reserve((mesh_draws_.size() * kCullRecordWords) +
-                        (static_cast<std::size_t>(pass_count) * kCullPassWords) +
-                        (runs.size() * kCullRunWords) + order.size());
+        records.reserve(static_cast<std::size_t>(record_words));
         std::vector<MeshInstanceUniforms> instances;
         instances.reserve(mesh_draws_.size());
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
@@ -6316,7 +6337,7 @@ private:
         if (plan != nullptr) {
             for (const ShadowPass& shadow : plan->passes) {
                 push_cull_pass(records, multiply(shadow.uniforms.projection, shadow.uniforms.view),
-                               true, shadow.caster_mask);
+                               true);
             }
         }
         push_cull_runs(records, runs, order);
@@ -6357,14 +6378,17 @@ private:
         if (!uploaded || cull_pipeline_ == nullptr) {
             return uploaded;
         }
-        const std::uint32_t output_words = cull_output_words(
-            draws, pass_count, run_count, static_cast<std::uint32_t>(order.size()));
-        if (auto room = reserve_storage(cull_outputs_, output_words * 4, kOutputs); !room) {
+        const std::uint64_t output_bytes =
+            cull_output_words_u64(draws, pass_count, run_count, places) * sizeof(std::uint32_t);
+        if (auto room =
+                reserve_storage(cull_outputs_, static_cast<std::uint32_t>(output_bytes), kOutputs);
+            !room) {
             return room;
         }
         for (std::uint32_t step = 0; step < 2; ++step) {
-            const std::uint32_t threads = step == 0 ? draws * pass_count : run_count;
-            if (threads == 0) {
+            const std::uint32_t groups_x = step == 0 ? cull_groups(draws) : cull_groups(run_count);
+            const std::uint32_t groups_y = step == 0 ? pass_count : 1U;
+            if (groups_x == 0 || groups_y == 0) {
                 continue;
             }
             SDL_GPUStorageBufferReadWriteBinding output{};
@@ -6376,7 +6400,7 @@ private:
             const CullUniforms uniforms{.counts = {draws, run_count, pass_count, step}};
             SDL_PushGPUComputeUniformData(commands, 0, &uniforms,
                                           static_cast<std::uint32_t>(sizeof(uniforms)));
-            SDL_DispatchGPUCompute(pass, cull_groups(threads), 1, 1);
+            SDL_DispatchGPUCompute(pass, groups_x, groups_y, 1);
             SDL_EndGPUComputePass(pass);
         }
         return {};
@@ -6497,7 +6521,11 @@ private:
                 }
             }
         }
+        const bool clustered = scene.method == RenderMethod::ForwardPlus;
+        MeshBlendTable blend_table;
+        bool blending = false;
         std::vector<std::size_t> order;
+        std::size_t camera_order_count = 0;
         std::vector<MeshSurfaceUniforms> surfaces;
         std::vector<CullRun> all_runs;
         std::vector<ShadowRunRange> shadow_ranges;
@@ -6508,10 +6536,31 @@ private:
         if (plan != nullptr) {
             order = mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
                                     [&](std::size_t at) { return mesh_batches_[at].bounds; });
+            camera_order_count = order.size();
             if (!mesh_draws_.empty()) {
                 surfaces.reserve(mesh_draws_.size());
                 for (const MeshDraw& draw : mesh_draws_) {
                     surfaces.push_back(surface_uniforms(draw));
+                }
+                if (clustered && uses_mesh_blend(scene)) {
+                    std::vector<MeshBlendDraw> blend_draws;
+                    std::vector<std::size_t> blend_at;
+                    for (const std::size_t i : order) {
+                        const MeshBatch& batch = mesh_batches_[i];
+                        const MeshDraw& draw = mesh_draws_[i];
+                        if (batch.blend_pipeline != nullptr &&
+                            draw.shadows != ShadowCasting::ShadowsOnly) {
+                            blend_draws.push_back(mesh_blend_draw(draw.material, batch.bounds.low,
+                                                                  batch.bounds.high,
+                                                                  draw.transform));
+                            blend_at.push_back(i);
+                        }
+                    }
+                    blend_table = mesh_blend_table(blend_draws);
+                    for (std::size_t d = 0; d < blend_at.size(); ++d) {
+                        mesh_batches_[blend_at[d]].blend_slot = blend_table.slots[d];
+                        blending = blending || blend_table.slots[d] != 0;
+                    }
                 }
                 all_runs = cull_runs(
                     order, [&](std::size_t a, std::size_t b) { return same_run(a, b, surfaces); },
@@ -6554,22 +6603,25 @@ private:
                         if (scissor_a != scissor_b) {
                             return !scissor_a;
                         }
+                        const auto addr = [](const void* pointer) {
+                            return reinterpret_cast<std::uintptr_t>(pointer);
+                        };
                         const MeshBatch& batch_a = mesh_batches_[a];
                         const MeshBatch& batch_b = mesh_batches_[b];
-                        const auto key_a = std::tie(batch_a.vertices, batch_a.indices,
-                                                    batch_a.range.first, batch_a.range.count);
-                        const auto key_b = std::tie(batch_b.vertices, batch_b.indices,
-                                                    batch_b.range.first, batch_b.range.count);
+                        const auto key_a = std::tuple{addr(batch_a.vertices), addr(batch_a.indices),
+                                                      batch_a.range.first, batch_a.range.count};
+                        const auto key_b = std::tuple{addr(batch_b.vertices), addr(batch_b.indices),
+                                                      batch_b.range.first, batch_b.range.count};
                         if (key_a != key_b) {
                             return key_a < key_b;
                         }
                         if (!scissor_a) {
                             return a < b;
                         }
-                        const auto tex_a =
-                            std::tie(batch_a.samplers[0].texture, batch_a.samplers[0].sampler);
-                        const auto tex_b =
-                            std::tie(batch_b.samplers[0].texture, batch_b.samplers[0].sampler);
+                        const auto tex_a = std::tuple{addr(batch_a.samplers[0].texture),
+                                                      addr(batch_a.samplers[0].sampler)};
+                        const auto tex_b = std::tuple{addr(batch_b.samplers[0].texture),
+                                                      addr(batch_b.samplers[0].sampler)};
                         if (tex_a != tex_b) {
                             return tex_a < tex_b;
                         }
@@ -6627,7 +6679,6 @@ private:
             });
         bool hzb_committed = false;
         const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
-        const bool clustered = scene.method == RenderMethod::ForwardPlus;
         if (clustered) {
             set_cluster_uniforms(*lights, clusters_, &decal_atlas_.atlas(), scene.decals.filter);
         }
@@ -6653,32 +6704,6 @@ private:
                 .texture = lights->reflections[0] > 0.0F ? textures_.at(scene.reflections.atlas).gpu
                                                          : no_probes_,
                 .sampler = radiance_sampler_};
-        }
-        MeshBlendTable blend_table;
-        bool blending = false;
-        if (plan != nullptr && clustered && uses_mesh_blend(scene)) {
-            std::vector<MeshBlendDraw> blend_draws;
-            std::vector<std::size_t> blend_at;
-            const std::size_t camera_count =
-                camera_run_count > 0
-                    ? static_cast<std::size_t>(all_runs[camera_run_count - 1].first +
-                                               all_runs[camera_run_count - 1].count)
-                    : 0;
-            for (std::size_t idx = 0; idx < camera_count; ++idx) {
-                const std::size_t i = order[idx];
-                const MeshBatch& batch = mesh_batches_[i];
-                const MeshDraw& draw = mesh_draws_[i];
-                if (batch.blend_pipeline != nullptr && draw.shadows != ShadowCasting::ShadowsOnly) {
-                    blend_draws.push_back(mesh_blend_draw(draw.material, batch.bounds.low,
-                                                          batch.bounds.high, draw.transform));
-                    blend_at.push_back(i);
-                }
-            }
-            blend_table = mesh_blend_table(blend_draws);
-            for (std::size_t d = 0; d < blend_at.size(); ++d) {
-                mesh_batches_[blend_at[d]].blend_slot = blend_table.slots[d];
-                blending = blending || blend_table.slots[d] != 0;
-            }
         }
         const auto list_at = cull_list_at(static_cast<std::uint32_t>(mesh_draws_.size()),
                                           pass_count, static_cast<std::uint32_t>(all_runs.size()));
@@ -6880,8 +6905,10 @@ private:
             clear_texture(commands, fsr2_textures_.velocity,
                           {kInvalidMotion, kInvalidMotion, 0.0F, 0.0F});
         }
-        const bool subsurface = plan != nullptr && clustered && uses_subsurface(scene) &&
-                                std::ranges::any_of(order, [&](std::size_t i) {
+        const bool subsurface =
+            plan != nullptr && clustered && uses_subsurface(scene) &&
+            std::ranges::any_of(std::span<const std::size_t>(order).first(camera_order_count),
+                                [&](std::size_t i) {
                                     return mesh_batches_[i].subsurface_pipeline != nullptr &&
                                            mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly;
                                 });

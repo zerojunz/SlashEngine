@@ -36,13 +36,12 @@ void push_cull_record(std::vector<std::uint32_t>& words, const Mat4& transform,
     words.push_back(range.count);
 }
 
-void push_cull_pass(std::vector<std::uint32_t>& words, const Mat4& view_projection, bool shadow,
-                    std::uint32_t caster_mask) {
+void push_cull_pass(std::vector<std::uint32_t>& words, const Mat4& view_projection, bool shadow) {
     for (const float value : view_projection) {
         words.push_back(word_of(value));
     }
     words.push_back(shadow ? kCullPassShadow : 0U);
-    words.push_back(caster_mask);
+    words.push_back(0U);
     words.push_back(0U);
     words.push_back(0U);
 }
@@ -89,9 +88,15 @@ std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> words, std
     const std::size_t passes_at = static_cast<std::size_t>(draws) * kCullRecordWords;
     const std::size_t runs_at = passes_at + (static_cast<std::size_t>(passes) * kCullPassWords);
     const std::size_t order_at = runs_at + (static_cast<std::size_t>(runs) * kCullRunWords);
-    const auto places = static_cast<std::uint32_t>(words.size() - order_at);
-    std::vector<std::uint32_t> out(cull_output_words(draws, passes, runs, places), 0);
-    const std::uint32_t flags = cull_flags_at(runs);
+    const std::uint64_t places = words.size() - order_at;
+    const std::uint64_t total_words =
+        cull_output_words_u64(draws, passes, runs, static_cast<std::uint32_t>(places));
+    if (places > std::numeric_limits<std::uint32_t>::max() ||
+        total_words > std::numeric_limits<std::size_t>::max() / sizeof(std::uint32_t)) {
+        return {};
+    }
+    std::vector<std::uint32_t> out(static_cast<std::size_t>(total_words), 0);
+    const auto flags = static_cast<std::size_t>(cull_flags_at_u64(runs));
     for (std::uint32_t p = 0; p < passes; ++p) {
         const std::span<const std::uint32_t> pass_words = words.subspan(
             passes_at + (static_cast<std::size_t>(p) * kCullPassWords), kCullPassWords);
@@ -110,11 +115,11 @@ std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> words, std
             const Mat4 clip = multiply(view_projection, model);
             const Float3 low{float_of(record[16]), float_of(record[17]), float_of(record[18])};
             const Float3 high{float_of(record[19]), float_of(record[20]), float_of(record[21])};
-            out.at(flags + (p * draws) + i) =
+            out.at(flags + (static_cast<std::size_t>(p) * draws) + i) =
                 keep || box_in_view(clip, low, high, shadow) ? 1U : 0U;
         }
     }
-    const std::uint32_t list = cull_list_at(draws, passes, runs);
+    const auto list = static_cast<std::size_t>(cull_list_at_u64(draws, passes, runs));
     for (std::uint32_t run = 0; run < runs; ++run) {
         const std::size_t run_at = runs_at + (static_cast<std::size_t>(run) * kCullRunWords);
         const std::uint32_t first = words[run_at];
@@ -123,7 +128,7 @@ std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> words, std
         if (count == 0U) {
             continue;
         }
-        const std::uint32_t pass_flags = flags + (pass * draws);
+        const std::size_t pass_flags = flags + (static_cast<std::size_t>(pass) * draws);
         std::uint32_t shown = 0;
         for (std::uint32_t i = 0; i < count; ++i) {
             const std::uint32_t draw = words[order_at + first + i];
@@ -148,7 +153,7 @@ void push_instance(std::vector<MeshInstanceUniforms>& instances, const Mat4& tra
 }
 
 std::uint32_t cull_groups(std::uint32_t count) {
-    return (count + kCullThreads - 1) / kCullThreads;
+    return static_cast<std::uint32_t>((std::uint64_t{count} + kCullThreads - 1U) / kCullThreads);
 }
 
 }
