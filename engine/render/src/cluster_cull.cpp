@@ -85,13 +85,86 @@ bool finite4(const std::array<float, 4>& v) noexcept {
     return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]) && std::isfinite(v[3]);
 }
 
-bool group_fine_words(std::span<const std::uint32_t> groups, std::uint32_t g,
-                      const detail::ClusterCullUniforms& u) noexcept {
+std::uint32_t u32_msb(std::uint32_t v) noexcept {
+    std::uint32_t r = 0U;
+    if (v >= 0x10000U) {
+        v >>= 16U;
+        r += 16U;
+    }
+    if (v >= 0x100U) {
+        v >>= 8U;
+        r += 8U;
+    }
+    if (v >= 0x10U) {
+        v >>= 4U;
+        r += 4U;
+    }
+    if (v >= 0x4U) {
+        v >>= 2U;
+        r += 2U;
+    }
+    if (v >= 0x2U) {
+        r += 1U;
+    }
+    return r;
+}
+
+std::uint32_t isqrt_u64(ClusterU64 n) noexcept {
+    std::uint32_t res = 0U;
+    std::uint32_t bit = 1U << 28U;
+    for (std::uint32_t i = 0U; i < 29U; ++i) {
+        const std::uint32_t cand = res | bit;
+        if (cluster_u64_ge(n, cluster_u64_mul(cand, cand))) {
+            res = cand;
+        }
+        bit >>= 1U;
+    }
+    return res;
+}
+
+std::uint32_t feedback_ratio_priority(std::uint32_t num, std::uint32_t den) noexcept {
+    if (den == 0U) {
+        return kClusterFeedbackMaxPriority - 1U;
+    }
+    if (num == 0U) {
+        return 1U;
+    }
+    const std::uint32_t msb_num = u32_msb(num);
+    const std::uint32_t msb_den = u32_msb(den);
+    int exp = static_cast<int>(msb_num) - static_cast<int>(msb_den);
+    const std::uint32_t shift_num = msb_num < 29U ? (29U - msb_num) : 0U;
+    const std::uint32_t rshift_num = msb_num > 29U ? (msb_num - 29U) : 0U;
+    const std::uint32_t shift_den = msb_den < 29U ? (29U - msb_den) : 0U;
+    const std::uint32_t rshift_den = msb_den > 29U ? (msb_den - 29U) : 0U;
+    std::uint32_t num_n = (num << shift_num) >> rshift_num;
+    const std::uint32_t den_n = (den << shift_den) >> rshift_den;
+    if (num_n < den_n) {
+        num_n <<= 1U;
+        --exp;
+    }
+    std::uint32_t rem = num_n - den_n;
+    std::uint32_t frac = 0U;
+    for (std::uint32_t i = 0U; i < 20U; ++i) {
+        rem <<= 1U;
+        frac <<= 1U;
+        if (rem >= den_n) {
+            rem -= den_n;
+            frac |= 1U;
+        }
+    }
+    const auto biased = static_cast<std::uint32_t>(std::clamp(exp + 64, 0, 1022));
+    const std::uint32_t packed = (biased << 20U) | frac;
+    return std::clamp(packed, 1U, kClusterFeedbackMaxPriority - 2U);
+}
+
+std::uint32_t group_feedback_words(std::span<const std::uint32_t> groups, std::uint32_t g,
+                                   const detail::ClusterCullUniforms& u) noexcept {
     const std::size_t at = static_cast<std::size_t>(g) * detail::kClusterGroupWords;
     const std::array<float, 3> center{float_of(groups[at + 0]), float_of(groups[at + 1]),
                                       float_of(groups[at + 2])};
     const float radius = float_of(groups[at + 3]);
     const float error = float_of(groups[at + 4]);
+    const bool resident = (groups[at + 5] & 1U) != 0U;
     const ClusterFixedParams params{
         .quant_scale = u.camera[3],
         .k = u.view_extra[0],
@@ -103,8 +176,8 @@ bool group_fine_words(std::span<const std::uint32_t> groups, std::uint32_t g,
         .plane_count = u.plane_info[0],
         .plane_qp = u.plane_info[1],
     };
-    return cluster_group_fine(center, radius, error, {u.camera[0], u.camera[1], u.camera[2]},
-                              params);
+    return cluster_group_feedback(center, radius, error, resident,
+                                  {u.camera[0], u.camera[1], u.camera[2]}, params);
 }
 
 bool cluster_culled_words(std::span<const std::uint32_t> clusters, std::uint32_t c,
@@ -219,22 +292,26 @@ make_cluster_fixed_params(const std::array<float, 3>& /*camera*/, float projecti
     return params;
 }
 
-bool cluster_group_fine(const std::array<float, 3>& center, float radius, float error,
-                        const std::array<float, 3>& camera,
-                        const ClusterFixedParams& params) noexcept {
+std::uint32_t cluster_group_feedback(const std::array<float, 3>& center, float radius, float error,
+                                     bool resident, const std::array<float, 3>& camera,
+                                     const ClusterFixedParams& params) noexcept {
     if (!(error < kRootError)) {
-        return false;
+        return resident ? kClusterFeedbackUsed
+                        : (kClusterFeedbackWanted |
+                           (kClusterFeedbackMaxPriority << kClusterFeedbackPriorityShift));
     }
     if (is_non_pos_or_subnormal(error) || is_non_pos_or_subnormal(params.k) ||
         is_non_pos_or_subnormal(params.scale)) {
-        return true;
+        return 0U;
     }
     if (is_non_pos_or_subnormal(params.threshold)) {
-        return false;
+        return resident ? kClusterFeedbackUsed
+                        : (kClusterFeedbackWanted |
+                           ((kClusterFeedbackMaxPriority - 1U) << kClusterFeedbackPriorityShift));
     }
     const float err_dist = ftz_f32(error * params.error_to_dist);
     if (err_dist <= ftz_f32(params.near_in_local)) {
-        return true;
+        return 0U;
     }
     const float q = params.quant_scale;
     const std::int32_t ix = cluster_quant_i32(center[0] - camera[0], q);
@@ -243,12 +320,16 @@ bool cluster_group_fine(const std::array<float, 3>& center, float radius, float 
     const float rq_f = ftz_f32(std::max(radius, 0.0F) * q);
     const float eq_f = ftz_f32(error * params.error_to_dist_q);
     if (!(rq_f <= kMaxQFloat) || !(eq_f <= kMaxQFloat)) {
-        return false;
+        return resident ? kClusterFeedbackUsed
+                        : (kClusterFeedbackWanted |
+                           ((kClusterFeedbackMaxPriority - 1U) << kClusterFeedbackPriorityShift));
     }
     const auto r_q = static_cast<std::uint32_t>(rq_f);
     const auto e_q = static_cast<std::uint32_t>(eq_f);
     if (r_q > kMaxQ || e_q > kMaxQ || (r_q + e_q) > kMaxQ) {
-        return false;
+        return resident ? kClusterFeedbackUsed
+                        : (kClusterFeedbackWanted |
+                           ((kClusterFeedbackMaxPriority - 1U) << kClusterFeedbackPriorityShift));
     }
     const std::uint32_t req_q = r_q + e_q;
     const std::uint32_t ax = cluster_abs_u32(ix);
@@ -257,7 +338,26 @@ bool cluster_group_fine(const std::array<float, 3>& center, float radius, float 
     const ClusterU64 d2 = cluster_u64_add(
         cluster_u64_add(cluster_u64_mul(ax, ax), cluster_u64_mul(ay, ay)), cluster_u64_mul(az, az));
     const ClusterU64 req2 = cluster_u64_mul(req_q, req_q);
-    return cluster_u64_ge(d2, req2);
+    if (cluster_u64_ge(d2, req2)) {
+        return 0U;
+    }
+    if (resident) {
+        return kClusterFeedbackUsed;
+    }
+    const std::uint32_t dist_q = isqrt_u64(d2);
+    const std::uint32_t raw_denom = dist_q > r_q ? (dist_q - r_q) : 0U;
+    const float near_qf = ftz_f32(std::max(params.near_in_local, 0.0F) * q);
+    const std::uint32_t near_q =
+        near_qf <= kMaxQFloat ? static_cast<std::uint32_t>(near_qf) : kMaxQ;
+    const std::uint32_t denom = std::max(raw_denom, near_q);
+    const std::uint32_t prio = feedback_ratio_priority(e_q, denom);
+    return kClusterFeedbackWanted | (prio << kClusterFeedbackPriorityShift);
+}
+
+bool cluster_group_fine(const std::array<float, 3>& center, float radius, float error,
+                        const std::array<float, 3>& camera,
+                        const ClusterFixedParams& params) noexcept {
+    return cluster_group_feedback(center, radius, error, true, camera, params) == 0U;
 }
 
 bool cluster_sphere_cone_culled(const std::array<float, 3>& center, float radius,
@@ -395,21 +495,28 @@ Error unknown_cluster_mesh(ClusterMeshId mesh) {
 }
 
 Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc) {
-    if (desc.vertices.empty()) {
-        return make_error(ErrorCode::InvalidArgument, "a cluster mesh has at least one vertex");
-    }
-    if (desc.indices.empty() || desc.indices.size() % 3 != 0) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "a cluster mesh has a non-empty multiple of 3 indices");
-    }
     if (desc.groups.empty()) {
         return make_error(ErrorCode::InvalidArgument, "a cluster mesh has at least one group");
     }
     if (desc.clusters.empty()) {
         return make_error(ErrorCode::InvalidArgument, "a cluster mesh has at least one cluster");
     }
-    if (auto checked = check_mesh(desc.vertices, desc.indices, {}); !checked) {
-        return checked;
+    const bool any_nonzero_cluster =
+        std::ranges::any_of(desc.clusters, [](const ClusterDesc& c) { return c.index_count > 0U; });
+    const bool all_groups_resident =
+        std::ranges::all_of(desc.groups, [](const ClusterGroupDesc& g) { return g.resident; });
+    if (desc.vertices.empty() && (any_nonzero_cluster || all_groups_resident)) {
+        return make_error(ErrorCode::InvalidArgument, "a cluster mesh has at least one vertex");
+    }
+    if ((desc.indices.empty() && (any_nonzero_cluster || all_groups_resident)) ||
+        desc.indices.size() % 3 != 0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a cluster mesh has a non-empty multiple of 3 indices");
+    }
+    if (!desc.indices.empty()) {
+        if (auto checked = check_mesh(desc.vertices, desc.indices, {}); !checked) {
+            return checked;
+        }
     }
     constexpr auto max_u32 = static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max());
     static_assert(kMaxClusterCullGroups <= max_u32 / kClusterGroupWords);
@@ -430,7 +537,7 @@ Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc) {
                           "a cluster mesh's buffer exceeds 32-bit byte size");
     }
     const std::uint64_t scratch_words =
-        (3ULL * kClusterArgsWords) + group_count + (5ULL * cluster_count);
+        (3ULL * kClusterArgsWords) + (2ULL * group_count) + (5ULL * cluster_count);
     if (scratch_words > max_u32) {
         return make_error(ErrorCode::InvalidArgument,
                           "a cluster mesh's scratch buffer exceeds 32-bit indexing");
@@ -467,6 +574,12 @@ Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc) {
             return make_error(ErrorCode::InvalidArgument,
                               "cluster " + std::to_string(c) + " has an invalid group index");
         }
+        if (!desc.groups[static_cast<std::size_t>(cluster.group)].resident &&
+            cluster.index_count != 0U) {
+            return make_error(ErrorCode::InvalidArgument, "non-resident cluster " +
+                                                              std::to_string(c) +
+                                                              " must have zero index count");
+        }
         if (cluster.refined < -1 ||
             (cluster.refined >= 0 &&
              static_cast<std::size_t>(cluster.refined) >= desc.groups.size())) {
@@ -496,6 +609,90 @@ Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc) {
         }
     }
     return {};
+}
+
+Result<void> validate_cluster_mesh_page_update(std::uint32_t group_count,
+                                               std::uint32_t cluster_count,
+                                               std::span<const std::uint32_t> clusters,
+                                               const ClusterMeshPageUpdate& update) {
+    if (update.group_resident.size() != group_count) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "cluster page update group_resident size mismatch");
+    }
+    if (update.cluster_ranges.size() != cluster_count) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "cluster page update cluster_ranges size mismatch");
+    }
+    const bool any_nonzero = std::ranges::any_of(
+        update.cluster_ranges, [](const ClusterIndexRange& r) { return r.index_count > 0U; });
+    if (update.vertices.empty() && any_nonzero) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "cluster page update needs vertices for non-empty clusters");
+    }
+    if (update.indices.size() % 3 != 0 || (update.indices.empty() && any_nonzero)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "cluster page update has invalid index buffer size");
+    }
+    if (update.vertices.size_bytes() > kMaxClusterImmutableBytes ||
+        update.indices.size_bytes() > kMaxClusterImmutableBytes) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "cluster page update buffer exceeds 32-bit byte size");
+    }
+    if (!update.indices.empty()) {
+        if (auto checked = check_mesh(update.vertices, update.indices, {}); !checked) {
+            return checked;
+        }
+    }
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
+    ranges.reserve(cluster_count);
+    std::uint64_t total_indices = 0;
+    for (std::size_t c = 0; c < cluster_count; ++c) {
+        const ClusterIndexRange& r = update.cluster_ranges[c];
+        const std::int32_t grp = int_of(clusters[(c * kClusterDescWords) + 14U]);
+        if (grp >= 0 && static_cast<std::size_t>(grp) < group_count &&
+            update.group_resident[static_cast<std::size_t>(grp)] == 0U && r.index_count != 0U) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "cluster page update non-resident cluster " + std::to_string(c) +
+                                  " must have zero index count");
+        }
+        if (r.first_index > update.indices.size() ||
+            r.index_count > update.indices.size() - r.first_index || r.index_count % 3 != 0) {
+            return make_error(ErrorCode::InvalidArgument, "cluster page update cluster " +
+                                                              std::to_string(c) +
+                                                              " has an invalid index range");
+        }
+        total_indices += r.index_count;
+        if (total_indices > update.indices.size()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "cluster page update index counts exceed buffer size");
+        }
+        if (r.index_count > 0) {
+            ranges.emplace_back(r.first_index,
+                                static_cast<std::uint64_t>(r.first_index) + r.index_count);
+        }
+    }
+    std::ranges::sort(ranges);
+    for (std::size_t i = 1; i < ranges.size(); ++i) {
+        if (ranges[i].first < ranges[i - 1].second) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "cluster page update index ranges must not overlap");
+        }
+    }
+    return {};
+}
+
+void apply_cluster_mesh_page_update(std::span<std::uint32_t> groups,
+                                    std::span<std::uint32_t> clusters,
+                                    const ClusterMeshPageUpdate& update) noexcept {
+    for (std::size_t g = 0; g < update.group_resident.size(); ++g) {
+        const std::size_t at = g * kClusterGroupWords;
+        groups[at + 5U] = update.group_resident[g] != 0U ? 1U : 0U;
+    }
+    for (std::size_t c = 0; c < update.cluster_ranges.size(); ++c) {
+        const std::size_t at = c * kClusterDescWords;
+        clusters[at + 0U] = update.cluster_ranges[c].first_index;
+        clusters[at + 1U] = update.cluster_ranges[c].index_count;
+    }
 }
 
 Result<void> check_cluster_draw_view(const ClusterDrawView& view) {
@@ -558,7 +755,7 @@ std::vector<std::uint32_t> pack_cluster_groups(std::span<const ClusterGroupDesc>
         words.push_back(word_of(group.center[2]));
         words.push_back(word_of(group.radius));
         words.push_back(word_of(group.error));
-        words.push_back(0U);
+        words.push_back(group.resident ? 1U : 0U);
         words.push_back(0U);
         words.push_back(0U);
     }
@@ -674,6 +871,7 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
     const std::uint32_t vis_args_at = cluster_vis_args_at(scratch_base);
     const std::uint32_t vis2_args_at = cluster_vis2_args_at(scratch_base);
     const std::uint32_t group_fine_at = cluster_group_fine_at(scratch_base);
+    const std::uint32_t group_feedback_at = cluster_group_feedback_at(scratch_base, group_count);
     const std::uint32_t cut_counts_at = cluster_cut_counts_at(scratch_base, group_count);
     const std::uint32_t vis_counts_at =
         cluster_vis_counts_at(scratch_base, group_count, cluster_count);
@@ -688,9 +886,16 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
     result.scratch.assign(static_cast<std::size_t>(scratch_base) +
                               cluster_scratch_words(group_count, cluster_count),
                           0U);
+    result.group_feedback.assign(group_count, 0U);
 
     for (std::uint32_t g = 0; g < group_count; ++g) {
-        result.scratch.at(group_fine_at + g) = group_fine_words(groups, g, uniforms) ? 1U : 0U;
+        const std::uint32_t fb = group_feedback_words(groups, g, uniforms);
+        const bool is_resident =
+            (groups[(static_cast<std::size_t>(g) * kClusterGroupWords) + 5U] & 1U) != 0U;
+        const bool effective_fine = !is_resident || (fb == 0U);
+        result.scratch.at(group_fine_at + g) = effective_fine ? 1U : 0U;
+        result.scratch.at(group_feedback_at + g) = fb;
+        result.group_feedback.at(g) = fb;
     }
 
     for (std::uint32_t c = 0; c < cluster_count; ++c) {

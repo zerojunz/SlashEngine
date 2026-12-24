@@ -608,6 +608,14 @@ public:
     create_cluster_mesh(const ClusterMeshDesc& /*desc*/) {
         return Error{ErrorCode::NotFound, "this device doesn't support cluster meshes"};
     }
+    [[nodiscard]] virtual Result<void>
+    update_cluster_mesh_pages(ClusterMeshId /*mesh*/, const ClusterMeshPageUpdate& /*update*/) {
+        return Error{ErrorCode::NotFound, "this device doesn't support paged cluster meshes"};
+    }
+    [[nodiscard]] virtual Result<std::vector<std::uint32_t>>
+    read_cluster_feedback(ClusterMeshId /*mesh*/) {
+        return Error{ErrorCode::NotFound, "this device doesn't provide cluster feedback"};
+    }
     virtual void destroy_cluster_mesh(ClusterMeshId /*mesh*/) {}
     [[nodiscard]] virtual Result<void>
     draw_cluster_mesh(ClusterMeshId /*mesh*/, const Mat4& /*transform*/,

@@ -5626,3 +5626,238 @@ TEST_CASE("cold-start streamed Model3D honors CPU whole-mesh occlusion on frame 
     }
 #endif
 }
+
+TEST_CASE("ClusterStreamPool enforces global budgets, eviction, and surface lifecycle") {
+    const scene3d::ModelSurface sphere = big_ball();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    REQUIRE(hierarchy.groups.size() >= 3U);
+    auto file = std::make_shared<const std::vector<std::uint8_t>>(
+        scene3d::write_cluster_pages(hierarchy, sphere.vertices));
+
+    scene3d::ClusterStreamPool pool({.pool_bytes = 0, .max_page_loads = 2, .async_reads = false});
+    auto s1_res = pool.add_surface(scene3d::cluster_pages_in_memory(file));
+    auto s2_res = pool.add_surface(scene3d::cluster_pages_in_memory(file));
+    REQUIRE(s1_res.ok());
+    REQUIRE(s2_res.ok());
+    const scene3d::ClusterStreamSurfaceId s1 = s1_res.value();
+    const scene3d::ClusterStreamSurfaceId s2 = s2_res.value();
+    CHECK(pool.paged_vertices(s1));
+    CHECK(pool.residency_revision(s1) == 1U);
+    const std::size_t root_bytes = pool.stats().resident_bytes;
+    const std::size_t root_pages = pool.stats().resident_pages;
+    REQUIRE(root_pages >= 2U);
+
+    const scene3d::ClusterView close = view_from(15.0F);
+    (void)pool.select(s1, close);
+    (void)pool.select(s2, close);
+    REQUIRE(pool.update().ok());
+    CHECK(pool.stats().loads <= 2U);
+    CHECK(pool.stats().in_flight_pages == 0U);
+    const std::size_t after_load_bytes = pool.stats().resident_bytes;
+    CHECK(after_load_bytes > root_bytes);
+
+    pool.set_settings({.pool_bytes = root_bytes, .max_page_loads = 2, .async_reads = false});
+    REQUIRE(pool.update().ok());
+    CHECK(pool.stats().resident_bytes <= root_bytes);
+    CHECK(pool.stats().evictions > 0U);
+    CHECK(pool.residency_revision(s1) + pool.residency_revision(s2) > 2U);
+
+    const std::size_t before_remove = pool.stats().resident_bytes;
+    pool.remove_surface(s1);
+    CHECK(pool.stats().resident_bytes < before_remove);
+    CHECK(pool.hierarchy(s1) == nullptr);
+    CHECK(pool.residency_revision(s1) == 0U);
+    pool.remove_surface(s2);
+    CHECK(pool.stats().resident_bytes == 0U);
+    CHECK(pool.stats().resident_pages == 0U);
+}
+
+TEST_CASE("ClusterStreamPool async reads match sync mode and handle removal and errors") {
+    const scene3d::ModelSurface sphere = big_ball();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    auto file = std::make_shared<const std::vector<std::uint8_t>>(
+        scene3d::write_cluster_pages(hierarchy, sphere.vertices));
+
+    const scene3d::ClusterView close = view_from(15.0F);
+    scene3d::ClusterStreamPool sync_pool(
+        {.pool_bytes = 0, .max_page_loads = 4, .async_reads = false});
+    scene3d::ClusterStreamPool async_pool(
+        {.pool_bytes = 0, .max_page_loads = 4, .async_reads = true});
+    const auto sync_s = sync_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+    const auto async_s = async_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+
+    for (int step = 0; step < 6; ++step) {
+        (void)sync_pool.select(sync_s, close);
+        REQUIRE(sync_pool.update().ok());
+
+        (void)async_pool.select(async_s, close);
+        REQUIRE(async_pool.update().ok());
+        (void)async_pool.select(async_s, close);
+        REQUIRE(async_pool.update().ok());
+        REQUIRE(async_pool.wait_idle().ok());
+    }
+
+    CHECK(async_pool.stats().resident_pages == sync_pool.stats().resident_pages);
+    CHECK(async_pool.stats().resident_bytes == sync_pool.stats().resident_bytes);
+    CHECK(async_pool.stats().in_flight_pages == 0U);
+    for (std::size_t g = 0; g < hierarchy.groups.size(); ++g) {
+        CHECK(async_pool.resident(async_s, g) == sync_pool.resident(sync_s, g));
+    }
+
+    auto mid_s = async_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+    (void)async_pool.select(mid_s, close);
+    REQUIRE(async_pool.update().ok());
+    async_pool.remove_surface(mid_s);
+    REQUIRE(async_pool.wait_idle().ok());
+    CHECK(async_pool.stats().in_flight_pages == 0U);
+
+    auto index_opt = scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file));
+    REQUIRE(index_opt.ok());
+    const std::size_t fail_offset = file->size();
+    auto flaky = [file,
+                  fail_offset](std::uint64_t offset,
+                               std::size_t bytes) -> slash::Result<std::vector<std::uint8_t>> {
+        if (offset > 0 && bytes > 0 && offset + bytes <= fail_offset && offset > 100) {
+            return slash::make_error(slash::ErrorCode::PlatformFailure,
+                                     "simulated page read error");
+        }
+        return scene3d::cluster_pages_in_memory(file)(offset, bytes);
+    };
+    scene3d::ClusterStreamPool err_pool(
+        {.pool_bytes = 0, .max_page_loads = 4, .async_reads = true});
+    auto err_s_res = err_pool.add_surface(flaky);
+    if (err_s_res.ok()) {
+        const auto err_s = err_s_res.value();
+        const std::size_t baseline_pages = err_pool.stats().resident_pages;
+        (void)err_pool.select(err_s, close);
+        REQUIRE(err_pool.update().ok());
+        CHECK_FALSE(err_pool.wait_idle().ok());
+        CHECK(err_pool.stats().resident_pages == baseline_pages);
+        CHECK(err_pool.stats().in_flight_pages == 0U);
+    }
+}
+
+TEST_CASE("ClusterStreamPool apply_feedback matches CPU select on SoftwareDevice") {
+    const scene3d::ModelSurface sphere = big_ball();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    auto file = std::make_shared<const std::vector<std::uint8_t>>(
+        scene3d::write_cluster_pages(hierarchy, sphere.vertices));
+
+    scene3d::ClusterStreamPool cpu_pool(
+        {.pool_bytes = 0, .max_page_loads = 8, .async_reads = false});
+    scene3d::ClusterStreamPool fb_pool(
+        {.pool_bytes = 0, .max_page_loads = 8, .async_reads = false});
+    const auto cpu_s = cpu_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+    const auto fb_s = fb_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+
+    const scene3d::ClusterView view = view_from(15.0F);
+    auto sw = slash::render::create_software_device();
+    auto target = sw->create_texture({.width = 64,
+                                      .height = 64,
+                                      .filter = slash::render::Filter::Nearest,
+                                      .render_target = true});
+    REQUIRE(target.ok());
+
+    slash::render::Scene3D scene;
+    scene.camera = slash::render::look_at({0, 0, 15}, {0, 0, 0}, {0, 1, 0});
+    scene.projection = slash::render::perspective(60.0F, 1.0F, 0.05F, 500.0F);
+    slash::render::Material3D mat;
+    const slash::render::Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    const slash::render::ClusterDrawView draw_view{
+        .camera = {view.camera.x, view.camera.y, view.camera.z},
+        .projection = view.projection,
+        .height = view.height,
+        .near = view.near,
+        .threshold = view.threshold,
+        .scale = view.scale,
+        .enable_culling = false,
+    };
+
+    const scene3d::ClusterHierarchy& h = *fb_pool.hierarchy(fb_s);
+    std::vector<slash::render::Vertex3D> init_verts;
+    std::vector<std::uint32_t> init_indices;
+    std::vector<slash::render::ClusterGroupDesc> groups;
+    std::vector<slash::render::ClusterDesc> clusters;
+    groups.reserve(h.groups.size());
+    for (std::size_t g = 0; g < h.groups.size(); ++g) {
+        const auto& grp = h.groups[g];
+        groups.push_back(
+            {.center = {grp.simplified.center.x, grp.simplified.center.y, grp.simplified.center.z},
+             .radius = grp.simplified.radius,
+             .error = grp.simplified.error,
+             .resident = fb_pool.resident(fb_s, g)});
+    }
+    clusters.reserve(h.clusters.size());
+    for (const auto& c : h.clusters) {
+        const auto first = static_cast<std::uint32_t>(init_indices.size());
+        const auto base = static_cast<std::uint32_t>(init_verts.size());
+        if (fb_pool.resident(fb_s, static_cast<std::size_t>(c.group))) {
+            init_verts.insert(init_verts.end(), c.vertices.begin(), c.vertices.end());
+            for (const std::uint32_t idx : c.indices) {
+                init_indices.push_back(base + idx);
+            }
+        }
+        clusters.push_back({.first_index = first,
+                            .index_count = static_cast<std::uint32_t>(init_indices.size() - first),
+                            .center = {c.bounds.center.x, c.bounds.center.y, c.bounds.center.z},
+                            .radius = c.bounds.radius,
+                            .cone_apex = {c.cone.apex.x, c.cone.apex.y, c.cone.apex.z},
+                            .cone_axis = {c.cone.axis.x, c.cone.axis.y, c.cone.axis.z},
+                            .cone_cutoff = c.cone.cutoff,
+                            .refined = c.refined,
+                            .group = c.group});
+    }
+    auto cm = sw->create_cluster_mesh(
+        {.vertices = init_verts, .indices = init_indices, .groups = groups, .clusters = clusters});
+    REQUIRE(cm.ok());
+
+    for (int step = 0; step < 3; ++step) {
+        (void)cpu_pool.select(cpu_s, view);
+        REQUIRE(cpu_pool.update().ok());
+
+        REQUIRE(sw->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        REQUIRE(sw->draw_cluster_mesh(cm.value(), identity, mat, draw_view, 1,
+                                      slash::render::ShadowCasting::Off)
+                    .ok());
+        REQUIRE(sw->end_frame().ok());
+        auto fb = sw->read_cluster_feedback(cm.value());
+        REQUIRE(fb.ok());
+        fb_pool.apply_feedback(fb_s, fb.value());
+        REQUIRE(fb_pool.update().ok());
+
+        std::vector<slash::render::Vertex3D> verts;
+        std::vector<std::uint32_t> indices;
+        std::vector<slash::render::ClusterIndexRange> ranges;
+        std::vector<std::uint8_t> res(h.groups.size(), 0U);
+        for (std::size_t g = 0; g < h.groups.size(); ++g) {
+            res[g] = fb_pool.resident(fb_s, g) ? 1U : 0U;
+        }
+        ranges.reserve(h.clusters.size());
+        for (const auto& c : h.clusters) {
+            const auto first = static_cast<std::uint32_t>(indices.size());
+            if (fb_pool.resident(fb_s, static_cast<std::size_t>(c.group))) {
+                const auto base = static_cast<std::uint32_t>(verts.size());
+                verts.insert(verts.end(), c.vertices.begin(), c.vertices.end());
+                for (const std::uint32_t idx : c.indices) {
+                    indices.push_back(base + idx);
+                }
+            }
+            ranges.push_back({.first_index = first,
+                              .index_count = static_cast<std::uint32_t>(indices.size() - first)});
+        }
+        REQUIRE(sw->update_cluster_mesh_pages(cm.value(), {.vertices = verts,
+                                                           .indices = indices,
+                                                           .cluster_ranges = ranges,
+                                                           .group_resident = res})
+                    .ok());
+    }
+
+    CHECK(fb_pool.stats().resident_pages > 0U);
+    CHECK(fb_pool.stats().resident_pages == cpu_pool.stats().resident_pages);
+    for (std::size_t g = 0; g < hierarchy.groups.size(); ++g) {
+        CHECK(fb_pool.resident(fb_s, g) == cpu_pool.resident(cpu_s, g));
+    }
+
+    sw->destroy_cluster_mesh(cm.value());
+    sw->destroy_texture(target.value());
+}

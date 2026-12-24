@@ -402,4 +402,220 @@ TEST_CASE("local-slice CPU twin matches global-base output across multiple jobs"
     CHECK(local_out.vis_args[0] == global_out.vis_args[0]);
     CHECK(local_out.clusters_drawn == global_out.clusters_drawn);
     CHECK(local_out.clusters_culled == global_out.clusters_culled);
+    CHECK(local_out.group_feedback.size() == 1U);
+    CHECK(local_out.scratch[render::detail::cluster_group_feedback_at(0U, 1U)] ==
+          local_out.group_feedback[0]);
+    CHECK(global_out.scratch[render::detail::cluster_group_feedback_at(scratch_stride * 2U, 1U)] ==
+          local_out.group_feedback[0]);
+}
+
+TEST_CASE("cluster feedback priority, closure, merge, and paged updates on software and null") {
+    CHECK(render::merge_cluster_feedback(render::kClusterFeedbackUsed, 0U) ==
+          render::kClusterFeedbackUsed);
+    const std::uint32_t fb_lo =
+        render::kClusterFeedbackWanted | (100U << render::kClusterFeedbackPriorityShift);
+    const std::uint32_t fb_hi =
+        render::kClusterFeedbackWanted | (500U << render::kClusterFeedbackPriorityShift);
+    const std::uint32_t merged_ab =
+        render::merge_cluster_feedback(render::kClusterFeedbackUsed | fb_lo, fb_hi);
+    const std::uint32_t merged_ba =
+        render::merge_cluster_feedback(fb_hi, render::kClusterFeedbackUsed | fb_lo);
+    CHECK(merged_ab == merged_ba);
+    CHECK((merged_ab & render::kClusterFeedbackUsed) != 0U);
+    CHECK((merged_ab & render::kClusterFeedbackWanted) != 0U);
+    CHECK((merged_ab >> render::kClusterFeedbackPriorityShift) == 500U);
+
+    SingleTriMesh tri;
+    const render::ClusterFixedParams fp = render::make_cluster_fixed_params(
+        {0.0F, 0.0F, 5.0F}, 1.732F, 720.0F, 0.05F, 1.0F, 1.0F, 20.0);
+    const std::uint32_t fb_near =
+        render::cluster_group_feedback({0.0F, 0.0F, 0.0F}, 1.0F, 0.02F, false, {0, 0, 5}, fp);
+    const std::uint32_t fb_far =
+        render::cluster_group_feedback({0.0F, 0.0F, 0.0F}, 1.0F, 0.02F, false, {0, 0, 10}, fp);
+    CHECK((fb_near & render::kClusterFeedbackWanted) != 0U);
+    CHECK((fb_far & render::kClusterFeedbackWanted) != 0U);
+    CHECK((fb_near >> render::kClusterFeedbackPriorityShift) >
+          (fb_far >> render::kClusterFeedbackPriorityShift));
+    const std::uint32_t fb_huge =
+        render::cluster_group_feedback({0.0F, 0.0F, 0.0F}, 1.0F, 2.0F, false, {0, 0, 5}, fp);
+    CHECK((fb_huge >> render::kClusterFeedbackPriorityShift) ==
+          render::kClusterFeedbackMaxPriority - 1U);
+    const std::uint32_t fb_root_res = render::cluster_group_feedback(
+        {0.0F, 0.0F, 0.0F}, 1.0F, std::numeric_limits<float>::max(), true, {0, 0, 5}, fp);
+    CHECK(fb_root_res == render::kClusterFeedbackUsed);
+
+    std::vector<render::Vertex3D> both_verts = tri.vertices;
+    both_verts.insert(both_verts.end(), tri.vertices.begin(), tri.vertices.end());
+    both_verts[3].rgba = {0, 255, 0, 255};
+    both_verts[4].rgba = {0, 255, 0, 255};
+    both_verts[5].rgba = {0, 255, 0, 255};
+    const std::vector<std::uint32_t> root_indices{0, 1, 2};
+    const std::vector<std::uint32_t> both_indices{0, 1, 2, 3, 4, 5};
+    std::vector<render::ClusterGroupDesc> groups{
+        {.center = {0, 0, 0},
+         .radius = 1.5F,
+         .error = std::numeric_limits<float>::max(),
+         .resident = true},
+        {.center = {0, 0, 0}, .radius = 1.5F, .error = 2.0F, .resident = false},
+    };
+    std::vector<render::ClusterDesc> clusters{
+        {.first_index = 0,
+         .index_count = 3,
+         .center = {0, 0, 0},
+         .radius = 1.5F,
+         .cone_apex = {0, 0, 0},
+         .cone_axis = {0, 0, -1},
+         .cone_cutoff = 1.0F,
+         .refined = 1,
+         .group = 0},
+        {.first_index = 0,
+         .index_count = 0,
+         .center = {0, 0, 0},
+         .radius = 1.5F,
+         .cone_apex = {0, 0, 0},
+         .cone_axis = {0, 0, -1},
+         .cone_cutoff = 1.0F,
+         .refined = -1,
+         .group = 1},
+    };
+    const render::ClusterMeshDesc initial_desc{
+        .vertices = tri.vertices,
+        .indices = root_indices,
+        .groups = groups,
+        .clusters = clusters,
+    };
+
+    const render::detail::ClusterCullUniforms u =
+        render::detail::make_cluster_cull_uniforms(2U, 2U, 3U, 0U, 0U, 0U, false, 4.0,
+                                                   {.camera = {0, 0, 3},
+                                                    .projection = 1.732F,
+                                                    .height = 64.0F,
+                                                    .near = 0.05F,
+                                                    .threshold = 0.5F,
+                                                    .scale = 1.0F,
+                                                    .enable_culling = false});
+    const render::detail::ClusterCullOutput cull0 = render::detail::cull_clusters(
+        render::detail::pack_cluster_groups(groups), render::detail::pack_cluster_descs(clusters),
+        root_indices, u);
+    CHECK(cull0.clusters_drawn == 1U);
+    CHECK(cull0.vis_args[0] == 3U);
+    CHECK(cull0.group_feedback[0] == render::kClusterFeedbackUsed);
+    CHECK((cull0.group_feedback[1] & render::kClusterFeedbackWanted) != 0U);
+    CHECK((cull0.group_feedback[1] >> render::kClusterFeedbackPriorityShift) > 0U);
+
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 0.0F, 3.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+    scene.ambient = {1.0F, 1.0F, 1.0F};
+    render::Material3D mat;
+    mat.albedo = {1.0F, 1.0F, 1.0F, 1.0F};
+    mat.vertex_color_use_as_albedo = true;
+    mat.cull = render::CullMode::Disabled;
+
+    render::ClusterDrawView view_near{
+        .camera = {0, 0, 3},
+        .projection = scene.projection[5],
+        .height = 64.0F,
+        .near = 0.05F,
+        .threshold = 0.5F,
+        .scale = 1.0F,
+        .enable_culling = false,
+    };
+    render::ClusterDrawView view_far = view_near;
+    view_far.camera = {0, 0, 12};
+
+    auto sw = render::create_software_device();
+    auto nd = render::create_null_device();
+    std::vector<std::uint32_t> sw_fb_initial;
+    std::vector<std::uint32_t> nd_fb_initial;
+
+    for (render::RenderDevice* dev : {sw.get(), nd.get()}) {
+        CAPTURE(render::backend_name(dev->backend()));
+        auto bad_desc = initial_desc;
+        std::vector<render::ClusterDesc> bad_clusters = clusters;
+        bad_clusters[1].index_count = 3;
+        bad_desc.clusters = bad_clusters;
+        CHECK_FALSE(dev->create_cluster_mesh(bad_desc).ok());
+
+        auto cm = dev->create_cluster_mesh(initial_desc);
+        REQUIRE(cm.ok());
+        auto target = dev->create_texture(
+            {.width = 64, .height = 64, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+
+        REQUIRE(dev->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        const std::array<render::ClusterIndexRange, 2> bad_ranges{{{0, 3}, {3, 3}}};
+        const std::array<std::uint8_t, 2> bad_res{1, 0};
+        CHECK_FALSE(dev->update_cluster_mesh_pages(cm.value(), {.vertices = both_verts,
+                                                                .indices = both_indices,
+                                                                .cluster_ranges = bad_ranges,
+                                                                .group_resident = bad_res})
+                        .ok());
+        REQUIRE(dev->draw_cluster_mesh(cm.value(), translation_mat(0, 0, 0), mat, view_far, 1,
+                                       render::ShadowCasting::Off)
+                    .ok());
+        REQUIRE(dev->draw_cluster_mesh(cm.value(), translation_mat(0, 0, 0), mat, view_near, 1,
+                                       render::ShadowCasting::Off)
+                    .ok());
+        REQUIRE(dev->end_frame().ok());
+
+        auto fb = dev->read_cluster_feedback(cm.value());
+        REQUIRE(fb.ok());
+        REQUIRE(fb.value().size() == 2U);
+        CHECK(fb.value()[0] == render::kClusterFeedbackUsed);
+        CHECK((fb.value()[1] & render::kClusterFeedbackWanted) != 0U);
+        if (dev == sw.get()) {
+            sw_fb_initial = fb.value();
+        } else {
+            nd_fb_initial = fb.value();
+        }
+
+        const std::array<std::uint8_t, 2> bad_res_size{1};
+        CHECK_FALSE(dev->update_cluster_mesh_pages(cm.value(), {.vertices = both_verts,
+                                                                .indices = both_indices,
+                                                                .cluster_ranges = bad_ranges,
+                                                                .group_resident = bad_res_size})
+                        .ok());
+        CHECK_FALSE(dev->update_cluster_mesh_pages(cm.value(), {.vertices = both_verts,
+                                                                .indices = both_indices,
+                                                                .cluster_ranges = bad_ranges,
+                                                                .group_resident = bad_res})
+                        .ok());
+        CHECK_FALSE(dev->update_cluster_mesh_pages(static_cast<render::ClusterMeshId>(9999U),
+                                                   {.vertices = both_verts,
+                                                    .indices = both_indices,
+                                                    .cluster_ranges = bad_ranges,
+                                                    .group_resident = bad_res})
+                        .ok());
+
+        const std::array<render::ClusterIndexRange, 2> good_ranges{{{0, 3}, {3, 3}}};
+        const std::array<std::uint8_t, 2> both_res{1, 1};
+        REQUIRE(dev->update_cluster_mesh_pages(cm.value(), {.vertices = both_verts,
+                                                            .indices = both_indices,
+                                                            .cluster_ranges = good_ranges,
+                                                            .group_resident = both_res})
+                    .ok());
+
+        REQUIRE(dev->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        REQUIRE(dev->draw_cluster_mesh(cm.value(), translation_mat(0, 0, 0), mat, view_near, 1,
+                                       render::ShadowCasting::Off)
+                    .ok());
+        REQUIRE(dev->end_frame().ok());
+
+        auto fb2 = dev->read_cluster_feedback(cm.value());
+        REQUIRE(fb2.ok());
+        CHECK(fb2.value()[0] == render::kClusterFeedbackUsed);
+        CHECK(fb2.value()[1] == render::kClusterFeedbackUsed);
+
+        if (dev == sw.get()) {
+            auto img = dev->read_texture(target.value());
+            REQUIRE(img.ok());
+            CHECK(lit_pixels(img.value()) > 100U);
+        }
+
+        dev->destroy_texture(target.value());
+        dev->destroy_cluster_mesh(cm.value());
+        CHECK_FALSE(dev->read_cluster_feedback(cm.value()).ok());
+    }
+    CHECK(sw_fb_initial == nd_fb_initial);
 }

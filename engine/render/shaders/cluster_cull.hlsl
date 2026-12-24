@@ -50,6 +50,10 @@ static const float kRootError = 3.4e38;
 static const float kMaxQFloat = 536870912.0;
 static const uint kMaxQ = 536870912u;
 static const uint kHzbMaxLevels = 16u;
+static const uint kFeedbackUsed = 1u;
+static const uint kFeedbackWanted = 2u;
+static const uint kFeedbackPriorityShift = 2u;
+static const uint kFeedbackMaxPriority = 0x3FFFFFFFu;
 
 groupshared uint gs_cut[64];
 groupshared uint gs_vis[64];
@@ -346,26 +350,102 @@ bool cluster_hzb_occluded(uint c) {
     return hzb_aabb_occluded(center - r, center + r);
 }
 
-bool group_fine(uint g) {
+uint u32_msb(uint v) {
+    uint r = 0u;
+    if (v >= 0x10000u) {
+        v >>= 16u;
+        r += 16u;
+    }
+    if (v >= 0x100u) {
+        v >>= 8u;
+        r += 8u;
+    }
+    if (v >= 0x10u) {
+        v >>= 4u;
+        r += 4u;
+    }
+    if (v >= 0x4u) {
+        v >>= 2u;
+        r += 2u;
+    }
+    if (v >= 0x2u) {
+        r += 1u;
+    }
+    return r;
+}
+
+uint isqrt_u64(uint2 n) {
+    uint res = 0u;
+    uint bit = 1u << 28u;
+    for (uint i = 0u; i < 29u; ++i) {
+        uint cand = res | bit;
+        if (u64_ge(n, u64_mul(cand, cand))) {
+            res = cand;
+        }
+        bit >>= 1u;
+    }
+    return res;
+}
+
+uint feedback_ratio_priority(uint num, uint den) {
+    if (den == 0u) {
+        return kFeedbackMaxPriority - 1u;
+    }
+    if (num == 0u) {
+        return 1u;
+    }
+    uint msb_num = u32_msb(num);
+    uint msb_den = u32_msb(den);
+    int exp = int(msb_num) - int(msb_den);
+    uint shift_num = msb_num < 29u ? (29u - msb_num) : 0u;
+    uint rshift_num = msb_num > 29u ? (msb_num - 29u) : 0u;
+    uint shift_den = msb_den < 29u ? (29u - msb_den) : 0u;
+    uint rshift_den = msb_den > 29u ? (msb_den - 29u) : 0u;
+    uint num_n = (num << shift_num) >> rshift_num;
+    uint den_n = (den << shift_den) >> rshift_den;
+    if (num_n < den_n) {
+        num_n <<= 1u;
+        --exp;
+    }
+    uint rem = num_n - den_n;
+    uint frac = 0u;
+    for (uint i = 0u; i < 20u; ++i) {
+        rem <<= 1u;
+        frac <<= 1u;
+        if (rem >= den_n) {
+            rem -= den_n;
+            frac |= 1u;
+        }
+    }
+    uint biased = uint(clamp(exp + 64, 0, 1022));
+    uint packed = (biased << 20u) | frac;
+    return clamp(packed, 1u, kFeedbackMaxPriority - 2u);
+}
+
+uint group_feedback(uint g) {
     uint at = g * kGroupWords;
     float cx = asfloat(groups[at + 0u]);
     float cy = asfloat(groups[at + 1u]);
     float cz = asfloat(groups[at + 2u]);
     float radius = asfloat(groups[at + 3u]);
     float error = asfloat(groups[at + 4u]);
+    bool resident = (groups[at + 5u] & 1u) != 0u;
     if (!(error < kRootError)) {
-        return false;
+        return resident ? kFeedbackUsed
+                        : (kFeedbackWanted | (kFeedbackMaxPriority << kFeedbackPriorityShift));
     }
     if (is_non_pos_or_subnormal(error) || is_non_pos_or_subnormal(view_extra.x) ||
         is_non_pos_or_subnormal(view_extra.y)) {
-        return true;
+        return 0u;
     }
     if (is_non_pos_or_subnormal(error_info.w)) {
-        return false;
+        return resident
+                   ? kFeedbackUsed
+                   : (kFeedbackWanted | ((kFeedbackMaxPriority - 1u) << kFeedbackPriorityShift));
     }
     float err_dist = ftz_f32(error * error_info.x);
     if (err_dist <= ftz_f32(error_info.z)) {
-        return true;
+        return 0u;
     }
     float q = camera.w;
     int ix = quant_i32(cx - camera.x, q);
@@ -374,18 +454,34 @@ bool group_fine(uint g) {
     float rq_f = ftz_f32(max(radius, 0.0) * q);
     float eq_f = ftz_f32(error * error_info.y);
     if (!(rq_f <= kMaxQFloat) || !(eq_f <= kMaxQFloat)) {
-        return false;
+        return resident
+                   ? kFeedbackUsed
+                   : (kFeedbackWanted | ((kFeedbackMaxPriority - 1u) << kFeedbackPriorityShift));
     }
     uint r_q = uint(rq_f);
     uint e_q = uint(eq_f);
     if (r_q > kMaxQ || e_q > kMaxQ || (r_q + e_q) > kMaxQ) {
-        return false;
+        return resident
+                   ? kFeedbackUsed
+                   : (kFeedbackWanted | ((kFeedbackMaxPriority - 1u) << kFeedbackPriorityShift));
     }
     uint req_q = r_q + e_q;
     uint2 d2 = u64_add(u64_add(u64_mul(abs_u32(ix), abs_u32(ix)), u64_mul(abs_u32(iy), abs_u32(iy))),
                        u64_mul(abs_u32(iz), abs_u32(iz)));
     uint2 req2 = u64_mul(req_q, req_q);
-    return u64_ge(d2, req2);
+    if (u64_ge(d2, req2)) {
+        return 0u;
+    }
+    if (resident) {
+        return kFeedbackUsed;
+    }
+    uint dist_q = isqrt_u64(d2);
+    uint raw_denom = dist_q > r_q ? (dist_q - r_q) : 0u;
+    float near_qf = ftz_f32(max(error_info.z, 0.0) * q);
+    uint near_q = near_qf <= kMaxQFloat ? uint(near_qf) : kMaxQ;
+    uint denom = max(raw_denom, near_q);
+    uint prio = feedback_ratio_priority(e_q, denom);
+    return kFeedbackWanted | (prio << kFeedbackPriorityShift);
 }
 
 bool cluster_culled(uint c, bool cull_back_faces) {
@@ -532,7 +628,8 @@ bool cluster_culled(uint c, bool cull_back_faces) {
     uint vis_args_at = scratch_base + kArgsWords;
     uint vis2_args_at = scratch_base + 2u * kArgsWords;
     uint group_fine_at = scratch_base + 3u * kArgsWords;
-    uint cut_counts_at = group_fine_at + group_count;
+    uint group_feedback_at = group_fine_at + group_count;
+    uint cut_counts_at = group_feedback_at + group_count;
     uint vis_counts_at = cut_counts_at + cluster_count;
     uint cut_offsets_at = vis_counts_at + cluster_count;
     uint vis_offsets_at = cut_offsets_at + cluster_count;
@@ -683,7 +780,11 @@ bool cluster_culled(uint c, bool cull_back_faces) {
         }
     } else if (phase == 0u) {
         if (id.x < group_count) {
-            scratch[group_fine_at + id.x] = group_fine(id.x) ? 1u : 0u;
+            uint fb = group_feedback(id.x);
+            bool resident = (groups[id.x * kGroupWords + 5u] & 1u) != 0u;
+            bool effective_fine = !resident || (fb == 0u);
+            scratch[group_fine_at + id.x] = effective_fine ? 1u : 0u;
+            scratch[group_feedback_at + id.x] = fb;
         }
     } else if (phase == 1u) {
         uint c = id.x;

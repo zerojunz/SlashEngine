@@ -40,6 +40,21 @@ struct ClusterGroupDesc {
     std::array<float, 3> center{};
     float radius = 0.0F;
     float error = 0.0F;
+    bool resident = true;
+};
+
+struct ClusterIndexRange {
+    std::uint32_t first_index = 0;
+    std::uint32_t index_count = 0;
+};
+
+struct ClusterMeshPageUpdate {
+    // NOLINTBEGIN(readability-redundant-member-init)
+    std::span<const Vertex3D> vertices{};
+    std::span<const std::uint32_t> indices{};
+    std::span<const ClusterIndexRange> cluster_ranges{};
+    std::span<const std::uint8_t> group_resident{};
+    // NOLINTEND(readability-redundant-member-init)
 };
 
 struct ClusterDesc {
