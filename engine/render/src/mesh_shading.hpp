@@ -363,6 +363,7 @@ struct VirtualShadowHit {
                                                                 const Float3& bias);
 [[nodiscard]] std::array<double, 16> inverse_matrix(const Mat4& m);
 
+[[nodiscard]] bool shadow_pass_eligible(const ShadowPass& pass, const MeshDraw& draw);
 [[nodiscard]] bool shadow_pass_draws(const ShadowPass& pass, const MeshDraw& draw,
                                      const Bounds& bounds);
 [[nodiscard]] CullMode shadow_cull(const ShadowPass& pass, const MeshDraw& draw);

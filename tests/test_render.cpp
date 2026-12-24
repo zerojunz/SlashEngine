@@ -35,6 +35,7 @@
 #include "../engine/render/src/sdfgi_shaders.hpp"
 #include "../engine/render/src/sdfgi_voxelize_shaders.hpp"
 #include "../engine/render/src/shader_code.hpp"
+#include "../engine/render/src/shadow_instanced_shaders.hpp"
 #include "../engine/render/src/shadow_shaders.hpp"
 #include "../engine/render/src/skin_shaders.hpp"
 #include "../engine/render/src/sky_shaders.hpp"
@@ -862,6 +863,10 @@ TEST_CASE("every shader compiles with Windows' HLSL compiler") {
                           (compiled.ok() ? std::string() : compiled.error().message));
         }
     }
+    const auto shadow_instanced =
+        slash::render::detail::compile_hlsl(shaders::kShadowInstancedHlsl, "vs_main", "vs_5_1");
+    CHECK_MESSAGE(shadow_instanced.ok(), "shadow_instanced vs_main: ",
+                  (shadow_instanced.ok() ? std::string() : shadow_instanced.error().message));
     const auto clustered = slash::render::detail::compile_hlsl(
         slash::render::detail::joined(shaders::kMeshClusteredHlsl), "fs_main", "ps_5_1");
     CHECK_MESSAGE(clustered.ok(), "mesh_clustered fs_main: ",

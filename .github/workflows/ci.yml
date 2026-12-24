@@ -118,7 +118,7 @@ jobs:
       - name: Build
         run: cmake --build --preset ci
 
-      - name: Verify Direct3D 12 compute and cluster culling (Windows)
+      - name: Verify Direct3D 12 skinning, 3D particles, and GPU culling (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -128,6 +128,8 @@ jobs:
           build/ci/tests/slash_tests.exe '--source-file=*test_gpu_skinning.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--source-file=*test_particle_compute_3d.cpp' '--no-intro=true'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/ci/tests/slash_tests.exe '--source-file=*test_mesh_cull.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--source-file=*test_cluster_cull.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
