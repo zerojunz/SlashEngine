@@ -11,6 +11,7 @@
 #include "mesh_plain_shaders.hpp"
 #include "mesh_shaders.hpp"
 #include "mesh_shading.hpp"
+#include "persistent_scene.hpp"
 #include "post_shaders.hpp"
 #include "post_shading.hpp"
 #include "radiance_shaders.hpp"
@@ -726,6 +727,7 @@ public:
         const auto id = static_cast<TextureId>(next_texture_++);
         textures_[id] = Texture{
             .gl = gl_texture.value(), .framebuffer = 0, .desc = desc, .stored = stored.format};
+        ++texture_epoch_;
         return id;
     }
 
@@ -1359,6 +1361,7 @@ public:
             delete_texture(it->second);
         }
         textures_.erase(it);
+        ++texture_epoch_;
     }
 
     Result<ShaderId> create_shader(const CompiledShader& shader) override {
@@ -1609,6 +1612,305 @@ public:
             delete_mesh(it->second);
         }
         meshes_.erase(it);
+    }
+
+    Result<MaterialId> create_material(const Material3D& given) override {
+        if (in_frame_) {
+            return frame_in_progress("create_material");
+        }
+        const Material3D material = without_virtual_ground(given);
+        if (auto checked = check_material_3d(material, TextureId::None,
+                                             [&](TextureId id) { return textures_.contains(id); });
+            !checked) {
+            return checked.error();
+        }
+        if (material.shader != ShaderId::None && !spatial_programs_.contains(material.shader)) {
+            return not_spatial_shader(material.shader);
+        }
+        const auto id = static_cast<MaterialId>(next_material_++);
+        MeshSurfaceUniforms surface = mesh_surface_uniforms(material, 0);
+        apply_mesh_srgb_flags(surface, material,
+                              [this](TextureId tex) { return texture_is_srgb(tex); });
+        materials_[id] = StoredMaterial{.material = material,
+                                        .surface = surface,
+                                        .texture_epoch = texture_epoch_,
+                                        .has_textures = material_has_textures(material)};
+        ++stats_.scene_material_uploads;
+        return id;
+    }
+
+    Result<void> update_material(MaterialId id, const Material3D& given) override {
+        if (in_frame_) {
+            return frame_in_progress("update_material");
+        }
+        const auto it = materials_.find(id);
+        if (it == materials_.end()) {
+            return unknown_material(id);
+        }
+        const Material3D material = without_virtual_ground(given);
+        if (auto checked = check_material_3d(
+                material, TextureId::None, [&](TextureId tex) { return textures_.contains(tex); });
+            !checked) {
+            return checked;
+        }
+        if (material.shader != ShaderId::None && !spatial_programs_.contains(material.shader)) {
+            return not_spatial_shader(material.shader);
+        }
+        const bool uv_dirty = material_uv_changed(it->second.material, material);
+        MeshSurfaceUniforms surface = mesh_surface_uniforms(material, 0);
+        apply_mesh_srgb_flags(surface, material,
+                              [this](TextureId tex) { return texture_is_srgb(tex); });
+        it->second = StoredMaterial{.material = material,
+                                    .surface = surface,
+                                    .texture_epoch = texture_epoch_,
+                                    .has_textures = material_has_textures(material)};
+        ++stats_.scene_material_uploads;
+        if (uv_dirty) {
+            for (auto& [inst_id, inst] : instances_) {
+                if (inst.material == id && inst.slot_count > 0U) {
+                    inst.dirty_uv = true;
+                }
+            }
+        }
+        return {};
+    }
+
+    void destroy_material(MaterialId id) override { materials_.erase(id); }
+
+    Result<MeshInstanceId> create_mesh_instance(const MeshInstanceDesc& desc) override {
+        const std::array<Mat4, 1> transforms{desc.transform};
+        std::span<const Mat4> previous{};
+        if (desc.previous) {
+            previous = {&*desc.previous, 1};
+        }
+        return create_mesh_instances({.mesh = desc.mesh,
+                                      .material = desc.material,
+                                      .transforms = transforms,
+                                      .previous_transforms = previous,
+                                      .layers = desc.layers,
+                                      .shadows = desc.shadows,
+                                      .lod = desc.lod});
+    }
+
+    Result<void> update_mesh_instance(MeshInstanceId id, const MeshInstanceDesc& desc) override {
+        const std::array<Mat4, 1> transforms{desc.transform};
+        std::span<const Mat4> previous{};
+        if (desc.previous) {
+            previous = {&*desc.previous, 1};
+        }
+        return update_mesh_instances(id, {.mesh = desc.mesh,
+                                          .material = desc.material,
+                                          .transforms = transforms,
+                                          .previous_transforms = previous,
+                                          .layers = desc.layers,
+                                          .shadows = desc.shadows,
+                                          .lod = desc.lod});
+    }
+
+    Result<MeshInstanceId> create_mesh_instances(const MultiMeshInstanceDesc& desc) override {
+        if (in_frame_) {
+            return frame_in_progress("create_mesh_instances");
+        }
+        const auto mesh_it = meshes_.find(desc.mesh);
+        if (mesh_it == meshes_.end()) {
+            return unknown_mesh(desc.mesh);
+        }
+        if (!materials_.contains(desc.material)) {
+            return unknown_material(desc.material);
+        }
+        if (auto checked = check_lod(desc.lod, mesh_it->second.ranges.size() - 1); !checked) {
+            return checked.error();
+        }
+        if (auto checked = check_transforms_and_previous(desc.transforms, desc.previous_transforms);
+            !checked) {
+            return checked.error();
+        }
+        const auto count = static_cast<std::uint32_t>(desc.transforms.size());
+        const std::uint32_t base = persistent_slots_.allocate(count);
+        const auto id = static_cast<MeshInstanceId>(next_instance_++);
+        PersistentInstance inst;
+        inst.mesh = desc.mesh;
+        inst.material = desc.material;
+        inst.slot_base = base;
+        inst.slot_count = count;
+        inst.layers = desc.layers;
+        inst.shadows = desc.shadows;
+        inst.lod = desc.lod;
+        inst.transforms.assign(desc.transforms.begin(), desc.transforms.end());
+        if (!desc.previous_transforms.empty()) {
+            inst.previous.assign(desc.previous_transforms.begin(), desc.previous_transforms.end());
+        } else {
+            inst.previous.assign(desc.transforms.begin(), desc.transforms.end());
+        }
+        instances_[id] = std::move(inst);
+        stats_.scene_instance_uploads += count;
+        return id;
+    }
+
+    Result<void> update_mesh_instances(MeshInstanceId id,
+                                       const MultiMeshInstanceDesc& desc) override {
+        if (in_frame_) {
+            return frame_in_progress("update_mesh_instances");
+        }
+        const auto it = instances_.find(id);
+        if (it == instances_.end()) {
+            return unknown_mesh_instance(id);
+        }
+        const auto mesh_it = meshes_.find(desc.mesh);
+        if (mesh_it == meshes_.end()) {
+            return unknown_mesh(desc.mesh);
+        }
+        if (!materials_.contains(desc.material)) {
+            return unknown_material(desc.material);
+        }
+        if (auto checked = check_lod(desc.lod, mesh_it->second.ranges.size() - 1); !checked) {
+            return checked;
+        }
+        if (auto checked = check_transforms_and_previous(desc.transforms, desc.previous_transforms);
+            !checked) {
+            return checked;
+        }
+        const auto count = static_cast<std::uint32_t>(desc.transforms.size());
+        PersistentInstance& inst = it->second;
+        if (count != inst.slot_count) {
+            persistent_slots_.free(inst.slot_base, inst.slot_count);
+            inst.slot_base = persistent_slots_.allocate(count);
+            inst.slot_count = count;
+        }
+        inst.mesh = desc.mesh;
+        inst.material = desc.material;
+        inst.layers = desc.layers;
+        inst.shadows = desc.shadows;
+        inst.lod = desc.lod;
+        inst.transforms.assign(desc.transforms.begin(), desc.transforms.end());
+        if (!desc.previous_transforms.empty()) {
+            inst.previous.assign(desc.previous_transforms.begin(), desc.previous_transforms.end());
+        } else {
+            inst.previous.assign(desc.transforms.begin(), desc.transforms.end());
+        }
+        inst.dirty_uv = false;
+        stats_.scene_instance_uploads += count;
+        return {};
+    }
+
+    void destroy_mesh_instance(MeshInstanceId id) override {
+        const auto it = instances_.find(id);
+        if (it == instances_.end()) {
+            return;
+        }
+        persistent_slots_.free(it->second.slot_base, it->second.slot_count);
+        instances_.erase(it);
+    }
+
+    Result<void> draw_mesh_instance(MeshInstanceId id, const MeshInstanceDraw& draw) override {
+        if (!in_frame_) {
+            return no_frame("draw_mesh_instance");
+        }
+        if (!frame_.scene) {
+            return no_scene();
+        }
+        const auto it = instances_.find(id);
+        if (it == instances_.end()) {
+            return unknown_mesh_instance(id);
+        }
+        PersistentInstance& inst = it->second;
+        const auto mesh_it = meshes_.find(inst.mesh);
+        if (mesh_it == meshes_.end()) {
+            return unknown_mesh(inst.mesh);
+        }
+        const auto mat_it = materials_.find(inst.material);
+        if (mat_it == materials_.end()) {
+            return unknown_material(inst.material);
+        }
+        StoredMaterial& mat = mat_it->second;
+        if (mat.has_textures &&
+            (mat.texture_epoch != texture_epoch_ || frame_.target != TextureId::None)) {
+            if (auto checked =
+                    check_material_textures(mat.material, frame_.target,
+                                            [&](TextureId tex) { return textures_.contains(tex); });
+                !checked) {
+                return checked;
+            }
+            if (mat.texture_epoch != texture_epoch_) {
+                mat.surface = mesh_surface_uniforms(mat.material, 0);
+                apply_mesh_srgb_flags(mat.surface, mat.material,
+                                      [this](TextureId tex) { return texture_is_srgb(tex); });
+                mat.texture_epoch = texture_epoch_;
+            }
+        }
+        const std::uint32_t lod = draw.lod.value_or(inst.lod);
+        if (auto checked = check_lod(lod, mesh_it->second.ranges.size() - 1); !checked) {
+            return checked;
+        }
+        if (mat.material.shader != ShaderId::None &&
+            !spatial_programs_.contains(mat.material.shader)) {
+            return not_spatial_shader(mat.material.shader);
+        }
+        if (inst.dirty_uv) {
+            stats_.scene_instance_uploads += inst.slot_count;
+            inst.dirty_uv = false;
+        }
+        if (inst.slot_count == 0U || frame_width_ == 0) {
+            return {};
+        }
+        make_current();
+        if (auto program = mesh_program(); !program) {
+            return program.error();
+        }
+        if (auto depth = depth_buffer(frame_width_, frame_height_); !depth) {
+            return depth.error();
+        }
+        if (auto ready = prepare_shadows(*frame_.scene); !ready) {
+            return ready;
+        }
+        if (alpha_hashed(mat.material)) {
+            if (auto program = hashed_mesh_program(); !program) {
+                return program.error();
+            }
+            if (shadow_plan_ && !shadow_plan_->passes.empty() && hashed_shadow_program_ == 0) {
+                auto program = link(at_w1_vertex(shaders::kShadowVertexGlsl),
+                                    at_w1_fragment(shaders::kShadowFragmentGlsl), kShadowSamplers,
+                                    "the alpha hash shadow shader");
+                if (!program) {
+                    return program.error();
+                }
+                hashed_shadow_program_ = program.value();
+            }
+        }
+        if (auto ready = prepare_radiance(*frame_.scene); !ready) {
+            return ready;
+        }
+        MeshBatch batch{.vertex_array = mesh_it->second.vertex_array,
+                        .bounds = mesh_it->second.bounds,
+                        .range = mesh_it->second.ranges[lod],
+                        .units = {}};
+        const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(mat.material);
+        for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
+            batch.units.at(slot) = binding(slots.at(slot).texture, slots.at(slot).repeat);
+        }
+        if (mat.material.shader != ShaderId::None) {
+            batch.program = spatial_programs_.at(mat.material.shader);
+            if (const auto shadow = spatial_shadow_programs_.find(mat.material.shader);
+                shadow != spatial_shadow_programs_.end()) {
+                batch.shadow_program = shadow->second;
+            }
+        }
+        const std::uint32_t layers = draw.layers.value_or(inst.layers);
+        const ShadowCasting shadows = draw.shadows.value_or(inst.shadows);
+        for (std::size_t i = 0; i < inst.transforms.size(); ++i) {
+            mesh_draws_.push_back(
+                {.mesh = inst.mesh,
+                 .transform = inst.transforms[i],
+                 .material = mat.material,
+                 .layers = layers,
+                 .shadows = shadows,
+                 .previous = draw.ignore_previous ? inst.transforms[i] : inst.previous[i],
+                 .lod = lod});
+            mesh_batches_.push_back(batch);
+        }
+        ++stats_.draws;
+        stats_.triangles += std::uint64_t{inst.slot_count} * (batch.range.count / 3);
+        return {};
     }
 
     Result<ClusterMeshId> create_cluster_mesh(const ClusterMeshDesc& desc) override {
@@ -2253,6 +2555,7 @@ public:
             stored.format = texture.stored;
             stats.texture_bytes += texture_bytes(stored);
         }
+        stats.persistent_instances = persistent_slots_.live();
         return stats;
     }
 
@@ -3830,6 +4133,30 @@ private:
     std::vector<Batch> batches_;
     std::vector<MeshDraw> mesh_draws_;
     std::vector<MeshBatch> mesh_batches_;
+    struct StoredMaterial {
+        Material3D material;
+        MeshSurfaceUniforms surface;
+        std::uint64_t texture_epoch = 0;
+        bool has_textures = false;
+    };
+    struct PersistentInstance {
+        MeshId mesh = MeshId::None;
+        MaterialId material = MaterialId::None;
+        std::uint32_t slot_base = 0;
+        std::uint32_t slot_count = 0;
+        std::uint32_t layers = 1;
+        ShadowCasting shadows = ShadowCasting::On;
+        std::uint32_t lod = 0;
+        std::vector<Mat4> transforms;
+        std::vector<Mat4> previous;
+        bool dirty_uv = false;
+    };
+    std::unordered_map<MaterialId, StoredMaterial> materials_;
+    std::uint32_t next_material_ = 1;
+    std::unordered_map<MeshInstanceId, PersistentInstance> instances_;
+    std::uint32_t next_instance_ = 1;
+    detail::SlotAllocator persistent_slots_;
+    std::uint64_t texture_epoch_ = 1;
     bool break_batch_ = false;
     std::vector<std::uint8_t> uniform_bytes_;
     VsyncMode vsync_ = VsyncMode::Enabled;

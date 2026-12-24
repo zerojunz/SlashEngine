@@ -19,21 +19,27 @@ std::uint32_t word_of(float value) {
 
 }
 
-void push_cull_record(std::vector<std::uint32_t>& words, const Mat4& transform,
-                      const Bounds& bounds, IndexRange range, bool keep) {
-    for (const float value : transform) {
-        words.push_back(word_of(value));
+void write_cull_record(std::span<std::uint32_t> dst, const Mat4& transform, const Bounds& bounds,
+                       IndexRange range, bool keep) {
+    for (std::size_t k = 0; k < 16; ++k) {
+        dst[k] = word_of(transform.at(k));
     }
     const Float3 low = keep ? Float3{1.0F, 1.0F, 1.0F} : bounds.low;
     const Float3 high = keep ? Float3{-1.0F, -1.0F, -1.0F} : bounds.high;
-    for (const float value : low) {
-        words.push_back(word_of(value));
+    for (std::size_t k = 0; k < 3; ++k) {
+        dst[16 + k] = word_of(low.at(k));
+        dst[19 + k] = word_of(high.at(k));
     }
-    for (const float value : high) {
-        words.push_back(word_of(value));
-    }
-    words.push_back(range.first);
-    words.push_back(range.count);
+    dst[22] = range.first;
+    dst[23] = range.count;
+}
+
+void push_cull_record(std::vector<std::uint32_t>& words, const Mat4& transform,
+                      const Bounds& bounds, IndexRange range, bool keep) {
+    const std::size_t at = words.size();
+    words.resize(at + kCullRecordWords);
+    write_cull_record(std::span<std::uint32_t>(words).subspan(at, kCullRecordWords), transform,
+                      bounds, range, keep);
 }
 
 void push_cull_pass(std::vector<std::uint32_t>& words, const Mat4& view_projection, bool shadow) {
@@ -72,23 +78,32 @@ bool box_in_view(const Mat4& clip, const Float3& low, const Float3& high, bool s
 }
 
 void push_cull_runs(std::vector<std::uint32_t>& words, std::span<const CullRun> runs,
+                    std::span<const std::uint32_t> active_slots,
                     std::span<const std::size_t> order) {
     for (const CullRun& run : runs) {
         words.push_back(run.first);
         words.push_back(run.count);
         words.push_back(run.pass);
     }
+    for (const std::uint32_t slot : active_slots) {
+        words.push_back(slot);
+    }
     for (const std::size_t draw : order) {
         words.push_back(static_cast<std::uint32_t>(draw));
     }
 }
 
-std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> words, std::uint32_t draws,
-                                       std::uint32_t passes, std::uint32_t runs, bool keep) {
-    const std::size_t passes_at = static_cast<std::size_t>(draws) * kCullRecordWords;
-    const std::size_t runs_at = passes_at + (static_cast<std::size_t>(passes) * kCullPassWords);
-    const std::size_t order_at = runs_at + (static_cast<std::size_t>(runs) * kCullRunWords);
-    const std::uint64_t places = words.size() - order_at;
+std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> records,
+                                       std::span<const std::uint32_t> frame_data,
+                                       std::uint32_t draws, std::uint32_t passes,
+                                       std::uint32_t runs, bool keep) {
+    const std::size_t runs_at = static_cast<std::size_t>(passes) * kCullPassWords;
+    const std::size_t active_slots_at = runs_at + (static_cast<std::size_t>(runs) * kCullRunWords);
+    const std::size_t order_at = active_slots_at + draws;
+    if (frame_data.size() < order_at) {
+        return {};
+    }
+    const std::uint64_t places = frame_data.size() - order_at;
     const std::uint64_t total_words =
         cull_output_words_u64(draws, passes, runs, static_cast<std::uint32_t>(places));
     if (places > std::numeric_limits<std::uint32_t>::max() ||
@@ -98,16 +113,17 @@ std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> words, std
     std::vector<std::uint32_t> out(static_cast<std::size_t>(total_words), 0);
     const auto flags = static_cast<std::size_t>(cull_flags_at_u64(runs));
     for (std::uint32_t p = 0; p < passes; ++p) {
-        const std::span<const std::uint32_t> pass_words = words.subspan(
-            passes_at + (static_cast<std::size_t>(p) * kCullPassWords), kCullPassWords);
+        const std::span<const std::uint32_t> pass_words =
+            frame_data.subspan(static_cast<std::size_t>(p) * kCullPassWords, kCullPassWords);
         Mat4 view_projection{};
         for (std::size_t k = 0; k < 16; ++k) {
             view_projection.at(k) = float_of(pass_words[k]);
         }
         const bool shadow = (pass_words[16] & kCullPassShadow) != 0U;
         for (std::uint32_t i = 0; i < draws; ++i) {
-            const std::span<const std::uint32_t> record =
-                words.subspan(static_cast<std::size_t>(i) * kCullRecordWords, kCullRecordWords);
+            const std::uint32_t slot = frame_data[active_slots_at + i];
+            const std::span<const std::uint32_t> record = records.subspan(
+                static_cast<std::size_t>(slot) * kCullRecordWords, kCullRecordWords);
             Mat4 model{};
             for (std::size_t k = 0; k < 16; ++k) {
                 model.at(k) = float_of(record[k]);
@@ -122,27 +138,28 @@ std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> words, std
     const auto list = static_cast<std::size_t>(cull_list_at_u64(draws, passes, runs));
     for (std::uint32_t run = 0; run < runs; ++run) {
         const std::size_t run_at = runs_at + (static_cast<std::size_t>(run) * kCullRunWords);
-        const std::uint32_t first = words[run_at];
-        const std::uint32_t count = words[run_at + 1];
-        const std::uint32_t pass = words[run_at + 2];
+        const std::uint32_t first = frame_data[run_at];
+        const std::uint32_t count = frame_data[run_at + 1];
+        const std::uint32_t pass = frame_data[run_at + 2];
         if (count == 0U) {
             continue;
         }
         const std::size_t pass_flags = flags + (static_cast<std::size_t>(pass) * draws);
         std::uint32_t shown = 0;
         for (std::uint32_t i = 0; i < count; ++i) {
-            const std::uint32_t draw = words[order_at + first + i];
+            const std::uint32_t draw = frame_data[order_at + first + i];
             if (out.at(pass_flags + draw) != 0) {
-                out.at(list + first + shown) = draw;
+                out.at(list + first + shown) = frame_data[active_slots_at + draw];
                 ++shown;
             }
         }
-        const std::size_t lead =
-            static_cast<std::size_t>(words[order_at + first]) * kCullRecordWords;
+        const std::uint32_t lead_draw = frame_data[order_at + first];
+        const std::uint32_t lead_slot = frame_data[active_slots_at + lead_draw];
+        const std::size_t lead = static_cast<std::size_t>(lead_slot) * kCullRecordWords;
         const std::size_t at = static_cast<std::size_t>(run) * kCullArgsWords;
-        out.at(at) = words[lead + 23];
+        out.at(at) = records[lead + 23];
         out.at(at + 1) = shown;
-        out.at(at + 2) = words[lead + 22];
+        out.at(at + 2) = records[lead + 22];
     }
     return out;
 }
