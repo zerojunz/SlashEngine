@@ -1037,6 +1037,8 @@ struct ClusterStreamPool::AsyncResult {
     ClusterStreamSurfaceId surface_id = ClusterStreamSurfaceId::None;
     std::uint64_t surface_gen = 0;
     std::size_t group = 0;
+    std::uint32_t priority = 0;
+    int depth = 0;
     Result<DecodedPage> decoded;
 };
 
@@ -1045,6 +1047,8 @@ namespace {
 struct AsyncRequest {
     ClusterStreamSurfaceId surface_id = ClusterStreamSurfaceId::None;
     std::uint64_t surface_gen = 0;
+    std::uint32_t priority = 0;
+    int depth = 0;
     ClusterPageReader read;
     PageDecodeSpec spec;
 };
@@ -1105,6 +1109,8 @@ void ClusterStreamPool::ensure_worker_started() {
                 state->completed.push_back(AsyncResult{.surface_id = req.surface_id,
                                                        .surface_gen = req.surface_gen,
                                                        .group = req.spec.group,
+                                                       .priority = req.priority,
+                                                       .depth = req.depth,
                                                        .decoded = std::move(decoded)});
                 --state->active;
                 if (state->queue.empty() && state->active == 0) {
@@ -1114,6 +1120,29 @@ void ClusterStreamPool::ensure_worker_started() {
         }
     });
 #endif
+}
+
+void ClusterStreamPool::wait_for_worker_idle() {
+    if (async_ && async_->started) {
+        std::unique_lock<std::mutex> lock(async_->mutex);
+        async_->idle_cv.wait(lock, [this] { return async_->queue.empty() && async_->active == 0; });
+    }
+}
+
+void ClusterStreamPool::refresh_pending_pages() {
+    std::size_t pending = 0;
+    std::erase_if(pending_refs_, [&](const PendingRef& ref) {
+        const auto it = std::ranges::find_if(surfaces_, [&](const std::unique_ptr<Surface>& s) {
+            return s->id == ref.surface_id && s->generation == ref.surface_gen;
+        });
+        if (it == surfaces_.end() || ref.group >= (*it)->resident.size() ||
+            (*it)->resident[ref.group] != 0) {
+            return true;
+        }
+        ++pending;
+        return false;
+    });
+    stats_.pending_pages = pending;
 }
 
 void ClusterStreamPool::stop_worker() {
@@ -1200,25 +1229,28 @@ void ClusterStreamPool::remove_surface(ClusterStreamSurfaceId id) {
     }
     Surface& surface = **it;
     std::size_t removed_in_flight = 0;
+    std::size_t removed_in_flight_bytes = 0;
+    const auto clear_in_flight = [&](std::size_t g) {
+        if (g < surface.in_flight.size() && surface.in_flight[g] != 0) {
+            surface.in_flight[g] = 0;
+            ++removed_in_flight;
+            if (!surface.coarser[g].empty()) {
+                removed_in_flight_bytes += surface.index.pages[g].decoded_bytes;
+            }
+        }
+    };
     if (async_) {
         const std::lock_guard<std::mutex> lock(async_->mutex);
         std::erase_if(async_->queue, [&](const AsyncRequest& req) {
             if (req.surface_id == id) {
-                if (req.spec.group < surface.in_flight.size() &&
-                    surface.in_flight[req.spec.group] != 0) {
-                    surface.in_flight[req.spec.group] = 0;
-                    ++removed_in_flight;
-                }
+                clear_in_flight(req.spec.group);
                 return true;
             }
             return false;
         });
         std::erase_if(async_->completed, [&](const AsyncResult& res) {
             if (res.surface_id == id) {
-                if (res.group < surface.in_flight.size() && surface.in_flight[res.group] != 0) {
-                    surface.in_flight[res.group] = 0;
-                    ++removed_in_flight;
-                }
+                clear_in_flight(res.group);
                 return true;
             }
             return false;
@@ -1228,10 +1260,7 @@ void ClusterStreamPool::remove_surface(ClusterStreamSurfaceId id) {
         }
     }
     for (std::size_t g = 0; g < surface.resident.size(); ++g) {
-        if (surface.in_flight[g] != 0) {
-            surface.in_flight[g] = 0;
-            ++removed_in_flight;
-        }
+        clear_in_flight(g);
         if (surface.resident[g] != 0) {
             evict_group_storage(surface.index, g);
             surface.resident[g] = 0;
@@ -1243,10 +1272,17 @@ void ClusterStreamPool::remove_surface(ClusterStreamSurfaceId id) {
     stats_.in_flight_pages = removed_in_flight <= stats_.in_flight_pages
                                  ? stats_.in_flight_pages - removed_in_flight
                                  : 0;
+    in_flight_bytes_ = removed_in_flight_bytes <= in_flight_bytes_
+                           ? in_flight_bytes_ - removed_in_flight_bytes
+                           : 0;
     surfaces_.erase(it);
+    refresh_pending_pages();
 }
 
 void ClusterStreamPool::set_settings(const ClusterStreamingSettings& settings) {
+    if (settings_.async_reads && !settings.async_reads) {
+        wait_for_worker_idle();
+    }
     settings_ = settings;
 }
 
@@ -1396,7 +1432,7 @@ bool ClusterStreamPool::evict_one_global() {
                 continue;
             }
             if (cg.depth != cb.depth) {
-                if (cg.depth > cb.depth) {
+                if (cg.depth < cb.depth) {
                     best_surface = &surface;
                     best_group = g;
                 }
@@ -1450,6 +1486,10 @@ Result<void> ClusterStreamPool::publish_result(const AsyncResult& result) {
         if (stats_.in_flight_pages > 0) {
             --stats_.in_flight_pages;
         }
+        if (!surface.coarser[result.group].empty()) {
+            const std::size_t page_bytes = surface.index.pages[result.group].decoded_bytes;
+            in_flight_bytes_ = page_bytes <= in_flight_bytes_ ? in_flight_bytes_ - page_bytes : 0;
+        }
     }
     if (!result.decoded) {
         return result.decoded.error();
@@ -1501,6 +1541,12 @@ Result<void> ClusterStreamPool::drain_completed() {
         return {};
     }
     std::ranges::sort(batch, [](const AsyncResult& a, const AsyncResult& b) {
+        if (a.priority != b.priority) {
+            return a.priority > b.priority;
+        }
+        if (a.depth != b.depth) {
+            return a.depth > b.depth;
+        }
         if (a.surface_id != b.surface_id) {
             return static_cast<std::uint32_t>(a.surface_id) <
                    static_cast<std::uint32_t>(b.surface_id);
@@ -1513,10 +1559,20 @@ Result<void> ClusterStreamPool::drain_completed() {
             first_error = pub;
         }
     }
+    refresh_pending_pages();
     return first_error;
 }
 
 Result<void> ClusterStreamPool::update() {
+    const bool use_async =
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        false;
+#else
+        settings_.async_reads;
+#endif
+    if (!use_async) {
+        wait_for_worker_idle();
+    }
     Result<void> out = drain_completed();
 
     struct Candidate {
@@ -1581,7 +1637,7 @@ Result<void> ClusterStreamPool::update() {
             return a.priority > b.priority;
         }
         if (a.depth != b.depth) {
-            return a.depth < b.depth;
+            return a.depth > b.depth;
         }
         if (a.surface->id != b.surface->id) {
             return static_cast<std::uint32_t>(a.surface->id) <
@@ -1591,12 +1647,7 @@ Result<void> ClusterStreamPool::update() {
     });
 
     std::size_t loads_left = settings_.max_page_loads;
-    const bool use_async =
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-        false;
-#else
-        settings_.async_reads;
-#endif
+    constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
 
     for (const Candidate& cand : candidates) {
         if (loads_left == 0) {
@@ -1609,27 +1660,30 @@ Result<void> ClusterStreamPool::update() {
             continue;
         }
         const ClusterPage& page = surface.index.pages[g];
-        if (settings_.pool_bytes > 0 && !surface.coarser[g].empty()) {
-            const std::size_t resident_add = page.decoded_bytes;
-            if (resident_add > settings_.pool_bytes) {
-                continue;
-            }
-            while (stats_.resident_bytes > settings_.pool_bytes - resident_add) {
-                if (!evict_one_global()) {
-                    break;
+        const bool is_non_root = !surface.coarser[g].empty();
+        if (use_async) {
+            if (is_non_root) {
+                const std::size_t resident_add = page.decoded_bytes;
+                if (resident_add > kMaxSize - in_flight_bytes_) {
+                    continue;
+                }
+                if (settings_.pool_bytes > 0 &&
+                    (resident_add > settings_.pool_bytes ||
+                     in_flight_bytes_ > settings_.pool_bytes - resident_add)) {
+                    continue;
                 }
             }
-            if (stats_.resident_bytes > settings_.pool_bytes - resident_add) {
-                continue;
-            }
-        }
-        if (use_async) {
             ensure_worker_started();
             mark_ancestors_used(surface, g);
             surface.in_flight[g] = 1;
             ++stats_.in_flight_pages;
+            if (is_non_root) {
+                in_flight_bytes_ += page.decoded_bytes;
+            }
             AsyncRequest req{.surface_id = surface.id,
                              .surface_gen = surface.generation,
+                             .priority = cand.priority,
+                             .depth = cand.depth,
                              .read = surface.read,
                              .spec = make_decode_spec(surface.index, g)};
             {
@@ -1639,6 +1693,20 @@ Result<void> ClusterStreamPool::update() {
             async_->cv.notify_one();
             --loads_left;
         } else {
+            if (settings_.pool_bytes > 0 && is_non_root) {
+                const std::size_t resident_add = page.decoded_bytes;
+                if (resident_add > settings_.pool_bytes) {
+                    continue;
+                }
+                while (stats_.resident_bytes > settings_.pool_bytes - resident_add) {
+                    if (!evict_one_global()) {
+                        break;
+                    }
+                }
+                if (stats_.resident_bytes > settings_.pool_bytes - resident_add) {
+                    continue;
+                }
+            }
             const PageDecodeSpec spec = make_decode_spec(surface.index, g);
             auto bytes = surface.read(page.offset, page.bytes);
             if (!bytes) {
@@ -1657,6 +1725,8 @@ Result<void> ClusterStreamPool::update() {
             const AsyncResult res{.surface_id = surface.id,
                                   .surface_gen = surface.generation,
                                   .group = g,
+                                  .priority = cand.priority,
+                                  .depth = cand.depth,
                                   .decoded = std::move(decoded)};
             if (auto pub = publish_result(res); !pub) {
                 if (out.ok()) {
@@ -1670,13 +1740,15 @@ Result<void> ClusterStreamPool::update() {
 
     trim_to_budget();
 
-    std::size_t pending = 0;
+    pending_refs_.clear();
+    pending_refs_.reserve(requested.size());
     for (const auto& [surface, g] : requested) {
         if (surface->resident[g] == 0) {
-            ++pending;
+            pending_refs_.push_back(
+                {.surface_id = surface->id, .surface_gen = surface->generation, .group = g});
         }
     }
-    stats_.pending_pages = pending;
+    stats_.pending_pages = pending_refs_.size();
     for (const auto& ptr : surfaces_) {
         std::ranges::fill(ptr->wanted, 0U);
     }
@@ -1685,12 +1757,10 @@ Result<void> ClusterStreamPool::update() {
 }
 
 Result<void> ClusterStreamPool::wait_idle() {
-    if (async_ && async_->started) {
-        std::unique_lock<std::mutex> lock(async_->mutex);
-        async_->idle_cv.wait(lock, [this] { return async_->queue.empty() && async_->active == 0; });
-    }
+    wait_for_worker_idle();
     Result<void> out = drain_completed();
     trim_to_budget();
+    refresh_pending_pages();
     return out;
 }
 

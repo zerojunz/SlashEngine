@@ -2236,7 +2236,10 @@ public:
         mesh.total_cluster_indices = static_cast<std::uint32_t>(total_indices);
         mesh.bounds = detail::resolve_cluster_mesh_bounds(desc);
         mesh.max_extent = detail::cluster_mesh_max_extent(desc);
-        auto vb = make_graph_buffer(std::as_bytes(desc.vertices), SDL_GPU_BUFFERUSAGE_VERTEX,
+        const Vertex3D dummy_vertex{};
+        const std::span<const Vertex3D> upload_vertices =
+            desc.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : desc.vertices;
+        auto vb = make_graph_buffer(std::as_bytes(upload_vertices), SDL_GPU_BUFFERUSAGE_VERTEX,
                                     "a cluster mesh's vertices");
         if (!vb) {
             return vb.error();
@@ -2258,8 +2261,12 @@ public:
             return cb.error();
         }
         mesh.clusters_buf = cb.value();
+        const std::uint32_t dummy_index = 0U;
+        const std::span<const std::uint32_t> upload_indices =
+            src_indices.empty() ? std::span<const std::uint32_t>(&dummy_index, 1)
+                                : std::span<const std::uint32_t>(src_indices);
         auto ib =
-            make_graph_buffer(std::as_bytes(std::span<const std::uint32_t>(src_indices)),
+            make_graph_buffer(std::as_bytes(upload_indices),
                               SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, "a cluster mesh's indices");
         if (!ib) {
             release_cluster_mesh(mesh);
@@ -2515,7 +2522,9 @@ public:
             }
             return sdl_error("making room for " + std::string(what) + " failed");
         }
-        std::memcpy(mapped, bytes.data(), size);
+        if (size > 0U) {
+            std::memcpy(mapped, bytes.data(), size);
+        }
         SDL_UnmapGPUTransferBuffer(device_, transfer.get());
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {

@@ -517,6 +517,10 @@ Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc) {
         if (auto checked = check_mesh(desc.vertices, desc.indices, {}); !checked) {
             return checked;
         }
+    } else if (!desc.vertices.empty()) {
+        if (auto checked = check_mesh_vertices(desc.vertices); !checked) {
+            return checked;
+        }
     }
     constexpr auto max_u32 = static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max());
     static_assert(kMaxClusterCullGroups <= max_u32 / kClusterGroupWords);
@@ -642,6 +646,10 @@ Result<void> validate_cluster_mesh_page_update(std::uint32_t group_count,
         if (auto checked = check_mesh(update.vertices, update.indices, {}); !checked) {
             return checked;
         }
+    } else if (!update.vertices.empty()) {
+        if (auto checked = check_mesh_vertices(update.vertices); !checked) {
+            return checked;
+        }
     }
     std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
     ranges.reserve(cluster_count);
@@ -714,9 +722,13 @@ Result<void> check_cluster_draw_view(const ClusterDrawView& view) {
 }
 
 Bounds resolve_cluster_mesh_bounds(const ClusterMeshDesc& desc) noexcept {
-    Bounds bounds = mesh_bounds(desc.vertices);
     const std::array<float, 3> zero{};
-    if (desc.low != zero || desc.high != zero) {
+    const bool has_explicit = desc.low != zero || desc.high != zero;
+    if (desc.vertices.empty()) {
+        return {.low = desc.low, .high = desc.high};
+    }
+    Bounds bounds = mesh_bounds(desc.vertices);
+    if (has_explicit) {
         for (std::size_t i = 0; i < 3; ++i) {
             bounds.low.at(i) = std::min(bounds.low.at(i), desc.low.at(i));
             bounds.high.at(i) = std::max(bounds.high.at(i), desc.high.at(i));

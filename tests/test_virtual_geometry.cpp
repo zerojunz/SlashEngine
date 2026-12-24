@@ -26,8 +26,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -36,11 +38,13 @@
 #include <map>
 #include <memory>
 #include <meshoptimizer.h>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -888,12 +892,19 @@ TEST_CASE("project.json's rendering.virtual_geometry sets the streaming pool") {
         scene3d::cluster_streaming_settings(slash::json::Value(slash::json::Object{}));
     CHECK(off.pool_bytes == 0);
     CHECK(off.max_page_loads == 32);
+    CHECK_FALSE(off.async_reads);
     slash::json::Value rendering;
     rendering["virtual_geometry"]["streaming_pool_kb"] = 256;
     rendering["virtual_geometry"]["max_page_loads_per_frame"] = 2;
+    rendering["virtual_geometry"]["async_reads"] = true;
     const scene3d::ClusterStreamingSettings on = scene3d::cluster_streaming_settings(rendering);
     CHECK(on.pool_bytes == 256U * 1024U);
     CHECK(on.max_page_loads == 2);
+    CHECK(on.async_reads);
+
+    slash::json::Value async_off;
+    async_off["virtual_geometry"]["async_reads"] = false;
+    CHECK_FALSE(scene3d::cluster_streaming_settings(async_off).async_reads);
 
     slash::json::Value valid_max;
     valid_max["virtual_geometry"]["streaming_pool_kb"] = static_cast<double>(kMaxPoolKb);
@@ -956,10 +967,12 @@ TEST_CASE("project.json's rendering.virtual_geometry sets the streaming pool") {
     slash::json::Value bad_types;
     bad_types["virtual_geometry"]["streaming_pool_kb"] = -5;
     bad_types["virtual_geometry"]["max_page_loads_per_frame"] = 0;
+    bad_types["virtual_geometry"]["async_reads"] = "yes";
     const scene3d::ClusterStreamingSettings defaults =
         scene3d::cluster_streaming_settings(bad_types);
     CHECK(defaults.pool_bytes == 0U);
     CHECK(defaults.max_page_loads == 32U);
+    CHECK_FALSE(defaults.async_reads);
 }
 
 TEST_CASE("a broken cluster page file is refused") {
@@ -5713,11 +5726,27 @@ TEST_CASE("ClusterStreamPool async reads match sync mode and handle removal and 
 
     auto index_opt = scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file));
     REQUIRE(index_opt.ok());
-    const std::size_t fail_offset = file->size();
-    auto flaky = [file,
-                  fail_offset](std::uint64_t offset,
-                               std::size_t bytes) -> slash::Result<std::vector<std::uint8_t>> {
-        if (offset > 0 && bytes > 0 && offset + bytes <= fail_offset && offset > 100) {
+    const scene3d::ClusterPageIndex& idx = index_opt.value();
+    std::vector<bool> has_parent(idx.pages.size(), false);
+    for (const scene3d::Cluster& c : idx.hierarchy.clusters) {
+        if (c.refined >= 0 && static_cast<std::size_t>(c.refined) < has_parent.size()) {
+            has_parent[static_cast<std::size_t>(c.refined)] = true;
+        }
+    }
+    std::size_t fail_group = idx.pages.size();
+    for (const scene3d::Cluster& c : idx.hierarchy.clusters) {
+        if (c.group >= 0 && static_cast<std::size_t>(c.group) < has_parent.size() &&
+            !has_parent[static_cast<std::size_t>(c.group)] && c.refined >= 0 &&
+            static_cast<std::size_t>(c.refined) < idx.pages.size()) {
+            fail_group = static_cast<std::size_t>(c.refined);
+            break;
+        }
+    }
+    REQUIRE(fail_group < idx.pages.size());
+    const scene3d::ClusterPage fail_page = idx.pages[fail_group];
+    auto flaky = [file, fail_page](std::uint64_t offset,
+                                   std::size_t bytes) -> slash::Result<std::vector<std::uint8_t>> {
+        if (offset == fail_page.offset && bytes == fail_page.bytes) {
             return slash::make_error(slash::ErrorCode::PlatformFailure,
                                      "simulated page read error");
         }
@@ -5726,14 +5755,368 @@ TEST_CASE("ClusterStreamPool async reads match sync mode and handle removal and 
     scene3d::ClusterStreamPool err_pool(
         {.pool_bytes = 0, .max_page_loads = 4, .async_reads = true});
     auto err_s_res = err_pool.add_surface(flaky);
-    if (err_s_res.ok()) {
-        const auto err_s = err_s_res.value();
-        const std::size_t baseline_pages = err_pool.stats().resident_pages;
-        (void)err_pool.select(err_s, close);
-        REQUIRE(err_pool.update().ok());
-        CHECK_FALSE(err_pool.wait_idle().ok());
-        CHECK(err_pool.stats().resident_pages == baseline_pages);
-        CHECK(err_pool.stats().in_flight_pages == 0U);
+    REQUIRE(err_s_res.ok());
+    const auto err_s = err_s_res.value();
+    const std::size_t baseline_pages = err_pool.stats().resident_pages;
+    bool saw_err = false;
+    const scene3d::ClusterView super_close = view_from(1.0F);
+    for (int step = 0; step < 32 && !saw_err; ++step) {
+        (void)err_pool.select(err_s, super_close);
+        if (!err_pool.update().ok()) {
+            saw_err = true;
+            break;
+        }
+        if (!err_pool.wait_idle().ok()) {
+            saw_err = true;
+            break;
+        }
+    }
+    CHECK(saw_err);
+    CHECK_FALSE(err_pool.resident(err_s, fail_group));
+    CHECK(err_pool.stats().resident_pages >= baseline_pages);
+    CHECK(err_pool.stats().in_flight_pages == 0U);
+}
+
+TEST_CASE("ClusterStreamPool depth tie-breaking loads coarser first and evicts finer first") {
+    std::vector<slash::render::Vertex3D> verts;
+    const auto add_tri = [&](float x) {
+        const auto base = static_cast<std::uint32_t>(verts.size());
+        verts.push_back({.position = {x, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        verts.push_back({.position = {x + 1.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        verts.push_back({.position = {x, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        return std::vector<std::uint32_t>{base, base + 1U, base + 2U};
+    };
+
+    scene3d::ClusterHierarchy h;
+
+    const std::vector<std::uint32_t> i0 = add_tri(0.0F);
+    const std::vector<std::uint32_t> i1 = add_tri(2.0F);
+    const std::vector<std::uint32_t> i2 = add_tri(4.0F);
+    const std::vector<std::uint32_t> i3 = add_tri(6.0F);
+
+    const scene3d::ClusterBounds child_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 1.0F,
+        .error = 10.0F,
+    };
+    const scene3d::ClusterBounds root_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 2.0F,
+        .error = std::numeric_limits<float>::max(),
+    };
+
+    h.clusters.push_back({.vertices = {},
+                          .indices = i2,
+                          .bounds = child_bounds,
+                          .cone = {},
+                          .refined = -1,
+                          .group = 0,
+                          .depth = 0});
+    h.clusters.push_back({.vertices = {},
+                          .indices = i3,
+                          .bounds = child_bounds,
+                          .cone = {},
+                          .refined = -1,
+                          .group = 1,
+                          .depth = 1});
+    h.clusters.push_back({.vertices = {},
+                          .indices = i0,
+                          .bounds = root_bounds,
+                          .cone = {},
+                          .refined = 0,
+                          .group = 2,
+                          .depth = 2});
+    h.clusters.push_back({.vertices = {},
+                          .indices = i1,
+                          .bounds = root_bounds,
+                          .cone = {},
+                          .refined = 1,
+                          .group = 2,
+                          .depth = 2});
+    h.groups.push_back({.simplified = child_bounds, .depth = 0, .clusters = {0}});
+    h.groups.push_back({.simplified = child_bounds, .depth = 1, .clusters = {1}});
+    h.groups.push_back({.simplified = root_bounds, .depth = 2, .clusters = {2, 3}});
+
+    auto file =
+        std::make_shared<const std::vector<std::uint8_t>>(scene3d::write_cluster_pages(h, verts));
+    auto idx_res = scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file));
+    REQUIRE(idx_res.ok());
+    const std::size_t root_bytes = idx_res.value().pages[2].decoded_bytes;
+    const std::size_t child_bytes = idx_res.value().pages[0].decoded_bytes;
+    REQUIRE(child_bytes == idx_res.value().pages[1].decoded_bytes);
+
+    scene3d::ClusterStreamPool load_pool(
+        {.pool_bytes = 0, .max_page_loads = 1, .async_reads = false});
+    const auto ls = load_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+    const scene3d::ClusterView close = view_from(5.0F);
+    (void)load_pool.select(ls, close);
+    REQUIRE(load_pool.update().ok());
+    CHECK_FALSE(load_pool.resident(ls, 0));
+    CHECK(load_pool.resident(ls, 1));
+
+    scene3d::ClusterStreamPool evict_pool(
+        {.pool_bytes = 0, .max_page_loads = 2, .async_reads = false});
+    const auto es = evict_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+    (void)evict_pool.select(es, close);
+    REQUIRE(evict_pool.update().ok());
+    REQUIRE(evict_pool.resident(es, 0));
+    REQUIRE(evict_pool.resident(es, 1));
+
+    evict_pool.set_settings(
+        {.pool_bytes = root_bytes + child_bytes, .max_page_loads = 0, .async_reads = false});
+    REQUIRE(evict_pool.update().ok());
+    CHECK_FALSE(evict_pool.resident(es, 0));
+    CHECK(evict_pool.resident(es, 1));
+}
+
+TEST_CASE("ClusterStreamPool drains in-flight reads when async_reads turns false") {
+    const scene3d::ModelSurface sphere = big_ball();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    auto file = std::make_shared<const std::vector<std::uint8_t>>(
+        scene3d::write_cluster_pages(hierarchy, sphere.vertices));
+    auto idx_res = scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file));
+    REQUIRE(idx_res.ok());
+    const std::uint64_t pages_start = idx_res.value().pages.front().offset;
+
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool gate_armed = false;
+    bool gate_entered = false;
+    bool gate_release = false;
+
+    auto gated_reader =
+        [file, pages_start, &gate_mu, &gate_cv, &gate_armed, &gate_entered, &gate_release](
+            std::uint64_t offset, std::size_t bytes) -> slash::Result<std::vector<std::uint8_t>> {
+        if (offset >= pages_start) {
+            std::unique_lock<std::mutex> lock(gate_mu);
+            if (gate_armed && !gate_release) {
+                gate_entered = true;
+                gate_cv.notify_all();
+                gate_cv.wait(lock, [&] { return gate_release; });
+            }
+        }
+        return scene3d::cluster_pages_in_memory(file)(offset, bytes);
+    };
+
+    scene3d::ClusterStreamPool pool({.pool_bytes = 0, .max_page_loads = 2, .async_reads = true});
+    const auto s = pool.add_surface(gated_reader).value();
+    const std::size_t root_pages = pool.stats().resident_pages;
+    {
+        const std::lock_guard<std::mutex> lock(gate_mu);
+        gate_armed = true;
+    }
+
+    const scene3d::ClusterView close = view_from(15.0F);
+    (void)pool.select(s, close);
+    REQUIRE(pool.update().ok());
+    CHECK(pool.stats().in_flight_pages > 0U);
+    CHECK(pool.stats().pending_pages > 0U);
+
+    {
+        std::unique_lock<std::mutex> lock(gate_mu);
+        gate_cv.wait(lock, [&] { return gate_entered; });
+    }
+
+    std::thread releaser([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        const std::lock_guard<std::mutex> lock(gate_mu);
+        gate_release = true;
+        gate_cv.notify_all();
+    });
+
+    pool.set_settings({.pool_bytes = 0, .max_page_loads = 2, .async_reads = false});
+    REQUIRE(pool.update().ok());
+    releaser.join();
+
+    CHECK(pool.stats().in_flight_pages == 0U);
+    CHECK(pool.stats().resident_pages > root_pages);
+    CHECK(pool.stats().pending_pages == 0U);
+}
+
+TEST_CASE("ClusterStreamPool async budgeting avoids premature eviction and drains by priority") {
+    std::vector<slash::render::Vertex3D> verts;
+    const auto add_tri = [&](float x) {
+        const auto base = static_cast<std::uint32_t>(verts.size());
+        verts.push_back({.position = {x, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        verts.push_back({.position = {x + 1.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        verts.push_back({.position = {x, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        return std::vector<std::uint32_t>{base, base + 1U, base + 2U};
+    };
+
+    scene3d::ClusterHierarchy h;
+
+    const std::vector<std::uint32_t> i2 = add_tri(4.0F);
+    const std::vector<std::uint32_t> i3 = add_tri(6.0F);
+    const std::vector<std::uint32_t> i4 = add_tri(8.0F);
+
+    const auto root_base = static_cast<std::uint32_t>(verts.size());
+    verts.push_back({.position = {0.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+    verts.push_back({.position = {1.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+    verts.push_back({.position = {0.0F, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+    verts.push_back({.position = {1.0F, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+    const std::vector<std::uint32_t> root_i{root_base,      root_base + 1U, root_base + 2U,
+                                            root_base + 1U, root_base + 3U, root_base + 2U};
+
+    const scene3d::ClusterBounds root_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 2.0F,
+        .error = std::numeric_limits<float>::max(),
+    };
+    const scene3d::ClusterBounds low_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 1.0F,
+        .error = 1.0F,
+    };
+    const scene3d::ClusterBounds high_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 1.0F,
+        .error = 20.0F,
+    };
+    const scene3d::ClusterBounds mid_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 1.0F,
+        .error = 0.5F,
+    };
+
+    h.clusters.push_back({.vertices = {},
+                          .indices = i2,
+                          .bounds = low_bounds,
+                          .cone = {},
+                          .refined = -1,
+                          .group = 0,
+                          .depth = 0});
+    h.clusters.push_back({.vertices = {},
+                          .indices = i3,
+                          .bounds = high_bounds,
+                          .cone = {},
+                          .refined = -1,
+                          .group = 1,
+                          .depth = 0});
+    h.clusters.push_back({.vertices = {},
+                          .indices = i4,
+                          .bounds = mid_bounds,
+                          .cone = {},
+                          .refined = -1,
+                          .group = 2,
+                          .depth = 0});
+    h.clusters.push_back({.vertices = {},
+                          .indices = root_i,
+                          .bounds = root_bounds,
+                          .cone = {},
+                          .refined = 0,
+                          .group = 3,
+                          .depth = 1});
+    h.clusters.push_back({.vertices = {},
+                          .indices = {},
+                          .bounds = root_bounds,
+                          .cone = {},
+                          .refined = 1,
+                          .group = 3,
+                          .depth = 1});
+    h.clusters.push_back({.vertices = {},
+                          .indices = {},
+                          .bounds = root_bounds,
+                          .cone = {},
+                          .refined = 2,
+                          .group = 3,
+                          .depth = 1});
+    h.groups.push_back({.simplified = low_bounds, .depth = 0, .clusters = {0}});
+    h.groups.push_back({.simplified = high_bounds, .depth = 0, .clusters = {1}});
+    h.groups.push_back({.simplified = mid_bounds, .depth = 0, .clusters = {2}});
+    h.groups.push_back({.simplified = root_bounds, .depth = 1, .clusters = {3, 4, 5}});
+
+    auto file =
+        std::make_shared<const std::vector<std::uint8_t>>(scene3d::write_cluster_pages(h, verts));
+    auto idx_res = scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file));
+    REQUIRE(idx_res.ok());
+    const scene3d::ClusterPageIndex& idx = idx_res.value();
+    const std::size_t root_bytes = idx.pages[3].decoded_bytes;
+    const std::size_t child_bytes = idx.pages[0].decoded_bytes;
+    REQUIRE(child_bytes == idx.pages[1].decoded_bytes);
+    REQUIRE(child_bytes == idx.pages[2].decoded_bytes);
+    REQUIRE(root_bytes >= child_bytes);
+    REQUIRE(root_bytes < 2U * child_bytes);
+
+    const std::size_t tight_pool = root_bytes + child_bytes;
+
+    {
+        std::atomic<bool> fail_group1{false};
+        auto reader = [file, &idx, &fail_group1](
+                          std::uint64_t offset,
+                          std::size_t bytes) -> slash::Result<std::vector<std::uint8_t>> {
+            if (fail_group1.load() && offset == idx.pages[1].offset &&
+                bytes == idx.pages[1].bytes) {
+                return slash::make_error(slash::ErrorCode::PlatformFailure, "forced async failure");
+            }
+            return scene3d::cluster_pages_in_memory(file)(offset, bytes);
+        };
+        scene3d::ClusterStreamPool pool(
+            {.pool_bytes = tight_pool, .max_page_loads = 4, .async_reads = false});
+        const auto s = pool.add_surface(reader).value();
+        std::vector<std::uint32_t> fb_load0{slash::render::kClusterFeedbackWanted | (10U << 2U), 0U,
+                                            0U, slash::render::kClusterFeedbackUsed};
+        pool.apply_feedback(s, fb_load0);
+        REQUIRE(pool.update().ok());
+        REQUIRE(pool.resident(s, 0));
+        CHECK(pool.stats().evictions == 0U);
+
+        fail_group1.store(true);
+        pool.set_settings({.pool_bytes = tight_pool, .max_page_loads = 4, .async_reads = true});
+        std::vector<std::uint32_t> fb_fail1{0U, slash::render::kClusterFeedbackWanted | (50U << 2U),
+                                            0U, slash::render::kClusterFeedbackUsed};
+        pool.apply_feedback(s, fb_fail1);
+        REQUIRE(pool.update().ok());
+        CHECK_FALSE(pool.wait_idle().ok());
+        CHECK(pool.resident(s, 0));
+        CHECK_FALSE(pool.resident(s, 1));
+        CHECK(pool.stats().evictions == 0U);
+        CHECK(pool.stats().in_flight_pages == 0U);
+        CHECK(pool.stats().pending_pages == 1U);
+    }
+
+    {
+        std::atomic<std::size_t> reads_started{0};
+        std::mutex mu;
+        std::condition_variable cv;
+        bool low_done = false;
+        auto ordered_reader = [file, &idx, &reads_started, &mu, &cv, &low_done](
+                                  std::uint64_t offset,
+                                  std::size_t bytes) -> slash::Result<std::vector<std::uint8_t>> {
+            const bool is_low = offset == idx.pages[0].offset && bytes == idx.pages[0].bytes;
+            const bool is_high = offset == idx.pages[1].offset && bytes == idx.pages[1].bytes;
+            const bool is_mid = offset == idx.pages[2].offset && bytes == idx.pages[2].bytes;
+            if (is_low || is_high || is_mid) {
+                reads_started.fetch_add(1U);
+            }
+            if (is_high) {
+                std::unique_lock<std::mutex> lock(mu);
+                cv.wait_for(lock, std::chrono::milliseconds(50), [&] { return low_done; });
+            }
+            auto res = scene3d::cluster_pages_in_memory(file)(offset, bytes);
+            if (is_low) {
+                const std::lock_guard<std::mutex> lock(mu);
+                low_done = true;
+                cv.notify_all();
+            }
+            return res;
+        };
+        scene3d::ClusterStreamPool pool(
+            {.pool_bytes = tight_pool, .max_page_loads = 4, .async_reads = true});
+        const auto s = pool.add_surface(ordered_reader).value();
+        std::vector<std::uint32_t> fb{slash::render::kClusterFeedbackWanted | (10U << 2U),
+                                      slash::render::kClusterFeedbackWanted | (100U << 2U),
+                                      slash::render::kClusterFeedbackWanted | (5U << 2U),
+                                      slash::render::kClusterFeedbackUsed};
+        pool.apply_feedback(s, fb);
+        REQUIRE(pool.update().ok());
+        CHECK(pool.stats().in_flight_pages == 2U);
+        REQUIRE(pool.wait_idle().ok());
+        CHECK(reads_started.load() == 2U);
+        CHECK(pool.resident(s, 1));
+        CHECK_FALSE(pool.resident(s, 0));
+        CHECK_FALSE(pool.resident(s, 2));
+        CHECK(pool.stats().in_flight_pages == 0U);
+        CHECK(pool.stats().pending_pages == 2U);
     }
 }
 

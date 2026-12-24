@@ -129,11 +129,18 @@ private:
     struct Surface;
     struct AsyncState;
     struct AsyncResult;
+    struct PendingRef {
+        ClusterStreamSurfaceId surface_id = ClusterStreamSurfaceId::None;
+        std::uint64_t surface_gen = 0;
+        std::size_t group = 0;
+    };
 
     Result<void> drain_completed();
     Result<void> publish_result(const AsyncResult& result);
     bool evict_one_global();
     void trim_to_budget();
+    void refresh_pending_pages();
+    void wait_for_worker_idle();
     [[nodiscard]] bool has_in_flight_child(const Surface& surface, std::size_t group) const;
     [[nodiscard]] bool parents_resident(const Surface& surface, std::size_t group) const;
     [[nodiscard]] bool parents_in_flight(const Surface& surface, std::size_t group) const;
@@ -143,9 +150,11 @@ private:
 
     ClusterStreamingSettings settings_;
     std::vector<std::unique_ptr<Surface>> surfaces_;
+    std::vector<PendingRef> pending_refs_;
     std::uint32_t next_surface_id_ = 1;
     std::uint64_t next_surface_gen_ = 1;
     std::uint64_t tick_ = 1;
+    std::size_t in_flight_bytes_ = 0;
     ClusterStreamingStats stats_;
     std::unique_ptr<AsyncState> async_;
 };

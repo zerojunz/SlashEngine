@@ -380,6 +380,7 @@ mesh_draw_order(std::span<const MeshDraw> draws, const Scene3D& scene, const Bou
 [[nodiscard]] float mesh_draw_depth(const MeshDraw& draw, const Bounds& bounds,
                                     const Scene3D& scene);
 
+[[nodiscard]] Result<void> check_mesh_vertices(std::span<const Vertex3D> vertices);
 [[nodiscard]] Result<void> check_mesh(std::span<const Vertex3D> vertices,
                                       std::span<const std::uint32_t> indices,
                                       std::span<const std::span<const std::uint32_t>> lods = {});

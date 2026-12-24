@@ -1017,6 +1017,9 @@ public:
             return checked.error();
         }
         const detail::Bounds bounds = detail::resolve_cluster_mesh_bounds(desc);
+        const std::array<float, 3> zero{};
+        const bool has_base_bounds =
+            !desc.vertices.empty() || desc.low != zero || desc.high != zero;
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_[id] = ClusterMeshData{
             .groups = detail::pack_cluster_groups(desc.groups),
@@ -1027,6 +1030,9 @@ public:
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
             .low = bounds.low,
             .high = bounds.high,
+            .base_low = bounds.low,
+            .base_high = bounds.high,
+            .has_base_bounds = has_base_bounds,
             .max_extent = detail::cluster_mesh_max_extent(desc),
         };
         return id;
@@ -1050,8 +1056,18 @@ public:
         std::vector<std::uint32_t> next_indices(update.indices.begin(), update.indices.end());
         detail::apply_cluster_mesh_page_update(data.groups, data.clusters, update);
         data.indices = std::move(next_indices);
-        if (!update.vertices.empty()) {
-            const detail::Bounds bounds = detail::mesh_bounds(update.vertices);
+        data.feedback.assign(data.group_count, 0U);
+        if (update.vertices.empty()) {
+            data.low = data.base_low;
+            data.high = data.base_high;
+        } else {
+            detail::Bounds bounds = detail::mesh_bounds(update.vertices);
+            if (data.has_base_bounds) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    bounds.low.at(i) = std::min(bounds.low.at(i), data.base_low.at(i));
+                    bounds.high.at(i) = std::max(bounds.high.at(i), data.base_high.at(i));
+                }
+            }
             data.low = bounds.low;
             data.high = bounds.high;
         }
@@ -1059,6 +1075,9 @@ public:
     }
 
     Result<std::vector<std::uint32_t>> read_cluster_feedback(ClusterMeshId mesh) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("read_cluster_feedback");
+        }
         const auto it = cluster_meshes_.find(mesh);
         if (it == cluster_meshes_.end()) {
             return detail::unknown_cluster_mesh(mesh);
@@ -1396,6 +1415,9 @@ private:
         std::uint32_t cluster_count = 0;
         std::array<float, 3> low{};
         std::array<float, 3> high{};
+        std::array<float, 3> base_low{};
+        std::array<float, 3> base_high{};
+        bool has_base_bounds = false;
         double max_extent = 0.0;
     };
     std::unordered_map<ClusterMeshId, ClusterMeshData> cluster_meshes_;

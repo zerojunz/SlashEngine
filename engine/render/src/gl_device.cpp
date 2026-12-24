@@ -1619,6 +1619,9 @@ public:
             return checked.error();
         }
         const Bounds bounds = resolve_cluster_mesh_bounds(desc);
+        const std::array<float, 3> zero{};
+        const bool has_base_bounds =
+            !desc.vertices.empty() || desc.low != zero || desc.high != zero;
         GlClusterMesh mesh{
             .vertices = 0,
             .indices = {desc.indices.begin(), desc.indices.end()},
@@ -1628,13 +1631,15 @@ public:
             .group_count = static_cast<std::uint32_t>(desc.groups.size()),
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
             .bounds = bounds,
+            .base_bounds = bounds,
+            .has_base_bounds = has_base_bounds,
             .max_extent = cluster_mesh_max_extent(desc),
         };
         make_current();
         gl_.gen_buffers(1, &mesh.vertices);
         gl_.bind_buffer(gl::kArrayBuffer, mesh.vertices);
         gl_.buffer_data(gl::kArrayBuffer, static_cast<GLsizeiptr>(desc.vertices.size_bytes()),
-                        desc.vertices.data(), gl::kStaticDraw);
+                        desc.vertices.empty() ? nullptr : desc.vertices.data(), gl::kStaticDraw);
         gl_.bind_buffer(gl::kArrayBuffer, 0);
         if (auto checked = check_errors("creating a cluster mesh"); !checked) {
             gl_.delete_buffers(1, &mesh.vertices);
@@ -1677,13 +1682,26 @@ public:
         data.vertices = next_vertices;
         data.indices = std::move(next_indices);
         apply_cluster_mesh_page_update(data.groups, data.clusters, update);
-        if (!update.vertices.empty()) {
-            data.bounds = mesh_bounds(update.vertices);
+        data.feedback.assign(data.group_count, 0U);
+        if (update.vertices.empty()) {
+            data.bounds = data.base_bounds;
+        } else {
+            Bounds bounds = mesh_bounds(update.vertices);
+            if (data.has_base_bounds) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    bounds.low.at(i) = std::min(bounds.low.at(i), data.base_bounds.low.at(i));
+                    bounds.high.at(i) = std::max(bounds.high.at(i), data.base_bounds.high.at(i));
+                }
+            }
+            data.bounds = bounds;
         }
         return {};
     }
 
     Result<std::vector<std::uint32_t>> read_cluster_feedback(ClusterMeshId mesh) override {
+        if (in_frame_) {
+            return frame_in_progress("read_cluster_feedback");
+        }
         const auto it = cluster_meshes_.find(mesh);
         if (it == cluster_meshes_.end()) {
             return unknown_cluster_mesh(mesh);
@@ -2463,6 +2481,8 @@ private:
         std::uint32_t group_count = 0;
         std::uint32_t cluster_count = 0;
         Bounds bounds;
+        Bounds base_bounds;
+        bool has_base_bounds = false;
         double max_extent = 0.0;
     };
 

@@ -570,7 +570,7 @@ TEST_CASE("cluster feedback priority, closure, merge, and paged updates on softw
             nd_fb_initial = fb.value();
         }
 
-        const std::array<std::uint8_t, 2> bad_res_size{1};
+        const std::array<std::uint8_t, 1> bad_res_size{1};
         CHECK_FALSE(dev->update_cluster_mesh_pages(cm.value(), {.vertices = both_verts,
                                                                 .indices = both_indices,
                                                                 .cluster_ranges = bad_ranges,
@@ -600,12 +600,26 @@ TEST_CASE("cluster feedback priority, closure, merge, and paged updates on softw
         REQUIRE(dev->draw_cluster_mesh(cm.value(), translation_mat(0, 0, 0), mat, view_near, 1,
                                        render::ShadowCasting::Off)
                     .ok());
+        CHECK_FALSE(dev->read_cluster_feedback(cm.value()).ok());
         REQUIRE(dev->end_frame().ok());
 
         auto fb2 = dev->read_cluster_feedback(cm.value());
         REQUIRE(fb2.ok());
         CHECK(fb2.value()[0] == render::kClusterFeedbackUsed);
         CHECK(fb2.value()[1] == render::kClusterFeedbackUsed);
+
+        const std::array<render::ClusterIndexRange, 2> root_only_ranges{{{0, 3}, {0, 0}}};
+        const std::array<std::uint8_t, 2> root_only_res{1, 0};
+        REQUIRE(dev->update_cluster_mesh_pages(cm.value(), {.vertices = tri.vertices,
+                                                            .indices = root_indices,
+                                                            .cluster_ranges = root_only_ranges,
+                                                            .group_resident = root_only_res})
+                    .ok());
+        auto fb_cleared = dev->read_cluster_feedback(cm.value());
+        REQUIRE(fb_cleared.ok());
+        REQUIRE(fb_cleared.value().size() == 2U);
+        CHECK(fb_cleared.value()[0] == 0U);
+        CHECK(fb_cleared.value()[1] == 0U);
 
         if (dev == sw.get()) {
             auto img = dev->read_texture(target.value());
@@ -618,4 +632,96 @@ TEST_CASE("cluster feedback priority, closure, merge, and paged updates on softw
         CHECK_FALSE(dev->read_cluster_feedback(cm.value()).ok());
     }
     CHECK(sw_fb_initial == nd_fb_initial);
+}
+
+TEST_CASE("empty paged cluster meshes reject non-finite vertices and draw cleanly on GPU") {
+    const std::vector<render::ClusterGroupDesc> empty_groups{{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 1.0F,
+        .error = std::numeric_limits<float>::max(),
+        .resident = false,
+    }};
+    const std::vector<render::ClusterDesc> empty_clusters{{
+        .first_index = 0,
+        .index_count = 0,
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 1.0F,
+        .cone_apex = {0.0F, 0.0F, 0.0F},
+        .cone_axis = {0.0F, 0.0F, -1.0F},
+        .cone_cutoff = 1.0F,
+        .refined = -1,
+        .group = 0,
+    }};
+    const std::array<render::Vertex3D, 1> nan_verts{{
+        {.position = {std::numeric_limits<float>::quiet_NaN(), 0.0F, 0.0F},
+         .normal = {0.0F, 0.0F, 1.0F}},
+    }};
+    const render::ClusterMeshDesc bad_empty_desc{
+        .vertices = nan_verts,
+        .indices = {},
+        .groups = empty_groups,
+        .clusters = empty_clusters,
+    };
+    const render::ClusterMeshDesc empty_desc{
+        .vertices = {},
+        .indices = {},
+        .groups = empty_groups,
+        .clusters = empty_clusters,
+        .low = {-2.0F, -2.0F, -2.0F},
+        .high = {2.0F, 2.0F, 2.0F},
+    };
+    const std::array<render::ClusterIndexRange, 1> empty_ranges{{{0, 0}}};
+    const std::array<std::uint8_t, 1> empty_res{0};
+
+    auto nd = render::create_null_device();
+    CHECK_FALSE(nd->create_cluster_mesh(bad_empty_desc).ok());
+    auto nd_cm = nd->create_cluster_mesh(empty_desc);
+    REQUIRE(nd_cm.ok());
+    CHECK_FALSE(nd->update_cluster_mesh_pages(nd_cm.value(), {.vertices = nan_verts,
+                                                              .indices = {},
+                                                              .cluster_ranges = empty_ranges,
+                                                              .group_resident = empty_res})
+                    .ok());
+
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 0.0F, 4.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.05F, 100.0F);
+    render::Material3D mat;
+    const render::ClusterDrawView view{
+        .camera = {0, 0, 4},
+        .projection = scene.projection[5],
+        .height = 64.0F,
+        .near = 0.05F,
+        .threshold = 0.5F,
+        .scale = 1.0F,
+        .enable_culling = false,
+    };
+    auto nd_target = nd->create_texture(
+        {.width = 64, .height = 64, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(nd_target.ok());
+    REQUIRE(nd->begin_frame({.target = nd_target.value(), .clear = {}, .scene = scene}).ok());
+    REQUIRE(nd->draw_cluster_mesh(nd_cm.value(), translation_mat(0, 0, 0), mat, view, 1,
+                                  render::ShadowCasting::Off)
+                .ok());
+    REQUIRE(nd->end_frame().ok());
+    nd->destroy_texture(nd_target.value());
+    nd->destroy_cluster_mesh(nd_cm.value());
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        CHECK_FALSE(device->create_cluster_mesh(bad_empty_desc).ok());
+        auto cm = device->create_cluster_mesh(empty_desc);
+        REQUIRE(cm.ok());
+        auto target = device->create_texture(
+            {.width = 64, .height = 64, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        REQUIRE(device
+                    ->draw_cluster_mesh(cm.value(), translation_mat(0, 0, 0), mat, view, 1,
+                                        render::ShadowCasting::Off)
+                    .ok());
+        REQUIRE(device->end_frame().ok());
+        device->destroy_texture(target.value());
+        device->destroy_cluster_mesh(cm.value());
+    }
 }

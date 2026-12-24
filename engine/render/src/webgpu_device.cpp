@@ -1988,13 +1988,19 @@ public:
             std::min(max_storage_binding_, max_buffer_), std::numeric_limits<std::size_t>::max());
         const std::uint64_t max_vertex =
             std::min<std::uint64_t>(max_buffer_, std::numeric_limits<std::size_t>::max());
-        const std::uint64_t vertex_bytes = desc.vertices.size_bytes();
+        const Vertex3D dummy_vertex{};
+        const std::span<const Vertex3D> upload_vertices =
+            desc.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : desc.vertices;
+        const std::uint32_t dummy_index = 0U;
+        const std::span<const std::uint32_t> upload_indices =
+            src_indices.empty() ? std::span<const std::uint32_t>(&dummy_index, 1)
+                                : std::span<const std::uint32_t>(src_indices);
+        const std::uint64_t vertex_bytes = upload_vertices.size_bytes();
         const std::uint64_t groups_bytes =
             static_cast<std::uint64_t>(groups.size()) * sizeof(std::uint32_t);
         const std::uint64_t clusters_bytes =
             static_cast<std::uint64_t>(clusters.size()) * sizeof(std::uint32_t);
-        const std::uint64_t src_indices_bytes =
-            static_cast<std::uint64_t>(src_indices.size()) * sizeof(std::uint32_t);
+        const std::uint64_t src_indices_bytes = upload_indices.size_bytes();
         if (vertex_bytes > max_vertex || groups_bytes > limit || clusters_bytes > limit ||
             src_indices_bytes > limit) {
             return make_error(ErrorCode::InvalidArgument,
@@ -2023,13 +2029,13 @@ public:
             release_cluster_mesh(mesh);
             return make_error(ErrorCode::PlatformFailure, "making room for a cluster mesh failed");
         }
-        wgpuQueueWriteBuffer(queue_, mesh.vertices, 0, desc.vertices.data(),
+        wgpuQueueWriteBuffer(queue_, mesh.vertices, 0, upload_vertices.data(),
                              static_cast<std::size_t>(vertex_bytes));
         wgpuQueueWriteBuffer(queue_, mesh.groups_buf, 0, groups.data(),
                              static_cast<std::size_t>(groups_bytes));
         wgpuQueueWriteBuffer(queue_, mesh.clusters_buf, 0, clusters.data(),
                              static_cast<std::size_t>(clusters_bytes));
-        wgpuQueueWriteBuffer(queue_, mesh.source_indices_buf, 0, src_indices.data(),
+        wgpuQueueWriteBuffer(queue_, mesh.source_indices_buf, 0, upload_indices.data(),
                              static_cast<std::size_t>(src_indices_bytes));
         if (cluster_hzb_dummy_ == nullptr) {
             const float zero = 0.0F;

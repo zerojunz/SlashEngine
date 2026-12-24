@@ -117,6 +117,8 @@ struct SoftwareClusterMesh {
     std::uint32_t group_count = 0;
     std::uint32_t cluster_count = 0;
     detail::Bounds bounds;
+    detail::Bounds base_bounds;
+    bool has_base_bounds = false;
     double max_extent = 0.0;
 };
 
@@ -801,6 +803,9 @@ public:
             return checked.error();
         }
         const detail::Bounds bounds = detail::resolve_cluster_mesh_bounds(desc);
+        const std::array<float, 3> zero{};
+        const bool has_base_bounds =
+            !desc.vertices.empty() || desc.low != zero || desc.high != zero;
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_[id] = SoftwareClusterMesh{
             .vertices =
@@ -812,6 +817,8 @@ public:
             .group_count = static_cast<std::uint32_t>(desc.groups.size()),
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
             .bounds = bounds,
+            .base_bounds = bounds,
+            .has_base_bounds = has_base_bounds,
             .max_extent = detail::cluster_mesh_max_extent(desc),
         };
         return id;
@@ -838,13 +845,26 @@ public:
         detail::apply_cluster_mesh_page_update(data.groups, data.clusters, update);
         data.vertices = std::move(next_vertices);
         data.indices = std::move(next_indices);
-        if (!update.vertices.empty()) {
-            data.bounds = detail::mesh_bounds(update.vertices);
+        data.feedback.assign(data.group_count, 0U);
+        if (update.vertices.empty()) {
+            data.bounds = data.base_bounds;
+        } else {
+            detail::Bounds bounds = detail::mesh_bounds(update.vertices);
+            if (data.has_base_bounds) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    bounds.low.at(i) = std::min(bounds.low.at(i), data.base_bounds.low.at(i));
+                    bounds.high.at(i) = std::max(bounds.high.at(i), data.base_bounds.high.at(i));
+                }
+            }
+            data.bounds = bounds;
         }
         return {};
     }
 
     Result<std::vector<std::uint32_t>> read_cluster_feedback(ClusterMeshId mesh) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("read_cluster_feedback");
+        }
         const auto it = cluster_meshes_.find(mesh);
         if (it == cluster_meshes_.end()) {
             return detail::unknown_cluster_mesh(mesh);
