@@ -742,6 +742,11 @@ public:
         for (const EffectPipeline& made : effect_pipelines_) {
             wgpuRenderPipelineRelease(made.pipeline);
         }
+        for (const auto& [made_format, pipeline] : copy_pipelines_) {
+            if (pipeline != nullptr) {
+                wgpuRenderPipelineRelease(pipeline);
+            }
+        }
         for (WGPUComputePipeline pipeline : compute_pipelines_) {
             if (pipeline != nullptr) {
                 wgpuComputePipelineRelease(pipeline);
@@ -886,7 +891,8 @@ public:
                                            graph_uniforms_layout_,
                                            grains_uniforms_layout_,
                                            compositor_textures_layout_,
-                                           compositor_uniforms_layout_}) {
+                                           compositor_uniforms_layout_,
+                                           copy_textures_layout_}) {
             if (layout != nullptr) {
                 wgpuBindGroupLayoutRelease(layout);
             }
@@ -2583,6 +2589,9 @@ public:
         frame_format_ = format;
         if (frame.scene && frame.scene->method == RenderMethod::ForwardPlus) {
             prepare_forward(width, height, frame.scene->post.auto_exposure);
+            if (!detail::effects_at(*frame.scene, EffectCallback::PostTonemap).empty()) {
+                prepare_forward_ldr(format, width, height);
+            }
             const bool sdfgi = uses_sdfgi(*frame.scene);
             if (uses_prepass(*frame.scene) || sdfgi) {
                 prepare_prepass(scene_width_, scene_height_);
@@ -3125,9 +3134,13 @@ public:
         if (effects) {
             make_depth_target(scene_width_, scene_height_);
             for (const CompositorEffect3D& effect : frame_.scene->effects) {
-                CompositorUniforms uniforms =
-                    detail::compositor_uniforms(*frame_.scene, effect, scene_width_, scene_height_,
-                                                effect_normals && effect.normal_roughness);
+                const bool display_size = effect.callback == EffectCallback::PostUpscale ||
+                                          effect.callback == EffectCallback::PostTonemap;
+                const bool has_depth = detail::effect_point_has_depth(effect.callback);
+                CompositorUniforms uniforms = detail::compositor_uniforms(
+                    *frame_.scene, effect, display_size ? frame_width_ : scene_width_,
+                    display_size ? frame_height_ : scene_height_,
+                    has_depth && effect_normals && effect.normal_roughness, has_depth);
                 for (Mat4* matrix : {&uniforms.projection, &uniforms.inv_projection, &uniforms.view,
                                      &uniforms.inv_view}) {
                     *matrix = transposed(*matrix);
@@ -3292,8 +3305,18 @@ public:
             history->camera = seen;
             history->primed = true;
         }
+        if (forward && effects &&
+            !detail::effects_at(*frame_.scene, EffectCallback::PostUpscale).empty()) {
+            encode_effects(encoder, EffectCallback::PostUpscale);
+        }
         if (forward || post) {
             encode_post(encoder, post_draws);
+        }
+        if (forward && effects &&
+            !detail::effects_at(*frame_.scene, EffectCallback::PostTonemap).empty() &&
+            forward_targets_.ldr.view != nullptr) {
+            encode_effects(encoder, EffectCallback::PostTonemap);
+            encode_copy(encoder, forward_targets_.ldr.view, frame_view_, frame_format_);
         }
         WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view = frame_view_;
@@ -3483,6 +3506,10 @@ private:
     };
     struct ForwardTargets {
         GpuTexture world;
+        GpuTexture ldr;
+        WGPUTextureFormat ldr_format = kTextureFormat;
+        std::uint32_t ldr_width = 0;
+        std::uint32_t ldr_height = 0;
         std::vector<GpuTexture> luminance;
         GpuTexture brightness;
         bool measured = false;
@@ -4439,6 +4466,9 @@ private:
         const std::array compositor_entries{
             uniform_entry(0, WGPUShaderStage_Fragment, sizeof(CompositorUniforms))};
         compositor_uniforms_layout_ = layout(compositor_entries);
+        WGPUBindGroupLayoutEntry copy_entry = texture_entry(0);
+        copy_entry.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+        copy_textures_layout_ = layout(std::span(&copy_entry, 1));
         const std::array filter{
             uniform_entry(0, WGPUShaderStage_Fragment, sizeof(RadianceUniforms))};
         filter_uniforms_layout_ = layout(filter);
@@ -4732,6 +4762,7 @@ private:
         pipeline_layouts_.at(kCompositorLayout) =
             pipeline_layout({empty_layout_, empty_layout_, compositor_textures_layout_,
                              compositor_uniforms_layout_});
+        pipeline_layouts_.at(kCopyLayout) = pipeline_layout({copy_textures_layout_});
     }
 
     WGPUShaderModule create_module(std::string_view wgsl) {
@@ -6586,11 +6617,18 @@ private:
         using detail::GraphPassKind;
         using detail::GraphResource;
         const Scene3D& scene = *frame_.scene;
-        const WGPUTextureFormat format = world_format(scene, frame_format_);
+        const bool post_upscale = point == EffectCallback::PostUpscale;
+        const bool post_tonemap = point == EffectCallback::PostTonemap;
+        const bool display_size = post_upscale || post_tonemap;
+        const std::uint32_t width = display_size ? frame_width_ : scene_width_;
+        const std::uint32_t height = display_size ? frame_height_ : scene_height_;
+        const WGPUTextureFormat format =
+            post_tonemap ? frame_format_ : world_format(scene, frame_format_);
+        const std::uint64_t texel_bytes = post_tonemap ? 4 : 8;
         detail::FrameGraph graph;
         const GraphResource world = graph.import("world");
         const detail::GraphShape shape =
-            color_shape(format, {.width = scene_width_, .height = scene_height_}, 8);
+            color_shape(format, {.width = width, .height = height}, texel_bytes);
         std::vector<GraphResource> screens(scene.effects.size(), world);
         for (std::size_t index = 0; index < scene.effects.size(); ++index) {
             if (scene.effects[index].callback == point) {
@@ -6599,11 +6637,20 @@ private:
         }
         std::vector<WGPUTextureView> bound(graph.resource_count(), nullptr);
         std::vector<WGPUTexture> textures;
-        bound.at(world) = world_view(scene);
+        WGPUTextureView target_view = world_view(scene);
         WGPUTexture world_texture =
             uses_fsr2(scene) ? fsr2_textures_.color.texture : forward_targets_.world.texture;
-        const bool normals = prepass_.normals.texture != nullptr && !mesh_draws_.empty() &&
-                             detail::effects_need_normals(scene);
+        if (post_tonemap) {
+            target_view = forward_targets_.ldr.view;
+            world_texture = forward_targets_.ldr.texture;
+        } else if (post_upscale) {
+            target_view = forward_targets_.world.view;
+            world_texture = forward_targets_.world.texture;
+        }
+        bound.at(world) = target_view;
+        const bool has_depth = detail::effect_point_has_depth(point);
+        const bool normals = has_depth && prepass_.normals.texture != nullptr &&
+                             !mesh_draws_.empty() && detail::effects_need_normals(scene);
         for (std::size_t index = 0; index < scene.effects.size(); ++index) {
             const CompositorEffect3D& effect = scene.effects[index];
             if (effect.callback != point) {
@@ -6614,14 +6661,13 @@ private:
                             .kind = GraphPassKind::Copy,
                             .reads = {world},
                             .writes = {screen}},
-                           [&, screen](const detail::GraphContext&) {
+                           [&, screen, width, height](const detail::GraphContext&) {
                                WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
                                from.texture = world_texture;
                                WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
                                to.texture = textures.at(screen);
-                               const WGPUExtent3D extent{.width = scene_width_,
-                                                         .height = scene_height_,
-                                                         .depthOrArrayLayers = 1};
+                               const WGPUExtent3D extent{
+                                   .width = width, .height = height, .depthOrArrayLayers = 1};
                                wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &extent);
                            });
             graph.add_pass(
@@ -10348,6 +10394,87 @@ private:
         }
     }
 
+    void prepare_forward_ldr(WGPUTextureFormat format, std::uint32_t width, std::uint32_t height) {
+        if (forward_targets_.ldr.texture != nullptr && forward_targets_.ldr_format == format &&
+            forward_targets_.ldr_width == width && forward_targets_.ldr_height == height) {
+            return;
+        }
+        if (forward_targets_.ldr.texture != nullptr) {
+            pending_textures_.push_back(std::exchange(forward_targets_.ldr, {}));
+        }
+        WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        info.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
+                     WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
+        info.size = {.width = width, .height = height, .depthOrArrayLayers = 1};
+        info.format = format;
+        WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
+        forward_targets_.ldr = GpuTexture{.texture = texture,
+                                          .view = wgpuTextureCreateView(texture, nullptr),
+                                          .filter = Filter::Nearest};
+        forward_targets_.ldr_format = format;
+        forward_targets_.ldr_width = width;
+        forward_targets_.ldr_height = height;
+    }
+
+    WGPURenderPipeline copy_pipeline_for(WGPUTextureFormat format) {
+        for (const auto& [made, pipeline] : copy_pipelines_) {
+            if (made == format) {
+                return pipeline;
+            }
+        }
+        static constexpr std::string_view kCopyVertex = R"wgsl(
+@vertex fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
+    let corner = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
+    return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+)wgsl";
+        static constexpr std::string_view kCopyFragment = R"wgsl(
+@group(0) @binding(0) var src: texture_2d<f32>;
+@fragment fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(src, vec2<i32>(pos.xy), 0);
+}
+)wgsl";
+        WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+        color.format = format;
+        WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+        fragment.module = module(kCopyFragmentModule, kCopyFragment);
+        fragment.entryPoint = text_view("fs_main");
+        fragment.targetCount = 1;
+        fragment.targets = &color;
+        WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        info.layout = pipeline_layouts_.at(kCopyLayout);
+        info.vertex.module = module(kCopyVertexModule, kCopyVertex);
+        info.vertex.entryPoint = text_view("vs_main");
+        info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+        info.primitive.cullMode = WGPUCullMode_None;
+        info.fragment = &fragment;
+        WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+        copy_pipelines_.emplace_back(format, pipeline);
+        return pipeline;
+    }
+
+    void encode_copy(WGPUCommandEncoder encoder, WGPUTextureView source, WGPUTextureView target,
+                     WGPUTextureFormat format) {
+        WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
+        entry.binding = 0;
+        entry.textureView = source;
+        WGPUBindGroup group = bind_group(copy_textures_layout_, std::span(&entry, 1));
+        WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        color.view = target;
+        color.loadOp = WGPULoadOp_Clear;
+        color.storeOp = WGPUStoreOp_Store;
+        WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        descriptor.colorAttachmentCount = 1;
+        descriptor.colorAttachments = &color;
+        WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+        wgpuRenderPassEncoderSetPipeline(pass, copy_pipeline_for(format));
+        wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, nullptr);
+        wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
+        wgpuBindGroupRelease(group);
+    }
+
     void release_forward_targets() {
         const auto release = [this](GpuTexture& texture) {
             if (texture.texture != nullptr) {
@@ -10355,6 +10482,9 @@ private:
             }
         };
         release(forward_targets_.world);
+        release(forward_targets_.ldr);
+        forward_targets_.ldr_width = 0;
+        forward_targets_.ldr_height = 0;
         transient_pool_.clear(
             [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
         for (GpuTexture& texture : forward_targets_.luminance) {
@@ -10471,8 +10601,11 @@ private:
         const auto view_of = [&](GraphResource resource) -> WGPUTextureView {
             return resource == kNoResource ? nullptr : bound.at(resource);
         };
+        const bool post_tonemap = !detail::effects_at(scene, EffectCallback::PostTonemap).empty() &&
+                                  forward_targets_.ldr.view != nullptr;
+        WGPUTextureView tonemap_view = post_tonemap ? forward_targets_.ldr.view : frame_view_;
         const GraphResource world = imported("world", forward_targets_.world.view);
-        const GraphResource frame = imported("frame", frame_view_);
+        const GraphResource frame = imported("frame", tonemap_view);
         std::array<GraphResource, kMaxGlowLevels> glow_levels{};
         glow_levels.fill(kNoResource);
         GraphResource scene_world = world;
@@ -10665,8 +10798,8 @@ private:
                             .kind = GraphPassKind::Render,
                             .reads = std::move(reads),
                             .writes = {frame}},
-                           [&, uniforms](const detail::GraphContext&) {
-                               add(frame_view_, frame_format_, uniforms, view_of(scene_world),
+                           [&, uniforms, tonemap_view](const detail::GraphContext&) {
+                               add(tonemap_view, frame_format_, uniforms, view_of(scene_world),
                                    post.glow, lut, view_of(brightness));
                            });
         }
@@ -10829,7 +10962,10 @@ private:
             descriptor.colorAttachments = &color;
             return wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
         };
-        if (mesh_draws_.empty() && !sky_draws(*frame_.scene)) {
+        if (mesh_draws_.empty() && !sky_draws(*frame_.scene) &&
+            !(frame_.scene->method == RenderMethod::ForwardPlus &&
+              (detail::uses_effects(*frame_.scene) || detail::uses_dof(frame_.scene->post) ||
+               detail::uses_fsr2(*frame_.scene)))) {
             WGPURenderPassEncoder pass = begin(world_view(*frame_.scene), WGPULoadOp_Clear);
             wgpuRenderPassEncoderEnd(pass);
             wgpuRenderPassEncoderRelease(pass);
@@ -11161,6 +11297,8 @@ private:
     static constexpr std::size_t kYuvMipVertexModule = kYuvFragmentModule + 1;
     static constexpr std::size_t kYuvMipFragmentModule = kYuvMipVertexModule + 1;
     static constexpr std::size_t kShadowInstancedVertexModule = kYuvMipFragmentModule + 1;
+    static constexpr std::size_t kCopyVertexModule = kShadowInstancedVertexModule + 1;
+    static constexpr std::size_t kCopyFragmentModule = kCopyVertexModule + 1;
     static constexpr std::size_t kSpriteLayout = 0;
     static constexpr std::size_t kMaterialLayout = 1;
     static constexpr std::size_t kProcessLayout = 2;
@@ -11203,6 +11341,7 @@ private:
     static constexpr std::size_t kClusterCullLayout = kMeshBlendIdLayout + 1;
     static constexpr std::size_t kHzbLayout = kClusterCullLayout + 1;
     static constexpr std::size_t kShadowInstancedLayout = kHzbLayout + 1;
+    static constexpr std::size_t kCopyLayout = kShadowInstancedLayout + 1;
 
     WGPUInstance instance_;
     WGPUDevice device_;
@@ -11229,7 +11368,7 @@ private:
     }
 
     std::array<bool, 6> sampled_{true, false, false, true, true, false};
-    std::array<WGPUShaderModule, kShadowInstancedVertexModule + 1> modules_{};
+    std::array<WGPUShaderModule, kCopyFragmentModule + 1> modules_{};
     std::vector<Pipeline> pipelines_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;
     std::vector<ShaderId> retired_shaders_;
@@ -11477,7 +11616,8 @@ private:
     WGPUBindGroupLayout hzb_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout compositor_textures_layout_ = nullptr;
     WGPUBindGroupLayout compositor_uniforms_layout_ = nullptr;
-    std::array<WGPUPipelineLayout, kShadowInstancedLayout + 1> pipeline_layouts_{};
+    WGPUBindGroupLayout copy_textures_layout_ = nullptr;
+    std::array<WGPUPipelineLayout, kCopyLayout + 1> pipeline_layouts_{};
     mutable std::map<SamplerKey, WGPUSampler> samplers_;
     GpuTexture white_;
     std::unordered_map<TextureId, Texture> textures_;
@@ -11577,6 +11717,7 @@ private:
         WGPURenderPipeline pipeline = nullptr;
     };
     std::vector<EffectPipeline> effect_pipelines_;
+    std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> copy_pipelines_;
     std::vector<std::uint32_t> effect_uniforms_at_;
     std::unordered_map<TextureBindings, WGPUBindGroup, BindingsHash> game_shadow_groups_;
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> post_pipelines_;

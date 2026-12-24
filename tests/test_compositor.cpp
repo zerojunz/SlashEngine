@@ -420,6 +420,23 @@ TEST_CASE("pipeline files are checked and read") {
     CHECK(twice.path == "/effects/1/name");
     CHECK(twice.message == "another effect is named \"a\"");
     CHECK(scene3d::effect_callback_name(EffectCallback::PreTransparent) == "pre_transparent");
+    CHECK(scene3d::effect_callback_name(EffectCallback::PostUpscale) == "post_upscale");
+    CHECK(scene3d::effect_callback_name(EffectCallback::PostTonemap) == "post_tonemap");
+    CHECK(scene3d::effect_callback_named("post_upscale") == EffectCallback::PostUpscale);
+    CHECK(scene3d::effect_callback_named("post_tonemap") == EffectCallback::PostTonemap);
+    const json::Value later = parse(R"({
+        "effects": [
+            {"name": "after_scale", "material": "fx/scale.material.json",
+             "effect_callback_type": "post_upscale"},
+            {"name": "after_tone", "material": "fx/tone.material.json",
+             "effect_callback_type": "post_tonemap"}
+        ]})");
+    CHECK(scene3d::validate_pipeline(later).empty());
+    auto later_file = scene3d::parse_pipeline(later);
+    REQUIRE(later_file.ok());
+    REQUIRE(later_file.value().effects.size() == 2);
+    CHECK(later_file.value().effects[0].callback == EffectCallback::PostUpscale);
+    CHECK(later_file.value().effects[1].callback == EffectCallback::PostTonemap);
     CHECK(scene3d::is_pipeline_path("render/look.pipeline.json"));
 }
 
@@ -1180,4 +1197,197 @@ TEST_CASE("volumetric fog over the sky draws between post_opaque and post_sky") 
         CHECK(differences(hw[1], sw[1]).first <= 12);
         CHECK(differences(hw[2], sw[2]).first <= 12);
     }
+}
+
+TEST_CASE("post_upscale and post_tonemap run at display size with fallback depth and normals") {
+    const render::ShaderSource hdr_probe{.path = "shaders/hdr_probe.hlsl",
+                                         .code = R"(void fragment() {
+    float d = depth_texture(SCREEN_UV);
+    float4 nr = normal_roughness_texture(SCREEN_UV);
+    bool flat_normal = abs(nr.x) < 0.01 && abs(nr.y) < 0.01 && nr.z > 0.99 && nr.w > 0.99;
+    if (d != 0.0 || !flat_normal) {
+        COLOR.rgb = float3(1.0, 0.0, 0.0);
+    } else if (COLOR.r > 1.0) {
+        COLOR.rgb = float3(0.0, 0.75, 0.0);
+    } else {
+        COLOR.rgb = float3(0.0, 0.0, 0.75);
+    }
+}
+)",
+                                         .type = render::ShaderType::Compositor,
+                                         .params = {}};
+    const render::ShaderSource display_coords{.path = "shaders/display_coords.hlsl",
+                                              .code = R"(void fragment() {
+    float d = depth_texture(SCREEN_UV);
+    float scale_check = 0.5 * (1.0 / 64.0) / SCREEN_PIXEL_SIZE.x;
+    COLOR.rgb = float3(saturate(scale_check), SCREEN_UV.x, d);
+}
+)",
+                                              .type = render::ShaderType::Compositor,
+                                              .params = {}};
+    const render::ShaderSource add_tint{.path = "shaders/add_tint.hlsl",
+                                        .code = R"(void fragment() {
+    COLOR.rgb = saturate(COLOR.rgb + amount.rgb);
+}
+)",
+                                        .type = render::ShaderType::Compositor,
+                                        .params = {{.name = "amount", .components = 4, .slot = 0}}};
+    const render::ShaderSource half_discard{.path = "shaders/half_discard.hlsl",
+                                            .code = R"(void fragment() {
+    if (SCREEN_UV.x < 0.5) {
+        discard;
+    }
+    COLOR.rgb = float3(1.0 - COLOR.r, COLOR.g, COLOR.b);
+}
+)",
+                                            .type = render::ShaderType::Compositor,
+                                            .params = {}};
+
+    const auto hdr_scene = [](bool use_fsr2, bool include_sky = true) {
+        render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+        scene.post.tonemapper = render::Tonemapper::Reinhard;
+        if (include_sky) {
+            scene.sky.kind = render::SkyKind::Color;
+            scene.sky.color = {2.0F, 0.0F, 0.0F};
+        }
+        if (use_fsr2) {
+            scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .sharpness = 0.0F};
+        }
+        return scene;
+    };
+
+    const auto run_suite = [&](render::RenderDevice& device) {
+        auto probe = device.create_shader(compiled(hdr_probe));
+        auto coords = device.create_shader(compiled(display_coords));
+        auto tint_shader = device.create_shader(compiled(add_tint));
+        auto discard_shader = device.create_shader(compiled(half_discard));
+        REQUIRE_MESSAGE(probe.ok(), (probe.ok() ? "" : probe.error().message));
+        REQUIRE_MESSAGE(coords.ok(), (coords.ok() ? "" : coords.error().message));
+        REQUIRE_MESSAGE(tint_shader.ok(), (tint_shader.ok() ? "" : tint_shader.error().message));
+        REQUIRE_MESSAGE(discard_shader.ok(),
+                        (discard_shader.ok() ? "" : discard_shader.error().message));
+
+        std::vector<std::pair<std::string, render::Image>> out;
+
+        render::Scene3D at_upscale = hdr_scene(false);
+        at_upscale.effects = {{.shader = probe.value(),
+                               .callback = EffectCallback::PostUpscale,
+                               .normal_roughness = true}};
+        out.emplace_back("post_upscale hdr", draw(device, at_upscale));
+
+        render::Scene3D at_tonemap = hdr_scene(false);
+        at_tonemap.effects = {{.shader = probe.value(),
+                               .callback = EffectCallback::PostTonemap,
+                               .normal_roughness = true}};
+        out.emplace_back("post_tonemap ldr", draw(device, at_tonemap));
+
+        render::Scene3D fsr2_upscale = hdr_scene(true);
+        fsr2_upscale.effects = {
+            {.shader = coords.value(), .callback = EffectCallback::PostUpscale}};
+        out.emplace_back("post_upscale fsr2 display coords", draw(device, fsr2_upscale));
+
+        render::CompositorEffect3D pre_add{.shader = tint_shader.value(),
+                                           .callback = EffectCallback::PostTransparent};
+        pre_add.constants[0] = {0.1F, 0.0F, 0.0F, 0.0F};
+        render::CompositorEffect3D up_add1{.shader = tint_shader.value(),
+                                           .callback = EffectCallback::PostUpscale};
+        up_add1.constants[0] = {0.0F, 0.1F, 0.0F, 0.0F};
+        render::CompositorEffect3D up_add2{.shader = tint_shader.value(),
+                                           .callback = EffectCallback::PostUpscale};
+        up_add2.constants[0] = {0.0F, 0.0F, 0.1F, 0.0F};
+        render::CompositorEffect3D tm_add1{.shader = tint_shader.value(),
+                                           .callback = EffectCallback::PostTonemap};
+        tm_add1.constants[0] = {0.05F, 0.0F, 0.0F, 0.0F};
+        const render::CompositorEffect3D tm_add2{.shader = discard_shader.value(),
+                                                 .callback = EffectCallback::PostTonemap};
+        render::Scene3D chained = hdr_scene(false);
+        chained.effects = {pre_add, up_add1, up_add2, tm_add1, tm_add2};
+        out.emplace_back("chained with discard", draw(device, chained));
+
+        render::Scene3D empty_world = hdr_scene(false, false);
+        render::CompositorEffect3D empty_pre{.shader = tint_shader.value(),
+                                             .callback = EffectCallback::PostOpaque};
+        empty_pre.constants[0] = {0.0F, 0.4F, 0.0F, 0.0F};
+        render::CompositorEffect3D empty_up{.shader = tint_shader.value(),
+                                            .callback = EffectCallback::PostUpscale};
+        empty_up.constants[0] = {0.2F, 0.0F, 0.0F, 0.0F};
+        render::CompositorEffect3D empty_tm{.shader = tint_shader.value(),
+                                            .callback = EffectCallback::PostTonemap};
+        empty_tm.constants[0] = {0.0F, 0.0F, 0.2F, 0.0F};
+        empty_world.effects = {empty_pre, empty_up, empty_tm};
+        out.emplace_back("empty world chained", draw(device, empty_world, false));
+
+        render::Scene3D empty_fsr2 = hdr_scene(true, false);
+        empty_fsr2.effects = {{.shader = coords.value(), .callback = EffectCallback::PostUpscale},
+                              empty_tm};
+        out.emplace_back("empty world fsr2", draw(device, empty_fsr2, false));
+
+        device.destroy_shader(probe.value());
+        device.destroy_shader(coords.value());
+        device.destroy_shader(tint_shader.value());
+        device.destroy_shader(discard_shader.value());
+        return out;
+    };
+
+    const auto software = render::create_software_device();
+    const auto sw = run_suite(*software);
+    CHECK(pixel(sw[0].second, 2, 2)[1] > pixel(sw[0].second, 2, 2)[2] + 150);
+    CHECK(pixel(sw[0].second, 2, 2)[0] < 10);
+    CHECK(pixel(sw[1].second, 2, 2)[2] > pixel(sw[1].second, 2, 2)[1] + 150);
+    CHECK(pixel(sw[1].second, 2, 2)[0] < 10);
+    CHECK(std::abs(pixel(sw[2].second, 32, 32)[0] - 188) <= 4);
+    CHECK(pixel(sw[2].second, 32, 32)[2] == 0);
+    CHECK(pixel(sw[3].second, 10, 10)[0] != pixel(sw[3].second, 54, 10)[0]);
+    CHECK(pixel(sw[4].second, 32, 32)[1] > 100);
+    CHECK(pixel(sw[4].second, 32, 32)[2] > pixel(sw[4].second, 32, 32)[0]);
+
+    for (auto& device : slash::test::hardware_devices()) {
+        if (device->backend() == render::Backend::OpenGl ||
+            device->backend() == render::Backend::OpenGlEs) {
+            continue;
+        }
+        CAPTURE(render::backend_name(device->backend()));
+        const auto hw = run_suite(*device);
+        for (std::size_t i = 0; i < sw.size(); ++i) {
+            CAPTURE(sw[i].first);
+            const auto [count, first] = differences(hw[i].second, sw[i].second);
+            CAPTURE(first);
+            CHECK(count <= 12);
+        }
+    }
+}
+
+TEST_CASE("post_upscale and post_tonemap run through pipeline files") {
+    Scene scene;
+    scene.files["shaders/add.hlsl"] = R"(void fragment() {
+    COLOR.rgb = saturate(COLOR.rgb + amount.rgb);
+}
+)";
+    scene.files["fx/add.material.json"] = R"({"format": 1,
+        "params": {"amount": {"type": "color", "value": [0.0, 0.0, 0.0]}},
+        "shader": "shaders/add.hlsl", "shader_type": "compositor"})";
+    scene.files["look.pipeline.json"] = R"({
+        "effects": [
+            {"name": "up", "material": "fx/add.material.json",
+             "effect_callback_type": "post_upscale",
+             "material_params": {"amount": [0.0, 0.5, 0.0]}},
+            {"name": "tm", "material": "fx/add.material.json",
+             "effect_callback_type": "post_tonemap",
+             "material_params": {"amount": [0.0, 0.0, 0.5]}}
+        ]
+    })";
+    scene.create("camera",
+                 R"({"Transform3D": {"position": [0, 0, 3]},
+                     "Camera3D": {"compositor": "look.pipeline.json"}})");
+    scene.create("env", R"({"Environment3D": {"background_mode": "color",
+                                              "background_color": [0, 0, 0, 1]}})");
+    auto captured = canvas::capture(scene.world, scene.assets, {.scale = 0.125F});
+    REQUIRE_MESSAGE(captured.ok(), (captured.ok() ? "" : captured.error().message));
+    const std::array<int, 3> center =
+        pixel(captured.value().image, captured.value().image.width / 2,
+              captured.value().image.height / 2);
+    CHECK(center[1] > 100);
+    CHECK(center[2] >= 50);
+    CHECK(center[2] <= 60);
+    CHECK(center[1] > center[2] + 50);
 }

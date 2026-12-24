@@ -800,6 +800,15 @@ within a point. In the clustered renderer, `pre_opaque` runs before the opaque m
 the sky (and volumetric fog over the sky) then draws between `post_opaque` and `post_sky` with
 depth comparison `EQUAL` against reversed-Z far depth `0`, so `post_opaque` sees the opaque meshes
 over the clear color while `post_sky` and `pre_transparent` see both the opaque meshes and the sky.
+`post_transparent` runs after the blended meshes and before TAA and FSR2/FSR3 upscaling.
+`post_upscale` runs after upscaling at display resolution in linear HDR (`RGBA16F`) before depth of
+field, motion blur, auto exposure, glow and tonemapping, and `post_tonemap` runs after tonemapping
+at display resolution in the frame's LDR target format before 2D canvas drawing. Neither
+`post_upscale` nor `post_tonemap` has display-resolution depth or normals: `depth_texture()`
+returns `0.0` and `normal_roughness_texture()` returns `(0, 0, 1, 1)` (even when
+`needs_normal_roughness` is set, and the prepass is not run for them). `post_tonemap` renders
+tonemapping into an offscreen target of the frame's format, runs the effects there, and blits the
+result into the frame target so swapchain surfaces need only render-attachment usage.
 `code` names a C++ callback the game registers with
 `scene3d::add_compositor_code`, run before each frame's effect to change it. `Renderer::load_pipeline`
 loads the file and `Renderer::add_effects` loads the materials through the `ShaderMaterialSource`; each device draws the effects

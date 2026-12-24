@@ -1201,6 +1201,8 @@ public:
                 world = upscale_fsr2(scene, *fsr2_state, fsr2_camera, world, depth, velocity,
                                      target.width, target.height);
             }
+            run_effects(scene, {.bytes = nullptr, .hdr = &world}, EffectCallback::PostUpscale, {},
+                        {});
             if (detail::uses_dof(scene.post)) {
                 world =
                     depth_of_field(scene, world, depth,
@@ -1211,6 +1213,7 @@ public:
                                     fsr2 ? detail::PostSize{size[0], size[1]} : detail::PostSize{});
             }
             forward_post(scene.post, world, target);
+            run_tonemap_effects(scene, target);
         } else if (frame_.scene && detail::post_processes(frame_.scene->post)) {
             Image world = target;
             draw_sky(*frame_.scene, {.bytes = &world, .hdr = nullptr});
@@ -2434,6 +2437,7 @@ private:
                 }
             }
         }
+        const bool has_depth = detail::effect_point_has_depth(point);
         for (const CompositorEffect3D* effect : effects) {
             SoftwareShader* shader = find_shader(effect->shader);
             if (shader == nullptr) {
@@ -2442,9 +2446,10 @@ private:
             for (std::size_t at = 0; at < pixels; ++at) {
                 screen[at] = target.load(at);
             }
-            const bool read_normals = effect->normal_roughness && !normal_roughness.empty();
+            const bool read_normals =
+                has_depth && effect->normal_roughness && !normal_roughness.empty();
             const CompositorUniforms uniforms = detail::compositor_uniforms(
-                scene, *effect, target.width(), target.height(), read_normals);
+                scene, *effect, target.width(), target.height(), read_normals, has_depth);
             std::array<Bound, kCompositorTextures> params;
             for (std::size_t slot = 0; slot < params.size(); ++slot) {
                 params.at(slot) = bound(effect->textures.at(slot), false);
@@ -2454,7 +2459,7 @@ private:
                 {.width = target.width(),
                  .height = target.height(),
                  .color = screen,
-                 .depth = depth,
+                 .depth = has_depth ? depth : std::span<const float>{},
                  .normal_roughness = read_normals
                                          ? std::span<const std::array<float, 4>>(normal_roughness)
                                          : std::span<const std::array<float, 4>>()},
@@ -2464,6 +2469,53 @@ private:
                 out);
             for (std::size_t at = 0; at < pixels; ++at) {
                 target.store(at, out[at]);
+            }
+        }
+    }
+
+    void run_tonemap_effects(const Scene3D& scene, Image& target) {
+        const std::vector<const CompositorEffect3D*> effects =
+            detail::effects_at(scene, EffectCallback::PostTonemap);
+        if (effects.empty()) {
+            return;
+        }
+        const std::size_t pixels = std::size_t{target.width} * target.height;
+        std::vector<std::array<float, 4>> screen(pixels);
+        std::vector<std::array<float, 4>> out(pixels);
+        for (const CompositorEffect3D* effect : effects) {
+            SoftwareShader* shader = find_shader(effect->shader);
+            if (shader == nullptr) {
+                continue;
+            }
+            for (std::size_t at = 0; at < pixels; ++at) {
+                const std::size_t off = at * 4;
+                for (std::size_t c = 0; c < 4; ++c) {
+                    screen[at].at(c) = static_cast<float>(target.pixels[off + c]) / 255.0F;
+                }
+            }
+            const CompositorUniforms uniforms = detail::compositor_uniforms(
+                scene, *effect, target.width, target.height, false, false);
+            std::array<Bound, kCompositorTextures> params;
+            for (std::size_t slot = 0; slot < params.size(); ++slot) {
+                params.at(slot) = bound(effect->textures.at(slot), false);
+            }
+            detail::run_compositor(
+                shader->fragment, uniforms,
+                {.width = target.width,
+                 .height = target.height,
+                 .color = screen,
+                 .depth = {},
+                 .normal_roughness = {}},
+                [&](std::uint32_t slot, float u, float v) {
+                    return params.at(std::min<std::size_t>(slot, params.size() - 1)).sample(u, v);
+                },
+                out);
+            for (std::size_t at = 0; at < pixels; ++at) {
+                const std::size_t off = at * 4;
+                for (std::size_t c = 0; c < 4; ++c) {
+                    target.pixels[off + c] = static_cast<std::uint8_t>(
+                        std::lround(std::clamp(out[at].at(c), 0.0F, 1.0F) * 255.0F));
+                }
             }
         }
     }
