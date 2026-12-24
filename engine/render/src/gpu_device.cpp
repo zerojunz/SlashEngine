@@ -2223,6 +2223,9 @@ public:
             if (it->second.previous != nullptr) {
                 pending_buffers_.push_back(it->second.previous);
             }
+            if (it->second.spare != nullptr) {
+                pending_buffers_.push_back(it->second.spare);
+            }
         } else {
             release_mesh(it->second);
         }
@@ -4130,9 +4133,11 @@ private:
         std::vector<IndexRange> ranges{}; // NOLINT(readability-redundant-member-init)
         Bounds bounds;
         SDL_GPUBuffer* previous = nullptr;
+        SDL_GPUBuffer* spare = nullptr;
         bool moved = false;
         bool storage = false;
         bool previous_storage = false;
+        bool spare_storage = false;
         std::uint64_t version = 0;
         std::uint32_t index_capacity = 0;
     };
@@ -4154,11 +4159,13 @@ private:
     struct PreparedMeshWrite {
         SDL_GPUBuffer* target = nullptr;
         SDL_GPUBuffer* created_previous = nullptr;
+        SDL_GPUBuffer* created_spare = nullptr;
         SDL_GPUBuffer* replaced_target = nullptr;
         std::uint32_t bytes = 0;
         bool created_previous_storage = false;
-        bool replaced_target_storage = false;
-        bool swaps = false;
+        bool created_spare_storage = false;
+        bool swaps_previous = false;
+        bool swaps_spare = false;
         bool copy_pass = false;
     };
 
@@ -4720,10 +4727,9 @@ private:
         PreparedMeshWrite write;
         write.bytes = static_cast<std::uint32_t>(found.vertex_count * sizeof(Vertex3D));
         write.copy_pass = copy_pass;
-        bool target_storage = found.storage;
-        write.target = found.vertices;
+        bool target_storage = false;
         if (!found.moved) {
-            write.swaps = true;
+            write.swaps_previous = true;
             if (found.previous == nullptr) {
                 write.created_previous_storage = !copy_pass;
                 write.created_previous = make_mesh_vertices(write.bytes, !copy_pass);
@@ -4736,15 +4742,27 @@ private:
                 write.target = found.previous;
                 target_storage = found.previous_storage;
             }
+        } else {
+            write.swaps_spare = true;
+            if (found.spare == nullptr) {
+                write.created_spare_storage = !copy_pass;
+                write.created_spare = make_mesh_vertices(write.bytes, !copy_pass);
+                if (write.created_spare == nullptr) {
+                    return sdl_error("making room for a mesh's vertices failed");
+                }
+                write.target = write.created_spare;
+                target_storage = write.created_spare_storage;
+            } else {
+                write.target = found.spare;
+                target_storage = found.spare_storage;
+            }
         }
-        if (found.moved || (!copy_pass && !target_storage)) {
-            const bool storage_write = !copy_pass;
-            write.replaced_target = make_mesh_vertices(write.bytes, storage_write);
+        if (!copy_pass && !target_storage) {
+            write.replaced_target = make_mesh_vertices(write.bytes, true);
             if (write.replaced_target == nullptr) {
                 release_prepared_write(write);
                 return sdl_error("making room for a mesh's vertices failed");
             }
-            write.replaced_target_storage = storage_write;
             write.target = write.replaced_target;
         }
         return write;
@@ -4755,6 +4773,10 @@ private:
             SDL_ReleaseGPUBuffer(device_, write.created_previous);
             write.created_previous = nullptr;
         }
+        if (write.created_spare != nullptr) {
+            SDL_ReleaseGPUBuffer(device_, write.created_spare);
+            write.created_spare = nullptr;
+        }
         if (write.replaced_target != nullptr) {
             SDL_ReleaseGPUBuffer(device_, write.replaced_target);
             write.replaced_target = nullptr;
@@ -4762,7 +4784,7 @@ private:
     }
 
     void commit_mesh_write(Mesh& found, const PreparedMeshWrite& write) {
-        if (write.swaps) {
+        if (write.swaps_previous) {
             if (write.created_previous != nullptr) {
                 found.previous = write.created_previous;
                 found.previous_storage = write.created_previous_storage;
@@ -4770,11 +4792,18 @@ private:
             std::swap(found.vertices, found.previous);
             std::swap(found.storage, found.previous_storage);
             found.moved = true;
+        } else if (write.swaps_spare) {
+            if (write.created_spare != nullptr) {
+                found.spare = write.created_spare;
+                found.spare_storage = write.created_spare_storage;
+            }
+            std::swap(found.vertices, found.spare);
+            std::swap(found.storage, found.spare_storage);
         }
         if (write.replaced_target != nullptr) {
             SDL_ReleaseGPUBuffer(device_, found.vertices);
             found.vertices = write.replaced_target;
-            found.storage = write.replaced_target_storage;
+            found.storage = true;
         }
         found.version = ++mesh_versions_;
     }
@@ -5105,7 +5134,7 @@ private:
     }
 
     void release_mesh(const Mesh& mesh) {
-        for (SDL_GPUBuffer* buffer : {mesh.vertices, mesh.indices, mesh.previous}) {
+        for (SDL_GPUBuffer* buffer : {mesh.vertices, mesh.indices, mesh.previous, mesh.spare}) {
             if (buffer != nullptr) {
                 SDL_ReleaseGPUBuffer(device_, buffer);
             }
