@@ -92,6 +92,7 @@ struct ClusterCullParams {
 struct ClusterGeometry {
     std::vector<render::Vertex3D> vertices;
     std::vector<std::uint32_t> indices;
+    std::vector<std::uint32_t> bases;
 };
 
 [[nodiscard]] ClusterGeometry cluster_geometry(const ClusterHierarchy& hierarchy,

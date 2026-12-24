@@ -969,23 +969,29 @@ cluster groups with meshoptimizer's cluster LOD builder (`demo/clusterlod.h`, co
 only the regular simplifier and dropping triangles folded over their twins; `select_clusters`
 cuts it for a `ClusterView` by its groups' projected errors, so a cut covers the surface once
 with no cracks. `Model3D.virtualized` has `scene3d::Renderer` cut each such surface for the
-camera in `pick_lods` (`cut_clusters`; probes draw the last cut) and draw the cut as a mesh of
-its own, made once, with `update_mesh_indices` replacing its indices when the clusters change;
-`frame.capture` counts them as `clusters`. The
-camera's draw then leaves out the clusters out of view, facing away (`Cluster::cone`, from
-`meshopt_computeClusterBounds`) or occluded (`cluster_culled`, `cull_clusters`), drawing the rest
-as a second mesh and the whole cut into shadow maps (`Draw::shadow_mesh`), except where rays,
-SDFGI or path tracing need every cluster (`set_cluster_culling`); `culled` counts them. With
-project.json's `rendering.virtual_geometry.streaming_pool_kb`, each surface's hierarchy is a
-compressed `SLCP` v2 page file (`write_cluster_pages(hierarchy, vertices)`,
-`slash/scene3d/cluster_streaming.hpp`, lossless meshoptimizer vertex and index codecs with
-per-cluster local vertices; v1 index-only files remain readable) whose groups' pages a
-`ClusterStreamer` loads as cuts ask for them, coarser groups first, and drops least recently used
-for room (freeing both vertices and indices, tracking decoded `resident_bytes` and
-`compressed_bytes`, and dropping the full-surface vertex buffer in `scene3d::Renderer` once opened);
-`select` cuts from what is loaded, counting missing groups as fine enough, so cuts stay
-crack-free (`cluster_geometry` assembles paged cuts, and `stream_clusters` updates them after the
-camera's cuts; `pages`, `pending_pages`).
+camera in `pick_lods` (`cut_clusters`; probes draw the last cut, or the initial coarse cut for a
+cold-start streaming surface). On the non-streaming CPU cut path, the cut is drawn as a mesh of its
+own, made once, with `update_mesh_indices` replacing its indices when the clusters change;
+`frame.capture` counts them as `clusters`. The camera's draw then leaves out the clusters out of
+view, facing away (`Cluster::cone`, from `meshopt_computeClusterBounds`) or occluded
+(`cluster_culled`, `cull_clusters`), drawing the rest as a second mesh and the whole cut into shadow
+maps (`Draw::shadow_mesh`), except where rays, SDFGI or path tracing need every cluster
+(`set_cluster_culling`); `culled` counts them. With project.json's
+`rendering.virtual_geometry.streaming_pool_kb`, each surface's hierarchy is a compressed `SLCP` v2
+page file (`write_cluster_pages(hierarchy, vertices)`, `slash/scene3d/cluster_streaming.hpp`,
+lossless meshoptimizer vertex and index codecs with per-cluster local vertices; v1 index-only files
+remain readable) whose groups' pages a `ClusterStreamer` loads as cuts ask for them, coarser groups
+first, and drops least recently used for room or when a nonzero pool shrinks (freeing both vertices
+and indices, tracking decoded `resident_bytes` and `compressed_bytes`, skipping the eager
+full-surface device mesh upload in `scene3d::Renderer` for eligible streaming surfaces, and dropping
+`Clustered::vertices` once opened). `select` cuts from what is loaded, counting missing groups as
+fine enough, so cuts stay crack-free. On cut changes, `cluster_geometry` assembles the paged cut's
+compact vertices, rebased indices, and per-cluster bases to replace the cut mesh (empty cuts destroy
+the mesh, and failed replacements draw the previously committed full cut directly without reading
+evicted pages); visibility-only pans within an unchanged cut reuse the cut's vertex buffer and call
+`update_mesh_indices`. `cluster_indices` concatenates local indices without rebasing for
+non-streaming and v1 hierarchies, and `stream_clusters` updates page pools after the camera's cuts
+(`pages`, `pending_pages`).
 `examples/cluster-streaming` streams a moon in. `examples/virtualized-geometry` cuts moons near
 and far.
 

@@ -98,13 +98,20 @@ their [LODs](scene-format.md#mesh-lods):
   `RenderDevice::draw_cluster_mesh` calls on `GpuDevice` and `WebGpuDevice` reject frames with
   SDFGI, ray-traced effects, or path tracing enabled (`ErrorCode::InvalidArgument`) before
   recording any job.
-- On the CPU cut path, the cut's mesh is made on the device once, with all the surface's vertices;
-  when the clusters chosen change, only its indices are replaced
+- On the non-streaming CPU cut path, the cut's mesh is made on the device once, with all the
+  surface's vertices; when the clusters chosen change, only its indices are replaced
   (`RenderDevice::update_mesh_indices`), and the device grows its index buffer if the cut has more
-  triangles than any before. A cut with no triangles draws nothing and keeps its mesh. Shadow maps
-  draw the camera's cut, and reflection probes draw the last one (on the GPU path, reflection
-  probes re-issue the last draw's view with culling disabled, or materialize that cut on the CPU
-  when the capture requires ray/SDFGI/path buffers).
+  triangles than any before. A cut with no triangles draws nothing and keeps its mesh. On the
+  streaming v2 paged-vertex path, each cut change replaces the cut's device mesh via
+  `cluster_geometry` (with no full-surface mesh uploaded to the device or kept in RAM when only
+  streaming instances use the surface), empty cuts destroy their cut meshes and hide the draw,
+  and visibility-only camera pans within an unchanged cut reuse the cut's vertex buffer and call
+  `update_mesh_indices` (while a failed cut replacement draws the previously committed full cut
+  directly so evicted groups never cause holes). Shadow maps draw the camera's cut, and
+  reflection probes draw the last one (on the GPU path, reflection probes re-issue the last draw's
+  view with culling disabled, or materialize that cut on the CPU when the capture requires
+  ray/SDFGI/path buffers; on a cold-start streaming frame 1 before the camera cut runs, a probe
+  materializes the initial coarse paged cut).
 - The camera's own draw then leaves out the clusters of the cut it can't see (see
   [Culling](#culling)).
 - An orthogonal camera draws the surface's own triangles (selecting depth-0 clusters by passing
@@ -142,13 +149,15 @@ a cut that it can't see:
 
 Culling never changes what the frame shows. On the CPU cut path, a cut with culled clusters draws
 its visible clusters as a second mesh, made once and with its indices replaced only when they
-change, and its whole cut into shadow maps only. On the GPU path, indirect draw argument slices
-are recomputed each frame. A cut whose every cluster is culled draws only into shadow maps, or not
-at all when it casts no shadow. Draws that cast from both sides (`cast_shadow` `"double_sided"`),
-shadow-only draws, and draws with custom spatial shaders keep their whole cut because custom vertex
-programs can displace undeformed bounds. Clusters are not culled when the frame needs them from
-elsewhere: path-traced frames, frames with [ray-traced](project-format.md#ray-tracing) effects, and
-frames with SDFGI. An orthogonal camera does not cull them either.
+change (on non-streaming CPU cuts it reuses the surface's vertex buffer; on streaming v2 paged cuts
+it reuses the current cut's vertex buffer and replaces only indices via `update_mesh_indices`), and
+its whole cut into shadow maps only. On the GPU path, indirect draw argument slices are recomputed
+each frame. A cut whose every cluster is culled draws only into shadow maps, or not at all when it
+casts no shadow. Draws that cast from both sides (`cast_shadow` `"double_sided"`), shadow-only
+draws, and draws with custom spatial shaders keep their whole cut because custom vertex programs can
+displace undeformed bounds. Clusters are not culled when the frame needs them from elsewhere:
+path-traced frames, frames with [ray-traced](project-format.md#ray-tracing) effects, and frames with
+SDFGI. An orthogonal camera does not cull them either.
 
 In C++, `cluster_culled(cluster, view, culling)` tests one cluster against a `ClusterCulling`
 (the planes in the surface's space, and whether back faces cull), and `Cluster::cone` holds the
@@ -174,12 +183,19 @@ turns it on with `streaming_pool_kb`, the kilobytes each surface may keep, and
   == false`), rejecting invalid versions, truncated headers/indexes/pages, overflows, overlapping
   offsets, duplicate or missing cluster membership, invalid links, inconsistent sizes, decode
   errors, and any decoded index `>= vertex_count`. The index stays loaded; pages load and drop.
-- **Vertex paging.** When streaming is enabled in `scene3d::Renderer`, the surface encodes v2
-  pages and drops its full-surface vertex array once `ClusterStreamer::open` succeeds. On cut
-  changes, only the resident cut's vertices and remapped local indices are assembled into the
-  device mesh (`cluster_geometry`); on visibility-only changes within an unchanged cut, the
-  renderer reuses the cut's vertex buffer and calls `update_mesh_indices` for the visible slice.
-  Evicting a page frees both `Cluster::vertices` and `Cluster::indices` via `.swap(...)`.
+- **Vertex paging.** When streaming is enabled in `scene3d::Renderer`, eligible undeformed,
+  non-lightmapped virtualized surfaces skip the eager full-surface device mesh upload (`kept_mesh`),
+  encode v2 pages, and drop the full-surface CPU vertex array in `Clustered::vertices` once
+  `ClusterStreamer::open` succeeds (if an ordinary or non-streaming instance shares the same model,
+  `shared_` is retained while needed and released once unused). On cut changes, only the resident
+  cut's vertices and rebased local indices are assembled via `cluster_geometry` (which returns the
+  compact vertex buffer, rebased indices, and per-cluster vertex bases) and uploaded as the cut's
+  device mesh. The first visible slice for a cold-start streaming surface is created directly from
+  those decoded resident pages (and if replacing an existing cut mesh fails, the previously
+  committed full cut is drawn directly without reconstructing visible indices from potentially
+  evicted hierarchy pages). On visibility-only changes within an unchanged cut, the renderer reuses
+  the cut's vertex buffer and calls `update_mesh_indices` for the visible slice. Evicting a page
+  frees both `Cluster::vertices` and `Cluster::indices` via `.swap(...)`.
 - **Cuts from what is loaded.** A view's cut counts a group whose page isn't loaded as fine
   enough, so the coarser clusters made from it are drawn in its place. A group loads only after
   the groups its clusters were simplified into, and drops only when no finer group that needs it
@@ -190,9 +206,11 @@ turns it on with `streaming_pool_kb`, the kilobytes each surface may keep, and
   `max_page_loads_per_frame` of them, coarser groups first; the next frame's cut draws them.
 - **The pool.** A page that doesn't fit drops the page no cut used for longest, the finest first
   among those, freeing both its vertex and index buffers. Pool accounting tracks decoded resident
-  bytes (`stats().resident_bytes`) alongside compressed bytes (`stats().compressed_bytes`). Pages
-  the current cut uses are never dropped, so a pool too small for a view's cut stops loading and
-  leaves the rest asked for, until the camera moves on.
+  bytes (`stats().resident_bytes`) alongside compressed bytes (`stats().compressed_bytes`).
+  Shrinking a nonzero pool trims unused eligible pages during `update()` even when no new pages are
+  queued. Pages the current cut uses, pinned roots, and ancestors of resident finer groups are never
+  dropped, so a pool too small for a view's cut stops loading and leaves the rest asked for, until
+  the camera moves on.
 - [`frame.capture`](commands.md#framecapture)'s `drawn` counts the pages loaded as `pages` and
   those asked for and not loaded as `pending_pages`. Captures keep their renderer, so each
   capture loads more, as frames of a game do.
@@ -209,7 +227,10 @@ In C++, `slash/scene3d/virtual_geometry.hpp` has the parts:
   space, the projection, the view's height in pixels, the near plane, the threshold and the
   scale).
 - `cluster_culled(cluster, view, culling)` says whether the view culls a cluster.
-- `cluster_indices` gives the cut's triangles.
+- `cluster_geometry(hierarchy, clusters)` assembles a paged cut's compact vertices, rebased
+  indices, and per-cluster vertex bases.
+- `cluster_indices(hierarchy, clusters)` concatenates local indices without rebasing (used for
+  non-streaming and v1 index-only hierarchies).
 - `projected_error` gives a group's error in pixels.
 
 ## Not done yet

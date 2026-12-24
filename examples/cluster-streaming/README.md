@@ -14,9 +14,12 @@ A research spike of Nanite-style streaming for virtualized geometry
 The moon's hierarchy is kept as a compressed `SLCP` v2 page file: an index of every group's and
 cluster's bounds, errors, counts, and links, which stays loaded, and a meshoptimizer-compressed
 page per group of its clusters' local vertices and indices. When the moon first draws, only the
-coarsest group's page is loaded, and the full-surface vertex buffer is dropped. Each frame the
-camera's cut is made from the pages that are loaded, coarser where finer ones are missing, and asks
-for the pages its full cut lacks, the most visible first.
+coarsest group's page is loaded; eligible streaming surfaces skip uploading the full source mesh
+to the device and drop the full-surface CPU vertex array in `Clustered::vertices` once opened. Each
+frame the camera's cut is made from the pages that are loaded, coarser where finer ones are missing,
+and asks for the pages its full cut lacks, the most visible first. Cut changes replace the compact
+cut mesh via `cluster_geometry`, while visibility-only camera pans reuse the cut's vertex buffer
+and update only indices.
 
 [calls.jsonl](calls.jsonl) drives it the way an agent does over MCP or JSON-RPC, and
 [results.jsonl](results.jsonl) holds the replies. `frame.capture`'s `drawn` counts the pages

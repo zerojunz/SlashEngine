@@ -319,6 +319,7 @@ private:
         std::shared_ptr<const ClusterHierarchy> hierarchy;
         std::shared_ptr<ClusterStreamer> streamer;
         std::vector<render::Vertex3D> vertices;
+        Bounds box;
         render::ClusterMeshId gpu_mesh = render::ClusterMeshId::None;
         std::uint64_t used = 0;
         [[nodiscard]] const ClusterHierarchy& active() const {
@@ -345,6 +346,8 @@ private:
     };
     void keep_clusters(Clustered& clustered, entt::entity entity, ClusterHierarchy hierarchy,
                        bool streaming);
+    Result<bool> replace_paged_cut(Cut& cut, const ClusterHierarchy& active,
+                                   std::vector<std::uint32_t> chosen);
     void stream_clusters();
     void destroy_cuts(bool unused_only);
     void cut_clusters(Draw& draw, const Vec3& camera_position, float pixels_per_unit,

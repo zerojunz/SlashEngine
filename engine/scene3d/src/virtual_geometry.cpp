@@ -334,21 +334,34 @@ bool cluster_culled(const Cluster& cluster, const ClusterView& view,
 
 ClusterGeometry cluster_geometry(const ClusterHierarchy& hierarchy,
                                  std::span<const std::uint32_t> clusters) {
+    constexpr std::uint64_t kMaxU32 = std::numeric_limits<std::uint32_t>::max();
+    constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
     ClusterGeometry out;
     std::size_t total_vertices = 0;
     std::size_t total_indices = 0;
     for (const std::uint32_t c : clusters) {
         const Cluster& cluster = hierarchy.clusters.at(c);
-        total_vertices += cluster.vertices.size();
-        total_indices += cluster.indices.size();
+        const std::size_t v = cluster.vertices.size();
+        const std::size_t idx = cluster.indices.size();
+        if (v > kMaxU32 || static_cast<std::uint64_t>(v) > kMaxU32 - total_vertices ||
+            idx > kMaxSize - total_indices) {
+            return {};
+        }
+        total_vertices += v;
+        total_indices += idx;
     }
     out.vertices.reserve(total_vertices);
     out.indices.reserve(total_indices);
+    out.bases.reserve(clusters.size());
     for (const std::uint32_t c : clusters) {
         const Cluster& cluster = hierarchy.clusters.at(c);
         const auto base = static_cast<std::uint32_t>(out.vertices.size());
+        out.bases.push_back(base);
         out.vertices.insert(out.vertices.end(), cluster.vertices.begin(), cluster.vertices.end());
         for (const std::uint32_t local_index : cluster.indices) {
+            if (local_index >= cluster.vertices.size()) {
+                return {};
+            }
             out.indices.push_back(base + local_index);
         }
     }

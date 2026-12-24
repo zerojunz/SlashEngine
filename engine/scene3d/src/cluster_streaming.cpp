@@ -107,11 +107,19 @@ Error bad_file(const std::string& why) {
 }
 
 std::vector<std::uint8_t> write_cluster_pages(const ClusterHierarchy& hierarchy) {
+    constexpr std::uint64_t kMaxU32 = std::numeric_limits<std::uint32_t>::max();
+    constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+    if (hierarchy.clusters.size() > kMaxU32 || hierarchy.groups.size() > kMaxU32) {
+        return {};
+    }
     Writer index;
     index.u32(static_cast<std::uint32_t>(hierarchy.clusters.size()));
     index.u64(hierarchy.source_triangles);
     index.i32(hierarchy.levels);
     for (const Cluster& cluster : hierarchy.clusters) {
+        if (cluster.indices.size() > kMaxU32) {
+            return {};
+        }
         index.bounds(cluster.bounds);
         index.vec(cluster.cone.apex);
         index.vec(cluster.cone.axis);
@@ -121,27 +129,59 @@ std::vector<std::uint8_t> write_cluster_pages(const ClusterHierarchy& hierarchy)
         index.i32(cluster.depth);
         index.u32(static_cast<std::uint32_t>(cluster.indices.size()));
     }
-    std::size_t index_bytes = index.bytes.size();
+    std::uint64_t index_bytes = index.bytes.size();
+    if (index_bytes > kMaxU32) {
+        return {};
+    }
     for (const ClusterGroup& group : hierarchy.groups) {
-        index_bytes += kGroupIndexBytesV1 + (group.clusters.size() * 4);
+        if (static_cast<std::uint64_t>(group.clusters.size()) >
+            (kMaxU32 - kGroupIndexBytesV1) / 4ULL) {
+            return {};
+        }
+        const std::uint64_t add =
+            static_cast<std::uint64_t>(kGroupIndexBytesV1) + (group.clusters.size() * 4ULL);
+        if (add > kMaxU32 || index_bytes > kMaxU32 - add) {
+            return {};
+        }
+        index_bytes += add;
+    }
+    if (index_bytes > kMaxU64 - kHeaderBytes) {
+        return {};
     }
     std::uint64_t offset = kHeaderBytes + index_bytes;
     Writer pages;
     for (const ClusterGroup& group : hierarchy.groups) {
+        if (group.clusters.size() > kMaxU32) {
+            return {};
+        }
         index.bounds(group.simplified);
         index.i32(group.depth);
         index.u32(static_cast<std::uint32_t>(group.clusters.size()));
-        std::uint32_t bytes = 0;
+        std::uint64_t bytes = 0;
         for (const std::uint32_t c : group.clusters) {
+            if (c >= hierarchy.clusters.size()) {
+                return {};
+            }
             index.u32(c);
-            for (const std::uint32_t i : hierarchy.clusters.at(c).indices) {
+            const std::uint64_t c_bytes =
+                static_cast<std::uint64_t>(hierarchy.clusters[c].indices.size()) * 4ULL;
+            if (c_bytes > kMaxU32 || bytes > kMaxU32 - c_bytes) {
+                return {};
+            }
+            bytes += c_bytes;
+            for (const std::uint32_t i : hierarchy.clusters[c].indices) {
                 pages.u32(i);
-                bytes += 4;
             }
         }
+        if (offset > kMaxU64 - bytes) {
+            return {};
+        }
         index.u64(offset);
-        index.u32(bytes);
+        index.u32(static_cast<std::uint32_t>(bytes));
         offset += bytes;
+    }
+    if (index.bytes.size() > kMaxU32) {
+        return {};
     }
     Writer out;
     out.bytes.assign(kMagic.begin(), kMagic.end());
@@ -245,15 +285,22 @@ std::vector<std::uint8_t> write_cluster_pages(const ClusterHierarchy& hierarchy,
     }
 
     std::uint64_t index_bytes = index.bytes.size();
+    if (index_bytes > kMaxU32) {
+        return {};
+    }
     for (const ClusterGroup& group : hierarchy.groups) {
+        if (static_cast<std::uint64_t>(group.clusters.size()) >
+            (kMaxU32 - kGroupIndexBytesV2) / 4ULL) {
+            return {};
+        }
         const std::uint64_t add =
             static_cast<std::uint64_t>(kGroupIndexBytesV2) + (group.clusters.size() * 4ULL);
-        if (index_bytes > kMaxU32 - add) {
+        if (add > kMaxU32 || index_bytes > kMaxU32 - add) {
             return {};
         }
         index_bytes += add;
     }
-    if (kHeaderBytes + index_bytes > kMaxU64) {
+    if (index_bytes > kMaxU64 - kHeaderBytes) {
         return {};
     }
     std::uint64_t offset = kHeaderBytes + index_bytes;
@@ -275,7 +322,8 @@ std::vector<std::uint8_t> write_cluster_pages(const ClusterHierarchy& hierarchy,
             const std::uint64_t c_decoded =
                 (static_cast<std::uint64_t>(vertex_counts[c]) * sizeof(render::Vertex3D)) +
                 (static_cast<std::uint64_t>(index_counts[c]) * sizeof(std::uint32_t));
-            if (encoded_bytes > kMaxU32 - c_encoded || decoded_bytes > kMaxU32 - c_decoded) {
+            if (c_encoded > kMaxU32 || encoded_bytes > kMaxU32 - c_encoded || c_decoded > kMaxU32 ||
+                decoded_bytes > kMaxU32 - c_decoded) {
                 return {};
             }
             encoded_bytes += c_encoded;
@@ -449,7 +497,8 @@ Result<ClusterPageIndex> read_cluster_page_index(const ClusterPageReader& read) 
                 const std::uint64_t c_decoded =
                     (static_cast<std::uint64_t>(out.vertex_counts[c]) * sizeof(render::Vertex3D)) +
                     (static_cast<std::uint64_t>(out.index_counts[c]) * sizeof(std::uint32_t));
-                if (encoded_bytes > kMaxU32 - c_encoded || decoded_bytes > kMaxU32 - c_decoded) {
+                if (c_encoded > kMaxU32 || encoded_bytes > kMaxU32 - c_encoded ||
+                    c_decoded > kMaxU32 || decoded_bytes > kMaxU32 - c_decoded) {
                     return bad_file("group " + std::to_string(g) + "'s page size overflows");
                 }
                 encoded_bytes += c_encoded;
@@ -457,7 +506,7 @@ Result<ClusterPageIndex> read_cluster_page_index(const ClusterPageReader& read) 
             } else {
                 const std::uint64_t c_bytes =
                     static_cast<std::uint64_t>(out.index_counts[c]) * sizeof(std::uint32_t);
-                if (encoded_bytes > kMaxU32 - c_bytes) {
+                if (c_bytes > kMaxU32 || encoded_bytes > kMaxU32 - c_bytes) {
                     return bad_file("group " + std::to_string(g) + "'s page size overflows");
                 }
                 encoded_bytes += c_bytes;
@@ -603,7 +652,11 @@ Result<void> ClusterStreamer::load(std::size_t group) {
     const ClusterPage& page = index_.pages[group];
     const std::size_t resident_add = page.decoded_bytes;
     if (settings_.pool_bytes > 0 && !coarser_[group].empty()) {
-        while (stats_.resident_bytes + resident_add > settings_.pool_bytes) {
+        if (resident_add > settings_.pool_bytes) {
+            loads_left_ = 0;
+            return {};
+        }
+        while (stats_.resident_bytes > settings_.pool_bytes - resident_add) {
             if (!evict_one()) {
                 loads_left_ = 0;
                 return {};
@@ -736,6 +789,13 @@ Result<void> ClusterStreamer::update() {
         if (auto loaded = load(g); !loaded) {
             out = loaded;
             break;
+        }
+    }
+    if (settings_.pool_bytes > 0) {
+        while (stats_.resident_bytes > settings_.pool_bytes) {
+            if (!evict_one()) {
+                break;
+            }
         }
     }
     stats_.pending_pages = static_cast<std::size_t>(
