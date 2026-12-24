@@ -791,7 +791,7 @@ decals, fog volumes, ray tracing, motion blur, scaling and reflection probes, an
 TAA's or motion blur's previous transforms, so none is gathered or kept for a pass that is off,
 `pipeline_pass_off` being the one test; `apply_pipeline_passes`, after `CanvasRenderer`'s
 `apply_settings`, is the final say; reflection probes' faces take their scene from before it, so
-they too leave out the decals and shadows a pipeline turns off) and lists effects. An effect is a material with
+they too leave out the decals, shadows, sky, volumetric fog and ray tracing a pipeline turns off) and lists effects. An effect is a material with
 `"shader_type": "compositor"`, whose `fragment()` reads `SCREEN_TEXTURE` through `screen_texture()`,
 `depth_texture()` and `normal_roughness_texture()` and writes `COLOR` (`ShaderType::Compositor`,
 `compile_compositor` in `tools/shader_compiler`), drawn over the world at one of the callback points
@@ -801,8 +801,8 @@ the sky (and volumetric fog over the sky) then draws between `post_opaque` and `
 depth comparison `EQUAL` against reversed-Z far depth `0`, so `post_opaque` sees the opaque meshes
 over the clear color while `post_sky` and `pre_transparent` see both the opaque meshes and the sky.
 `code` names a C++ callback the game registers with
-`scene3d::add_compositor_code`, run before each frame's effect to change it. `Renderer::add_effects`
-loads the file and the materials through the `ShaderMaterialSource`; each device draws the effects
+`scene3d::add_compositor_code`, run before each frame's effect to change it. `Renderer::load_pipeline`
+loads the file and `Renderer::add_effects` loads the materials through the `ShaderMaterialSource`; each device draws the effects
 as screen passes in the clustered renderer (`src/compositor.cpp` holds the uniforms and the CPU
 twin, `run_compositor`, which `ShaderVm` runs on the software device), and none in the compatibility
 renderer or on OpenGL, which have no compositor. `tests/test_compositor.cpp` holds every device to
@@ -810,8 +810,11 @@ the software device; `examples/compositor-effects` outlines and grades a yard.
 
 Skies and fog are the compatibility renderer's too. `Scene3D::sky` (`render::Sky3D`: a color,
 procedural, physical or panorama sky, from a `"sky"` background and the sky material on the
-`Environment3D`'s entity) draws before the meshes, as one triangle over the target with no depth
-test: `shaders/sky.hlsl` works out each pixel's view direction and shades it, with the suns of up to
+`Environment3D`'s entity) draws as one triangle over the target: in the clustered renderer it and
+volumetric fog over the sky draw between `post_opaque` and `post_sky` with depth comparison `EQUAL`
+against reversed-Z far depth `0` and depth writes off, while in the compatibility renderer, in
+reflection probes' captures and on OpenGL it draws before the meshes (with no depth test on OpenGL):
+`shaders/sky.hlsl` works out each pixel's view direction and shades it, with the suns of up to
 four `SunLight3D`s. In the clustered renderer (`kSkyLinear`) it works from linear colors and leaves
 the result linear; in the compatibility renderer it works in sRGB and makes the result linear.
 `Scene3D::fog` (`render::Fog3D`) fades meshes in `mesh.hlsl`'s `fog_process` and the sky by its

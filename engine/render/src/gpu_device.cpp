@@ -6737,19 +6737,20 @@ private:
             kept.store_op = SDL_GPU_STOREOP_STORE;
             kept.cycle = false;
             if (plan == nullptr) {
+                if (forward_sky && !effect) {
+                    draw_sky_pass(pass);
+                }
                 SDL_EndGPURenderPass(pass);
                 if (effect) {
                     draw_effects(commands, scene, EffectCallback::PreOpaque);
                     draw_effects(commands, scene, EffectCallback::PostOpaque);
-                }
-                if (forward_sky) {
-                    color.load_op = SDL_GPU_LOADOP_LOAD;
-                    color.cycle = false;
-                    pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
-                    draw_sky_pass(pass);
-                    SDL_EndGPURenderPass(pass);
-                }
-                if (effect) {
+                    if (forward_sky) {
+                        color.load_op = SDL_GPU_LOADOP_LOAD;
+                        color.cycle = false;
+                        pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
+                        draw_sky_pass(pass);
+                        SDL_EndGPURenderPass(pass);
+                    }
                     for (const EffectCallback point :
                          {EffectCallback::PostSky, EffectCallback::PreTransparent,
                           EffectCallback::PostTransparent}) {

@@ -4174,8 +4174,8 @@ such as a missing texture or an atlas overflow, aren't reported while `decals` i
 volume problems while `volumetric_fog` is, nor sky texture problems while `sky` is (unless
 `Environment3D` radiance still reads the sky).
 `apply_pipeline_passes` then runs again after the project's settings as the final say for every
-pass. Reflection probes' captures are copied from the frame before that, so they leave out decals
-and shadows a pipeline turns off too.
+pass. Reflection probes' captures are copied from the frame before that, so they leave out decals,
+shadows, sky, volumetric fog and ray tracing a pipeline turns off too.
 
 In a compositor shader's `fragment()`:
 

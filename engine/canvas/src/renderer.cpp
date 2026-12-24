@@ -4368,7 +4368,8 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     const Vec2 viewport = options.width > 0.0F && options.height > 0.0F
                               ? Vec2{options.width, options.height}
                               : ui::settings(world).viewport;
-    const bool traced = options.path_trace.has_value();
+    const bool traced =
+        options.path_trace.has_value() && !scene3d_.pipeline_pass_disabled(world, "ray_tracing");
     const std::optional<render::Fsr2Scaling> fsr2 =
         prepare_fsr2_scaling(settings(world), *device_, traced);
     const std::optional<render::FrameGeneratorChoice> generate =

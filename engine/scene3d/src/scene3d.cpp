@@ -1440,15 +1440,27 @@ std::optional<render::Material3D> Renderer::override_material(const world::World
     return out;
 }
 
-std::shared_ptr<const PipelineFile> Renderer::load_pipeline(const world::World& world,
-                                                            entt::entity camera) {
+bool Renderer::pipeline_pass_disabled(const world::World& world, std::string_view pass) {
+    const world::Tree3D tree(world);
+    const entt::entity camera = scene3d::current_camera(world, tree);
+    if (camera == entt::null) {
+        return false;
+    }
+    const std::shared_ptr<const PipelineFile> file = load_pipeline(world, camera, false);
+    return file != nullptr && pipeline_pass_off(file->passes, pass);
+}
+
+std::shared_ptr<const PipelineFile>
+Renderer::load_pipeline(const world::World& world, entt::entity camera, bool record_problems) {
     const PipelineChoice choice = pipeline_of(world, camera);
     if (choice.path.empty()) {
         pipelines_.clear();
         return nullptr;
     }
     const auto problem = [&](std::string message) {
-        problems_.push_back({choice.entity, choice.at, std::move(message)});
+        if (record_problems) {
+            problems_.push_back({choice.entity, choice.at, std::move(message)});
+        }
     };
     if (!is_pipeline_path(choice.path)) {
         problem("\"" + choice.path + "\" isn't a .pipeline.json file");
