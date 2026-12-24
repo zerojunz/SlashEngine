@@ -800,7 +800,7 @@ public:
             SDL_ReleaseGPUTransferBuffer(device_, skin_poses_buffer_.transfer);
         }
         for (StorageBuffer* storage : {&cull_records_, &cull_outputs_, &mesh_instances_,
-                                       &cluster_scratch_, &cluster_indices_}) {
+                                       &cluster_scratch_, &cluster_args_, &cluster_indices_}) {
             if (storage->buffer != nullptr) {
                 SDL_ReleaseGPUBuffer(device_, storage->buffer);
             }
@@ -6270,7 +6270,7 @@ private:
                         }
                         if (clustered_draw) {
                             SDL_DrawGPUIndexedPrimitivesIndirect(
-                                render, cluster_scratch_.buffer,
+                                render, cluster_args_.buffer,
                                 cluster_jobs_[batch.cluster_job].cut_args_byte_offset, 1);
                         } else {
                             SDL_DrawGPUIndexedPrimitives(render, batch.range.count, 1,
@@ -6437,8 +6437,8 @@ private:
         if (cluster_jobs_.empty()) {
             return {};
         }
-        constexpr SDL_GPUBufferUsageFlags kScratchUsage =
-            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_INDIRECT;
+        constexpr SDL_GPUBufferUsageFlags kScratchUsage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+        constexpr SDL_GPUBufferUsageFlags kArgsUsage = SDL_GPU_BUFFERUSAGE_INDIRECT;
         constexpr SDL_GPUBufferUsageFlags kStageUsage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
         constexpr SDL_GPUBufferUsageFlags kIndexUsage = SDL_GPU_BUFFERUSAGE_INDEX;
         const auto scratch_bytes =
@@ -6513,8 +6513,8 @@ private:
                 }
             }
             SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
-            Result<void> uploaded = upload_storage(
-                copy, cluster_scratch_, std::as_bytes(std::span(scratch)), kScratchUsage);
+            Result<void> uploaded =
+                upload_storage(copy, cluster_args_, std::as_bytes(std::span(scratch)), kArgsUsage);
             if (uploaded) {
                 uploaded = upload_storage(copy, cluster_indices_,
                                           std::as_bytes(std::span(out_indices)), kIndexUsage);
@@ -6530,6 +6530,11 @@ private:
         }
         if (auto room = reserve_storage(cluster_scratch_, scratch_bytes, kScratchUsage); !room) {
             log::error("allocating cluster scratch buffer failed",
+                       {{"error", room.error().message}});
+            return room;
+        }
+        if (auto room = reserve_storage(cluster_args_, scratch_bytes, kArgsUsage); !room) {
+            log::error("allocating cluster indirect args buffer failed",
                        {{"error", room.error().message}});
             return room;
         }
@@ -6618,15 +6623,20 @@ private:
                 SDL_EndGPUComputePass(pass);
             }
         }
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+        if (scratch_bytes > 0U) {
+            const SDL_GPUBufferLocation src{.buffer = cluster_scratch_.buffer, .offset = 0};
+            const SDL_GPUBufferLocation dst{.buffer = cluster_args_.buffer, .offset = 0};
+            SDL_CopyGPUBufferToBuffer(copy, &src, &dst, scratch_bytes, true);
+        }
         if (cluster_out_indices_ > 0U) {
-            SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
             const SDL_GPUBufferLocation src{.buffer = cluster_indices_stage_, .offset = 0};
             const SDL_GPUBufferLocation dst{.buffer = cluster_indices_.buffer, .offset = 0};
             SDL_CopyGPUBufferToBuffer(
                 copy, &src, &dst,
                 static_cast<std::uint32_t>(cluster_out_indices_ * sizeof(std::uint32_t)), true);
-            SDL_EndGPUCopyPass(copy);
         }
+        SDL_EndGPUCopyPass(copy);
         cluster_cull_ready_ = true;
         return {};
     }
@@ -6677,7 +6687,18 @@ private:
         }
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
         for (const ClusterCullJob& job : cluster_jobs_) {
-            if (!job.hzb_pass2_ran || job.out_index_capacity == 0U) {
+            if (!job.hzb_pass2_ran) {
+                continue;
+            }
+            const SDL_GPUBufferLocation args_src{.buffer = cluster_scratch_.buffer,
+                                                 .offset = job.vis_args_byte_offset};
+            const SDL_GPUBufferLocation args_dst{.buffer = cluster_args_.buffer,
+                                                 .offset = job.vis_args_byte_offset};
+            SDL_CopyGPUBufferToBuffer(
+                copy, &args_src, &args_dst,
+                static_cast<std::uint32_t>(2U * detail::kClusterArgsWords * sizeof(std::uint32_t)),
+                false);
+            if (job.out_index_capacity == 0U) {
                 continue;
             }
             const auto byte_offset =
@@ -7214,7 +7235,7 @@ private:
                                             static_cast<std::uint32_t>(bound_samplers));
                 if (clustered_draw) {
                     const ClusterCullJob& job = cluster_jobs_[batch.cluster_job];
-                    SDL_DrawGPUIndexedPrimitivesIndirect(pass, cluster_scratch_.buffer,
+                    SDL_DrawGPUIndexedPrimitivesIndirect(pass, cluster_args_.buffer,
                                                          job.vis_args_byte_offset, 1);
                 } else {
                     SDL_DrawGPUIndexedPrimitivesIndirect(
@@ -12426,6 +12447,7 @@ private:
     SDL_GPUComputePipeline* hzb_pipeline_ = nullptr;
     std::vector<std::pair<TextureId, HzbHistory>> hzb_histories_;
     StorageBuffer cluster_scratch_;
+    StorageBuffer cluster_args_;
     StorageBuffer cluster_indices_;
     std::vector<PendingClusterFeedback> pending_cluster_feedback_;
     std::vector<FeedbackTransfer> free_cluster_feedback_;
