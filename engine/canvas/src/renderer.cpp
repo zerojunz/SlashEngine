@@ -5528,7 +5528,8 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
     const auto draw_world = [&](render::Frame world_frame, std::uint32_t target_w,
                                 std::uint32_t target_h) -> Result<void> {
         with_scene(world_frame);
-        if (auto began = device_->begin_frame(world_frame); !began) {
+        auto began = device_->begin_frame(world_frame);
+        if (!began) {
             return not_begun(began.error());
         }
         if (auto drawn = draw_scene(); !drawn) {
@@ -5551,7 +5552,9 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         auto ended = device_->end_frame();
         if (ended && scene_drawn) {
             scene_drawn = false;
-            scene3d_.after_frame();
+            if (began.value()) {
+                scene3d_.after_frame();
+            }
         }
         return ended;
     };
@@ -5763,7 +5766,9 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         }
         if (scene_drawn) {
             scene_drawn = false;
-            scene3d_.after_frame();
+            if (began.value()) {
+                scene3d_.after_frame();
+            }
         }
         return began.value();
     };

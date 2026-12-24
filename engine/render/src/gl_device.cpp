@@ -1775,7 +1775,7 @@ public:
                                        0U, want_cut, max_extent, effective);
         const ClusterCullOutput culled =
             cull_clusters(data.groups, data.clusters, data.indices, uniforms);
-        {
+        if (!frame_.scene->capture) {
             std::vector<std::uint32_t>& dst = it->second.feedback;
             if (cluster_feedback_seen_.try_emplace(mesh, true).second) {
                 dst.assign(it->second.group_count, 0U);

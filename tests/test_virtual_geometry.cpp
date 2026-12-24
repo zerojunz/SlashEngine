@@ -4063,6 +4063,7 @@ public:
     std::size_t cluster_mesh_draws = 0;
     std::size_t max_cluster_vertices = 0;
     bool fail_creates = false;
+    bool fail_page_updates = false;
     bool force_cpu_culling = false;
     bool used_destroyed_id = false;
     bool saw_none_mesh_draw = false;
@@ -4205,6 +4206,10 @@ public:
     slash::Result<void>
     update_cluster_mesh_pages(slash::render::ClusterMeshId mesh,
                               const slash::render::ClusterMeshPageUpdate& update) override {
+        if (fail_page_updates) {
+            return slash::make_error(slash::ErrorCode::InvalidArgument,
+                                     "injected page update failure");
+        }
         auto updated = inner_.update_cluster_mesh_pages(mesh, update);
         if (updated) {
             ++cluster_mesh_page_updates;
@@ -6360,9 +6365,28 @@ TEST_CASE("global ClusterStreamPool budgets multiple virtualized surfaces and us
             return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
         }}};
 
+    const auto non_bg_pixels = [](const render::Image& img) {
+        if (img.pixels.size() < 4U) {
+            return std::size_t{0};
+        }
+        const std::array<std::uint8_t, 4> bg{img.pixels[0], img.pixels[1], img.pixels[2],
+                                             img.pixels[3]};
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4U) {
+            for (std::size_t c = 0; c < 4U; ++c) {
+                if (std::abs(int{img.pixels[i + c]} - int{bg[c]}) > 4) {
+                    ++count;
+                    break;
+                }
+            }
+        }
+        return count;
+    };
+
     const auto run_world = [&](render::RenderDevice& raw_device, bool async_reads,
-                               bool sync_override, int frames,
-                               PagingProbeDevice* out_probe) -> render::Image {
+                               bool sync_override, int frames, bool wait_for_stable,
+                               PagingProbeDevice* out_probe,
+                               std::size_t* out_pages = nullptr) -> render::Image {
         auto components = std::make_shared<slash::world::ComponentRegistry>();
         slash::world::register_builtin_components(*components);
         slash::world::World world(*components);
@@ -6408,7 +6432,9 @@ TEST_CASE("global ClusterStreamPool budgets multiple virtualized surfaces and us
         {
             slash::canvas::CanvasRenderer renderer(probe, assets);
             std::size_t prev_pages = 0;
-            for (int f = 0; f < frames; ++f) {
+            int stable_frames = 0;
+            const int max_frames = wait_for_stable ? std::max(frames, 80) : frames;
+            for (int f = 0; f < max_frames; ++f) {
                 slash::canvas::FrameContents contents;
                 slash::canvas::CanvasOptions opts;
                 opts.target = target.value();
@@ -6425,10 +6451,28 @@ TEST_CASE("global ClusterStreamPool budgets multiple virtualized surfaces and us
                 if (f > 0 && pages > prev_pages && !async_reads) {
                     CHECK(pages - prev_pages <= 2U);
                 }
+                if (wait_for_stable && f + 1 >= frames) {
+                    if (pages == prev_pages && renderer.cluster_pages_pending() == 0U) {
+                        if (++stable_frames >= 4) {
+                            prev_pages = pages;
+                            break;
+                        }
+                    } else if (pages == prev_pages) {
+                        if (++stable_frames >= 12) {
+                            prev_pages = pages;
+                            break;
+                        }
+                    } else {
+                        stable_frames = 0;
+                    }
+                }
                 prev_pages = pages;
                 auto img = probe.read_texture(target.value());
                 REQUIRE(img.ok());
                 last = std::move(img).value();
+            }
+            if (out_pages != nullptr) {
+                *out_pages = prev_pages;
             }
         }
         CHECK(probe.live_cluster_meshes.empty());
@@ -6437,23 +6481,32 @@ TEST_CASE("global ClusterStreamPool budgets multiple virtualized surfaces and us
     };
 
     auto sw = render::create_software_device();
-    const render::Image sw_img_1 = run_world(*sw, true, true, 10, nullptr);
-    const render::Image sw_img_2 = run_world(*sw, true, true, 10, nullptr);
+    const render::Image sw_img_1 = run_world(*sw, true, true, 10, false, nullptr);
+    const render::Image sw_img_2 = run_world(*sw, true, true, 10, false, nullptr);
     CHECK(sw_img_1.pixels == sw_img_2.pixels);
+    CHECK(non_bg_pixels(sw_img_1) > 0U);
 
     for (auto& device : slash::test::drawing_devices()) {
         CAPTURE(render::backend_name(device->backend()));
         PagingProbeDevice sync_probe(*device);
-        const render::Image sync_img = run_world(*device, false, true, 12, &sync_probe);
+        std::size_t sync_pages = 0;
+        const render::Image sync_img =
+            run_world(*device, false, true, 12, false, &sync_probe, &sync_pages);
         if (device->gpu_cluster_culling()) {
             CHECK(sync_probe.cluster_meshes_made == 2U);
+            CHECK(sync_probe.cluster_mesh_page_updates > 0U);
             CHECK(sync_probe.max_cluster_vertices < ground_a.vertices.size());
             CHECK(sync_probe.cluster_mesh_draws > 0U);
             CHECK(sync_probe.cluster_feedback_reads > 0U);
             CHECK(sync_probe.cluster_meshes_destroyed == sync_probe.cluster_meshes_made);
             CHECK(sync_probe.live_meshes.empty());
+            CHECK(non_bg_pixels(sync_img) > 0U);
 
-            const render::Image async_img = run_world(*device, true, false, 20, nullptr);
+            std::size_t async_pages = 0;
+            const render::Image async_img =
+                run_world(*device, true, false, 20, true, nullptr, &async_pages);
+            CHECK(non_bg_pixels(async_img) > 0U);
+            CHECK(async_pages > 0U);
             const auto diff_share = [](const render::Image& a, const render::Image& b, int tol) {
                 REQUIRE(a.pixels.size() == b.pixels.size());
                 std::size_t diff = 0;
@@ -6469,6 +6522,73 @@ TEST_CASE("global ClusterStreamPool budgets multiple virtualized surfaces and us
             };
             CHECK(diff_share(sync_img, async_img, 4) < 0.01);
             CHECK(diff_share(sync_img, sw_img_1, 4) < 0.02);
+
+            auto components = std::make_shared<slash::world::ComponentRegistry>();
+            slash::world::register_builtin_components(*components);
+            slash::world::World world(*components);
+            slash::canvas::install(world, assets);
+            slash::ui::Settings ui;
+            ui.viewport = {160.0F, 120.0F};
+            slash::ui::set_settings(world, ui);
+
+            const entt::entity camera = world.create("camera").value();
+            world.ecs().emplace<slash::world::Transform3D>(camera);
+            world.ecs().emplace<slash::world::Camera3D>(camera);
+            const entt::entity sun = world.create("sun").value();
+            world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+            world.ecs().emplace<slash::world::SunLight3D>(sun).light_energy = 2.0F;
+            const entt::entity model_a = world.create("a").value();
+            world.ecs().emplace<slash::world::Transform3D>(model_a).position = {0.0F, -3.0F,
+                                                                                -25.0F};
+            auto& inst_a = world.ecs().emplace<slash::world::Model3D>(model_a);
+            inst_a.mesh = "a.gltf";
+            inst_a.virtualized = true;
+
+            slash::canvas::Settings s = slash::canvas::settings(world);
+            s.cluster_streaming = {
+                .pool_bytes = 2U * 1024U * 1024U,
+                .max_page_loads = 2U,
+                .async_reads = false,
+            };
+            slash::canvas::set_settings(world, s);
+
+            PagingProbeDevice err_probe(*device);
+            auto target =
+                err_probe.create_texture({.width = 160, .height = 120, .render_target = true}, {});
+            REQUIRE(target.ok());
+            {
+                slash::canvas::CanvasRenderer renderer(err_probe, assets);
+                const auto draw_once = [&]() {
+                    slash::canvas::FrameContents contents;
+                    slash::canvas::CanvasOptions opts;
+                    opts.target = target.value();
+                    opts.width = 160.0F;
+                    opts.height = 120.0F;
+                    opts.pixel_width = 160;
+                    opts.pixel_height = 120;
+                    opts.clear = {0.05F, 0.06F, 0.08F, 1.0F};
+                    opts.contents = &contents;
+                    opts.sync_cluster_streaming = true;
+                    REQUIRE(renderer.draw(world, opts).ok());
+                    CHECK(contents.problems.empty());
+                    auto img = err_probe.read_texture(target.value());
+                    REQUIRE(img.ok());
+                    return std::move(img).value();
+                };
+                CHECK(non_bg_pixels(draw_once()) > 0U);
+                err_probe.fail_page_updates = true;
+                for (int f = 0; f < 4; ++f) {
+                    CHECK(non_bg_pixels(draw_once()) > 0U);
+                }
+                CHECK(err_probe.cluster_mesh_page_updates == 0U);
+                err_probe.fail_page_updates = false;
+                for (int f = 0; f < 4; ++f) {
+                    CHECK(non_bg_pixels(draw_once()) > 0U);
+                }
+                CHECK(err_probe.cluster_mesh_page_updates > 0U);
+            }
+            CHECK(err_probe.live_cluster_meshes.empty());
+            err_probe.destroy_texture(target.value());
         }
     }
 }

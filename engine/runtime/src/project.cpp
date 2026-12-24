@@ -480,14 +480,15 @@ json::Value virtual_geometry_schema() {
     pool["minimum"] = 0;
     pool["default"] = 0;
     pool["description"] =
-        "Kilobytes of virtualized surfaces' cluster pages kept loaded, per surface: their "
-        "clusters' triangles load as the camera's cuts need them and the least recently used are "
-        "dropped for room. 0 keeps every page loaded.";
+        "Kilobytes of virtualized surfaces' cluster pages kept loaded in the shared global pool: "
+        "their clusters' triangles load as the camera's cuts need them and the least recently used "
+        "are dropped for room. 0 keeps every page loaded.";
     json::Value loads;
     loads["type"] = "integer";
     loads["minimum"] = 1;
     loads["default"] = 32;
-    loads["description"] = "How many cluster pages a surface loads at most in a frame.";
+    loads["description"] =
+        "How many cluster pages are loaded at most in a frame across all virtualized surfaces.";
     json::Value async_reads;
     async_reads["type"] = "boolean";
     async_reads["default"] = false;

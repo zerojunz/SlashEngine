@@ -2237,8 +2237,8 @@ public:
         mesh.total_cluster_indices = static_cast<std::uint32_t>(total_indices);
         mesh.bounds = detail::resolve_cluster_mesh_bounds(desc);
         const std::array<float, 3> zero{};
-        mesh.has_base_bounds = desc.low != zero || desc.high != zero;
-        mesh.base_bounds = {.low = desc.low, .high = desc.high};
+        mesh.has_base_bounds = !desc.vertices.empty() || desc.low != zero || desc.high != zero;
+        mesh.base_bounds = mesh.bounds;
         mesh.max_extent = detail::cluster_mesh_max_extent(desc);
         mesh.feedback.assign(mesh.group_count, 0U);
         const Vertex3D dummy_vertex{};
@@ -2380,6 +2380,7 @@ public:
         data.fallback->clusters = std::move(next_clusters);
         data.fallback->source_indices = std::move(next_src_indices);
         data.feedback.assign(data.group_count, 0U);
+        data.last_feedback_serial = ++feedback_serial_;
         ++data.page_revision;
         if (update.vertices.empty()) {
             data.bounds = data.base_bounds;
@@ -3709,6 +3710,8 @@ public:
         const bool sync_feedback = !frame_.scene || frame_.scene->sync_cluster_feedback;
         if (record_feedback) {
             if (cluster_cull_pipeline_ == nullptr) {
+                harvest_cluster_feedback(false);
+                const std::uint64_t serial = ++feedback_serial_;
                 std::unordered_map<ClusterMeshId, bool> reset;
                 for (const ClusterCullJob& job : cluster_jobs_) {
                     const auto live_it = cluster_meshes_.find(job.mesh);
@@ -3717,8 +3720,16 @@ public:
                         continue;
                     }
                     std::vector<std::uint32_t>& dst = live_it->second.feedback;
-                    if (reset.try_emplace(job.mesh, true).second) {
+                    const auto [reset_it, first_for_mesh] = reset.try_emplace(job.mesh, false);
+                    if (first_for_mesh) {
+                        if (serial <= live_it->second.last_feedback_serial) {
+                            continue;
+                        }
+                        reset_it->second = true;
                         dst.assign(live_it->second.group_count, 0U);
+                        live_it->second.last_feedback_serial = serial;
+                    } else if (!reset_it->second) {
+                        continue;
                     }
                     const std::size_t n = std::min(dst.size(), job.cpu_feedback.size());
                     for (std::size_t g = 0; g < n; ++g) {
@@ -3731,6 +3742,7 @@ public:
                     pending_cluster_feedback_.size() >= kMaxPendingClusterFeedback) {
                     harvest_oldest_cluster_feedback();
                 }
+                const std::uint64_t serial = ++feedback_serial_;
                 std::uint32_t total_words = 0;
                 std::vector<ClusterFeedbackEntry> entries;
                 entries.reserve(cluster_jobs_.size());
@@ -3746,6 +3758,7 @@ public:
                     }
                     entries.push_back({.mesh = job.mesh,
                                        .page_revision = job.page_revision,
+                                       .submission_serial = serial,
                                        .dst_offset = total_words,
                                        .group_count = job.group_count,
                                        .src_word = src_word});
@@ -4270,6 +4283,7 @@ private:
         bool has_base_bounds = false;
         double max_extent = 0.0;
         std::uint64_t page_revision = 0;
+        std::uint64_t last_feedback_serial = 0;
         std::vector<std::uint32_t> feedback;
         std::shared_ptr<ClusterFallback> fallback;
     };
@@ -4277,6 +4291,7 @@ private:
     struct ClusterFeedbackEntry {
         ClusterMeshId mesh = ClusterMeshId::None;
         std::uint64_t page_revision = 0;
+        std::uint64_t submission_serial = 0;
         std::uint32_t dst_offset = 0;
         std::uint32_t group_count = 0;
         std::uint32_t src_word = 0;
@@ -4371,6 +4386,13 @@ private:
         }
         if (free_cluster_feedback_.size() < kMaxFreeClusterFeedback) {
             free_cluster_feedback_.push_back({.buffer = buffer, .capacity = capacity});
+            return;
+        }
+        const auto smallest =
+            std::ranges::min_element(free_cluster_feedback_, {}, &FeedbackTransfer::capacity);
+        if (smallest != free_cluster_feedback_.end() && capacity > smallest->capacity) {
+            SDL_ReleaseGPUTransferBuffer(device_, smallest->buffer);
+            *smallest = {.buffer = buffer, .capacity = capacity};
         } else {
             SDL_ReleaseGPUTransferBuffer(device_, buffer);
         }
@@ -4398,8 +4420,16 @@ private:
                         continue;
                     }
                     std::vector<std::uint32_t>& dst = live_it->second.feedback;
-                    if (reset.try_emplace(entry.mesh, true).second) {
+                    const auto [reset_it, first_for_mesh] = reset.try_emplace(entry.mesh, false);
+                    if (first_for_mesh) {
+                        if (entry.submission_serial <= live_it->second.last_feedback_serial) {
+                            continue;
+                        }
+                        reset_it->second = true;
                         dst.assign(live_it->second.group_count, 0U);
+                        live_it->second.last_feedback_serial = entry.submission_serial;
+                    } else if (!reset_it->second) {
+                        continue;
                     }
                     const std::size_t n = std::min<std::size_t>(dst.size(), entry.group_count);
                     const std::uint32_t* src = mapped + entry.dst_offset;
@@ -11844,6 +11874,7 @@ private:
     std::vector<PendingClusterFeedback> pending_cluster_feedback_;
     std::vector<FeedbackTransfer> free_cluster_feedback_;
     std::uint32_t queued_feedback_cap_ = 0;
+    std::uint64_t feedback_serial_ = 0;
     SDL_GPUBuffer* cluster_indices_stage_ = nullptr;
     SDL_GPUBuffer* cluster_hzb_dummy_ = nullptr;
     std::uint32_t cluster_indices_stage_capacity_ = 0;

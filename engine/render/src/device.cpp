@@ -1132,7 +1132,7 @@ public:
             0U, 0U, 0U, false, max_extent, effective);
         const detail::ClusterCullOutput culled =
             detail::cull_clusters(data.groups, data.clusters, data.indices, uniforms);
-        {
+        if (!capture_) {
             std::vector<std::uint32_t>& dst = it->second.feedback;
             if (cluster_feedback_seen_.try_emplace(mesh, true).second) {
                 dst.assign(it->second.group_count, 0U);
@@ -1211,6 +1211,7 @@ public:
             }
             lighting_ = {};
             has_scene_ = true;
+            capture_ = true;
             in_frame_ = true;
             target_ = TextureId::None;
             frame_vertices_ = 0;
@@ -1237,6 +1238,7 @@ public:
         it->second.cleared = detail::to_rgba8(frame.clear);
         lighting_ = frame.lighting;
         has_scene_ = frame.scene.has_value();
+        capture_ = false;
         in_frame_ = true;
         target_ = frame.target;
         frame_vertices_ = 0;
@@ -1310,6 +1312,7 @@ public:
             return detail::no_frame("end_frame");
         }
         in_frame_ = false;
+        capture_ = false;
         ++stats_.frames;
         return {};
     }
@@ -1425,6 +1428,7 @@ private:
     std::uint32_t next_cluster_mesh_ = 1;
     bool in_frame_ = false;
     bool has_scene_ = false;
+    bool capture_ = false;
     TextureId target_ = TextureId::None;
     std::size_t frame_vertices_ = 0;
     std::optional<TextureId> last_texture_;

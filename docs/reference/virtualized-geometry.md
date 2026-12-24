@@ -207,7 +207,7 @@ headless `frame.capture` forces synchronous deterministic reads.
 - **Vertex paging.** When streaming is enabled in `scene3d::Renderer`, eligible undeformed,
   non-lightmapped virtualized surfaces skip the eager full-surface device mesh upload (`kept_mesh`),
   encode v2 pages, and drop the full-surface CPU vertex array in `Clustered::vertices` once
-  `ClusterStreamer::open` succeeds (if an ordinary or non-streaming instance shares the same model,
+  `ClusterStreamPool::add_surface` succeeds (if an ordinary or non-streaming instance shares the same model,
   `shared_` is retained while needed and released once unused; `CanvasRenderer` and the asset cache
   can still retain the loaded source model asset while referenced). On cut changes, only the
   resident cut's vertices and rebased local indices are assembled via `cluster_geometry` (which
@@ -227,8 +227,9 @@ headless `frame.capture` forces synchronous deterministic reads.
   is loaded. What isn't loaded is then closed toward the fine end, errors stay monotone, and the
   cut still covers the surface once with no cracks. The coarsest groups load first and stay.
 - **Requests.** The groups the view's full cut needs and lacks are asked for, the most visible
-  (largest projected error) first. After the frame's cuts, each surface loads up to
-  `max_page_loads_per_frame` of them, coarser groups first; the next frame's cut draws them.
+  (largest projected error) first. After the frame's cuts (after `end_frame()` via `after_frame()`
+  on GPU-feedback frames), the global pool loads up to `max_page_loads_per_frame` of them across
+  all streaming surfaces, coarser groups first; the next frame's cut draws them.
 - **The pool.** A page that doesn't fit drops the page no cut used for longest, the finest first
   among those, freeing both its vertex and index buffers. Pool accounting tracks decoded resident
   bytes (`stats().resident_bytes`) alongside compressed bytes (`stats().compressed_bytes`).

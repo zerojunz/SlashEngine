@@ -932,11 +932,79 @@ TEST_CASE("GPU paged cluster meshes and feedback match SoftwareDevice bit-for-bi
     CHECK(sw_multi == sw_root);
     CHECK(sw_after_probe == sw_multi);
 
+    std::vector<std::uint32_t> sw_far;
+    {
+        auto cm = sw->create_cluster_mesh(initial_desc);
+        REQUIRE(cm.ok());
+        auto target = sw->create_texture(
+            {.width = 64, .height = 64, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        REQUIRE(sw->begin_frame({.target = target.value(), .clear = {}, .scene = scene_sync}).ok());
+        REQUIRE(sw->draw_cluster_mesh(cm.value(), translation_mat(0, 0, 0), mat, view_far, 1,
+                                      render::ShadowCasting::Off)
+                    .ok());
+        REQUIRE(sw->end_frame().ok());
+        auto fb = sw->read_cluster_feedback(cm.value());
+        REQUIRE(fb.ok());
+        sw_far = fb.value();
+        sw->destroy_texture(target.value());
+        sw->destroy_cluster_mesh(cm.value());
+    }
+    REQUIRE(sw_far != sw_root);
+
+    const auto check_probe_isolation = [&](render::RenderDevice& dev) {
+        auto cm = dev.create_cluster_mesh(initial_desc);
+        REQUIRE(cm.ok());
+        auto target = dev.create_texture(
+            {.width = 64, .height = 64, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        REQUIRE(dev.begin_frame({.target = target.value(), .clear = {}, .scene = scene_sync}).ok());
+        REQUIRE(dev.draw_cluster_mesh(cm.value(), translation_mat(0, 0, 0), mat, view_near, 1,
+                                      render::ShadowCasting::Off)
+                    .ok());
+        REQUIRE(dev.end_frame().ok());
+        auto before = dev.read_cluster_feedback(cm.value());
+        REQUIRE(before.ok());
+        CHECK(before.value() == sw_root);
+
+        auto atlas = dev.create_texture(
+            {.width = 32, .height = 32, .filter = render::Filter::Linear, .cubes = 1});
+        if (atlas.ok()) {
+            render::Scene3D probe_scene = scene_sync;
+            probe_scene.capture =
+                render::ProbeCapture{.atlas = atlas.value(), .cube = 0, .face = 0};
+            if (dev.begin_frame(
+                    {.target = render::TextureId::None, .clear = {}, .scene = probe_scene})) {
+                REQUIRE(dev.draw_cluster_mesh(cm.value(), translation_mat(0, 0, 0), mat, view_far,
+                                              1, render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(dev.end_frame().ok());
+            }
+            dev.destroy_texture(atlas.value());
+        }
+        auto after = dev.read_cluster_feedback(cm.value());
+        REQUIRE(after.ok());
+        CHECK(after.value() == before.value());
+        dev.destroy_texture(target.value());
+        dev.destroy_cluster_mesh(cm.value());
+    };
+
+    {
+        auto nd = render::create_null_device();
+        CAPTURE("null");
+        check_probe_isolation(*nd);
+    }
+    {
+        CAPTURE("software");
+        check_probe_isolation(*sw);
+    }
+
     for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        check_probe_isolation(*device);
         if (!device->gpu_cluster_culling()) {
             continue;
         }
-        CAPTURE(render::backend_name(device->backend()));
         std::vector<std::uint32_t> gpu_root, gpu_both, gpu_evicted, gpu_multi, gpu_after_probe;
         render::Image gpu_img_root, gpu_img_both;
         run_sequence(*device, gpu_root, gpu_both, gpu_evicted, gpu_multi, gpu_after_probe,
@@ -974,7 +1042,69 @@ TEST_CASE("GPU paged cluster meshes and feedback match SoftwareDevice bit-for-bi
             }
         }
         CHECK(async_fb == sw_root);
-        device->destroy_texture(target.value());
+
+        for (int trial = 0; trial < 4; ++trial) {
+            REQUIRE(
+                device->begin_frame({.target = target.value(), .clear = {}, .scene = scene_async})
+                    .ok());
+            REQUIRE(device
+                        ->draw_cluster_mesh(async_cm.value(), translation_mat(0, 0, 0), mat,
+                                            view_near, 1, render::ShadowCasting::Off)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+
+            REQUIRE(
+                device->begin_frame({.target = target.value(), .clear = {}, .scene = scene_sync})
+                    .ok());
+            REQUIRE(device
+                        ->draw_cluster_mesh(async_cm.value(), translation_mat(0, 0, 0), mat,
+                                            view_far, 1, render::ShadowCasting::Off)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+
+            auto immediate = device->read_cluster_feedback(async_cm.value());
+            REQUIRE(immediate.ok());
+            CHECK(immediate.value() == sw_far);
+
+            for (int idle = 0; idle < 4; ++idle) {
+                REQUIRE(
+                    device
+                        ->begin_frame({.target = target.value(), .clear = {}, .scene = scene_sync})
+                        .ok());
+                REQUIRE(device->end_frame().ok());
+                auto settled = device->read_cluster_feedback(async_cm.value());
+                REQUIRE(settled.ok());
+                CHECK(settled.value() == sw_far);
+            }
+        }
+
         device->destroy_cluster_mesh(async_cm.value());
+
+        auto rev_cm = device->create_cluster_mesh(initial_desc);
+        REQUIRE(rev_cm.ok());
+        REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene_async})
+                    .ok());
+        REQUIRE(device
+                    ->draw_cluster_mesh(rev_cm.value(), translation_mat(0, 0, 0), mat, view_near, 1,
+                                        render::ShadowCasting::Off)
+                    .ok());
+        REQUIRE(device->end_frame().ok());
+        REQUIRE(device
+                    ->update_cluster_mesh_pages(rev_cm.value(), {.vertices = both_verts,
+                                                                 .indices = both_indices,
+                                                                 .cluster_ranges = both_ranges,
+                                                                 .group_resident = both_res})
+                    .ok());
+        for (int idle = 0; idle < 6; ++idle) {
+            REQUIRE(
+                device->begin_frame({.target = target.value(), .clear = {}, .scene = scene_sync})
+                    .ok());
+            REQUIRE(device->end_frame().ok());
+            auto stale_check = device->read_cluster_feedback(rev_cm.value());
+            REQUIRE(stale_check.ok());
+            CHECK(stale_check.value() == std::vector<std::uint32_t>{0U, 0U});
+        }
+        device->destroy_texture(target.value());
+        device->destroy_cluster_mesh(rev_cm.value());
     }
 }
