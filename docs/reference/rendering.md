@@ -786,18 +786,21 @@ so only its own transient textures share, the pool keeping its textures from fra
 Pipeline files set a frame's passes and effects: a `.pipeline.json` file (`$cli schema pipeline`;
 `slash/scene3d/pipeline.hpp`, `src/pipeline.cpp`) that the current `Camera3D`'s `compositor`, else
 the first `Environment3D`'s, names turns the frame's passes off over the environment's and the
-project's (`passes`: `Renderer::prepare` reads them before it gathers decals and fog volumes and
-before it keeps TAA's previous transforms, so none is gathered or kept for a pass that is off,
+project's (`passes`: `Renderer::prepare` reads them before it gathers sky data, lights' shadows,
+decals, fog volumes, ray tracing, motion blur, scaling and reflection probes, and before it keeps
+TAA's or motion blur's previous transforms, so none is gathered or kept for a pass that is off,
 `pipeline_pass_off` being the one test; `apply_pipeline_passes`, after `CanvasRenderer`'s
 `apply_settings`, is the final say; reflection probes' faces take their scene from before it, so
-they too leave out the decals a pipeline turns off) and lists effects. An effect is a material with
+they too leave out the decals and shadows a pipeline turns off) and lists effects. An effect is a material with
 `"shader_type": "compositor"`, whose `fragment()` reads `SCREEN_TEXTURE` through `screen_texture()`,
 `depth_texture()` and `normal_roughness_texture()` and writes `COLOR` (`ShaderType::Compositor`,
 `compile_compositor` in `tools/shader_compiler`), drawn over the world at one of the callback points
 (`render::EffectCallback`, `Scene3D::effects`, `slash/render/compositor.hpp`), in the file's order
-within a point. `post_opaque`, `post_sky` and `pre_transparent` run at one spot, after the opaque
-meshes and subsurface scattering; since the sky draws before the meshes here, `post_sky` is not
-after the sky as in Godot. `code` names a C++ callback the game registers with
+within a point. In the clustered renderer, `pre_opaque` runs before the opaque meshes and the sky;
+the sky (and volumetric fog over the sky) then draws between `post_opaque` and `post_sky` with
+depth comparison `EQUAL` against reversed-Z far depth `0`, so `post_opaque` sees the opaque meshes
+over the clear color while `post_sky` and `pre_transparent` see both the opaque meshes and the sky.
+`code` names a C++ callback the game registers with
 `scene3d::add_compositor_code`, run before each frame's effect to change it. `Renderer::add_effects`
 loads the file and the materials through the `ShaderMaterialSource`; each device draws the effects
 as screen passes in the clustered renderer (`src/compositor.cpp` holds the uniforms and the CPU

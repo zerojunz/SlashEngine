@@ -1,6 +1,7 @@
 #include "slash/scene3d/pipeline.hpp"
 
 #include "slash/core/assert.hpp"
+#include "slash/render/device.hpp"
 #include "slash/render/mesh.hpp"
 #include "slash/world/components.hpp"
 
@@ -41,7 +42,13 @@ constexpr std::string_view kSchema = R"({
         "taa": {"type": "boolean", "description": "TAA."},
         "decals": {"type": "boolean", "description": "Decals."},
         "fog": {"type": "boolean", "description": "Environment fog."},
-        "mesh_blend": {"type": "boolean", "description": "Mesh blending."}
+        "mesh_blend": {"type": "boolean", "description": "Mesh blending."},
+        "shadows": {"type": "boolean", "description": "Directional and positional shadows."},
+        "sky": {"type": "boolean", "description": "Sky background rendering."},
+        "probes": {"type": "boolean", "description": "Reflection probes."},
+        "ray_tracing": {"type": "boolean", "description": "Ray-traced effects and path tracing."},
+        "motion_blur": {"type": "boolean", "description": "Motion blur."},
+        "scaling": {"type": "boolean", "description": "Render-scale upscaling and frame generation."}
       }
     },
     "effects": {
@@ -55,7 +62,7 @@ constexpr std::string_view kSchema = R"({
         "properties": {
           "name": {"type": "string", "minLength": 1, "description": "The effect's name, unique in the file."},
           "enabled": {"type": "boolean", "description": "Whether it draws. Default true."},
-          "effect_callback_type": {"enum": ["pre_opaque", "post_opaque", "post_sky", "pre_transparent", "post_transparent"], "description": "Where in the frame it draws: pre_opaque over the sky before the opaque meshes, post_opaque, post_sky and pre_transparent in that order after them, post_transparent after the blended meshes, before TAA, FSR and post-processing. Default post_transparent."},
+          "effect_callback_type": {"enum": ["pre_opaque", "post_opaque", "post_sky", "pre_transparent", "post_transparent"], "description": "Where in the frame it draws: pre_opaque before the opaque meshes and sky, post_opaque after the opaque meshes and before the sky, post_sky after the sky, pre_transparent before the blended meshes, post_transparent after the blended meshes, before TAA, FSR and post-processing. Default post_transparent."},
           "material": {"type": "string", "pattern": "\\.material\\.json$", "description": "Project path of a material with \"shader_type\": \"compositor\"."},
           "material_params": {"type": "object", "description": "Values of the material's params by name, over its defaults."},
           "needs_normal_roughness": {"type": "boolean", "description": "Whether NORMAL_ROUGHNESS_TEXTURE reads the prepass's normals and roughness, which the frame then draws. Default false: it reads a normal facing the camera and a roughness of 1."},
@@ -266,6 +273,30 @@ void apply_pipeline_passes(const std::map<std::string, bool>& passes, render::Sc
     }
     if (off("fog")) {
         scene.fog.enabled = false;
+    }
+    if (off("shadows")) {
+        for (render::Light3D& light : scene.lights) {
+            light.shadow = false;
+        }
+    }
+    if (off("sky")) {
+        scene.sky.kind = render::SkyKind::None;
+    }
+    if (off("probes")) {
+        scene.reflections.probes.clear();
+        scene.reflections.atlas = render::TextureId::None;
+    }
+    if (off("ray_tracing")) {
+        scene.ray_tracing = {};
+        scene.path_trace = std::nullopt;
+    }
+    if (off("motion_blur")) {
+        scene.post.motion_blur = 0.0F;
+    }
+    if (off("scaling")) {
+        scene.fsr2 = std::nullopt;
+        scene.frame_generation = false;
+        scene.frame_generator.clear();
     }
 }
 

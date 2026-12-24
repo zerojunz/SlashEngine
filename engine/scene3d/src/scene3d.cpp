@@ -1440,26 +1440,25 @@ std::optional<render::Material3D> Renderer::override_material(const world::World
     return out;
 }
 
-void Renderer::add_effects(const world::World& world, entt::entity camera,
-                           render::RenderMethod method, Frame3D& frame) {
+std::shared_ptr<const PipelineFile> Renderer::load_pipeline(const world::World& world,
+                                                            entt::entity camera) {
     const PipelineChoice choice = pipeline_of(world, camera);
     if (choice.path.empty()) {
         pipelines_.clear();
-        return;
+        return nullptr;
     }
     const auto problem = [&](std::string message) {
         problems_.push_back({choice.entity, choice.at, std::move(message)});
     };
     if (!is_pipeline_path(choice.path)) {
         problem("\"" + choice.path + "\" isn't a .pipeline.json file");
-        return;
+        return nullptr;
     }
-    std::shared_ptr<const PipelineFile> file;
     if (asset::Assets* assets = asset::assets_of(world.ecs()); assets != nullptr) {
         auto doc = assets->load<json::Value>(choice.path);
         if (!doc) {
             problem(doc.error().message);
-            return;
+            return nullptr;
         }
         KeptPipeline& kept = pipelines_[choice.path];
         if (kept.file == nullptr || kept.version != doc.value().version()) {
@@ -1467,39 +1466,46 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
             if (!parsed) {
                 pipelines_.erase(choice.path);
                 problem("\"" + choice.path + "\": " + parsed.error().message);
-                return;
+                return nullptr;
             }
             kept = {.version = doc.value().version(),
                     .file = std::make_shared<const PipelineFile>(std::move(parsed).value())};
         }
-        file = kept.file;
-    } else {
-        const world::FileReader& reader = world.file_reader();
-        if (!reader) {
-            problem("pipeline files can't load here");
-            return;
-        }
-        auto bytes = reader(choice.path);
-        if (!bytes) {
-            problem(bytes.error().message);
-            return;
-        }
-        auto doc = json::parse(bytes.value());
-        if (!doc) {
-            problem("\"" + choice.path + "\": " + doc.error().message);
-            return;
-        }
-        auto parsed = parse_pipeline(doc.value());
-        if (!parsed) {
-            problem("\"" + choice.path + "\": " + parsed.error().message);
-            return;
-        }
-        file = std::make_shared<const PipelineFile>(std::move(parsed).value());
+        return kept.file;
     }
-    frame.pipeline_passes = file->passes;
-    if (method != render::RenderMethod::ForwardPlus) {
+    const world::FileReader& reader = world.file_reader();
+    if (!reader) {
+        problem("pipeline files can't load here");
+        return nullptr;
+    }
+    auto bytes = reader(choice.path);
+    if (!bytes) {
+        problem(bytes.error().message);
+        return nullptr;
+    }
+    auto doc = json::parse(bytes.value());
+    if (!doc) {
+        problem("\"" + choice.path + "\": " + doc.error().message);
+        return nullptr;
+    }
+    auto parsed = parse_pipeline(doc.value());
+    if (!parsed) {
+        problem("\"" + choice.path + "\": " + parsed.error().message);
+        return nullptr;
+    }
+    return std::make_shared<const PipelineFile>(std::move(parsed).value());
+}
+
+void Renderer::add_effects(const world::World& world, entt::entity camera,
+                           const std::shared_ptr<const PipelineFile>& file,
+                           render::RenderMethod method, Frame3D& frame) {
+    if (file == nullptr || method != render::RenderMethod::ForwardPlus) {
         return;
     }
+    const PipelineChoice choice = pipeline_of(world, camera);
+    const auto problem = [&](std::string message) {
+        problems_.push_back({choice.entity, choice.at, std::move(message)});
+    };
     for (const PipelineEffect& written : file->effects) {
         PipelineEffect effect = written;
         const std::string named = "effects/" + written.name + ": ";
@@ -4892,6 +4898,16 @@ Renderer::prepare(const world::World& world, float width, float height, double i
 
     Frame3D frame;
     frame.camera = camera;
+    const std::shared_ptr<const PipelineFile> pipeline_file = load_pipeline(world, camera);
+    if (pipeline_file != nullptr) {
+        frame.pipeline_passes = pipeline_file->passes;
+    }
+    const bool shadows_off = pipeline_pass_off(frame.pipeline_passes, "shadows");
+    const bool sky_off = pipeline_pass_off(frame.pipeline_passes, "sky");
+    const bool probes_off = pipeline_pass_off(frame.pipeline_passes, "probes");
+    const bool ray_tracing_off = pipeline_pass_off(frame.pipeline_passes, "ray_tracing");
+    const bool motion_blur_off = pipeline_pass_off(frame.pipeline_passes, "motion_blur");
+    const bool scaling_off = pipeline_pass_off(frame.pipeline_passes, "scaling");
     const auto& lens = ecs.get<const world::Camera3D>(camera);
     const float aspect = width > 0.0F && height > 0.0F ? width / height : 1.0F;
     CameraView view = view_ ? *view_ : camera_view(lens, global(camera), aspect);
@@ -4954,7 +4970,10 @@ Renderer::prepare(const world::World& world, float width, float height, double i
         }
     }
     frame.scene.sky = env.sky;
-    if (env.sky.clouds.enabled) {
+    if (sky_off) {
+        frame.scene.sky.kind = render::SkyKind::None;
+    }
+    if (env.sky.clouds.enabled && !sky_off) {
         frame.scene.sky.time = static_cast<float>(time);
     }
     frame.scene.sky.origin = {static_cast<float>(render_origin_.x),
@@ -4965,13 +4984,15 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     frame.scene.radiance = env.radiance;
     frame.scene.radiance.ggx_samples = ggx_samples_;
     problems_.insert(problems_.end(), env.problems.begin(), env.problems.end());
-    if (env.sky.kind != render::SkyKind::None || env.radiance.kind != render::SkyKind::None) {
+    const bool needs_sky_data =
+        frame.scene.sky.kind != render::SkyKind::None || env.radiance.kind != render::SkyKind::None;
+    if (needs_sky_data) {
         frame.scene.sky.lights = sky_lights(world, tree, global);
         for (render::SkyLight& sun : frame.scene.sky.lights) {
             sun.energy *= env.exposure;
         }
     }
-    if (!env.sky_texture.empty()) {
+    if (needs_sky_data && !env.sky_texture.empty()) {
         auto texture =
             textures_(env.sky_texture, env.sky_filter, false, 1, false, render::MipMode::Linear);
         if (!texture) {
@@ -4988,18 +5009,28 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     frame.scene.lights = scene3d::lights(world, tree, global, &light_entities);
     for (render::Light3D& light : frame.scene.lights) {
         light.energy *= env.exposure;
+        if (shadows_off) {
+            light.shadow = false;
+        }
     }
     add_projectors(world, light_entities, time, frame.scene.lights);
     frame.scene.shadows = shadows;
     frame.scene.voxel_gi_high_quality = voxel_gi_high_quality;
     capture_time_ = time;
-    add_effects(world, camera, method, frame);
+    add_effects(world, camera, pipeline_file, method, frame);
     const bool taa_on = use_taa && !pipeline_pass_off(frame.pipeline_passes, "taa");
+    const render::RayTracing3D active_ray_tracing =
+        ray_tracing_off ? render::RayTracing3D{} : ray_tracing;
+    const bool active_path_traced = !ray_tracing_off && path_traced;
+    const bool active_fsr2 = !scaling_off && fsr2.has_value();
     frame.scene.use_taa = taa_on;
-    frame.scene.frame_generation = frame_generation_;
-    frame.scene.frame_generator = frame_generator_;
-    frame.scene.ray_tracing = ray_tracing;
-    frame.scene.fsr2 = fsr2;
+    frame.scene.frame_generation = !scaling_off && frame_generation_;
+    frame.scene.frame_generator = scaling_off ? std::string{} : frame_generator_;
+    frame.scene.ray_tracing = active_ray_tracing;
+    frame.scene.fsr2 = scaling_off ? std::nullopt : fsr2;
+    if (motion_blur_off) {
+        frame.scene.post.motion_blur = 0.0F;
+    }
     lights_ = frame.scene.lights.size();
     find_lightmaps(world, env.exposure, global);
     frame.scene.decals.filter = decal_filter;
@@ -5179,7 +5210,8 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     std::map<std::pair<entt::entity, std::size_t>, std::array<float, 16>> drawn;
     const bool has_cuts =
         std::ranges::any_of(draws_, [](const Draw& draw) { return !draw.cut.empty(); });
-    const bool moving = taa_on || fsr2 || frame_generation_ || frame.scene.post.motion_blur > 0.0F;
+    const bool moving = taa_on || active_fsr2 || frame.scene.frame_generation ||
+                        frame.scene.post.motion_blur > 0.0F;
     if ((moving && method == render::RenderMethod::ForwardPlus) || has_cuts) {
         std::map<entt::entity, std::size_t> counts;
         for (Draw& draw : draws_) {
@@ -5278,14 +5310,18 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     std::erase_if(bent_, [&](const auto& entry) { return entry.second.used != frame_; });
     hide_out_of_range(world, camera_global.origin,
                       [&](entt::entity entity) { return global(entity).origin; });
-    const bool rays = path_traced || ray_tracing.shadows || ray_tracing.ambient_occlusion ||
-                      ray_tracing.reflections || ray_tracing.global_illumination;
+    const bool rays = active_path_traced || active_ray_tracing.shadows ||
+                      active_ray_tracing.ambient_occlusion || active_ray_tracing.reflections ||
+                      active_ray_tracing.global_illumination;
     const bool allow_gpu_clusters = !rays && !frame.scene.sdfgi.enabled;
-    if (auto reflected =
-            reflect(world, frame, clear, reflection_atlas, method, !allow_gpu_clusters);
-        !reflected) {
-        problems_.push_back(
-            {.entity = camera, .path = "ReflectionProbe", .message = reflected.error().message});
+    if (!probes_off) {
+        if (auto reflected =
+                reflect(world, frame, clear, reflection_atlas, method, !allow_gpu_clusters);
+            !reflected) {
+            problems_.push_back({.entity = camera,
+                                 .path = "ReflectionProbe",
+                                 .message = reflected.error().message});
+        }
     }
     cull_occluded(world, tree, view, lens, width, height, occlusion);
     const bool cull_clusters =

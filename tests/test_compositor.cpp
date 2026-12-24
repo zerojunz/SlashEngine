@@ -759,3 +759,246 @@ TEST_CASE("a pipeline file that turns decals, fog volumes and TAA off draws as a
     CHECK(look({.extras = false, .pipeline = "effects.pipeline.json", .time = 2.0, .frames = 1}) !=
           look({.extras = false, .pipeline = "effects.pipeline.json", .time = 0.0, .frames = 1}));
 }
+
+TEST_CASE("pipeline schema accepts all 19 passes and turns the six new ones off") {
+    REQUIRE(scene3d::kPipelinePasses.size() == 19);
+    std::string passes = "{";
+    for (std::size_t i = 0; i < scene3d::kPipelinePasses.size(); ++i) {
+        if (i > 0) {
+            passes += ", ";
+        }
+        passes += "\"" + std::string(scene3d::kPipelinePasses.at(i)) + "\": false";
+    }
+    passes += "}";
+    const json::Value doc = parse(R"({"passes": )" + passes + "}");
+    CHECK(scene3d::validate_pipeline(doc).empty());
+    auto parsed = scene3d::parse_pipeline(doc);
+    REQUIRE(parsed.ok());
+    CHECK(parsed.value().passes.size() == 19);
+    for (const std::string_view name :
+         {"shadows", "sky", "probes", "ray_tracing", "motion_blur", "scaling"}) {
+        CHECK(scene3d::pipeline_pass_off(parsed.value().passes, name));
+    }
+
+    render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+    scene.lights[0].shadow = true;
+    scene.sky.kind = render::SkyKind::Color;
+    scene.sky.color = {0.1F, 0.8F, 0.2F};
+    scene.reflections.atlas = static_cast<render::TextureId>(1);
+    scene.reflections.probes.resize(1);
+    scene.ray_tracing.shadows = true;
+    scene.ray_tracing.reflections = true;
+    scene.path_trace = render::PathTrace3D{.samples = 4, .bounces = 2};
+    scene.post.motion_blur = 0.75F;
+    scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .sharpness = 0.2F};
+    scene.frame_generation = true;
+    scene.frame_generator = "fsr3";
+    scene3d::apply_pipeline_passes(parsed.value().passes, scene);
+    CHECK_FALSE(scene.lights[0].shadow);
+    CHECK(scene.sky.kind == render::SkyKind::None);
+    CHECK(scene.reflections.probes.empty());
+    CHECK(scene.reflections.atlas == render::TextureId::None);
+    CHECK(scene.ray_tracing == render::RayTracing3D{});
+    CHECK_FALSE(scene.path_trace.has_value());
+    CHECK(scene.post.motion_blur == 0.0F);
+    CHECK_FALSE(scene.fsr2.has_value());
+    CHECK_FALSE(scene.frame_generation);
+    CHECK(scene.frame_generator.empty());
+}
+
+TEST_CASE("post_opaque sees the cleared background before the sky while post_sky sees the sky") {
+    const render::ShaderSource sample_bg{.path = "shaders/sample_bg.hlsl",
+                                         .code = R"(void fragment() {
+    COLOR.rgb = screen_texture(float2(0.03, 0.03)).rgb;
+}
+)",
+                                         .type = render::ShaderType::Compositor,
+                                         .params = {}};
+    const auto sky_scene = [&] {
+        render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+        scene.sky.kind = render::SkyKind::Color;
+        scene.sky.color = {0.0F, 1.0F, 0.0F};
+        scene.post.tonemapper = render::Tonemapper::Linear;
+        return scene;
+    };
+    const auto run_on = [&](render::RenderDevice& device) {
+        auto shader = device.create_shader(compiled(sample_bg));
+        REQUIRE_MESSAGE(shader.ok(), (shader.ok() ? "" : shader.error().message));
+        render::Scene3D before = sky_scene();
+        before.effects = {{.shader = shader.value(), .callback = EffectCallback::PostOpaque}};
+        render::Scene3D after = sky_scene();
+        after.effects = {{.shader = shader.value(), .callback = EffectCallback::PostSky}};
+        render::Scene3D plain = sky_scene();
+        const render::Image plain_img = draw(device, plain);
+        const render::Image before_img = draw(device, before);
+        const render::Image after_img = draw(device, after);
+        device.destroy_shader(shader.value());
+        return std::array{plain_img, before_img, after_img};
+    };
+
+    const auto software = render::create_software_device();
+    const auto sw = run_on(*software);
+    CHECK(pixel(sw[1], 2, 2) == pixel(sw[0], 2, 2));
+    CHECK(pixel(sw[2], 2, 2) == pixel(sw[0], 2, 2));
+    CHECK(pixel(sw[1], 30, 28)[2] > pixel(sw[1], 30, 28)[1] + 20);
+    CHECK(pixel(sw[2], 30, 28)[1] > pixel(sw[2], 30, 28)[2] + 150);
+
+    for (auto& device : slash::test::hardware_devices()) {
+        if (device->backend() == render::Backend::OpenGl ||
+            device->backend() == render::Backend::OpenGlEs) {
+            continue;
+        }
+        CAPTURE(render::backend_name(device->backend()));
+        const auto hw = run_on(*device);
+        CHECK(differences(hw[0], sw[0]).first <= 12);
+        CHECK(differences(hw[1], sw[1]).first <= 12);
+        CHECK(differences(hw[2], sw[2]).first <= 12);
+    }
+}
+
+TEST_CASE("shadows and sky pipeline passes match unshadowed and no-sky frames") {
+    const auto render_shadow = [](render::RenderDevice& device, bool shadows_on,
+                                  const std::map<std::string, bool>& passes) {
+        auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
+        auto floor_mesh = device.create_mesh(
+            quad({0.0F, -0.5F, 0.0F}, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 6.0F), {});
+        auto box_mesh = device.create_mesh(cube(), {});
+        REQUIRE(target.ok());
+        REQUIRE(floor_mesh.ok());
+        REQUIRE(box_mesh.ok());
+        render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+        scene.camera = render::look_at({0.0F, 3.0F, 4.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.lights[0].shadow = shadows_on;
+        scene.lights[0].direction = {-0.5F, -1.0F, -0.3F};
+        scene.sky.kind = render::SkyKind::Color;
+        scene.sky.color = {0.1F, 0.7F, 0.9F};
+        scene.post.tonemapper = render::Tonemapper::Linear;
+        scene3d::apply_pipeline_passes(passes, scene);
+        render::Material3D floor_mat;
+        floor_mat.albedo = {0.8F, 0.8F, 0.8F, 1.0F};
+        render::Material3D box_mat;
+        box_mat.albedo = {0.9F, 0.3F, 0.2F, 1.0F};
+        REQUIRE(
+            device
+                .begin_frame(
+                    {.target = target.value(), .clear = {0.1F, 0.1F, 0.1F, 1.0F}, .scene = scene})
+                .ok());
+        CHECK(device.draw_mesh(floor_mesh.value(), placed(0, 0, 0, 0), floor_mat).ok());
+        CHECK(device.draw_mesh(box_mesh.value(), placed(0, 0, 0.2F, 0), box_mat).ok());
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_mesh(floor_mesh.value());
+        device.destroy_mesh(box_mesh.value());
+        device.destroy_texture(target.value());
+        return image.value();
+    };
+
+    const auto software = render::create_software_device();
+    const render::Image sw_lit = render_shadow(*software, true, {});
+    const render::Image sw_no_shadow_ref = render_shadow(*software, false, {});
+    const render::Image sw_no_shadow = render_shadow(*software, true, {{"shadows", false}});
+    CHECK(differences(sw_lit, sw_no_shadow_ref).first > 20);
+    CHECK(differences(sw_no_shadow, sw_no_shadow_ref).first == 0);
+
+    const render::Image sw_no_sky = render_shadow(*software, true, {{"sky", false}});
+    CHECK(differences(sw_no_sky, sw_lit).first > 200);
+    CHECK(pixel(sw_no_sky, 2, 2)[2] < pixel(sw_lit, 2, 2)[2] - 80);
+
+    for (auto& device : slash::test::hardware_devices()) {
+        if (device->backend() == render::Backend::OpenGl ||
+            device->backend() == render::Backend::OpenGlEs) {
+            continue;
+        }
+        CAPTURE(render::backend_name(device->backend()));
+        const render::Image hw_no_shadow = render_shadow(*device, true, {{"shadows", false}});
+        const render::Image hw_no_sky = render_shadow(*device, true, {{"sky", false}});
+        CHECK(differences(hw_no_shadow, sw_no_shadow).first <= 12);
+        CHECK(differences(hw_no_sky, sw_no_sky).first <= 12);
+    }
+}
+
+TEST_CASE("prepare and CanvasRenderer skip shadows, sky, probes, ray_tracing, motion_blur and "
+          "scaling when turned off") {
+    Scene scene;
+    scene.files["all_off.pipeline.json"] = R"({"passes": {
+        "shadows": false,
+        "sky": false,
+        "probes": false,
+        "ray_tracing": false,
+        "motion_blur": false,
+        "scaling": false
+    }})";
+    const entt::entity camera =
+        scene.create("camera", R"({"Transform3D": {"position": [0, 0, 3]}, "Camera3D": {}})");
+    scene.world.ecs().emplace<world::CameraLens>(camera).motion_blur = 0.6F;
+    scene.create("sun",
+                 R"({"Transform3D": {"rotation": [-0.6, 0.3, 0]},
+                     "SunLight3D": {"shadow_enabled": true}})");
+    const entt::entity box =
+        scene.create("box", R"({"Transform3D": {}, "Model3D": {}, "BoxGeometry": {}})");
+    scene.create("env", R"({"Environment3D": {"background_mode": "sky"}})");
+    scene.create("probe", R"({"Transform3D": {}, "ReflectionProbe": {}})");
+    auto& lens = scene.world.ecs().get<world::Camera3D>(camera);
+
+    const auto null_device = render::create_null_device();
+    scene3d::Renderer renderer(*null_device, nullptr);
+    render::RayTracing3D rt;
+    rt.shadows = true;
+    rt.reflections = true;
+    const render::Fsr2Scaling fsr{.scale = 0.5F, .sharpness = 0.2F};
+    const auto prepare_now = [&] {
+        return renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, {}, {}, {},
+                                render::RenderMethod::ForwardPlus, false, false, fsr,
+                                render::DecalFilter::LinearMipmaps, {}, 1.0F, {}, rt, true);
+    };
+
+    const auto on = prepare_now();
+    REQUIRE(on.has_value());
+    REQUIRE_FALSE(on->scene.lights.empty());
+    CHECK(on->scene.lights[0].shadow);
+    CHECK(on->scene.sky.kind != render::SkyKind::None);
+    CHECK_FALSE(on->scene.reflections.probes.empty());
+    CHECK(on->scene.ray_tracing.shadows);
+    CHECK(on->scene.post.motion_blur > 0.0F);
+    CHECK(on->scene.fsr2.has_value());
+
+    lens.compositor = "all_off.pipeline.json";
+    const auto off = prepare_now();
+    REQUIRE(off.has_value());
+    REQUIRE_FALSE(off->scene.lights.empty());
+    CHECK_FALSE(off->scene.lights[0].shadow);
+    CHECK(off->scene.sky.kind == render::SkyKind::None);
+    CHECK(off->scene.reflections.probes.empty());
+    CHECK(off->scene.reflections.atlas == render::TextureId::None);
+    CHECK(off->scene.ray_tracing == render::RayTracing3D{});
+    CHECK(off->scene.post.motion_blur == 0.0F);
+    CHECK_FALSE(off->scene.fsr2.has_value());
+    CHECK_FALSE(off->scene.frame_generation);
+
+    PreviousDevice recorder;
+    canvas::Settings settings = canvas::settings(scene.world);
+    settings.scaling.mode = std::string(render::kFsr);
+    settings.scaling.scale = 0.5F;
+    canvas::set_settings(scene.world, settings);
+    canvas::CanvasRenderer canvas_renderer(recorder, scene.assets);
+    for (const float x : {0.0F, 0.5F}) {
+        scene.world.ecs().get<world::Transform3D>(box).position = {x, 0.0F, 0.0F};
+        auto target =
+            recorder.create_texture({.width = 32, .height = 32, .render_target = true}, {});
+        REQUIRE(target.ok());
+        canvas::CanvasOptions options;
+        options.target = target.value();
+        options.width = 32.0F;
+        options.height = 32.0F;
+        options.pixel_width = 32;
+        options.pixel_height = 32;
+        options.interpolation = 1.0;
+        options.path_trace = render::PathTrace3D{.samples = 2, .bounces = 2};
+        REQUIRE(canvas_renderer.draw(scene.world, options).ok());
+        recorder.destroy_texture(target.value());
+    }
+    CHECK(recorder.draws > 0);
+    CHECK(recorder.moved == 0);
+    CHECK(canvas_renderer.scaled().upscaler.empty());
+}

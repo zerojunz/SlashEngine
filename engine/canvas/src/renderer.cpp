@@ -4385,11 +4385,18 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     if (scene) {
         apply_settings(scene->scene, settings(world));
         scene3d::apply_pipeline_passes(scene->pipeline_passes, scene->scene);
-        scene->scene.path_trace = options.path_trace;
+        if (!scene3d::pipeline_pass_off(scene->pipeline_passes, "ray_tracing")) {
+            scene->scene.path_trace = options.path_trace;
+        }
         scene->scene.mesh_blend.frame = static_cast<std::uint32_t>(
             static_cast<std::uint64_t>(std::max(options.time, 0.0) * 60.0) & 0xFFFFFFFFU);
         scene3d_.apply_mesh_blend(world, scene->scene.mesh_blend);
     }
+    const bool scaling_off = scene && scene3d::pipeline_pass_off(scene->pipeline_passes, "scaling");
+    const render::Scaling effective_scaling =
+        scaling_off ? render::Scaling{} : settings(world).scaling;
+    const std::optional<render::FrameGeneratorChoice> effective_generate =
+        scaling_off ? std::nullopt : generate;
     for (const scene3d::Problem& unseen : scene3d_.problems()) {
         problem(unseen.entity, unseen.path, unseen.message);
         warn_once(entity_name(world, unseen.entity), unseen.message, "id", "a 3D node can't draw");
@@ -5083,10 +5090,10 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     const bool has_distortion =
         !bent.empty() && tile_extent.output_width > 0 && tile_extent.output_height > 0;
     const bool has_generate =
-        generate && tile_extent.output_width > 0 && tile_extent.output_height > 0;
+        effective_generate && tile_extent.output_width > 0 && tile_extent.output_height > 0;
     if (contents == nullptr) {
         if (const auto scale =
-                coalesce_screen_scale(options, tile_target_px, tile_extent, settings(world).scaling,
+                coalesce_screen_scale(options, tile_target_px, tile_extent, effective_scaling,
                                       *device_, items, reflections, has_distortion, has_generate);
             scale) {
             coalesce_items(items, vertices, reflections, scale->first, scale->second);
@@ -5131,9 +5138,8 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                 }
             }
         }
-        const UiScissorConfig scissor_cfg =
-            compute_ui_scissor_config(options, settings(world).scaling, *device_, has_distortion,
-                                      has_generate, control_matrices);
+        const UiScissorConfig scissor_cfg = compute_ui_scissor_config(
+            options, effective_scaling, *device_, has_distortion, has_generate, control_matrices);
         const bool hw_scissor =
             scissor_cfg.target_known &&
             ui_hw_scissor_allowed(contents, layout.canvases, control_matrices) &&
@@ -5297,7 +5303,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         } else {
             result = submit({.options = options,
                              .lighting = lights,
-                             .scaling = settings(world).scaling,
+                             .scaling = effective_scaling,
                              .items = items,
                              .vertices = vertices,
                              .shapes = shapes,
@@ -5317,7 +5323,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                              .tiles = tiles,
                              .particles = particles,
                              .shadows = shadows,
-                             .generate = generate,
+                             .generate = effective_generate,
                              .distortion = bent,
                              .distortions = bending.size()});
         }

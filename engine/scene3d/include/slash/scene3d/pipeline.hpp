@@ -23,9 +23,11 @@ namespace slash::scene3d {
 inline constexpr std::string_view kPipelineSuffix = ".pipeline.json";
 [[nodiscard]] bool is_pipeline_path(std::string_view path);
 
-inline constexpr std::array<std::string_view, 13> kPipelinePasses{
-    "ssao", "ssr",           "glow", "adjustments", "subsurface", "volumetric_fog", "sdfgi",
-    "dof",  "auto_exposure", "taa",  "decals",      "fog",        "mesh_blend"};
+inline constexpr std::array<std::string_view, 19> kPipelinePasses{
+    "ssao",           "ssr",         "glow",        "adjustments",   "subsurface",
+    "volumetric_fog", "sdfgi",       "dof",         "auto_exposure", "taa",
+    "decals",         "fog",         "mesh_blend",  "shadows",       "sky",
+    "probes",         "ray_tracing", "motion_blur", "scaling"};
 
 struct PipelineEffect {
     std::string name;
