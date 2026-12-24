@@ -105,6 +105,9 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#ifdef SLASH_RENDER_TEST_HOOKS
+#include <atomic>
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -800,6 +803,9 @@ public:
         }
         if (cluster_indices_stage_ != nullptr) {
             SDL_ReleaseGPUBuffer(device_, cluster_indices_stage_);
+        }
+        if (vertex_stage_ != nullptr) {
+            SDL_ReleaseGPUBuffer(device_, vertex_stage_);
         }
         if (cluster_hzb_dummy_ != nullptr) {
             SDL_ReleaseGPUBuffer(device_, cluster_hzb_dummy_);
@@ -1908,27 +1914,26 @@ public:
             return unknown_mesh(mesh);
         }
         Mesh& found = it->second;
-        found.version = ++mesh_versions_;
         const std::uint32_t amount = system->second.amount;
         if (auto checked = check_particle_mesh(amount, source.size(), found.vertex_count);
             !checked) {
             return checked;
         }
-        if (!draw.has_box() || backend_ == Backend::D3D12) {
+        if (!draw.has_box()) {
             auto live = read_particles_3d(particles);
             if (!live) {
                 return live.error();
             }
             std::vector<Vertex3D> placed(found.vertex_count);
             particle_mesh_vertices_3d(live.value(), source, draw, placed);
-            if (auto updated = update_mesh(mesh, placed); !updated) {
-                return updated;
-            }
-            if (draw.has_box()) {
-                set_mesh_bounds(mesh, draw.box_low, draw.box_high);
-            }
-            return {};
+            return update_mesh(mesh, placed);
         }
+        const std::uint64_t vertex_bytes = std::uint64_t{amount} * source.size() * sizeof(Vertex3D);
+        if (vertex_bytes > std::numeric_limits<std::uint32_t>::max()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "particle mesh exceeds 32-bit buffer byte size");
+        }
+        const bool copy_pass = uses_vertex_copy_pass();
         const bool sorted = draw.order == ParticleOrder3D::ViewDepth;
         for (const ComputeKind kind : {ComputeKind::Mesh3D, ComputeKind::Sort3D}) {
             if (kind == ComputeKind::Sort3D && !sorted) {
@@ -1938,27 +1943,34 @@ public:
                 return pipeline.error();
             }
         }
-        if (auto ready = make_vertices_writable(found); !ready) {
-            return ready;
-        }
         ParticleSystem3D& emitter = system->second;
         if (auto made = make_unbound_emissions(); !made) {
             return made;
         }
+        if (copy_pass) {
+            if (auto stage = reserve_vertex_stage(static_cast<std::uint32_t>(vertex_bytes));
+                !stage) {
+                return stage;
+            }
+        }
+        if (sorted && emitter.keys == nullptr) {
+            SDL_GPUBufferCreateInfo info{};
+            info.usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
+                         SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+            info.size = sort_size(amount) * 2 * static_cast<std::uint32_t>(sizeof(std::uint32_t));
+            emitter.keys = SDL_CreateGPUBuffer(device_, &info);
+            if (emitter.keys == nullptr) {
+                return sdl_error("making room to sort " + std::to_string(amount) +
+                                 " particles failed");
+            }
+        }
+        auto prepared = prepare_mesh_write(found, copy_pass);
+        if (!prepared) {
+            return prepared.error();
+        }
+        PreparedMeshWrite write = prepared.value();
         SDL_GPUBuffer* keys = no_source_;
         if (sorted) {
-            if (emitter.keys == nullptr) {
-                SDL_GPUBufferCreateInfo info{};
-                info.usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
-                             SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
-                info.size =
-                    sort_size(amount) * 2 * static_cast<std::uint32_t>(sizeof(std::uint32_t));
-                emitter.keys = SDL_CreateGPUBuffer(device_, &info);
-                if (emitter.keys == nullptr) {
-                    return sdl_error("making room to sort " + std::to_string(amount) +
-                                     " particles failed");
-                }
-            }
             keys = emitter.keys;
             SortUniforms3D sort{.amount = amount, .size = sort_size(amount)};
             sort.sort_direction = {draw.sort_direction.x, draw.sort_direction.y,
@@ -1983,13 +1995,18 @@ public:
             {.kind = ComputeKind::Mesh3D,
              .particles = emitter.buffer,
              .source = keys,
-             .target = found.vertices,
+             .target = write.target,
              .mesh = mesh_uniforms_3d(draw, amount, static_cast<std::uint32_t>(source.size()),
-                                      source_at)});
-        if (auto flushed = flush_particle_jobs(); !flushed) {
+                                      source_at),
+             .vertex_bytes = static_cast<std::uint32_t>(vertex_bytes)});
+        if (auto flushed = flush_particle_jobs(copy_pass); !flushed) {
+            release_prepared_write(write);
             return flushed;
         }
+        commit_mesh_write(found, write);
         found.bounds = {.low = draw.box_low, .high = draw.box_high};
+        std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.mesh == mesh; });
+        clear_idle_skin_poses();
         return {};
     }
 
@@ -2079,6 +2096,7 @@ public:
             return checked;
         }
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.mesh == mesh; });
+        clear_idle_skin_poses();
         const auto bytes = static_cast<std::uint32_t>(vertices.size_bytes());
         Mesh& found = it->second;
         found.version = ++mesh_versions_;
@@ -2091,6 +2109,7 @@ public:
                 if (found.previous == nullptr) {
                     return sdl_error("making room for a mesh's vertices failed");
                 }
+                found.previous_storage = false;
             }
             std::swap(found.vertices, found.previous);
             std::swap(found.storage, found.previous_storage);
@@ -2197,11 +2216,15 @@ public:
             return;
         }
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.mesh == mesh; });
+        clear_idle_skin_poses();
         if (in_frame_) {
             pending_buffers_.push_back(it->second.vertices);
             pending_buffers_.push_back(it->second.indices);
             if (it->second.previous != nullptr) {
                 pending_buffers_.push_back(it->second.previous);
+            }
+            if (it->second.spare != nullptr) {
+                pending_buffers_.push_back(it->second.spare);
             }
         } else {
             release_mesh(it->second);
@@ -2294,7 +2317,7 @@ public:
         cluster_meshes_.erase(it);
     }
 
-    bool gpu_skinning() const override { return backend_ != Backend::D3D12; }
+    bool gpu_skinning() const override { return true; }
 
     bool gpu_culling() const override { return true; }
 
@@ -2346,7 +2369,7 @@ public:
         if (it == meshes_.end()) {
             return unknown_mesh(mesh);
         }
-        Mesh& found = it->second;
+        const Mesh& found = it->second;
         const GpuSkin& kept = found_skin->second;
         if (found.vertex_count != kept.words.vertex_count) {
             return make_error(ErrorCode::InvalidArgument,
@@ -2354,15 +2377,13 @@ public:
                                   " vertices can't move a mesh of " +
                                   std::to_string(found.vertex_count));
         }
-        found.version = ++mesh_versions_;
-        if (auto ready = make_vertices_writable(found); !ready) {
-            return ready;
-        }
-        found.bounds = {.low = low, .high = high};
+        const bool copy_pass = uses_vertex_copy_pass();
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.mesh == mesh; });
         SkinJob job{.mesh = mesh,
                     .skin = skin,
-                    .uniforms = skin_pose(kept.words, joints, shape_weights, skin_poses_)};
+                    .uniforms = skin_pose(kept.words, joints, shape_weights, skin_poses_),
+                    .bounds = {.low = low, .high = high},
+                    .copy_pass = copy_pass};
         job.uniforms.at[2] = kept.has_weights ? 1U : 0U;
         skin_jobs_.push_back(job);
         return {};
@@ -2623,6 +2644,7 @@ public:
             return;
         }
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.skin == skin; });
+        clear_idle_skin_poses();
         release_skin(it->second.buffers);
         skins_.erase(it);
     }
@@ -2636,12 +2658,82 @@ public:
         }
     }
 
+    bool uses_vertex_copy_pass() const noexcept {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (vertex_copy_pass_forced_for_test()) {
+            return true;
+        }
+#endif
+        return backend_ == Backend::D3D12;
+    }
+
+    void clear_idle_skin_poses() {
+        if (skin_jobs_.empty()) {
+            skin_poses_.clear();
+        }
+    }
+
+    Result<void> reserve_vertex_stage(std::uint32_t bytes) {
+        if (bytes == 0U || bytes <= vertex_stage_capacity_) {
+            return {};
+        }
+        const std::uint32_t capacity =
+            std::max({bytes,
+                      static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                          std::uint64_t{vertex_stage_capacity_} * 2U, kMaxStorageBytes)),
+                      kMinVertexBytes});
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (vertex_stage_alloc_fail_for_test()) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "making room for a mesh vertex staging buffer failed");
+        }
+#endif
+        SDL_GPUBufferCreateInfo info{};
+        info.usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+        info.size = capacity;
+        SDL_GPUBuffer* next = SDL_CreateGPUBuffer(device_, &info);
+        if (next == nullptr) {
+            return sdl_error("making room for a mesh vertex staging buffer failed");
+        }
+        if (vertex_stage_ != nullptr) {
+            SDL_ReleaseGPUBuffer(device_, vertex_stage_);
+        }
+        vertex_stage_ = next;
+        vertex_stage_capacity_ = capacity;
+        return {};
+    }
+
     Result<void> flush_skins() {
         if (skin_jobs_.empty()) {
+            skin_poses_.clear();
             return {};
         }
         const std::vector<SkinJob> jobs = std::exchange(skin_jobs_, {});
         std::vector<std::uint32_t> poses = std::exchange(skin_poses_, {});
+        const bool forced_copy = uses_vertex_copy_pass();
+        std::vector<SkinJob> live_jobs;
+        live_jobs.reserve(jobs.size());
+        std::uint32_t max_stage_bytes = 0;
+        for (SkinJob job : jobs) {
+            const auto mesh = meshes_.find(job.mesh);
+            const auto skin = skins_.find(job.skin);
+            if (mesh == meshes_.end() || skin == skins_.end()) {
+                continue;
+            }
+            const std::uint64_t bytes = std::uint64_t{mesh->second.vertex_count} * sizeof(Vertex3D);
+            if (bytes > std::numeric_limits<std::uint32_t>::max()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "skinned mesh exceeds 32-bit buffer byte size");
+            }
+            job.copy_pass = job.copy_pass || forced_copy;
+            if (job.copy_pass) {
+                max_stage_bytes = std::max(max_stage_bytes, static_cast<std::uint32_t>(bytes));
+            }
+            live_jobs.push_back(job);
+        }
+        if (live_jobs.empty()) {
+            return {};
+        }
         if (skin_pipeline_ == nullptr) {
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
@@ -2659,8 +2751,30 @@ public:
             }
             skin_pipeline_ = made.value();
         }
+        if (max_stage_bytes > 0U) {
+            if (auto stage = reserve_vertex_stage(max_stage_bytes); !stage) {
+                return stage;
+            }
+        }
+        std::vector<PreparedMeshWrite> writes;
+        writes.reserve(live_jobs.size());
+        auto release_all = [&]() {
+            for (PreparedMeshWrite& write : writes) {
+                release_prepared_write(write);
+            }
+        };
+        for (const SkinJob& job : live_jobs) {
+            const auto mesh = meshes_.find(job.mesh);
+            auto prepared = prepare_mesh_write(mesh->second, job.copy_pass);
+            if (!prepared) {
+                release_all();
+                return prepared.error();
+            }
+            writes.push_back(prepared.value());
+        }
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {
+            release_all();
             return sdl_error("skinning meshes failed");
         }
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
@@ -2668,15 +2782,20 @@ public:
             upload_storage(copy, skin_poses_buffer_, std::as_bytes(std::span(poses)));
         SDL_EndGPUCopyPass(copy);
         if (uploaded) {
-            for (const SkinJob& job : jobs) {
-                const auto mesh = meshes_.find(job.mesh);
+            bool first_stage = true;
+            for (std::size_t i = 0; i < live_jobs.size(); ++i) {
+                const SkinJob& job = live_jobs[i];
+                const PreparedMeshWrite& write = writes[i];
                 const auto skin = skins_.find(job.skin);
-                if (mesh == meshes_.end() || skin == skins_.end()) {
+                if (write.bytes == 0U) {
                     continue;
                 }
                 SDL_GPUStorageBufferReadWriteBinding output{};
-                output.buffer = mesh->second.vertices;
-                output.cycle = true;
+                output.buffer = write.copy_pass ? vertex_stage_ : write.target;
+                output.cycle = write.copy_pass ? first_stage : true;
+                if (write.copy_pass) {
+                    first_stage = false;
+                }
                 SDL_GPUComputePass* pass =
                     SDL_BeginGPUComputePass(commands, nullptr, 0, &output, 1);
                 SDL_BindGPUComputePipeline(pass, skin_pipeline_);
@@ -2689,12 +2808,30 @@ public:
                 const std::array<std::uint32_t, 2> groups = skin_groups(job.uniforms.counts[0]);
                 SDL_DispatchGPUCompute(pass, groups[0], groups[1], 1);
                 SDL_EndGPUComputePass(pass);
+                if (write.copy_pass) {
+                    SDL_GPUCopyPass* stage_copy = SDL_BeginGPUCopyPass(commands);
+                    const SDL_GPUBufferLocation src{.buffer = vertex_stage_, .offset = 0};
+                    const SDL_GPUBufferLocation dst{.buffer = write.target, .offset = 0};
+                    SDL_CopyGPUBufferToBuffer(stage_copy, &src, &dst, write.bytes, true);
+                    SDL_EndGPUCopyPass(stage_copy);
+                }
             }
         }
-        if (!SDL_SubmitGPUCommandBuffer(commands)) {
+        const bool submitted = SDL_SubmitGPUCommandBuffer(commands);
+        if (!uploaded) {
+            release_all();
+            return uploaded;
+        }
+        if (!submitted) {
+            release_all();
             return sdl_error("skinning meshes failed");
         }
-        return uploaded;
+        for (std::size_t i = 0; i < live_jobs.size(); ++i) {
+            Mesh& found = meshes_.at(live_jobs[i].mesh);
+            commit_mesh_write(found, writes[i]);
+            found.bounds = live_jobs[i].bounds;
+        }
+        return {};
     }
 
     Result<bool> begin_frame(const Frame& frame) override {
@@ -3996,9 +4133,11 @@ private:
         std::vector<IndexRange> ranges{}; // NOLINT(readability-redundant-member-init)
         Bounds bounds;
         SDL_GPUBuffer* previous = nullptr;
+        SDL_GPUBuffer* spare = nullptr;
         bool moved = false;
         bool storage = false;
         bool previous_storage = false;
+        bool spare_storage = false;
         std::uint64_t version = 0;
         std::uint32_t index_capacity = 0;
     };
@@ -4013,6 +4152,21 @@ private:
         MeshId mesh = MeshId::None;
         SkinId skin = SkinId::None;
         SkinUniforms uniforms;
+        Bounds bounds;
+        bool copy_pass = false;
+    };
+
+    struct PreparedMeshWrite {
+        SDL_GPUBuffer* target = nullptr;
+        SDL_GPUBuffer* created_previous = nullptr;
+        SDL_GPUBuffer* created_spare = nullptr;
+        SDL_GPUBuffer* replaced_target = nullptr;
+        std::uint32_t bytes = 0;
+        bool created_previous_storage = false;
+        bool created_spare_storage = false;
+        bool swaps_previous = false;
+        bool swaps_spare = false;
+        bool copy_pass = false;
     };
 
     static constexpr std::size_t kNoClusterJob = std::numeric_limits<std::size_t>::max();
@@ -4284,6 +4438,7 @@ private:
         SortUniforms3D sort{};
         MeshUniforms3D mesh{};
         StagesUniforms3D stages{};
+        std::uint32_t vertex_bytes = 0;
     };
 
     static std::size_t shader_index(ShaderKind kind, SDL_GPUShaderStage stage) {
@@ -4568,36 +4723,97 @@ private:
         return {};
     }
 
-    Result<void> make_vertices_writable(Mesh& found) {
-        const auto bytes = static_cast<std::uint32_t>(found.vertex_count * sizeof(Vertex3D));
+    Result<PreparedMeshWrite> prepare_mesh_write(const Mesh& found, bool copy_pass) {
+        PreparedMeshWrite write;
+        write.bytes = static_cast<std::uint32_t>(found.vertex_count * sizeof(Vertex3D));
+        write.copy_pass = copy_pass;
+        bool target_storage = false;
         if (!found.moved) {
+            write.swaps_previous = true;
             if (found.previous == nullptr) {
-                found.previous = make_mesh_vertices(bytes);
-                found.previous_storage = true;
-                if (found.previous == nullptr) {
+                write.created_previous_storage = !copy_pass;
+                write.created_previous = make_mesh_vertices(write.bytes, !copy_pass);
+                if (write.created_previous == nullptr) {
                     return sdl_error("making room for a mesh's vertices failed");
                 }
+                write.target = write.created_previous;
+                target_storage = write.created_previous_storage;
+            } else {
+                write.target = found.previous;
+                target_storage = found.previous_storage;
+            }
+        } else {
+            write.swaps_spare = true;
+            if (found.spare == nullptr) {
+                write.created_spare_storage = !copy_pass;
+                write.created_spare = make_mesh_vertices(write.bytes, !copy_pass);
+                if (write.created_spare == nullptr) {
+                    return sdl_error("making room for a mesh's vertices failed");
+                }
+                write.target = write.created_spare;
+                target_storage = write.created_spare_storage;
+            } else {
+                write.target = found.spare;
+                target_storage = found.spare_storage;
+            }
+        }
+        if (!copy_pass && !target_storage) {
+            write.replaced_target = make_mesh_vertices(write.bytes, true);
+            if (write.replaced_target == nullptr) {
+                release_prepared_write(write);
+                return sdl_error("making room for a mesh's vertices failed");
+            }
+            write.target = write.replaced_target;
+        }
+        return write;
+    }
+
+    void release_prepared_write(PreparedMeshWrite& write) {
+        if (write.created_previous != nullptr) {
+            SDL_ReleaseGPUBuffer(device_, write.created_previous);
+            write.created_previous = nullptr;
+        }
+        if (write.created_spare != nullptr) {
+            SDL_ReleaseGPUBuffer(device_, write.created_spare);
+            write.created_spare = nullptr;
+        }
+        if (write.replaced_target != nullptr) {
+            SDL_ReleaseGPUBuffer(device_, write.replaced_target);
+            write.replaced_target = nullptr;
+        }
+    }
+
+    void commit_mesh_write(Mesh& found, const PreparedMeshWrite& write) {
+        if (write.swaps_previous) {
+            if (write.created_previous != nullptr) {
+                found.previous = write.created_previous;
+                found.previous_storage = write.created_previous_storage;
             }
             std::swap(found.vertices, found.previous);
             std::swap(found.storage, found.previous_storage);
             found.moved = true;
-        }
-        if (!found.storage) {
-            SDL_GPUBuffer* writable = make_mesh_vertices(bytes);
-            if (writable == nullptr) {
-                return sdl_error("making room for a mesh's vertices failed");
+        } else if (write.swaps_spare) {
+            if (write.created_spare != nullptr) {
+                found.spare = write.created_spare;
+                found.spare_storage = write.created_spare_storage;
             }
+            std::swap(found.vertices, found.spare);
+            std::swap(found.storage, found.spare_storage);
+        }
+        if (write.replaced_target != nullptr) {
             SDL_ReleaseGPUBuffer(device_, found.vertices);
-            found.vertices = writable;
+            found.vertices = write.replaced_target;
             found.storage = true;
         }
-        return {};
+        found.version = ++mesh_versions_;
     }
 
-    SDL_GPUBuffer* make_mesh_vertices(std::uint32_t bytes) {
+    SDL_GPUBuffer* make_mesh_vertices(std::uint32_t bytes, bool storage_write) {
         SDL_GPUBufferCreateInfo info{};
-        info.usage = SDL_GPU_BUFFERUSAGE_VERTEX | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
-                     SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+        info.usage = SDL_GPU_BUFFERUSAGE_VERTEX | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
+        if (storage_write) {
+            info.usage |= SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+        }
         info.size = bytes;
         return SDL_CreateGPUBuffer(device_, &info);
     }
@@ -4640,9 +4856,22 @@ private:
         return in_frame_ ? Result<void>{} : flush_particle_jobs();
     }
 
-    Result<void> flush_particle_jobs() {
+    Result<void> flush_particle_jobs(std::optional<bool> forced_copy_pass = std::nullopt) {
         if (particle_jobs_.empty()) {
             return {};
+        }
+        const bool copy_pass = forced_copy_pass.value_or(uses_vertex_copy_pass());
+        if (copy_pass) {
+            std::uint32_t max_bytes = 0;
+            for (const ParticleJob& job : particle_jobs_) {
+                if (job.kind == ComputeKind::Mesh3D) {
+                    max_bytes = std::max(max_bytes, job.vertex_bytes);
+                }
+            }
+            if (auto stage = reserve_vertex_stage(max_bytes); !stage) {
+                clear_particle_jobs();
+                return stage;
+            }
         }
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {
@@ -4653,7 +4882,7 @@ private:
         Result<void> uploaded = upload_particle_words(copy);
         SDL_EndGPUCopyPass(copy);
         if (uploaded) {
-            dispatch_particle_jobs(commands, 0, false);
+            dispatch_particle_jobs(commands, 0, false, copy_pass);
         }
         clear_particle_jobs();
         const bool submitted = SDL_SubmitGPUCommandBuffer(commands);
@@ -4712,7 +4941,10 @@ private:
     }
 
     void dispatch_particle_jobs(SDL_GPUCommandBuffer* commands, std::uint32_t base,
-                                bool cycle_vertices) {
+                                bool cycle_vertices,
+                                std::optional<bool> forced_copy_pass = std::nullopt) {
+        const bool copy_pass = forced_copy_pass.value_or(uses_vertex_copy_pass());
+        bool first_vertex_stage = true;
         for (const ParticleJob& job : particle_jobs_) {
             std::uint32_t groups = (job.amount + kParticleThreads - 1) / kParticleThreads;
             std::array<SDL_GPUStorageBufferReadWriteBinding, 2> outputs{};
@@ -4742,8 +4974,9 @@ private:
                 groups = (job.sort.size + kParticleThreads - 1) / kParticleThreads;
                 break;
             case ComputeKind::Mesh3D:
-                outputs[0].buffer = job.target;
-                outputs[0].cycle = true;
+                outputs[0].buffer = copy_pass ? vertex_stage_ : job.target;
+                outputs[0].cycle = copy_pass ? first_vertex_stage : true;
+                first_vertex_stage = false;
                 break;
             case ComputeKind::Stages3D:
                 dispatch_stages_3d(commands, job);
@@ -4752,6 +4985,13 @@ private:
             if (job.kind == ComputeKind::Process3D || job.kind == ComputeKind::Sort3D ||
                 job.kind == ComputeKind::Mesh3D) {
                 dispatch_3d(commands, job, outputs[0], groups);
+                if (copy_pass && job.kind == ComputeKind::Mesh3D && job.vertex_bytes > 0U) {
+                    SDL_GPUCopyPass* stage_copy = SDL_BeginGPUCopyPass(commands);
+                    const SDL_GPUBufferLocation src{.buffer = vertex_stage_, .offset = 0};
+                    const SDL_GPUBufferLocation dst{.buffer = job.target, .offset = 0};
+                    SDL_CopyGPUBufferToBuffer(stage_copy, &src, &dst, job.vertex_bytes, true);
+                    SDL_EndGPUCopyPass(stage_copy);
+                }
                 continue;
             }
             SDL_GPUComputePass* pass =
@@ -4894,7 +5134,7 @@ private:
     }
 
     void release_mesh(const Mesh& mesh) {
-        for (SDL_GPUBuffer* buffer : {mesh.vertices, mesh.indices, mesh.previous}) {
+        for (SDL_GPUBuffer* buffer : {mesh.vertices, mesh.indices, mesh.previous, mesh.spare}) {
             if (buffer != nullptr) {
                 SDL_ReleaseGPUBuffer(device_, buffer);
             }
@@ -11471,6 +11711,8 @@ private:
     SDL_GPUBuffer* cluster_indices_stage_ = nullptr;
     SDL_GPUBuffer* cluster_hzb_dummy_ = nullptr;
     std::uint32_t cluster_indices_stage_capacity_ = 0;
+    SDL_GPUBuffer* vertex_stage_ = nullptr;
+    std::uint32_t vertex_stage_capacity_ = 0;
     SDL_GPUComputePipeline* skin_pipeline_ = nullptr;
     std::array<SDL_GPUShader*, 2> fog_sky_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> fog_sky_pipelines_;
@@ -11656,5 +11898,28 @@ Result<std::unique_ptr<RenderDevice>> create_gpu_device(const DeviceOptions& opt
               {{"backend", backend_name(gpu->backend())}, {"window", options.window != nullptr}});
     return std::unique_ptr<RenderDevice>(std::move(gpu));
 }
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+namespace {
+std::atomic<bool> g_vertex_copy_pass_forced{false};
+std::atomic<bool> g_vertex_stage_alloc_fail{false};
+}
+
+void set_vertex_copy_pass_forced_for_test(bool forced) noexcept {
+    g_vertex_copy_pass_forced.store(forced, std::memory_order_relaxed);
+}
+
+bool vertex_copy_pass_forced_for_test() noexcept {
+    return g_vertex_copy_pass_forced.load(std::memory_order_relaxed);
+}
+
+void set_vertex_stage_alloc_fail_for_test(bool fail) noexcept {
+    g_vertex_stage_alloc_fail.store(fail, std::memory_order_relaxed);
+}
+
+bool vertex_stage_alloc_fail_for_test() noexcept {
+    return g_vertex_stage_alloc_fail.load(std::memory_order_relaxed);
+}
+#endif
 
 }

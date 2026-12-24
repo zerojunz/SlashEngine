@@ -18,8 +18,12 @@ cbuffer Params : UNIFORMS {
     uint pad1;
 };
 
-StructuredBuffer<uint4> data : READ_ONLY;
-RWStructuredBuffer<Particle3D> particles : READ_WRITE;
+ByteAddressBuffer data : READ_ONLY;
+RWByteAddressBuffer particles : READ_WRITE;
+
+uint4 data_word(uint at) {
+    return data.Load4(at * 16u);
+}
 
 static const float kPi = 3.14159;
 static const float kDegreesToRadians = kPi / 180.0;
@@ -143,11 +147,11 @@ struct Physical {
 };
 
 float4 word(uint at) {
-    return asfloat(data[material_offset + at]);
+    return asfloat(data_word(material_offset + at));
 }
 
 uint word_uint(uint at, uint lane) {
-    return data[material_offset + at][lane];
+    return data_word(material_offset + at)[lane];
 }
 
 uint shape() {
@@ -652,11 +656,11 @@ float attractor_power(float base, float exponent) {
 }
 
 float3 field_texel(uint field, uint3 size, uint x, uint y, uint z) {
-    return asfloat(data[field + 1u + (((z * size.y) + y) * size.x) + x]).xyz;
+    return asfloat(data_word(field + 1u + (((z * size.y) + y) * size.x) + x)).xyz;
 }
 
 float3 sample_field(uint field, float3 uvw) {
-    uint3 size = data[field].xyz;
+    uint3 size = data_word(field).xyz;
     float3 texel = clamp((uvw * float3(size)) - 0.5, float3(0.0, 0.0, 0.0), float3(size - 1u));
     uint3 low = uint3(texel);
     uint3 high = min(low + 1u, size - 1u);
@@ -678,18 +682,18 @@ float3 attractor_force(Step step, float3 pos) {
     float3 force = float3(0.0, 0.0, 0.0);
     for (uint i = 0u; i < step.attractor_count; ++i) {
         uint at = step.attractors_at + (i * kAttractorWords);
-        float4 a = asfloat(data[at]);
-        float4 b = asfloat(data[at + 1u]);
-        float4 c = asfloat(data[at + 2u]);
+        float4 a = asfloat(data_word(at));
+        float4 b = asfloat(data_word(at + 1u));
+        float4 c = asfloat(data_word(at + 2u));
         Affine place;
         place.x = a.xyz;
         place.y = float3(a.w, b.xy);
         place.z = float3(b.zw, c.x);
         place.origin = c.yzw;
-        float4 d = asfloat(data[at + 3u]);
+        float4 d = asfloat(data_word(at + 3u));
         float3 extents = d.xyz;
         float strength = d.w;
-        uint4 e = data[at + 4u];
+        uint4 e = data_word(at + 4u);
         float attenuation = asfloat(e.z);
         float directionality = asfloat(e.w);
 
@@ -741,12 +745,12 @@ float sdf_value(uint half_bits) {
 
 float sdf_cell(uint sdf, uint3 size, uint x, uint y, uint z) {
     uint index = (((z * size.y) + y) * size.x) + x;
-    uint lane = data[sdf + 1u + (index >> 3u)][(index >> 1u) & 3u];
+    uint lane = data_word(sdf + 1u + (index >> 3u))[(index >> 1u) & 3u];
     return sdf_value((index & 1u) == 0u ? (lane & 0xFFFFu) : (lane >> 16u));
 }
 
 float sample_sdf(uint sdf, float3 uvw) {
-    uint3 size = data[sdf].xyz;
+    uint3 size = data_word(sdf).xyz;
     float3 texel = clamp((uvw * float3(size)) - 0.5, float3(0.0, 0.0, 0.0), float3(size - 1u));
     uint3 low = uint3(texel);
     uint3 high = min(low + 1u, size - 1u);
@@ -766,11 +770,11 @@ float sample_sdf(uint sdf, float3 uvw) {
 
 float height_texel(uint field, uint width, uint x, uint z) {
     uint index = (z * width) + x;
-    return asfloat(data[field + 1u + (index >> 2u)][index & 3u]);
+    return asfloat(data_word(field + 1u + (index >> 2u))[index & 3u]);
 }
 
 float sample_heights(uint field, float2 uv) {
-    uint2 size = data[field].xy;
+    uint2 size = data_word(field).xy;
     float2 texel = clamp((uv * float2(size)) - 0.5, float2(0.0, 0.0), float2(size - 1u));
     uint2 low = uint2(texel);
     uint2 high = min(low + 1u, size - 1u);
@@ -804,17 +808,17 @@ Contact collider_contact(Step step, float3 pos, float size) {
     contact.depth = 0.0;
     for (uint i = 0u; i < step.collider_count; ++i) {
         uint at = step.colliders_at + (i * kColliderWords);
-        float4 a = asfloat(data[at]);
-        float4 b = asfloat(data[at + 1u]);
-        float4 c = asfloat(data[at + 2u]);
+        float4 a = asfloat(data_word(at));
+        float4 b = asfloat(data_word(at + 1u));
+        float4 c = asfloat(data_word(at + 2u));
         Affine place;
         place.x = a.xyz;
         place.y = float3(a.w, b.xy);
         place.z = float3(b.zw, c.x);
         place.origin = c.yzw;
-        uint4 d = data[at + 3u];
+        uint4 d = data_word(at + 3u);
         float3 ext = asfloat(d.xyz);
-        uint4 e = data[at + 4u];
+        uint4 e = data_word(at + 4u);
 
         float3 rel = pos - place.origin;
         float3 normal = float3(0.0, 0.0, 0.0);
@@ -1086,27 +1090,27 @@ void process(inout Particle3D particle, Step step, uint number, float delta, Con
 
 Step read_step(uint at) {
     Step step;
-    float4 a = asfloat(data[at]);
-    float4 b = asfloat(data[at + 1u]);
-    float4 c = asfloat(data[at + 2u]);
+    float4 a = asfloat(data_word(at));
+    float4 b = asfloat(data_word(at + 1u));
+    float4 c = asfloat(data_word(at + 2u));
     step.emission.x = a.xyz;
     step.emission.y = float3(a.w, b.xy);
     step.emission.z = float3(b.zw, c.x);
     step.emission.origin = c.yzw;
-    float4 d = asfloat(data[at + 3u]);
+    float4 d = asfloat(data_word(at + 3u));
     step.emitter_velocity = d.xyz;
     step.system_phase = d.w;
-    float4 e = asfloat(data[at + 4u]);
+    float4 e = asfloat(data_word(at + 4u));
     step.prev_system_phase = e.x;
     step.delta = e.y;
     step.lifetime = e.z;
     step.explosiveness = e.w;
-    float4 f = asfloat(data[at + 5u]);
+    float4 f = asfloat(data_word(at + 5u));
     step.randomness = f.x;
     step.amount_ratio = f.y;
     step.interp_to_end = f.z;
     step.time = f.w;
-    uint4 g = data[at + 6u];
+    uint4 g = data_word(at + 6u);
     step.cycle = g.x;
     step.seed = g.y;
     step.emitting = (g.z & 1u) != 0u;
@@ -1115,7 +1119,7 @@ Step read_step(uint at) {
     step.attractor_count = (g.z >> kStepAttractorShift) & 0xFFu;
     step.attractors_at = g.w;
     step.collider_count = g.z >> kStepColliderShift;
-    uint4 h = data[at + 7u];
+    uint4 h = data_word(at + 7u);
     step.colliders_at = h.x;
     step.collision_size = asfloat(h.y);
     return step;
@@ -1207,7 +1211,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     if (index >= amount) {
         return;
     }
-    Particle3D particle = particles[index];
+    Particle3D particle = load_particle_3d_rw(particles, index);
     if (reset != 0u) {
         particle = empty_particle();
     }
@@ -1215,5 +1219,5 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
         Step step = read_step(steps_offset + (i * kStepWords));
         step_particle(particle, index, step);
     }
-    particles[index] = particle;
+    store_particle_3d(particles, index, particle);
 }

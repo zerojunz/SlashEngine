@@ -1011,7 +1011,10 @@ model keeps the same from its skin deformers and its animation stacks, baked at 
 tells scene3d what an entity's `Animator` plays through `scene3d::set_clip_source`: a library can be
 a model file, and a `.anim.json` animation can come `from` a model's and add its own tracks. The
 renderer skins each surface into a mesh per entity and blends poses between ticks: where
-`RenderDevice::gpu_skinning()` says so (the GPU device on Vulkan and Metal, and the WebGPU device),
+`RenderDevice::gpu_skinning()` says so (the GPU device on Vulkan, Metal and Direct3D 12, and the
+WebGPU device; Direct3D 12 writes into a storage-only staging buffer and copies into the vertex
+buffer via a copy pass so these 3D mesh vertex buffers never carry unordered-access usage, pending
+Windows CI verification),
 `create_skin` keeps the rest vertices, weights and blend shapes on the device and `skin_mesh` moves
 them each frame with `shaders/skin.hlsl` (`src/skin_gpu.hpp` lays out its words;
 `Renderer::skin_on_device` bounds the mesh by each joint's box of the vertices it weighs), and

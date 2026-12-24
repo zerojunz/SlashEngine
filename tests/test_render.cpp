@@ -28,12 +28,14 @@
 #include "../engine/render/src/particles_process_3d_shaders.hpp"
 #include "../engine/render/src/particles_process_shaders.hpp"
 #include "../engine/render/src/particles_sort_3d_shaders.hpp"
+#include "../engine/render/src/particles_stages_3d_shaders.hpp"
 #include "../engine/render/src/post_shaders.hpp"
 #include "../engine/render/src/sdfgi_gather_shaders.hpp"
 #include "../engine/render/src/sdfgi_shaders.hpp"
 #include "../engine/render/src/sdfgi_voxelize_shaders.hpp"
 #include "../engine/render/src/shader_code.hpp"
 #include "../engine/render/src/shadow_shaders.hpp"
+#include "../engine/render/src/skin_shaders.hpp"
 #include "../engine/render/src/sky_shaders.hpp"
 #include "../engine/render/src/sprite_shaders.hpp"
 #endif
@@ -870,7 +872,8 @@ TEST_CASE("every shader compiles with Windows' HLSL compiler") {
           std::pair{"particles_process_3d", shaders::kParticlesProcess3DHlsl},
           std::pair{"particles_sort_3d", shaders::kParticlesSort3DHlsl},
           std::pair{"particles_mesh_3d", shaders::kParticlesMesh3DHlsl},
-          std::pair{"sdfgi", shaders::kSdfgiHlsl},
+          std::pair{"particles_stages_3d", shaders::kParticlesStages3DHlsl},
+          std::pair{"skin", shaders::kSkinHlsl}, std::pair{"sdfgi", shaders::kSdfgiHlsl},
           std::pair{"sdfgi_voxelize", shaders::kSdfgiVoxelizeHlsl},
           std::pair{"frame_generation", shaders::kFrameGenerationHlsl},
           std::pair{"cluster_cull", shaders::kClusterCullHlsl},

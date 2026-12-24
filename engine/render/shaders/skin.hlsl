@@ -25,25 +25,24 @@ cbuffer Params : UNIFORMS {
     uint4 at;
 };
 
-StructuredBuffer<uint> rest : REST;
-StructuredBuffer<uint> weights : WEIGHTS;
-StructuredBuffer<uint> shapes : SHAPES;
-StructuredBuffer<uint> poses : POSES;
-RWStructuredBuffer<uint> moved : MOVED;
+ByteAddressBuffer rest : REST;
+ByteAddressBuffer weights : WEIGHTS;
+ByteAddressBuffer shapes : SHAPES;
+ByteAddressBuffer poses : POSES;
+RWByteAddressBuffer moved : MOVED;
 
 static const uint kVertexWords = 15u;
 static const uint kWeightWords = 12u;
 static const uint kShapeWords = 9u;
 static const uint kJointWords = 12u;
 
-float3 load3(StructuredBuffer<uint> from, uint word) {
-    return float3(asfloat(from[word]), asfloat(from[word + 1u]), asfloat(from[word + 2u]));
+float3 load3(ByteAddressBuffer from, uint word) {
+    uint3 bits = from.Load3(word * 4u);
+    return float3(asfloat(bits.x), asfloat(bits.y), asfloat(bits.z));
 }
 
 void store3(uint word, float3 value) {
-    moved[word] = asuint(value.x);
-    moved[word + 1u] = asuint(value.y);
-    moved[word + 2u] = asuint(value.z);
+    moved.Store3(word * 4u, uint3(asuint(value.x), asuint(value.y), asuint(value.z)));
 }
 
 float3 unit(float3 v) {
@@ -65,7 +64,7 @@ float3 unit(float3 v) {
         float3 normals = float3(0.0, 0.0, 0.0);
         float3 tangents = float3(0.0, 0.0, 0.0);
         for (uint k = 0u; k < counts.z; ++k) {
-            float w = asfloat(poses[at.y + k]);
+            float w = asfloat(poses.Load((at.y + k) * 4u));
             if (w == 0.0) {
                 continue;
             }
@@ -87,8 +86,8 @@ float3 unit(float3 v) {
         float3 origin = float3(0.0, 0.0, 0.0);
         float total = 0.0;
         for (uint k = 0u; k < 8u; ++k) {
-            float weight = asfloat(weights[weighs + 4u + k]);
-            uint joint = (weights[weighs + k / 2u] >> ((k % 2u) * 16u)) & 0xFFFFu;
+            float weight = asfloat(weights.Load((weighs + 4u + k) * 4u));
+            uint joint = (weights.Load((weighs + k / 2u) * 4u) >> ((k % 2u) * 16u)) & 0xFFFFu;
             if (weight == 0.0 || joint >= counts.y) {
                 continue;
             }
@@ -109,6 +108,6 @@ float3 unit(float3 v) {
     store3(base + 3u, normal);
     store3(base + 6u, tangent);
     for (uint word = 9u; word < kVertexWords; ++word) {
-        moved[base + word] = rest[base + word];
+        moved.Store((base + word) * 4u, rest.Load((base + word) * 4u));
     }
 }

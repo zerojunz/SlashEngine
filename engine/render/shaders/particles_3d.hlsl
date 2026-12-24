@@ -13,6 +13,50 @@ struct Particle3D {
     float4 userdata;
 };
 
+Particle3D load_particle_3d(ByteAddressBuffer buffer, uint index) {
+    uint at = index * 128u;
+    Particle3D particle;
+    particle.x = asfloat(buffer.Load4(at));
+    particle.y = asfloat(buffer.Load4(at + 16u));
+    particle.z = asfloat(buffer.Load4(at + 32u));
+    particle.origin = asfloat(buffer.Load4(at + 48u));
+    uint4 v = buffer.Load4(at + 64u);
+    particle.velocity = asfloat(v.xyz);
+    particle.flags = v.w;
+    particle.color = asfloat(buffer.Load4(at + 80u));
+    particle.custom = asfloat(buffer.Load4(at + 96u));
+    particle.userdata = asfloat(buffer.Load4(at + 112u));
+    return particle;
+}
+
+Particle3D load_particle_3d_rw(RWByteAddressBuffer buffer, uint index) {
+    uint at = index * 128u;
+    Particle3D particle;
+    particle.x = asfloat(buffer.Load4(at));
+    particle.y = asfloat(buffer.Load4(at + 16u));
+    particle.z = asfloat(buffer.Load4(at + 32u));
+    particle.origin = asfloat(buffer.Load4(at + 48u));
+    uint4 v = buffer.Load4(at + 64u);
+    particle.velocity = asfloat(v.xyz);
+    particle.flags = v.w;
+    particle.color = asfloat(buffer.Load4(at + 80u));
+    particle.custom = asfloat(buffer.Load4(at + 96u));
+    particle.userdata = asfloat(buffer.Load4(at + 112u));
+    return particle;
+}
+
+void store_particle_3d(RWByteAddressBuffer buffer, uint index, Particle3D particle) {
+    uint at = index * 128u;
+    buffer.Store4(at, asuint(particle.x));
+    buffer.Store4(at + 16u, asuint(particle.y));
+    buffer.Store4(at + 32u, asuint(particle.z));
+    buffer.Store4(at + 48u, asuint(particle.origin));
+    buffer.Store4(at + 64u, uint4(asuint(particle.velocity), particle.flags));
+    buffer.Store4(at + 80u, asuint(particle.color));
+    buffer.Store4(at + 96u, asuint(particle.custom));
+    buffer.Store4(at + 112u, asuint(particle.userdata));
+}
+
 struct Affine {
     float3 x;
     float3 y;
