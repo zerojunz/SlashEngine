@@ -57,12 +57,16 @@ template <typename Same>
 void push_cull_record(std::vector<std::uint32_t>& words, const Mat4& transform,
                       const Bounds& bounds, IndexRange range, bool keep);
 
+void write_cull_record(std::span<std::uint32_t> dst, const Mat4& transform, const Bounds& bounds,
+                       IndexRange range, bool keep);
+
 void push_cull_pass(std::vector<std::uint32_t>& words, const Mat4& view_projection, bool shadow);
 
 [[nodiscard]] bool box_in_view(const Mat4& clip, const Float3& low, const Float3& high,
                                bool shadow = false);
 
 void push_cull_runs(std::vector<std::uint32_t>& words, std::span<const CullRun> runs,
+                    std::span<const std::uint32_t> active_slots,
                     std::span<const std::size_t> order);
 
 [[nodiscard]] constexpr std::uint64_t cull_flags_at_u64(std::uint32_t runs) {
@@ -94,21 +98,23 @@ void push_cull_runs(std::vector<std::uint32_t>& words, std::span<const CullRun> 
 
 [[nodiscard]] inline bool cull_dispatch_fits(std::uint32_t draws, std::uint32_t passes,
                                              std::uint32_t runs, std::uint32_t places,
-                                             std::size_t record_words = 0) {
+                                             std::size_t record_words = 0,
+                                             std::size_t frame_words = 0) {
     if (passes > kCullMaxGroups || cull_groups(draws) > kCullMaxGroups ||
         cull_groups(runs) > kCullMaxGroups) {
         return false;
     }
     constexpr std::uint64_t kMaxWords =
         std::numeric_limits<std::uint32_t>::max() / sizeof(std::uint32_t);
-    if (record_words > kMaxWords) {
+    if (record_words > kMaxWords || frame_words > kMaxWords) {
         return false;
     }
     const std::uint64_t words = cull_output_words_u64(draws, passes, runs, places);
     return words <= kMaxWords;
 }
 
-[[nodiscard]] std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> words,
+[[nodiscard]] std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> records,
+                                                     std::span<const std::uint32_t> frame_data,
                                                      std::uint32_t draws, std::uint32_t passes,
                                                      std::uint32_t runs, bool keep = false);
 

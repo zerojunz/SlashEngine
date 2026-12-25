@@ -1111,16 +1111,19 @@ launch rows and the after-launch features above.
   and omni shadow faces share one draw-record table of model transforms in mesh_cull.hlsl with no
   near plane and no margin, drawn with shadow_instanced.hlsl indirect draws on Vulkan, Metal,
   Direct3D 12 and WebGPU, while custom spatial shaders and clustered meshes keep their direct
-  paths), and a frame
+  paths), a persistent GPU scene (done: `MaterialId` and `MeshInstanceId` handles keep draws and
+  `ModelInstances3D` instances on the GPU between frames with delta span uploads in `GpuDevice` and
+  `WebGpuDevice`, split persistent/per-frame cull buffers in `mesh_cull.hlsl`, `scene3d::Renderer`
+  entity-keyed handles with `previous` settling and double-precision `render_origin_` rebasing, and
+  one draw per `ModelInstances3D` surface), and a frame
   graph over the devices' passes (done: what each reads and writes, passes nothing uses left out,
   transient textures of the same shape sharing memory within one feature's graph, for the
   post-processing, compositor effect points, SSAO, SSR, subsurface and mesh blending passes on the
   GPU and WebGPU devices; the graph merges independent compute work so it shares barriers, but only
   `FrameGraph` and its test have such a pass, since no device graph has a compute pass yet; FSR's
-  and the mesh passes' own textures stay theirs for now). What remains: a persistent GPU scene, so
-  draws stay on the GPU between frames; LOD picks in compute (they wait for that scene: while the
-  CPU hands every draw over each frame, its pick is a few multiplies, and the order already keeps
-  a LOD's copies in one run); occlusion culling of ordinary draws on the GPU; FSR's and the mesh
+  and the mesh passes' own textures stay theirs for now). What remains: LOD picks in compute (while
+  the CPU hands every draw over only on change, LOD picks still run on the CPU per frame);
+  occlusion culling of ordinary draws on the GPU; FSR's and the mesh
   passes' textures in the frame graph; and, optionally, instancing on OpenGL
 - Scriptable pipelines on that frame graph, in the style of Unity's SRP: a `.pipeline.json` file an
   agent edits that turns built-in passes on and off, reorders them and adds its own compute and

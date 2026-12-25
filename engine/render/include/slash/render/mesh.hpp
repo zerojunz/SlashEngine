@@ -21,6 +21,12 @@ namespace slash::render {
 // A mesh on the device. NOLINTNEXTLINE(performance-enum-size): ids count up, past 255
 enum class MeshId : std::uint32_t { None = 0 };
 
+// NOLINTNEXTLINE(performance-enum-size): ids count up, past 255
+enum class MaterialId : std::uint32_t { None = 0 };
+
+// NOLINTNEXTLINE(performance-enum-size): ids count up, past 255
+enum class MeshInstanceId : std::uint32_t { None = 0 };
+
 struct Vertex3D {
     std::array<float, 3> position{};
     std::array<float, 3> normal{0.0F, 1.0F, 0.0F};

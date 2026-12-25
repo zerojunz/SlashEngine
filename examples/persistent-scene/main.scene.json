@@ -1,0 +1,63 @@
+{
+  "entities": {
+    "beacon": {
+      "components": {
+        "BoxGeometry": {
+          "size": [0.8, 0.8, 0.8]
+        },
+        "Model3D": {},
+        "Surface3D": {
+          "albedo_color": [0.95, 0.35, 0.2, 1.0],
+          "shading": "unshaded"
+        },
+        "Transform3D": {
+          "position": [-2.0, 0.5, 0.0]
+        }
+      }
+    },
+    "camera": {
+      "components": {
+        "Camera3D": {
+          "current": true,
+          "fov": 50.0
+        },
+        "Transform3D": {
+          "position": [0.0, 1.2, 8.0]
+        }
+      }
+    },
+    "environment": {
+      "components": {
+        "Environment3D": {
+          "ambient_light_color": [0.35, 0.38, 0.45, 1.0],
+          "ambient_light_energy": 0.4,
+          "ambient_light_source": "color",
+          "background_color": [0.08, 0.1, 0.14, 1.0],
+          "background_mode": "color"
+        }
+      }
+    },
+    "pillars": {
+      "components": {
+        "ModelInstances3D": {
+          "instances": [
+            {"position": [-3.0, 0.0, -2.0]},
+            {"position": [0.0, 0.0, -2.0]},
+            {"position": [3.0, 0.0, -2.0]}
+          ],
+          "mesh": "props/pillar.model.json"
+        },
+        "Transform3D": {}
+      }
+    },
+    "sun": {
+      "components": {
+        "SunLight3D": {},
+        "Transform3D": {
+          "rotation": [-0.6, -0.5, 0.0]
+        }
+      }
+    }
+  },
+  "format": 1
+}

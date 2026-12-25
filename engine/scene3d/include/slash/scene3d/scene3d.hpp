@@ -238,7 +238,8 @@ public:
             render::DecalFilter decal_filter = render::DecalFilter::LinearMipmaps,
             const render::VolumetricFogSettings& volumetric_fog = {},
             float mesh_lod_threshold = 1.0F, const render::OcclusionCulling& occlusion = {},
-            const render::RayTracing3D& ray_tracing = {}, bool path_traced = false);
+            const render::RayTracing3D& ray_tracing = {}, bool path_traced = false,
+            const std::optional<render::MeshBlendSettings>& mesh_blend = std::nullopt);
     void set_particle_processes(ParticleProcessSource processes) {
         processes_ = std::move(processes);
     }
@@ -251,7 +252,13 @@ public:
     [[nodiscard]] Result<void> draw();
 
     [[nodiscard]] const std::vector<Problem>& problems() const noexcept { return problems_; }
-    [[nodiscard]] std::size_t meshes() const noexcept { return draws_.size(); }
+    [[nodiscard]] std::size_t meshes() const noexcept {
+        std::size_t total = 0;
+        for (const Draw& draw : draws_) {
+            total += draw.multi ? draw.transforms.size() : 1U;
+        }
+        return total;
+    }
     [[nodiscard]] std::size_t lights() const noexcept { return lights_; }
     [[nodiscard]] std::size_t meshes_kept() const noexcept { return shared_.size(); }
     [[nodiscard]] std::size_t lods_drawn() const noexcept { return lods_drawn_; }
@@ -297,9 +304,74 @@ private:
         Primitive primitive;
         std::string key;
     };
+    enum class DrawKind : std::uint8_t {
+        Shape,
+        Model,
+        MultiMesh,
+        Piece,
+        Csg,
+        Spline,
+        GridMap,
+        Foliage,
+        Impostor,
+        Particle,
+        Hair,
+        GpuParticle,
+        Terrain,
+    };
+    struct DrawKey {
+        entt::entity entity = entt::null;
+        DrawKind kind = DrawKind::Shape;
+        std::uint32_t part = 0;
+        std::uint32_t surface = 0;
+        std::uint32_t extra = 0;
+
+        friend bool operator==(const DrawKey&, const DrawKey&) = default;
+    };
+    struct DrawKeyHash {
+        std::size_t operator()(const DrawKey& key) const noexcept {
+            std::size_t h = std::hash<std::uint64_t>{}(
+                static_cast<std::uint64_t>(entt::to_integral(key.entity)));
+            const auto mix = [&](std::uint64_t v) {
+                h ^= std::hash<std::uint64_t>{}(v) + 0x9e3779b97f4a7c15ULL + (h << 6U) + (h >> 2U);
+            };
+            mix(static_cast<std::uint64_t>(key.kind));
+            mix(key.part);
+            mix(key.surface);
+            mix(key.extra);
+            return h;
+        }
+    };
+    struct PersistentDraw {
+        render::MaterialId material_id = render::MaterialId::None;
+        render::MeshInstanceId instance_id = render::MeshInstanceId::None;
+        render::Material3D material;
+        render::MeshId mesh = render::MeshId::None;
+        bool multi = false;
+        std::array<float, 16> transform{};
+        std::optional<std::array<float, 16>> previous;
+        std::vector<render::Mat4> transforms;
+        std::vector<render::Mat4> previous_transforms;
+        bool had_previous = false;
+        std::uint32_t layers = 1;
+        render::ShadowCasting shadows = render::ShadowCasting::On;
+        std::uint32_t lod = 0;
+
+        render::MeshInstanceId shadow_instance_id = render::MeshInstanceId::None;
+        render::MeshId shadow_mesh = render::MeshId::None;
+        std::array<float, 16> shadow_transform{};
+        std::optional<std::array<float, 16>> shadow_previous;
+        bool shadow_had_previous = false;
+        std::uint32_t shadow_layers = 1;
+        std::uint32_t shadow_lod = 0;
+    };
     struct Draw {
+        DrawKey key;
         render::MeshId mesh = render::MeshId::None;
         std::array<float, 16> transform{};
+        bool multi = false;
+        std::vector<render::Mat4> transforms;
+        std::vector<render::Mat4> previous_transforms;
         render::Material3D material;
         std::uint32_t layers = 1;
         render::ShadowCasting shadows = render::ShadowCasting::On;
@@ -313,8 +385,19 @@ private:
         render::MeshId shadow_mesh = render::MeshId::None;
         render::ClusterMeshId cluster_mesh = render::ClusterMeshId::None;
         render::ClusterDrawView cluster_view{};
+        render::MeshInstanceId persistent = render::MeshInstanceId::None;
+        render::MeshInstanceId shadow_persistent = render::MeshInstanceId::None;
         bool hidden = false;
     };
+    void clear_persistent_draws();
+    void destroy_persistent_draw(PersistentDraw& entry);
+    void destroy_shadow_persistent(PersistentDraw& entry);
+    void disambiguate_draw_keys();
+    void apply_mesh_blend(const world::World& world, const render::MeshBlendSettings& settings,
+                          bool sync_materials);
+    void sync_persistent_draw(Draw& draw, bool sync_final_state);
+    void sync_persistent_draws(bool sync_final_state, bool prune);
+    void sync_persistent_material(const Draw& draw);
     void pick_lods(const Vec3& camera_position, const std::array<float, 16>& projection,
                    bool orthogonal, float width, float threshold_pixels, bool cut = true,
                    const CameraView* culled = nullptr, bool allow_gpu_clusters = true);
@@ -662,6 +745,9 @@ private:
     std::unordered_map<entt::entity, Cached> cached_;
     std::unordered_map<std::string, Shared> shared_;
     std::vector<Draw> draws_;
+    std::unordered_map<DrawKey, PersistentDraw, DrawKeyHash> persistent_draws_;
+    bool persistent_supported_ = true;
+    std::unordered_map<DrawKey, std::vector<render::Mat4>, DrawKeyHash> drawn_multi_;
     std::size_t lods_drawn_ = 0;
     std::size_t clusters_drawn_ = 0;
     std::size_t cluster_triangles_drawn_ = 0;

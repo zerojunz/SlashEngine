@@ -59,6 +59,7 @@
 #include "particles_sort_3d_shaders.hpp"
 #include "particles_stages_3d_shaders.hpp"
 #include "path_trace.hpp"
+#include "persistent_scene.hpp"
 #include "post_shaders.hpp"
 #include "post_shading.hpp"
 #include "radiance_shaders.hpp"
@@ -713,8 +714,8 @@ public:
         }
         cancel_buffer_watches();
         for (StorageBuffer* storage :
-             {&cull_records_, &cull_outputs_, &mesh_instances_, &cluster_scratch_,
-              &cluster_indices_, &cluster_indices_stage_}) {
+             {&cull_frame_data_, &cull_outputs_, &scene_cull_records_, &scene_instances_,
+              &cluster_scratch_, &cluster_indices_, &cluster_indices_stage_}) {
             destroy_buffer(storage->buffer);
         }
         release_mesh_instances_group();
@@ -1001,6 +1002,7 @@ public:
             const auto id = static_cast<TextureId>(next_texture_++);
             atlases_[id] = make_cube(desc.width, probe_levels(desc.width), kHdrFormat, desc.cubes);
             textures_[id] = Texture{.gpu = {}, .desc = desc, .stored = desc.format};
+            ++texture_epoch_;
             return id;
         }
         const TextureFormat stored = supports(desc.format) ? desc.format : TextureFormat::Rgba8;
@@ -1014,6 +1016,7 @@ public:
         const auto id = static_cast<TextureId>(next_texture_++);
         textures_[id] =
             Texture{.gpu = gpu, .desc = desc, .stored = stored, .renderable = desc.render_target};
+        ++texture_epoch_;
         return id;
     }
 
@@ -1388,6 +1391,7 @@ public:
             }
             atlases_.erase(atlas);
             textures_.erase(it);
+            ++texture_epoch_;
             return;
         }
         forget_texture_groups(it->second.gpu.view);
@@ -1397,6 +1401,7 @@ public:
             destroy_gpu_texture(it->second.gpu);
         }
         textures_.erase(it);
+        ++texture_epoch_;
         forget_ssr_history(texture);
         forget_compositor_history(texture);
         forget_taa_history(texture);
@@ -1852,6 +1857,7 @@ public:
             return flushed;
         }
         found.bounds = {.low = draw.box_low, .high = draw.box_high};
+        mark_mesh_instances_dirty(mesh);
         return {};
     }
 
@@ -1920,6 +1926,7 @@ public:
         }
         wgpuQueueWriteBuffer(queue_, found.vertices, 0, vertices.data(), vertices.size_bytes());
         found.bounds = mesh_bounds(vertices);
+        mark_mesh_instances_dirty(mesh);
         return {};
     }
 
@@ -1953,6 +1960,7 @@ public:
         wgpuQueueWriteBuffer(queue_, found.indices, 0, indices.data(), indices.size_bytes());
         found.ranges = {{.first = 0, .count = static_cast<std::uint32_t>(indices.size())}};
         ++found.version;
+        mark_mesh_instances_dirty(mesh);
         return {};
     }
 
@@ -1960,6 +1968,7 @@ public:
                          std::array<float, 3> high) override {
         if (const auto it = meshes_.find(mesh); it != meshes_.end()) {
             it->second.bounds = {.low = low, .high = high};
+            mark_mesh_instances_dirty(mesh);
         }
     }
 
@@ -1980,6 +1989,339 @@ public:
             }
         }
         meshes_.erase(it);
+    }
+
+    Result<MaterialId> create_material(const Material3D& material) override {
+        if (in_frame_) {
+            return frame_in_progress("create_material");
+        }
+        if (auto checked = check_material_3d(material, TextureId::None,
+                                             [&](TextureId id) { return usable(id); });
+            !checked) {
+            return checked.error();
+        }
+        if (material.shader != ShaderId::None) {
+            const auto found = game_shaders_.find(material.shader);
+            if (found == game_shaders_.end() || found->second.retired ||
+                found->second.type != ShaderType::Spatial) {
+                return not_spatial_shader(material.shader);
+            }
+        }
+        const auto id = static_cast<MaterialId>(next_material_++);
+        MeshSurfaceUniforms surface = mesh_surface_uniforms(material, 0);
+        apply_mesh_srgb_flags(surface, material,
+                              [this](TextureId tex) { return texture_is_srgb(tex); });
+        materials_[id] = StoredMaterial{.material = material,
+                                        .surface = surface,
+                                        .texture_epoch = texture_epoch_,
+                                        .has_textures = material_has_textures(material)};
+        ++stats_.scene_material_uploads;
+        return id;
+    }
+
+    Result<void> update_material(MaterialId id, const Material3D& material) override {
+        if (in_frame_) {
+            return frame_in_progress("update_material");
+        }
+        const auto it = materials_.find(id);
+        if (it == materials_.end()) {
+            return unknown_material(id);
+        }
+        if (auto checked = check_material_3d(material, TextureId::None,
+                                             [&](TextureId tex) { return usable(tex); });
+            !checked) {
+            return checked;
+        }
+        if (material.shader != ShaderId::None) {
+            const auto found = game_shaders_.find(material.shader);
+            if (found == game_shaders_.end() || found->second.retired ||
+                found->second.type != ShaderType::Spatial) {
+                return not_spatial_shader(material.shader);
+            }
+        }
+        const bool uv_dirty = material_uv_changed(it->second.material, material);
+        const bool keep_dirty =
+            (it->second.material.shader != ShaderId::None) != (material.shader != ShaderId::None);
+        MeshSurfaceUniforms surface = mesh_surface_uniforms(material, 0);
+        apply_mesh_srgb_flags(surface, material,
+                              [this](TextureId tex) { return texture_is_srgb(tex); });
+        it->second = StoredMaterial{.material = material,
+                                    .surface = surface,
+                                    .texture_epoch = texture_epoch_,
+                                    .has_textures = material_has_textures(material)};
+        ++stats_.scene_material_uploads;
+        if (uv_dirty || keep_dirty) {
+            const Float4 uv1{material.uv1_scale[0], material.uv1_scale[1], material.uv1_offset[0],
+                             material.uv1_offset[1]};
+            const Float4 lightmap_uv = material.lightmap.uv_rect;
+            const bool keep = material.shader != ShaderId::None;
+            for (const auto& [inst_id, inst] : instances_) {
+                if (inst.material != id || inst.slot_count == 0U) {
+                    continue;
+                }
+                if (uv_dirty) {
+                    for (std::uint32_t k = 0; k < inst.slot_count; ++k) {
+                        MeshInstanceUniforms& u = scene_instances_cpu_[inst.slot_base + k];
+                        u.uv1 = uv1;
+                        u.lightmap_uv = lightmap_uv;
+                    }
+                    dirty_instances_.mark(inst.slot_base, inst.slot_count);
+                }
+                if (keep_dirty) {
+                    const auto mesh_it = meshes_.find(inst.mesh);
+                    if (mesh_it != meshes_.end() && inst.lod < mesh_it->second.ranges.size()) {
+                        const Bounds& bounds = mesh_it->second.bounds;
+                        const IndexRange range = mesh_it->second.ranges[inst.lod];
+                        for (std::uint32_t k = 0; k < inst.slot_count; ++k) {
+                            const std::uint32_t slot = inst.slot_base + k;
+                            write_cull_record(std::span<std::uint32_t>(scene_records_cpu_)
+                                                  .subspan(std::size_t{slot} * kCullRecordWords,
+                                                           kCullRecordWords),
+                                              scene_instances_cpu_[slot].model, bounds, range,
+                                              keep);
+                        }
+                        dirty_records_.mark(inst.slot_base, inst.slot_count);
+                    }
+                }
+            }
+        }
+        return {};
+    }
+
+    void destroy_material(MaterialId id) override { materials_.erase(id); }
+
+    Result<MeshInstanceId> create_mesh_instance(const MeshInstanceDesc& desc) override {
+        const std::array<Mat4, 1> transforms{desc.transform};
+        std::span<const Mat4> previous{};
+        if (desc.previous) {
+            previous = {&*desc.previous, 1};
+        }
+        return create_mesh_instances({.mesh = desc.mesh,
+                                      .material = desc.material,
+                                      .transforms = transforms,
+                                      .previous_transforms = previous,
+                                      .layers = desc.layers,
+                                      .shadows = desc.shadows,
+                                      .lod = desc.lod});
+    }
+
+    Result<void> update_mesh_instance(MeshInstanceId id, const MeshInstanceDesc& desc) override {
+        const std::array<Mat4, 1> transforms{desc.transform};
+        std::span<const Mat4> previous{};
+        if (desc.previous) {
+            previous = {&*desc.previous, 1};
+        }
+        return update_mesh_instances(id, {.mesh = desc.mesh,
+                                          .material = desc.material,
+                                          .transforms = transforms,
+                                          .previous_transforms = previous,
+                                          .layers = desc.layers,
+                                          .shadows = desc.shadows,
+                                          .lod = desc.lod});
+    }
+
+    Result<MeshInstanceId> create_mesh_instances(const MultiMeshInstanceDesc& desc) override {
+        if (in_frame_) {
+            return frame_in_progress("create_mesh_instances");
+        }
+        const auto mesh_it = meshes_.find(desc.mesh);
+        if (mesh_it == meshes_.end()) {
+            return unknown_mesh(desc.mesh);
+        }
+        const auto mat_it = materials_.find(desc.material);
+        if (mat_it == materials_.end()) {
+            return unknown_material(desc.material);
+        }
+        if (auto checked = check_lod(desc.lod, mesh_it->second.ranges.size() - 1); !checked) {
+            return checked.error();
+        }
+        if (auto checked = check_transforms_and_previous(desc.transforms, desc.previous_transforms);
+            !checked) {
+            return checked.error();
+        }
+        const auto count = static_cast<std::uint32_t>(desc.transforms.size());
+        const std::optional<std::uint32_t> base = persistent_slots_.allocate(count);
+        if (!base) {
+            return instance_slots_overflow();
+        }
+        sync_persistent_cpu_size();
+        const auto id = static_cast<MeshInstanceId>(next_instance_++);
+        PersistentInstance inst;
+        inst.mesh = desc.mesh;
+        inst.material = desc.material;
+        inst.slot_base = *base;
+        inst.slot_count = count;
+        inst.layers = desc.layers;
+        inst.shadows = desc.shadows;
+        inst.lod = desc.lod;
+        write_persistent_instance_data(inst, mesh_it->second, mat_it->second.material,
+                                       desc.transforms, desc.previous_transforms);
+        instances_[id] = inst;
+        return id;
+    }
+
+    Result<void> update_mesh_instances(MeshInstanceId id,
+                                       const MultiMeshInstanceDesc& desc) override {
+        if (in_frame_) {
+            return frame_in_progress("update_mesh_instances");
+        }
+        const auto it = instances_.find(id);
+        if (it == instances_.end()) {
+            return unknown_mesh_instance(id);
+        }
+        const auto mesh_it = meshes_.find(desc.mesh);
+        if (mesh_it == meshes_.end()) {
+            return unknown_mesh(desc.mesh);
+        }
+        const auto mat_it = materials_.find(desc.material);
+        if (mat_it == materials_.end()) {
+            return unknown_material(desc.material);
+        }
+        if (auto checked = check_lod(desc.lod, mesh_it->second.ranges.size() - 1); !checked) {
+            return checked;
+        }
+        if (auto checked = check_transforms_and_previous(desc.transforms, desc.previous_transforms);
+            !checked) {
+            return checked;
+        }
+        const auto count = static_cast<std::uint32_t>(desc.transforms.size());
+        PersistentInstance& inst = it->second;
+        if (count != inst.slot_count) {
+            const std::optional<std::uint32_t> next_base =
+                persistent_slots_.reallocate(inst.slot_base, inst.slot_count, count);
+            if (!next_base) {
+                return instance_slots_overflow();
+            }
+            inst.slot_base = *next_base;
+            inst.slot_count = count;
+            sync_persistent_cpu_size();
+        }
+        inst.mesh = desc.mesh;
+        inst.material = desc.material;
+        inst.layers = desc.layers;
+        inst.shadows = desc.shadows;
+        inst.lod = desc.lod;
+        write_persistent_instance_data(inst, mesh_it->second, mat_it->second.material,
+                                       desc.transforms, desc.previous_transforms);
+        return {};
+    }
+
+    void destroy_mesh_instance(MeshInstanceId id) override {
+        const auto it = instances_.find(id);
+        if (it == instances_.end()) {
+            return;
+        }
+        persistent_slots_.free(it->second.slot_base, it->second.slot_count);
+        sync_persistent_cpu_size();
+        instances_.erase(it);
+    }
+
+    Result<void> draw_mesh_instance(MeshInstanceId id, const MeshInstanceDraw& draw) override {
+        if (!in_frame_) {
+            return no_frame("draw_mesh_instance");
+        }
+        if (!frame_.scene) {
+            return no_scene();
+        }
+        const auto it = instances_.find(id);
+        if (it == instances_.end()) {
+            return unknown_mesh_instance(id);
+        }
+        const PersistentInstance& inst = it->second;
+        const auto mesh_it = meshes_.find(inst.mesh);
+        if (mesh_it == meshes_.end()) {
+            return unknown_mesh(inst.mesh);
+        }
+        const auto mat_it = materials_.find(inst.material);
+        if (mat_it == materials_.end()) {
+            return unknown_material(inst.material);
+        }
+        StoredMaterial& mat = mat_it->second;
+        if (mat.has_textures &&
+            (mat.texture_epoch != texture_epoch_ || frame_.target != TextureId::None)) {
+            if (auto checked = check_material_textures(mat.material, frame_.target,
+                                                       [&](TextureId tex) { return usable(tex); });
+                !checked) {
+                return checked;
+            }
+            if (mat.texture_epoch != texture_epoch_) {
+                mat.surface = mesh_surface_uniforms(mat.material, 0);
+                apply_mesh_srgb_flags(mat.surface, mat.material,
+                                      [this](TextureId tex) { return texture_is_srgb(tex); });
+                mat.texture_epoch = texture_epoch_;
+            }
+        }
+        const std::uint32_t lod = draw.lod.value_or(inst.lod);
+        if (auto checked = check_lod(lod, mesh_it->second.ranges.size() - 1); !checked) {
+            return checked;
+        }
+        if (mat.material.shader != ShaderId::None) {
+            const auto found = game_shaders_.find(mat.material.shader);
+            if (found == game_shaders_.end() || found->second.retired ||
+                found->second.type != ShaderType::Spatial) {
+                return not_spatial_shader(mat.material.shader);
+            }
+        }
+        if (!frame_drawn_ || inst.slot_count == 0U) {
+            return {};
+        }
+        make_depth_target(scene_width_, scene_height_);
+        prepare_shadows(*frame_.scene);
+        prepare_radiance(*frame_.scene);
+        const Mesh& mesh = mesh_it->second;
+        const std::uint32_t layers = draw.layers.value_or(inst.layers);
+        const ShadowCasting shadows = draw.shadows.value_or(inst.shadows);
+        MeshBatch batch{
+            .vertices = mesh.vertices,
+            .indices = mesh.indices,
+            .range = mesh.ranges[lod],
+            .bounds = mesh.bounds,
+            .pipeline = mesh_pipeline_for(world_format(*frame_.scene, frame_format_), mat.material,
+                                          frame_.scene->method == RenderMethod::ForwardPlus),
+            .normal_pipeline = nullptr,
+            .bindings = {},
+            .previous_vertices = mesh.moved ? mesh.previous : mesh.vertices,
+            .version = mesh.version,
+            .material_id = inst.material};
+        if ((uses_prepass(*frame_.scene) || uses_sdfgi(*frame_.scene)) &&
+            mat.material.transparency != Transparency::Alpha) {
+            batch.normal_pipeline =
+                uses_motion_vectors(*frame_.scene)
+                    ? motion_pipeline_for(mat.material.cull, mat.material.shader)
+                    : normal_pipeline_for(mat.material.cull, mat.material.shader);
+        }
+        if (uses_subsurface(*frame_.scene) && draws_subsurface(mat.material)) {
+            prepare_subsurface(scene_width_, scene_height_);
+            batch.subsurface_pipeline = subsurface_pipeline_for(mat.material.cull);
+        }
+        if (uses_mesh_blend(*frame_.scene) && draws_mesh_blend(mat.material) &&
+            (mat.material.shader == ShaderId::None ||
+             game_shaders_.at(mat.material.shader).vertex == nullptr)) {
+            make_depth_target(scene_width_, scene_height_);
+            batch.blend_pipeline = mesh_blend_id_pipeline_for(mat.material.cull);
+        }
+        const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(mat.material);
+        for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
+            batch.bindings.at(slot) = binding(slots.at(slot).texture, slots.at(slot).repeat);
+        }
+        const bool need_scratch = (lod != inst.lod) || (draw.ignore_previous && inst.has_motion);
+        for (std::uint32_t k = 0; k < inst.slot_count; ++k) {
+            const std::uint32_t slot = inst.slot_base + k;
+            const MeshInstanceUniforms& u = scene_instances_cpu_[slot];
+            MeshBatch item_batch = batch;
+            item_batch.persistent_slot = need_scratch ? kNoSlot : slot;
+            mesh_draws_.push_back({.mesh = inst.mesh,
+                                   .transform = u.model,
+                                   .material = mat.material,
+                                   .layers = layers,
+                                   .shadows = shadows,
+                                   .previous = draw.ignore_previous ? u.model : u.previous_model,
+                                   .lod = lod});
+            mesh_batches_.push_back(item_batch);
+        }
+        ++stats_.draws;
+        stats_.triangles += std::uint64_t{inst.slot_count} * (batch.range.count / 3);
+        return {};
     }
 
     bool gpu_cluster_culling() const override { return true; }
@@ -2358,6 +2700,7 @@ public:
             found.moved = true;
         }
         found.bounds = {.low = low, .high = high};
+        mark_mesh_instances_dirty(mesh);
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.mesh == mesh; });
         SkinJob job{.mesh = mesh,
                     .skin = skin,
@@ -3476,6 +3819,7 @@ public:
         stats.graph_groups = graph_report_.groups;
         stats.transient_bytes = graph_report_.transient_bytes;
         stats.transient_allocated_bytes = graph_report_.allocated_bytes;
+        stats.persistent_instances = persistent_slots_.live();
         return stats;
     }
 
@@ -3691,6 +4035,8 @@ private:
         WGPUBuffer previous_vertices = nullptr;
         std::uint64_t version = 0;
         std::size_t cluster_job = kNoClusterJob;
+        MaterialId material_id = MaterialId::None;
+        std::uint32_t persistent_slot = kNoSlot;
     };
 
     enum class MeshPass : std::uint8_t { Color, Normal, Motion, Subsurface, MeshBlend };
@@ -4640,7 +4986,7 @@ private:
         const std::array grains_entries{
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(detail::GrainsUniforms))};
         grains_uniforms_layout_ = layout(grains_entries);
-        const std::array cull_inputs{storage_entry(0, true)};
+        const std::array cull_inputs{storage_entry(0, true), storage_entry(1, true)};
         cull_inputs_layout_ = layout(cull_inputs);
         const std::array cull_entries{
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(CullUniforms))};
@@ -6276,13 +6622,14 @@ private:
             at.passes.push_back(uniforms_.add(uniforms));
         }
         at.draws.reserve(mesh_draws_.size());
-        for (const MeshDraw& draw : mesh_draws_) {
+        for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+            const MeshDraw& draw = mesh_draws_[i];
             MeshInstanceUniforms instance =
                 mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
             instance.model = transposed(instance.model);
             instance.normal_model = transposed(instance.normal_model);
             instance.previous_model = transposed(instance.previous_model);
-            at.draws.emplace_back(uniforms_.add(instance), uniforms_.add(surface_uniforms(draw)));
+            at.draws.emplace_back(uniforms_.add(instance), uniforms_.add(surface_uniforms_for(i)));
             std::uint32_t game = 0;
             if (draw.material.shader != ShaderId::None) {
                 SpatialUniforms uniforms =
@@ -6346,9 +6693,9 @@ private:
             decal_atlas_uploaded_ = atlas.generation;
         }
         const std::array<WGPUBuffer, 8> current_buffers{
-            cluster_lights_.buffer, cluster_cells_.buffer,      probe_buffer_.buffer,
-            decal_buffer_.buffer,   decal_atlas_buffer_.buffer, fog,
-            mesh_instances_.buffer, cull_outputs_.buffer};
+            cluster_lights_.buffer,  cluster_cells_.buffer,      probe_buffer_.buffer,
+            decal_buffer_.buffer,    decal_atlas_buffer_.buffer, fog,
+            scene_instances_.buffer, cull_outputs_.buffer};
         if (cluster_group_ != nullptr && !lights_grew && !cells_grew && !probes_grew &&
             !decals_grew && !atlas_grew && !instances_grew &&
             cluster_group_buffers_ == current_buffers) {
@@ -6357,8 +6704,8 @@ private:
         release_cluster_group();
         std::array<WGPUBindGroupEntry, 8> entries{};
         const std::array<const StorageBuffer*, 7> buffers{
-            &cluster_lights_,     &cluster_cells_, &probe_buffer_,  &decal_buffer_,
-            &decal_atlas_buffer_, nullptr,         &mesh_instances_};
+            &cluster_lights_,     &cluster_cells_, &probe_buffer_,   &decal_buffer_,
+            &decal_atlas_buffer_, nullptr,         &scene_instances_};
         for (std::uint32_t binding = 0; binding < buffers.size(); ++binding) {
             if (const StorageBuffer* storage = buffers.at(binding); storage != nullptr) {
                 entries.at(binding) = buffer_entry(binding, storage->buffer, storage->capacity);
@@ -7619,8 +7966,8 @@ private:
             evict_storage_slot(storage, suspect);
         };
         for (StorageBuffer* storage :
-             {&cull_records_, &cull_outputs_, &mesh_instances_, &cluster_scratch_,
-              &cluster_indices_, &cluster_indices_stage_}) {
+             {&cull_frame_data_, &cull_outputs_, &scene_cull_records_, &scene_instances_,
+              &cluster_scratch_, &cluster_indices_, &cluster_indices_stage_}) {
             evict_slot(*storage);
         }
         for (auto& [id, history] : hzb_histories_) {
@@ -7685,8 +8032,8 @@ private:
         }
         active_hzb_pairs_.clear();
         for (StorageBuffer* storage :
-             {&cull_records_, &cull_outputs_, &mesh_instances_, &cluster_scratch_,
-              &cluster_indices_, &cluster_indices_stage_}) {
+             {&cull_frame_data_, &cull_outputs_, &scene_cull_records_, &scene_instances_,
+              &cluster_scratch_, &cluster_indices_, &cluster_indices_stage_}) {
             storage->watch.reset();
         }
         for (auto& [id, history] : hzb_histories_) {
@@ -7854,6 +8201,7 @@ private:
                 storage.watch->slot = nullptr;
                 storage.watch.reset();
             }
+            invalidate_buffer_bind_groups(storage.buffer);
             retire_buffer(storage.buffer);
             storage.buffer = candidate;
             storage.capacity = size;
@@ -7897,6 +8245,7 @@ private:
         if (!next) {
             return next.error();
         }
+        invalidate_buffer_bind_groups(storage.buffer);
         retire_buffer(storage.buffer);
         storage.buffer = next.value();
         storage.capacity = size;
@@ -7912,16 +8261,21 @@ private:
         if (x.cluster_job != kNoClusterJob || y.cluster_job != kNoClusterJob) {
             return false;
         }
-        return first.material.shader == ShaderId::None &&
-               second.material.shader == ShaderId::None &&
-               (first.shadows == ShadowCasting::ShadowsOnly) ==
-                   (second.shadows == ShadowCasting::ShadowsOnly) &&
-               x.vertices == y.vertices && x.indices == y.indices &&
-               x.range.first == y.range.first && x.range.count == y.range.count &&
-               x.previous_vertices == y.previous_vertices && x.pipeline == y.pipeline &&
-               x.normal_pipeline == y.normal_pipeline &&
-               x.subsurface_pipeline == y.subsurface_pipeline && x.bindings == y.bindings &&
-               x.blend_pipeline == y.blend_pipeline && x.blend_slot == y.blend_slot &&
+        if (first.material.shader != ShaderId::None || second.material.shader != ShaderId::None ||
+            (first.shadows == ShadowCasting::ShadowsOnly) !=
+                (second.shadows == ShadowCasting::ShadowsOnly) ||
+            x.vertices != y.vertices || x.indices != y.indices || x.range.first != y.range.first ||
+            x.range.count != y.range.count || x.previous_vertices != y.previous_vertices ||
+            x.pipeline != y.pipeline || x.normal_pipeline != y.normal_pipeline ||
+            x.subsurface_pipeline != y.subsurface_pipeline ||
+            x.blend_pipeline != y.blend_pipeline || x.blend_slot != y.blend_slot) {
+            return false;
+        }
+        if (x.material_id != MaterialId::None && x.material_id == y.material_id &&
+            first.layers == second.layers) {
+            return true;
+        }
+        return x.bindings == y.bindings &&
                std::ranges::equal(std::as_bytes(surfaces.subspan(a, 1)),
                                   std::as_bytes(surfaces.subspan(b, 1)));
     }
@@ -7936,6 +8290,9 @@ private:
             p.indices != q.indices || p.range.first != q.range.first ||
             p.range.count != q.range.count) {
             return false;
+        }
+        if (p.material_id != MaterialId::None && p.material_id == q.material_id) {
+            return true;
         }
         const bool scissor_x = (surfaces[a].options[0] & kMeshAlphaScissor) != 0;
         const bool scissor_y = (surfaces[b].options[0] & kMeshAlphaScissor) != 0;
@@ -7957,8 +8314,8 @@ private:
                                    [&](std::size_t draw) { return mesh_batches_[draw].bounds; });
         std::vector<MeshSurfaceUniforms> surfaces;
         surfaces.reserve(mesh_draws_.size());
-        for (const MeshDraw& draw : mesh_draws_) {
-            surfaces.push_back(surface_uniforms(draw));
+        for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+            surfaces.push_back(surface_uniforms_for(i));
         }
         prepare_mesh_blend(at, surfaces);
         at.runs = cull_runs(
@@ -8052,41 +8409,99 @@ private:
                                        .count = static_cast<std::uint32_t>(pass_runs.size())};
             }
         }
-        std::vector<std::uint32_t> records;
-        records.reserve((mesh_draws_.size() * kCullRecordWords) +
-                        (static_cast<std::size_t>(at.cull_passes) * kCullPassWords) +
-                        (at.runs.size() * kCullRunWords) + at.order.size());
-        std::vector<MeshInstanceUniforms> instances;
-        instances.reserve(mesh_draws_.size());
+        const std::uint32_t high_water = persistent_slots_.high_water();
+        std::vector<std::uint32_t> active_slots;
+        active_slots.reserve(mesh_draws_.size());
+        std::vector<MeshInstanceUniforms> scratch_instances;
+        std::vector<std::uint32_t> scratch_records;
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshDraw& draw = mesh_draws_[i];
             const MeshBatch& batch = mesh_batches_[i];
-            push_cull_record(records, draw.transform, batch.bounds, batch.range,
+            if (batch.persistent_slot != kNoSlot && batch.persistent_slot < high_water) {
+                active_slots.push_back(batch.persistent_slot);
+                continue;
+            }
+            const auto scratch_slot =
+                high_water + static_cast<std::uint32_t>(scratch_instances.size());
+            active_slots.push_back(scratch_slot);
+            push_cull_record(scratch_records, draw.transform, batch.bounds, batch.range,
                              draw.material.shader != ShaderId::None ||
                                  batch.cluster_job != kNoClusterJob);
-            push_instance(instances, draw.transform, draw.material, draw.previous);
+            push_instance(scratch_instances, draw.transform, draw.material, draw.previous);
         }
-        push_cull_pass(records, view_projection, false);
-        if (plan != nullptr) {
-            for (const ShadowPass& shadow : plan->passes) {
-                push_cull_pass(records, multiply(shadow.uniforms.projection, shadow.uniforms.view),
-                               true);
-            }
-        }
-        push_cull_runs(records, at.runs, at.order);
+        const auto scratch_count = static_cast<std::uint32_t>(scratch_instances.size());
+        const std::uint64_t total_slots = std::uint64_t{high_water} + std::uint64_t{scratch_count};
+        const std::uint64_t record_words = total_slots * kCullRecordWords;
+        const std::uint64_t frame_words = (std::uint64_t{at.cull_passes} * kCullPassWords) +
+                                          (at.runs.size() * kCullRunWords) + mesh_draws_.size() +
+                                          at.order.size();
         if (mesh_draws_.size() > std::numeric_limits<std::uint32_t>::max() ||
             at.runs.size() > std::numeric_limits<std::uint32_t>::max() ||
-            at.order.size() > std::numeric_limits<std::uint32_t>::max()) {
+            at.order.size() > std::numeric_limits<std::uint32_t>::max() ||
+            total_slots * sizeof(MeshInstanceUniforms) > max_storage_binding_) {
             return Error{ErrorCode::InvalidArgument, "mesh culling dispatch exceeds GPU limits"};
         }
         const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
         const auto runs = static_cast<std::uint32_t>(at.runs.size());
         const auto places = static_cast<std::uint32_t>(at.order.size());
-        if (!cull_dispatch_fits(draws, at.cull_passes, runs, places, records.size())) {
+        if (!cull_dispatch_fits(draws, at.cull_passes, runs, places,
+                                static_cast<std::size_t>(record_words),
+                                static_cast<std::size_t>(frame_words))) {
             return Error{ErrorCode::InvalidArgument, "mesh culling dispatch exceeds GPU limits"};
         }
-        upload_storage(cull_records_, std::as_bytes(std::span(records)));
-        bool grew = upload_storage(mesh_instances_, std::as_bytes(std::span(instances)));
+        std::vector<std::uint32_t> frame_data;
+        frame_data.reserve(static_cast<std::size_t>(frame_words));
+        push_cull_pass(frame_data, view_projection, false);
+        if (plan != nullptr) {
+            for (const ShadowPass& shadow : plan->passes) {
+                push_cull_pass(frame_data,
+                               multiply(shadow.uniforms.projection, shadow.uniforms.view), true);
+            }
+        }
+        push_cull_runs(frame_data, at.runs, active_slots, at.order);
+        const std::uint64_t inst_bytes = total_slots * sizeof(MeshInstanceUniforms);
+        const std::uint64_t rec_bytes = record_words * sizeof(std::uint32_t);
+        auto rec_grew = reserve_storage(scene_cull_records_, rec_bytes,
+                                        WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                        "WebGPU scene cull record buffer");
+        if (!rec_grew) {
+            return rec_grew.error();
+        }
+        auto inst_grew = reserve_storage(scene_instances_, inst_bytes,
+                                         WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                         "WebGPU scene instance buffer");
+        if (!inst_grew) {
+            if (rec_grew.value() && high_water > 0U) {
+                dirty_records_.mark(0, high_water);
+            }
+            return inst_grew.error();
+        }
+        const std::vector<SlotSpan> inst_spans = dirty_instances_.flush(high_water);
+        const std::vector<SlotSpan> rec_spans = dirty_records_.flush(high_water);
+        std::vector<SlotSpan> union_spans = inst_spans;
+        union_spans.insert(union_spans.end(), rec_spans.begin(), rec_spans.end());
+        std::sort(union_spans.begin(), union_spans.end(),
+                  [](const SlotSpan& a, const SlotSpan& b) { return a.start < b.start; });
+        std::uint64_t uploaded_slots = 0;
+        std::uint32_t prev_end = 0;
+        for (const SlotSpan& span : union_spans) {
+            const std::uint32_t end = span.start + span.count;
+            if (end > prev_end) {
+                uploaded_slots += end - std::max(span.start, prev_end);
+                prev_end = end;
+            }
+        }
+        stats_.scene_instance_uploads += uploaded_slots;
+        upload_persistent_spans(scene_instances_, std::as_bytes(std::span(scene_instances_cpu_)),
+                                static_cast<std::uint32_t>(sizeof(MeshInstanceUniforms)),
+                                high_water, inst_spans, std::as_bytes(std::span(scratch_instances)),
+                                inst_grew.value());
+        upload_persistent_spans(
+            scene_cull_records_, std::as_bytes(std::span(scene_records_cpu_)),
+            static_cast<std::uint32_t>(kCullRecordWords * sizeof(std::uint32_t)), high_water,
+            rec_spans, std::as_bytes(std::span(scratch_records)), rec_grew.value());
+        upload_storage(cull_frame_data_, std::as_bytes(std::span(frame_data)));
+        bool grew = inst_grew.value();
         const std::uint64_t outputs =
             cull_output_words_u64(draws, at.cull_passes, runs, places) * sizeof(std::uint32_t);
         auto outputs_grew = reserve_storage(cull_outputs_, outputs,
@@ -8097,14 +8512,14 @@ private:
         }
         grew = outputs_grew.value() || grew;
         if (mesh_instances_group_ == nullptr ||
-            mesh_instances_group_instances_ != mesh_instances_.buffer ||
+            mesh_instances_group_instances_ != scene_instances_.buffer ||
             mesh_instances_group_cull_ != cull_outputs_.buffer) {
             release_mesh_instances_group();
             const std::array entries{
-                buffer_entry(6, mesh_instances_.buffer, mesh_instances_.capacity),
+                buffer_entry(6, scene_instances_.buffer, scene_instances_.capacity),
                 buffer_entry(7, cull_outputs_.buffer, cull_outputs_.capacity)};
             mesh_instances_group_ = bind_group(mesh_instances_layout_, entries);
-            mesh_instances_group_instances_ = mesh_instances_.buffer;
+            mesh_instances_group_instances_ = scene_instances_.buffer;
             mesh_instances_group_cull_ = cull_outputs_.buffer;
         }
         const std::uint32_t list = cull_list_at(draws, at.cull_passes, runs);
@@ -8787,8 +9202,8 @@ private:
             info.compute.entryPoint = text_view("cs_main");
             cull_pipeline_ = wgpuDeviceCreateComputePipeline(device_, &info);
         }
-        if (cull_pipeline_ == nullptr || cull_records_.buffer == nullptr ||
-            cull_outputs_.buffer == nullptr) {
+        if (cull_pipeline_ == nullptr || scene_cull_records_.buffer == nullptr ||
+            cull_frame_data_.buffer == nullptr || cull_outputs_.buffer == nullptr) {
             return;
         }
         const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
@@ -8800,7 +9215,8 @@ private:
             return;
         }
         const std::array input_entries{
-            buffer_entry(0, cull_records_.buffer, cull_records_.capacity)};
+            buffer_entry(0, scene_cull_records_.buffer, scene_cull_records_.capacity),
+            buffer_entry(1, cull_frame_data_.buffer, cull_frame_data_.capacity)};
         WGPUBindGroup inputs = bind_group(cull_inputs_layout_, input_entries);
         const std::array output_entries{
             buffer_entry(0, cull_outputs_.buffer, cull_outputs_.capacity)};
@@ -9820,7 +10236,7 @@ private:
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshDraw& draw = mesh_draws_[i];
             const MeshBatch& batch = mesh_batches_[i];
-            surfaces.push_back(traced_surface(surface_uniforms(draw)));
+            surfaces.push_back(traced_surface(surface_uniforms_for(i)));
             instances.push_back(mesh_instance_uniforms(draw.transform, draw.material));
             hash(draw.mesh);
             hash(batch.version);
@@ -12228,9 +12644,132 @@ private:
     WGPUComputePipeline graph_pipeline_ = nullptr;
     WGPUComputePipeline grains_pipeline_ = nullptr;
     WGPUComputePipeline cull_pipeline_ = nullptr;
-    StorageBuffer cull_records_;
+    [[nodiscard]] MeshSurfaceUniforms surface_uniforms_for(std::size_t index) const {
+        const MeshDraw& draw = mesh_draws_[index];
+        const MeshBatch& batch = mesh_batches_[index];
+        if (batch.material_id != MaterialId::None) {
+            if (const auto found = materials_.find(batch.material_id); found != materials_.end()) {
+                MeshSurfaceUniforms surface = found->second.surface;
+                surface.options[2] = draw.layers;
+                return surface;
+            }
+        }
+        return surface_uniforms(draw);
+    }
+
+    struct StoredMaterial {
+        Material3D material;
+        MeshSurfaceUniforms surface;
+        std::uint64_t texture_epoch = 0;
+        bool has_textures = false;
+    };
+    struct PersistentInstance {
+        MeshId mesh = MeshId::None;
+        MaterialId material = MaterialId::None;
+        std::uint32_t slot_base = 0;
+        std::uint32_t slot_count = 0;
+        std::uint32_t layers = 1;
+        ShadowCasting shadows = ShadowCasting::On;
+        std::uint32_t lod = 0;
+        bool has_motion = false;
+    };
+
+    void sync_persistent_cpu_size() {
+        const std::uint32_t high = persistent_slots_.high_water();
+        scene_instances_cpu_.resize(high);
+        scene_records_cpu_.resize(std::size_t{high} * kCullRecordWords);
+        dirty_instances_.clip(high);
+        dirty_records_.clip(high);
+    }
+
+    void write_persistent_instance_data(PersistentInstance& inst, const Mesh& mesh,
+                                        const Material3D& material,
+                                        std::span<const Mat4> transforms,
+                                        std::span<const Mat4> previous_transforms) {
+        const bool keep = material.shader != ShaderId::None;
+        const IndexRange range = mesh.ranges[inst.lod];
+        bool has_motion = false;
+        for (std::uint32_t k = 0; k < inst.slot_count; ++k) {
+            const std::uint32_t slot = inst.slot_base + k;
+            const Mat4& transform = transforms[k];
+            const Mat4& previous = previous_transforms.empty() ? transform : previous_transforms[k];
+            if (previous != transform) {
+                has_motion = true;
+            }
+            scene_instances_cpu_[slot] = mesh_instance_uniforms(transform, material, previous);
+            write_cull_record(std::span<std::uint32_t>(scene_records_cpu_)
+                                  .subspan(std::size_t{slot} * kCullRecordWords, kCullRecordWords),
+                              transform, mesh.bounds, range, keep);
+        }
+        inst.has_motion = has_motion;
+        if (inst.slot_count > 0U) {
+            dirty_instances_.mark(inst.slot_base, inst.slot_count);
+            dirty_records_.mark(inst.slot_base, inst.slot_count);
+        }
+    }
+
+    void mark_mesh_instances_dirty(MeshId mesh) {
+        const auto mesh_it = meshes_.find(mesh);
+        if (mesh_it == meshes_.end()) {
+            return;
+        }
+        const Mesh& found = mesh_it->second;
+        for (const auto& [inst_id, inst] : instances_) {
+            if (inst.mesh != mesh || inst.slot_count == 0U || inst.lod >= found.ranges.size()) {
+                continue;
+            }
+            const auto mat_it = materials_.find(inst.material);
+            const bool keep =
+                mat_it != materials_.end() && mat_it->second.material.shader != ShaderId::None;
+            const IndexRange range = found.ranges[inst.lod];
+            for (std::uint32_t k = 0; k < inst.slot_count; ++k) {
+                const std::uint32_t slot = inst.slot_base + k;
+                write_cull_record(
+                    std::span<std::uint32_t>(scene_records_cpu_)
+                        .subspan(std::size_t{slot} * kCullRecordWords, kCullRecordWords),
+                    scene_instances_cpu_[slot].model, found.bounds, range, keep);
+            }
+            dirty_records_.mark(inst.slot_base, inst.slot_count);
+        }
+    }
+
+    void upload_persistent_spans(StorageBuffer& storage,
+                                 std::span<const std::byte> persistent_bytes, std::uint32_t stride,
+                                 std::uint32_t high_water, std::span<const SlotSpan> dirty_spans,
+                                 std::span<const std::byte> scratch_bytes, bool full_upload) {
+        const std::uint64_t persistent_size = std::uint64_t{high_water} * stride;
+        if (full_upload && persistent_size > 0U) {
+            wgpuQueueWriteBuffer(queue_, storage.buffer, 0, persistent_bytes.data(),
+                                 static_cast<std::size_t>(persistent_size));
+        } else {
+            for (const SlotSpan& span : dirty_spans) {
+                const std::uint64_t byte_at = std::uint64_t{span.start} * stride;
+                const std::size_t byte_size = std::size_t{span.count} * stride;
+                wgpuQueueWriteBuffer(queue_, storage.buffer, byte_at,
+                                     persistent_bytes.data() + byte_at, byte_size);
+            }
+        }
+        if (!scratch_bytes.empty()) {
+            wgpuQueueWriteBuffer(queue_, storage.buffer, persistent_size, scratch_bytes.data(),
+                                 scratch_bytes.size());
+        }
+    }
+
+    static constexpr std::uint32_t kNoSlot = std::numeric_limits<std::uint32_t>::max();
+    StorageBuffer cull_frame_data_;
     StorageBuffer cull_outputs_;
-    StorageBuffer mesh_instances_;
+    StorageBuffer scene_cull_records_;
+    StorageBuffer scene_instances_;
+    std::unordered_map<MaterialId, StoredMaterial> materials_;
+    std::uint32_t next_material_ = 1;
+    std::unordered_map<MeshInstanceId, PersistentInstance> instances_;
+    std::uint32_t next_instance_ = 1;
+    SlotAllocator persistent_slots_;
+    DirtySpanTracker dirty_instances_;
+    DirtySpanTracker dirty_records_;
+    std::vector<MeshInstanceUniforms> scene_instances_cpu_;
+    std::vector<std::uint32_t> scene_records_cpu_;
+    std::uint64_t texture_epoch_ = 1;
     std::unordered_map<ClusterMeshId, WebGpuClusterMesh> cluster_meshes_;
     std::uint32_t next_cluster_mesh_ = 1;
     std::vector<ClusterCullJob> cluster_jobs_;
