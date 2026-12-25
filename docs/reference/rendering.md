@@ -1041,9 +1041,10 @@ motion vectors return to zero before subsequent frames return to zero uploads. D
 single persistent multi-instance handle (`stats().draws == 1` per surface) with `lod = kAutoLod`
 so every instance independently picks its own LOD in compute (and in the CPU twin on software and
 OpenGL) within one run, while `Renderer::meshes()` continues to report total visible instance
-counts. Reflection probes submit persistent handles with `{.lod = kAutoLod, .ignore_previous = true}`
-(honoring `ReflectionProbe.mesh_lod_threshold`) without mutating main-camera `lod`, `shadows` or
-`previous`. `examples/persistent-scene` exercises persistent scenes and single-draw
+counts. Reflection probes submit persistent handles with `{.ignore_previous = true}` (inheriting the
+persistent handle's `lod`, which is `kAutoLod` when the mesh has LODs, without forcing scratch copies
+for single-LOD meshes) and honor `ReflectionProbe.mesh_lod_threshold`, without mutating main-camera
+`lod`, `shadows` or `previous`. `examples/persistent-scene` exercises persistent scenes and single-draw
 `ModelInstances3D` headless.
 
 Occlusion culling is a raycast culler (`slash/scene3d/occlusion.hpp`,

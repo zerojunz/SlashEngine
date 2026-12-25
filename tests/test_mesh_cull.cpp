@@ -3592,3 +3592,90 @@ void fragment() {
         device->destroy_texture(target_b.value());
     }
 }
+
+TEST_CASE("destroying a multi-LOD mesh mid-frame preserves distinct LOD draws and shadows") {
+    const std::vector<Vertex3D> verts = multi_lod_verts();
+    const std::vector<Vertex3D> floor_verts = square();
+    const std::array<std::span<const std::uint32_t>, 2> lods{kLod1Bar, kLod2Sliver};
+    const std::array<float, 2> dists{0.08F, 0.25F};
+    const render::Material3D mat_desc{
+        .albedo = {0.9F, 0.3F, 0.2F, 1.0F}, .roughness = 0.6F, .cull = render::CullMode::Disabled};
+    const render::Material3D floor_desc{.albedo = {0.85F, 0.85F, 0.85F, 1.0F}, .roughness = 0.9F};
+
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 0.8F, 3.2F}, {0.0F, 0.3F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+    scene.ambient = {0.25F, 0.25F, 0.25F};
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.color = {1.0F, 1.0F, 1.0F};
+    sun.energy = 1.5F;
+    sun.direction = {0.25F, -1.0F, -0.35F};
+    sun.shadow = true;
+    sun.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+    scene.lights = {sun};
+
+    const Mat4 xf_left = translation(-0.9F, 0.5F, 0.0F);
+    const Mat4 xf_mid = translation(0.0F, 0.5F, 0.0F);
+    const Mat4 xf_right = translation(0.9F, 0.5F, 0.0F);
+
+    std::vector<std::unique_ptr<RenderDevice>> devices = slash::test::drawing_devices();
+    REQUIRE(!devices.empty());
+    std::optional<Image> expected_software;
+    for (auto& device : devices) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture({.width = 64, .height = 64, .render_target = true});
+        auto floor_mesh = device->create_mesh(floor_verts, kSquareIndices);
+        REQUIRE(target.ok());
+        REQUIRE(floor_mesh.ok());
+
+        const auto render_case = [&](std::uint32_t mid_lod, bool destroy_before_end) {
+            auto mesh = device->create_mesh(verts, kLod0Full, lods, dists);
+            REQUIRE(mesh.ok());
+            REQUIRE(
+                device
+                    ->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            REQUIRE(device
+                        ->draw_mesh(floor_mesh.value(), floor_transform(), floor_desc, 1U,
+                                    render::ShadowCasting::Off)
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(mesh.value(), xf_left, mat_desc, 1U, render::ShadowCasting::On,
+                                    std::nullopt, 0U)
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(mesh.value(), xf_mid, mat_desc, 1U, render::ShadowCasting::On,
+                                    std::nullopt, mid_lod)
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(mesh.value(), xf_right, mat_desc, 1U, render::ShadowCasting::On,
+                                    std::nullopt, 0U)
+                        .ok());
+            if (destroy_before_end) {
+                device->destroy_mesh(mesh.value());
+            }
+            REQUIRE(device->end_frame().ok());
+            if (!destroy_before_end) {
+                device->destroy_mesh(mesh.value());
+            }
+            auto image = device->read_texture(target.value());
+            REQUIRE(image.ok());
+            return image.value();
+        };
+
+        const Image alive = render_case(1U, false);
+        const Image all_lod0 = render_case(0U, false);
+        const Image destroyed = render_case(1U, true);
+        CHECK(differing(destroyed, alive) == 0);
+        CHECK(differing(destroyed, all_lod0) > 20);
+        if (!expected_software) {
+            expected_software = destroyed;
+        } else {
+            CHECK(differing(destroyed, *expected_software) <= 16);
+        }
+
+        device->destroy_mesh(floor_mesh.value());
+        device->destroy_texture(target.value());
+    }
+}

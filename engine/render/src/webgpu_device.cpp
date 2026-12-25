@@ -2320,6 +2320,7 @@ public:
         const LodView lod_view =
             make_lod_view(frame_.scene->camera, frame_.scene->projection,
                           static_cast<float>(frame_width_), frame_.scene->mesh_lod_threshold);
+        const bool need_scratch = (lod != inst.lod) || (draw.ignore_previous && inst.has_motion);
         std::uint64_t triangles = 0;
         for (std::uint32_t k = 0; k < inst.slot_count; ++k) {
             const std::uint32_t slot = inst.slot_base + k;
@@ -2327,8 +2328,6 @@ public:
             const std::uint32_t picked = pick_mesh_lod(
                 lod_view, u.model, mesh.bounds.low, mesh.bounds.high, mesh.lod_distances,
                 inst.lod_bias, lod, static_cast<std::uint32_t>(mesh.ranges.size()));
-            const bool need_scratch =
-                (lod != inst.lod) || (draw.ignore_previous && inst.has_motion);
             MeshBatch item_batch = batch;
             item_batch.range = mesh.ranges[picked];
             item_batch.persistent_slot = need_scratch ? kNoSlot : slot;
@@ -7977,6 +7976,12 @@ private:
                 pass, clustered_draw ? cluster_indices_.buffer : batch.indices,
                 WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
             if (clustered_draw) {
+                if (!game) {
+                    const std::array<std::uint32_t, 2> vertex_offsets{at.camera,
+                                                                      at.bases[run.arg_offset]};
+                    wgpuRenderPassEncoderSetBindGroup(pass, 1, mesh_vertex_group_, 2,
+                                                      vertex_offsets.data());
+                }
                 const ClusterCullJob& job = cluster_jobs_[batch.cluster_job];
                 wgpuRenderPassEncoderDrawIndexedIndirect(pass, cluster_scratch_.buffer,
                                                          job.vis_args_byte_offset);
@@ -8328,6 +8333,10 @@ private:
             x.blend_pipeline != y.blend_pipeline || x.blend_slot != y.blend_slot) {
             return false;
         }
+        if (!meshes_.contains(first.mesh) &&
+            (x.range.first != y.range.first || x.range.count != y.range.count)) {
+            return false;
+        }
         if (x.material_id != MaterialId::None && x.material_id == y.material_id &&
             first.layers == second.layers) {
             return true;
@@ -8345,6 +8354,10 @@ private:
         const MeshBatch& q = mesh_batches_[b];
         if (shadow_cull(pass, x) != shadow_cull(pass, y) || x.mesh != y.mesh ||
             p.vertices != q.vertices || p.indices != q.indices) {
+            return false;
+        }
+        if (!meshes_.contains(x.mesh) &&
+            (p.range.first != q.range.first || p.range.count != q.range.count)) {
             return false;
         }
         if (p.material_id != MaterialId::None && p.material_id == q.material_id) {
@@ -8501,12 +8514,12 @@ private:
                             push_cull_lod_entry(lod_entry_words, mesh.ranges[l], distance);
                         }
                         lod_entry_count += lod_count;
+                        mesh_lod_map.emplace(draw.mesh, meta);
                     } else {
                         meta = {lod_entry_count, 1U};
                         push_cull_lod_entry(lod_entry_words, batch.range, 0.0F);
                         ++lod_entry_count;
                     }
-                    mesh_lod_map.emplace(draw.mesh, meta);
                 }
             } else {
                 meta = {lod_entry_count, 1U};
