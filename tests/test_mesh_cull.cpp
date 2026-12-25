@@ -1,5 +1,6 @@
 
 #include "../engine/render/src/mesh_cull.hpp"
+#include "../engine/render/src/persistent_scene.hpp"
 #include "devices.hpp"
 
 #include "slash/core/bits.hpp"
@@ -17,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -254,8 +256,10 @@ TEST_CASE("culling lists each run's draws in view and gives it as many instances
                                      false);
     render::detail::push_cull_record(records, translation(0, 9, 0), unit, {.first = 6, .count = 30},
                                      true);
-    render::detail::push_cull_pass(records, view_projection(), false);
+    std::vector<std::uint32_t> frame_data;
+    render::detail::push_cull_pass(frame_data, view_projection(), false);
     const std::vector<std::size_t> order{3, 2, 0, 1};
+    const std::vector<std::uint32_t> active_slots{0, 1, 2, 3};
     const std::vector<render::detail::CullRun> runs = render::detail::cull_runs(
         std::span<const std::size_t>(order),
         [](std::size_t a, std::size_t b) { return (a == 1) == (b == 1); });
@@ -265,8 +269,9 @@ TEST_CASE("culling lists each run's draws in view and gives it as many instances
     CHECK(runs[0].pass == 0);
     CHECK(runs[1].first == 3);
     CHECK(runs[1].count == 1);
-    render::detail::push_cull_runs(records, runs, order);
-    const std::vector<std::uint32_t> out = render::detail::cull_meshes(records, 4, 1, 2);
+    render::detail::push_cull_runs(frame_data, runs, active_slots, order);
+    const std::vector<std::uint32_t> out =
+        render::detail::cull_meshes(records, frame_data, 4, 1, 2);
     REQUIRE(out.size() == render::detail::cull_output_words(4, 1, 2, 4));
     CHECK(std::vector<std::uint32_t>(out.begin(), out.begin() + 10) ==
           std::vector<std::uint32_t>{30, 2, 6, 0, 0, 12, 0, 36, 0, 0});
@@ -274,7 +279,8 @@ TEST_CASE("culling lists each run's draws in view and gives it as many instances
           std::vector<std::uint32_t>{1, 0, 0, 1});
     CHECK(out.at(render::detail::cull_list_at(4, 1, 2)) == 3);
     CHECK(out.at(render::detail::cull_list_at(4, 1, 2) + 1) == 0);
-    const std::vector<std::uint32_t> kept = render::detail::cull_meshes(records, 4, 1, 2, true);
+    const std::vector<std::uint32_t> kept =
+        render::detail::cull_meshes(records, frame_data, 4, 1, 2, true);
     CHECK(kept.at(1) == 3);
     CHECK(kept.at(6) == 1);
     CHECK(kept.at(render::detail::cull_list_at(4, 1, 2) + 1) == 2);
@@ -313,16 +319,19 @@ TEST_CASE("multi-pass culling applies camera margin and near plane while shadow 
                                      {.first = 6, .count = 12}, false);
     render::detail::push_cull_record(records, translation(0.0F, 0.0F, 0.0F), unit,
                                      {.first = 12, .count = 18}, false);
-    render::detail::push_cull_pass(records, vp, false);
-    render::detail::push_cull_pass(records, vp, true);
+    std::vector<std::uint32_t> frame_data;
+    render::detail::push_cull_pass(frame_data, vp, false);
+    render::detail::push_cull_pass(frame_data, vp, true);
     const std::vector<std::size_t> order{0, 1, 2, 0, 1, 2};
+    const std::vector<std::uint32_t> active_slots{0, 1, 2};
     const std::vector<render::detail::CullRun> runs{
         {.first = 0, .count = 3, .pass = 0},
         {.first = 3, .count = 3, .pass = 1},
         {.first = 6, .count = 0, .pass = 1},
     };
-    render::detail::push_cull_runs(records, runs, order);
-    const std::vector<std::uint32_t> out = render::detail::cull_meshes(records, 3, 2, 3);
+    render::detail::push_cull_runs(frame_data, runs, active_slots, order);
+    const std::vector<std::uint32_t> out =
+        render::detail::cull_meshes(records, frame_data, 3, 2, 3);
     REQUIRE(out.size() == render::detail::cull_output_words(3, 2, 3, 6));
     const std::uint32_t flags = render::detail::cull_flags_at(3);
     CHECK(out.at(flags + 0) == 0);
@@ -377,15 +386,18 @@ TEST_CASE("multi-pass shadow culling matches shadow_pass_draws across directiona
         draws.push_back(draw);
     }
     std::vector<std::uint32_t> records;
-    for (const render::detail::MeshDraw& draw : draws) {
-        render::detail::push_cull_record(records, draw.transform, unit, {.first = 0, .count = 36},
-                                         false);
+    std::vector<std::uint32_t> active_slots;
+    for (std::size_t i = 0; i < draws.size(); ++i) {
+        render::detail::push_cull_record(records, draws[i].transform, unit,
+                                         {.first = 0, .count = 36}, false);
+        active_slots.push_back(static_cast<std::uint32_t>(i));
     }
-    render::detail::push_cull_pass(records, render::multiply(scene.projection, scene.camera),
+    std::vector<std::uint32_t> frame_data;
+    render::detail::push_cull_pass(frame_data, render::multiply(scene.projection, scene.camera),
                                    false);
     for (const render::detail::ShadowPass& pass : plan.passes) {
         render::detail::push_cull_pass(
-            records, render::multiply(pass.uniforms.projection, pass.uniforms.view), true);
+            frame_data, render::multiply(pass.uniforms.projection, pass.uniforms.view), true);
     }
     const auto num_draws = static_cast<std::uint32_t>(draws.size());
     const auto num_passes = static_cast<std::uint32_t>(1 + plan.passes.size());
@@ -398,9 +410,9 @@ TEST_CASE("multi-pass shadow culling matches shadow_pass_draws across directiona
         }
         runs.push_back({.first = first, .count = num_draws, .pass = p});
     }
-    render::detail::push_cull_runs(records, runs, order);
+    render::detail::push_cull_runs(frame_data, runs, active_slots, order);
     const std::vector<std::uint32_t> out = render::detail::cull_meshes(
-        records, num_draws, num_passes, static_cast<std::uint32_t>(runs.size()));
+        records, frame_data, num_draws, num_passes, static_cast<std::uint32_t>(runs.size()));
     const std::uint32_t flags =
         render::detail::cull_flags_at(static_cast<std::uint32_t>(runs.size()));
     for (std::size_t s = 0; s < plan.passes.size(); ++s) {
@@ -597,9 +609,6 @@ TEST_CASE("devices that cull on the GPU leave out a mesh whose box is out of vie
             CHECK(lit(draw(*device, mesh.value(), center)) == 0);
             device->destroy_mesh(mesh.value());
             device->destroy_particles_3d(system.value());
-        }
-        if (!device->gpu_skinning()) {
-            continue;
         }
         auto skin = device->create_skin({.vertices = vertices, .weights = weights});
         REQUIRE(skin.ok());
@@ -885,9 +894,6 @@ TEST_CASE("devices that cull on the GPU drop a shadow caster whose box is out of
             CHECK(differing(render_shadow(*device, mesh.value()), no_caster) == 0);
             device->destroy_mesh(mesh.value());
             device->destroy_particles_3d(system.value());
-        }
-        if (!device->gpu_skinning()) {
-            continue;
         }
         auto skin = device->create_skin({.vertices = cube_verts, .weights = weights});
         REQUIRE(skin.ok());
@@ -1206,6 +1212,1557 @@ void fragment() {
     }
 }
 #endif
+
+TEST_CASE("persistent slot allocator coalesces free spans and trims the tail") {
+    render::detail::SlotAllocator alloc;
+    CHECK(alloc.live() == 0U);
+    CHECK(alloc.high_water() == 0U);
+    const std::optional<std::uint32_t> a = alloc.allocate(2);
+    const std::optional<std::uint32_t> b = alloc.allocate(3);
+    const std::optional<std::uint32_t> c = alloc.allocate(4);
+    REQUIRE(a.has_value());
+    REQUIRE(b.has_value());
+    REQUIRE(c.has_value());
+    CHECK(a.value() == 0U);
+    CHECK(b.value() == 2U);
+    CHECK(c.value() == 5U);
+    CHECK(alloc.live() == 9U);
+    CHECK(alloc.high_water() == 9U);
+
+    alloc.free(b.value(), 3);
+    CHECK(alloc.live() == 6U);
+    CHECK(alloc.high_water() == 9U);
+    const std::optional<std::uint32_t> d = alloc.allocate(2);
+    REQUIRE(d.has_value());
+    CHECK(d.value() == 2U);
+    CHECK(alloc.live() == 8U);
+
+    alloc.free(c.value(), 4);
+    CHECK(alloc.high_water() == 4U);
+    alloc.free(d.value(), 2);
+    alloc.free(a.value(), 2);
+    CHECK(alloc.live() == 0U);
+    CHECK(alloc.high_water() == 0U);
+
+    const std::optional<std::uint32_t> huge =
+        alloc.allocate(std::numeric_limits<std::uint32_t>::max());
+    REQUIRE(huge.has_value());
+    CHECK(huge.value() == 0U);
+    CHECK_FALSE(alloc.allocate(1U).has_value());
+    CHECK(alloc.reallocate(huge.value(), std::numeric_limits<std::uint32_t>::max(),
+                           std::numeric_limits<std::uint32_t>::max()) == 0U);
+    alloc.free(huge.value(), std::numeric_limits<std::uint32_t>::max());
+    CHECK(alloc.high_water() == 0U);
+    CHECK(alloc.live() == 0U);
+}
+
+TEST_CASE("dirty span tracker merges overlapping spans and clips to high water") {
+    render::detail::DirtySpanTracker dirty;
+    dirty.mark(4, 3);
+    dirty.mark(1, 2);
+    dirty.mark(2, 3);
+    dirty.mark(10, 5);
+    const std::vector<render::detail::SlotSpan> spans = dirty.flush(12);
+    REQUIRE(spans.size() == 2U);
+    CHECK(spans[0].start == 1U);
+    CHECK(spans[0].count == 6U);
+    CHECK(spans[1].start == 10U);
+    CHECK(spans[1].count == 2U);
+    CHECK(render::detail::count_span_slots(spans) == 8U);
+    CHECK(dirty.empty());
+}
+
+TEST_CASE("split cull buffer maps dense draw indices through active_slots into places") {
+    std::vector<std::uint32_t> records;
+    const render::detail::Bounds unit{.low = {-0.5F, -0.5F, -0.5F}, .high = {0.5F, 0.5F, 0.5F}};
+    render::detail::push_cull_record(records, translation(50, 0, 0), unit, {.first = 0, .count = 6},
+                                     false);
+    render::detail::push_cull_record(records, translation(0, 0, 0), unit,
+                                     {.first = 12, .count = 18}, false);
+    render::detail::push_cull_record(records, translation(1, 0, 0), unit,
+                                     {.first = 12, .count = 18}, false);
+    render::detail::push_cull_record(records, translation(60, 0, 0), unit, {.first = 0, .count = 6},
+                                     false);
+    std::vector<std::uint32_t> frame_data;
+    render::detail::push_cull_pass(frame_data, view_projection(), false);
+    const std::vector<std::uint32_t> active_slots{2, 0, 1};
+    const std::vector<std::size_t> order{0, 1, 2};
+    const std::vector<render::detail::CullRun> runs{{.first = 0, .count = 3, .pass = 0}};
+    render::detail::push_cull_runs(frame_data, runs, active_slots, order);
+    const std::vector<std::uint32_t> out =
+        render::detail::cull_meshes(records, frame_data, 3, 1, 1);
+    CHECK(out.at(0) == 18U);
+    CHECK(out.at(1) == 2U);
+    CHECK(out.at(2) == 12U);
+    const std::uint32_t list = render::detail::cull_list_at(3, 1, 1);
+    CHECK(out.at(list + 0) == 2U);
+    CHECK(out.at(list + 1) == 1U);
+}
+
+TEST_CASE("persistent scene API validates guards, handles, transforms, and resource destruction") {
+    std::vector<std::unique_ptr<RenderDevice>> devices;
+    devices.push_back(render::create_null_device());
+    for (auto& device : slash::test::drawing_devices()) {
+        devices.push_back(std::move(device));
+    }
+    const std::vector<Vertex3D> quad = square();
+    for (auto& device : devices) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture({.width = 32, .height = 32, .render_target = true});
+        auto mesh = device->create_mesh(quad, kSquareIndices);
+        auto tex = device->create_texture({.width = 2, .height = 2});
+        REQUIRE(target.ok());
+        REQUIRE(mesh.ok());
+        REQUIRE(tex.ok());
+
+        render::Material3D mat_desc;
+        mat_desc.albedo = {0.8F, 0.2F, 0.3F, 1.0F};
+        mat_desc.albedo_texture = {.texture = tex.value()};
+        auto mat = device->create_material(mat_desc);
+        REQUIRE(mat.ok());
+        CHECK(device->stats().scene_material_uploads == 1U);
+
+        // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+        const auto missing_mat = static_cast<render::MaterialId>(99999);
+        // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+        const auto missing_mesh = static_cast<MeshId>(99999);
+        CHECK_FALSE(device
+                        ->create_mesh_instance({.mesh = mesh.value(),
+                                                .material = missing_mat,
+                                                .transform = translation(0, 0, 0)})
+                        .ok());
+        CHECK_FALSE(device
+                        ->create_mesh_instance({.mesh = missing_mesh,
+                                                .material = mat.value(),
+                                                .transform = translation(0, 0, 0)})
+                        .ok());
+        Mat4 bad_transform = translation(0, 0, 0);
+        bad_transform[12] = std::numeric_limits<float>::quiet_NaN();
+        CHECK_FALSE(
+            device
+                ->create_mesh_instance(
+                    {.mesh = mesh.value(), .material = mat.value(), .transform = bad_transform})
+                .ok());
+        const std::array<Mat4, 2> two{translation(-1, 0, 0), translation(1, 0, 0)};
+        const std::array<Mat4, 1> one{translation(0, 0, 0)};
+        CHECK_FALSE(device
+                        ->create_mesh_instances({.mesh = mesh.value(),
+                                                 .material = mat.value(),
+                                                 .transforms = two,
+                                                 .previous_transforms = one})
+                        .ok());
+
+        auto inst = device->create_mesh_instance(
+            {.mesh = mesh.value(), .material = mat.value(), .transform = translation(0, 0, 0)});
+        REQUIRE(inst.ok());
+        CHECK(device->stats().persistent_instances == 1U);
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0, 0, 4}, {0, 0, 0}, {0, 1, 0});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+        CHECK_FALSE(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK_FALSE(device->create_material(mat_desc).ok());
+        CHECK_FALSE(device->update_material(mat.value(), mat_desc).ok());
+        CHECK_FALSE(device
+                        ->create_mesh_instance({.mesh = mesh.value(),
+                                                .material = mat.value(),
+                                                .transform = translation(0, 0, 0)})
+                        .ok());
+        CHECK_FALSE(device
+                        ->update_mesh_instance(inst.value(), {.mesh = mesh.value(),
+                                                              .material = mat.value(),
+                                                              .transform = translation(0, 0, 0)})
+                        .ok());
+        CHECK(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+
+        device->destroy_texture(tex.value());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK_FALSE(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+
+        auto tex2 = device->create_texture({.width = 2, .height = 2});
+        REQUIRE(tex2.ok());
+        mat_desc.albedo_texture = {.texture = tex2.value()};
+        CHECK(device->update_material(mat.value(), mat_desc).ok());
+        device->destroy_material(mat.value());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK_FALSE(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+
+        auto mat2 = device->create_material({.albedo = {1, 1, 1, 1}});
+        REQUIRE(mat2.ok());
+        CHECK(device
+                  ->update_mesh_instance(inst.value(), {.mesh = mesh.value(),
+                                                        .material = mat2.value(),
+                                                        .transform = translation(0, 0, 0)})
+                  .ok());
+        device->destroy_mesh(mesh.value());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK_FALSE(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+
+        device->destroy_mesh_instance(inst.value());
+        CHECK(device->stats().persistent_instances == 0U);
+        device->destroy_material(mat2.value());
+        device->destroy_texture(tex2.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("persistent scene delta uploads report zero on stationary frames and exact counts on "
+          "moves and material changes") {
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto mesh = device->create_mesh(square(), kSquareIndices);
+        REQUIRE(target.ok());
+        REQUIRE(mesh.ok());
+        render::Material3D mat_desc{.albedo = {0.9F, 0.4F, 0.2F, 1.0F},
+                                    .roughness = 0.5F,
+                                    .cull = render::CullMode::Disabled};
+        const std::uint64_t mat_start = device->stats().scene_material_uploads;
+        const std::uint64_t inst_start = device->stats().scene_instance_uploads;
+        auto mat = device->create_material(mat_desc);
+        REQUIRE(mat.ok());
+
+        constexpr int kCount = 6;
+        std::vector<render::MeshInstanceId> ids;
+        for (int i = 0; i < kCount; ++i) {
+            auto id = device->create_mesh_instance(
+                {.mesh = mesh.value(),
+                 .material = mat.value(),
+                 .transform = translation(-1.5F + (static_cast<float>(i) * 0.6F), 0.0F, 0.0F)});
+            REQUIRE(id.ok());
+            ids.push_back(id.value());
+        }
+        CHECK(device->stats().persistent_instances == kCount);
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0, 0, 4}, {0, 0, 0}, {0, 1, 0});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+        scene.ambient = {0.4F, 0.4F, 0.4F};
+        scene.lights = {
+            {.type = render::LightType::Directional, .color = {1, 1, 1}, .direction = {0, 0, -1}}};
+        const auto render_all = [&]() {
+            REQUIRE(
+                device
+                    ->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            for (const render::MeshInstanceId id : ids) {
+                CHECK(device->draw_mesh_instance(id).ok());
+            }
+            REQUIRE(device->end_frame().ok());
+        };
+
+        render_all();
+        CHECK(device->stats().scene_material_uploads - mat_start == 1U);
+        CHECK(device->stats().scene_instance_uploads - inst_start == kCount);
+
+        const std::uint64_t after_f1_inst = device->stats().scene_instance_uploads;
+        const std::uint64_t after_f1_mat = device->stats().scene_material_uploads;
+        render_all();
+        CHECK(device->stats().scene_instance_uploads == after_f1_inst);
+        CHECK(device->stats().scene_material_uploads == after_f1_mat);
+
+        REQUIRE(device
+                    ->update_mesh_instance(ids[2], {.mesh = mesh.value(),
+                                                    .material = mat.value(),
+                                                    .transform = translation(0.2F, 0.7F, 0.0F),
+                                                    .previous = translation(-0.3F, 0.0F, 0.0F)})
+                    .ok());
+        render_all();
+        CHECK(device->stats().scene_instance_uploads - after_f1_inst == 1U);
+        CHECK(device->stats().scene_material_uploads == after_f1_mat);
+
+        const std::uint64_t after_move_inst = device->stats().scene_instance_uploads;
+        mat_desc.albedo = {0.2F, 0.8F, 0.3F, 1.0F};
+        REQUIRE(device->update_material(mat.value(), mat_desc).ok());
+        render_all();
+        CHECK(device->stats().scene_instance_uploads == after_move_inst);
+        CHECK(device->stats().scene_material_uploads - after_f1_mat == 1U);
+
+        const std::uint64_t after_albedo_mat = device->stats().scene_material_uploads;
+        mat_desc.uv1_scale = {2.0F, 2.0F};
+        REQUIRE(device->update_material(mat.value(), mat_desc).ok());
+        render_all();
+        CHECK(device->stats().scene_instance_uploads - after_move_inst == kCount);
+        CHECK(device->stats().scene_material_uploads - after_albedo_mat == 1U);
+
+        const std::uint64_t after_uv_inst = device->stats().scene_instance_uploads;
+        const std::uint64_t after_uv_mat = device->stats().scene_material_uploads;
+        render_all();
+        CHECK(device->stats().scene_instance_uploads == after_uv_inst);
+        CHECK(device->stats().scene_material_uploads == after_uv_mat);
+
+        for (const render::MeshInstanceId id : ids) {
+            device->destroy_mesh_instance(id);
+        }
+        CHECK(device->stats().persistent_instances == 0U);
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("persistent single and MultiMesh draws match software pixels and draw MultiMesh as one "
+          "draw") {
+    const std::vector<Vertex3D> verts = square();
+    const std::array<Mat4, 6> transforms{
+        translation(-1.4F, 0.4F, 0.0F), translation(0.0F, 0.4F, 0.0F),
+        translation(1.4F, 0.4F, 0.0F),  translation(-1.4F, -0.6F, 0.0F),
+        translation(1.4F, -0.6F, 0.0F), translation(40.0F, 0.0F, 0.0F)};
+    std::optional<Image> expected;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto mesh = device->create_mesh(verts, kSquareIndices);
+        REQUIRE(target.ok());
+        REQUIRE(mesh.ok());
+        auto mat = device->create_material({.albedo = {0.2F, 0.7F, 0.95F, 1.0F},
+                                            .roughness = 0.5F,
+                                            .cull = render::CullMode::Disabled});
+        REQUIRE(mat.ok());
+        auto multi = device->create_mesh_instances(
+            {.mesh = mesh.value(), .material = mat.value(), .transforms = transforms});
+        REQUIRE(multi.ok());
+        CHECK(device->stats().persistent_instances == transforms.size());
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0, 0, 4.5F}, {0, 0, 0}, {0, 1, 0});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+        scene.ambient = {0.3F, 0.3F, 0.3F};
+        scene.lights = {
+            {.type = render::LightType::Directional, .color = {1, 1, 1}, .direction = {0, 0, -1}}};
+        const render::Stats before = device->stats();
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(multi.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        const render::Stats after = device->stats();
+        CHECK(after.draws - before.draws == 1U);
+        CHECK(after.triangles - before.triangles == transforms.size() * 2U);
+        if (device->backend() == render::Backend::Software ||
+            device->backend() == render::Backend::OpenGl ||
+            device->backend() == render::Backend::OpenGlEs) {
+            CHECK(after.meshes_culled - before.meshes_culled == 1U);
+        }
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        if (!expected) {
+            expected = image.value();
+            CHECK(lit(*expected) > 100);
+        } else {
+            CHECK(differing(image.value(), *expected) <= 32);
+        }
+        device->destroy_mesh_instance(multi.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("persistent draws keep deterministic submission order across free-list slot churn") {
+    const std::vector<Vertex3D> verts = square();
+    std::optional<Image> expected;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto mesh = device->create_mesh(verts, kSquareIndices);
+        REQUIRE(target.ok());
+        REQUIRE(mesh.ok());
+        auto mat_a = device->create_material(
+            {.albedo = {0.9F, 0.2F, 0.2F, 1.0F}, .cull = render::CullMode::Disabled});
+        auto mat_b = device->create_material(
+            {.albedo = {0.2F, 0.9F, 0.2F, 1.0F}, .cull = render::CullMode::Disabled});
+        auto mat_c = device->create_material(
+            {.albedo = {0.2F, 0.2F, 0.9F, 1.0F}, .cull = render::CullMode::Disabled});
+        auto mat_d = device->create_material(
+            {.albedo = {0.95F, 0.85F, 0.1F, 1.0F}, .cull = render::CullMode::Disabled});
+        REQUIRE(mat_a.ok());
+        REQUIRE(mat_b.ok());
+        REQUIRE(mat_c.ok());
+        REQUIRE(mat_d.ok());
+
+        auto a = device->create_mesh_instance({.mesh = mesh.value(),
+                                               .material = mat_a.value(),
+                                               .transform = translation(-0.2F, 0, 0)});
+        auto b = device->create_mesh_instance({.mesh = mesh.value(),
+                                               .material = mat_b.value(),
+                                               .transform = translation(0.0F, 0, 0)});
+        auto c = device->create_mesh_instance({.mesh = mesh.value(),
+                                               .material = mat_c.value(),
+                                               .transform = translation(0.2F, 0, 0)});
+        REQUIRE(a.ok());
+        REQUIRE(b.ok());
+        REQUIRE(c.ok());
+        device->destroy_mesh_instance(b.value());
+        auto d = device->create_mesh_instance({.mesh = mesh.value(),
+                                               .material = mat_d.value(),
+                                               .transform = translation(0.0F, 0, 0)});
+        REQUIRE(d.ok());
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0, 0, 3.5F}, {0, 0, 0}, {0, 1, 0});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+        scene.ambient = {0.5F, 0.5F, 0.5F};
+        scene.lights = {
+            {.type = render::LightType::Directional, .color = {1, 1, 1}, .direction = {0, 0, -1}}};
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(a.value()).ok());
+        CHECK(device->draw_mesh_instance(c.value()).ok());
+        CHECK(device->draw_mesh_instance(d.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        if (!expected) {
+            expected = image.value();
+            CHECK(lit(*expected) > 100);
+        } else {
+            CHECK(differing(image.value(), *expected) == 0);
+        }
+        device->destroy_mesh_instance(a.value());
+        device->destroy_mesh_instance(c.value());
+        device->destroy_mesh_instance(d.value());
+        device->destroy_material(mat_a.value());
+        device->destroy_material(mat_b.value());
+        device->destroy_material(mat_c.value());
+        device->destroy_material(mat_d.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("persistent buffer growth preserves earlier instances and handles mesh mutation and "
+          "ignore_previous overrides") {
+    const std::vector<Vertex3D> verts = square();
+    std::optional<Image> expected;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto mesh = device->create_mesh(verts, kSquareIndices);
+        REQUIRE(target.ok());
+        REQUIRE(mesh.ok());
+        auto mat = device->create_material(
+            {.albedo = {0.3F, 0.85F, 0.65F, 1.0F}, .cull = render::CullMode::Disabled});
+        REQUIRE(mat.ok());
+
+        std::vector<render::MeshInstanceId> ids;
+        auto hero = device->create_mesh_instance({.mesh = mesh.value(),
+                                                  .material = mat.value(),
+                                                  .transform = translation(0.0F, 0.0F, 0.0F),
+                                                  .previous = translation(-0.8F, 0.0F, 0.0F)});
+        REQUIRE(hero.ok());
+        ids.push_back(hero.value());
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0, 0, 4.0F}, {0, 0, 0}, {0, 1, 0});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+        scene.ambient = {0.4F, 0.4F, 0.4F};
+        scene.lights = {
+            {.type = render::LightType::Directional, .color = {1, 1, 1}, .direction = {0, 0, -1}}};
+
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(hero.value()).ok());
+        REQUIRE(device->end_frame().ok());
+
+        std::vector<Mat4> crowd(128, translation(50.0F, 0.0F, 0.0F));
+        crowd[0] = translation(-1.2F, 0.0F, 0.0F);
+        auto many = device->create_mesh_instances(
+            {.mesh = mesh.value(), .material = mat.value(), .transforms = crowd});
+        REQUIRE(many.ok());
+        ids.push_back(many.value());
+
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(hero.value(), {.ignore_previous = true}).ok());
+        CHECK(device->draw_mesh_instance(many.value()).ok());
+        REQUIRE(device->end_frame().ok());
+
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        if (!expected) {
+            expected = image.value();
+            CHECK(lit(*expected) > 100);
+        } else {
+            CHECK(differing(image.value(), *expected) <= 32);
+        }
+
+        std::vector<Vertex3D> moved = verts;
+        for (Vertex3D& v : moved) {
+            v.position[0] += 0.3F;
+        }
+        CHECK(device->update_mesh(mesh.value(), moved).ok());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(hero.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        auto moved_image = device->read_texture(target.value());
+        REQUIRE(moved_image.ok());
+        CHECK(lit(moved_image.value()) > 50);
+
+        for (const render::MeshInstanceId id : ids) {
+            device->destroy_mesh_instance(id);
+        }
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("persistent instances handle mesh_blend, probe capture, and update_mesh_indices") {
+    const std::vector<Vertex3D> cube_verts = cube();
+    const std::vector<std::uint32_t> cube_tris = cube_indices();
+    const std::vector<Vertex3D> quad_verts = square();
+    std::optional<Image> expected;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        if (device->backend() == render::Backend::OpenGl ||
+            device->backend() == render::Backend::OpenGlEs) {
+            continue;
+        }
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto atlas = device->create_texture({.width = 32, .height = 32, .cubes = 1});
+        auto cube_mesh = device->create_mesh(cube_verts, cube_tris);
+        auto quad_mesh = device->create_mesh(quad_verts, kSquareIndices);
+        REQUIRE(target.ok());
+        REQUIRE(atlas.ok());
+        REQUIRE(cube_mesh.ok());
+        REQUIRE(quad_mesh.ok());
+
+        render::Material3D floor_desc{.albedo = {0.75F, 0.75F, 0.75F, 1.0F}, .roughness = 0.8F};
+        floor_desc.mesh_blend.enabled = true;
+        floor_desc.mesh_blend.id = 1;
+        render::Material3D box_desc{.albedo = {0.9F, 0.35F, 0.25F, 1.0F}, .roughness = 0.5F};
+        box_desc.mesh_blend.enabled = true;
+        box_desc.mesh_blend.id = 2;
+        auto floor_mat = device->create_material(floor_desc);
+        auto box_mat = device->create_material(box_desc);
+        REQUIRE(floor_mat.ok());
+        REQUIRE(box_mat.ok());
+
+        auto floor_inst = device->create_mesh_instance({.mesh = quad_mesh.value(),
+                                                        .material = floor_mat.value(),
+                                                        .transform = floor_transform(),
+                                                        .shadows = render::ShadowCasting::Off});
+        auto box_inst = device->create_mesh_instance(
+            {.mesh = cube_mesh.value(),
+             .material = box_mat.value(),
+             .transform = scale_translate(1.0F, 1.0F, 1.0F, 0.0F, 0.5F, 0.0F),
+             .previous = scale_translate(1.0F, 1.0F, 1.0F, -0.25F, 0.5F, 0.0F)});
+        REQUIRE(floor_inst.ok());
+        REQUIRE(box_inst.ok());
+
+        render::Scene3D capture_scene;
+        capture_scene.capture = render::ProbeCapture{.atlas = atlas.value(), .cube = 0, .face = 0};
+        capture_scene.camera =
+            render::look_at({0.0F, 1.5F, 3.0F}, {0.0F, 0.5F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        capture_scene.projection = render::perspective(90.0F, 1.0F, 0.1F, 20.0F);
+        capture_scene.ambient = {0.3F, 0.3F, 0.3F};
+        REQUIRE(device
+                    ->begin_frame(
+                        {.target = render::TextureId::None, .clear = {}, .scene = capture_scene})
+                    .ok());
+        CHECK(device->draw_mesh_instance(floor_inst.value(), {.ignore_previous = true}).ok());
+        CHECK(device->draw_mesh_instance(box_inst.value(), {.ignore_previous = true}).ok());
+        REQUIRE(device->end_frame().ok());
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 2.5F, 4.0F}, {0.0F, 0.4F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+        scene.ambient = {0.35F, 0.35F, 0.35F};
+        scene.mesh_blend.quality = render::MeshBlendQuality::Low;
+        scene.lights = {{.type = render::LightType::Directional,
+                         .color = {1.0F, 1.0F, 1.0F},
+                         .direction = {0.3F, -1.0F, -0.4F}}};
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(floor_inst.value()).ok());
+        CHECK(device->draw_mesh_instance(box_inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        if (!expected) {
+            expected = image.value();
+            CHECK(lit(expected.value()) > 150);
+        } else {
+            CHECK(differing(image.value(), expected.value()) <= 48);
+        }
+
+        const std::vector<std::uint32_t> half_cube(
+            cube_tris.begin(),
+            cube_tris.begin() + static_cast<std::ptrdiff_t>(cube_tris.size() / 2));
+        REQUIRE(device->update_mesh_indices(cube_mesh.value(), half_cube).ok());
+        const std::uint64_t uploads_before = device->stats().scene_instance_uploads;
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(box_inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        if (device->backend() == render::Backend::Metal ||
+            device->backend() == render::Backend::Vulkan ||
+            device->backend() == render::Backend::D3D12 ||
+            device->backend() == render::Backend::WebGpu) {
+            CHECK(device->stats().scene_instance_uploads - uploads_before == 1U);
+        }
+
+        device->destroy_mesh_instance(floor_inst.value());
+        device->destroy_mesh_instance(box_inst.value());
+        device->destroy_material(floor_mat.value());
+        device->destroy_material(box_mat.value());
+        device->destroy_mesh(quad_mesh.value());
+        device->destroy_mesh(cube_mesh.value());
+        device->destroy_texture(atlas.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("persistent materials draw custom spatial shaders and refuse draws after shader "
+          "destroy") {
+    const std::vector<Vertex3D> quad_verts = square();
+    render::ShaderSource source;
+    source.code = R"(
+void fragment() {
+    ALBEDO = float3(0.2, 0.9, 0.4);
+    ROUGHNESS = 0.4;
+}
+)";
+    source.type = render::ShaderType::Spatial;
+    auto compiled = slash::shader_compiler::compile(source);
+    REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
+    std::optional<Image> expected;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto shader = device->create_shader(compiled.value());
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto mesh = device->create_mesh(quad_verts, kSquareIndices);
+        REQUIRE(shader.ok());
+        REQUIRE(target.ok());
+        REQUIRE(mesh.ok());
+        render::Material3D custom;
+        custom.shader = shader.value();
+        custom.cull = render::CullMode::Disabled;
+        auto mat = device->create_material(custom);
+        REQUIRE(mat.ok());
+        auto inst = device->create_mesh_instance(
+            {.mesh = mesh.value(), .material = mat.value(), .transform = translation(0, 0, 0)});
+        REQUIRE(inst.ok());
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0, 0, 3.0F}, {0, 0, 0}, {0, 1, 0});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 40.0F);
+        scene.ambient = {0.4F, 0.4F, 0.4F};
+        scene.lights = {
+            {.type = render::LightType::Directional, .color = {1, 1, 1}, .direction = {0, 0, -1}}};
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        if (!expected) {
+            expected = image.value();
+            CHECK(lit(*expected) > 150);
+        } else {
+            CHECK(differing(image.value(), *expected) <= 32);
+        }
+
+        device->destroy_shader(shader.value());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK_FALSE(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+#endif
+
+TEST_CASE("persistent shadows, motion vectors with TAA, and mesh blend match software output") {
+    const std::vector<Vertex3D> cube_verts = cube();
+    const std::vector<std::uint32_t> cube_tris = cube_indices();
+    const std::vector<Vertex3D> quad_verts = square();
+    std::optional<Image> expected;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto cube_mesh = device->create_mesh(cube_verts, cube_tris);
+        auto quad_mesh = device->create_mesh(quad_verts, kSquareIndices);
+        REQUIRE(target.ok());
+        REQUIRE(cube_mesh.ok());
+        REQUIRE(quad_mesh.ok());
+        auto floor_mat =
+            device->create_material({.albedo = {0.85F, 0.85F, 0.85F, 1.0F}, .roughness = 0.85F});
+        auto caster_mat =
+            device->create_material({.albedo = {0.9F, 0.35F, 0.25F, 1.0F}, .roughness = 0.5F});
+        REQUIRE(floor_mat.ok());
+        REQUIRE(caster_mat.ok());
+        auto floor_inst = device->create_mesh_instance({.mesh = quad_mesh.value(),
+                                                        .material = floor_mat.value(),
+                                                        .transform = floor_transform(),
+                                                        .shadows = render::ShadowCasting::Off});
+        auto caster_inst = device->create_mesh_instance(
+            {.mesh = cube_mesh.value(),
+             .material = caster_mat.value(),
+             .transform = scale_translate(0.9F, 1.2F, 0.9F, 0.0F, 0.6F, 0.0F),
+             .previous = scale_translate(0.9F, 1.2F, 0.9F, -0.3F, 0.6F, 0.0F)});
+        REQUIRE(floor_inst.ok());
+        REQUIRE(caster_inst.ok());
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 3.8F, 5.2F}, {0.0F, 0.4F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+        scene.ambient = {0.15F, 0.15F, 0.15F};
+        scene.use_taa = true;
+        scene.shadows.directional_quality = render::ShadowQuality::Hard;
+        render::Light3D dir;
+        dir.type = render::LightType::Directional;
+        dir.color = {1.0F, 1.0F, 1.0F};
+        dir.energy = 1.4F;
+        dir.direction = {0.4F, -1.0F, -0.3F};
+        dir.shadow = true;
+        dir.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+        scene.lights = {dir};
+
+        for (int frame = 0; frame < 2; ++frame) {
+            const std::uint64_t uploads_before = device->stats().scene_instance_uploads;
+            if (frame == 1) {
+                CHECK(device
+                          ->update_mesh_instance(
+                              caster_inst.value(),
+                              {.mesh = cube_mesh.value(),
+                               .material = caster_mat.value(),
+                               .transform = scale_translate(0.9F, 1.2F, 0.9F, 0.0F, 0.6F, 0.0F)})
+                          .ok());
+            }
+            REQUIRE(
+                device
+                    ->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            CHECK(device->draw_mesh_instance(floor_inst.value()).ok());
+            CHECK(device->draw_mesh_instance(caster_inst.value()).ok());
+            REQUIRE(device->end_frame().ok());
+            if (frame == 1) {
+                CHECK(device->stats().scene_instance_uploads - uploads_before == 1U);
+            }
+        }
+        const std::uint64_t settled_before = device->stats().scene_instance_uploads;
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(floor_inst.value()).ok());
+        CHECK(device->draw_mesh_instance(caster_inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().scene_instance_uploads == settled_before);
+
+        auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        if (!expected) {
+            expected = image.value();
+            CHECK(lit(*expected) > 200);
+        } else if (device->backend() == render::Backend::OpenGl ||
+                   device->backend() == render::Backend::OpenGlEs) {
+            CHECK(lit(image.value()) > 200);
+        } else {
+            CHECK(differing(image.value(), *expected) <= 64);
+        }
+        device->destroy_mesh_instance(floor_inst.value());
+        device->destroy_mesh_instance(caster_inst.value());
+        device->destroy_material(floor_mat.value());
+        device->destroy_material(caster_mat.value());
+        device->destroy_mesh(quad_mesh.value());
+        device->destroy_mesh(cube_mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("persistent culling updates bounds after skin_mesh and resets moved") {
+    const std::vector<Vertex3D> quad_verts = square();
+    std::vector<render::SkinWeights> weights;
+    weights.reserve(quad_verts.size());
+    for (std::size_t i = 0; i < quad_verts.size(); ++i) {
+        render::SkinWeights w{};
+        w.joints = {0, 1, 0, 0, 0, 0, 0, 0};
+        w.weights = {0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+        weights.push_back(w);
+    }
+    const std::vector<render::SkinJoint> pose_in{
+        render::SkinJoint{},
+        {.x = {1, 0, 0}, .y = {0, 1, 0}, .z = {0, 0, 1}, .origin = {0.0F, 0.0F, 0.0F}}};
+    const std::vector<render::SkinJoint> pose_out{
+        render::SkinJoint{},
+        {.x = {1, 0, 0}, .y = {0, 1, 0}, .z = {0, 0, 1}, .origin = {20.0F, 0.0F, 0.0F}}};
+    const std::vector<render::SkinJoint> pose_back{
+        render::SkinJoint{},
+        {.x = {1, 0, 0}, .y = {0, 1, 0}, .z = {0, 0, 1}, .origin = {0.3F, 0.0F, 0.0F}}};
+
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 0.0F, 4.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+    scene.ambient = {0.4F, 0.4F, 0.4F};
+    scene.use_taa = true;
+    scene.lights = {
+        {.type = render::LightType::Directional, .color = {1, 1, 1}, .direction = {0, 0, -1}}};
+
+    std::optional<Image> expected_in;
+    std::optional<Image> expected_back;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        if (!device->gpu_skinning()) {
+            continue;
+        }
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto mesh = device->create_mesh(quad_verts, kSquareIndices);
+        auto skin = device->create_skin({.vertices = quad_verts, .weights = weights});
+        auto mat = device->create_material({.albedo = {0.2F, 0.85F, 0.35F, 1.0F},
+                                            .roughness = 0.6F,
+                                            .cull = render::CullMode::Disabled});
+        REQUIRE(target.ok());
+        REQUIRE(mesh.ok());
+        REQUIRE(skin.ok());
+        REQUIRE(mat.ok());
+        auto inst = device->create_mesh_instance(
+            {.mesh = mesh.value(), .material = mat.value(), .transform = translation(0, 0, 0)});
+        REQUIRE(inst.ok());
+
+        const auto draw_once = [&]() {
+            REQUIRE(
+                device
+                    ->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            CHECK(device->draw_mesh_instance(inst.value()).ok());
+            REQUIRE(device->end_frame().ok());
+            auto image = device->read_texture(target.value());
+            REQUIRE(image.ok());
+            return image.value();
+        };
+
+        REQUIRE(device
+                    ->skin_mesh(mesh.value(), skin.value(), pose_in, {}, {-0.5F, -0.5F, -0.1F},
+                                {0.5F, 0.5F, 0.1F})
+                    .ok());
+        const Image in_view = draw_once();
+        if (!expected_in) {
+            expected_in = in_view;
+            CHECK(lit(expected_in.value()) >= 64);
+        } else {
+            CHECK(differing(in_view, expected_in.value()) <= 32);
+        }
+
+        REQUIRE(device
+                    ->skin_mesh(mesh.value(), skin.value(), pose_out, {}, {19.5F, -0.5F, -0.1F},
+                                {20.5F, 0.5F, 0.1F})
+                    .ok());
+        const Image out_view = draw_once();
+        CHECK(lit(out_view) == 0);
+
+        REQUIRE(device
+                    ->skin_mesh(mesh.value(), skin.value(), pose_back, {}, {-0.2F, -0.5F, -0.1F},
+                                {0.8F, 0.5F, 0.1F})
+                    .ok());
+        const Image back_view = draw_once();
+        if (!expected_back) {
+            expected_back = back_view;
+            CHECK(lit(expected_back.value()) > 100);
+        } else {
+            CHECK(differing(back_view, expected_back.value()) <= 32);
+        }
+
+        const std::uint64_t settled_before = device->stats().scene_instance_uploads;
+        const Image settled = draw_once();
+        CHECK(lit(settled) > 100);
+        CHECK(device->stats().scene_instance_uploads == settled_before);
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_skin(skin.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("persistent culling updates bounds after fill_particle_mesh") {
+    const std::vector<Vertex3D> quad = square();
+    std::vector<Vertex3D> card;
+    card.reserve(kSquareIndices.size());
+    for (const std::uint32_t index : kSquareIndices) {
+        card.push_back(quad.at(index));
+    }
+    render::ParticleProcess3D process;
+    process.gravity = {0.0F, 0.0F, 0.0F};
+    process.spread = 0.0F;
+    process.direction = {0.0F, 0.0F, 0.0F};
+    process.color = {0.9F, 0.4F, 0.2F, 1.0F};
+    render::ParticleStep3D step;
+    step.delta = 0.1F;
+    step.lifetime = 2.0F;
+    const std::vector<render::ParticleStep3D> steps{step};
+
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 0.0F, 4.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+    scene.ambient = {0.5F, 0.5F, 0.5F};
+    scene.lights = {
+        {.type = render::LightType::Directional, .color = {1, 1, 1}, .direction = {0, 0, -1}}};
+
+    std::optional<Image> expected_in;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto system = device->create_particles_3d(1);
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto mesh = device->create_mesh(std::vector<Vertex3D>(card.size()), {});
+        auto mat = device->create_material(
+            {.albedo = {1, 1, 1, 1}, .unshaded = true, .cull = render::CullMode::Disabled});
+        REQUIRE(system.ok());
+        REQUIRE(target.ok());
+        REQUIRE(mesh.ok());
+        REQUIRE(mat.ok());
+        REQUIRE(device->process_particles_3d(system.value(), process, steps).ok());
+        auto inst = device->create_mesh_instance(
+            {.mesh = mesh.value(), .material = mat.value(), .transform = translation(0, 0, 0)});
+        REQUIRE(inst.ok());
+
+        const auto fill_and_draw = [&](const render::ParticleMeshDraw3D& draw) {
+            REQUIRE(device->fill_particle_mesh(system.value(), mesh.value(), card, draw).ok());
+            REQUIRE(
+                device
+                    ->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            CHECK(device->draw_mesh_instance(inst.value()).ok());
+            REQUIRE(device->end_frame().ok());
+            auto image = device->read_texture(target.value());
+            REQUIRE(image.ok());
+            return image.value();
+        };
+
+        render::ParticleMeshDraw3D in_draw;
+        in_draw.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+        in_draw.box_low = {-0.6F, -0.6F, -0.2F};
+        in_draw.box_high = {0.6F, 0.6F, 0.2F};
+        const Image in_view = fill_and_draw(in_draw);
+        if (!expected_in) {
+            expected_in = in_view;
+            CHECK(lit(expected_in.value()) >= 64);
+        } else {
+            CHECK(differing(in_view, expected_in.value()) <= 24);
+        }
+
+        render::ParticleMeshDraw3D out_draw = in_draw;
+        out_draw.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 0, 0};
+        out_draw.box_low = {19.4F, -0.6F, -0.2F};
+        out_draw.box_high = {20.6F, 0.6F, 0.2F};
+        const Image out_view = fill_and_draw(out_draw);
+        CHECK(lit(out_view) == 0);
+
+        const Image back_view = fill_and_draw(in_draw);
+        CHECK(differing(back_view, expected_in.value()) <= 24);
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+        device->destroy_particles_3d(system.value());
+    }
+}
+
+TEST_CASE("empty multi-mesh instances draw cleanly and resize 0 -> N -> 0") {
+    const std::vector<Vertex3D> quad_verts = square();
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 0.0F, 4.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+    scene.ambient = {0.4F, 0.4F, 0.4F};
+    scene.lights = {
+        {.type = render::LightType::Directional, .color = {1, 1, 1}, .direction = {0, 0, -1}}};
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto mesh = device->create_mesh(quad_verts, kSquareIndices);
+        auto mat = device->create_material(
+            {.albedo = {0.8F, 0.7F, 0.2F, 1.0F}, .cull = render::CullMode::Disabled});
+        REQUIRE(target.ok());
+        REQUIRE(mesh.ok());
+        REQUIRE(mat.ok());
+
+        const std::uint64_t before_create = device->stats().scene_instance_uploads;
+        auto inst = device->create_mesh_instances({.mesh = mesh.value(), .material = mat.value()});
+        REQUIRE(inst.ok());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().scene_instance_uploads == before_create);
+        auto empty_img = device->read_texture(target.value());
+        REQUIRE(empty_img.ok());
+        CHECK(lit(empty_img.value()) == 0);
+
+        const std::array<Mat4, 2> two{translation(-0.8F, 0.0F, 0.0F),
+                                      translation(0.8F, 0.0F, 0.0F)};
+        REQUIRE(device
+                    ->update_mesh_instances(
+                        inst.value(),
+                        {.mesh = mesh.value(), .material = mat.value(), .transforms = two})
+                    .ok());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        auto two_img = device->read_texture(target.value());
+        REQUIRE(two_img.ok());
+        CHECK(lit(two_img.value()) > 100);
+
+        REQUIRE(device
+                    ->update_mesh_instances(inst.value(),
+                                            {.mesh = mesh.value(), .material = mat.value()})
+                    .ok());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        auto empty_again = device->read_texture(target.value());
+        REQUIRE(empty_again.ok());
+        CHECK(lit(empty_again.value()) == 0);
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("persistent draw overrides for lod, layers, and shadows match immediate draws") {
+    const std::vector<Vertex3D> quad_verts = square();
+    const std::vector<std::uint32_t> half_lod{0, 2, 1};
+    const std::array<std::span<const std::uint32_t>, 1> lods{half_lod};
+
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 2.8F, 4.2F}, {0.0F, 0.2F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+    scene.ambient = {0.2F, 0.2F, 0.2F};
+    scene.shadows.directional_quality = render::ShadowQuality::Hard;
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.color = {1, 1, 1};
+    sun.energy = 1.6F;
+    sun.direction = {0.4F, -1.0F, -0.3F};
+    sun.shadow = true;
+    sun.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+    scene.lights = {sun};
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target_p = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto target_i = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto mesh = device->create_mesh(quad_verts, kSquareIndices, lods);
+        auto floor_mesh = device->create_mesh(quad_verts, kSquareIndices);
+        const render::Material3D mat_desc{.albedo = {0.9F, 0.3F, 0.2F, 1.0F},
+                                          .roughness = 0.6F,
+                                          .cull = render::CullMode::Disabled};
+        const render::Material3D floor_desc{.albedo = {0.85F, 0.85F, 0.85F, 1.0F},
+                                            .roughness = 0.9F};
+        auto mat = device->create_material(mat_desc);
+        auto floor_mat = device->create_material(floor_desc);
+        REQUIRE(target_p.ok());
+        REQUIRE(target_i.ok());
+        REQUIRE(mesh.ok());
+        REQUIRE(floor_mesh.ok());
+        REQUIRE(mat.ok());
+        REQUIRE(floor_mat.ok());
+        const Mat4 card_xf = scale_translate(1.2F, 1.2F, 1.0F, 0.0F, 0.7F, 0.0F);
+        auto floor_inst = device->create_mesh_instance({.mesh = floor_mesh.value(),
+                                                        .material = floor_mat.value(),
+                                                        .transform = floor_transform(),
+                                                        .shadows = render::ShadowCasting::Off});
+        auto card_inst = device->create_mesh_instance(
+            {.mesh = mesh.value(), .material = mat.value(), .transform = card_xf, .lod = 0});
+        REQUIRE(floor_inst.ok());
+        REQUIRE(card_inst.ok());
+
+        for (const auto shadows : {render::ShadowCasting::Off, render::ShadowCasting::ShadowsOnly,
+                                   render::ShadowCasting::DoubleSided}) {
+            REQUIRE(device
+                        ->begin_frame(
+                            {.target = target_p.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                        .ok());
+            CHECK(device->draw_mesh_instance(floor_inst.value()).ok());
+            CHECK(device
+                      ->draw_mesh_instance(card_inst.value(),
+                                           {.shadows = shadows, .lod = 1U, .layers = 2U})
+                      .ok());
+            REQUIRE(device->end_frame().ok());
+            REQUIRE(device
+                        ->begin_frame(
+                            {.target = target_i.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                        .ok());
+            CHECK(device
+                      ->draw_mesh(floor_mesh.value(), floor_transform(), floor_desc, 1U,
+                                  render::ShadowCasting::Off)
+                      .ok());
+            CHECK(device->draw_mesh(mesh.value(), card_xf, mat_desc, 2U, shadows, std::nullopt, 1U)
+                      .ok());
+            REQUIRE(device->end_frame().ok());
+            const auto p_img = device->read_texture(target_p.value());
+            const auto i_img = device->read_texture(target_i.value());
+            REQUIRE(p_img.ok());
+            REQUIRE(i_img.ok());
+            CHECK(differing(p_img.value(), i_img.value()) <= 16);
+        }
+
+        const std::uint64_t before_lod0 = device->stats().scene_instance_uploads;
+        REQUIRE(
+            device->begin_frame({.target = target_p.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(floor_inst.value()).ok());
+        CHECK(device->draw_mesh_instance(card_inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        const auto p_lod0 = device->read_texture(target_p.value());
+        REQUIRE(
+            device->begin_frame({.target = target_i.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device
+                  ->draw_mesh(floor_mesh.value(), floor_transform(), floor_desc, 1U,
+                              render::ShadowCasting::Off)
+                  .ok());
+        CHECK(device
+                  ->draw_mesh(mesh.value(), card_xf, mat_desc, 1U, render::ShadowCasting::On,
+                              std::nullopt, 0U)
+                  .ok());
+        REQUIRE(device->end_frame().ok());
+        const auto i_lod0 = device->read_texture(target_i.value());
+        REQUIRE(p_lod0.ok());
+        REQUIRE(i_lod0.ok());
+        CHECK(differing(p_lod0.value(), i_lod0.value()) <= 16);
+        CHECK(device->stats().scene_instance_uploads == before_lod0);
+
+        device->destroy_mesh_instance(floor_inst.value());
+        device->destroy_mesh_instance(card_inst.value());
+        device->destroy_material(floor_mat.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(floor_mesh.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target_p.value());
+        device->destroy_texture(target_i.value());
+    }
+}
+
+TEST_CASE("persistent instances sharing a blended material keep separate blend slots") {
+    const std::vector<Vertex3D> cube_verts = cube();
+    const std::vector<std::uint32_t> cube_tris = cube_indices();
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 2.0F, 3.2F}, {0.0F, 0.2F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 20.0F);
+    scene.mesh_blend.quality = render::MeshBlendQuality::Low;
+    render::Material3D floor_desc;
+    floor_desc.albedo = {0.1F, 0.65F, 0.25F, 1.0F};
+    floor_desc.unshaded = true;
+    floor_desc.mesh_blend = {.enabled = true, .id = 1, .size = 0.25F};
+    render::Material3D shared_desc;
+    shared_desc.albedo = {0.9F, 0.15F, 0.1F, 1.0F};
+    shared_desc.unshaded = true;
+    shared_desc.mesh_blend = {.enabled = true, .id = 2, .size = 0.25F};
+
+    const Mat4 floor_xf = scale_translate(4.0F, 0.2F, 4.0F, 0.0F, -0.1F, 0.0F);
+    const Mat4 left_xf = scale_translate(0.9F, 0.9F, 0.9F, -0.75F, 0.35F, 0.0F);
+    const Mat4 right_xf = scale_translate(0.9F, 0.9F, 0.9F, 0.75F, 0.35F, 0.0F);
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target_p = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto target_i = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto mesh = device->create_mesh(cube_verts, cube_tris);
+        auto floor_mat = device->create_material(floor_desc);
+        auto shared_mat = device->create_material(shared_desc);
+        REQUIRE(target_p.ok());
+        REQUIRE(target_i.ok());
+        REQUIRE(mesh.ok());
+        REQUIRE(floor_mat.ok());
+        REQUIRE(shared_mat.ok());
+        auto floor_inst = device->create_mesh_instance(
+            {.mesh = mesh.value(), .material = floor_mat.value(), .transform = floor_xf});
+        auto left_inst = device->create_mesh_instance(
+            {.mesh = mesh.value(), .material = shared_mat.value(), .transform = left_xf});
+        auto right_inst = device->create_mesh_instance(
+            {.mesh = mesh.value(), .material = shared_mat.value(), .transform = right_xf});
+        REQUIRE(floor_inst.ok());
+        REQUIRE(left_inst.ok());
+        REQUIRE(right_inst.ok());
+
+        REQUIRE(
+            device->begin_frame({.target = target_p.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(floor_inst.value()).ok());
+        CHECK(device->draw_mesh_instance(left_inst.value()).ok());
+        CHECK(device->draw_mesh_instance(right_inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+
+        REQUIRE(
+            device->begin_frame({.target = target_i.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh(mesh.value(), floor_xf, floor_desc).ok());
+        CHECK(device->draw_mesh(mesh.value(), left_xf, shared_desc).ok());
+        CHECK(device->draw_mesh(mesh.value(), right_xf, shared_desc).ok());
+        REQUIRE(device->end_frame().ok());
+
+        const auto p_img = device->read_texture(target_p.value());
+        const auto i_img = device->read_texture(target_i.value());
+        REQUIRE(p_img.ok());
+        REQUIRE(i_img.ok());
+        CHECK(lit(p_img.value()) > 200);
+        CHECK(differing(p_img.value(), i_img.value()) <= 16);
+
+        device->destroy_mesh_instance(floor_inst.value());
+        device->destroy_mesh_instance(left_inst.value());
+        device->destroy_mesh_instance(right_inst.value());
+        device->destroy_material(floor_mat.value());
+        device->destroy_material(shared_mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target_p.value());
+        device->destroy_texture(target_i.value());
+    }
+}
+
+TEST_CASE("texture destruction and recreation with changed srgb refreshes cached material") {
+    const std::vector<Vertex3D> quad_verts = square();
+    const std::array<std::uint8_t, 4> mid_gray{128, 128, 128, 255};
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 0.0F, 2.5F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+    scene.ambient = {0.5F, 0.5F, 0.5F};
+    scene.lights = {
+        {.type = render::LightType::Directional, .color = {1, 1, 1}, .direction = {0, 0, -1}}};
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture({.width = 24, .height = 24, .render_target = true});
+        auto mesh = device->create_mesh(quad_verts, kSquareIndices);
+        auto tex = device->create_texture({.width = 1, .height = 1, .srgb = false}, mid_gray);
+        REQUIRE(target.ok());
+        REQUIRE(mesh.ok());
+        REQUIRE(tex.ok());
+        render::Material3D mat_desc;
+        mat_desc.albedo_texture.texture = tex.value();
+        mat_desc.unshaded = true;
+        mat_desc.cull = render::CullMode::Disabled;
+        auto mat = device->create_material(mat_desc);
+        REQUIRE(mat.ok());
+        auto inst = device->create_mesh_instance(
+            {.mesh = mesh.value(), .material = mat.value(), .transform = translation(0, 0, 0)});
+        REQUIRE(inst.ok());
+
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        const auto linear_img = device->read_texture(target.value());
+        REQUIRE(linear_img.ok());
+
+        device->destroy_texture(tex.value());
+        auto tex_srgb = device->create_texture({.width = 1, .height = 1, .srgb = true}, mid_gray);
+        REQUIRE(tex_srgb.ok());
+        mat_desc.albedo_texture.texture = tex_srgb.value();
+        REQUIRE(device->update_material(mat.value(), mat_desc).ok());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        const auto srgb_img = device->read_texture(target.value());
+        REQUIRE(srgb_img.ok());
+
+        auto target_ref =
+            device->create_texture({.width = 24, .height = 24, .render_target = true});
+        REQUIRE(target_ref.ok());
+        REQUIRE(
+            device
+                ->begin_frame({.target = target_ref.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh(mesh.value(), translation(0, 0, 0), mat_desc).ok());
+        REQUIRE(device->end_frame().ok());
+        const auto ref_img = device->read_texture(target_ref.value());
+        REQUIRE(ref_img.ok());
+        CHECK(differing(srgb_img.value(), ref_img.value()) <= 8);
+        CHECK(lit(linear_img.value()) >= 64);
+        CHECK(differing(srgb_img.value(), linear_img.value()) <= 8);
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(tex_srgb.value());
+        device->destroy_texture(target.value());
+        device->destroy_texture(target_ref.value());
+    }
+}
+
+TEST_CASE("persistent instances draw through sdfgi, ray shadows, and path tracing") {
+    const std::vector<Vertex3D> cube_verts = cube();
+    const std::vector<std::uint32_t> cube_tris = cube_indices();
+    const std::vector<Vertex3D> quad_verts = square();
+    const Mat4 box_xf = scale_translate(0.9F, 0.9F, 0.9F, 0.0F, 0.45F, 0.0F);
+    const render::Material3D floor_desc{.albedo = {0.85F, 0.85F, 0.85F, 1.0F}, .roughness = 0.85F};
+    const render::Material3D box_desc{.albedo = {0.9F, 0.25F, 0.2F, 1.0F}, .roughness = 0.5F};
+
+    render::Scene3D base_scene;
+    base_scene.camera =
+        render::look_at({0.0F, 3.5F, 4.5F}, {0.0F, 0.35F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    base_scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+    base_scene.ambient = {0.25F, 0.25F, 0.25F};
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.color = {1, 1, 1};
+    sun.energy = 1.4F;
+    sun.direction = {0.4F, -1.0F, -0.3F};
+    sun.shadow = true;
+    sun.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+    base_scene.lights = {sun};
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target_p = device->create_texture({.width = 32, .height = 32, .render_target = true});
+        auto target_i = device->create_texture({.width = 32, .height = 32, .render_target = true});
+        auto quad_mesh = device->create_mesh(quad_verts, kSquareIndices);
+        auto cube_mesh = device->create_mesh(cube_verts, cube_tris);
+        auto floor_mat = device->create_material(floor_desc);
+        auto box_mat = device->create_material(box_desc);
+        REQUIRE(target_p.ok());
+        REQUIRE(target_i.ok());
+        REQUIRE(quad_mesh.ok());
+        REQUIRE(cube_mesh.ok());
+        REQUIRE(floor_mat.ok());
+        REQUIRE(box_mat.ok());
+        auto floor_inst = device->create_mesh_instance({.mesh = quad_mesh.value(),
+                                                        .material = floor_mat.value(),
+                                                        .transform = floor_transform(),
+                                                        .shadows = render::ShadowCasting::Off});
+        auto box_inst = device->create_mesh_instance(
+            {.mesh = cube_mesh.value(), .material = box_mat.value(), .transform = box_xf});
+        REQUIRE(floor_inst.ok());
+        REQUIRE(box_inst.ok());
+
+        const auto compare = [&](const render::Scene3D& scene, int frames) {
+            for (int f = 0; f < frames; ++f) {
+                REQUIRE(device
+                            ->begin_frame(
+                                {.target = target_p.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                            .ok());
+                CHECK(device->draw_mesh_instance(floor_inst.value()).ok());
+                CHECK(device->draw_mesh_instance(box_inst.value()).ok());
+                REQUIRE(device->end_frame().ok());
+                REQUIRE(device
+                            ->begin_frame(
+                                {.target = target_i.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                            .ok());
+                CHECK(device
+                          ->draw_mesh(quad_mesh.value(), floor_transform(), floor_desc, 1U,
+                                      render::ShadowCasting::Off)
+                          .ok());
+                CHECK(device->draw_mesh(cube_mesh.value(), box_xf, box_desc).ok());
+                REQUIRE(device->end_frame().ok());
+            }
+            const auto p_img = device->read_texture(target_p.value());
+            const auto i_img = device->read_texture(target_i.value());
+            REQUIRE(p_img.ok());
+            REQUIRE(i_img.ok());
+            CHECK(lit(p_img.value()) > 100);
+            CHECK(differing(p_img.value(), i_img.value()) <= 16);
+        };
+
+        render::Scene3D sdfgi_scene = base_scene;
+        sdfgi_scene.sdfgi.enabled = true;
+        sdfgi_scene.sdfgi.cascades = 1;
+        sdfgi_scene.sdfgi.cascade_size = 32;
+        sdfgi_scene.sdfgi.min_cell_size = 0.5F;
+        sdfgi_scene.sdfgi.frames_to_converge = 2;
+        sdfgi_scene.sdfgi.read_sky_light = false;
+        compare(sdfgi_scene, 2);
+
+        render::Scene3D ray_scene = base_scene;
+        ray_scene.ray_tracing.shadows = true;
+        compare(ray_scene, 1);
+
+        render::Scene3D path_scene = base_scene;
+        path_scene.path_trace = render::PathTrace3D{};
+        compare(path_scene, 1);
+
+        device->destroy_mesh_instance(floor_inst.value());
+        device->destroy_mesh_instance(box_inst.value());
+        device->destroy_material(floor_mat.value());
+        device->destroy_material(box_mat.value());
+        device->destroy_mesh(quad_mesh.value());
+        device->destroy_mesh(cube_mesh.value());
+        device->destroy_texture(target_p.value());
+        device->destroy_texture(target_i.value());
+    }
+}
+
+TEST_CASE("back-to-back probe faces, slot reuse, and scratch draws stay hazard free") {
+    const std::vector<Vertex3D> cube_verts = cube();
+    const std::vector<std::uint32_t> cube_tris = cube_indices();
+    const std::vector<Vertex3D> quad_verts = square();
+    std::optional<Image> expected;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        if (device->backend() == render::Backend::OpenGl ||
+            device->backend() == render::Backend::OpenGlEs) {
+            continue;
+        }
+        auto atlas = device->create_texture({.width = 32, .height = 32, .cubes = 1});
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto quad_mesh = device->create_mesh(quad_verts, kSquareIndices);
+        auto cube_mesh = device->create_mesh(cube_verts, cube_tris);
+        auto floor_mat =
+            device->create_material({.albedo = {0.8F, 0.8F, 0.8F, 1.0F}, .roughness = 0.8F});
+        auto box_mat =
+            device->create_material({.albedo = {0.9F, 0.35F, 0.2F, 1.0F}, .roughness = 0.5F});
+        REQUIRE(atlas.ok());
+        REQUIRE(target.ok());
+        REQUIRE(quad_mesh.ok());
+        REQUIRE(cube_mesh.ok());
+        REQUIRE(floor_mat.ok());
+        REQUIRE(box_mat.ok());
+
+        auto floor_inst = device->create_mesh_instance({.mesh = quad_mesh.value(),
+                                                        .material = floor_mat.value(),
+                                                        .transform = floor_transform(),
+                                                        .shadows = render::ShadowCasting::Off});
+        auto temp_inst = device->create_mesh_instance(
+            {.mesh = cube_mesh.value(),
+             .material = box_mat.value(),
+             .transform = scale_translate(0.7F, 0.7F, 0.7F, -0.8F, 0.35F, 0.0F)});
+        REQUIRE(floor_inst.ok());
+        REQUIRE(temp_inst.ok());
+
+        render::Scene3D capture_scene;
+        capture_scene.camera =
+            render::look_at({0.0F, 1.5F, 3.0F}, {0.0F, 0.4F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        capture_scene.projection = render::perspective(90.0F, 1.0F, 0.1F, 20.0F);
+        capture_scene.ambient = {0.3F, 0.3F, 0.3F};
+        for (std::uint32_t face = 0; face < 6U; ++face) {
+            capture_scene.capture =
+                render::ProbeCapture{.atlas = atlas.value(), .cube = 0, .face = face};
+            REQUIRE(
+                device
+                    ->begin_frame(
+                        {.target = render::TextureId::None, .clear = {}, .scene = capture_scene})
+                    .ok());
+            CHECK(device->draw_mesh_instance(floor_inst.value()).ok());
+            CHECK(device->draw_mesh_instance(temp_inst.value()).ok());
+            CHECK(device
+                      ->draw_mesh(cube_mesh.value(),
+                                  scale_translate(0.5F, 0.5F, 0.5F, 1.1F, 0.25F, 0.0F),
+                                  {.albedo = {0.2F, 0.4F, 0.9F, 1.0F}, .roughness = 0.5F})
+                      .ok());
+            REQUIRE(device->end_frame().ok());
+        }
+
+        device->destroy_mesh_instance(temp_inst.value());
+        auto reused_inst = device->create_mesh_instance(
+            {.mesh = cube_mesh.value(),
+             .material = box_mat.value(),
+             .transform = scale_translate(0.8F, 1.0F, 0.8F, 0.0F, 0.5F, 0.0F)});
+        REQUIRE(reused_inst.ok());
+
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 2.5F, 4.0F}, {0.0F, 0.4F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+        scene.ambient = {0.35F, 0.35F, 0.35F};
+        scene.lights = {{.type = render::LightType::Directional,
+                         .color = {1.0F, 1.0F, 1.0F},
+                         .direction = {0.3F, -1.0F, -0.4F}}};
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        CHECK(device->draw_mesh_instance(floor_inst.value()).ok());
+        CHECK(device->draw_mesh_instance(reused_inst.value()).ok());
+        CHECK(device
+                  ->draw_mesh(cube_mesh.value(),
+                              scale_translate(0.5F, 0.5F, 0.5F, 1.1F, 0.25F, 0.0F),
+                              {.albedo = {0.2F, 0.4F, 0.9F, 1.0F}, .roughness = 0.5F})
+                  .ok());
+        REQUIRE(device->end_frame().ok());
+        const auto image = device->read_texture(target.value());
+        REQUIRE(image.ok());
+        if (!expected) {
+            expected = image.value();
+            CHECK(lit(expected.value()) > 150);
+        } else {
+            CHECK(differing(image.value(), expected.value()) <= 48);
+        }
+
+        device->destroy_mesh_instance(floor_inst.value());
+        device->destroy_mesh_instance(reused_inst.value());
+        device->destroy_material(floor_mat.value());
+        device->destroy_material(box_mat.value());
+        device->destroy_mesh(quad_mesh.value());
+        device->destroy_mesh(cube_mesh.value());
+        device->destroy_texture(atlas.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("persistent slot allocator coalesces tail and bridge frees cleanly") {
+    const std::vector<Vertex3D> verts = square();
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    const auto mesh = device->create_mesh(verts, kSquareIndices);
+    const auto mat = device->create_material({});
+    REQUIRE(mesh.ok());
+    REQUIRE(mat.ok());
+
+    for (int round = 0; round < 4; ++round) {
+        std::array<render::MeshInstanceId, 5> ids{};
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            auto made = device->create_mesh_instance(
+                {.mesh = mesh.value(), .material = mat.value(), .transform = translation(0, 0, 0)});
+            REQUIRE(made.ok());
+            ids.at(i) = made.value();
+        }
+        CHECK(device->stats().persistent_instances == 5U);
+        if (round % 2 == 0) {
+            device->destroy_mesh_instance(ids.at(0));
+            device->destroy_mesh_instance(ids.at(1));
+            device->destroy_mesh_instance(ids.at(2));
+            device->destroy_mesh_instance(ids.at(3));
+            device->destroy_mesh_instance(ids.at(4));
+        } else {
+            device->destroy_mesh_instance(ids.at(0));
+            device->destroy_mesh_instance(ids.at(2));
+            device->destroy_mesh_instance(ids.at(1));
+            device->destroy_mesh_instance(ids.at(4));
+            device->destroy_mesh_instance(ids.at(3));
+        }
+        CHECK(device->stats().persistent_instances == 0U);
+    }
+
+    device->destroy_material(mat.value());
+    device->destroy_mesh(mesh.value());
+}
 
 TEST_CASE("every device isolates camera_layer_mask and runs layer-filtered mesh passes") {
     const std::vector<Vertex3D> quad_verts = square();

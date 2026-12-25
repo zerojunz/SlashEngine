@@ -244,6 +244,33 @@ struct Material {
     bool operator==(const Material&) const = default;
 };
 
+struct MeshInstanceDesc {
+    MeshId mesh = MeshId::None;
+    MaterialId material = MaterialId::None;
+    Mat4 transform = {1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F,
+                      0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F};
+    std::optional<Mat4> previous{}; // NOLINT(readability-redundant-member-init)
+    std::uint32_t layers = 1;
+    ShadowCasting shadows = ShadowCasting::On;
+    std::uint32_t lod = 0;
+};
+
+struct MultiMeshInstanceDesc {
+    MeshId mesh = MeshId::None;
+    MaterialId material = MaterialId::None;
+    std::span<const Mat4> transforms{};          // NOLINT(readability-redundant-member-init)
+    std::span<const Mat4> previous_transforms{}; // NOLINT(readability-redundant-member-init)
+    std::uint32_t layers = 1;
+    ShadowCasting shadows = ShadowCasting::On;
+    std::uint32_t lod = 0;
+};
+
+struct MeshInstanceDraw {
+    std::optional<ShadowCasting> shadows{}; // NOLINT(readability-redundant-member-init)
+    std::optional<std::uint32_t> lod{};     // NOLINT(readability-redundant-member-init)
+    std::optional<std::uint32_t> layers{};  // NOLINT(readability-redundant-member-init)
+    bool ignore_previous = false;
+};
 struct Lighting {
     std::vector<Light> lights;
     TextureId atlas = TextureId::None;
@@ -315,6 +342,9 @@ struct Stats {
     std::uint64_t transient_allocated_bytes = 0;
     std::uint32_t pipelines = 0;
     std::uint64_t pipelines_on_demand = 0;
+    std::uint64_t scene_instance_uploads = 0;
+    std::uint64_t scene_material_uploads = 0;
+    std::uint32_t persistent_instances = 0;
 };
 
 struct NativeDevice {
@@ -463,6 +493,44 @@ public:
     [[nodiscard]] virtual Result<void>
     update_mesh_indices(MeshId mesh, std::span<const std::uint32_t> indices) = 0;
     virtual void destroy_mesh(MeshId mesh) = 0;
+
+    [[nodiscard]] virtual Result<MaterialId> create_material(const Material3D& /*material*/) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "this device doesn't support persistent materials");
+    }
+    [[nodiscard]] virtual Result<void> update_material(MaterialId /*id*/,
+                                                       const Material3D& /*material*/) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "this device doesn't support persistent materials");
+    }
+    virtual void destroy_material(MaterialId /*id*/) {}
+
+    [[nodiscard]] virtual Result<MeshInstanceId>
+    create_mesh_instance(const MeshInstanceDesc& /*desc*/) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "this device doesn't support persistent mesh instances");
+    }
+    [[nodiscard]] virtual Result<void> update_mesh_instance(MeshInstanceId /*id*/,
+                                                            const MeshInstanceDesc& /*desc*/) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "this device doesn't support persistent mesh instances");
+    }
+    [[nodiscard]] virtual Result<MeshInstanceId>
+    create_mesh_instances(const MultiMeshInstanceDesc& /*desc*/) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "this device doesn't support persistent mesh instances");
+    }
+    [[nodiscard]] virtual Result<void>
+    update_mesh_instances(MeshInstanceId /*id*/, const MultiMeshInstanceDesc& /*desc*/) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "this device doesn't support persistent mesh instances");
+    }
+    virtual void destroy_mesh_instance(MeshInstanceId /*id*/) {}
+    [[nodiscard]] virtual Result<void> draw_mesh_instance(MeshInstanceId /*id*/,
+                                                          const MeshInstanceDraw& /*draw*/ = {}) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "this device doesn't support persistent mesh instances");
+    }
 
     [[nodiscard]] virtual bool gpu_skinning() const { return false; }
     [[nodiscard]] virtual bool gpu_culling() const { return false; }

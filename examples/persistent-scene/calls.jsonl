@@ -1,0 +1,7 @@
+{"jsonrpc":"2.0","id":1,"method":"scene.open","params":{"path":"main.scene.json"}}
+{"jsonrpc":"2.0","id":2,"method":"frame.capture","params":{"path":"shots/initial.png"}}
+{"jsonrpc":"2.0","id":3,"method":"frame.capture","params":{"points":[[160,90]]}}
+{"jsonrpc":"2.0","id":4,"method":"component.set","params":{"id":"beacon","components":{"Transform3D":{"position":[2.0,0.5,0.0]}}}}
+{"jsonrpc":"2.0","id":5,"method":"frame.capture","params":{"path":"shots/moved.png"}}
+{"jsonrpc":"2.0","id":6,"method":"component.set","params":{"id":"pillars","components":{"ModelInstances3D":{"visible_instance_count":2}}}}
+{"jsonrpc":"2.0","id":7,"method":"frame.capture","params":{"points":[[160,90]]}}

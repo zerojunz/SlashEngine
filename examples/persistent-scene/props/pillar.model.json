@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "materials": {
+    "stone": {
+      "albedo_color": [0.72, 0.72, 0.76, 1.0],
+      "roughness": 0.7
+    }
+  },
+  "parts": [
+    {
+      "material": "stone",
+      "name": "pillar",
+      "shape": "box",
+      "size": [0.6, 2.2, 0.6]
+    }
+  ]
+}

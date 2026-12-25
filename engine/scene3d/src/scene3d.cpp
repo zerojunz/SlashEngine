@@ -64,6 +64,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 
@@ -2018,6 +2019,7 @@ Renderer::Renderer(render::RenderDevice& device, TextureSource textures, ModelSo
       images_(std::move(images)), hzb_origin_revision_(next_hzb_origin_revision()) {}
 
 Renderer::~Renderer() {
+    clear_persistent_draws();
     for (const auto& [key, shared] : shared_) {
         device_->destroy_mesh(shared.id);
     }
@@ -3076,6 +3078,8 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
                 }
                 draw.lods = nullptr;
             }
+            draw.key = {entity, DrawKind::Model, static_cast<std::uint32_t>(p),
+                        static_cast<std::uint32_t>(i), 0};
             draw.layers = instance.layers;
             draw.shadows = casting;
             draws_.push_back(draw);
@@ -3152,6 +3156,7 @@ void Renderer::add_piece(const world::World& world, entt::entity entity,
             continue;
         }
         Draw draw;
+        draw.key = {entity, DrawKind::Piece, 0, static_cast<std::uint32_t>(i), 0};
         draw.mesh = made.value();
         draw.transform = transform;
         draw.entity = entity;
@@ -3187,6 +3192,7 @@ void Renderer::add_csg(const world::World& world, const world::Tree3D& tree, ent
             continue;
         }
         Draw draw;
+        draw.key = {root, DrawKind::Csg, 0, static_cast<std::uint32_t>(i), 0};
         draw.mesh = made.value();
         draw.transform = transform;
         draw.entity = root;
@@ -3212,30 +3218,221 @@ void Renderer::add_multimesh(const world::World& world, entt::entity entity,
     if (!cast) {
         return;
     }
-    const render::ShadowCasting casting = *cast;
+    const std::size_t count =
+        multimesh.visible_instance_count < 0
+            ? multimesh.instances.size()
+            : std::min(multimesh.instances.size(),
+                       static_cast<std::size_t>(multimesh.visible_instance_count));
+    if (count == 0) {
+        return;
+    }
+    if (std::string problem = mesh_path_problem(world, entity, multimesh.mesh); !problem.empty()) {
+        problems_.push_back({entity, std::string(kMultiMeshField), std::move(problem)});
+        return;
+    }
+    if (!models_) {
+        problems_.push_back({entity, std::string(kMultiMeshField), "models can't load here"});
+        return;
+    }
+    auto source = models_(multimesh.mesh);
+    if (!source) {
+        problems_.push_back({entity, std::string(kMultiMeshField), source.error().message});
+        return;
+    }
+    const Model& model = *source.value().model;
     world::Model3D instance;
     instance.mesh = multimesh.mesh;
     instance.layers = multimesh.layers;
     instance.cast_shadow = multimesh.cast_shadow;
     instance.lighting_mode = "disabled";
     instance.lod_bias = multimesh.lod_bias;
-    const std::size_t count =
-        multimesh.visible_instance_count < 0
-            ? multimesh.instances.size()
-            : std::min(multimesh.instances.size(),
-                       static_cast<std::size_t>(multimesh.visible_instance_count));
-    for (std::size_t i = 0; i < count; ++i) {
-        const world::MultiMeshInstance& each = multimesh.instances[i];
+    render::ShadowCasting casting = *cast;
+    bool shadows_disabled = false;
+    const std::size_t problems_before = problems_.size();
+    const std::optional<render::Material3D> override =
+        override_material(world, entity, instance, shadows_disabled);
+    if (problems_.size() > problems_before) {
+        retarget_problems(problems_, problems_before, kMultiMeshField);
+    }
+    if (shadows_disabled && casting == render::ShadowCasting::On) {
+        casting = render::ShadowCasting::Off;
+    }
+    std::vector<std::optional<render::Material3D>> materials(model.materials.size());
+    const std::string prefix =
+        "model:" + multimesh.mesh + "@" + std::to_string(source.value().version) + "#";
+
+    PoseKey now{.clips = clips(world, entity), .skeleton = std::nullopt};
+    if (const auto* skeleton = world.ecs().try_get<const world::Skeleton3D>(entity);
+        skeleton != nullptr) {
+        now.skeleton = *skeleton;
+    }
+    std::vector<world::Affine3D> globals;
+    const bool modified = has_modifiers(world, entity);
+    const ModelLoader load =
+        [this](const std::string& path) -> Result<std::shared_ptr<const Model>> {
+        auto loaded = models_(path);
+        if (!loaded) {
+            return loaded.error();
+        }
+        return loaded.value().model;
+    };
+    std::map<std::string, float> shape_weights;
+    if (std::ranges::any_of(model.meshes,
+                            [](const ModelMesh& mesh) { return !mesh.blend_shapes.empty(); })) {
+        shape_weights = blend_shape_weights(model, now.clips, instance.blend_shapes, load);
+        if (const auto was = before_poses_.find(entity);
+            interpolation < 1.0F && was != before_poses_.end() && !(was->second == now)) {
+            const std::map<std::string, float> before =
+                blend_shape_weights(model, was->second.clips, instance.blend_shapes, load);
+            for (auto& [name, weight] : shape_weights) {
+                if (const auto found = before.find(name); found != before.end()) {
+                    weight = found->second + ((weight - found->second) * interpolation);
+                }
+            }
+        }
+    }
+    if (!model.nodes.empty() &&
+        (!model.skins.empty() || !now.clips.empty() || now.skeleton || modified)) {
+        const auto skeleton_of = [](const std::optional<world::Skeleton3D>& skeleton) {
+            return skeleton.has_value() ? &skeleton.value() : nullptr;
+        };
+        std::vector<NodePose> pose = pose_of(model, now.clips, skeleton_of(now.skeleton), load);
+        if (const auto was = before_poses_.find(entity);
+            interpolation < 1.0F && was != before_poses_.end() && !(was->second == now)) {
+            const std::vector<NodePose> before =
+                pose_of(model, was->second.clips, skeleton_of(was->second.skeleton), load);
+            pose = blend_poses(before, pose, interpolation);
+        }
+        if (modified) {
+            apply_modifiers(world, entity, model, place, global, pose);
+        }
+        globals = node_globals(model, pose);
+    }
+    const std::string skin_prefix =
+        "skin:" + std::to_string(entt::to_integral(entity)) + ":" + prefix;
+    std::shared_ptr<const SoftBodyPose> cloth;
+    if (world.ecs().all_of<world::Cloth3D>(entity)) {
+        cloth = soft_body_pose(world, entity);
+    }
+    std::shared_ptr<const FleshPose> flesh;
+    if (world.ecs().all_of<world::Flesh3D>(entity)) {
+        flesh = flesh_pose(world, entity);
+    }
+    std::vector<world::Affine3D> instance_places;
+    instance_places.reserve(count);
+    for (std::size_t k = 0; k < count; ++k) {
+        const world::MultiMeshInstance& each = multimesh.instances[k];
         world::Transform3D local;
         local.position = each.position;
         local.rotation = each.rotation;
         local.scale = each.scale;
-        const std::size_t before = problems_.size();
-        add_model(world, entity, instance, place * world::affine(local), global, casting,
-                  interpolation);
-        if (problems_.size() > before) {
-            retarget_problems(problems_, before, kMultiMeshField);
-            return;
+        instance_places.push_back(place * world::affine(local));
+    }
+    for (std::size_t p = 0; p < model.parts.size(); ++p) {
+        const ModelPart& part = model.parts[p];
+        const bool posed = !globals.empty() && part.node_index >= 0 &&
+                           static_cast<std::size_t>(part.node_index) < globals.size();
+        const world::Affine3D part_offset =
+            posed ? globals[static_cast<std::size_t>(part.node_index)] : part.transform;
+        std::vector<world::Affine3D> joints;
+        if (!globals.empty() && part.skin >= 0) {
+            joints = joint_transforms(model.skins[static_cast<std::size_t>(part.skin)], globals);
+        }
+        const ModelMesh& mesh = model.meshes[part.mesh];
+        for (std::size_t i = 0; i < mesh.surfaces.size(); ++i) {
+            const ModelSurface& surface = mesh.surfaces[i];
+            const bool skinned = !joints.empty() && !surface.weights.empty();
+            std::vector<float> surface_weights;
+            if (!surface.blend_shapes.empty()) {
+                surface_weights = mesh_weights(mesh, shape_weights);
+            }
+            const bool morphed = any_blend(surface_weights);
+            std::size_t moved = 0;
+            while (cloth != nullptr && moved < cloth->surfaces.size() &&
+                   (cloth->surfaces[moved].part != p || cloth->surfaces[moved].surface != i)) {
+                ++moved;
+            }
+            const bool simulated = cloth != nullptr && moved < cloth->surfaces.size();
+            const bool deformed = skinned || morphed || simulated;
+            const std::string mesh_key =
+                prefix + std::to_string(part.mesh) + "/" + std::to_string(i);
+            const std::string deformed_key =
+                skin_prefix + std::to_string(p) + "/" + std::to_string(i) + (simulated ? "c" : "");
+            Result<render::MeshId> made = render::MeshId::None;
+            if (simulated) {
+                made = cloth_mesh(deformed_key, surface, cloth, moved);
+            } else if (deformed) {
+                std::size_t fleshed = 0;
+                while (
+                    flesh != nullptr && skinned && fleshed < flesh->surfaces.size() &&
+                    (flesh->surfaces[fleshed].part != p || flesh->surfaces[fleshed].surface != i)) {
+                    ++fleshed;
+                }
+                const bool moved_by_flesh =
+                    flesh != nullptr && skinned && fleshed < flesh->surfaces.size();
+                made = skinned_mesh(deformed_key, surface,
+                                    skinned ? joints : std::vector<world::Affine3D>{},
+                                    morphed ? surface_weights : std::vector<float>{},
+                                    moved_by_flesh ? flesh : nullptr, fleshed,
+                                    std::clamp(interpolation, 0.0F, 1.0F));
+            } else {
+                made = kept_mesh(mesh_key, surface.vertices, surface.indices, surface.lods);
+            }
+            if (!made) {
+                problems_.push_back({entity, std::string(kMultiMeshField), made.error().message});
+                return;
+            }
+            if (made.value() == render::MeshId::None) {
+                continue;
+            }
+            Draw draw;
+            draw.key = {entity, DrawKind::MultiMesh, static_cast<std::uint32_t>(p),
+                        static_cast<std::uint32_t>(i), 0};
+            draw.mesh = made.value();
+            draw.entity = entity;
+            draw.multi = true;
+            draw.transforms.reserve(count);
+            for (const world::Affine3D& inst_place : instance_places) {
+                draw.transforms.push_back(
+                    (skinned || simulated ? inst_place : (inst_place * part_offset)).matrix());
+            }
+            draw.transform = draw.transforms.front();
+            if (deformed) {
+                const Skinned& kept = skinned_.at(deformed_key);
+                draw.lods = &kept.lods;
+                draw.box = kept.box;
+            } else {
+                const Shared& kept = shared_.at(mesh_key);
+                draw.lods = &kept.lods;
+                draw.box = kept.box;
+            }
+            draw.lod_bias = multimesh.lod_bias;
+            if (override) {
+                draw.material = *override;
+            } else if (surface.material >= 0) {
+                const auto index = static_cast<std::size_t>(surface.material);
+                std::optional<render::Material3D>& made_material = materials[index];
+                if (!made_material) {
+                    const std::size_t mat_problems = problems_.size();
+                    const ModelMaterial& from = model.materials[index];
+                    render::Material3D out = material(from.standard, textures_, problems_, entity,
+                                                      static_cast<std::uint8_t>(max_anisotropy_));
+                    fill_model_textures(
+                        out, from, [&](int image, bool srgb, render::MipMode mip_mode) {
+                            return model_texture(multimesh.mesh, source.value(), image,
+                                                 from.standard, entity,
+                                                 std::string(kMultiMeshField), srgb, mip_mode);
+                        });
+                    if (problems_.size() > mat_problems) {
+                        retarget_problems(problems_, mat_problems, kMultiMeshField);
+                    }
+                    made_material = out;
+                }
+                draw.material = *made_material;
+            }
+            draw.layers = multimesh.layers;
+            draw.shadows = casting;
+            draws_.push_back(std::move(draw));
         }
     }
 }
@@ -3310,6 +3507,7 @@ void Renderer::add_spline_mesh(const world::World& world, entt::entity entity,
             continue;
         }
         Draw draw;
+        draw.key = {entity, DrawKind::Spline, 0, static_cast<std::uint32_t>(i), 0};
         draw.mesh = made.value();
         draw.transform = transform;
         draw.entity = entity;
@@ -3328,7 +3526,8 @@ void Renderer::add_gridmap(const world::World& world, entt::entity entity,
     const std::shared_ptr<const GridMesh> mesh = grid_mesh(world, entity);
     problems_.insert(problems_.end(), mesh->problems.begin(), mesh->problems.end());
     const std::array<float, 16> transform = place.matrix();
-    for (const std::shared_ptr<const GridOctant>& octant : mesh->octants) {
+    for (std::size_t oct = 0; oct < mesh->octants.size(); ++oct) {
+        const std::shared_ptr<const GridOctant>& octant = mesh->octants[oct];
         const std::string prefix = "grid:" + std::to_string(octant->version) + "/";
         for (std::size_t i = 0; i < octant->surfaces.size(); ++i) {
             const GridSurface& surface = octant->surfaces[i];
@@ -3345,6 +3544,8 @@ void Renderer::add_gridmap(const world::World& world, entt::entity entity,
                 continue;
             }
             Draw draw;
+            draw.key = {entity, DrawKind::GridMap, static_cast<std::uint32_t>(oct),
+                        static_cast<std::uint32_t>(i), 0};
             draw.mesh = made.value();
             draw.entity = entity;
             draw.transform = transform;
@@ -3442,8 +3643,11 @@ void Renderer::add_foliage(const world::World& world, entt::entity entity,
                 retarget_problems(problems_, problems_before, field);
                 break;
             }
-            if (fade < 1.0F) {
-                for (std::size_t d = before; d < draws_.size(); ++d) {
+            for (std::size_t d = before; d < draws_.size(); ++d) {
+                draws_[d].key = {entity, DrawKind::Foliage, static_cast<std::uint32_t>(g),
+                                 static_cast<std::uint32_t>(i),
+                                 static_cast<std::uint32_t>(d - before)};
+                if (fade < 1.0F) {
                     draws_[d].material.transparency = render::Transparency::AlphaHash;
                     draws_[d].material.albedo[3] *= fade;
                 }
@@ -3492,6 +3696,7 @@ void Renderer::add_impostor(entt::entity entity, const world::FoliageType& type,
     standard.transparency = "alpha_scissor";
     standard.cull_mode = "disabled";
     Draw draw;
+    draw.key = {entity, DrawKind::Impostor, 0, 0, 0};
     draw.mesh = made.value();
     draw.transform = quad.matrix();
     draw.entity = entity;
@@ -3725,6 +3930,7 @@ void Renderer::add_particles(const world::World& world, entt::entity entity,
             continue;
         }
         Draw draw;
+        draw.key = {entity, DrawKind::Particle, 0, 0, 0};
         draw.mesh = kept.id;
         draw.entity = entity;
         draw.transform = world::Affine3D{}.matrix();
@@ -3801,6 +4007,7 @@ void Renderer::hair_mesh(const std::string& key, entt::entity entity,
         return;
     }
     Draw draw;
+    draw.key = {entity, DrawKind::Hair, 0, 0, 0};
     draw.mesh = kept.id;
     draw.entity = entity;
     draw.transform = world::Affine3D{}.matrix();
@@ -4414,6 +4621,8 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
                 continue;
             }
             Draw draw;
+            draw.key = {entity, DrawKind::GpuParticle, static_cast<std::uint32_t>(pass),
+                        static_cast<std::uint32_t>(i), 0};
             draw.mesh = mesh.id;
             draw.entity = entity;
             draw.transform = world::Affine3D{.origin = Vec3{} - shift}.matrix();
@@ -4689,6 +4898,8 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
             return;
         }
         Draw draw;
+        draw.key = {entity, DrawKind::Terrain, static_cast<std::uint32_t>(chunk.x),
+                    static_cast<std::uint32_t>(chunk.z), static_cast<std::uint32_t>(chunk.lod)};
         draw.mesh = made.value();
         draw.entity = entity;
         draw.transform = transform;
@@ -5229,7 +5440,19 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
         if (draw_bounds == nullptr) {
             continue;
         }
-        const Bounds placed = placed_bounds(*draw_bounds, draw.transform);
+        Bounds placed = placed_bounds(*draw_bounds, draw.transform);
+        if (draw.multi && !draw.transforms.empty()) {
+            placed = placed_bounds(*draw_bounds, draw.transforms.front());
+            for (std::size_t i = 1; i < draw.transforms.size(); ++i) {
+                const Bounds next = placed_bounds(*draw_bounds, draw.transforms[i]);
+                placed.min.x = std::min(placed.min.x, next.min.x);
+                placed.min.y = std::min(placed.min.y, next.min.y);
+                placed.min.z = std::min(placed.min.z, next.min.z);
+                placed.max.x = std::max(placed.max.x, next.max.x);
+                placed.max.y = std::max(placed.max.y, next.max.y);
+                placed.max.z = std::max(placed.max.z, next.max.z);
+            }
+        }
         render::VoxelGIShading shading{.atlas = voxel_atlas_, .probes = {}, .count = 0};
         for (std::size_t i = 0; i < traced.size() && shading.count < shading.probes.size(); ++i) {
             if (touches(placed, traced[i].box)) {
@@ -5248,17 +5471,16 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
     }
 }
 
-std::optional<Frame3D>
-Renderer::prepare(const world::World& world, float width, float height, double interpolation,
-                  render::Color clear, const render::ShadowSettings& shadows, double time,
-                  const render::DepthOfFieldSettings& depth_of_field,
-                  const render::SsaoSettings& ssao, const render::SsrSettings& ssr,
-                  const render::ReflectionAtlasSettings& reflection_atlas,
-                  render::RenderMethod method, bool voxel_gi_high_quality, bool use_taa,
-                  const std::optional<render::Fsr2Scaling>& fsr2, render::DecalFilter decal_filter,
-                  const render::VolumetricFogSettings& volumetric_fog, float mesh_lod_threshold,
-                  const render::OcclusionCulling& occlusion,
-                  const render::RayTracing3D& ray_tracing, bool path_traced) {
+std::optional<Frame3D> Renderer::prepare(
+    const world::World& world, float width, float height, double interpolation, render::Color clear,
+    const render::ShadowSettings& shadows, double time,
+    const render::DepthOfFieldSettings& depth_of_field, const render::SsaoSettings& ssao,
+    const render::SsrSettings& ssr, const render::ReflectionAtlasSettings& reflection_atlas,
+    render::RenderMethod method, bool voxel_gi_high_quality, bool use_taa,
+    const std::optional<render::Fsr2Scaling>& fsr2, render::DecalFilter decal_filter,
+    const render::VolumetricFogSettings& volumetric_fog, float mesh_lod_threshold,
+    const render::OcclusionCulling& occlusion, const render::RayTracing3D& ray_tracing,
+    bool path_traced, const std::optional<render::MeshBlendSettings>& mesh_blend) {
     ++frame_;
     draws_.clear();
     problems_.clear();
@@ -5273,6 +5495,7 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     const world::Tree3D tree(world);
     const entt::entity camera = scene3d::current_camera(world, tree);
     if (camera == entt::null) {
+        clear_persistent_draws();
         for (auto it = shared_.begin(); it != shared_.end();) {
             device_->destroy_mesh(it->second.id);
             it = shared_.erase(it);
@@ -5307,6 +5530,7 @@ Renderer::prepare(const world::World& world, float width, float height, double i
         destroy_voxel_gis();
         exposure_version_ = 0;
         drawn_.clear();
+        drawn_multi_.clear();
         hzb_origin_revision_ = next_hzb_origin_revision();
         return std::nullopt;
     }
@@ -5525,6 +5749,7 @@ Renderer::prepare(const world::World& world, float width, float height, double i
             continue;
         }
         Draw draw;
+        draw.key = {entity, DrawKind::Shape, 0, 0, 0};
         draw.mesh = mesh.value();
         draw.transform = global(entity).matrix();
         draw.entity = entity;
@@ -5663,7 +5888,9 @@ Renderer::prepare(const world::World& world, float width, float height, double i
             }
         }
     }
+    disambiguate_draw_keys();
     std::map<std::pair<entt::entity, std::size_t>, std::array<float, 16>> drawn;
+    std::unordered_map<DrawKey, std::vector<render::Mat4>, DrawKeyHash> drawn_multi;
     const bool has_cuts =
         std::ranges::any_of(draws_, [](const Draw& draw) { return !draw.cut.empty(); });
     const bool moving = taa_on || active_fsr2 || frame.scene.frame_generation ||
@@ -5671,6 +5898,39 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     if ((moving && method == render::RenderMethod::ForwardPlus) || has_cuts) {
         std::map<entt::entity, std::size_t> counts;
         for (Draw& draw : draws_) {
+            if (draw.multi) {
+                if (!moving) {
+                    continue;
+                }
+                if (const auto found = drawn_multi_.find(draw.key); found != drawn_multi_.end()) {
+                    const std::vector<render::Mat4>& prev = found->second;
+                    std::vector<render::Mat4> previous(draw.transforms.size());
+                    bool any_moved = false;
+                    const Vec3 shift = drawn_origin_ - render_origin_;
+                    const bool shifted = drawn_origin_ != render_origin_;
+                    for (std::size_t i = 0; i < draw.transforms.size(); ++i) {
+                        if (i < prev.size()) {
+                            render::Mat4 before = prev[i];
+                            if (shifted) {
+                                before[12] += static_cast<float>(shift.x);
+                                before[13] += static_cast<float>(shift.y);
+                                before[14] += static_cast<float>(shift.z);
+                            }
+                            previous[i] = before;
+                            if (before != draw.transforms[i]) {
+                                any_moved = true;
+                            }
+                        } else {
+                            previous[i] = draw.transforms[i];
+                        }
+                    }
+                    if (any_moved) {
+                        draw.previous_transforms = std::move(previous);
+                    }
+                }
+                drawn_multi.emplace(draw.key, draw.transforms);
+                continue;
+            }
             const std::pair key{draw.entity, counts[draw.entity]++};
             if (!moving && draw.cut.empty()) {
                 continue;
@@ -5695,6 +5955,7 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     }
     frame.scene.hzb_origin_revision = hzb_origin_revision_;
     drawn_ = std::move(drawn);
+    drawn_multi_ = std::move(drawn_multi);
     drawn_origin_ = render_origin_;
     const double step = moving && drawn_time_ && *drawn_time_ <= time ? time - *drawn_time_ : 0.0;
     const world::WindField wind(world, tree);
@@ -5729,6 +5990,12 @@ Renderer::prepare(const world::World& world, float width, float height, double i
         }
     }
     drawn_time_ = time;
+    hide_out_of_range(world, camera_global.origin,
+                      [&](entt::entity entity) { return global(entity).origin; });
+    if (mesh_blend.has_value() && !pipeline_pass_off(frame.pipeline_passes, "mesh_blend")) {
+        apply_mesh_blend(world, *mesh_blend, false);
+    }
+    sync_persistent_draws(false, true);
     for (auto it = shared_.begin(); it != shared_.end();) {
         if (it->second.used != frame_) {
             device_->destroy_mesh(it->second.id);
@@ -5778,8 +6045,6 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     std::erase_if(captured_, [&](const auto& entry) { return entry.second.used != frame_; });
     std::erase_if(model_centers_, [&](const auto& entry) { return entry.second.second != frame_; });
     std::erase_if(bent_, [&](const auto& entry) { return entry.second.used != frame_; });
-    hide_out_of_range(world, camera_global.origin,
-                      [&](entt::entity entity) { return global(entity).origin; });
     const bool rays = active_path_traced || active_ray_tracing.shadows ||
                       active_ray_tracing.ambient_occlusion || active_ray_tracing.reflections ||
                       active_ray_tracing.global_illumination;
@@ -5800,6 +6065,7 @@ Renderer::prepare(const world::World& world, float width, float height, double i
               mesh_lod_threshold, true, cull_clusters ? &view : nullptr, allow_gpu_clusters,
               effect_layers.non_less_depth, effect_layers.keep_all_faces,
               effect_layers.keep_all_clusters);
+    sync_persistent_draws(true, true);
     return frame;
 }
 
@@ -6262,6 +6528,13 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                 cut_it->second.has_cut = true;
                 cut_it->second.last_gpu_view.reset();
             }
+            for (Draw& draw : draws_) {
+                if ((draw.layers & p.layer_filter) == 0 || !draw.cut.empty() ||
+                    draw.mesh == render::MeshId::None) {
+                    continue;
+                }
+                sync_persistent_draw(draw, false);
+            }
             for (std::uint32_t face = 0; face < 6; ++face) {
                 scene.camera = render::probe_face_view(transform, offset, face);
                 scene.projection =
@@ -6328,8 +6601,27 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                     if (draw.mesh == render::MeshId::None) {
                         continue;
                     }
-                    drawn = device_->draw_mesh(draw.mesh, draw.transform, draw.material,
+                    if (draw.cut.empty() && draw.persistent != render::MeshInstanceId::None) {
+                        render::MeshInstanceDraw probe_draw{.ignore_previous = true};
+                        probe_draw.lod = draw.lod;
+                        if (const auto pit = persistent_draws_.find(draw.key);
+                            pit != persistent_draws_.end() && pit->second.shadows != draw.shadows) {
+                            probe_draw.shadows = draw.shadows;
+                        }
+                        drawn = device_->draw_mesh_instance(draw.persistent, probe_draw);
+                    } else if (draw.multi) {
+                        for (const render::Mat4& m : draw.transforms) {
+                            drawn = device_->draw_mesh(draw.mesh, m, draw.material, draw.layers,
+                                                       draw.shadows, std::nullopt, draw.lod);
+                            if (!drawn) {
+                                break;
+                            }
+                        }
+                    } else {
+                        drawn =
+                            device_->draw_mesh(draw.mesh, draw.transform, draw.material,
                                                draw.layers, draw.shadows, std::nullopt, draw.lod);
+                    }
                     if (!drawn) {
                         (void)device_->end_frame();
                         return drawn;
@@ -6385,6 +6677,37 @@ void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16
             continue;
         }
         if (threshold <= 0.0F || draw.lods == nullptr || draw.lods->empty()) {
+            continue;
+        }
+        if (draw.multi) {
+            float best_distance = std::numeric_limits<float>::infinity();
+            float best_scale = 0.0F;
+            for (const render::Mat4& m : draw.transforms) {
+                float distance = 1.0F;
+                if (!orthogonal) {
+                    const Bounds box = placed_bounds(draw.box, m);
+                    const Vec3 d{std::max<real_t>({0.0F, box.min.x - camera_position.x,
+                                                   camera_position.x - box.max.x}),
+                                 std::max<real_t>({0.0F, box.min.y - camera_position.y,
+                                                   camera_position.y - box.max.y}),
+                                 std::max<real_t>({0.0F, box.min.z - camera_position.z,
+                                                   camera_position.z - box.max.z})};
+                    distance = std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z));
+                }
+                const float scale =
+                    std::max({std::sqrt((m[0] * m[0]) + (m[1] * m[1]) + (m[2] * m[2])),
+                              std::sqrt((m[4] * m[4]) + (m[5] * m[5]) + (m[6] * m[6])),
+                              std::sqrt((m[8] * m[8]) + (m[9] * m[9]) + (m[10] * m[10]))});
+                best_distance = std::min(best_distance, distance);
+                best_scale = std::max(best_scale, scale);
+            }
+            if (std::isfinite(best_distance)) {
+                draw.lod = pick_lod(*draw.lods, best_scale * draw.lod_bias,
+                                    best_distance * multiplier, threshold);
+            }
+            if (draw.lod > 0) {
+                lods_drawn_ += draw.transforms.size();
+            }
             continue;
         }
         float distance = 1.0F;
@@ -6907,9 +7230,23 @@ void Renderer::hide_out_of_range(const world::World& world, const Vec3& camera_p
 
 void Renderer::apply_mesh_blend(const world::World& world,
                                 const render::MeshBlendSettings& settings) {
+    apply_mesh_blend(world, settings, true);
+}
+
+void Renderer::apply_mesh_blend(const world::World& world,
+                                const render::MeshBlendSettings& settings, bool sync_materials) {
     const auto& ecs = world.ecs();
-    if (settings.quality == render::MeshBlendQuality::Disabled ||
-        ecs.view<const world::MeshBlend3D>().empty()) {
+    const bool enabled = settings.quality != render::MeshBlendQuality::Disabled &&
+                         !ecs.view<const world::MeshBlend3D>().empty();
+    if (!enabled) {
+        for (Draw& draw : draws_) {
+            if (draw.material.mesh_blend != render::MeshBlendShading{}) {
+                draw.material.mesh_blend = {};
+                if (sync_materials) {
+                    sync_persistent_material(draw);
+                }
+            }
+        }
         return;
     }
     const auto shading_of = [&](entt::entity entity) -> std::optional<render::MeshBlendShading> {
@@ -6948,8 +7285,12 @@ void Renderer::apply_mesh_blend(const world::World& world,
         if (added) {
             blend = shading_of(draw.entity);
         }
-        if (blend.has_value()) {
-            draw.material.mesh_blend = *blend;
+        const render::MeshBlendShading target = blend.value_or(render::MeshBlendShading{});
+        if (draw.material.mesh_blend != target) {
+            draw.material.mesh_blend = target;
+            if (sync_materials) {
+                sync_persistent_material(draw);
+            }
         }
     }
 }
@@ -7007,8 +7348,21 @@ void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tre
                 found != occlusion_timeouts_.end()) {
                 timeout = found->second;
             }
-            hidden =
-                occlusion_buffer_.occluded(placed_bounds(*draw_bounds, draw.transform), timeout);
+            if (draw.multi) {
+                hidden = !draw.transforms.empty();
+                for (const render::Mat4& m : draw.transforms) {
+                    std::uint64_t t = timeout;
+                    if (!occlusion_buffer_.occluded(placed_bounds(*draw_bounds, m), t)) {
+                        hidden = false;
+                        timeout = t;
+                        break;
+                    }
+                    timeout = std::max(timeout, t);
+                }
+            } else {
+                hidden = occlusion_buffer_.occluded(placed_bounds(*draw_bounds, draw.transform),
+                                                    timeout);
+            }
             timeouts.emplace(key, timeout);
         }
         if (!hidden) {
@@ -7025,6 +7379,328 @@ void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tre
     occlusion_timeouts_ = std::move(timeouts);
 }
 
+void Renderer::destroy_shadow_persistent(PersistentDraw& entry) {
+    if (entry.shadow_instance_id != render::MeshInstanceId::None) {
+        device_->destroy_mesh_instance(entry.shadow_instance_id);
+        entry.shadow_instance_id = render::MeshInstanceId::None;
+    }
+    entry.shadow_mesh = render::MeshId::None;
+    entry.shadow_previous.reset();
+    entry.shadow_had_previous = false;
+}
+
+void Renderer::destroy_persistent_draw(PersistentDraw& entry) {
+    destroy_shadow_persistent(entry);
+    if (entry.instance_id != render::MeshInstanceId::None) {
+        device_->destroy_mesh_instance(entry.instance_id);
+        entry.instance_id = render::MeshInstanceId::None;
+    }
+    if (entry.material_id != render::MaterialId::None) {
+        device_->destroy_material(entry.material_id);
+        entry.material_id = render::MaterialId::None;
+    }
+}
+
+void Renderer::clear_persistent_draws() {
+    for (auto& [key, entry] : persistent_draws_) {
+        destroy_persistent_draw(entry);
+    }
+    persistent_draws_.clear();
+}
+
+void Renderer::disambiguate_draw_keys() {
+    std::unordered_set<DrawKey, DrawKeyHash> seen;
+    seen.reserve(draws_.size());
+    for (Draw& draw : draws_) {
+        while (!seen.insert(draw.key).second) {
+            ++draw.key.extra;
+        }
+    }
+}
+
+void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
+    draw.persistent = render::MeshInstanceId::None;
+    draw.shadow_persistent = render::MeshInstanceId::None;
+    if (!persistent_supported_ || draw.cluster_mesh != render::ClusterMeshId::None ||
+        draw.mesh == render::MeshId::None) {
+        if (const auto it = persistent_draws_.find(draw.key); it != persistent_draws_.end()) {
+            destroy_persistent_draw(it->second);
+            persistent_draws_.erase(it);
+        }
+        return;
+    }
+    if (draw.multi && draw.transforms.empty()) {
+        if (const auto it = persistent_draws_.find(draw.key); it != persistent_draws_.end()) {
+            destroy_persistent_draw(it->second);
+            persistent_draws_.erase(it);
+        }
+        return;
+    }
+    auto [it, inserted] = persistent_draws_.try_emplace(draw.key);
+    PersistentDraw& entry = it->second;
+    const auto unsupported = [](const Error& error) {
+        return error.code == ErrorCode::PlatformFailure &&
+               error.message.find("doesn't support persistent") != std::string::npos;
+    };
+    bool mat_id_changed = false;
+    if (entry.material_id == render::MaterialId::None) {
+        auto made = device_->create_material(draw.material);
+        if (!made) {
+            if (unsupported(made.error())) {
+                persistent_supported_ = false;
+                clear_persistent_draws();
+            } else {
+                persistent_draws_.erase(it);
+            }
+            return;
+        }
+        entry.material_id = made.value();
+        entry.material = draw.material;
+        mat_id_changed = true;
+    } else if (entry.material != draw.material) {
+        if (auto updated = device_->update_material(entry.material_id, draw.material); !updated) {
+            if (unsupported(updated.error())) {
+                persistent_supported_ = false;
+                clear_persistent_draws();
+            }
+            return;
+        }
+        entry.material = draw.material;
+    }
+    const render::ShadowCasting target_shadows =
+        (sync_final_state || entry.instance_id == render::MeshInstanceId::None) ? draw.shadows
+                                                                                : entry.shadows;
+    const std::uint32_t target_lod =
+        (sync_final_state || entry.instance_id == render::MeshInstanceId::None ||
+         entry.mesh != draw.mesh)
+            ? draw.lod
+            : entry.lod;
+    if (entry.instance_id != render::MeshInstanceId::None && entry.multi != draw.multi) {
+        device_->destroy_mesh_instance(entry.instance_id);
+        entry.instance_id = render::MeshInstanceId::None;
+    }
+    if (draw.multi) {
+        const bool has_prev = !draw.previous_transforms.empty();
+        const bool inst_changed =
+            entry.instance_id == render::MeshInstanceId::None || mat_id_changed ||
+            entry.mesh != draw.mesh || entry.transforms != draw.transforms ||
+            entry.had_previous != has_prev ||
+            (has_prev && entry.previous_transforms != draw.previous_transforms) ||
+            entry.layers != draw.layers || entry.shadows != target_shadows ||
+            entry.lod != target_lod;
+        if (inst_changed) {
+            const render::MultiMeshInstanceDesc desc{
+                .mesh = draw.mesh,
+                .material = entry.material_id,
+                .transforms = draw.transforms,
+                .previous_transforms = draw.previous_transforms,
+                .layers = draw.layers,
+                .shadows = target_shadows,
+                .lod = target_lod,
+            };
+            if (entry.instance_id == render::MeshInstanceId::None) {
+                auto made = device_->create_mesh_instances(desc);
+                if (!made) {
+                    if (unsupported(made.error())) {
+                        persistent_supported_ = false;
+                        clear_persistent_draws();
+                    } else {
+                        destroy_persistent_draw(entry);
+                        persistent_draws_.erase(it);
+                    }
+                    return;
+                }
+                entry.instance_id = made.value();
+            } else if (auto updated = device_->update_mesh_instances(entry.instance_id, desc);
+                       !updated) {
+                if (unsupported(updated.error())) {
+                    persistent_supported_ = false;
+                    clear_persistent_draws();
+                }
+                return;
+            }
+            entry.multi = true;
+            entry.mesh = draw.mesh;
+            entry.transforms = draw.transforms;
+            entry.previous_transforms = draw.previous_transforms;
+            entry.had_previous = has_prev;
+            entry.layers = draw.layers;
+            entry.shadows = target_shadows;
+            entry.lod = target_lod;
+        }
+    } else {
+        const bool has_prev = draw.previous.has_value();
+        const bool inst_changed =
+            entry.instance_id == render::MeshInstanceId::None || mat_id_changed ||
+            entry.mesh != draw.mesh || entry.transform != draw.transform ||
+            entry.had_previous != has_prev || (has_prev && entry.previous != draw.previous) ||
+            entry.layers != draw.layers || entry.shadows != target_shadows ||
+            entry.lod != target_lod;
+        if (inst_changed) {
+            const render::MeshInstanceDesc desc{
+                .mesh = draw.mesh,
+                .material = entry.material_id,
+                .transform = draw.transform,
+                .previous = draw.previous,
+                .layers = draw.layers,
+                .shadows = target_shadows,
+                .lod = target_lod,
+            };
+            if (entry.instance_id == render::MeshInstanceId::None) {
+                auto made = device_->create_mesh_instance(desc);
+                if (!made) {
+                    if (unsupported(made.error())) {
+                        persistent_supported_ = false;
+                        clear_persistent_draws();
+                    } else {
+                        destroy_persistent_draw(entry);
+                        persistent_draws_.erase(it);
+                    }
+                    return;
+                }
+                entry.instance_id = made.value();
+            } else if (auto updated = device_->update_mesh_instance(entry.instance_id, desc);
+                       !updated) {
+                if (unsupported(updated.error())) {
+                    persistent_supported_ = false;
+                    clear_persistent_draws();
+                }
+                return;
+            }
+            entry.multi = false;
+            entry.mesh = draw.mesh;
+            entry.transform = draw.transform;
+            entry.previous = draw.previous;
+            entry.had_previous = has_prev;
+            entry.layers = draw.layers;
+            entry.shadows = target_shadows;
+            entry.lod = target_lod;
+        }
+    }
+    draw.persistent = entry.instance_id;
+    if (sync_final_state) {
+        if (draw.shadow_mesh != render::MeshId::None) {
+            const bool has_prev = draw.previous.has_value();
+            const bool shadow_changed =
+                entry.shadow_instance_id == render::MeshInstanceId::None || mat_id_changed ||
+                entry.shadow_mesh != draw.shadow_mesh || entry.shadow_transform != draw.transform ||
+                entry.shadow_had_previous != has_prev ||
+                (has_prev && entry.shadow_previous != draw.previous) ||
+                entry.shadow_layers != draw.layers || entry.shadow_lod != draw.lod;
+            if (shadow_changed) {
+                const render::MeshInstanceDesc desc{
+                    .mesh = draw.shadow_mesh,
+                    .material = entry.material_id,
+                    .transform = draw.transform,
+                    .previous = draw.previous,
+                    .layers = draw.layers,
+                    .shadows = render::ShadowCasting::ShadowsOnly,
+                    .lod = draw.lod,
+                };
+                if (entry.shadow_instance_id == render::MeshInstanceId::None) {
+                    auto made = device_->create_mesh_instance(desc);
+                    if (!made) {
+                        return;
+                    }
+                    entry.shadow_instance_id = made.value();
+                } else if (auto updated =
+                               device_->update_mesh_instance(entry.shadow_instance_id, desc);
+                           !updated) {
+                    return;
+                }
+                entry.shadow_mesh = draw.shadow_mesh;
+                entry.shadow_transform = draw.transform;
+                entry.shadow_previous = draw.previous;
+                entry.shadow_had_previous = has_prev;
+                entry.shadow_layers = draw.layers;
+                entry.shadow_lod = draw.lod;
+            }
+            draw.shadow_persistent = entry.shadow_instance_id;
+        } else {
+            destroy_shadow_persistent(entry);
+        }
+    }
+}
+
+void Renderer::sync_persistent_draws(bool sync_final_state, bool prune) {
+    if (!persistent_supported_) {
+        return;
+    }
+    if (prune) {
+        std::unordered_set<DrawKey, DrawKeyHash> seen;
+        seen.reserve(draws_.size());
+        for (const Draw& draw : draws_) {
+            if (draw.cluster_mesh == render::ClusterMeshId::None &&
+                draw.mesh != render::MeshId::None && (!draw.multi || !draw.transforms.empty())) {
+                seen.insert(draw.key);
+            }
+        }
+        for (auto it = persistent_draws_.begin(); it != persistent_draws_.end();) {
+            if (!seen.contains(it->first)) {
+                destroy_persistent_draw(it->second);
+                it = persistent_draws_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (!sync_final_state) {
+        for (Draw& draw : draws_) {
+            const auto it = persistent_draws_.find(draw.key);
+            if (it == persistent_draws_.end()) {
+                continue;
+            }
+            const PersistentDraw& entry = it->second;
+            const auto cut_it = draw.cut.empty() ? cuts_.end() : cuts_.find(draw.cut);
+            const bool live_cut = cut_it != cuts_.end() && cut_it->second.used == frame_;
+            const bool live_cut_mesh =
+                live_cut && (entry.mesh == cut_it->second.id ||
+                             (cut_it->second.seen_id != render::MeshId::None &&
+                              entry.mesh == cut_it->second.seen_id));
+            const bool live_cut_shadow =
+                live_cut && (entry.shadow_mesh == cut_it->second.id ||
+                             (cut_it->second.seen_id != render::MeshId::None &&
+                              entry.shadow_mesh == cut_it->second.seen_id));
+            if (live_cut_mesh && entry.multi == draw.multi) {
+                draw.persistent = entry.instance_id;
+                if (entry.material != draw.material) {
+                    sync_persistent_material(draw);
+                }
+            } else if (entry.mesh != draw.mesh || entry.material != draw.material ||
+                       entry.multi != draw.multi) {
+                sync_persistent_draw(draw, false);
+            } else {
+                draw.persistent = entry.instance_id;
+            }
+            if (!live_cut_shadow && entry.shadow_instance_id != render::MeshInstanceId::None &&
+                entry.shadow_mesh != draw.shadow_mesh) {
+                destroy_shadow_persistent(it->second);
+            }
+        }
+        return;
+    }
+    for (Draw& draw : draws_) {
+        sync_persistent_draw(draw, true);
+        if (!persistent_supported_) {
+            break;
+        }
+    }
+}
+
+void Renderer::sync_persistent_material(const Draw& draw) {
+    if (!persistent_supported_ || draw.persistent == render::MeshInstanceId::None) {
+        return;
+    }
+    const auto it = persistent_draws_.find(draw.key);
+    if (it == persistent_draws_.end() || it->second.material_id == render::MaterialId::None ||
+        it->second.material == draw.material) {
+        return;
+    }
+    if (auto updated = device_->update_material(it->second.material_id, draw.material); updated) {
+        it->second.material = draw.material;
+    }
+}
+
 Result<void> Renderer::draw() {
     for (const Draw& draw : draws_) {
         if (draw.cluster_mesh != render::ClusterMeshId::None) {
@@ -7036,9 +7712,40 @@ Result<void> Renderer::draw() {
             }
             continue;
         }
-        if (auto drawn = device_->draw_mesh(draw.mesh, draw.transform, draw.material, draw.layers,
-                                            draw.shadows, draw.previous, draw.lod);
-            !drawn) {
+        if (draw.persistent != render::MeshInstanceId::None) {
+            if (auto drawn = device_->draw_mesh_instance(draw.persistent); !drawn) {
+                return drawn;
+            }
+            if (draw.shadow_persistent != render::MeshInstanceId::None) {
+                if (auto drawn = device_->draw_mesh_instance(draw.shadow_persistent); !drawn) {
+                    return drawn;
+                }
+            } else if (draw.shadow_mesh != render::MeshId::None) {
+                if (auto drawn = device_->draw_mesh(draw.shadow_mesh, draw.transform, draw.material,
+                                                    draw.layers, render::ShadowCasting::ShadowsOnly,
+                                                    draw.previous, draw.lod);
+                    !drawn) {
+                    return drawn;
+                }
+            }
+            continue;
+        }
+        if (draw.multi) {
+            for (std::size_t i = 0; i < draw.transforms.size(); ++i) {
+                const std::optional<render::Mat4> previous =
+                    i < draw.previous_transforms.size()
+                        ? std::optional<render::Mat4>{draw.previous_transforms[i]}
+                        : std::nullopt;
+                if (auto drawn = device_->draw_mesh(draw.mesh, draw.transforms[i], draw.material,
+                                                    draw.layers, draw.shadows, previous, draw.lod);
+                    !drawn) {
+                    return drawn;
+                }
+            }
+        } else if (auto drawn =
+                       device_->draw_mesh(draw.mesh, draw.transform, draw.material, draw.layers,
+                                          draw.shadows, draw.previous, draw.lod);
+                   !drawn) {
             return drawn;
         }
         if (draw.shadow_mesh != render::MeshId::None) {
