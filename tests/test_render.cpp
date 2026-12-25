@@ -888,6 +888,12 @@ TEST_CASE("every shader compiles with Windows' HLSL compiler") {
         CHECK_MESSAGE(compiled.ok(), name, ": ",
                       (compiled.ok() ? std::string() : compiled.error().message));
     }
+    for (const char* entry : {"cs_groups", "cs_cull"}) {
+        const auto compiled =
+            slash::render::detail::compile_hlsl(shaders::kClusterCullHlsl, entry, "cs_5_1");
+        CHECK_MESSAGE(compiled.ok(), "cluster_cull ", entry, ": ",
+                      (compiled.ok() ? std::string() : compiled.error().message));
+    }
     for (const auto& [name, hlsl] :
          {std::pair{"sdfgi_gather", shaders::kSdfgiGatherHlsl},
           std::pair{"frame_generation_draw", shaders::kFrameGenerationDrawHlsl}}) {
