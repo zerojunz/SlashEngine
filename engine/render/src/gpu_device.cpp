@@ -2059,8 +2059,8 @@ public:
             return checked.error();
         }
         Mesh mesh{.vertex_count = vertices.size(),
-                  .bounds = mesh_bounds(vertices),
-                  .lod_distances = {lod_distances.begin(), lod_distances.end()}};
+                  .lod_distances = {lod_distances.begin(), lod_distances.end()},
+                  .bounds = mesh_bounds(vertices)};
         const std::vector<std::uint32_t> all =
             mesh_index_buffer(vertices.size(), indices, lods, mesh.ranges);
         indices = all;
@@ -2614,10 +2614,12 @@ public:
                 lod_view, u.model, mesh.bounds.low, mesh.bounds.high, mesh.lod_distances,
                 inst.lod_bias, lod, static_cast<std::uint32_t>(mesh.ranges.size()));
             const bool need_scratch =
-                (picked != inst.lod) || (draw.ignore_previous && inst.has_motion);
+                (lod != inst.lod) || (draw.ignore_previous && inst.has_motion);
             MeshBatch item_batch = batch;
             item_batch.range = mesh.ranges[picked];
             item_batch.persistent_slot = need_scratch ? kNoSlot : slot;
+            item_batch.lod_bias = inst.lod_bias;
+            item_batch.fixed_lod = lod;
             mesh_draws_.push_back({.mesh = inst.mesh,
                                    .transform = u.model,
                                    .material = mat.material,
@@ -3763,6 +3765,8 @@ public:
         batch.previous_vertices = it->second.moved ? it->second.previous : it->second.vertices;
         batch.vertex_count = static_cast<std::uint32_t>(it->second.vertex_count);
         batch.version = it->second.version;
+        batch.lod_bias = lod_bias;
+        batch.fixed_lod = lod;
         if ((uses_prepass(*frame_.scene) || traced_ || uses_sdfgi(*frame_.scene)) &&
             material.transparency != Transparency::Alpha) {
             auto normal = uses_motion_vectors(*frame_.scene)
@@ -4685,6 +4689,8 @@ private:
         std::size_t cluster_job = kNoClusterJob;
         MaterialId material_id = MaterialId::None;
         std::uint32_t persistent_slot = kNoSlot;
+        float lod_bias = 1.0F;
+        std::uint32_t fixed_lod = kAutoLod;
     };
 
     struct ShadowAtlasTexture {
@@ -6205,7 +6211,8 @@ private:
                     const ShadowRunRange& range = shadow_ranges[p];
                     for (std::uint32_t k = 0; k < range.count; ++k) {
                         const std::uint32_t r = range.first + k;
-                        const std::size_t i = all_order[all_runs[r].first];
+                        const CullRun& run = all_runs[r];
+                        const std::size_t i = all_order[run.first];
                         const MeshDraw& draw = mesh_draws_[i];
                         const MeshBatch& batch = mesh_batches_[i];
                         const auto cull = static_cast<std::size_t>(shadow_cull(pass, draw));
@@ -6214,10 +6221,6 @@ private:
                             SDL_BindGPUGraphicsPipeline(render, pipeline);
                             bound = pipeline;
                         }
-                        const InstanceBaseUniforms base{
-                            .base = {list_at + all_runs[r].first, 0, 0, 0}};
-                        SDL_PushGPUVertexUniformData(commands, 1, &base,
-                                                     static_cast<std::uint32_t>(sizeof(base)));
                         const std::array instances{scene_instances_.buffer, cull_outputs_.buffer};
                         SDL_BindGPUVertexStorageBuffers(
                             render, 0, instances.data(),
@@ -6230,11 +6233,17 @@ private:
                         const SDL_GPUBufferBinding indices{.buffer = batch.indices, .offset = 0};
                         SDL_BindGPUIndexBuffer(render, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
                         SDL_BindGPUFragmentSamplers(render, 0, batch.samplers.data(), 1);
-                        SDL_DrawGPUIndexedPrimitivesIndirect(
-                            render, cull_outputs_.buffer,
-                            static_cast<std::uint32_t>(std::size_t{r} * kCullArgsWords *
-                                                       sizeof(std::uint32_t)),
-                            1);
+                        for (std::uint32_t l = 0; l < run.lod_count; ++l) {
+                            const InstanceBaseUniforms base{
+                                .base = {list_at + run.list_offset + (l * run.count), 0, 0, 0}};
+                            SDL_PushGPUVertexUniformData(commands, 1, &base,
+                                                         static_cast<std::uint32_t>(sizeof(base)));
+                            SDL_DrawGPUIndexedPrimitivesIndirect(
+                                render, cull_outputs_.buffer,
+                                static_cast<std::uint32_t>((std::size_t{run.arg_offset} + l) *
+                                                           kCullArgsWords * sizeof(std::uint32_t)),
+                                1);
+                        }
                     }
                 }
                 if (p < direct_draws.size()) {
@@ -6721,9 +6730,11 @@ private:
         hzb.primed = true;
     }
 
-    Result<void> cull_meshes(SDL_GPUCommandBuffer* commands, const Mat4& view_projection,
-                             const ShadowPlan* plan, std::span<const std::size_t> order,
-                             std::span<CullRun> runs) {
+    Result<void> cull_meshes(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                             const Mat4& view_projection, const ShadowPlan* plan,
+                             std::span<const std::size_t> order, std::span<CullRun> runs,
+                             std::uint32_t& total_args_out) {
+        total_args_out = 0;
         const std::uint64_t raw_passes =
             std::uint64_t{1} + (plan != nullptr ? plan->passes.size() : std::size_t{0});
         if (mesh_draws_.size() > std::numeric_limits<std::uint32_t>::max() ||
@@ -6736,16 +6747,55 @@ private:
         const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
         const auto pass_count = static_cast<std::uint32_t>(raw_passes);
         const auto run_count = static_cast<std::uint32_t>(runs.size());
-        const auto places = static_cast<std::uint32_t>(order.size());
         const std::uint32_t high_water = persistent_slots_.high_water();
+        const LodView lod_view =
+            make_lod_view(scene.camera, scene.projection, static_cast<float>(frame_width_),
+                          scene.mesh_lod_threshold);
         std::vector<std::uint32_t> active_slots;
         active_slots.reserve(mesh_draws_.size());
-        std::vector<std::array<std::uint32_t, 2>> draw_lod_meta(mesh_draws_.size(), {0U, 1U});
+        std::vector<std::array<std::uint32_t, 2>> draw_lod_meta;
+        draw_lod_meta.reserve(mesh_draws_.size());
+        std::unordered_map<MeshId, std::array<std::uint32_t, 2>> mesh_lod_map;
+        std::vector<std::uint32_t> lod_entry_words;
+        std::uint32_t lod_entry_count = 0;
         std::vector<MeshInstanceUniforms> scratch_instances;
         std::vector<std::uint32_t> scratch_records;
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshDraw& draw = mesh_draws_[i];
             const MeshBatch& batch = mesh_batches_[i];
+            std::array<std::uint32_t, 2> meta{0U, 1U};
+            if (draw.mesh != MeshId::None) {
+                const auto mapped = mesh_lod_map.find(draw.mesh);
+                if (mapped != mesh_lod_map.end()) {
+                    meta = mapped->second;
+                } else {
+                    const auto mesh_it = meshes_.find(draw.mesh);
+                    if (mesh_it != meshes_.end()) {
+                        const Mesh& mesh = mesh_it->second;
+                        const auto lod_count = static_cast<std::uint32_t>(
+                            std::min<std::size_t>(mesh.ranges.size(), kMaxMeshLods));
+                        meta = {lod_entry_count, lod_count};
+                        push_cull_lod_entry(lod_entry_words, mesh.ranges[0], 0.0F);
+                        for (std::uint32_t l = 1U; l < lod_count; ++l) {
+                            const float distance = (l - 1U) < mesh.lod_distances.size()
+                                                       ? mesh.lod_distances[l - 1U]
+                                                       : -1.0F;
+                            push_cull_lod_entry(lod_entry_words, mesh.ranges[l], distance);
+                        }
+                        lod_entry_count += lod_count;
+                    } else {
+                        meta = {lod_entry_count, 1U};
+                        push_cull_lod_entry(lod_entry_words, batch.range, 0.0F);
+                        ++lod_entry_count;
+                    }
+                    mesh_lod_map.emplace(draw.mesh, meta);
+                }
+            } else {
+                meta = {lod_entry_count, 1U};
+                push_cull_lod_entry(lod_entry_words, batch.range, 0.0F);
+                ++lod_entry_count;
+            }
+            draw_lod_meta.push_back(meta);
             if (batch.persistent_slot != kNoSlot && batch.persistent_slot < high_water) {
                 active_slots.push_back(batch.persistent_slot);
                 continue;
@@ -6753,30 +6803,49 @@ private:
             const auto scratch_slot =
                 high_water + static_cast<std::uint32_t>(scratch_instances.size());
             active_slots.push_back(scratch_slot);
-            push_cull_record(scratch_records, draw.transform, batch.bounds, 1.0F, 0U,
-                             draw.material.shader != ShaderId::None ||
-                                 batch.cluster_job != kNoClusterJob);
+            push_cull_record(
+                scratch_records, draw.transform, batch.bounds, batch.lod_bias, batch.fixed_lod,
+                draw.material.shader != ShaderId::None || batch.cluster_job != kNoClusterJob);
             push_instance(scratch_instances, draw.transform, draw.material, draw.previous);
+        }
+        std::uint64_t total_args_64 = 0;
+        std::uint64_t total_list_slots_64 = 0;
+        for (std::uint32_t r = 0; r < run_count; ++r) {
+            CullRun& run = runs[r];
+            const std::array<std::uint32_t, 2> meta = run.count > 0U
+                                                          ? draw_lod_meta[order[run.first]]
+                                                          : std::array<std::uint32_t, 2>{0U, 1U};
+            run.lod_offset = meta[0];
+            run.lod_count = meta[1];
+            run.arg_offset = static_cast<std::uint32_t>(total_args_64);
+            run.list_offset = static_cast<std::uint32_t>(total_list_slots_64);
+            total_args_64 += run.lod_count;
+            total_list_slots_64 += std::uint64_t{run.count} * std::uint64_t{run.lod_count};
         }
         const auto scratch_count = static_cast<std::uint32_t>(scratch_instances.size());
         const std::uint64_t total_slots = std::uint64_t{high_water} + std::uint64_t{scratch_count};
         const std::uint64_t record_words = total_slots * kCullRecordWords;
         const std::uint64_t frame_words = (std::uint64_t{pass_count} * kCullPassWords) +
-                                          (std::uint64_t{run_count} * kCullLodEntryWords) +
+                                          (std::uint64_t{lod_entry_count} * kCullLodEntryWords) +
                                           (std::uint64_t{run_count} * kCullRunWords) +
                                           std::uint64_t{draws} + (std::uint64_t{draws} * 2U) +
-                                          std::uint64_t{places};
+                                          std::uint64_t{order.size()};
         constexpr std::uint64_t kMaxWords =
             std::numeric_limits<std::uint32_t>::max() / sizeof(std::uint32_t);
-        if (record_words > kMaxWords || frame_words > kMaxWords ||
+        if (total_args_64 > std::numeric_limits<std::uint32_t>::max() ||
+            total_list_slots_64 > std::numeric_limits<std::uint32_t>::max() ||
+            record_words > kMaxWords || frame_words > kMaxWords ||
             total_slots * sizeof(MeshInstanceUniforms) >
                 std::numeric_limits<std::uint32_t>::max() ||
-            !cull_dispatch_fits(draws, pass_count, run_count, run_count, places,
-                                static_cast<std::size_t>(record_words),
-                                static_cast<std::size_t>(frame_words))) {
+            !cull_dispatch_fits(
+                draws, pass_count, run_count, static_cast<std::uint32_t>(total_args_64),
+                static_cast<std::uint32_t>(total_list_slots_64),
+                static_cast<std::size_t>(record_words), static_cast<std::size_t>(frame_words))) {
             return make_error(ErrorCode::InvalidArgument,
                               "mesh culling dispatch exceeds GPU limits");
         }
+        const auto total_args = static_cast<std::uint32_t>(total_args_64);
+        const auto total_list_slots = static_cast<std::uint32_t>(total_list_slots_64);
         std::vector<std::uint32_t> frame_data;
         frame_data.reserve(static_cast<std::size_t>(frame_words));
         push_cull_pass(frame_data, view_projection, false);
@@ -6786,16 +6855,7 @@ private:
                                multiply(shadow.uniforms.projection, shadow.uniforms.view), true);
             }
         }
-        for (std::uint32_t r = 0; r < run_count; ++r) {
-            CullRun& run = runs[r];
-            run.lod_offset = r;
-            run.lod_count = 1U;
-            run.arg_offset = r;
-            run.list_offset = run.first;
-            const IndexRange range =
-                run.count > 0U ? mesh_batches_[order[run.first]].range : IndexRange{};
-            push_cull_lod_entry(frame_data, range, 0.0F);
-        }
+        frame_data.insert(frame_data.end(), lod_entry_words.begin(), lod_entry_words.end());
         push_cull_runs(frame_data, runs, active_slots, draw_lod_meta, order);
         constexpr SDL_GPUBufferUsageFlags kOutputs = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE |
                                                      SDL_GPU_BUFFERUSAGE_INDIRECT |
@@ -6897,23 +6957,27 @@ private:
             all_records.insert(all_records.end(), scene_records_cpu_.begin(),
                                scene_records_cpu_.end());
             all_records.insert(all_records.end(), scratch_records.begin(), scratch_records.end());
-            const CullUniforms cpu_uniforms{.counts = {draws, run_count, pass_count, 0U},
-                                            .offsets = {run_count, run_count, 0U, 0U},
-                                            .camera = {}};
+            const CullUniforms cpu_uniforms{
+                .counts = {draws, run_count, pass_count, 0U},
+                .offsets = {lod_entry_count, total_args, 0U, lod_view.orthogonal ? 1U : 0U},
+                .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1], lod_view.camera_pos[2],
+                           lod_view.lod_scale}};
             const std::vector<std::uint32_t> all =
-                detail::cull_meshes(all_records, frame_data, cpu_uniforms, places, true);
+                detail::cull_meshes(all_records, frame_data, cpu_uniforms, total_list_slots, true);
             uploaded = upload_storage(copy, cull_outputs_, std::as_bytes(std::span(all)), kOutputs);
         }
         SDL_EndGPUCopyPass(copy);
         if (!uploaded) {
             return uploaded;
         }
+        total_args_out = total_args;
         if (cull_pipeline_ == nullptr) {
             frame_read_scene_buffers_ = true;
             return uploaded;
         }
         const std::uint64_t output_bytes =
-            cull_output_words_u64(draws, pass_count, run_count, places) * sizeof(std::uint32_t);
+            cull_output_words_u64(draws, pass_count, total_args, total_list_slots) *
+            sizeof(std::uint32_t);
         if (auto room =
                 reserve_storage(cull_outputs_, static_cast<std::uint32_t>(output_bytes), kOutputs);
             !room) {
@@ -6934,9 +6998,11 @@ private:
             const std::array cull_inputs{scene_cull_records_.buffer, cull_frame_data_.buffer};
             SDL_BindGPUComputeStorageBuffers(pass, 0, cull_inputs.data(),
                                              static_cast<std::uint32_t>(cull_inputs.size()));
-            const CullUniforms uniforms{.counts = {draws, run_count, pass_count, step},
-                                        .offsets = {run_count, run_count, 0U, 0U},
-                                        .camera = {}};
+            const CullUniforms uniforms{
+                .counts = {draws, run_count, pass_count, step},
+                .offsets = {lod_entry_count, total_args, 0U, lod_view.orthogonal ? 1U : 0U},
+                .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1], lod_view.camera_pos[2],
+                           lod_view.lod_scale}};
             SDL_PushGPUComputeUniformData(commands, 0, &uniforms,
                                           static_cast<std::uint32_t>(sizeof(uniforms)));
             SDL_DispatchGPUCompute(pass, groups_x, groups_y, 1);
@@ -6951,9 +7017,8 @@ private:
         const MeshDraw& y = mesh_draws_[b];
         const MeshBatch& p = mesh_batches_[a];
         const MeshBatch& q = mesh_batches_[b];
-        if (shadow_cull(pass, x) != shadow_cull(pass, y) || p.vertices != q.vertices ||
-            p.indices != q.indices || p.range.first != q.range.first ||
-            p.range.count != q.range.count) {
+        if (shadow_cull(pass, x) != shadow_cull(pass, y) || x.mesh != y.mesh ||
+            p.vertices != q.vertices || p.indices != q.indices) {
             return false;
         }
         if (p.material_id != MaterialId::None && p.material_id == q.material_id) {
@@ -6987,9 +7052,8 @@ private:
         if (x.material.shader != ShaderId::None || y.material.shader != ShaderId::None ||
             (x.shadows == ShadowCasting::ShadowsOnly) !=
                 (y.shadows == ShadowCasting::ShadowsOnly) ||
-            p.vertices != q.vertices || p.indices != q.indices ||
-            p.previous_vertices != q.previous_vertices || p.range.first != q.range.first ||
-            p.range.count != q.range.count || p.pipeline != q.pipeline ||
+            x.mesh != y.mesh || p.vertices != q.vertices || p.indices != q.indices ||
+            p.previous_vertices != q.previous_vertices || p.pipeline != q.pipeline ||
             p.normal_pipeline != q.normal_pipeline ||
             p.subsurface_pipeline != q.subsurface_pipeline ||
             p.blend_pipeline != q.blend_pipeline || p.blend_slot != q.blend_slot) {
@@ -7080,6 +7144,7 @@ private:
         std::vector<std::vector<std::size_t>> direct_shadow_draws;
         std::uint32_t camera_run_count = 0;
         std::uint32_t pass_count = 1;
+        std::uint32_t total_args = 0;
         bool cull_ready = false;
         if (plan != nullptr) {
             order = mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
@@ -7156,10 +7221,12 @@ private:
                         };
                         const MeshBatch& batch_a = mesh_batches_[a];
                         const MeshBatch& batch_b = mesh_batches_[b];
-                        const auto key_a = std::tuple{addr(batch_a.vertices), addr(batch_a.indices),
-                                                      batch_a.range.first, batch_a.range.count};
-                        const auto key_b = std::tuple{addr(batch_b.vertices), addr(batch_b.indices),
-                                                      batch_b.range.first, batch_b.range.count};
+                        const auto key_a =
+                            std::tuple{static_cast<std::uint64_t>(mesh_draws_[a].mesh),
+                                       addr(batch_a.vertices), addr(batch_a.indices)};
+                        const auto key_b =
+                            std::tuple{static_cast<std::uint64_t>(mesh_draws_[b].mesh),
+                                       addr(batch_b.vertices), addr(batch_b.indices)};
                         if (key_a != key_b) {
                             return key_a < key_b;
                         }
@@ -7198,12 +7265,14 @@ private:
                                         .count = static_cast<std::uint32_t>(pass_runs.size())};
                 }
                 if (!all_runs.empty()) {
-                    if (auto made = cull_meshes(commands, view_projection, plan, order, all_runs);
+                    if (auto made = cull_meshes(commands, scene, view_projection, plan, order,
+                                                all_runs, total_args);
                         !made) {
                         log::error("drawing the frame's meshes failed",
                                    {{"error", made.error().message}});
                         all_runs.clear();
                         camera_run_count = 0;
+                        total_args = 0;
                     } else {
                         cull_ready = true;
                     }
@@ -7212,9 +7281,8 @@ private:
             if (auto culled = run_cluster_cull(commands, hzb); !culled) {
                 return culled;
             }
-            const auto list_at =
-                cull_list_at(static_cast<std::uint32_t>(mesh_draws_.size()), pass_count,
-                             static_cast<std::uint32_t>(all_runs.size()));
+            const auto list_at = cull_list_at(static_cast<std::uint32_t>(mesh_draws_.size()),
+                                              pass_count, total_args);
             draw_shadows(commands, *plan, shadow_ranges, direct_shadow_draws, order, all_runs,
                          surfaces, list_at, cull_ready);
         }
@@ -7253,8 +7321,8 @@ private:
                                                          : no_probes_,
                 .sampler = radiance_sampler_};
         }
-        const auto list_at = cull_list_at(static_cast<std::uint32_t>(mesh_draws_.size()),
-                                          pass_count, static_cast<std::uint32_t>(all_runs.size()));
+        const auto list_at =
+            cull_list_at(static_cast<std::uint32_t>(mesh_draws_.size()), pass_count, total_args);
         FogFrames* fog = clustered && plan != nullptr && uses_volumetric_fog(scene)
                              ? find_fog_frames(frame_.target)
                              : nullptr;
@@ -7298,15 +7366,15 @@ private:
                     SDL_BindGPUGraphicsPipeline(pass, pipeline);
                     bound = pipeline;
                 }
-                if (game_vertex(draw.material) && draws != Draws::Subsurface && !slots) {
+                const CullRun& run = all_runs[r];
+                const bool use_game_vertex =
+                    game_vertex(draw.material) && draws != Draws::Subsurface && !slots;
+                if (use_game_vertex) {
                     const MeshInstanceUniforms instance =
                         mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
                     SDL_PushGPUVertexUniformData(commands, 1, &instance,
                                                  static_cast<std::uint32_t>(sizeof(instance)));
                 } else {
-                    const InstanceBaseUniforms base{.base = {list_at + all_runs[r].first, 0, 0, 0}};
-                    SDL_PushGPUVertexUniformData(commands, 1, &base,
-                                                 static_cast<std::uint32_t>(sizeof(base)));
                     const std::array instances{scene_instances_.buffer, cull_outputs_.buffer};
                     SDL_BindGPUVertexStorageBuffers(pass, 0, instances.data(),
                                                     static_cast<std::uint32_t>(instances.size()));
@@ -7355,9 +7423,19 @@ private:
                     SDL_DrawGPUIndexedPrimitivesIndirect(pass, cluster_scratch_.buffer,
                                                          job.vis_args_byte_offset, 1);
                 } else {
-                    SDL_DrawGPUIndexedPrimitivesIndirect(
-                        pass, cull_outputs_.buffer,
-                        static_cast<std::uint32_t>(r * kCullArgsWords * sizeof(std::uint32_t)), 1);
+                    for (std::uint32_t l = 0; l < run.lod_count; ++l) {
+                        if (!use_game_vertex) {
+                            const InstanceBaseUniforms base{
+                                .base = {list_at + run.list_offset + (l * run.count), 0, 0, 0}};
+                            SDL_PushGPUVertexUniformData(commands, 1, &base,
+                                                         static_cast<std::uint32_t>(sizeof(base)));
+                        }
+                        SDL_DrawGPUIndexedPrimitivesIndirect(
+                            pass, cull_outputs_.buffer,
+                            static_cast<std::uint32_t>((std::size_t{run.arg_offset} + l) *
+                                                       kCullArgsWords * sizeof(std::uint32_t)),
+                            1);
+                    }
                 }
             }
         };

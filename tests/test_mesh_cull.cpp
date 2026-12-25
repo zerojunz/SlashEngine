@@ -3014,7 +3014,9 @@ TEST_CASE("create_mesh validates lod_distances and kMaxMeshLods and MultiMesh pi
         scene.camera = render::look_at({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
         scene.projection = render::perspective(90.0F, 1.0F, 0.1F, 500.0F);
         scene.mesh_lod_threshold = 1.0F;
-        REQUIRE(device->begin_frame({.target = target.value(), .scene = scene}).ok());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
         REQUIRE(device->draw_mesh_instance(inst.value()).ok());
         REQUIRE(device->end_frame().ok());
         CHECK(device->stats().triangles - before_tris == 3U);
@@ -3097,7 +3099,9 @@ TEST_CASE("auto LOD uses target frame_width_ under FSR2 across draw_mesh and dra
         scene.mesh_lod_threshold = 1.0F;
         scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F};
         const std::uint64_t before_draw = device->stats().triangles;
-        REQUIRE(device->begin_frame({.target = target.value(), .scene = scene}).ok());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
         REQUIRE(device
                     ->draw_mesh(mesh.value(), xf, {}, 1U, render::ShadowCasting::On, std::nullopt,
                                 render::kAutoLod, 1.0F)
@@ -3106,7 +3110,9 @@ TEST_CASE("auto LOD uses target frame_width_ under FSR2 across draw_mesh and dra
         CHECK(device->stats().triangles - before_draw == 2U);
 
         const std::uint64_t before_inst = device->stats().triangles;
-        REQUIRE(device->begin_frame({.target = target.value(), .scene = scene}).ok());
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
         REQUIRE(device->draw_mesh_instance(inst.value()).ok());
         REQUIRE(device->end_frame().ok());
         CHECK(device->stats().triangles - before_inst == 2U);
@@ -3115,5 +3121,474 @@ TEST_CASE("auto LOD uses target frame_width_ under FSR2 across draw_mesh and dra
         device->destroy_material(mat.value());
         device->destroy_mesh(mesh.value());
         device->destroy_texture(target.value());
+    }
+}
+
+namespace {
+
+std::vector<Vertex3D> multi_lod_verts() {
+    const auto make_v = [](float x, float y, float z) {
+        return Vertex3D{.position = {x, y, z},
+                        .normal = {0.0F, 0.0F, 1.0F},
+                        .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                        .uv = {x + 0.5F, 0.5F - y},
+                        .rgba = {255, 255, 255, 255}};
+    };
+    return {
+        make_v(-0.5F, -0.5F, 0.0F), make_v(0.5F, -0.5F, 0.0F),   make_v(-0.5F, 0.5F, 0.0F),
+        make_v(0.5F, 0.5F, 0.0F),   make_v(-0.5F, -0.18F, 0.0F), make_v(0.5F, -0.18F, 0.0F),
+        make_v(-0.5F, 0.18F, 0.0F), make_v(0.5F, 0.18F, 0.0F),   make_v(-0.18F, -0.5F, 0.0F),
+        make_v(0.18F, -0.5F, 0.0F), make_v(0.0F, 0.5F, 0.0F),
+    };
+}
+
+const std::vector<std::uint32_t> kLod0Full{0U, 1U, 2U, 2U, 1U, 3U};
+const std::vector<std::uint32_t> kLod1Bar{4U, 5U, 6U, 6U, 5U, 7U};
+const std::vector<std::uint32_t> kLod2Sliver{8U, 9U, 10U};
+
+}
+
+TEST_CASE("multi-LOD MultiMeshInstanceDesc renders distinct per-instance LODs in one run with "
+          "zero camera-move uploads") {
+    const std::vector<Vertex3D> verts = multi_lod_verts();
+    const std::array<std::span<const std::uint32_t>, 2> lods{kLod1Bar, kLod2Sliver};
+    const std::array<float, 2> dists{0.10F, 0.25F};
+    const std::array<Mat4, 3> xforms{translation(-1.4F, 0.0F, -2.5F),
+                                     translation(0.0F, 0.0F, -7.0F),
+                                     translation(3.2F, 0.0F, -20.0F)};
+    const render::Material3D mat_desc{.albedo = {0.95F, 0.35F, 0.15F, 1.0F},
+                                      .roughness = 0.6F,
+                                      .cull = render::CullMode::Disabled};
+    const Mat4 proj = render::perspective(70.0F, 2.0F, 0.1F, 100.0F);
+    const Mat4 cam0 = render::look_at({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+    const Mat4 cam1 = render::look_at({0.0F, 0.0F, 4.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+    const Mat4 cam2 = render::look_at({0.0F, 0.0F, 15.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+
+    const auto expected_tris = [&](const Mat4& cam) {
+        const render::LodView view = render::make_lod_view(cam, proj, 128.0F, 1.0F);
+        std::array<std::uint32_t, 3> picked{};
+        std::uint64_t total = 0;
+        for (std::size_t i = 0; i < xforms.size(); ++i) {
+            picked.at(i) =
+                render::pick_mesh_lod(view, xforms.at(i), {-0.5F, -0.5F, 0.0F}, {0.5F, 0.5F, 0.0F},
+                                      dists, 1.0F, render::kAutoLod, 3U);
+            total += picked.at(i) == 2U ? 1U : 2U;
+        }
+        return std::pair{picked, total};
+    };
+    const auto [p0, t0] = expected_tris(cam0);
+    REQUIRE(p0[0] == 0U);
+    REQUIRE(p0[1] == 1U);
+    REQUIRE(p0[2] == 2U);
+
+    std::optional<Image> sw_img;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto mesh = device->create_mesh(verts, kLod0Full, lods, dists);
+        auto mat = device->create_material(mat_desc);
+        auto target = device->create_texture({.width = 128, .height = 64, .render_target = true});
+        REQUIRE(mesh.ok());
+        REQUIRE(mat.ok());
+        REQUIRE(target.ok());
+        auto inst = device->create_mesh_instances({.mesh = mesh.value(),
+                                                   .material = mat.value(),
+                                                   .transforms = xforms,
+                                                   .lod = render::kAutoLod,
+                                                   .lod_bias = 1.0F});
+        REQUIRE(inst.ok());
+
+        const auto render_cam = [&](const Mat4& cam, std::optional<std::uint32_t> override_lod) {
+            render::Scene3D scene;
+            scene.camera = cam;
+            scene.projection = proj;
+            scene.ambient = {0.5F, 0.5F, 0.5F};
+            scene.lights = {{.type = render::LightType::Directional,
+                             .color = {1.0F, 1.0F, 1.0F},
+                             .direction = {0.0F, 0.0F, -1.0F}}};
+            scene.mesh_lod_threshold = 1.0F;
+            const auto before_uploads = device->stats().scene_instance_uploads;
+            const auto before_draws = device->stats().draws;
+            const auto before_tris = device->stats().triangles;
+            REQUIRE(
+                device
+                    ->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            REQUIRE(device->draw_mesh_instance(inst.value(), {.lod = override_lod}).ok());
+            REQUIRE(device->end_frame().ok());
+            const auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            return std::tuple{img.value(), device->stats().scene_instance_uploads - before_uploads,
+                              device->stats().draws - before_draws,
+                              device->stats().triangles - before_tris};
+        };
+
+        const auto [auto0, up0, dr0, tr0] = render_cam(cam0, std::nullopt);
+        CHECK(dr0 == 1U);
+        CHECK(tr0 == t0);
+        if (!sw_img) {
+            sw_img = auto0;
+            CHECK(lit(*sw_img) > 100);
+            const auto [pin0, up_p0, dr_p0, tr_p0] = render_cam(cam0, 0U);
+            const auto [pin1, up_p1, dr_p1, tr_p1] = render_cam(cam0, 1U);
+            const auto [pin2, up_p2, dr_p2, tr_p2] = render_cam(cam0, 2U);
+            (void)up_p0;
+            (void)dr_p0;
+            (void)tr_p0;
+            (void)up_p1;
+            (void)dr_p1;
+            (void)tr_p1;
+            (void)up_p2;
+            (void)dr_p2;
+            (void)tr_p2;
+            CHECK(differing(auto0, pin0) > 0);
+            CHECK(differing(auto0, pin1) > 0);
+            CHECK(differing(auto0, pin2) > 0);
+        } else {
+            CHECK(differing(auto0, *sw_img) <= 12);
+        }
+
+        const auto [auto1, up1, dr1, tr1] = render_cam(cam1, std::nullopt);
+        const auto [auto2, up2, dr2, tr2] = render_cam(cam2, std::nullopt);
+        (void)auto1;
+        (void)auto2;
+        (void)up0;
+        CHECK(dr1 == 1U);
+        CHECK(dr2 == 1U);
+        CHECK(tr1 == expected_tris(cam1).second);
+        CHECK(tr2 == expected_tris(cam2).second);
+        if (device->gpu_culling()) {
+            CHECK(up1 == 0U);
+            CHECK(up2 == 0U);
+        }
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("same mesh draws at different distances share one run across camera, shadow, ortho, "
+          "and lod_bias") {
+    const std::vector<Vertex3D> verts = multi_lod_verts();
+    const std::vector<Vertex3D> floor_verts = square();
+    const std::array<std::span<const std::uint32_t>, 2> lods{kLod1Bar, kLod2Sliver};
+    const std::array<float, 2> dists{0.11F, 0.22F};
+    const render::Material3D mat_desc{
+        .albedo = {0.3F, 0.7F, 0.95F, 1.0F}, .roughness = 0.6F, .cull = render::CullMode::Disabled};
+    const render::Material3D floor_desc{.albedo = {0.85F, 0.85F, 0.85F, 1.0F}, .roughness = 0.9F};
+
+    const Mat4 near_xf = translation(-1.2F, 0.7F, -2.5F);
+    const Mat4 mid_xf = translation(0.2F, 0.7F, -7.0F);
+    const Mat4 bias0_xf = translation(1.5F, 0.7F, -2.5F);
+    const Mat4 bias_big_xf = translation(-0.2F, 1.4F, -12.0F);
+    const Mat4 behind_xf = translation(0.0F, 2.5F, 9.0F);
+
+    render::Scene3D persp_scene;
+    persp_scene.camera =
+        render::look_at({0.0F, 2.0F, 2.0F}, {0.0F, 0.3F, -4.0F}, {0.0F, 1.0F, 0.0F});
+    persp_scene.projection = render::perspective(65.0F, 1.0F, 0.1F, 80.0F);
+    persp_scene.ambient = {0.2F, 0.2F, 0.2F};
+    persp_scene.mesh_lod_threshold = 1.0F;
+    persp_scene.shadows.directional_quality = render::ShadowQuality::Hard;
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.color = {1.0F, 1.0F, 1.0F};
+    sun.energy = 1.5F;
+    sun.direction = {0.0F, -0.212F, -0.977F};
+    sun.shadow = true;
+    sun.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+    persp_scene.lights = {sun};
+
+    const render::LodView view = render::make_lod_view(persp_scene.camera, persp_scene.projection,
+                                                       64.0F, persp_scene.mesh_lod_threshold);
+    const std::uint32_t behind_lod =
+        render::pick_mesh_lod(view, behind_xf, {-0.5F, -0.5F, 0.0F}, {0.5F, 0.5F, 0.0F}, dists,
+                              1.0F, render::kAutoLod, 3U);
+    REQUIRE(behind_lod > 0U);
+    REQUIRE_FALSE(render::detail::box_in_view(
+        render::multiply(render::multiply(persp_scene.projection, persp_scene.camera), behind_xf),
+        {-0.5F, -0.5F, 0.0F}, {0.5F, 0.5F, 0.0F}, false));
+
+    std::optional<Image> expected_persp;
+    std::optional<Image> expected_ortho;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto mesh = device->create_mesh(verts, kLod0Full, lods, dists);
+        auto floor_mesh = device->create_mesh(floor_verts, kSquareIndices);
+        auto mat = device->create_material(mat_desc);
+        auto floor_mat = device->create_material(floor_desc);
+        auto target = device->create_texture({.width = 64, .height = 64, .render_target = true});
+        REQUIRE(mesh.ok());
+        REQUIRE(floor_mesh.ok());
+        REQUIRE(mat.ok());
+        REQUIRE(floor_mat.ok());
+        REQUIRE(target.ok());
+
+        auto i_floor = device->create_mesh_instance({.mesh = floor_mesh.value(),
+                                                     .material = floor_mat.value(),
+                                                     .transform = floor_transform(),
+                                                     .shadows = render::ShadowCasting::Off});
+        auto i_near = device->create_mesh_instance({.mesh = mesh.value(),
+                                                    .material = mat.value(),
+                                                    .transform = near_xf,
+                                                    .lod = render::kAutoLod,
+                                                    .lod_bias = 1.0F});
+        auto i_mid = device->create_mesh_instance({.mesh = mesh.value(),
+                                                   .material = mat.value(),
+                                                   .transform = mid_xf,
+                                                   .lod = render::kAutoLod,
+                                                   .lod_bias = 1.0F});
+        auto i_bias0 = device->create_mesh_instance({.mesh = mesh.value(),
+                                                     .material = mat.value(),
+                                                     .transform = bias0_xf,
+                                                     .lod = render::kAutoLod,
+                                                     .lod_bias = 0.0F});
+        auto i_bias_big = device->create_mesh_instance({.mesh = mesh.value(),
+                                                        .material = mat.value(),
+                                                        .transform = bias_big_xf,
+                                                        .lod = render::kAutoLod,
+                                                        .lod_bias = 100.0F});
+        auto i_behind = device->create_mesh_instance({.mesh = mesh.value(),
+                                                      .material = mat.value(),
+                                                      .transform = behind_xf,
+                                                      .lod = render::kAutoLod,
+                                                      .lod_bias = 1.0F});
+        REQUIRE(i_floor.ok());
+        REQUIRE(i_near.ok());
+        REQUIRE(i_mid.ok());
+        REQUIRE(i_bias0.ok());
+        REQUIRE(i_bias_big.ok());
+        REQUIRE(i_behind.ok());
+
+        const auto run_scene = [&](const render::Scene3D& scene, bool with_behind,
+                                   std::optional<std::uint32_t> behind_override) {
+            REQUIRE(
+                device
+                    ->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            REQUIRE(device->draw_mesh_instance(i_floor.value()).ok());
+            REQUIRE(device->draw_mesh_instance(i_near.value()).ok());
+            REQUIRE(device->draw_mesh_instance(i_mid.value()).ok());
+            REQUIRE(device->draw_mesh_instance(i_bias0.value()).ok());
+            REQUIRE(device->draw_mesh_instance(i_bias_big.value()).ok());
+            if (with_behind) {
+                REQUIRE(
+                    device->draw_mesh_instance(i_behind.value(), {.lod = behind_override}).ok());
+            }
+            REQUIRE(device->end_frame().ok());
+            auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            return img.value();
+        };
+
+        const Image p_auto = run_scene(persp_scene, true, std::nullopt);
+        const Image p_pin = run_scene(persp_scene, true, behind_lod);
+        const Image p_no_behind = run_scene(persp_scene, false, std::nullopt);
+        CHECK(differing(p_auto, p_pin) == 0);
+        CHECK(differing(p_auto, p_no_behind) > 0);
+        if (!expected_persp) {
+            expected_persp = p_auto;
+            CHECK(lit(*expected_persp) > 200);
+        } else {
+            CHECK(differing(p_auto, *expected_persp) <= 24);
+        }
+
+        render::Scene3D ortho_scene = persp_scene;
+        ortho_scene.camera =
+            render::look_at({0.0F, 4.0F, 12.0F}, {0.0F, 0.3F, -2.0F}, {0.0F, 1.0F, 0.0F});
+        ortho_scene.projection = render::orthogonal(8.0F, 1.0F, 0.1F, 80.0F);
+        const render::LodView o_view = render::make_lod_view(
+            ortho_scene.camera, ortho_scene.projection, 64.0F, ortho_scene.mesh_lod_threshold);
+        const auto pick_o = [&](const Mat4& xf, float bias) {
+            return render::pick_mesh_lod(o_view, xf, {-0.5F, -0.5F, 0.0F}, {0.5F, 0.5F, 0.0F},
+                                         dists, bias, render::kAutoLod, 3U);
+        };
+        const Image o_auto = run_scene(ortho_scene, true, std::nullopt);
+        REQUIRE(device
+                    ->begin_frame(
+                        {.target = target.value(), .clear = {0, 0, 0, 1}, .scene = ortho_scene})
+                    .ok());
+        REQUIRE(device->draw_mesh_instance(i_floor.value()).ok());
+        REQUIRE(device->draw_mesh_instance(i_near.value(), {.lod = pick_o(near_xf, 1.0F)}).ok());
+        REQUIRE(device->draw_mesh_instance(i_mid.value(), {.lod = pick_o(mid_xf, 1.0F)}).ok());
+        REQUIRE(device->draw_mesh_instance(i_bias0.value(), {.lod = pick_o(bias0_xf, 0.0F)}).ok());
+        REQUIRE(device->draw_mesh_instance(i_bias_big.value(), {.lod = pick_o(bias_big_xf, 100.0F)})
+                    .ok());
+        REQUIRE(
+            device->draw_mesh_instance(i_behind.value(), {.lod = pick_o(behind_xf, 1.0F)}).ok());
+        REQUIRE(device->end_frame().ok());
+        const auto o_pin = device->read_texture(target.value());
+        REQUIRE(o_pin.ok());
+        CHECK(differing(o_auto, o_pin.value()) == 0);
+        if (!expected_ortho) {
+            expected_ortho = o_auto;
+            CHECK(lit(*expected_ortho) > 200);
+        } else {
+            CHECK(differing(o_auto, *expected_ortho) <= 24);
+        }
+
+        device->destroy_mesh_instance(i_floor.value());
+        device->destroy_mesh_instance(i_near.value());
+        device->destroy_mesh_instance(i_mid.value());
+        device->destroy_mesh_instance(i_bias0.value());
+        device->destroy_mesh_instance(i_bias_big.value());
+        device->destroy_mesh_instance(i_behind.value());
+        device->destroy_material(mat.value());
+        device->destroy_material(floor_mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_mesh(floor_mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("pinned draw override, custom spatial vertex shader, SDFGI, and ray shadows agree on "
+          "auto LOD selection") {
+    const std::vector<Vertex3D> verts = multi_lod_verts();
+    const std::vector<Vertex3D> floor_verts = square();
+    const std::array<std::span<const std::uint32_t>, 2> lods{kLod1Bar, kLod2Sliver};
+    const std::array<float, 2> dists{0.08F, 0.25F};
+    const render::Material3D mat_desc{
+        .albedo = {0.9F, 0.7F, 0.2F, 1.0F}, .roughness = 0.5F, .cull = render::CullMode::Disabled};
+    const render::Material3D floor_desc{.albedo = {0.85F, 0.85F, 0.85F, 1.0F}, .roughness = 0.9F};
+
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 1.0F, 0.0F}, {0.0F, 0.3F, -4.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(65.0F, 1.0F, 0.1F, 60.0F);
+    scene.ambient = {0.25F, 0.25F, 0.25F};
+    scene.mesh_lod_threshold = 1.0F;
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.color = {1.0F, 1.0F, 1.0F};
+    sun.energy = 1.5F;
+    sun.direction = {0.3F, -1.0F, -0.3F};
+    sun.shadow = true;
+    sun.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+    scene.lights = {sun};
+
+#ifndef __EMSCRIPTEN__
+    render::ShaderSource source;
+    source.code = R"(
+void vertex() {
+    VERTEX.y += 0.05;
+}
+void fragment() {
+    ALBEDO = float3(0.2, 0.9, 0.4);
+}
+)";
+    source.type = render::ShaderType::Spatial;
+    auto compiled = slash::shader_compiler::compile(source);
+    REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
+#endif
+
+    const Mat4 xf_far = translation(0.0F, 0.5F, -6.0F);
+    const render::LodView view =
+        render::make_lod_view(scene.camera, scene.projection, 48.0F, scene.mesh_lod_threshold);
+    const std::uint32_t expected_lod = render::pick_mesh_lod(
+        view, xf_far, {-0.5F, -0.5F, 0.0F}, {0.5F, 0.5F, 0.0F}, dists, 1.0F, render::kAutoLod, 3U);
+    REQUIRE(expected_lod > 0U);
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto mesh = device->create_mesh(verts, kLod0Full, lods, dists);
+        auto floor_mesh = device->create_mesh(floor_verts, kSquareIndices);
+        auto mat = device->create_material(mat_desc);
+        auto target_a = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto target_b = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        REQUIRE(mesh.ok());
+        REQUIRE(floor_mesh.ok());
+        REQUIRE(mat.ok());
+        REQUIRE(target_a.ok());
+        REQUIRE(target_b.ok());
+
+        auto inst = device->create_mesh_instance({.mesh = mesh.value(),
+                                                  .material = mat.value(),
+                                                  .transform = xf_far,
+                                                  .lod = render::kAutoLod,
+                                                  .lod_bias = 1.0F});
+        REQUIRE(inst.ok());
+
+        const auto compare_auto_vs_pin = [&](const render::Scene3D& s, int frames) {
+            for (int f = 0; f < frames; ++f) {
+                REQUIRE(device
+                            ->begin_frame(
+                                {.target = target_a.value(), .clear = {0, 0, 0, 1}, .scene = s})
+                            .ok());
+                REQUIRE(device
+                            ->draw_mesh(floor_mesh.value(), floor_transform(), floor_desc, 1U,
+                                        render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(device->draw_mesh_instance(inst.value()).ok());
+                REQUIRE(device->end_frame().ok());
+
+                REQUIRE(device
+                            ->begin_frame(
+                                {.target = target_b.value(), .clear = {0, 0, 0, 1}, .scene = s})
+                            .ok());
+                REQUIRE(device
+                            ->draw_mesh(floor_mesh.value(), floor_transform(), floor_desc, 1U,
+                                        render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(device->draw_mesh_instance(inst.value(), {.lod = expected_lod}).ok());
+                REQUIRE(device->end_frame().ok());
+            }
+            auto img_a = device->read_texture(target_a.value());
+            auto img_b = device->read_texture(target_b.value());
+            REQUIRE(img_a.ok());
+            REQUIRE(img_b.ok());
+            CHECK(differing(img_a.value(), img_b.value()) == 0);
+        };
+
+        compare_auto_vs_pin(scene, 1);
+
+        render::Scene3D sdfgi_scene = scene;
+        sdfgi_scene.sdfgi.enabled = true;
+        sdfgi_scene.sdfgi.cascades = 1;
+        sdfgi_scene.sdfgi.cascade_size = 32;
+        sdfgi_scene.sdfgi.min_cell_size = 0.5F;
+        sdfgi_scene.sdfgi.frames_to_converge = 2;
+        sdfgi_scene.sdfgi.read_sky_light = false;
+        compare_auto_vs_pin(sdfgi_scene, 2);
+
+        render::Scene3D ray_scene = scene;
+        ray_scene.ray_tracing.shadows = true;
+        compare_auto_vs_pin(ray_scene, 1);
+
+#ifndef __EMSCRIPTEN__
+        auto shader = device->create_shader(compiled.value());
+        REQUIRE(shader.ok());
+        render::Material3D game_mat;
+        game_mat.shader = shader.value();
+        game_mat.cull = render::CullMode::Disabled;
+        REQUIRE(
+            device->begin_frame({.target = target_a.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        REQUIRE(device
+                    ->draw_mesh(mesh.value(), xf_far, game_mat, 1U, render::ShadowCasting::On,
+                                std::nullopt, render::kAutoLod, 1.0F)
+                    .ok());
+        REQUIRE(device->end_frame().ok());
+        REQUIRE(
+            device->begin_frame({.target = target_b.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        REQUIRE(device
+                    ->draw_mesh(mesh.value(), xf_far, game_mat, 1U, render::ShadowCasting::On,
+                                std::nullopt, expected_lod, 1.0F)
+                    .ok());
+        REQUIRE(device->end_frame().ok());
+        auto game_a = device->read_texture(target_a.value());
+        auto game_b = device->read_texture(target_b.value());
+        REQUIRE(game_a.ok());
+        REQUIRE(game_b.ok());
+        CHECK(differing(game_a.value(), game_b.value()) == 0);
+        device->destroy_shader(shader.value());
+#endif
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_mesh(floor_mesh.value());
+        device->destroy_texture(target_a.value());
+        device->destroy_texture(target_b.value());
     }
 }

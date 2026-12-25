@@ -1073,9 +1073,12 @@ public:
         }
         const std::uint32_t layers = draw.layers.value_or(inst.layers);
         const ShadowCasting shadows = draw.shadows.value_or(inst.shadows);
-        const LodView lod_view =
-            make_lod_view(frame_.scene->camera, frame_.scene->projection, current_frame_width(),
-                          frame_.scene->mesh_lod_threshold);
+        if (!frame_.scene.has_value()) {
+            return detail::no_scene();
+        }
+        const Scene3D& scene = *frame_.scene;
+        const LodView lod_view = make_lod_view(scene.camera, scene.projection,
+                                               current_frame_width(), scene.mesh_lod_threshold);
         std::uint64_t triangles = 0;
         for (std::size_t i = 0; i < inst.transforms.size(); ++i) {
             const std::uint32_t picked = pick_mesh_lod(
@@ -1341,9 +1344,12 @@ public:
                 return detail::not_spatial_shader(material.shader);
             }
         }
-        const LodView lod_view =
-            make_lod_view(frame_.scene->camera, frame_.scene->projection, current_frame_width(),
-                          frame_.scene->mesh_lod_threshold);
+        if (!frame_.scene.has_value()) {
+            return detail::no_scene();
+        }
+        const Scene3D& scene = *frame_.scene;
+        const LodView lod_view = make_lod_view(scene.camera, scene.projection,
+                                               current_frame_width(), scene.mesh_lod_threshold);
         const std::uint32_t picked =
             pick_mesh_lod(lod_view, transform, it->second.bounds.low, it->second.bounds.high,
                           it->second.lod_distances, lod_bias, lod,
@@ -4427,6 +4433,7 @@ private:
                                      indices.begin() + static_cast<std::ptrdiff_t>(base) +
                                          static_cast<std::ptrdiff_t>(count)},
                          .ranges = {{.first = 0, .count = count}},
+                         .lod_distances = {},
                          .bounds = data.bounds,
                          .previous = {},
                          .moved = false,
