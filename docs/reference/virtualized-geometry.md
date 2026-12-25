@@ -65,11 +65,13 @@ their [LODs](scene-format.md#mesh-lods):
 - Each frame on Vulkan, Metal, Direct3D 12, and WebGPU (`RenderDevice::gpu_cluster_culling()`),
   non-streaming virtualized surfaces without CPU occlusion, ray tracing, or SDFGI upload their
   immutable vertices, groups, clusters, and source indices once via
-  `RenderDevice::create_cluster_mesh` and call `RenderDevice::draw_cluster_mesh` every frame. The
-  `cluster_cull.hlsl` compute shader evaluates the fixed-point projected-error cut, frustum planes,
-  backface cone, and two-pass reverse-Z Hierarchical Z-Buffer (HZB) occlusion against a flat
-  farthest-depth (`min`) pyramid built by `hzb.hlsl` (`mode = 0` copy from opaque depth, `mode = 1`
-  conservative odd-dimension reduction across all mip levels). Pass 1 tests frustum- and
+  `RenderDevice::create_cluster_mesh` and call `RenderDevice::draw_cluster_mesh` every frame. On
+  Vulkan, Metal, and WebGPU, the `cluster_cull.hlsl` compute shader evaluates the fixed-point
+  projected-error cut, frustum planes, backface cone, and two-pass reverse-Z Hierarchical Z-Buffer
+  (HZB) occlusion against a flat farthest-depth (`min`) pyramid built by `hzb.hlsl` (`mode = 0` copy
+  from opaque depth, `mode = 1` conservative odd-dimension reduction across all mip levels); Direct3D
+  12 evaluates the bit-exact CPU twin (`detail::cull_clusters`) and uploads indirect arguments and
+  compacted indices before issuing indirect draws. Pass 1 tests frustum- and
   cone-visible opaque cluster bounds against the previous frame's per-target pyramid using
   `prev_jittered_vp * previous` and flags occluded candidates in scratch; after Pass 1 opaque depth
   is rendered, `curr_hzb` is built and Pass 2 (`mode = 2`) re-tests only flagged candidates using

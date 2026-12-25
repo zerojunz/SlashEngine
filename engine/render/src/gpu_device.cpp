@@ -826,8 +826,7 @@ public:
         release_cluster_feedback_resources();
         for (SDL_GPUComputePipeline* pipeline :
              {sdfgi_pipeline_, sdfgi_voxelize_pipeline_, skin_pipeline_, cull_pipeline_,
-              cluster_cull_groups_pipeline_, cluster_cull_pipeline_, hzb_pipeline_, graph_pipeline_,
-              grains_pipeline_}) {
+              cluster_cull_pipeline_, hzb_pipeline_, graph_pipeline_, grains_pipeline_}) {
             if (pipeline != nullptr) {
                 SDL_ReleaseGPUComputePipeline(device_, pipeline);
             }
@@ -5099,8 +5098,7 @@ private:
                                                             std::span<const unsigned char> spirv,
                                                             std::span<const char* const> pieces,
                                                             std::string_view hlsl,
-                                                            std::string_view what,
-                                                            bool lower_opt = false) {
+                                                            std::string_view what) {
         const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device_);
         std::vector<std::uint8_t> compiled;
         std::string msl;
@@ -5115,7 +5113,7 @@ private:
             info.code_size = msl.size();
         } else if ((formats & SDL_GPU_SHADERFORMAT_DXBC) != 0) {
             const char* entry = info.entrypoint != nullptr ? info.entrypoint : "cs_main";
-            auto bytecode = compile_hlsl(hlsl, entry, "cs_5_1", lower_opt);
+            auto bytecode = compile_hlsl(hlsl, entry, "cs_5_1");
             if (!bytecode) {
                 return bytecode.error();
             }
@@ -6468,36 +6466,6 @@ private:
         }
     }
 
-    [[nodiscard]] bool d3d12_cluster_trace_enabled() const noexcept {
-        return backend_ == Backend::D3D12 &&
-               SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "SLASH_D3D12_CLUSTER_TRACE") !=
-                   nullptr;
-    }
-
-    void trace_d3d12_cluster_device(const char* step) {
-        if (!d3d12_cluster_trace_enabled()) {
-            return;
-        }
-        const SDL_GPUTransferBufferCreateInfo info{
-            .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = 4, .props = 0};
-        SDL_GPUTransferBuffer* probe = SDL_CreateGPUTransferBuffer(device_, &info);
-        const bool alive = probe != nullptr;
-        const std::string err = alive ? std::string() : std::string(SDL_GetError());
-        if (probe != nullptr) {
-            SDL_ReleaseGPUTransferBuffer(device_, probe);
-        }
-        const std::uint32_t reason = detail::d3d12_device_removed_reason(native_device().device);
-        std::string reason_hex = "0x";
-        constexpr std::string_view kHex = "0123456789ABCDEF";
-        for (int shift = 28; shift >= 0; shift -= 4) {
-            reason_hex.push_back(kHex.at((reason >> static_cast<unsigned>(shift)) & 0xFU));
-        }
-        log::info("d3d12 cluster trace", {{"step", step},
-                                          {"alive", alive ? "true" : "false"},
-                                          {"reason", reason_hex},
-                                          {"error", err}});
-    }
-
     Result<void> run_cluster_cull(SDL_GPUCommandBuffer* commands, HzbHistory* hzb) {
         cluster_cull_ready_ = false;
         if (cluster_jobs_.empty()) {
@@ -6512,38 +6480,22 @@ private:
             static_cast<std::uint32_t>(cluster_scratch_words_ * sizeof(std::uint32_t));
         const auto index_bytes = static_cast<std::uint32_t>(
             std::max<std::uint32_t>(cluster_out_indices_, 1U) * sizeof(std::uint32_t));
+        if (backend_ == Backend::D3D12) {
+            cluster_cull_pipeline_failed_ = true;
+        }
         if (cluster_cull_pipeline_ == nullptr && !cluster_cull_pipeline_failed_) {
-            const bool split_dxbc =
-                (SDL_GetGPUShaderFormats(device_) & SDL_GPU_SHADERFORMAT_DXBC) != 0;
             SDL_GPUComputePipelineCreateInfo info{};
-            info.entrypoint = split_dxbc ? "cs_cull" : "cs_main";
+            info.entrypoint = "cs_main";
             info.num_readonly_storage_buffers = 4;
             info.num_readwrite_storage_buffers = 2;
             info.num_uniform_buffers = 1;
             info.threadcount_x = detail::kClusterCullThreads;
             info.threadcount_y = 1;
             info.threadcount_z = 1;
-            auto made = create_compute_pipeline(
-                info, shaders::kClusterCullComputeSpirv, shaders::kClusterCullComputeMsl,
-                shaders::kClusterCullHlsl, "culling clusters", true);
-            if (made && split_dxbc) {
-                SDL_GPUComputePipelineCreateInfo groups_info = info;
-                groups_info.entrypoint = "cs_groups";
-                groups_info.num_readonly_storage_buffers = 1;
-                groups_info.num_readwrite_storage_buffers = 1;
-                auto groups_made = create_compute_pipeline(
-                    groups_info, shaders::kClusterCullComputeSpirv, shaders::kClusterCullComputeMsl,
-                    shaders::kClusterCullHlsl, "evaluating cluster groups", true);
-                if (groups_made) {
-                    cluster_cull_groups_pipeline_ = groups_made.value();
-                    cluster_cull_pipeline_ = made.value();
-                } else {
-                    SDL_ReleaseGPUComputePipeline(device_, made.value());
-                    cluster_cull_pipeline_failed_ = true;
-                    log::warn("evaluating cluster groups on the GPU failed; using the CPU twin",
-                              {{"error", groups_made.error().message}});
-                }
-            } else if (made) {
+            auto made = create_compute_pipeline(info, shaders::kClusterCullComputeSpirv,
+                                                shaders::kClusterCullComputeMsl,
+                                                shaders::kClusterCullHlsl, "culling clusters");
+            if (made) {
                 cluster_cull_pipeline_ = made.value();
             } else {
                 cluster_cull_pipeline_failed_ = true;
@@ -6663,11 +6615,6 @@ private:
             hzb != nullptr && hzb->primed && hzb->buffers[hzb->last] != nullptr;
         SDL_GPUBuffer* prev_hzb_buf =
             use_prev_hzb ? hzb->buffers.at(hzb->last) : cluster_hzb_dummy_;
-        const bool trace = d3d12_cluster_trace_enabled();
-        if (trace) {
-            SDL_WaitForGPUIdle(device_);
-            trace_d3d12_cluster_device("pre_phase0");
-        }
         for (std::size_t j = 0; j < cluster_jobs_.size(); ++j) {
             ClusterCullJob& job = cluster_jobs_[j];
             const bool job_hzb = use_prev_hzb && job.hzb_eligible;
@@ -6676,32 +6623,23 @@ private:
                 job.groups_buf, job.clusters_buf, job.source_indices_buf,
                 job_hzb ? prev_hzb_buf : cluster_hzb_dummy_};
             for (std::uint32_t phase = 0; phase < 4; ++phase) {
-                const bool use_groups_pipe =
-                    phase == 0U && cluster_cull_groups_pipeline_ != nullptr;
-                const bool cycle_scratch = j == 0 && phase == 0U;
-                const bool cycle_indices =
-                    j == 0 && ((cluster_cull_groups_pipeline_ != nullptr && phase == 1U) ||
-                               (cluster_cull_groups_pipeline_ == nullptr && phase == 0U));
+                const bool first = j == 0 && phase == 0;
                 const std::array<SDL_GPUStorageBufferReadWriteBinding, 2> rw{{
                     {.buffer = cluster_scratch_.buffer,
-                     .cycle = cycle_scratch,
+                     .cycle = first,
                      .padding1 = 0,
                      .padding2 = 0,
                      .padding3 = 0},
                     {.buffer = cluster_indices_stage_,
-                     .cycle = cycle_indices,
+                     .cycle = first,
                      .padding1 = 0,
                      .padding2 = 0,
                      .padding3 = 0},
                 }};
-                SDL_GPUCommandBuffer* phase_cmd =
-                    trace ? SDL_AcquireGPUCommandBuffer(device_) : commands;
-                SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(phase_cmd, nullptr, 0, rw.data(),
-                                                                   use_groups_pipe ? 1U : 2U);
-                SDL_BindGPUComputePipeline(pass, use_groups_pipe ? cluster_cull_groups_pipeline_
-                                                                 : cluster_cull_pipeline_);
-                SDL_BindGPUComputeStorageBuffers(pass, 0, readonly.data(),
-                                                 use_groups_pipe ? 1U : 4U);
+                SDL_GPUComputePass* pass =
+                    SDL_BeginGPUComputePass(commands, nullptr, 0, rw.data(), 2);
+                SDL_BindGPUComputePipeline(pass, cluster_cull_pipeline_);
+                SDL_BindGPUComputeStorageBuffers(pass, 0, readonly.data(), 4);
                 detail::ClusterCullUniforms u = job.uniforms;
                 if (job_hzb) {
                     detail::set_cluster_cull_hzb(u, 1U, job.previous, hzb->prev_jittered_vp,
@@ -6711,7 +6649,7 @@ private:
                     u.plane_info[2] = job.vis2_index_base;
                 }
                 u.counts[2] = phase;
-                SDL_PushGPUComputeUniformData(phase_cmd, 0, &u,
+                SDL_PushGPUComputeUniformData(commands, 0, &u,
                                               static_cast<std::uint32_t>(sizeof(u)));
                 std::uint32_t groups_x = 1U;
                 if (phase == 0U) {
@@ -6721,16 +6659,9 @@ private:
                 }
                 SDL_DispatchGPUCompute(pass, groups_x, 1, 1);
                 SDL_EndGPUComputePass(pass);
-                if (trace) {
-                    SDL_SubmitGPUCommandBuffer(phase_cmd);
-                    SDL_WaitForGPUIdle(device_);
-                    const std::string label = "phase" + std::to_string(phase);
-                    trace_d3d12_cluster_device(label.c_str());
-                }
             }
         }
-        SDL_GPUCommandBuffer* copy_cmd = trace ? SDL_AcquireGPUCommandBuffer(device_) : commands;
-        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(copy_cmd);
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
         if (scratch_bytes > 0U) {
             const SDL_GPUBufferLocation src{.buffer = cluster_scratch_.buffer, .offset = 0};
             const SDL_GPUBufferLocation dst{.buffer = cluster_args_.buffer, .offset = 0};
@@ -6744,11 +6675,6 @@ private:
                 static_cast<std::uint32_t>(cluster_out_indices_ * sizeof(std::uint32_t)), true);
         }
         SDL_EndGPUCopyPass(copy);
-        if (trace) {
-            SDL_SubmitGPUCommandBuffer(copy_cmd);
-            SDL_WaitForGPUIdle(device_);
-            trace_d3d12_cluster_device("copy");
-        }
         cluster_cull_ready_ = true;
         return {};
     }
@@ -6781,10 +6707,7 @@ private:
                 }};
                 SDL_GPUComputePass* pass =
                     SDL_BeginGPUComputePass(commands, nullptr, 0, rw.data(), 2);
-                SDL_BindGPUComputePipeline(pass,
-                                           (phase == 0U && cluster_cull_groups_pipeline_ != nullptr)
-                                               ? cluster_cull_groups_pipeline_
-                                               : cluster_cull_pipeline_);
+                SDL_BindGPUComputePipeline(pass, cluster_cull_pipeline_);
                 SDL_BindGPUComputeStorageBuffers(pass, 0, readonly.data(), 4);
                 detail::ClusterCullUniforms u = job.uniforms;
                 detail::set_cluster_cull_hzb(u, 2U, job.transform, curr_vp, hzb.width, hzb.height,
@@ -12558,7 +12481,6 @@ private:
     std::uint32_t cluster_out_indices_ = 0;
     bool cluster_cull_ready_ = false;
     bool cluster_cull_pipeline_failed_ = false;
-    SDL_GPUComputePipeline* cluster_cull_groups_pipeline_ = nullptr;
     SDL_GPUComputePipeline* cluster_cull_pipeline_ = nullptr;
     bool hzb_pipeline_failed_ = false;
     SDL_GPUComputePipeline* hzb_pipeline_ = nullptr;

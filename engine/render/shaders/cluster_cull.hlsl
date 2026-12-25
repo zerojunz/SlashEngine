@@ -634,21 +634,9 @@ bool cluster_culled(uint c, bool cull_back_faces) {
     return u64_ge(u64_mul(neg_cut * neg_cut, len_min_sq), u64_mul(neg_d, neg_d));
 }
 
-void run_group_phase(uint3 id) {
-    uint group_count = counts.x;
-    uint scratch_base = bases.w;
-    uint group_fine_at = scratch_base + 3u * kArgsWords;
-    uint group_feedback_at = group_fine_at + group_count;
-    if (id.x < group_count) {
-        uint fb = group_feedback(id.x);
-        bool resident = (load_group(id.x * kGroupWords + 5u) & 1u) != 0u;
-        bool effective_fine = !resident || (fb == 0u);
-        store_scratch(group_fine_at + id.x, effective_fine ? 1u : 0u);
-        store_scratch(group_feedback_at + id.x, fb);
-    }
-}
-
-void run_cluster_phases(uint3 id, uint3 tid3) {
+[numthreads(64, 1, 1)] void cs_main(uint3 id
+                                    : SV_DispatchThreadID, uint3 tid3
+                                    : SV_GroupThreadID) {
     uint group_count = counts.x;
     uint cluster_count = counts.y;
     uint phase = counts.z;
@@ -816,6 +804,14 @@ void run_cluster_phases(uint3 id, uint3 tid3) {
             store_scratch(vis2_args_at + 3u, 0u);
             store_scratch(vis2_args_at + 4u, 0u);
         }
+    } else if (phase == 0u) {
+        if (id.x < group_count) {
+            uint fb = group_feedback(id.x);
+            bool resident = (load_group(id.x * kGroupWords + 5u) & 1u) != 0u;
+            bool effective_fine = !resident || (fb == 0u);
+            store_scratch(group_fine_at + id.x, effective_fine ? 1u : 0u);
+            store_scratch(group_feedback_at + id.x, fb);
+        }
     } else if (phase == 1u) {
         uint c = id.x;
         if (c < cluster_count) {
@@ -872,24 +868,5 @@ void run_cluster_phases(uint3 id, uint3 tid3) {
                 }
             }
         }
-    }
-}
-
-[numthreads(64, 1, 1)] void cs_groups(uint3 id
-                                      : SV_DispatchThreadID) { run_group_phase(id); }
-
-    [numthreads(64, 1, 1)] void cs_cull(uint3 id
-                                        : SV_DispatchThreadID, uint3 tid3
-                                        : SV_GroupThreadID) {
-    run_cluster_phases(id, tid3);
-}
-
-[numthreads(64, 1, 1)] void cs_main(uint3 id
-                                    : SV_DispatchThreadID, uint3 tid3
-                                    : SV_GroupThreadID) {
-    if (hzb_dims.w != 2u && counts.z == 0u) {
-        run_group_phase(id);
-    } else {
-        run_cluster_phases(id, tid3);
     }
 }

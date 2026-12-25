@@ -9,7 +9,6 @@
 #endif
 #include <SDL3/SDL_loadso.h>
 
-#include <d3d12.h>
 #include <d3dcompiler.h>
 #endif
 
@@ -55,7 +54,7 @@ std::string blob_text(ID3DBlob* blob) {
 }
 
 Result<std::vector<std::uint8_t>> compile_hlsl(std::string_view source, const char* entry,
-                                               const char* target, bool lower_opt) {
+                                               const char* target) {
     const Compiler compiler;
     if (compiler.get() == nullptr) {
         return make_error(ErrorCode::PlatformFailure,
@@ -63,9 +62,9 @@ Result<std::vector<std::uint8_t>> compile_hlsl(std::string_view source, const ch
     }
     ID3DBlob* code = nullptr;
     ID3DBlob* errors = nullptr;
-    const UINT flags = lower_opt ? D3DCOMPILE_OPTIMIZATION_LEVEL1 : D3DCOMPILE_OPTIMIZATION_LEVEL3;
-    const HRESULT result = compiler.get()(source.data(), source.size(), nullptr, nullptr, nullptr,
-                                          entry, target, flags, 0, &code, &errors);
+    const HRESULT result =
+        compiler.get()(source.data(), source.size(), nullptr, nullptr, nullptr, entry, target,
+                       D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
     std::string details = blob_text(errors);
     if (errors != nullptr) {
         errors->Release();
@@ -83,23 +82,11 @@ Result<std::vector<std::uint8_t>> compile_hlsl(std::string_view source, const ch
     return bytecode;
 }
 
-std::uint32_t d3d12_device_removed_reason(void* native_device) noexcept {
-    if (native_device == nullptr) {
-        return 0U;
-    }
-    return static_cast<std::uint32_t>(
-        static_cast<ID3D12Device*>(native_device)->GetDeviceRemovedReason());
-}
-
 #else
 
 Result<std::vector<std::uint8_t>> compile_hlsl(std::string_view /*source*/, const char* /*entry*/,
-                                               const char* /*target*/, bool /*lower_opt*/) {
+                                               const char* /*target*/) {
     return make_error(ErrorCode::PlatformFailure, "HLSL compiles only on Windows");
-}
-
-std::uint32_t d3d12_device_removed_reason(void* /*native_device*/) noexcept {
-    return 0U;
 }
 
 #endif
