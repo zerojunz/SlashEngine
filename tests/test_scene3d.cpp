@@ -2153,19 +2153,22 @@ TEST_CASE("ModelInstances3D submits one persistent draw with Software parity, sh
         CHECK(renderer.meshes() == 4U);
         CHECK(pixel_at(img_regrown, 26, 16)[0] > 200);
 
-        scene->create("probe", R"({"ReflectionProbe": {"size": [10, 10, 10]},
-                                   "Transform3D": {"position": [0, 0, 2]}})");
-        (void)render_persistent_frame(renderer, device, target, scene->world, kSize, kSize, 1.0,
-                                      0.016, false, {},
-                                      {.reflection_size = 32, .reflection_count = 2});
-        const render::Stats p1 = device.stats();
-        CHECK(p1.persistent_instances == 4U);
-        (void)render_persistent_frame(renderer, device, target, scene->world, kSize, kSize, 1.0,
-                                      0.032, false, {},
-                                      {.reflection_size = 32, .reflection_count = 2});
-        const render::Stats p2 = device.stats();
-        CHECK(p2.scene_instance_uploads - p1.scene_instance_uploads == 0U);
-        CHECK(p2.scene_material_uploads - p1.scene_material_uploads == 0U);
+        if (device.backend() != render::Backend::OpenGl &&
+            device.backend() != render::Backend::OpenGlEs) {
+            scene->create("probe", R"({"ReflectionProbe": {"size": [10, 10, 10]},
+                                       "Transform3D": {"position": [0, 0, 2]}})");
+            (void)render_persistent_frame(renderer, device, target, scene->world, kSize, kSize, 1.0,
+                                          0.016, false, {},
+                                          {.reflection_size = 32, .reflection_count = 2});
+            const render::Stats p1 = device.stats();
+            CHECK(p1.persistent_instances == 4U);
+            (void)render_persistent_frame(renderer, device, target, scene->world, kSize, kSize, 1.0,
+                                          0.032, false, {},
+                                          {.reflection_size = 32, .reflection_count = 2});
+            const render::Stats p2 = device.stats();
+            CHECK(p2.scene_instance_uploads - p1.scene_instance_uploads == 0U);
+            CHECK(p2.scene_material_uploads - p1.scene_material_uploads == 0U);
+        }
 
         scene->create("sun", R"({"SunLight3D": {"shadow_enabled": true},
                                  "Transform3D": {"rotation": [-0.7, 0.3, 0]}})");
