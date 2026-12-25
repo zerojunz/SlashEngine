@@ -221,6 +221,7 @@ public:
         }
     }
 
+    [[nodiscard]] bool pipeline_pass_disabled(const world::World& world, std::string_view pass);
     [[nodiscard]] Vec3 render_origin() const noexcept { return render_origin_; }
 
     [[nodiscard]] std::optional<Frame3D>
@@ -631,7 +632,10 @@ private:
     void add_decals(const world::World& world, const world::Tree3D& tree,
                     const std::function<world::Affine3D(entt::entity)>& global,
                     std::uint32_t cull_mask, float exposure, render::Decals3D& out);
-    void add_effects(const world::World& world, entt::entity camera, render::RenderMethod method,
+    std::shared_ptr<const PipelineFile>
+    load_pipeline(const world::World& world, entt::entity camera, bool record_problems = true);
+    void add_effects(const world::World& world, entt::entity camera,
+                     const std::shared_ptr<const PipelineFile>& file, render::RenderMethod method,
                      Frame3D& frame);
     void add_splats(const world::World& world, const world::Tree3D& tree,
                     const std::function<world::Affine3D(entt::entity)>& global,

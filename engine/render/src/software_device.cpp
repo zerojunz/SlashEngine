@@ -1454,10 +1454,9 @@ public:
                 sky_jitter = detail::taa_jitter(taa_history(frame_.target, size[0], size[1]).frames,
                                                 size[0], size[1]);
             }
-            draw_sky(scene, {.bytes = nullptr, .hdr = &world}, sky_jitter);
             if (!mesh_draws_.empty() || !cluster_jobs_.empty() || !scene.splats.clouds.empty()) {
                 depth = draw_meshes(scene, {.bytes = nullptr, .hdr = &world},
-                                    fsr2_state != nullptr ? &fsr2_camera : nullptr);
+                                    fsr2_state != nullptr ? &fsr2_camera : nullptr, &sky_jitter);
             } else {
                 forget(hzb_histories_, frame_.target);
                 if (detail::uses_taa(scene)) {
@@ -1468,9 +1467,13 @@ public:
                     }
                 }
                 const std::vector<float> cleared(std::size_t{size[0]} * size[1], 0.0F);
+                run_effects(scene, {.bytes = nullptr, .hdr = &world}, EffectCallback::PreOpaque,
+                            cleared, {});
+                run_effects(scene, {.bytes = nullptr, .hdr = &world}, EffectCallback::PostOpaque,
+                            cleared, {});
+                draw_sky(scene, {.bytes = nullptr, .hdr = &world}, sky_jitter);
                 for (const EffectCallback point :
-                     {EffectCallback::PreOpaque, EffectCallback::PostOpaque,
-                      EffectCallback::PostSky, EffectCallback::PreTransparent,
+                     {EffectCallback::PostSky, EffectCallback::PreTransparent,
                       EffectCallback::PostTransparent}) {
                     run_effects(scene, {.bytes = nullptr, .hdr = &world}, point, cleared, {});
                 }
@@ -1481,6 +1484,8 @@ public:
                 world = upscale_fsr2(scene, *fsr2_state, fsr2_camera, world, depth, velocity,
                                      target.width, target.height);
             }
+            run_effects(scene, {.bytes = nullptr, .hdr = &world}, EffectCallback::PostUpscale, {},
+                        {});
             if (detail::uses_dof(scene.post)) {
                 world =
                     depth_of_field(scene, world, depth,
@@ -1491,6 +1496,7 @@ public:
                                     fsr2 ? detail::PostSize{size[0], size[1]} : detail::PostSize{});
             }
             forward_post(scene.post, world, target);
+            run_tonemap_effects(scene, target);
         } else if (frame_.scene && detail::post_processes(frame_.scene->post)) {
             Image world = target;
             draw_sky(*frame_.scene, {.bytes = &world, .hdr = nullptr});
@@ -2715,6 +2721,7 @@ private:
                 }
             }
         }
+        const bool has_depth = detail::effect_point_has_depth(point);
         for (const CompositorEffect3D* effect : effects) {
             SoftwareShader* shader = find_shader(effect->shader);
             if (shader == nullptr) {
@@ -2723,9 +2730,10 @@ private:
             for (std::size_t at = 0; at < pixels; ++at) {
                 screen[at] = target.load(at);
             }
-            const bool read_normals = effect->normal_roughness && !normal_roughness.empty();
+            const bool read_normals =
+                has_depth && effect->normal_roughness && !normal_roughness.empty();
             const CompositorUniforms uniforms = detail::compositor_uniforms(
-                scene, *effect, target.width(), target.height(), read_normals);
+                scene, *effect, target.width(), target.height(), read_normals, has_depth);
             std::array<Bound, kCompositorTextures> params;
             for (std::size_t slot = 0; slot < params.size(); ++slot) {
                 params.at(slot) = bound(effect->textures.at(slot), false);
@@ -2735,7 +2743,7 @@ private:
                 {.width = target.width(),
                  .height = target.height(),
                  .color = screen,
-                 .depth = depth,
+                 .depth = has_depth ? depth : std::span<const float>{},
                  .normal_roughness = read_normals
                                          ? std::span<const std::array<float, 4>>(normal_roughness)
                                          : std::span<const std::array<float, 4>>()},
@@ -2749,8 +2757,59 @@ private:
         }
     }
 
+    void run_tonemap_effects(const Scene3D& scene, Image& target) {
+        const std::vector<const CompositorEffect3D*> effects =
+            detail::effects_at(scene, EffectCallback::PostTonemap);
+        if (effects.empty()) {
+            return;
+        }
+        const std::size_t pixels = std::size_t{target.width} * target.height;
+        std::vector<std::array<float, 4>> screen(pixels);
+        std::vector<std::array<float, 4>> out(pixels);
+        for (const CompositorEffect3D* effect : effects) {
+            SoftwareShader* shader = find_shader(effect->shader);
+            if (shader == nullptr) {
+                continue;
+            }
+            for (std::size_t at = 0; at < pixels; ++at) {
+                const std::size_t off = at * 4;
+                for (std::size_t c = 0; c < 4; ++c) {
+                    screen[at].at(c) = static_cast<float>(target.pixels[off + c]) / 255.0F;
+                }
+            }
+            const CompositorUniforms uniforms = detail::compositor_uniforms(
+                scene, *effect, target.width, target.height, false, false);
+            std::array<Bound, kCompositorTextures> params;
+            for (std::size_t slot = 0; slot < params.size(); ++slot) {
+                params.at(slot) = bound(effect->textures.at(slot), false);
+            }
+            detail::run_compositor(
+                shader->fragment, uniforms,
+                {.width = target.width,
+                 .height = target.height,
+                 .color = screen,
+                 .depth = {},
+                 .normal_roughness = {}},
+                [&](std::uint32_t slot, float u, float v) {
+                    return params.at(std::min<std::size_t>(slot, params.size() - 1)).sample(u, v);
+                },
+                out);
+            for (std::size_t at = 0; at < pixels; ++at) {
+                const std::size_t off = at * 4;
+                for (std::size_t c = 0; c < 4; ++c) {
+                    target.pixels[off + c] = static_cast<std::uint8_t>(
+                        std::lround(std::clamp(out[at].at(c), 0.0F, 1.0F) * 255.0F));
+                }
+            }
+        }
+    }
+
     std::vector<float> draw_meshes(const Scene3D& scene, const WorldTarget& target,
-                                   const Fsr2Camera* fsr2 = nullptr) {
+                                   const Fsr2Camera* fsr2 = nullptr,
+                                   const std::array<float, 2>* sky_jitter = nullptr) {
+        const bool deferred_sky = sky_jitter != nullptr;
+        std::array<std::uint32_t, 3> fog_size{};
+        bool has_fog_sky = false;
         const bool clustered = scene.method == RenderMethod::ForwardPlus;
         if (clustered) {
             decal_atlas_.update(scene);
@@ -2969,18 +3028,23 @@ private:
             detail::set_volumetric_fog(*lights, scene, size);
             maps.fog = fog.fog;
             if (detail::sky_draws(scene)) {
-                const auto w = static_cast<float>(target.width());
-                const auto h = static_cast<float>(target.height());
-                for (std::uint32_t y = 0; y < target.height(); ++y) {
-                    for (std::uint32_t x = 0; x < target.width(); ++x) {
-                        const std::size_t at = (std::size_t{y} * target.width()) + x;
-                        const Float4 sky = target.load(at);
-                        const detail::Float3 seen =
-                            detail::fog_sky(fog.fog, size, lights->volumetric_fog,
-                                            {(static_cast<float>(x) + 0.5F) / w,
-                                             (static_cast<float>(y) + 0.5F) / h},
-                                            {sky[0], sky[1], sky[2]});
-                        target.store(at, {seen[0], seen[1], seen[2], sky[3]});
+                if (deferred_sky) {
+                    fog_size = size;
+                    has_fog_sky = true;
+                } else {
+                    const auto w = static_cast<float>(target.width());
+                    const auto h = static_cast<float>(target.height());
+                    for (std::uint32_t y = 0; y < target.height(); ++y) {
+                        for (std::uint32_t x = 0; x < target.width(); ++x) {
+                            const std::size_t at = (std::size_t{y} * target.width()) + x;
+                            const Float4 sky = target.load(at);
+                            const detail::Float3 seen =
+                                detail::fog_sky(fog.fog, size, lights->volumetric_fog,
+                                                {(static_cast<float>(x) + 0.5F) / w,
+                                                 (static_cast<float>(y) + 0.5F) / h},
+                                                {sky[0], sky[1], sky[2]});
+                            target.store(at, {seen[0], seen[1], seen[2], sky[3]});
+                        }
                     }
                 }
             }
@@ -3344,6 +3408,42 @@ private:
             hzb_hist->origin_revision = scene.hzb_origin_revision;
             hzb_hist->primed = true;
         };
+        const auto draw_background_sky = [&](std::span<const float> buffer) {
+            if (!deferred_sky || !detail::sky_draws(scene)) {
+                return;
+            }
+            const detail::SkyUniforms uniforms =
+                detail::sky_uniforms(scene, target.width(), target.height(), *sky_jitter);
+            const Texture* texture = nullptr;
+            if (const TextureId id = detail::sky_texture(scene.sky); id != TextureId::None) {
+                texture = find(id);
+            }
+            const auto wf = static_cast<float>(target.width());
+            const auto hf = static_cast<float>(target.height());
+            for (std::uint32_t y = 0; y < target.height(); ++y) {
+                for (std::uint32_t x = 0; x < target.width(); ++x) {
+                    const std::size_t at = (std::size_t{y} * target.width()) + x;
+                    if (buffer[at] != 0.0F) {
+                        continue;
+                    }
+                    const float px = static_cast<float>(x) + 0.5F;
+                    const float py = static_cast<float>(y) + 0.5F;
+                    const detail::SkyRay ray = detail::sky_ray(uniforms, px, py);
+                    const Float4 texel = texture == nullptr
+                                             ? Float4{1.0F, 1.0F, 1.0F, 1.0F}
+                                             : sample_image(texture->image(), texture->desc.filter,
+                                                            true, ray.coords[0], ray.coords[1]);
+                    target.store(at, detail::shade_sky(uniforms, ray, texel, px, py));
+                    if (has_fog_sky) {
+                        const Float4 sky = target.load(at);
+                        const detail::Float3 fogged =
+                            detail::fog_sky(maps.fog, fog_size, lights->volumetric_fog,
+                                            {px / wf, py / hf}, {sky[0], sky[1], sky[2]});
+                        target.store(at, {fogged[0], fogged[1], fogged[2], sky[3]});
+                    }
+                }
+            }
+        };
         const auto effects_at = [&](EffectCallback point, std::span<const float> buffer) {
             run_effects(scene, target, point, buffer, normals.values);
         };
@@ -3353,7 +3453,13 @@ private:
             const bool effect = with_effects && effects;
             const bool need_hzb_split = update_hzb && hzb_hist != nullptr;
             if (!subsurface && !splats && !effect && !blending && !need_hzb_split) {
-                draw_all(buffer, false, shade_color);
+                if (deferred_sky && detail::sky_draws(scene)) {
+                    draw_some(buffer, true, false, shade_color);
+                    draw_background_sky(buffer);
+                    draw_some(buffer, false, true, shade_color);
+                } else {
+                    draw_all(buffer, false, shade_color);
+                }
                 return;
             }
             if (effect) {
@@ -3382,6 +3488,9 @@ private:
             }
             if (effect) {
                 effects_at(EffectCallback::PostOpaque, buffer);
+            }
+            draw_background_sky(buffer);
+            if (effect) {
                 effects_at(EffectCallback::PostSky, buffer);
                 effects_at(EffectCallback::PreTransparent, buffer);
             }

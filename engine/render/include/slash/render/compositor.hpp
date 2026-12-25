@@ -17,9 +17,11 @@ enum class EffectCallback : std::uint8_t {
     PostOpaque,
     PostSky,
     PreTransparent,
-    PostTransparent
+    PostTransparent,
+    PostUpscale,
+    PostTonemap
 };
-inline constexpr std::size_t kEffectCallbacks = 5;
+inline constexpr std::size_t kEffectCallbacks = 7;
 
 inline constexpr std::uint32_t kCompositorTextures = 4;
 inline constexpr std::size_t kMaxCompositorEffects = 16;

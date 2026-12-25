@@ -3341,6 +3341,12 @@ public:
                 SDL_CancelGPUCommandBuffer(commands);
                 return ready.error();
             }
+            if (!effects_at(*frame.scene, EffectCallback::PostTonemap).empty()) {
+                if (auto ready = prepare_forward_ldr(format, width, height); !ready) {
+                    SDL_CancelGPUCommandBuffer(commands);
+                    return ready.error();
+                }
+            }
             if (uses_dof(frame.scene->post) || uses_fsr2(*frame.scene) ||
                 uses_motion_blur(*frame.scene) || uses_effects(*frame.scene)) {
                 if (auto depth = depth_target(scene_width, scene_height); !depth) {
@@ -7430,7 +7436,10 @@ private:
                 run_cluster_cull_pass2(commands, *hzb, depth_, camera.view_projection);
             }
             SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &color, 1, &depth);
-            if (sky_draws(scene)) {
+            const auto draw_sky_pass = [&](SDL_GPURenderPass* to) {
+                if (!sky_draws(scene)) {
+                    return;
+                }
                 const SDL_GPUTextureFormat format = world_format(scene, frame_format_);
                 const SkyUniforms sky = sky_uniforms(
                     scene, scene_width_, scene_height_,
@@ -7438,24 +7447,43 @@ private:
                 SDL_PushGPUFragmentUniformData(commands, 0, &sky,
                                                static_cast<std::uint32_t>(sizeof(sky)));
                 const SDL_GPUTextureSamplerBinding texture = binding(sky_texture(scene.sky), true);
-                SDL_BindGPUGraphicsPipeline(pass, sky_pipeline(format, sky_variant(sky)));
-                SDL_BindGPUFragmentSamplers(pass, 0, &texture, 1);
-                SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+                SDL_BindGPUGraphicsPipeline(to, sky_pipeline(format, sky_variant(sky)));
+                SDL_BindGPUFragmentSamplers(to, 0, &texture, 1);
+                SDL_DrawGPUPrimitives(to, 3, 1, 0, 0);
                 if (fog != nullptr) {
                     const FogSkyUniforms seen = fog_sky_uniforms(*lights);
                     SDL_PushGPUFragmentUniformData(commands, 0, &seen,
                                                    static_cast<std::uint32_t>(sizeof(seen)));
-                    SDL_BindGPUGraphicsPipeline(pass, fog_sky_pipeline(format));
-                    SDL_BindGPUFragmentStorageBuffers(pass, 0, &fog->fog, 1);
-                    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+                    SDL_BindGPUGraphicsPipeline(to, fog_sky_pipeline(format));
+                    SDL_BindGPUFragmentStorageBuffers(to, 0, &fog->fog, 1);
+                    SDL_DrawGPUPrimitives(to, 3, 1, 0, 0);
                 }
+            };
+            const bool forward_sky = scene.method == RenderMethod::ForwardPlus && sky_draws(scene);
+            if (!forward_sky) {
+                draw_sky_pass(pass);
             }
+            SDL_GPUDepthStencilTargetInfo kept = depth;
+            kept.load_op = SDL_GPU_LOADOP_LOAD;
+            kept.store_op = SDL_GPU_STOREOP_STORE;
+            kept.cycle = false;
             if (plan == nullptr) {
+                if (forward_sky && !effect) {
+                    draw_sky_pass(pass);
+                }
                 SDL_EndGPURenderPass(pass);
                 if (effect) {
+                    draw_effects(commands, scene, EffectCallback::PreOpaque);
+                    draw_effects(commands, scene, EffectCallback::PostOpaque);
+                    if (forward_sky) {
+                        color.load_op = SDL_GPU_LOADOP_LOAD;
+                        color.cycle = false;
+                        pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
+                        draw_sky_pass(pass);
+                        SDL_EndGPURenderPass(pass);
+                    }
                     for (const EffectCallback point :
-                         {EffectCallback::PreOpaque, EffectCallback::PostOpaque,
-                          EffectCallback::PostSky, EffectCallback::PreTransparent,
+                         {EffectCallback::PostSky, EffectCallback::PreTransparent,
                           EffectCallback::PostTransparent}) {
                         draw_effects(commands, scene, point);
                     }
@@ -7464,14 +7492,17 @@ private:
             }
             bind_storage(pass);
             if (!subsurface && !effect && !blending && !need_hzb_split) {
-                draw_batches(pass, Draws::All);
+                if (forward_sky) {
+                    draw_batches(pass, Draws::Opaque);
+                    draw_sky_pass(pass);
+                    bind_storage(pass);
+                    draw_batches(pass, Draws::Blended);
+                } else {
+                    draw_batches(pass, Draws::All);
+                }
                 SDL_EndGPURenderPass(pass);
                 return;
             }
-            SDL_GPUDepthStencilTargetInfo kept = depth;
-            kept.load_op = SDL_GPU_LOADOP_LOAD;
-            kept.store_op = SDL_GPU_STOREOP_STORE;
-            kept.cycle = false;
             if (effect && !effects_at(scene, EffectCallback::PreOpaque).empty()) {
                 SDL_EndGPURenderPass(pass);
                 draw_effects(commands, scene, EffectCallback::PreOpaque);
@@ -7513,17 +7544,38 @@ private:
                 });
             }
             if (effect) {
-                for (const EffectCallback point :
-                     {EffectCallback::PostOpaque, EffectCallback::PostSky,
-                      EffectCallback::PreTransparent}) {
-                    draw_effects(commands, scene, point);
-                }
+                draw_effects(commands, scene, EffectCallback::PostOpaque);
             }
             color.load_op = SDL_GPU_LOADOP_LOAD;
             color.cycle = false;
             kept.store_op = effect ? SDL_GPU_STOREOP_STORE : depth_store;
-            pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
-            bind_storage(pass);
+            const bool post_sky_effects =
+                effect && (!effects_at(scene, EffectCallback::PostSky).empty() ||
+                           !effects_at(scene, EffectCallback::PreTransparent).empty());
+            if (forward_sky) {
+                if (post_sky_effects) {
+                    SDL_GPUDepthStencilTargetInfo sky_depth = kept;
+                    sky_depth.store_op = SDL_GPU_STOREOP_STORE;
+                    pass = SDL_BeginGPURenderPass(commands, &color, 1, &sky_depth);
+                    draw_sky_pass(pass);
+                    SDL_EndGPURenderPass(pass);
+                    draw_effects(commands, scene, EffectCallback::PostSky);
+                    draw_effects(commands, scene, EffectCallback::PreTransparent);
+                    pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
+                    bind_storage(pass);
+                } else {
+                    pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
+                    draw_sky_pass(pass);
+                    bind_storage(pass);
+                }
+            } else {
+                if (effect) {
+                    draw_effects(commands, scene, EffectCallback::PostSky);
+                    draw_effects(commands, scene, EffectCallback::PreTransparent);
+                }
+                pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
+                bind_storage(pass);
+            }
             draw_batches(pass, Draws::Blended);
             SDL_EndGPURenderPass(pass);
             if (effect) {
@@ -7941,6 +7993,35 @@ private:
         return {};
     }
 
+    Result<void> prepare_forward_ldr(SDL_GPUTextureFormat format, std::uint32_t width,
+                                     std::uint32_t height) {
+        if (forward_targets_.ldr != nullptr && forward_targets_.ldr_format == format &&
+            forward_targets_.ldr_width == width && forward_targets_.ldr_height == height) {
+            return {};
+        }
+        if (forward_targets_.ldr != nullptr) {
+            pending_release_.push_back(std::exchange(forward_targets_.ldr, nullptr));
+        }
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = format;
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        info.width = width;
+        info.height = height;
+        info.layer_count_or_depth = 1;
+        info.num_levels = 1;
+        SDL_GPUTexture* texture = SDL_CreateGPUTexture(device_, &info);
+        if (texture == nullptr) {
+            return sdl_error("creating a " + std::to_string(width) + "x" + std::to_string(height) +
+                             " texture for post-tonemap compositor effects failed");
+        }
+        forward_targets_.ldr = texture;
+        forward_targets_.ldr_format = format;
+        forward_targets_.ldr_width = width;
+        forward_targets_.ldr_height = height;
+        return {};
+    }
+
     void release_forward_targets() {
         const auto release = [this](SDL_GPUTexture*& texture) {
             if (texture != nullptr) {
@@ -7948,6 +8029,9 @@ private:
             }
         };
         release(forward_targets_.world);
+        release(forward_targets_.ldr);
+        forward_targets_.ldr_width = 0;
+        forward_targets_.ldr_height = 0;
         transient_pool_.clear(
             [this](SDL_GPUTexture* texture) { pending_release_.push_back(texture); });
         for (SDL_GPUTexture*& texture : forward_targets_.luminance) {
@@ -8797,11 +8881,25 @@ private:
         if (effects.empty()) {
             return;
         }
-        const SDL_GPUTextureFormat format = world_format(scene, frame_format_);
+        const bool post_upscale = point == EffectCallback::PostUpscale;
+        const bool post_tonemap = point == EffectCallback::PostTonemap;
+        const bool display_size = post_upscale || post_tonemap;
+        const std::uint32_t width = display_size ? frame_width_ : scene_width_;
+        const std::uint32_t height = display_size ? frame_height_ : scene_height_;
+        const SDL_GPUTextureFormat format =
+            post_tonemap ? frame_format_ : world_format(scene, frame_format_);
+        SDL_GPUTexture* target = world_texture(scene);
+        if (post_tonemap) {
+            target = forward_targets_.ldr;
+        } else if (post_upscale) {
+            target = forward_targets_.world;
+        }
+        if (target == nullptr) {
+            return;
+        }
         detail::FrameGraph graph;
-        const detail::GraphShape shape =
-            color_shape(format, {.width = scene_width_, .height = scene_height_},
-                        SDL_GPUTextureFormatTexelBlockSize(format));
+        const detail::GraphShape shape = color_shape(format, {.width = width, .height = height},
+                                                     SDL_GPUTextureFormatTexelBlockSize(format));
         const GraphResource world = graph.import("world");
         std::vector<GraphResource> screens;
         screens.reserve(effects.size());
@@ -8809,10 +8907,11 @@ private:
             screens.push_back(graph.transient("effect screen", shape));
         }
         std::vector<SDL_GPUTexture*> bound(graph.resource_count(), nullptr);
-        bound.at(world) = world_texture(scene);
-        const bool normals = prepass_.normals != nullptr && prepass_.width == scene_width_ &&
-                             prepass_.height == scene_height_ && !mesh_draws_.empty() &&
-                             effects_need_normals(scene);
+        bound.at(world) = target;
+        const bool has_depth = effect_point_has_depth(point);
+        const bool normals = has_depth && prepass_.normals != nullptr &&
+                             prepass_.width == scene_width_ && prepass_.height == scene_height_ &&
+                             !mesh_draws_.empty() && effects_need_normals(scene);
         SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         for (std::size_t i = 0; i < effects.size(); ++i) {
             const CompositorEffect3D& effect = *effects[i];
@@ -8821,7 +8920,7 @@ private:
                             .kind = GraphPassKind::Copy,
                             .reads = {world},
                             .writes = {screen}},
-                           [&, screen](const detail::GraphContext&) {
+                           [&, screen, width, height](const detail::GraphContext&) {
                                SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
                                const SDL_GPUTextureLocation from{.texture = bound.at(world),
                                                                  .mip_level = 0,
@@ -8835,8 +8934,8 @@ private:
                                                                .x = 0,
                                                                .y = 0,
                                                                .z = 0};
-                               SDL_CopyGPUTextureToTexture(copy, &from, &to, scene_width_,
-                                                           scene_height_, 1, false);
+                               SDL_CopyGPUTextureToTexture(copy, &from, &to, width, height, 1,
+                                                           false);
                                SDL_EndGPUCopyPass(copy);
                            });
             graph.add_pass(
@@ -8844,7 +8943,7 @@ private:
                  .kind = GraphPassKind::Render,
                  .reads = {screen},
                  .writes = {world}},
-                [&, screen](const detail::GraphContext&) {
+                [&, screen, width, height, has_depth](const detail::GraphContext&) {
                     auto pipeline = effect_pipeline(effect.shader, format);
                     if (!pipeline) {
                         log::warn("a compositor effect's pipeline couldn't be made",
@@ -8859,8 +8958,8 @@ private:
                         SDL_BeginGPURenderPass(commands, &color, 1, nullptr);
                     SDL_BindGPUGraphicsPipeline(render, pipeline.value());
                     const CompositorUniforms uniforms =
-                        compositor_uniforms(scene, effect, scene_width_, scene_height_,
-                                            normals && effect.normal_roughness);
+                        compositor_uniforms(scene, effect, width, height,
+                                            normals && effect.normal_roughness, has_depth);
                     SDL_PushGPUFragmentUniformData(commands, 0, &uniforms,
                                                    static_cast<std::uint32_t>(sizeof(uniforms)));
                     std::array<SDL_GPUTextureSamplerBinding,
@@ -9878,6 +9977,9 @@ private:
             info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
             info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
             info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+            info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_EQUAL;
+            info.depth_stencil_state.enable_depth_test = true;
+            info.depth_stencil_state.enable_depth_write = false;
             info.target_info.color_target_descriptions = &color;
             info.target_info.num_color_targets = 1;
             info.target_info.has_depth_stencil_target = true;
@@ -10931,6 +11033,12 @@ private:
             color.store_op = SDL_GPU_STOREOP_STORE;
             SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &color, 1, nullptr));
         }
+        if (uses_effects(scene)) {
+            draw_effects(commands, scene, EffectCallback::PostUpscale);
+        }
+        const bool post_tonemap = !effects_at(scene, EffectCallback::PostTonemap).empty() &&
+                                  forward_targets_.ldr != nullptr;
+        SDL_GPUTexture* tonemap_target = post_tonemap ? forward_targets_.ldr : frame_texture_;
         SDL_GPUSampler* sampler = sampler_for({.filter = Filter::Linear, .repeat = false});
         SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         detail::FrameGraph graph;
@@ -10947,7 +11055,7 @@ private:
             return resource;
         };
         const GraphResource world = imported("world", forward_targets_.world);
-        const GraphResource frame = imported("frame", frame_texture_);
+        const GraphResource frame = imported("frame", tonemap_target);
         constexpr GraphResource kNoResource = std::numeric_limits<GraphResource>::max();
         const auto texture_of = [&](GraphResource resource) {
             return resource == kNoResource ? nullptr : bound.at(resource);
@@ -11154,8 +11262,8 @@ private:
                             .kind = GraphPassKind::Render,
                             .reads = std::move(reads),
                             .writes = {frame}},
-                           [&, uniforms](const detail::GraphContext&) {
-                               pass(frame_texture_, frame_format_, uniforms,
+                           [&, uniforms, tonemap_target](const detail::GraphContext&) {
+                               pass(tonemap_target, frame_format_, uniforms,
                                     texture_of(scene_world), post.glow, lut,
                                     texture_of(brightness));
                            });
@@ -11167,6 +11275,19 @@ private:
             std::swap(forward_targets_.brightness, forward_targets_.luminance.back());
             forward_targets_.measured = true;
             forward_targets_.version = post.auto_exposure_version;
+        }
+        if (post_tonemap) {
+            draw_effects(commands, scene, EffectCallback::PostTonemap);
+            SDL_GPUBlitInfo blit{};
+            blit.source.texture = forward_targets_.ldr;
+            blit.source.w = frame_width_;
+            blit.source.h = frame_height_;
+            blit.destination.texture = frame_texture_;
+            blit.destination.w = frame_width_;
+            blit.destination.h = frame_height_;
+            blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+            blit.filter = SDL_GPU_FILTER_NEAREST;
+            SDL_BlitGPUTexture(commands, &blit);
         }
     }
 
@@ -11232,6 +11353,9 @@ private:
         info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
         info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
         info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_EQUAL;
+        info.depth_stencil_state.enable_depth_test = true;
+        info.depth_stencil_state.enable_depth_write = false;
         info.target_info.color_target_descriptions = &color;
         info.target_info.num_color_targets = 1;
         info.target_info.has_depth_stencil_target = true;
@@ -12326,6 +12450,10 @@ private:
     PostTargets post_targets_;
     struct ForwardTargets {
         SDL_GPUTexture* world = nullptr;
+        SDL_GPUTexture* ldr = nullptr;
+        SDL_GPUTextureFormat ldr_format = kTextureFormat;
+        std::uint32_t ldr_width = 0;
+        std::uint32_t ldr_height = 0;
         std::vector<SDL_GPUTexture*> luminance;
         SDL_GPUTexture* brightness = nullptr;
         bool measured = false;

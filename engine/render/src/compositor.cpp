@@ -30,9 +30,15 @@ std::vector<const CompositorEffect3D*> effects_at(const Scene3D& scene, EffectCa
     return out;
 }
 
+bool effect_point_has_depth(EffectCallback point) {
+    return point != EffectCallback::PostUpscale && point != EffectCallback::PostTonemap;
+}
+
 bool effects_need_normals(const Scene3D& scene) {
     return uses_effects(scene) &&
-           std::ranges::any_of(scene.effects, &CompositorEffect3D::normal_roughness);
+           std::ranges::any_of(scene.effects, [](const CompositorEffect3D& effect) {
+               return effect.normal_roughness && effect_point_has_depth(effect.callback);
+           });
 }
 
 Result<void> check_effects(const Scene3D& scene, const std::function<bool(ShaderId)>& is_compositor,
@@ -70,7 +76,7 @@ Result<void> check_effects(const Scene3D& scene, const std::function<bool(Shader
 
 CompositorUniforms compositor_uniforms(const Scene3D& scene, const CompositorEffect3D& effect,
                                        std::uint32_t width, std::uint32_t height,
-                                       bool normal_roughness) {
+                                       bool normal_roughness, bool has_depth) {
     const auto to_floats = [](const std::array<double, 16>& m) {
         Mat4 out{};
         for (std::size_t i = 0; i < out.size(); ++i) {
@@ -87,7 +93,7 @@ CompositorUniforms compositor_uniforms(const Scene3D& scene, const CompositorEff
     const float w = static_cast<float>(std::max(width, 1U));
     const float h = static_cast<float>(std::max(height, 1U));
     out.screen = {1.0F / w, 1.0F / h, w, h};
-    out.options = {normal_roughness ? 1U : 0U, 0U, 0U, 0U};
+    out.options = {normal_roughness ? 1U : 0U, has_depth ? 1U : 0U, 0U, 0U};
     return out;
 }
 
@@ -116,7 +122,9 @@ void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
             return screen.color[at(x, y)];
         }
         if (binding == kDepthBinding) {
-            return {screen.depth.empty() ? 0.0F : screen.depth[at(x, y)], 0.0F, 0.0F, 1.0F};
+            return {uniforms.options[1] == 0U || screen.depth.empty() ? 0.0F
+                                                                      : screen.depth[at(x, y)],
+                    0.0F, 0.0F, 1.0F};
         }
         if (binding == kNormalBinding && !screen.normal_roughness.empty()) {
             return screen.normal_roughness[at(x, y)];

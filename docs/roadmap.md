@@ -1128,15 +1128,16 @@ launch rows and the after-launch features above.
 - Scriptable pipelines on that frame graph, in the style of Unity's SRP: a `.pipeline.json` file an
   agent edits that turns built-in passes on and off, reorders them and adds its own compute and
   fragment passes in the game's HLSL at named points, with C++ callbacks for what JSON can't say; no
-  scripting language (done: passes turned off over the environment's, fragment passes in the game's
-  HLSL at five named points reading the screen, depth and the prepass's normals, and C++ callbacks
-  by name; built-in passes keep their order). What remains: more pass names (shadows, sky,
-  probes, ray tracing, motion blur and scaling), and a `post_sky` that runs after the sky, which
-  draws before the meshes here; effect points after upscaling and after the tonemap; named and
-  sized textures, several outputs and history, with one effects graph per frame; mesh passes
-  filtered by layer, as Unity's RenderObjects; compute effects; effects in the compatibility
-  renderer and on OpenGL, fragment effects only, since those have no compute (the owner,
-  2026-12-17); and free reordering of built-in passes through one frame graph for the whole
+  scripting language (done: 19 built-in passes turned off over the environment's including
+  shadows, sky, probes, ray tracing, motion blur and scaling, fragment passes in the game's
+  HLSL at seven named points reading the screen, depth and the prepass's normals with `post_sky`
+  running after the sky in the clustered renderer, `post_upscale` running at display resolution in
+  linear HDR after upscaling and before tonemapping, `post_tonemap` running at display resolution
+  in LDR after tonemapping, and C++ callbacks by name; built-in passes keep their order). What
+  remains: named and sized textures, several outputs and history, with one effects graph per frame;
+  mesh passes filtered by layer, as Unity's RenderObjects; compute effects; effects in the
+  compatibility renderer and on OpenGL, fragment effects only, since those have no compute (the
+  owner, 2026-12-17); and free reordering of built-in passes through one frame graph for the whole
   frame, refusing orders that break a dependency (the owner, 2026-12-17)
 - Digital humans in the style of MetaHuman. Research note:
   [digital-humans.md](reference/digital-humans.md). Its parts are done (blend shapes, hair and eye
