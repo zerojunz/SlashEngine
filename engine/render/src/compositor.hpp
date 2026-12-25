@@ -18,6 +18,8 @@ namespace slash::render::detail {
 [[nodiscard]] std::vector<const CompositorEffect3D*> effects_at(const Scene3D& scene,
                                                                 EffectCallback point);
 
+[[nodiscard]] bool effect_point_has_depth(EffectCallback point);
+
 [[nodiscard]] bool effects_need_normals(const Scene3D& scene);
 
 [[nodiscard]] Result<void> check_effects(const Scene3D& scene,
@@ -27,7 +29,7 @@ namespace slash::render::detail {
 [[nodiscard]] CompositorUniforms compositor_uniforms(const Scene3D& scene,
                                                      const CompositorEffect3D& effect,
                                                      std::uint32_t width, std::uint32_t height,
-                                                     bool normal_roughness);
+                                                     bool normal_roughness, bool has_depth = true);
 
 struct CompositorScreen {
     std::uint32_t width = 0;

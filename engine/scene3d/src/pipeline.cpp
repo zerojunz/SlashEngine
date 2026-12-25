@@ -16,7 +16,8 @@ namespace slash::scene3d {
 namespace {
 
 constexpr std::array<std::string_view, render::kEffectCallbacks> kCallbackNames{
-    "pre_opaque", "post_opaque", "post_sky", "pre_transparent", "post_transparent"};
+    "pre_opaque",       "post_opaque",  "post_sky",    "pre_transparent",
+    "post_transparent", "post_upscale", "post_tonemap"};
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -62,7 +63,7 @@ constexpr std::string_view kSchema = R"({
         "properties": {
           "name": {"type": "string", "minLength": 1, "description": "The effect's name, unique in the file."},
           "enabled": {"type": "boolean", "description": "Whether it draws. Default true."},
-          "effect_callback_type": {"enum": ["pre_opaque", "post_opaque", "post_sky", "pre_transparent", "post_transparent"], "description": "Where in the frame it draws: pre_opaque before the opaque meshes and sky, post_opaque after the opaque meshes and before the sky, post_sky after the sky, pre_transparent before the blended meshes, post_transparent after the blended meshes, before TAA, FSR and post-processing. Default post_transparent."},
+          "effect_callback_type": {"enum": ["pre_opaque", "post_opaque", "post_sky", "pre_transparent", "post_transparent", "post_upscale", "post_tonemap"], "description": "Where in the frame it draws: pre_opaque before the opaque meshes and sky, post_opaque after the opaque meshes and before the sky, post_sky after the sky, pre_transparent before the blended meshes, post_transparent after the blended meshes and before TAA, FSR2/FSR3 and post-processing, post_upscale at the clustered renderer's output size in linear HDR after temporal upscaling and before depth of field, motion blur, glow and tonemapping (with no depth or normals), post_tonemap at the clustered renderer's output size in LDR after tonemapping and before 2D canvas drawing and spatial upscaling (with no depth or normals). Default post_transparent."},
           "material": {"type": "string", "pattern": "\\.material\\.json$", "description": "Project path of a material with \"shader_type\": \"compositor\"."},
           "material_params": {"type": "object", "description": "Values of the material's params by name, over its defaults."},
           "needs_normal_roughness": {"type": "boolean", "description": "Whether NORMAL_ROUGHNESS_TEXTURE reads the prepass's normals and roughness, which the frame then draws. Default false: it reads a normal facing the camera and a roughness of 1."},

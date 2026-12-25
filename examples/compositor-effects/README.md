@@ -28,9 +28,9 @@ crate's left edge, one in the sky's top left corner and one in the middle of the
 - `component.set` of the environment's `compositor` to `""` draws the plain frame: the edge shows
   the crate's brown, and the sky is one blue in the corner and the middle.
 - Naming [night.pipeline.json](night.pipeline.json) on the camera, whose `compositor` comes before
-  the environment's, grades the same frame deep blue with no outline (the edge is the crate's,
-  darkened) and a vignette strong enough to turn the corner black, through the grade material
-  with other `material_params`.
+  the environment's, grades the same frame deep blue after tonemapping (`post_tonemap`) with no
+  outline (the edge is the crate's, darkened) and a vignette strong enough to turn the corner black,
+  through the grade material with other `material_params`.
 
 - A compositor shader reads `SCREEN_TEXTURE` through `screen_texture()`, the depth through
   `depth_texture()` and, for an effect with `needs_normal_roughness`, the prepass's normals and
