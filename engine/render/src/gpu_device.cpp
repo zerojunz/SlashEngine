@@ -579,8 +579,9 @@ class GpuDevice final : public RenderDevice {
 public:
     using RenderDevice::draw;
 
-    GpuDevice(SDL_GPUDevice* device, SDL_Window* window, bool owns_video)
-        : device_(device), window_(window), owns_video_(owns_video), backend_(backend_of(device)),
+    GpuDevice(SDL_GPUDevice* device, SDL_Window* window, bool owns_video, bool debug_mode = false)
+        : device_(device), window_(window), owns_video_(owns_video), debug_mode_(debug_mode),
+          backend_(backend_of(device)),
           metalfx_(backend_ == Backend::Metal ? metalfx_support(device) : MetalFxSupport{}) {}
 
     GpuDevice(const GpuDevice&) = delete;
@@ -3917,21 +3918,6 @@ public:
                     SDL_GPUTransferBuffer* transfer =
                         acquire_cluster_feedback_transfer(total_bytes);
                     if (transfer != nullptr) {
-                        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
-                        for (const ClusterFeedbackEntry& entry : entries) {
-                            const SDL_GPUBufferRegion src{
-                                .buffer = cluster_scratch_.buffer,
-                                .offset = static_cast<std::uint32_t>(entry.src_word *
-                                                                     sizeof(std::uint32_t)),
-                                .size = static_cast<std::uint32_t>(entry.group_count *
-                                                                   sizeof(std::uint32_t))};
-                            const SDL_GPUTransferBufferLocation dst{
-                                .transfer_buffer = transfer,
-                                .offset = static_cast<std::uint32_t>(entry.dst_offset *
-                                                                     sizeof(std::uint32_t))};
-                            SDL_DownloadFromGPUBuffer(copy, &src, &dst);
-                        }
-                        SDL_EndGPUCopyPass(copy);
                         queued_feedback.transfer = transfer;
                         queued_feedback.capacity = std::max(total_bytes, queued_feedback_cap_);
                         queued_feedback.entries = std::move(entries);
@@ -3944,27 +3930,49 @@ public:
         if (shown) {
             presenting(false);
         }
-        bool submitted = false;
-        SDL_GPUFence* fence = nullptr;
-        if (queued_feedback.transfer != nullptr) {
-            fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
-            submitted = fence != nullptr;
-        } else {
-            submitted = SDL_SubmitGPUCommandBuffer(commands);
-        }
+        const bool submitted = SDL_SubmitGPUCommandBuffer(commands);
         if (shown) {
             presenting(true);
         }
         if (queued_feedback.transfer != nullptr) {
-            if (fence == nullptr) {
+            if (!submitted) {
                 recycle_cluster_feedback_transfer(queued_feedback.transfer,
                                                   queued_feedback.capacity);
-            } else if (sync_feedback) {
-                queued_feedback.fence = fence;
-                finish_cluster_feedback_slot(queued_feedback, true);
             } else {
-                queued_feedback.fence = fence;
-                pending_cluster_feedback_.push_back(std::move(queued_feedback));
+                if (debug_mode_) {
+                    const bool idle_ok = SDL_WaitForGPUIdle(device_);
+                    log::info("cluster frame idle", {{"ok", idle_ok ? "true" : "false"}});
+                }
+                SDL_GPUCommandBuffer* dl_commands = SDL_AcquireGPUCommandBuffer(device_);
+                SDL_GPUFence* fence = nullptr;
+                if (dl_commands != nullptr) {
+                    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(dl_commands);
+                    for (const ClusterFeedbackEntry& entry : queued_feedback.entries) {
+                        const SDL_GPUBufferRegion src{
+                            .buffer = cluster_scratch_.buffer,
+                            .offset =
+                                static_cast<std::uint32_t>(entry.src_word * sizeof(std::uint32_t)),
+                            .size = static_cast<std::uint32_t>(entry.group_count *
+                                                               sizeof(std::uint32_t))};
+                        const SDL_GPUTransferBufferLocation dst{
+                            .transfer_buffer = queued_feedback.transfer,
+                            .offset = static_cast<std::uint32_t>(entry.dst_offset *
+                                                                 sizeof(std::uint32_t))};
+                        SDL_DownloadFromGPUBuffer(copy, &src, &dst);
+                    }
+                    SDL_EndGPUCopyPass(copy);
+                    fence = SDL_SubmitGPUCommandBufferAndAcquireFence(dl_commands);
+                }
+                if (fence == nullptr) {
+                    recycle_cluster_feedback_transfer(queued_feedback.transfer,
+                                                      queued_feedback.capacity);
+                } else if (sync_feedback) {
+                    queued_feedback.fence = fence;
+                    finish_cluster_feedback_slot(queued_feedback, true);
+                } else {
+                    queued_feedback.fence = fence;
+                    pending_cluster_feedback_.push_back(std::move(queued_feedback));
+                }
             }
         }
         ++stats_.frames;
@@ -4536,11 +4544,12 @@ private:
                 return buffer;
             }
         }
+        const std::uint32_t alloc_bytes = std::max<std::uint32_t>(bytes, 256U);
         SDL_GPUTransferBufferCreateInfo info{};
         info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
-        info.size = bytes;
+        info.size = alloc_bytes;
         SDL_GPUTransferBuffer* buffer = SDL_CreateGPUTransferBuffer(device_, &info);
-        queued_feedback_cap_ = buffer != nullptr ? bytes : 0U;
+        queued_feedback_cap_ = buffer != nullptr ? alloc_bytes : 0U;
         return buffer;
     }
 
@@ -12183,6 +12192,7 @@ private:
     SDL_GPUDevice* device_;
     SDL_Window* window_;
     bool owns_video_;
+    bool debug_mode_;
     Backend backend_;
     std::array<SDL_GPUShader*, 4> shaders_{};
     std::vector<Pipeline> pipelines_;
@@ -12652,7 +12662,7 @@ Result<std::unique_ptr<RenderDevice>> create_gpu_device(const DeviceOptions& opt
         }
         return error;
     }
-    auto gpu = std::make_unique<GpuDevice>(device, options.window, owns_video);
+    auto gpu = std::make_unique<GpuDevice>(device, options.window, owns_video, options.debug);
     if (auto ready = gpu->init(); !ready) {
         return ready.error();
     }
