@@ -6137,7 +6137,7 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                     if (draw.mesh == render::MeshId::None) {
                         continue;
                     }
-                    if (draw.persistent != render::MeshInstanceId::None) {
+                    if (draw.cut.empty() && draw.persistent != render::MeshInstanceId::None) {
                         render::MeshInstanceDraw probe_draw{.ignore_previous = true};
                         probe_draw.lod = draw.lod;
                         if (const auto pit = persistent_draws_.find(draw.key);
