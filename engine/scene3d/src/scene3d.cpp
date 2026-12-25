@@ -1518,6 +1518,21 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
     const auto problem = [&](std::string message) {
         problems_.push_back({choice.entity, choice.at, std::move(message)});
     };
+    std::map<std::string, std::int32_t, std::less<>> named_index;
+    frame.scene.effect_textures.clear();
+    frame.scene.effect_textures.reserve(file->textures.size());
+    for (const PipelineTexture& tex : file->textures) {
+        const auto index = static_cast<std::int32_t>(frame.scene.effect_textures.size());
+        named_index.emplace(tex.name, index);
+        frame.scene.effect_textures.push_back({.name = tex.name,
+                                               .format = tex.format,
+                                               .size_space = tex.size_space,
+                                               .filter = tex.filter,
+                                               .scale = tex.scale,
+                                               .width = tex.width,
+                                               .height = tex.height,
+                                               .history = tex.history});
+    }
     for (const PipelineEffect& written : file->effects) {
         PipelineEffect effect = written;
         const std::string named = "effects/" + written.name + ": ";
@@ -1559,7 +1574,77 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         out.callback = effect.callback;
         out.constants = found.constants;
         out.normal_roughness = effect.needs_normal_roughness;
+        bool failed = false;
+        for (const auto& [param_name, tex_name] : effect.inputs) {
+            std::size_t matched_slot = render::kCompositorTextures;
+            for (std::size_t slot = 0; slot < render::kCompositorTextures; ++slot) {
+                if (found.textures.at(slot).name == param_name) {
+                    matched_slot = slot;
+                    break;
+                }
+            }
+            if (matched_slot == render::kCompositorTextures) {
+                std::string message = named;
+                message += '"';
+                message += effect.material;
+                message += "\" has no texture param \"";
+                message += param_name;
+                message += '"';
+                problem(std::move(message));
+                failed = true;
+                continue;
+            }
+            const auto found_tex = named_index.find(tex_name);
+            if (found_tex == named_index.end()) {
+                std::string message = named;
+                message += "inputs/";
+                message += param_name;
+                message += ": unknown pipeline texture \"";
+                message += tex_name;
+                message += '"';
+                problem(std::move(message));
+                failed = true;
+                continue;
+            }
+            out.named_textures.at(matched_slot) = found_tex->second;
+        }
+        if (effect.outputs.empty()) {
+            out.output_count = 1;
+            out.outputs.at(0) = render::kCompositorOutputScreen;
+        } else if (effect.outputs.size() > render::kMaxCompositorOutputs) {
+            problem(named + "supports at most " + std::to_string(render::kMaxCompositorOutputs) +
+                    " outputs");
+            failed = true;
+        } else {
+            out.output_count = static_cast<std::uint32_t>(effect.outputs.size());
+            for (std::size_t o = 0; o < effect.outputs.size(); ++o) {
+                const std::string& target_name = effect.outputs[o];
+                if (target_name == "screen") {
+                    out.outputs.at(o) = render::kCompositorOutputScreen;
+                    continue;
+                }
+                const auto found_tex = named_index.find(target_name);
+                if (found_tex == named_index.end()) {
+                    std::string message = named;
+                    message += "outputs/";
+                    message += std::to_string(o);
+                    message += ": unknown pipeline texture \"";
+                    message += target_name;
+                    message += '"';
+                    problem(std::move(message));
+                    failed = true;
+                    continue;
+                }
+                out.outputs.at(o) = found_tex->second;
+            }
+        }
+        if (failed) {
+            continue;
+        }
         for (std::size_t slot = 0; slot < render::kCompositorTextures; ++slot) {
+            if (out.named_textures.at(slot) >= 0) {
+                continue;
+            }
             const OverrideMaterial::Texture& texture = found.textures.at(slot);
             if (texture.path.empty()) {
                 continue;

@@ -1555,7 +1555,8 @@ public:
                                  .motion_vertex = nullptr,
                                  .shadow_vertex = nullptr,
                                  .shadow = nullptr,
-                                 .effect_pipelines = {}};
+                                 .effect_pipelines = {},
+                                 .compositor_outputs = shader.compositor_outputs};
             return id;
         }
         auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 2);
@@ -2908,10 +2909,12 @@ public:
             }
             if (auto checked = check_effects(
                     *frame.scene,
-                    [&](ShaderId id) {
+                    [&](ShaderId id) -> std::uint8_t {
                         const auto found = game_shaders_.find(id);
-                        return found != game_shaders_.end() && !found->second.retired &&
-                               found->second.type == ShaderType::Compositor;
+                        return (found != game_shaders_.end() && !found->second.retired &&
+                                found->second.type == ShaderType::Compositor)
+                                   ? found->second.compositor_outputs
+                                   : std::uint8_t{0};
                     },
                     [&](TextureId id) { return usable(id); });
                 !checked) {
@@ -4308,6 +4311,7 @@ private:
         SDL_GPUShader* shadow = nullptr;
         std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> effect_pipelines;
         std::string hash{}; // NOLINT(readability-redundant-member-init): shader_hash, in keys
+        std::uint8_t compositor_outputs = 1;
         bool retired = false;
     };
 

@@ -7,10 +7,41 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <set>
 #include <span>
 #include <string>
 
 namespace slash::render::detail {
+
+namespace {
+
+constexpr std::uint32_t kMaxCompositorFixedDimension = 8192;
+constexpr float kScaleEpsilon = 1e-6F;
+
+struct OutputExtent {
+    bool fixed = false;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    CompositorSizeSpace size_space = CompositorSizeSpace::Scene;
+    float scale = 1.0F;
+};
+
+OutputExtent output_extent(const Scene3D& scene, const CompositorEffect3D& effect,
+                           std::int32_t target) {
+    if (target == kCompositorOutputScreen) {
+        return {.fixed = false,
+                .size_space = effect_point_has_depth(effect.callback) ? CompositorSizeSpace::Scene
+                                                                      : CompositorSizeSpace::Output,
+                .scale = 1.0F};
+    }
+    const CompositorTextureDesc& desc = scene.effect_textures.at(static_cast<std::size_t>(target));
+    if (desc.width > 0 && desc.height > 0) {
+        return {.fixed = true, .width = desc.width, .height = desc.height};
+    }
+    return {.fixed = false, .size_space = desc.size_space, .scale = desc.scale};
+}
+
+}
 
 bool uses_effects(const Scene3D& scene) {
     return scene.method == RenderMethod::ForwardPlus && !scene.capture && !scene.path_trace &&
@@ -41,16 +72,161 @@ bool effects_need_normals(const Scene3D& scene) {
            });
 }
 
-Result<void> check_effects(const Scene3D& scene, const std::function<bool(ShaderId)>& is_compositor,
+std::array<std::uint32_t, 2> compositor_texture_size(const CompositorTextureDesc& desc,
+                                                     std::uint32_t scene_width,
+                                                     std::uint32_t scene_height,
+                                                     std::uint32_t output_width,
+                                                     std::uint32_t output_height) {
+    if (desc.width > 0 && desc.height > 0) {
+        return {desc.width, desc.height};
+    }
+    const std::uint32_t base_w =
+        desc.size_space == CompositorSizeSpace::Output ? output_width : scene_width;
+    const std::uint32_t base_h =
+        desc.size_space == CompositorSizeSpace::Output ? output_height : scene_height;
+    const auto scaled = [&](std::uint32_t base) {
+        const long rounded = std::lround(static_cast<double>(base) * desc.scale);
+        return static_cast<std::uint32_t>(std::max<long>(rounded, 1));
+    };
+    return {scaled(base_w), scaled(base_h)};
+}
+
+std::uint32_t compositor_format_bytes(CompositorTextureFormat format) {
+    switch (format) {
+    case CompositorTextureFormat::Rgba16f:
+        return 8;
+    case CompositorTextureFormat::Rgba8:
+    case CompositorTextureFormat::Rg16f:
+        return 4;
+    case CompositorTextureFormat::R16f:
+        return 2;
+    case CompositorTextureFormat::R8:
+        return 1;
+    }
+    return 8;
+}
+
+bool compositor_output_compatible(const Scene3D& scene, const CompositorEffect3D& effect,
+                                  std::int32_t a, std::int32_t b) {
+    const OutputExtent ea = output_extent(scene, effect, a);
+    const OutputExtent eb = output_extent(scene, effect, b);
+    if (ea.fixed != eb.fixed) {
+        return false;
+    }
+    if (ea.fixed) {
+        return ea.width == eb.width && ea.height == eb.height;
+    }
+    return ea.size_space == eb.size_space && std::abs(ea.scale - eb.scale) <= kScaleEpsilon;
+}
+
+std::array<float, 4> quantize_compositor_texel(std::array<float, 4> value,
+                                               CompositorTextureFormat format) {
+    const auto half = [](float v) { return half_to_float(float_to_half(v)); };
+    const auto unorm8 = [](float v) {
+        return static_cast<float>(std::lround(std::clamp(v, 0.0F, 1.0F) * 255.0F)) / 255.0F;
+    };
+    switch (format) {
+    case CompositorTextureFormat::Rgba16f:
+        return {half(value[0]), half(value[1]), half(value[2]), half(value[3])};
+    case CompositorTextureFormat::Rgba8:
+        return {unorm8(value[0]), unorm8(value[1]), unorm8(value[2]), unorm8(value[3])};
+    case CompositorTextureFormat::Rg16f:
+        return {half(value[0]), half(value[1]), 0.0F, 1.0F};
+    case CompositorTextureFormat::R16f:
+        return {half(value[0]), 0.0F, 0.0F, 1.0F};
+    case CompositorTextureFormat::R8:
+        return {unorm8(value[0]), 0.0F, 0.0F, 1.0F};
+    }
+    return value;
+}
+
+std::array<float, 4> sample_compositor_buffer(std::span<const std::array<float, 4>> texels,
+                                              std::uint32_t width, std::uint32_t height,
+                                              CompositorFilter filter, float u, float v) {
+    if (width == 0 || height == 0 || texels.empty()) {
+        return {0.0F, 0.0F, 0.0F, 0.0F};
+    }
+    const auto w = static_cast<std::int32_t>(width);
+    const auto h = static_cast<std::int32_t>(height);
+    const auto fetch = [&](std::int32_t x, std::int32_t y) {
+        const auto cx = static_cast<std::size_t>(std::clamp(x, 0, w - 1));
+        const auto cy = static_cast<std::size_t>(std::clamp(y, 0, h - 1));
+        return texels[(cy * width) + cx];
+    };
+    if (filter == CompositorFilter::Nearest) {
+        const auto x = static_cast<std::int32_t>(std::floor(u * static_cast<float>(width)));
+        const auto y = static_cast<std::int32_t>(std::floor(v * static_cast<float>(height)));
+        return fetch(x, y);
+    }
+    const float fx = (u * static_cast<float>(width)) - 0.5F;
+    const float fy = (v * static_cast<float>(height)) - 0.5F;
+    const auto x0 = static_cast<std::int32_t>(std::floor(fx));
+    const auto y0 = static_cast<std::int32_t>(std::floor(fy));
+    const float tx = fx - static_cast<float>(x0);
+    const float ty = fy - static_cast<float>(y0);
+    const auto c00 = fetch(x0, y0);
+    const auto c10 = fetch(x0 + 1, y0);
+    const auto c01 = fetch(x0, y0 + 1);
+    const auto c11 = fetch(x0 + 1, y0 + 1);
+    std::array<float, 4> out{};
+    for (std::size_t c = 0; c < 4; ++c) {
+        const float top = c00.at(c) + ((c10.at(c) - c00.at(c)) * tx);
+        const float bottom = c01.at(c) + ((c11.at(c) - c01.at(c)) * tx);
+        out.at(c) = top + ((bottom - top) * ty);
+    }
+    return out;
+}
+
+Result<void> check_effects(const Scene3D& scene,
+                           const std::function<std::uint8_t(ShaderId)>& shader_outputs,
                            const std::function<bool(TextureId)>& has_texture) {
     if (scene.effects.size() > kMaxCompositorEffects) {
         return make_error(ErrorCode::InvalidArgument,
                           "a scene takes up to " + std::to_string(kMaxCompositorEffects) +
                               " compositor effects, not " + std::to_string(scene.effects.size()));
     }
+    if (scene.effect_textures.size() > kMaxCompositorTextures) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a scene takes up to " + std::to_string(kMaxCompositorTextures) +
+                              " compositor textures, not " +
+                              std::to_string(scene.effect_textures.size()));
+    }
+    std::set<std::string, std::less<>> texture_names;
+    for (std::size_t i = 0; i < scene.effect_textures.size(); ++i) {
+        const CompositorTextureDesc& desc = scene.effect_textures[i];
+        const std::string label = "compositor texture " + std::to_string(i);
+        if (desc.name.empty()) {
+            return make_error(ErrorCode::InvalidArgument, label + " needs a name");
+        }
+        if (desc.name == "screen") {
+            return make_error(ErrorCode::InvalidArgument,
+                              label + " can't be named \"screen\" because it is reserved");
+        }
+        if (!texture_names.insert(desc.name).second) {
+            return make_error(ErrorCode::InvalidArgument,
+                              label + " duplicates the name \"" + desc.name + "\"");
+        }
+        if (desc.width > 0 || desc.height > 0) {
+            if (desc.width == 0 || desc.height == 0) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  label + " (\"" + desc.name +
+                                      "\") must set both width and height");
+            }
+            if (desc.width > kMaxCompositorFixedDimension ||
+                desc.height > kMaxCompositorFixedDimension) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  label + " (\"" + desc.name + "\") dimensions must be 1.." +
+                                      std::to_string(kMaxCompositorFixedDimension));
+            }
+        } else if (!std::isfinite(desc.scale) || desc.scale <= 0.0F || desc.scale > 1.0F) {
+            return make_error(ErrorCode::InvalidArgument,
+                              label + " (\"" + desc.name + "\") scale must be in (0, 1]");
+        }
+    }
     for (std::size_t i = 0; i < scene.effects.size(); ++i) {
         const CompositorEffect3D& effect = scene.effects[i];
-        if (!is_compositor(effect.shader)) {
+        const std::uint8_t declared_outputs = shader_outputs(effect.shader);
+        if (declared_outputs == 0) {
             return make_error(ErrorCode::InvalidArgument,
                               "compositor effect " + std::to_string(i) + "'s shader " +
                                   std::to_string(static_cast<std::uint32_t>(effect.shader)) +
@@ -63,11 +239,97 @@ Result<void> check_effects(const Scene3D& scene, const std::function<bool(Shader
                                       std::to_string(static_cast<std::uint32_t>(texture)));
             }
         }
+        for (const std::int32_t named : effect.named_textures) {
+            if (named == -1) {
+                continue;
+            }
+            if (named < 0 || static_cast<std::size_t>(named) >= scene.effect_textures.size()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "compositor effect " + std::to_string(i) +
+                                      " names an out-of-range compositor texture " +
+                                      std::to_string(named));
+            }
+        }
         for (const auto& constant : effect.constants) {
             if (!std::ranges::all_of(constant, [](float v) { return std::isfinite(v); })) {
                 return make_error(ErrorCode::InvalidArgument, "compositor effect " +
                                                                   std::to_string(i) +
                                                                   "'s constants are finite");
+            }
+        }
+        if (effect.output_count < 1 || effect.output_count > kMaxCompositorOutputs) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "compositor effect " + std::to_string(i) +
+                                  " must have between 1 and " +
+                                  std::to_string(kMaxCompositorOutputs) + " outputs");
+        }
+        if (effect.output_count != declared_outputs) {
+            return make_error(ErrorCode::InvalidArgument, "compositor effect " + std::to_string(i) +
+                                                              " has " +
+                                                              std::to_string(effect.output_count) +
+                                                              " output(s), but its shader writes " +
+                                                              std::to_string(declared_outputs));
+        }
+        std::set<std::int32_t> seen_outputs;
+        for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+            const std::int32_t target = effect.outputs.at(o);
+            if (target != kCompositorOutputScreen &&
+                (target < 0 || static_cast<std::size_t>(target) >= scene.effect_textures.size())) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "compositor effect " + std::to_string(i) + " output " +
+                                      std::to_string(o) + " names an invalid target " +
+                                      std::to_string(target));
+            }
+            if (!seen_outputs.insert(target).second) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "compositor effect " + std::to_string(i) +
+                                      " writes the same output target more than once");
+            }
+            if (o > 0 &&
+                !compositor_output_compatible(scene, effect, effect.outputs.at(0), target)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "compositor effect " + std::to_string(i) +
+                                      " outputs have incompatible dimensions");
+            }
+        }
+    }
+    std::vector<bool> written(scene.effect_textures.size(), false);
+    for (std::size_t cb = 0; cb < kEffectCallbacks; ++cb) {
+        const auto point = static_cast<EffectCallback>(cb);
+        for (std::size_t i = 0; i < scene.effects.size(); ++i) {
+            const CompositorEffect3D& effect = scene.effects[i];
+            if (effect.callback != point) {
+                continue;
+            }
+            for (const std::int32_t named : effect.named_textures) {
+                if (named < 0) {
+                    continue;
+                }
+                const auto index = static_cast<std::size_t>(named);
+                const CompositorTextureDesc& desc = scene.effect_textures[index];
+                if (desc.history) {
+                    continue;
+                }
+                for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                    if (effect.outputs.at(o) == named) {
+                        return make_error(ErrorCode::InvalidArgument,
+                                          "compositor effect " + std::to_string(i) +
+                                              " reads and writes non-history texture \"" +
+                                              desc.name + "\"");
+                    }
+                }
+                if (!written[index]) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "compositor effect " + std::to_string(i) +
+                                          " reads non-history texture \"" + desc.name +
+                                          "\" before any effect writes it");
+                }
+            }
+            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                const std::int32_t target = effect.outputs.at(o);
+                if (target >= 0) {
+                    written[static_cast<std::size_t>(target)] = true;
+                }
             }
         }
     }
@@ -76,7 +338,8 @@ Result<void> check_effects(const Scene3D& scene, const std::function<bool(Shader
 
 CompositorUniforms compositor_uniforms(const Scene3D& scene, const CompositorEffect3D& effect,
                                        std::uint32_t width, std::uint32_t height,
-                                       bool normal_roughness, bool has_depth) {
+                                       bool normal_roughness, bool has_depth,
+                                       std::uint32_t target_width, std::uint32_t target_height) {
     const auto to_floats = [](const std::array<double, 16>& m) {
         Mat4 out{};
         for (std::size_t i = 0; i < out.size(); ++i) {
@@ -84,50 +347,69 @@ CompositorUniforms compositor_uniforms(const Scene3D& scene, const CompositorEff
         }
         return out;
     };
+    const std::uint32_t resolved_w = std::max(width, 1U);
+    const std::uint32_t resolved_h = std::max(height, 1U);
+    const std::uint32_t resolved_tw = target_width == 0 ? resolved_w : target_width;
+    const std::uint32_t resolved_th = target_height == 0 ? resolved_h : target_height;
     CompositorUniforms out;
     out.constants = effect.constants;
     out.projection = scene.projection;
     out.inv_projection = to_floats(inverse_matrix(scene.projection));
     out.view = scene.camera;
     out.inv_view = to_floats(inverse_matrix(scene.camera));
-    const float w = static_cast<float>(std::max(width, 1U));
-    const float h = static_cast<float>(std::max(height, 1U));
+    const auto w = static_cast<float>(resolved_w);
+    const auto h = static_cast<float>(resolved_h);
+    const auto tw = static_cast<float>(resolved_tw);
+    const auto th = static_cast<float>(resolved_th);
     out.screen = {1.0F / w, 1.0F / h, w, h};
-    out.options = {normal_roughness ? 1U : 0U, has_depth ? 1U : 0U, 0U, 0U};
+    out.target = {1.0F / tw, 1.0F / th, tw, th};
+    const bool scaled = resolved_tw != resolved_w || resolved_th != resolved_h;
+    out.options = {normal_roughness ? 1U : 0U, has_depth ? 1U : 0U, scaled ? 1U : 0U, 0U};
     return out;
 }
 
 void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
                     const CompositorScreen& screen, const CompositorParamSampler& params,
-                    std::span<std::array<float, 4>> out) {
+                    std::uint32_t target_width, std::uint32_t target_height,
+                    std::span<const std::span<std::array<float, 4>>> outputs) {
     using cpu_compositor::kDepthBinding;
     using cpu_compositor::kFirstParamBinding;
     using cpu_compositor::kNormalBinding;
     using cpu_compositor::kScreenBinding;
-    const auto w = static_cast<std::int32_t>(screen.width);
-    const auto h = static_cast<std::int32_t>(screen.height);
-    const auto inside = [&](std::int32_t x, std::int32_t y) {
-        return x >= 0 && y >= 0 && x < w && y < h;
+    const auto sw = static_cast<std::int32_t>(screen.width);
+    const auto sh = static_cast<std::int32_t>(screen.height);
+    const auto tw = static_cast<std::int32_t>(target_width);
+    const auto th = static_cast<std::int32_t>(target_height);
+    const auto inside_screen = [&](std::int32_t x, std::int32_t y) {
+        return x >= 0 && y >= 0 && x < sw && y < sh;
     };
-    const auto at = [&](std::int32_t x, std::int32_t y) {
+    const auto inside_target = [&](std::int32_t x, std::int32_t y) {
+        return x >= 0 && y >= 0 && x < tw && y < th;
+    };
+    const auto at_screen = [&](std::int32_t x, std::int32_t y) {
         return (static_cast<std::size_t>(y) * screen.width) + static_cast<std::size_t>(x);
     };
+    const auto at_target = [&](std::int32_t x, std::int32_t y) {
+        return (static_cast<std::size_t>(y) * target_width) + static_cast<std::size_t>(x);
+    };
+    const bool same_size = target_width == screen.width && target_height == screen.height;
     ShaderVm::Textures textures;
     textures.fetch = [&](std::uint32_t binding, std::int32_t x,
                          std::int32_t y) -> ShaderVm::Float4 {
-        if (!inside(x, y)) {
+        if (!inside_screen(x, y)) {
             return {0.0F, 0.0F, 0.0F, 0.0F};
         }
         if (binding == kScreenBinding) {
-            return screen.color[at(x, y)];
+            return screen.color[at_screen(x, y)];
         }
         if (binding == kDepthBinding) {
-            return {uniforms.options[1] == 0U || screen.depth.empty() ? 0.0F
-                                                                      : screen.depth[at(x, y)],
+            return {uniforms.options[1] == 0U || screen.depth.empty()
+                        ? 0.0F
+                        : screen.depth[at_screen(x, y)],
                     0.0F, 0.0F, 1.0F};
         }
         if (binding == kNormalBinding && !screen.normal_roughness.empty()) {
-            return screen.normal_roughness[at(x, y)];
+            return screen.normal_roughness[at_screen(x, y)];
         }
         return {0.0F, 0.0F, 0.0F, 0.0F};
     };
@@ -144,8 +426,8 @@ void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
         return {1U, 1U};
     };
     const std::array<std::span<const std::byte>, 1> buffers{std::as_bytes(std::span(&uniforms, 1))};
-    for (std::int32_t y = 0; y < h; y += 2) {
-        for (std::int32_t x = 0; x < w; x += 2) {
+    for (std::int32_t y = 0; y < th; y += 2) {
+        for (std::int32_t x = 0; x < tw; x += 2) {
             ShaderVm::Lanes lanes;
             lanes.count = 4;
             lanes.quad = true;
@@ -159,12 +441,31 @@ void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
             for (std::uint32_t lane = 0; lane < 4; ++lane) {
                 const std::int32_t px = x + static_cast<std::int32_t>(lane & 1U);
                 const std::int32_t py = y + static_cast<std::int32_t>(lane >> 1U);
-                if (!inside(px, py)) {
+                if (!inside_target(px, py)) {
                     continue;
                 }
-                out[at(px, py)] = lanes.discarded.at(lane)
-                                      ? screen.color[at(px, py)]
-                                      : lanes.outputs.at(lane).at(cpu_compositor::kOutColor);
+                const std::size_t dst = at_target(px, py);
+                for (std::size_t o = 0; o < outputs.size(); ++o) {
+                    if (lanes.discarded.at(lane)) {
+                        if (o == 0) {
+                            if (same_size) {
+                                outputs[o][dst] = screen.color[at_screen(px, py)];
+                            } else {
+                                const float u =
+                                    (static_cast<float>(px) + 0.5F) * uniforms.target[0];
+                                const float v =
+                                    (static_cast<float>(py) + 0.5F) * uniforms.target[1];
+                                outputs[o][dst] = sample_compositor_buffer(
+                                    screen.color, screen.width, screen.height,
+                                    CompositorFilter::Linear, u, v);
+                            }
+                        } else {
+                            outputs[o][dst] = {0.0F, 0.0F, 0.0F, 0.0F};
+                        }
+                    } else {
+                        outputs[o][dst] = lanes.outputs.at(lane).at(o);
+                    }
+                }
             }
         }
     }

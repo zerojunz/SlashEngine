@@ -1409,7 +1409,7 @@ public:
             return checked.error();
         }
         const bool spatial = shader.type == ShaderType::Spatial;
-        GameShader made{.type = shader.type};
+        GameShader made{.type = shader.type, .compositor_outputs = shader.compositor_outputs};
         if (!spatial) {
             made.vertex = create_module(shader.wgsl_vertex);
             made.fragment = create_module(shader.wgsl_fragment);
@@ -2473,10 +2473,12 @@ public:
             }
             if (auto checked = detail::check_effects(
                     *frame.scene,
-                    [&](ShaderId id) {
+                    [&](ShaderId id) -> std::uint8_t {
                         const auto found = game_shaders_.find(id);
-                        return found != game_shaders_.end() && !found->second.retired &&
-                               found->second.type == ShaderType::Compositor;
+                        return (found != game_shaders_.end() && !found->second.retired &&
+                                found->second.type == ShaderType::Compositor)
+                                   ? found->second.compositor_outputs
+                                   : std::uint8_t{0};
                     },
                     [&](TextureId id) { return usable(id); });
                 !checked) {
@@ -3886,6 +3888,7 @@ private:
         WGPUShaderModule motion_vertex = nullptr;
         WGPUShaderModule shadow_vertex = nullptr;
         WGPUShaderModule shadow = nullptr;
+        std::uint8_t compositor_outputs = 1;
         bool retired = false;
     };
 

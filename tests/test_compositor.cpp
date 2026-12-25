@@ -1441,3 +1441,586 @@ TEST_CASE("post_upscale and post_tonemap run through pipeline files") {
     CHECK(center[2] <= 60);
     CHECK(center[1] > center[2] + 50);
 }
+
+TEST_CASE("pipeline schema validates named textures, inputs, outputs, and history rules") {
+    CHECK_FALSE(scene3d::validate_pipeline(parse(R"({
+        "textures": [
+            {"name": "half", "format": "rgba16f", "size_space": "scene", "filter": "linear", "scale": 0.5},
+            {"name": "mask", "format": "r8", "filter": "nearest", "width": 16, "height": 16},
+            {"name": "hist", "format": "rgba16f", "history": true}
+        ],
+        "effects": [
+            {"name": "gen", "material": "fx/gen.material.json",
+             "effect_callback_type": "post_opaque",
+             "outputs": ["half"]},
+            {"name": "use", "material": "fx/use.material.json",
+             "effect_callback_type": "post_transparent",
+             "inputs": {"src": "half", "prev": "hist"},
+             "outputs": ["screen"]},
+            {"name": "accum", "material": "fx/accum.material.json",
+             "effect_callback_type": "post_transparent",
+             "inputs": {"prev": "hist"},
+             "outputs": ["hist"]}
+        ]
+    })"))
+                    .size());
+
+    const auto parsed = scene3d::parse_pipeline(parse(R"({
+        "textures": [
+            {"name": "buf", "format": "rg16f", "size_space": "output", "filter": "nearest", "scale": 0.5},
+            {"name": "hist", "history": true}
+        ],
+        "effects": [
+            {"name": "a", "material": "fx/a.material.json", "outputs": ["buf"]},
+            {"name": "b", "material": "fx/b.material.json", "inputs": {"tex": "buf"}, "outputs": ["screen"]}
+        ]
+    })"));
+    REQUIRE(parsed.ok());
+    REQUIRE(parsed.value().textures.size() == 2);
+    CHECK(parsed.value().textures[0].format == render::CompositorTextureFormat::Rg16f);
+    CHECK(parsed.value().textures[0].size_space == render::CompositorSizeSpace::Output);
+    CHECK(parsed.value().textures[0].filter == render::CompositorFilter::Nearest);
+    CHECK(parsed.value().textures[0].scale == doctest::Approx(0.5F));
+    CHECK(parsed.value().textures[1].history);
+    CHECK(parsed.value().effects[0].outputs == std::vector<std::string>{"buf"});
+    CHECK(parsed.value().effects[1].inputs.at("tex") == "buf");
+
+    const auto expect_error = [](std::string_view doc, std::string_view path_fragment) {
+        const auto errors = scene3d::validate_pipeline(parse(doc));
+        CAPTURE(doc);
+        REQUIRE_FALSE(errors.empty());
+        const bool found = std::ranges::any_of(errors, [&](const json::ValidationError& err) {
+            return err.path.find(path_fragment) != std::string::npos;
+        });
+        CAPTURE(errors.front().path);
+        CAPTURE(errors.front().message);
+        CHECK(found);
+    };
+
+    expect_error(R"({"textures": [{"name": "screen"}]})", "/textures/0/name");
+    expect_error(R"({"textures": [{"name": "dup"}, {"name": "dup"}]})", "/textures/1/name");
+    expect_error(R"({"textures": [{"name": "bad", "width": 32}]})", "/textures/0/height");
+    expect_error(R"({"textures": [{"name": "bad", "height": 32}]})", "/textures/0/width");
+    expect_error(R"({"textures": [{"name": "bad", "scale": 0.5, "width": 32, "height": 32}]})",
+                 "/textures/0/scale");
+    expect_error(R"({"textures": [{"name": "bad", "scale": 0.0}]})", "/textures/0/scale");
+    expect_error(R"({"textures": [{"name": "bad", "scale": 1.5}]})", "/textures/0/scale");
+    expect_error(R"({"textures": [{"name": "a"}], "effects": [
+        {"name": "e", "material": "fx/e.material.json", "inputs": {"src": "missing"}}]})",
+                 "/effects/0/inputs/src");
+    expect_error(R"({"textures": [{"name": "a"}], "effects": [
+        {"name": "e", "material": "fx/e.material.json", "outputs": ["missing"]}]})",
+                 "/effects/0/outputs/0");
+    expect_error(R"({"textures": [{"name": "a"}], "effects": [
+        {"name": "e", "material": "fx/e.material.json", "outputs": ["a", "a"]}]})",
+                 "/effects/0/outputs/1");
+    expect_error(R"({"textures": [{"name": "half", "scale": 0.5}], "effects": [
+        {"name": "e", "material": "fx/e.material.json", "outputs": ["screen", "half"]}]})",
+                 "/effects/0/outputs/1");
+    expect_error(R"({"textures": [{"name": "out", "size_space": "output"}], "effects": [
+        {"name": "e", "material": "fx/e.material.json", "effect_callback_type": "post_opaque",
+         "outputs": ["screen", "out"]}]})",
+                 "/effects/0/outputs/1");
+    expect_error(R"({"textures": [{"name": "a"}], "effects": [
+        {"name": "e", "material": "fx/e.material.json", "inputs": {"src": "a"}, "outputs": ["a"]}]})",
+                 "/effects/0/inputs/src");
+    expect_error(R"({"textures": [{"name": "a"}], "effects": [
+        {"name": "e", "material": "fx/e.material.json", "inputs": {"src": "a"}, "outputs": ["screen"]}]})",
+                 "/effects/0/inputs/src");
+    expect_error(R"({"textures": [{"name": "a"}], "effects": [
+        {"name": "w", "enabled": false, "material": "fx/w.material.json", "outputs": ["a"]},
+        {"name": "r", "material": "fx/r.material.json", "inputs": {"src": "a"}, "outputs": ["screen"]}]})",
+                 "/effects/1/inputs/src");
+    expect_error(R"({"textures": [{"name": "a"}], "effects": [
+        {"name": "r", "effect_callback_type": "post_opaque", "material": "fx/r.material.json",
+         "inputs": {"src": "a"}, "outputs": ["screen"]},
+        {"name": "w", "effect_callback_type": "post_transparent", "material": "fx/w.material.json",
+         "outputs": ["a"]}]})",
+                 "/effects/0/inputs/src");
+}
+
+TEST_CASE("compositor shaders compile COLOR1..COLOR3 outputs and round-trip compositor_outputs") {
+    CHECK(render::shader_name_reserved("COLOR1", render::ShaderType::Compositor));
+    CHECK(render::shader_name_reserved("COLOR2", render::ShaderType::Compositor));
+    CHECK(render::shader_name_reserved("COLOR3", render::ShaderType::Compositor));
+    CHECK(render::shader_name_reserved("compositor_target", render::ShaderType::Compositor));
+
+    const render::ShaderSource two_out{.path = "shaders/mrt2.hlsl",
+                                       .code = R"(void fragment() {
+    COLOR = float4(1.0, 0.0, 0.0, 1.0);
+    COLOR1 = float4(0.0, 1.0, 0.0, 1.0);
+}
+)",
+                                       .type = render::ShaderType::Compositor,
+                                       .params = {}};
+    const render::CompiledShader c2 = compiled(two_out);
+    CHECK(c2.compositor_outputs == 2);
+    CHECK_FALSE(c2.spirv_fragment.empty());
+    CHECK_FALSE(c2.msl_fragment.empty());
+    CHECK_FALSE(c2.wgsl_fragment.empty());
+    CHECK_FALSE(c2.cpu_fragment.empty());
+    CHECK(c2.hlsl.find("SV_Target1") != std::string::npos);
+    CHECK(c2.hlsl.find("compositor_target") != std::string::npos);
+
+    const render::ShaderSource four_out{.path = "shaders/mrt4.hlsl",
+                                        .code = R"(void fragment() {
+    COLOR = float4(1.0, 0.0, 0.0, 1.0);
+    COLOR1 = float4(0.0, 1.0, 0.0, 1.0);
+    COLOR2 = float4(0.0, 0.0, 1.0, 1.0);
+    COLOR3 = float4(0.5, 0.5, 0.5, 1.0);
+}
+)",
+                                        .type = render::ShaderType::Compositor,
+                                        .params = {}};
+    const render::CompiledShader c4 = compiled(four_out);
+    CHECK(c4.compositor_outputs == 4);
+    CHECK(c4.hlsl.find("SV_Target3") != std::string::npos);
+
+    json::Value serialized = canvas::compiled_shader_json(c2);
+    CHECK(serialized.find("compositor_outputs") != nullptr);
+    CHECK(serialized.find("compositor_outputs")->as_int() == 2);
+    json::Value doc = json::Object{};
+    doc["format"] = 1;
+    doc["shader_type"] = "compositor";
+    doc["shader"] = "shaders/mrt2.hlsl";
+    doc["compiled"] = serialized;
+    const auto parsed_mat = canvas::parse_material(doc);
+    REQUIRE_MESSAGE(parsed_mat.ok(), (parsed_mat.ok() ? "" : parsed_mat.error().message));
+    REQUIRE(parsed_mat.value().compiled != nullptr);
+    CHECK(parsed_mat.value().compiled->compositor_outputs == 2);
+
+    const render::CompiledShader c1 = compiled(tint());
+    CHECK(c1.compositor_outputs == 1);
+    json::Value serialized1 = canvas::compiled_shader_json(c1);
+    CHECK(serialized1.find("compositor_outputs") == nullptr);
+    json::Value doc1 = json::Object{};
+    doc1["format"] = 1;
+    doc1["shader_type"] = "compositor";
+    doc1["shader"] = "shaders/tint.hlsl";
+    doc1["compiled"] = serialized1;
+    const auto parsed_mat1 = canvas::parse_material(doc1);
+    REQUIRE_MESSAGE(parsed_mat1.ok(), (parsed_mat1.ok() ? "" : parsed_mat1.error().message));
+    REQUIRE(parsed_mat1.value().compiled != nullptr);
+    CHECK(parsed_mat1.value().compiled->compositor_outputs == 1);
+}
+
+TEST_CASE("check_effects rejects invalid named textures, outputs, and ordering on devices") {
+    const render::CompiledShader one_out = compiled(tint());
+    const render::CompiledShader two_out = compiled(render::ShaderSource{
+        .path = "shaders/check_mrt.hlsl",
+        .code =
+            R"(void fragment() { COLOR = float4(1.0, 0.0, 0.0, 1.0); COLOR1 = float4(0.0, 1.0, 0.0, 1.0); })",
+        .type = render::ShaderType::Compositor,
+        .params = {}});
+
+    const auto check_on = [&](render::RenderDevice& device) {
+        auto s1 = device.create_shader(one_out);
+        auto s2 = device.create_shader(two_out);
+        auto target = device.create_texture({.width = 8, .height = 8, .render_target = true}, {});
+        REQUIRE(s1.ok());
+        REQUIRE(s2.ok());
+        REQUIRE(target.ok());
+
+        const auto submit = [&](render::Scene3D& scene) {
+            auto began =
+                device.begin_frame({.target = target.value(), .clear = {}, .scene = scene});
+            if (began.ok()) {
+                (void)device.end_frame();
+            }
+            return began;
+        };
+
+        render::Scene3D mismatch = lit_scene(render::RenderMethod::ForwardPlus);
+        mismatch.effects.push_back({.shader = s2.value()});
+        CHECK_FALSE(submit(mismatch).ok());
+
+        render::Scene3D bad_name = lit_scene(render::RenderMethod::ForwardPlus);
+        bad_name.effect_textures.push_back({.name = "screen"});
+        bad_name.effects.push_back({.shader = s1.value()});
+        CHECK_FALSE(submit(bad_name).ok());
+
+        render::Scene3D out_of_range = lit_scene(render::RenderMethod::ForwardPlus);
+        out_of_range.effects.push_back({.shader = s1.value(), .named_textures = {0, -1, -1, -1}});
+        CHECK_FALSE(submit(out_of_range).ok());
+
+        render::Scene3D self_rw = lit_scene(render::RenderMethod::ForwardPlus);
+        self_rw.effect_textures.push_back({.name = "buf"});
+        self_rw.effects.push_back({.shader = s1.value(),
+                                   .named_textures = {0, -1, -1, -1},
+                                   .outputs = {0, -2, -2, -2},
+                                   .output_count = 1});
+        CHECK_FALSE(submit(self_rw).ok());
+
+        render::Scene3D read_before_write = lit_scene(render::RenderMethod::ForwardPlus);
+        read_before_write.effect_textures.push_back({.name = "buf"});
+        read_before_write.effects.push_back({.shader = s1.value(),
+                                             .named_textures = {0, -1, -1, -1},
+                                             .outputs = {-1, -2, -2, -2},
+                                             .output_count = 1});
+        CHECK_FALSE(submit(read_before_write).ok());
+
+        render::Scene3D hist_ok = lit_scene(render::RenderMethod::ForwardPlus);
+        hist_ok.effect_textures.push_back({.name = "hist", .history = true});
+        hist_ok.effects.push_back({.shader = s1.value(),
+                                   .named_textures = {0, -1, -1, -1},
+                                   .outputs = {0, -2, -2, -2},
+                                   .output_count = 1});
+        CHECK(submit(hist_ok).ok());
+
+        device.destroy_texture(target.value());
+        device.destroy_shader(s1.value());
+        device.destroy_shader(s2.value());
+    };
+
+    const auto sw = render::create_software_device();
+    check_on(*sw);
+    const auto null_dev = render::create_null_device();
+    check_on(*null_dev);
+}
+
+TEST_CASE(
+    "software device runs named sized textures, MRT, aliasing, dead-pass culling, and history") {
+    const auto device = render::create_software_device();
+    const render::CompiledShader write_pattern =
+        compiled(render::ShaderSource{.path = "shaders/write_pattern.hlsl",
+                                      .code = R"(void fragment() {
+    COLOR = float4(SCREEN_UV.x > 0.5 ? 1.0 : 0.0, SCREEN_UV.y > 0.5 ? 1.0 : 0.0, 0.25, 1.0);
+}
+)",
+                                      .type = render::ShaderType::Compositor,
+                                      .params = {}});
+    const render::CompiledShader sample_named =
+        compiled(render::ShaderSource{.path = "shaders/sample_named.hlsl",
+                                      .code = R"(void fragment() {
+    COLOR = texture(src, SCREEN_UV);
+}
+)",
+                                      .type = render::ShaderType::Compositor,
+                                      .params = {{.name = "src", .components = 0, .slot = 0}}});
+    const render::CompiledShader mrt_split =
+        compiled(render::ShaderSource{.path = "shaders/mrt_split.hlsl",
+                                      .code = R"(void fragment() {
+    COLOR = float4(0.9, 0.1, 0.2, 1.0);
+    COLOR1 = float4(0.3, 0.7, 0.5, 0.8);
+}
+)",
+                                      .type = render::ShaderType::Compositor,
+                                      .params = {}});
+    const render::CompiledShader accum_hist = compiled(
+        render::ShaderSource{.path = "shaders/accum_hist.hlsl",
+                             .code = R"(void fragment() {
+    float4 prev = texture(hist, SCREEN_UV);
+    float4 next = float4(prev.r + step_val.x, 0.0, 0.0, 1.0);
+    COLOR = next;
+    COLOR1 = next;
+}
+)",
+                             .type = render::ShaderType::Compositor,
+                             .params = {{.name = "hist", .components = 0, .slot = 0},
+                                        {.name = "step_val", .components = 4, .slot = 0}}});
+    const render::CompiledShader accum_hist1 = compiled(
+        render::ShaderSource{.path = "shaders/accum_hist1.hlsl",
+                             .code = R"(void fragment() {
+    float4 prev = texture(hist, SCREEN_UV);
+    COLOR = float4(prev.r + step_val.x, 0.0, 0.0, 1.0);
+}
+)",
+                             .type = render::ShaderType::Compositor,
+                             .params = {{.name = "hist", .components = 0, .slot = 0},
+                                        {.name = "step_val", .components = 4, .slot = 0}}});
+    const render::CompiledShader show_r =
+        compiled(render::ShaderSource{.path = "shaders/show_r.hlsl",
+                                      .code = R"(void fragment() {
+    COLOR = float4(texture(src, SCREEN_UV).r, 0.0, 0.0, 1.0);
+}
+)",
+                                      .type = render::ShaderType::Compositor,
+                                      .params = {{.name = "src", .components = 0, .slot = 0}}});
+    const render::CompiledShader solid = compiled(
+        render::ShaderSource{.path = "shaders/solid.hlsl",
+                             .code = R"(void fragment() { COLOR = float4(0.2, 0.4, 0.6, 1.0); })",
+                             .type = render::ShaderType::Compositor,
+                             .params = {}});
+
+    auto s_pat = device->create_shader(write_pattern);
+    auto s_smp = device->create_shader(sample_named);
+    auto s_mrt = device->create_shader(mrt_split);
+    auto s_acc = device->create_shader(accum_hist);
+    auto s_acc1 = device->create_shader(accum_hist1);
+    auto s_show = device->create_shader(show_r);
+    auto s_solid = device->create_shader(solid);
+    REQUIRE(s_pat.ok());
+    REQUIRE(s_smp.ok());
+    REQUIRE(s_mrt.ok());
+    REQUIRE(s_acc.ok());
+    REQUIRE(s_acc1.ok());
+    REQUIRE(s_show.ok());
+    REQUIRE(s_solid.ok());
+
+    const auto render_scene = [&](render::TextureId target, render::Scene3D& scene) {
+        REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+        REQUIRE(device->end_frame().ok());
+        auto img = device->read_texture(target);
+        REQUIRE(img.ok());
+        return std::move(img).value();
+    };
+
+    SUBCASE("linear vs nearest sampling on fixed-size named texture") {
+        auto target = device->create_texture({.width = 8, .height = 8, .render_target = true}, {});
+        REQUIRE(target.ok());
+        const auto run_filter = [&](render::CompositorFilter flt) {
+            render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+            scene.effect_textures.push_back({.name = "small",
+                                             .format = render::CompositorTextureFormat::Rgba8,
+                                             .filter = flt,
+                                             .width = 2,
+                                             .height = 2});
+            scene.effects.push_back({.shader = s_pat.value(),
+                                     .callback = render::EffectCallback::PostOpaque,
+                                     .outputs = {0, -2, -2, -2},
+                                     .output_count = 1});
+            scene.effects.push_back({.shader = s_smp.value(),
+                                     .callback = render::EffectCallback::PostTransparent,
+                                     .named_textures = {0, -1, -1, -1},
+                                     .outputs = {-1, -2, -2, -2},
+                                     .output_count = 1});
+            return render_scene(target.value(), scene);
+        };
+        const render::Image linear_img = run_filter(render::CompositorFilter::Linear);
+        const render::Image nearest_img = run_filter(render::CompositorFilter::Nearest);
+        const int nearest_mid = pixel(nearest_img, 3, 0)[0];
+        const int linear_mid = pixel(linear_img, 3, 0)[0];
+        CHECK((nearest_mid == 0 || nearest_mid == 255));
+        CHECK(linear_mid > 0);
+        CHECK(linear_mid < 255);
+        device->destroy_texture(target.value());
+    }
+
+    SUBCASE("MRT outputs, format channel semantics, aliasing, and dead-pass culling") {
+        auto target = device->create_texture({.width = 8, .height = 8, .render_target = true}, {});
+        REQUIRE(target.ok());
+        render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+        scene.effect_textures.push_back(
+            {.name = "a", .format = render::CompositorTextureFormat::Rgba16f, .scale = 0.5F});
+        scene.effect_textures.push_back(
+            {.name = "b", .format = render::CompositorTextureFormat::R8, .scale = 0.5F});
+        scene.effect_textures.push_back(
+            {.name = "c", .format = render::CompositorTextureFormat::Rgba16f, .scale = 0.5F});
+        scene.effect_textures.push_back(
+            {.name = "orphan", .format = render::CompositorTextureFormat::Rgba16f, .scale = 0.5F});
+        scene.effects.push_back({.shader = s_mrt.value(),
+                                 .callback = render::EffectCallback::PostOpaque,
+                                 .outputs = {0, 1, -2, -2},
+                                 .output_count = 2});
+        scene.effects.push_back({.shader = s_solid.value(),
+                                 .callback = render::EffectCallback::PostOpaque,
+                                 .outputs = {3, -2, -2, -2},
+                                 .output_count = 1});
+        scene.effects.push_back({.shader = s_smp.value(),
+                                 .callback = render::EffectCallback::PostSky,
+                                 .named_textures = {1, -1, -1, -1},
+                                 .outputs = {2, -2, -2, -2},
+                                 .output_count = 1});
+        scene.effects.push_back({.shader = s_smp.value(),
+                                 .callback = render::EffectCallback::PostTransparent,
+                                 .named_textures = {2, -1, -1, -1},
+                                 .outputs = {-1, -2, -2, -2},
+                                 .output_count = 1});
+        const render::Image img = render_scene(target.value(), scene);
+        const auto px = pixel(img, 4, 4);
+        CHECK(px[0] >= 145);
+        CHECK(px[0] <= 155);
+        CHECK(px[1] == 0);
+        CHECK(px[2] == 0);
+        const render::Stats st = device->stats();
+        CHECK(st.graph_culled == 1);
+        CHECK(st.graph_passes == 3);
+        CHECK(st.transient_allocated_bytes < st.transient_bytes);
+        device->destroy_texture(target.value());
+    }
+
+    SUBCASE("history accumulates, resets on resize/format change, cleans up on disable/destroy, "
+            "and isolates targets") {
+        auto t1 = device->create_texture({.width = 8, .height = 8, .render_target = true}, {});
+        auto t2 = device->create_texture({.width = 8, .height = 8, .render_target = true}, {});
+        REQUIRE(t1.ok());
+        REQUIRE(t2.ok());
+        const auto make_hist_scene = [&](render::CompositorTextureFormat fmt, std::uint32_t fixed) {
+            render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+            render::CompositorTextureDesc desc;
+            desc.name = "hist";
+            desc.format = fmt;
+            desc.history = true;
+            if (fixed > 0) {
+                desc.width = fixed;
+                desc.height = fixed;
+            }
+            scene.effect_textures.push_back(desc);
+            render::CompositorEffect3D acc;
+            acc.shader = s_acc.value();
+            acc.callback = render::EffectCallback::PostTransparent;
+            acc.named_textures = {0, -1, -1, -1};
+            acc.constants[0] = {0.1F, 0.0F, 0.0F, 0.0F};
+            if (fixed > 0) {
+                render::CompositorEffect3D update;
+                update.shader = s_acc1.value();
+                update.callback = render::EffectCallback::PostOpaque;
+                update.named_textures = {0, -1, -1, -1};
+                update.outputs = {0, -2, -2, -2};
+                update.output_count = 1;
+                update.constants[0] = {0.1F, 0.0F, 0.0F, 0.0F};
+                scene.effects.push_back(update);
+                render::CompositorEffect3D show;
+                show.shader = s_show.value();
+                show.callback = render::EffectCallback::PostTransparent;
+                show.named_textures = {0, -1, -1, -1};
+                show.outputs = {-1, -2, -2, -2};
+                show.output_count = 1;
+                scene.effects.push_back(show);
+            } else {
+                acc.outputs = {-1, 0, -2, -2};
+                acc.output_count = 2;
+                scene.effects.push_back(acc);
+            }
+            return scene;
+        };
+
+        render::Scene3D s_default = make_hist_scene(render::CompositorTextureFormat::Rgba16f, 0);
+        const int f1 = pixel(render_scene(t1.value(), s_default), 4, 4)[0];
+        const int f2 = pixel(render_scene(t1.value(), s_default), 4, 4)[0];
+        CHECK(f1 >= 86);
+        CHECK(f1 <= 92);
+        CHECK(f2 >= 121);
+        CHECK(f2 <= 127);
+
+        const int t2_f1 = pixel(render_scene(t2.value(), s_default), 4, 4)[0];
+        CHECK(t2_f1 == f1);
+
+        render::Scene3D s_fmt = make_hist_scene(render::CompositorTextureFormat::R8, 0);
+        CHECK(pixel(render_scene(t1.value(), s_fmt), 4, 4)[0] == f1);
+        CHECK(pixel(render_scene(t1.value(), s_fmt), 4, 4)[0] >= 121);
+
+        render::Scene3D s_resized = make_hist_scene(render::CompositorTextureFormat::R8, 4);
+        const int r_f1 = pixel(render_scene(t1.value(), s_resized), 2, 2)[0];
+        CHECK(std::abs(r_f1 - f1) <= 1);
+
+        render::Scene3D disabled = lit_scene(render::RenderMethod::ForwardPlus);
+        (void)render_scene(t1.value(), disabled);
+        CHECK(pixel(render_scene(t1.value(), s_resized), 2, 2)[0] == r_f1);
+
+        device->destroy_texture(t2.value());
+        auto t2_new = device->create_texture({.width = 8, .height = 8, .render_target = true}, {});
+        REQUIRE(t2_new.ok());
+        CHECK(pixel(render_scene(t2_new.value(), s_default), 4, 4)[0] == f1);
+
+        device->destroy_texture(t1.value());
+        device->destroy_texture(t2_new.value());
+    }
+
+    SUBCASE("post_upscale and post_tonemap share named textures") {
+        auto target = device->create_texture({.width = 8, .height = 8, .render_target = true}, {});
+        REQUIRE(target.ok());
+        render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+        scene.effect_textures.push_back(
+            {.name = "shared", .size_space = render::CompositorSizeSpace::Output});
+        scene.effects.push_back({.shader = s_solid.value(),
+                                 .callback = render::EffectCallback::PostUpscale,
+                                 .outputs = {0, -2, -2, -2},
+                                 .output_count = 1});
+        scene.effects.push_back({.shader = s_show.value(),
+                                 .callback = render::EffectCallback::PostTonemap,
+                                 .named_textures = {0, -1, -1, -1},
+                                 .outputs = {-1, -2, -2, -2},
+                                 .output_count = 1});
+        const render::Image img = render_scene(target.value(), scene);
+        const auto px = pixel(img, 4, 4);
+        CHECK(px[0] >= 49);
+        CHECK(px[0] <= 53);
+        CHECK(px[1] == 0);
+        device->destroy_texture(target.value());
+    }
+
+    device->destroy_shader(s_pat.value());
+    device->destroy_shader(s_smp.value());
+    device->destroy_shader(s_mrt.value());
+    device->destroy_shader(s_acc.value());
+    device->destroy_shader(s_acc1.value());
+    device->destroy_shader(s_show.value());
+    device->destroy_shader(s_solid.value());
+}
+
+TEST_CASE(
+    "pipeline named textures run end-to-end through scene3d and reject unknown input params") {
+    Scene scene;
+    scene.files["shaders/gen.hlsl"] = R"(void fragment() {
+    COLOR = float4(0.8, 0.2, 0.0, 1.0);
+}
+)";
+    scene.files["shaders/use.hlsl"] = R"(void fragment() {
+    COLOR = texture(buf, SCREEN_UV);
+}
+)";
+    scene.files["fx/gen.material.json"] = R"({"format": 1,
+        "shader": "shaders/gen.hlsl", "shader_type": "compositor"})";
+    scene.files["fx/use.material.json"] = R"({"format": 1,
+        "params": {"buf": {"type": "texture"}},
+        "shader": "shaders/use.hlsl", "shader_type": "compositor"})";
+    scene.files["named.pipeline.json"] = R"({
+        "textures": [{"name": "mid", "format": "rgba16f", "scale": 0.5}],
+        "effects": [
+            {"name": "gen", "material": "fx/gen.material.json",
+             "effect_callback_type": "post_opaque", "outputs": ["mid"]},
+            {"name": "use", "material": "fx/use.material.json",
+             "effect_callback_type": "post_transparent",
+             "inputs": {"buf": "mid"}, "outputs": ["screen"]}
+        ]
+    })";
+    scene.create("camera",
+                 R"({"Transform3D": {"position": [0, 0, 3]},
+                     "Camera3D": {"compositor": "named.pipeline.json"}})");
+    scene.create("env", R"({"Environment3D": {"background_mode": "color",
+                                              "background_color": [0, 0, 0, 1]}})");
+    auto captured = canvas::capture(scene.world, scene.assets, {.scale = 0.125F});
+    REQUIRE_MESSAGE(captured.ok(), (captured.ok() ? "" : captured.error().message));
+    const auto center = pixel(captured.value().image, captured.value().image.width / 2,
+                              captured.value().image.height / 2);
+    CHECK(center[0] > 180);
+    CHECK(center[1] > 30);
+    CHECK(center[2] < 10);
+
+    scene.files["bad.pipeline.json"] = R"({
+        "textures": [{"name": "mid"}],
+        "effects": [
+            {"name": "gen", "material": "fx/gen.material.json", "outputs": ["mid"]},
+            {"name": "use", "material": "fx/use.material.json",
+             "inputs": {"nope": "mid"}, "outputs": ["screen"]}
+        ]
+    })";
+    Scene bad;
+    bad.files = scene.files;
+    bad.create("camera",
+               R"({"Transform3D": {"position": [0, 0, 3]},
+                   "Camera3D": {"compositor": "bad.pipeline.json"}})");
+    bad.create("env", R"({"Environment3D": {"background_mode": "color",
+                                            "background_color": [0, 0, 0, 1]}})");
+    const auto dev = render::create_null_device();
+    const auto fake_shader = dev->create_shader(compiled(tint()));
+    REQUIRE(fake_shader.ok());
+    scene3d::Renderer renderer(*dev, nullptr);
+    renderer.set_override_materials([&](const std::string& path,
+                                        const std::map<std::string, json::Value>&,
+                                        double) -> slash::Result<scene3d::OverrideMaterial> {
+        scene3d::OverrideMaterial out;
+        out.type = render::ShaderType::Compositor;
+        out.shader = fake_shader.value();
+        if (path == "fx/use.material.json") {
+            out.textures[0].name = "buf";
+        }
+        return out;
+    });
+    const auto frame = renderer.prepare(bad.world, 64.0F, 64.0F, 1.0, {});
+    (void)frame;
+    CHECK(std::ranges::any_of(renderer.problems(), [](const scene3d::Problem& p) {
+        return p.message.find("nope") != std::string::npos;
+    }));
+}

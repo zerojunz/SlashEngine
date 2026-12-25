@@ -59,6 +59,7 @@ struct CompiledShader {
     ShaderStage motion_vertex;
     ShaderStage shadow_vertex;
     ShaderStage shadow;
+    std::uint8_t compositor_outputs = 1;
 
     bool operator==(const CompiledShader&) const = default;
 };
