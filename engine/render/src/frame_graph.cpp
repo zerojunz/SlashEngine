@@ -165,22 +165,46 @@ Result<CompiledGraph> FrameGraph::compile() const {
 void FrameGraph::execute(const CompiledGraph& compiled,
                          const std::function<void(std::uint32_t group)>& begin_group,
                          const std::function<void(std::uint32_t group)>& end_group) const {
+    execute_if(compiled, {}, begin_group, end_group);
+}
+
+void FrameGraph::execute_if(const CompiledGraph& compiled,
+                            const std::function<bool(std::uint32_t pass)>& should_run,
+                            const std::function<void(std::uint32_t group)>& begin_group,
+                            const std::function<void(std::uint32_t group)>& end_group) const {
     const GraphContext context(*this, compiled.slots);
-    for (std::size_t i = 0; i < compiled.passes.size(); ++i) {
-        const CompiledPass& at = compiled.passes[i];
+    bool group_open = false;
+    std::uint32_t open_group = 0;
+    for (const CompiledPass& at : compiled.passes) {
+        if (should_run && !should_run(at.pass)) {
+            if (group_open) {
+                if (end_group) {
+                    end_group(open_group);
+                }
+                group_open = false;
+            }
+            continue;
+        }
         const bool compute = passes_[at.pass].desc.kind == GraphPassKind::Compute;
-        const bool opens = i == 0 || compiled.passes[i - 1].group != at.group;
-        const bool closes =
-            i + 1 == compiled.passes.size() || compiled.passes[i + 1].group != at.group;
-        if (compute && opens && begin_group) {
-            begin_group(at.group);
+        if (group_open && (!compute || at.group != open_group)) {
+            if (end_group) {
+                end_group(open_group);
+            }
+            group_open = false;
+        }
+        if (compute && !group_open) {
+            if (begin_group) {
+                begin_group(at.group);
+            }
+            group_open = true;
+            open_group = at.group;
         }
         if (passes_[at.pass].run) {
             passes_[at.pass].run(context);
         }
-        if (compute && closes && end_group) {
-            end_group(at.group);
-        }
+    }
+    if (group_open && end_group) {
+        end_group(open_group);
     }
 }
 

@@ -580,6 +580,12 @@ json::Value schema(bool list_ops) {
         compiled["properties"][key]["type"] = "boolean";
     }
     compiled["properties"]["type"]["enum"] = json::Array{"canvas_item", "spatial", "compositor"};
+    compiled["properties"]["compositor_outputs"]["type"] = "integer";
+    compiled["properties"]["compositor_outputs"]["minimum"] = 1;
+    compiled["properties"]["compositor_outputs"]["maximum"] =
+        static_cast<std::int64_t>(render::kMaxCompositorOutputs);
+    compiled["properties"]["compositor_outputs"]["description"] =
+        "Number of render target outputs written by a compositor shader (1 to 4).";
     json::Value stage;
     stage["type"] = "object";
     stage["additionalProperties"] = false;
@@ -1010,6 +1016,16 @@ private:
         }
         if (shader->type != material_.shader_type) {
             fail("/compiled/type", "the compiled shader is for another shader_type");
+        }
+        if (const json::Value* outputs = compiled.find("compositor_outputs"); outputs != nullptr) {
+            const double value = outputs->as_double();
+            if (value >= 1.0 && value <= static_cast<double>(render::kMaxCompositorOutputs) &&
+                value == std::floor(value)) {
+                shader->compositor_outputs = static_cast<std::uint8_t>(value);
+            } else {
+                fail("/compiled/compositor_outputs",
+                     "compositor_outputs must be an integer between 1 and 4");
+            }
         }
         const auto stage = [&](const char* key, render::ShaderStage& out) {
             const json::Value* value = compiled.find(key);
@@ -1856,6 +1872,9 @@ json::Value compiled_shader_json(const render::CompiledShader& shader,
     words("cpu_light", shader.cpu_light);
     if (shader.type == render::ShaderType::Compositor) {
         out["type"] = "compositor";
+        if (shader.compositor_outputs > 1) {
+            out["compositor_outputs"] = static_cast<std::int64_t>(shader.compositor_outputs);
+        }
     }
     if (shader.type == render::ShaderType::Spatial) {
         out["type"] = "spatial";

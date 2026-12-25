@@ -639,6 +639,9 @@ public:
         while (!ssr_histories_.empty()) {
             forget_ssr_history(ssr_histories_.back().first);
         }
+        while (!compositor_histories_.empty()) {
+            forget_compositor_history(compositor_histories_.back().first);
+        }
         while (!taa_histories_.empty()) {
             forget_taa_history(taa_histories_.back().first);
         }
@@ -1395,6 +1398,7 @@ public:
         }
         textures_.erase(it);
         forget_ssr_history(texture);
+        forget_compositor_history(texture);
         forget_taa_history(texture);
         forget_hzb_history(texture);
         forget_fsr2_frames(texture);
@@ -1409,7 +1413,7 @@ public:
             return checked.error();
         }
         const bool spatial = shader.type == ShaderType::Spatial;
-        GameShader made{.type = shader.type};
+        GameShader made{.type = shader.type, .compositor_outputs = shader.compositor_outputs};
         if (!spatial) {
             made.vertex = create_module(shader.wgsl_vertex);
             made.fragment = create_module(shader.wgsl_fragment);
@@ -2473,10 +2477,12 @@ public:
             }
             if (auto checked = detail::check_effects(
                     *frame.scene,
-                    [&](ShaderId id) {
+                    [&](ShaderId id) -> std::uint8_t {
                         const auto found = game_shaders_.find(id);
-                        return found != game_shaders_.end() && !found->second.retired &&
-                               found->second.type == ShaderType::Compositor;
+                        return (found != game_shaders_.end() && !found->second.retired &&
+                                found->second.type == ShaderType::Compositor)
+                                   ? found->second.compositor_outputs
+                                   : std::uint8_t{0};
                     },
                     [&](TextureId id) { return usable(id); });
                 !checked) {
@@ -2533,6 +2539,9 @@ public:
         }
         if (!frame.scene || !uses_ssr(*frame.scene)) {
             forget_ssr_history(frame.target);
+        }
+        if (!frame.scene || !detail::uses_effects(*frame.scene)) {
+            forget_compositor_history(frame.target);
         }
         if (!frame.scene || !uses_taa(*frame.scene)) {
             forget_taa_history(frame.target);
@@ -3137,10 +3146,22 @@ public:
                 const bool display_size = effect.callback == EffectCallback::PostUpscale ||
                                           effect.callback == EffectCallback::PostTonemap;
                 const bool has_depth = detail::effect_point_has_depth(effect.callback);
+                const std::uint32_t screen_w = display_size ? frame_width_ : scene_width_;
+                const std::uint32_t screen_h = display_size ? frame_height_ : scene_height_;
+                std::uint32_t target_w = screen_w;
+                std::uint32_t target_h = screen_h;
+                if (effect.outputs[0] >= 0) {
+                    const CompositorTextureDesc& desc = frame_.scene->effect_textures.at(
+                        static_cast<std::size_t>(effect.outputs[0]));
+                    const auto size = detail::compositor_texture_size(
+                        desc, scene_width_, scene_height_, frame_width_, frame_height_);
+                    target_w = size[0];
+                    target_h = size[1];
+                }
                 CompositorUniforms uniforms = detail::compositor_uniforms(
-                    *frame_.scene, effect, display_size ? frame_width_ : scene_width_,
-                    display_size ? frame_height_ : scene_height_,
-                    has_depth && effect_normals && effect.normal_roughness, has_depth);
+                    *frame_.scene, effect, screen_w, screen_h,
+                    has_depth && effect_normals && effect.normal_roughness, has_depth, target_w,
+                    target_h);
                 for (Mat4* matrix : {&uniforms.projection, &uniforms.inv_projection, &uniforms.view,
                                      &uniforms.inv_view}) {
                     *matrix = transposed(*matrix);
@@ -3886,6 +3907,7 @@ private:
         WGPUShaderModule motion_vertex = nullptr;
         WGPUShaderModule shadow_vertex = nullptr;
         WGPUShaderModule shadow = nullptr;
+        std::uint8_t compositor_outputs = 1;
         bool retired = false;
     };
 
@@ -6613,134 +6635,529 @@ private:
         }
     }
 
-    void encode_effects(WGPUCommandEncoder encoder, EffectCallback point) {
-        using detail::GraphPassKind;
-        using detail::GraphResource;
-        const Scene3D& scene = *frame_.scene;
-        const bool post_upscale = point == EffectCallback::PostUpscale;
-        const bool post_tonemap = point == EffectCallback::PostTonemap;
-        const bool display_size = post_upscale || post_tonemap;
-        const std::uint32_t width = display_size ? frame_width_ : scene_width_;
-        const std::uint32_t height = display_size ? frame_height_ : scene_height_;
-        const WGPUTextureFormat format =
-            post_tonemap ? frame_format_ : world_format(scene, frame_format_);
-        const std::uint64_t texel_bytes = post_tonemap ? 4 : 8;
+    struct EffectPipelineKey {
+        std::uint32_t output_count = 1;
+        std::array<WGPUTextureFormat, kMaxCompositorOutputs> formats{};
+        bool operator==(const EffectPipelineKey&) const = default;
+    };
+
+    struct CompositorHistoryEntry {
+        std::array<GpuTexture, 2> textures{};
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        CompositorTextureFormat format = CompositorTextureFormat::Rgba16f;
+        std::uint8_t front = 0;
+        bool needs_clear = false;
+    };
+
+    struct CompositorHistory {
+        std::map<std::string, CompositorHistoryEntry, std::less<>> entries;
+    };
+
+    struct EffectsFrame {
         detail::FrameGraph graph;
-        const GraphResource world = graph.import("world");
-        const detail::GraphShape shape =
-            color_shape(format, {.width = width, .height = height}, texel_bytes);
-        std::vector<GraphResource> screens(scene.effects.size(), world);
-        for (std::size_t index = 0; index < scene.effects.size(); ++index) {
-            if (scene.effects[index].callback == point) {
-                screens[index] = graph.transient("effect screen", shape);
-            }
+        detail::CompiledGraph compiled;
+        std::vector<EffectCallback> pass_callbacks;
+        std::vector<std::array<std::uint32_t, 2>> texture_sizes;
+        std::vector<WGPUTextureFormat> texture_formats;
+        std::vector<GpuTexture> transient_handles;
+        std::vector<std::int32_t> texture_slots;
+        std::vector<std::int32_t> screen_copy_slots;
+        std::vector<CompositorHistoryEntry*> history_entries;
+        WGPUCommandEncoder active_encoder = nullptr;
+        const Scene3D* active_scene = nullptr;
+        EffectCallback active_point = EffectCallback::PreOpaque;
+        bool active_normals = false;
+        bool prepared = false;
+    };
+
+    static WGPUTextureFormat compositor_gpu_format(CompositorTextureFormat format) {
+        switch (format) {
+        case CompositorTextureFormat::Rgba16f:
+            return WGPUTextureFormat_RGBA16Float;
+        case CompositorTextureFormat::Rgba8:
+            return WGPUTextureFormat_RGBA8Unorm;
+        case CompositorTextureFormat::Rg16f:
+            return WGPUTextureFormat_RG16Float;
+        case CompositorTextureFormat::R16f:
+            return WGPUTextureFormat_R16Float;
+        case CompositorTextureFormat::R8:
+            return WGPUTextureFormat_R8Unorm;
         }
-        std::vector<WGPUTextureView> bound(graph.resource_count(), nullptr);
-        std::vector<WGPUTexture> textures;
-        WGPUTextureView target_view = world_view(scene);
-        WGPUTexture world_texture =
-            uses_fsr2(scene) ? fsr2_textures_.color.texture : forward_targets_.world.texture;
-        if (post_tonemap) {
-            target_view = forward_targets_.ldr.view;
-            world_texture = forward_targets_.ldr.texture;
-        } else if (post_upscale) {
-            target_view = forward_targets_.world.view;
-            world_texture = forward_targets_.world.texture;
-        }
-        bound.at(world) = target_view;
-        const bool has_depth = detail::effect_point_has_depth(point);
-        const bool normals = has_depth && prepass_.normals.texture != nullptr &&
-                             !mesh_draws_.empty() && detail::effects_need_normals(scene);
-        for (std::size_t index = 0; index < scene.effects.size(); ++index) {
-            const CompositorEffect3D& effect = scene.effects[index];
-            if (effect.callback != point) {
-                continue;
-            }
-            const GraphResource screen = screens[index];
-            graph.add_pass({.name = "effect screen",
-                            .kind = GraphPassKind::Copy,
-                            .reads = {world},
-                            .writes = {screen}},
-                           [&, screen, width, height](const detail::GraphContext&) {
-                               WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-                               from.texture = world_texture;
-                               WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-                               to.texture = textures.at(screen);
-                               const WGPUExtent3D extent{
-                                   .width = width, .height = height, .depthOrArrayLayers = 1};
-                               wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &extent);
-                           });
-            graph.add_pass(
-                {.name = "effect",
-                 .kind = GraphPassKind::Render,
-                 .reads = {screen},
-                 .writes = {world}},
-                [&, index, screen](const detail::GraphContext&) {
-                    const CompositorEffect3D& drawn = scene.effects[index];
-                    WGPURenderPipeline pipeline = effect_pipeline(drawn.shader, format);
-                    if (pipeline == nullptr) {
-                        return;
-                    }
-                    std::array<WGPUBindGroupEntry,
-                               cpu_compositor::kFirstParamBinding + (2 * kCompositorTextures)>
-                        entries{};
-                    const std::array<WGPUTextureView, cpu_compositor::kFirstParamBinding> screens{
-                        bound.at(screen), depth_.view,
-                        normals ? prepass_.normals.view : white_.view};
-                    for (std::uint32_t slot = 0; slot < cpu_compositor::kFirstParamBinding;
-                         ++slot) {
-                        entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
-                        entries.at(slot).binding = slot;
-                        entries.at(slot).textureView = screens.at(slot);
-                    }
-                    for (std::uint32_t param = 0; param < kCompositorTextures; ++param) {
-                        const std::uint32_t slot = cpu_compositor::kFirstParamBinding + param;
-                        const auto [view, sampler] = binding(drawn.textures.at(param), false);
-                        entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
-                        entries.at(slot).binding = slot;
-                        entries.at(slot).textureView = view;
-                        WGPUBindGroupEntry& sampled = entries.at(kCompositorTextures + slot);
-                        sampled = WGPU_BIND_GROUP_ENTRY_INIT;
-                        sampled.binding = kSamplerBinding + slot;
-                        sampled.sampler = sampler;
-                    }
-                    WGPUBindGroup group = bind_group(compositor_textures_layout_, entries);
-                    WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-                    color.view = bound.at(world);
-                    color.loadOp = WGPULoadOp_Load;
-                    color.storeOp = WGPUStoreOp_Store;
-                    WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-                    descriptor.colorAttachmentCount = 1;
-                    descriptor.colorAttachments = &color;
-                    WGPURenderPassEncoder draw =
-                        wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-                    wgpuRenderPassEncoderSetPipeline(draw, pipeline);
-                    wgpuRenderPassEncoderSetBindGroup(draw, 2, group, 0, nullptr);
-                    wgpuRenderPassEncoderSetBindGroup(draw, 3, compositor_uniforms_group_, 1,
-                                                      &effect_uniforms_at_.at(index));
-                    wgpuRenderPassEncoderDraw(draw, 3, 1, 0, 0);
-                    wgpuRenderPassEncoderEnd(draw);
-                    wgpuRenderPassEncoderRelease(draw);
-                    wgpuBindGroupRelease(group);
-                });
-        }
-        run_graph(graph, bound, "compositor effects", &textures);
+        return WGPUTextureFormat_RGBA16Float;
     }
 
-    WGPURenderPipeline effect_pipeline(ShaderId shader, WGPUTextureFormat format) {
+    CompositorHistory& compositor_history(TextureId target) {
+        for (auto& [id, history] : compositor_histories_) {
+            if (id == target) {
+                return history;
+            }
+        }
+        return compositor_histories_.emplace_back(target, CompositorHistory{}).second;
+    }
+
+    void forget_compositor_history(TextureId target) {
+        const auto it = std::ranges::find_if(
+            compositor_histories_, [&](const auto& entry) { return entry.first == target; });
+        if (it == compositor_histories_.end()) {
+            return;
+        }
+        for (auto& [name, entry] : it->second.entries) {
+            for (GpuTexture& texture : entry.textures) {
+                release_pass_texture(texture);
+            }
+        }
+        compositor_histories_.erase(it);
+    }
+
+    CompositorHistoryEntry& prepare_compositor_history_entry(CompositorHistory& history,
+                                                             const CompositorTextureDesc& desc,
+                                                             std::uint32_t width,
+                                                             std::uint32_t height) {
+        auto it = history.entries.find(desc.name);
+        if (it == history.entries.end()) {
+            it = history.entries.try_emplace(desc.name).first;
+        }
+        CompositorHistoryEntry* found = &it->second;
+        if (found->width != width || found->height != height || found->format != desc.format ||
+            found->textures[0].texture == nullptr || found->textures[1].texture == nullptr) {
+            for (GpuTexture& texture : found->textures) {
+                release_pass_texture(texture);
+            }
+            WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
+            info.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
+                         WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
+            info.size = {.width = width, .height = height, .depthOrArrayLayers = 1};
+            info.format = compositor_gpu_format(desc.format);
+            for (GpuTexture& slice : found->textures) {
+                WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
+                slice =
+                    GpuTexture{.texture = texture,
+                               .view = wgpuTextureCreateView(texture, nullptr),
+                               .filter = desc.filter == CompositorFilter::Nearest ? Filter::Nearest
+                                                                                  : Filter::Linear};
+            }
+            found->width = width;
+            found->height = height;
+            found->format = desc.format;
+            found->front = 0;
+            found->needs_clear = true;
+        }
+        return *found;
+    }
+
+    struct EffectScreenInfo {
+        WGPUTexture texture = nullptr;
+        WGPUTextureView view = nullptr;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        WGPUTextureFormat format = kHdrFormat;
+    };
+
+    EffectScreenInfo effect_screen_for(const Scene3D& scene, EffectCallback point) const {
+        if (point == EffectCallback::PostTonemap) {
+            return {.texture = forward_targets_.ldr.texture,
+                    .view = forward_targets_.ldr.view,
+                    .width = frame_width_,
+                    .height = frame_height_,
+                    .format = frame_format_};
+        }
+        if (point == EffectCallback::PostUpscale) {
+            return {.texture = forward_targets_.world.texture,
+                    .view = forward_targets_.world.view,
+                    .width = frame_width_,
+                    .height = frame_height_,
+                    .format = world_format(scene, frame_format_)};
+        }
+        return {.texture = uses_fsr2(scene) ? fsr2_textures_.color.texture
+                                            : forward_targets_.world.texture,
+                .view = world_view(scene),
+                .width = scene_width_,
+                .height = scene_height_,
+                .format = world_format(scene, frame_format_)};
+    }
+
+    void prepare_effects_frame(WGPUCommandEncoder encoder, const Scene3D& scene) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        auto fx = std::make_unique<EffectsFrame>();
+        const std::size_t tex_count = scene.effect_textures.size();
+        fx->texture_sizes.resize(tex_count);
+        fx->texture_formats.resize(tex_count);
+        fx->texture_slots.assign(tex_count, -1);
+        fx->screen_copy_slots.assign(scene.effects.size(), -1);
+        fx->history_entries.assign(tex_count, nullptr);
+
+        const GraphResource scene_screen = fx->graph.import("effect scene");
+        const GraphResource upscale_screen = fx->graph.import("effect upscale");
+        const GraphResource tonemap_screen = fx->graph.import("effect tonemap");
+        const auto screen_resource_for = [&](EffectCallback point) {
+            if (point == EffectCallback::PostTonemap) {
+                return tonemap_screen;
+            }
+            if (point == EffectCallback::PostUpscale) {
+                return upscale_screen;
+            }
+            return scene_screen;
+        };
+
+        const bool any_history = std::ranges::any_of(
+            scene.effect_textures, [](const CompositorTextureDesc& desc) { return desc.history; });
+        CompositorHistory* history = nullptr;
+        if (any_history) {
+            history = &compositor_history(frame_.target);
+            std::erase_if(history->entries, [&](auto& pair) {
+                const bool keep = std::ranges::any_of(
+                    scene.effect_textures, [&](const CompositorTextureDesc& desc) {
+                        return desc.history && desc.name == pair.first;
+                    });
+                if (!keep) {
+                    for (GpuTexture& texture : pair.second.textures) {
+                        release_pass_texture(texture);
+                    }
+                }
+                return !keep;
+            });
+        } else {
+            forget_compositor_history(frame_.target);
+        }
+
+        std::vector<GraphResource> tex_resources(tex_count);
+        for (std::size_t i = 0; i < tex_count; ++i) {
+            const CompositorTextureDesc& desc = scene.effect_textures[i];
+            const std::array<std::uint32_t, 2> size = detail::compositor_texture_size(
+                desc, scene_width_, scene_height_, frame_width_, frame_height_);
+            const WGPUTextureFormat gpu_format = compositor_gpu_format(desc.format);
+            fx->texture_sizes[i] = size;
+            fx->texture_formats[i] = gpu_format;
+            if (desc.history) {
+                tex_resources[i] = fx->graph.import(desc.name);
+                CompositorHistoryEntry& entry =
+                    prepare_compositor_history_entry(*history, desc, size[0], size[1]);
+                fx->history_entries[i] = &entry;
+                if (entry.needs_clear) {
+                    for (const GpuTexture& slice : entry.textures) {
+                        clear_texture(encoder, slice.view, 0.0);
+                    }
+                    entry.needs_clear = false;
+                }
+            } else {
+                const detail::GraphShape shape =
+                    color_shape(gpu_format, {.width = size[0], .height = size[1]},
+                                detail::compositor_format_bytes(desc.format));
+                tex_resources[i] = fx->graph.transient(desc.name, shape);
+            }
+        }
+
+        std::vector<std::int32_t> screen_copy_resources(scene.effects.size(), -1);
+        for (std::size_t cb = 0; cb < kEffectCallbacks; ++cb) {
+            const auto point = static_cast<EffectCallback>(cb);
+            const EffectScreenInfo screen = effect_screen_for(scene, point);
+            const GraphResource screen_res = screen_resource_for(point);
+            for (std::size_t idx = 0; idx < scene.effects.size(); ++idx) {
+                const CompositorEffect3D& effect = scene.effects[idx];
+                if (effect.callback != point) {
+                    continue;
+                }
+                bool writes_screen = false;
+                for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                    if (effect.outputs.at(o) == kCompositorOutputScreen) {
+                        writes_screen = true;
+                        break;
+                    }
+                }
+                detail::GraphPassDesc pass;
+                pass.name = "compositor_" + std::to_string(idx);
+                pass.kind = GraphPassKind::Render;
+                if (writes_screen) {
+                    const std::uint64_t texel_bytes = screen.format == kHdrFormat ? 8 : 4;
+                    const detail::GraphShape shape =
+                        color_shape(screen.format, {.width = screen.width, .height = screen.height},
+                                    texel_bytes);
+                    const GraphResource copy_res = fx->graph.transient("effect screen", shape);
+                    screen_copy_resources[idx] = static_cast<std::int32_t>(copy_res);
+                    const std::uint32_t copy_pass =
+                        fx->graph.add_pass({.name = "effect screen",
+                                            .kind = GraphPassKind::Copy,
+                                            .reads = {screen_res},
+                                            .writes = {copy_res}},
+                                           [this, idx, copy_res](const detail::GraphContext& ctx) {
+                                               run_effect_copy(idx, ctx.slot(copy_res));
+                                           });
+                    if (fx->pass_callbacks.size() <= copy_pass) {
+                        fx->pass_callbacks.resize(static_cast<std::size_t>(copy_pass) + 1);
+                    }
+                    fx->pass_callbacks[copy_pass] = point;
+                    pass.reads.push_back(copy_res);
+                } else {
+                    pass.reads.push_back(screen_res);
+                }
+                for (const std::int32_t named : effect.named_textures) {
+                    if (named >= 0) {
+                        const GraphResource res = tex_resources.at(static_cast<std::size_t>(named));
+                        if (std::ranges::find(pass.reads, res) == pass.reads.end()) {
+                            pass.reads.push_back(res);
+                        }
+                    }
+                }
+                for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                    const std::int32_t out_target = effect.outputs.at(o);
+                    const GraphResource res =
+                        out_target == kCompositorOutputScreen
+                            ? screen_res
+                            : tex_resources.at(static_cast<std::size_t>(out_target));
+                    if (std::ranges::find(pass.writes, res) == pass.writes.end()) {
+                        pass.writes.push_back(res);
+                    }
+                }
+                const std::uint32_t render_pass =
+                    fx->graph.add_pass(std::move(pass), [this, idx](const detail::GraphContext&) {
+                        run_effect_pass(idx);
+                    });
+                if (fx->pass_callbacks.size() <= render_pass) {
+                    fx->pass_callbacks.resize(static_cast<std::size_t>(render_pass) + 1);
+                }
+                fx->pass_callbacks[render_pass] = point;
+            }
+        }
+
+        Result<detail::CompiledGraph> compiled = fx->graph.compile();
+        if (!compiled) {
+            log::error("compiling the compositor effects frame graph failed",
+                       {{"error", compiled.error().message}});
+            effects_frame_ = std::move(fx);
+            return;
+        }
+        Result<std::vector<GpuTexture>> handles = effects_pool_.acquire(
+            compiled.value(),
+            [this](const detail::GraphShape& shape) -> Result<GpuTexture> {
+                WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
+                info.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
+                             WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
+                info.size = {.width = static_cast<std::uint32_t>((shape.key >> 24U) & 0xFFFFFFU),
+                             .height = static_cast<std::uint32_t>(shape.key & 0xFFFFFFU),
+                             .depthOrArrayLayers = 1};
+                info.format = static_cast<WGPUTextureFormat>(shape.key >> 48U);
+                WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
+                return GpuTexture{.texture = texture,
+                                  .view = wgpuTextureCreateView(texture, nullptr),
+                                  .filter = Filter::Linear};
+            },
+            [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
+        if (!handles) {
+            log::error("making textures for the compositor effects frame graph failed",
+                       {{"error", handles.error().message}});
+            effects_frame_ = std::move(fx);
+            return;
+        }
+        fx->compiled = std::move(compiled).value();
+        fx->transient_handles = std::move(handles).value();
+        for (std::size_t i = 0; i < tex_count; ++i) {
+            if (!scene.effect_textures[i].history) {
+                const std::uint32_t slot = fx->compiled.slots[tex_resources[i]];
+                if (slot < fx->transient_handles.size()) {
+                    fx->texture_slots[i] = static_cast<std::int32_t>(slot);
+                }
+            }
+        }
+        for (std::size_t idx = 0; idx < scene.effects.size(); ++idx) {
+            if (screen_copy_resources[idx] >= 0) {
+                const std::uint32_t slot =
+                    fx->compiled.slots[static_cast<std::size_t>(screen_copy_resources[idx])];
+                if (slot < fx->transient_handles.size()) {
+                    fx->screen_copy_slots[idx] = static_cast<std::int32_t>(slot);
+                }
+            }
+        }
+        graph_report_.add(fx->graph.report(fx->compiled));
+        graph_report_.allocated_bytes = transient_pool_.frame_bytes() + effects_pool_.frame_bytes();
+        fx->prepared = true;
+        effects_frame_ = std::move(fx);
+    }
+
+    void run_effect_copy(std::size_t /*effect_index*/, std::uint32_t slot) {
+        if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
+            effects_frame_->active_encoder == nullptr) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const EffectScreenInfo screen = effect_screen_for(*fx.active_scene, fx.active_point);
+        if (screen.texture == nullptr || slot >= fx.transient_handles.size()) {
+            return;
+        }
+        WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        from.texture = screen.texture;
+        WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        to.texture = fx.transient_handles.at(slot).texture;
+        const WGPUExtent3D extent{
+            .width = screen.width, .height = screen.height, .depthOrArrayLayers = 1};
+        wgpuCommandEncoderCopyTextureToTexture(fx.active_encoder, &from, &to, &extent);
+    }
+
+    void run_effect_pass(std::size_t effect_index) {
+        if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
+            effects_frame_->active_encoder == nullptr) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const Scene3D& scene = *fx.active_scene;
+        const CompositorEffect3D& effect = scene.effects.at(effect_index);
+        const EffectScreenInfo screen = effect_screen_for(scene, fx.active_point);
+        if (screen.view == nullptr) {
+            return;
+        }
+        EffectPipelineKey key{.output_count = effect.output_count};
+        std::array<WGPURenderPassColorAttachment, kMaxCompositorOutputs> colors{};
+        std::vector<CompositorHistoryEntry*> flip_history;
+        for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+            const std::int32_t out_target = effect.outputs.at(o);
+            WGPURenderPassColorAttachment& color = colors.at(o);
+            color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            color.storeOp = WGPUStoreOp_Store;
+            if (out_target == kCompositorOutputScreen) {
+                color.view = screen.view;
+                color.loadOp = WGPULoadOp_Load;
+                key.formats.at(o) = screen.format;
+            } else {
+                const auto tex_idx = static_cast<std::size_t>(out_target);
+                const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                if (desc.history) {
+                    CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
+                    if (entry == nullptr) {
+                        return;
+                    }
+                    const auto back = static_cast<std::uint8_t>(1U - entry->front);
+                    color.view = entry->textures.at(back).view;
+                    flip_history.push_back(entry);
+                } else {
+                    const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+                    if (alloc < 0 ||
+                        static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
+                        return;
+                    }
+                    color.view = fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
+                }
+                color.loadOp = WGPULoadOp_Clear;
+                color.clearValue = {.r = 0.0, .g = 0.0, .b = 0.0, .a = 0.0};
+                key.formats.at(o) = fx.texture_formats.at(tex_idx);
+            }
+        }
+        WGPURenderPipeline pipeline = effect_pipeline(effect.shader, key);
+        if (pipeline == nullptr) {
+            return;
+        }
+        const std::int32_t copy_slot = fx.screen_copy_slots.at(effect_index);
+        WGPUTextureView screen_input =
+            (copy_slot >= 0 && static_cast<std::size_t>(copy_slot) < fx.transient_handles.size())
+                ? fx.transient_handles.at(static_cast<std::size_t>(copy_slot)).view
+                : screen.view;
+        WGPUSampler nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
+        WGPUSampler linear = sampler_for({.filter = Filter::Linear, .repeat = false});
+        std::array<WGPUBindGroupEntry,
+                   cpu_compositor::kFirstParamBinding + (2 * kCompositorTextures)>
+            entries{};
+        const std::array<WGPUTextureView, cpu_compositor::kFirstParamBinding> screens{
+            screen_input, depth_.view, fx.active_normals ? prepass_.normals.view : white_.view};
+        for (std::uint32_t slot = 0; slot < cpu_compositor::kFirstParamBinding; ++slot) {
+            entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
+            entries.at(slot).binding = slot;
+            entries.at(slot).textureView = screens.at(slot);
+        }
+        for (std::uint32_t param = 0; param < kCompositorTextures; ++param) {
+            const std::uint32_t slot = cpu_compositor::kFirstParamBinding + param;
+            WGPUTextureView view = white_.view;
+            WGPUSampler sampler = linear;
+            const std::int32_t named = effect.named_textures.at(param);
+            if (named >= 0) {
+                const auto tex_idx = static_cast<std::size_t>(named);
+                const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                if (desc.history) {
+                    CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
+                    if (entry != nullptr) {
+                        view = entry->textures.at(entry->front).view;
+                    }
+                } else {
+                    const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+                    if (alloc >= 0 &&
+                        static_cast<std::size_t>(alloc) < fx.transient_handles.size()) {
+                        view = fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
+                    }
+                }
+                sampler = desc.filter == CompositorFilter::Nearest ? nearest : linear;
+            } else {
+                const auto bound = binding(effect.textures.at(param), false);
+                view = bound.first;
+                sampler = bound.second;
+            }
+            entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
+            entries.at(slot).binding = slot;
+            entries.at(slot).textureView = view;
+            WGPUBindGroupEntry& sampled = entries.at(kCompositorTextures + slot);
+            sampled = WGPU_BIND_GROUP_ENTRY_INIT;
+            sampled.binding = kSamplerBinding + slot;
+            sampled.sampler = sampler;
+        }
+        WGPUBindGroup group = bind_group(compositor_textures_layout_, entries);
+        WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        descriptor.colorAttachmentCount = effect.output_count;
+        descriptor.colorAttachments = colors.data();
+        WGPURenderPassEncoder draw =
+            wgpuCommandEncoderBeginRenderPass(fx.active_encoder, &descriptor);
+        wgpuRenderPassEncoderSetPipeline(draw, pipeline);
+        wgpuRenderPassEncoderSetBindGroup(draw, 2, group, 0, nullptr);
+        wgpuRenderPassEncoderSetBindGroup(draw, 3, compositor_uniforms_group_, 1,
+                                          &effect_uniforms_at_.at(effect_index));
+        wgpuRenderPassEncoderDraw(draw, 3, 1, 0, 0);
+        wgpuRenderPassEncoderEnd(draw);
+        wgpuRenderPassEncoderRelease(draw);
+        wgpuBindGroupRelease(group);
+        for (CompositorHistoryEntry* entry : flip_history) {
+            entry->front = static_cast<std::uint8_t>(1U - entry->front);
+        }
+    }
+
+    void encode_effects(WGPUCommandEncoder encoder, EffectCallback point) {
+        const Scene3D& scene = *frame_.scene;
+        if (!detail::uses_effects(scene)) {
+            return;
+        }
+        if (!effects_frame_) {
+            prepare_effects_frame(encoder, scene);
+        }
+        if (!effects_frame_ || !effects_frame_->prepared) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const bool has_depth = detail::effect_point_has_depth(point);
+        fx.active_encoder = encoder;
+        fx.active_scene = &scene;
+        fx.active_point = point;
+        fx.active_normals = has_depth && prepass_.normals.texture != nullptr &&
+                            !mesh_draws_.empty() && detail::effects_need_normals(scene);
+        fx.graph.execute_if(fx.compiled, [&](std::uint32_t pass) {
+            return pass < fx.pass_callbacks.size() && fx.pass_callbacks[pass] == point;
+        });
+        fx.active_encoder = nullptr;
+        fx.active_scene = nullptr;
+    }
+
+    WGPURenderPipeline effect_pipeline(ShaderId shader, const EffectPipelineKey& key) {
         for (const EffectPipeline& made : effect_pipelines_) {
-            if (made.shader == shader && made.format == format) {
+            if (made.shader == shader && made.key == key) {
                 return made.pipeline;
             }
         }
         const GameShader& game = game_shaders_.at(shader);
-        WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
-        color.format = format;
+        std::array<WGPUColorTargetState, kMaxCompositorOutputs> colors{};
+        for (std::uint32_t i = 0; i < key.output_count; ++i) {
+            colors.at(i) = WGPU_COLOR_TARGET_STATE_INIT;
+            colors.at(i).format = key.formats.at(i);
+        }
         WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
         fragment.module = game.fragment;
         fragment.entryPoint = text_view("fs_main");
-        fragment.targetCount = 1;
-        fragment.targets = &color;
+        fragment.targetCount = key.output_count;
+        fragment.targets = colors.data();
         WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
         info.layout = pipeline_layouts_.at(kCompositorLayout);
         info.vertex.module = game.vertex;
@@ -6750,7 +7167,7 @@ private:
         info.fragment = &fragment;
         WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
         if (pipeline != nullptr) {
-            effect_pipelines_.push_back({.shader = shader, .format = format, .pipeline = pipeline});
+            effect_pipelines_.push_back({.shader = shader, .key = key, .pipeline = pipeline});
         }
         return pipeline;
     }
@@ -10487,6 +10904,8 @@ private:
         forward_targets_.ldr_height = 0;
         transient_pool_.clear(
             [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
+        effects_pool_.clear(
+            [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
         for (GpuTexture& texture : forward_targets_.luminance) {
             release(texture);
         }
@@ -10575,7 +10994,7 @@ private:
         }
         graph.execute(compiled.value());
         graph_report_.add(graph.report(compiled.value()));
-        graph_report_.allocated_bytes = transient_pool_.frame_bytes();
+        graph_report_.allocated_bytes = transient_pool_.frame_bytes() + effects_pool_.frame_bytes();
         return true;
     }
 
@@ -11149,7 +11568,10 @@ private:
         in_frame_ = true;
         frame_ = frame;
         graph_report_ = {};
+        effects_frame_.reset();
         transient_pool_.next_frame(
+            [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
+        effects_pool_.next_frame(
             [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
         frame_view_ = view;
         frame_width_ = width;
@@ -11175,6 +11597,7 @@ private:
 
     void finish_frame() {
         sdfgi_work_.reset();
+        effects_frame_.reset();
         if (frame_.scene && uses_motion_vectors(*frame_.scene)) {
             for (const MeshDraw& draw : mesh_draws_) {
                 if (const auto found = meshes_.find(draw.mesh); found != meshes_.end()) {
@@ -11713,7 +12136,7 @@ private:
     std::vector<GameShadowPipeline> game_shadow_pipelines_;
     struct EffectPipeline {
         ShaderId shader{};
-        WGPUTextureFormat format = WGPUTextureFormat_Undefined;
+        EffectPipelineKey key{};
         WGPURenderPipeline pipeline = nullptr;
     };
     std::vector<EffectPipeline> effect_pipelines_;
@@ -11726,6 +12149,7 @@ private:
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> forward_pipelines_;
     ForwardTargets forward_targets_;
     detail::TransientPool<GpuTexture> transient_pool_;
+    detail::TransientPool<GpuTexture> effects_pool_;
     detail::FrameGraphReport graph_report_;
     struct PrepassTargets {
         GpuTexture normals;
@@ -11747,6 +12171,8 @@ private:
     WGPURenderPipeline ssr_trace_pipeline_ = nullptr;
     SsrTargets ssr_targets_;
     std::vector<std::pair<TextureId, SsrHistory>> ssr_histories_;
+    std::vector<std::pair<TextureId, CompositorHistory>> compositor_histories_;
+    std::unique_ptr<EffectsFrame> effects_frame_;
     std::array<WGPURenderPipeline, 3> motion_pipelines_{};
     WGPURenderPipeline taa_pipeline_ = nullptr;
     WGPURenderPipeline subsurface_pipeline_ = nullptr;

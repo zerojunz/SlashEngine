@@ -1367,7 +1367,7 @@ public:
         }
         if (shader.type == ShaderType::Compositor) {
             const auto id = static_cast<ShaderId>(next_shader_++);
-            compositor_shaders_.insert(id);
+            compositor_shaders_.emplace(id, shader.compositor_outputs);
             return id;
         }
         make_current();
@@ -1906,7 +1906,11 @@ public:
                 return checked.error();
             }
             if (auto checked = check_effects(
-                    *frame.scene, [&](ShaderId id) { return compositor_shaders_.contains(id); },
+                    *frame.scene,
+                    [&](ShaderId id) -> std::uint8_t {
+                        const auto found = compositor_shaders_.find(id);
+                        return found != compositor_shaders_.end() ? found->second : std::uint8_t{0};
+                    },
                     [&](TextureId id) { return textures_.contains(id); });
                 !checked) {
                 return checked.error();
@@ -3754,7 +3758,7 @@ private:
     std::vector<Texture> pending_release_;
     std::unordered_map<ShaderId, GLuint> game_programs_;
     std::unordered_map<ShaderId, GLuint> spatial_programs_;
-    std::unordered_set<ShaderId> compositor_shaders_;
+    std::unordered_map<ShaderId, std::uint8_t> compositor_shaders_;
     std::unordered_map<ShaderId, GLuint> spatial_shadow_programs_;
     std::uint32_t next_shader_ = 1;
     std::vector<GLuint> pending_programs_;

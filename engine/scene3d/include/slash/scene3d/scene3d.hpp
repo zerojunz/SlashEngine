@@ -164,8 +164,10 @@ struct OverrideMaterial {
         std::string path;
         bool repeat = false;
         std::string filter = "inherit";
+        std::string name;
     };
     std::array<Texture, render::kSpatialShaderTextures> textures{};
+    std::uint8_t compositor_outputs = 1;
     render::BlendMode blend = render::BlendMode::Mix;
     render::CullMode cull = render::CullMode::Back;
     bool unshaded = false;

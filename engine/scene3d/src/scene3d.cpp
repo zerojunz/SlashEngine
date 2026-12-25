@@ -1518,6 +1518,64 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
     const auto problem = [&](std::string message) {
         problems_.push_back({choice.entity, choice.at, std::move(message)});
     };
+    std::map<std::string, std::int32_t, std::less<>> named_index;
+    frame.scene.effect_textures.clear();
+    frame.scene.effect_textures.reserve(file->textures.size());
+    for (const PipelineTexture& tex : file->textures) {
+        const auto index = static_cast<std::int32_t>(frame.scene.effect_textures.size());
+        named_index.emplace(tex.name, index);
+        frame.scene.effect_textures.push_back({.name = tex.name,
+                                               .format = tex.format,
+                                               .size_space = tex.size_space,
+                                               .filter = tex.filter,
+                                               .scale = tex.scale,
+                                               .width = tex.width,
+                                               .height = tex.height,
+                                               .history = tex.history});
+    }
+    const auto outputs_compatible = [&](std::int32_t a, std::int32_t b,
+                                        render::EffectCallback callback) {
+        struct Extent {
+            bool fixed = false;
+            std::uint32_t width = 0;
+            std::uint32_t height = 0;
+            render::CompositorSizeSpace size_space = render::CompositorSizeSpace::Scene;
+            float scale = 1.0F;
+        };
+        const auto extent_of = [&](std::int32_t target) {
+            if (target == render::kCompositorOutputScreen) {
+                const bool has_depth = callback != render::EffectCallback::PostUpscale &&
+                                       callback != render::EffectCallback::PostTonemap;
+                return Extent{.fixed = false,
+                              .size_space = has_depth ? render::CompositorSizeSpace::Scene
+                                                      : render::CompositorSizeSpace::Output,
+                              .scale = 1.0F};
+            }
+            const render::CompositorTextureDesc& desc =
+                frame.scene.effect_textures.at(static_cast<std::size_t>(target));
+            if (desc.width > 0 && desc.height > 0) {
+                return Extent{.fixed = true, .width = desc.width, .height = desc.height};
+            }
+            return Extent{.fixed = false, .size_space = desc.size_space, .scale = desc.scale};
+        };
+        const Extent ea = extent_of(a);
+        const Extent eb = extent_of(b);
+        if (ea.fixed != eb.fixed) {
+            return false;
+        }
+        if (ea.fixed) {
+            return ea.width == eb.width && ea.height == eb.height;
+        }
+        return ea.size_space == eb.size_space && ea.scale == eb.scale;
+    };
+    struct Candidate {
+        std::string named;
+        std::string material;
+        render::CompositorEffect3D effect;
+        std::array<OverrideMaterial::Texture, render::kSpatialShaderTextures> textures{};
+    };
+    std::vector<Candidate> candidates;
+    candidates.reserve(file->effects.size());
     for (const PipelineEffect& written : file->effects) {
         PipelineEffect effect = written;
         const std::string named = "effects/" + written.name + ": ";
@@ -1532,11 +1590,6 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         }
         if (!effect.enabled) {
             continue;
-        }
-        if (frame.scene.effects.size() >= render::kMaxCompositorEffects) {
-            problem(named + "a frame draws up to " + std::to_string(render::kMaxCompositorEffects) +
-                    " compositor effects");
-            break;
         }
         if (!override_materials_) {
             problem("compositor materials can't load here");
@@ -1559,8 +1612,177 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         out.callback = effect.callback;
         out.constants = found.constants;
         out.normal_roughness = effect.needs_normal_roughness;
+        bool failed = false;
+        for (const auto& [param_name, tex_name] : effect.inputs) {
+            std::size_t matched_slot = render::kCompositorTextures;
+            for (std::size_t slot = 0; slot < render::kCompositorTextures; ++slot) {
+                if (found.textures.at(slot).name == param_name) {
+                    matched_slot = slot;
+                    break;
+                }
+            }
+            if (matched_slot == render::kCompositorTextures) {
+                std::string message = named;
+                message += '"';
+                message += effect.material;
+                message += "\" has no texture param \"";
+                message += param_name;
+                message += '"';
+                problem(std::move(message));
+                failed = true;
+                continue;
+            }
+            const auto found_tex = named_index.find(tex_name);
+            if (found_tex == named_index.end()) {
+                std::string message = named;
+                message += "inputs/";
+                message += param_name;
+                message += ": unknown pipeline texture \"";
+                message += tex_name;
+                message += '"';
+                problem(std::move(message));
+                failed = true;
+                continue;
+            }
+            out.named_textures.at(matched_slot) = found_tex->second;
+        }
+        if (effect.outputs.empty()) {
+            out.output_count = 1;
+            out.outputs.at(0) = render::kCompositorOutputScreen;
+        } else if (effect.outputs.size() > render::kMaxCompositorOutputs) {
+            problem(named + "supports at most " + std::to_string(render::kMaxCompositorOutputs) +
+                    " outputs");
+            failed = true;
+        } else {
+            out.output_count = static_cast<std::uint32_t>(effect.outputs.size());
+            std::set<std::int32_t> seen_outputs;
+            bool has_first_target = false;
+            std::int32_t first_target = 0;
+            for (std::size_t o = 0; o < effect.outputs.size(); ++o) {
+                const std::string& target_name = effect.outputs[o];
+                std::int32_t target = render::kCompositorOutputScreen;
+                if (target_name != "screen") {
+                    const auto found_tex = named_index.find(target_name);
+                    if (found_tex == named_index.end()) {
+                        std::string message = named;
+                        message += "outputs/";
+                        message += std::to_string(o);
+                        message += ": unknown pipeline texture \"";
+                        message += target_name;
+                        message += '"';
+                        problem(std::move(message));
+                        failed = true;
+                        continue;
+                    }
+                    target = found_tex->second;
+                }
+                if (!seen_outputs.insert(target).second) {
+                    std::string message = named;
+                    message += "outputs/";
+                    message += std::to_string(o);
+                    message += ": duplicate output target \"";
+                    message += target_name;
+                    message += '"';
+                    problem(std::move(message));
+                    failed = true;
+                    continue;
+                }
+                if (!has_first_target) {
+                    has_first_target = true;
+                    first_target = target;
+                } else if (!outputs_compatible(first_target, target, out.callback)) {
+                    std::string message = named;
+                    message += "outputs/";
+                    message += std::to_string(o);
+                    message += ": output \"";
+                    message += target_name;
+                    message += "\" dimensions don't match output 0";
+                    problem(std::move(message));
+                    failed = true;
+                    continue;
+                }
+                out.outputs.at(o) = target;
+            }
+        }
+        if (!failed && out.output_count != found.compositor_outputs) {
+            problem(named + "has " + std::to_string(out.output_count) +
+                    " output(s), but its shader writes " +
+                    std::to_string(found.compositor_outputs));
+            failed = true;
+        }
+        if (failed) {
+            continue;
+        }
+        candidates.push_back({.named = named,
+                              .material = effect.material,
+                              .effect = out,
+                              .textures = found.textures});
+    }
+    std::vector<bool> written(frame.scene.effect_textures.size(), false);
+    std::vector<bool> keep(candidates.size(), true);
+    for (std::size_t cb = 0; cb < render::kEffectCallbacks; ++cb) {
+        const auto point = static_cast<render::EffectCallback>(cb);
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            Candidate& candidate = candidates[i];
+            if (candidate.effect.callback != point) {
+                continue;
+            }
+            bool ok = true;
+            for (const std::int32_t target : candidate.effect.named_textures) {
+                if (target < 0) {
+                    continue;
+                }
+                const auto index = static_cast<std::size_t>(target);
+                const render::CompositorTextureDesc& desc = frame.scene.effect_textures[index];
+                if (desc.history) {
+                    continue;
+                }
+                bool self_rw = false;
+                for (std::uint32_t o = 0; o < candidate.effect.output_count; ++o) {
+                    if (candidate.effect.outputs.at(o) == target) {
+                        self_rw = true;
+                        break;
+                    }
+                }
+                if (self_rw) {
+                    problem(candidate.named + "reads and writes non-history texture \"" +
+                            desc.name + "\"");
+                    ok = false;
+                    continue;
+                }
+                if (!written[index]) {
+                    problem(candidate.named + "reads non-history texture \"" + desc.name +
+                            "\" before any active effect writes it");
+                    ok = false;
+                }
+            }
+            if (!ok) {
+                keep[i] = false;
+                continue;
+            }
+            for (std::uint32_t o = 0; o < candidate.effect.output_count; ++o) {
+                const std::int32_t target = candidate.effect.outputs.at(o);
+                if (target >= 0) {
+                    written[static_cast<std::size_t>(target)] = true;
+                }
+            }
+        }
+    }
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (!keep[i]) {
+            continue;
+        }
+        if (frame.scene.effects.size() >= render::kMaxCompositorEffects) {
+            problem(candidates[i].named + "a frame draws up to " +
+                    std::to_string(render::kMaxCompositorEffects) + " compositor effects");
+            break;
+        }
+        Candidate& candidate = candidates[i];
         for (std::size_t slot = 0; slot < render::kCompositorTextures; ++slot) {
-            const OverrideMaterial::Texture& texture = found.textures.at(slot);
+            if (candidate.effect.named_textures.at(slot) >= 0) {
+                continue;
+            }
+            const OverrideMaterial::Texture& texture = candidate.textures.at(slot);
             if (texture.path.empty()) {
                 continue;
             }
@@ -1568,12 +1790,13 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
                 texture.filter == "nearest" ? render::Filter::Nearest : render::Filter::Linear;
             auto made = textures_(texture.path, filter, false, 1, false, render::MipMode::Linear);
             if (!made) {
-                problem(named + "\"" + effect.material + "\"'s texture: " + made.error().message);
+                problem(candidate.named + "\"" + candidate.material +
+                        "\"'s texture: " + made.error().message);
                 continue;
             }
-            out.textures.at(slot) = made.value().id;
+            candidate.effect.textures.at(slot) = made.value().id;
         }
-        frame.scene.effects.push_back(out);
+        frame.scene.effects.push_back(candidate.effect);
     }
 }
 

@@ -850,6 +850,7 @@ struct Scene3D {
     std::optional<PathTrace3D> path_trace{}; // NOLINT(readability-redundant-member-init)
     RayTracing3D ray_tracing;
     std::vector<CompositorEffect3D> effects;
+    std::vector<CompositorTextureDesc> effect_textures;
 
     static std::array<float, 16> perspective_default();
 };

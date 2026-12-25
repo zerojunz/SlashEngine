@@ -85,12 +85,12 @@ constexpr std::string_view kSpatialTakenNames =
     "voxel_gi_sample voxel_gis vs_main word_of world ";
 
 constexpr std::string_view kCompositorTakenNames =
-    " compositor_clamp compositor_constants compositor_depth_buffer compositor_depth_sampler "
-    "compositor_inv_projection compositor_inv_view compositor_nearest compositor_normal_buffer "
-    "compositor_normal_sampler compositor_options compositor_projection compositor_screen "
-    "compositor_screen_buffer compositor_screen_sampler compositor_texel compositor_view "
-    "cpu_fragment depth_texture fragment fs_main input normal_roughness_texture output "
-    "screen_texture texture vs_main ";
+    " COLOR1 COLOR2 COLOR3 compositor_clamp compositor_constants compositor_depth_buffer "
+    "compositor_depth_sampler compositor_inv_projection compositor_inv_view compositor_nearest "
+    "compositor_normal_buffer compositor_normal_sampler compositor_options compositor_projection "
+    "compositor_screen compositor_screen_buffer compositor_screen_sampler compositor_target "
+    "compositor_texel compositor_view cpu_fragment depth_texture fragment fs_main input "
+    "normal_roughness_texture output screen_texture texture vs_main ";
 
 constexpr std::string_view kKeywords =
     " asm auto break case catch cbuffer centroid char class column_major compile const "

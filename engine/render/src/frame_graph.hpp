@@ -95,6 +95,10 @@ public:
     void execute(const CompiledGraph& compiled,
                  const std::function<void(std::uint32_t group)>& begin_group = {},
                  const std::function<void(std::uint32_t group)>& end_group = {}) const;
+    void execute_if(const CompiledGraph& compiled,
+                    const std::function<bool(std::uint32_t pass)>& should_run,
+                    const std::function<void(std::uint32_t group)>& begin_group = {},
+                    const std::function<void(std::uint32_t group)>& end_group = {}) const;
     [[nodiscard]] FrameGraphReport report(const CompiledGraph& compiled) const;
 
 private:

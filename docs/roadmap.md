@@ -1130,9 +1130,12 @@ launch rows and the after-launch features above.
   HLSL at seven named points reading the screen, depth and the prepass's normals with `post_sky`
   running after the sky in the clustered renderer, `post_upscale` running at display resolution in
   linear HDR after upscaling and before tonemapping, `post_tonemap` running at display resolution
-  in LDR after tonemapping, and C++ callbacks by name; built-in passes keep their order). What
-  remains: named and sized textures, several outputs and history, with one effects graph per frame;
-  mesh passes filtered by layer, as Unity's RenderObjects; compute effects; effects in the
+  in LDR after tonemapping, named and sized textures in `rgba16f`/`rgba8`/`rg16f`/`r16f`/`r8`
+  with `linear`/`nearest` filtering, multiple outputs `COLOR`..`COLOR3`, double-buffered per-target
+  history, one per-frame effects `FrameGraph` with transient aliasing and dead-pass culling across
+  software, Vulkan, Metal, Direct3D 12 and WebGPU, and C++ callbacks by name; built-in passes keep
+  their order). What remains: mesh passes filtered by layer, as Unity's RenderObjects; compute
+  effects; effects in the
   compatibility renderer and on OpenGL, fragment effects only, since those have no compute (the
   owner, 2026-12-17); and free reordering of built-in passes through one frame graph for the whole
   frame, refusing orders that break a dependency (the owner, 2026-12-17)
