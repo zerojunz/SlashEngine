@@ -6696,7 +6696,8 @@ private:
                                                  .offset = job.vis_args_byte_offset};
             SDL_CopyGPUBufferToBuffer(
                 copy, &args_src, &args_dst,
-                static_cast<std::uint32_t>(2U * detail::kClusterArgsWords * sizeof(std::uint32_t)),
+                static_cast<std::uint32_t>(std::size_t{2} * detail::kClusterArgsWords *
+                                           sizeof(std::uint32_t)),
                 false);
             if (job.out_index_capacity == 0U) {
                 continue;
@@ -12572,6 +12573,22 @@ SdlVulkanXrHooks sdl_xr_hooks(const XrDeviceHooks& hooks) {
 }
 
 SDL_GPUDevice* create_sdl_device(const DeviceOptions& options) {
+    if (options.debug) {
+        SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_INFO);
+        SDL_SetLogOutputFunction(
+            [](void*, int category, SDL_LogPriority priority, const char* message) {
+                if (category == SDL_LOG_CATEGORY_GPU && message != nullptr) {
+                    if (priority >= SDL_LOG_PRIORITY_ERROR) {
+                        log::error("SDL GPU debug", {{"message", message}});
+                    } else if (priority >= SDL_LOG_PRIORITY_WARN) {
+                        log::warn("SDL GPU debug", {{"message", message}});
+                    } else {
+                        log::info("SDL GPU debug", {{"message", message}});
+                    }
+                }
+            },
+            nullptr);
+    }
     const VulkanRayOptions rays;
     const SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);

@@ -124,6 +124,7 @@ jobs:
         env:
           SDL_GPU_DRIVER: direct3d12
           SLASH_EXPECT_GPU: "1"
+          SLASH_GPU_DEBUG: "1"
         run: |
           build/ci/tests/slash_tests.exe '--source-file=*test_cluster_cull.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
