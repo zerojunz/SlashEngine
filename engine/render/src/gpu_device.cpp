@@ -2053,11 +2053,14 @@ public:
 
     Result<MeshId> create_mesh(std::span<const Vertex3D> vertices,
                                std::span<const std::uint32_t> indices,
-                               std::span<const std::span<const std::uint32_t>> lods) override {
-        if (auto checked = check_mesh(vertices, indices, lods); !checked) {
+                               std::span<const std::span<const std::uint32_t>> lods,
+                               std::span<const float> lod_distances) override {
+        if (auto checked = check_mesh(vertices, indices, lods, lod_distances); !checked) {
             return checked.error();
         }
-        Mesh mesh{.vertex_count = vertices.size(), .bounds = mesh_bounds(vertices)};
+        Mesh mesh{.vertex_count = vertices.size(),
+                  .bounds = mesh_bounds(vertices),
+                  .lod_distances = {lod_distances.begin(), lod_distances.end()}};
         const std::vector<std::uint32_t> all =
             mesh_index_buffer(vertices.size(), indices, lods, mesh.ranges);
         indices = all;
@@ -2224,6 +2227,7 @@ public:
             found.index_capacity = capacity;
         }
         found.ranges = {{.first = 0, .count = static_cast<std::uint32_t>(indices.size())}};
+        found.lod_distances.clear();
         found.version = ++mesh_versions_;
         mark_mesh_instances_dirty(mesh);
         return {};
@@ -2329,16 +2333,16 @@ public:
                 }
                 if (keep_dirty) {
                     const auto mesh_it = meshes_.find(inst.mesh);
-                    if (mesh_it != meshes_.end() && inst.lod < mesh_it->second.ranges.size()) {
+                    if (mesh_it != meshes_.end() &&
+                        (inst.lod == kAutoLod || inst.lod < mesh_it->second.ranges.size())) {
                         const Bounds& bounds = mesh_it->second.bounds;
-                        const IndexRange range = mesh_it->second.ranges[inst.lod];
                         for (std::uint32_t k = 0; k < inst.slot_count; ++k) {
                             const std::uint32_t slot = inst.slot_base + k;
                             write_cull_record(std::span<std::uint32_t>(scene_records_cpu_)
                                                   .subspan(std::size_t{slot} * kCullRecordWords,
                                                            kCullRecordWords),
-                                              scene_instances_cpu_[slot].model, bounds, range,
-                                              keep);
+                                              scene_instances_cpu_[slot].model, bounds,
+                                              inst.lod_bias, inst.lod, keep);
                         }
                         dirty_records_.mark(inst.slot_base, inst.slot_count);
                     }
@@ -2362,7 +2366,8 @@ public:
                                       .previous_transforms = previous,
                                       .layers = desc.layers,
                                       .shadows = desc.shadows,
-                                      .lod = desc.lod});
+                                      .lod = desc.lod,
+                                      .lod_bias = desc.lod_bias});
     }
 
     Result<void> update_mesh_instance(MeshInstanceId id, const MeshInstanceDesc& desc) override {
@@ -2377,7 +2382,8 @@ public:
                                           .previous_transforms = previous,
                                           .layers = desc.layers,
                                           .shadows = desc.shadows,
-                                          .lod = desc.lod});
+                                          .lod = desc.lod,
+                                          .lod_bias = desc.lod_bias});
     }
 
     Result<MeshInstanceId> create_mesh_instances(const MultiMeshInstanceDesc& desc) override {
@@ -2393,6 +2399,9 @@ public:
             return unknown_material(desc.material);
         }
         if (auto checked = check_lod(desc.lod, mesh_it->second.ranges.size() - 1); !checked) {
+            return checked.error();
+        }
+        if (auto checked = check_lod_bias(desc.lod_bias); !checked) {
             return checked.error();
         }
         if (auto checked = check_transforms_and_previous(desc.transforms, desc.previous_transforms);
@@ -2414,6 +2423,7 @@ public:
         inst.layers = desc.layers;
         inst.shadows = desc.shadows;
         inst.lod = desc.lod;
+        inst.lod_bias = desc.lod_bias;
         write_persistent_instance_data(inst, mesh_it->second, mat_it->second.material,
                                        desc.transforms, desc.previous_transforms);
         instances_[id] = inst;
@@ -2440,6 +2450,9 @@ public:
         if (auto checked = check_lod(desc.lod, mesh_it->second.ranges.size() - 1); !checked) {
             return checked;
         }
+        if (auto checked = check_lod_bias(desc.lod_bias); !checked) {
+            return checked;
+        }
         if (auto checked = check_transforms_and_previous(desc.transforms, desc.previous_transforms);
             !checked) {
             return checked;
@@ -2461,6 +2474,7 @@ public:
         inst.layers = desc.layers;
         inst.shadows = desc.shadows;
         inst.lod = desc.lod;
+        inst.lod_bias = desc.lod_bias;
         write_persistent_instance_data(inst, mesh_it->second, mat_it->second.material,
                                        desc.transforms, desc.previous_transforms);
         return {};
@@ -2540,7 +2554,7 @@ public:
         const ShadowCasting shadows = draw.shadows.value_or(inst.shadows);
         MeshBatch batch{.vertices = mesh.vertices,
                         .indices = mesh.indices,
-                        .range = mesh.ranges[lod],
+                        .range = mesh.ranges[0],
                         .bounds = mesh.bounds,
                         .pipeline = pipeline.value()};
         batch.previous_vertices = mesh.moved ? mesh.previous : mesh.vertices;
@@ -2589,11 +2603,20 @@ public:
         for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
             batch.samplers.at(slot) = binding(slots.at(slot).texture, slots.at(slot).repeat);
         }
-        const bool need_scratch = (lod != inst.lod) || (draw.ignore_previous && inst.has_motion);
+        const LodView lod_view =
+            make_lod_view(frame_.scene->camera, frame_.scene->projection,
+                          static_cast<float>(scene_width_), frame_.scene->mesh_lod_threshold);
+        std::uint64_t triangles = 0;
         for (std::uint32_t k = 0; k < inst.slot_count; ++k) {
             const std::uint32_t slot = inst.slot_base + k;
             const MeshInstanceUniforms& u = scene_instances_cpu_[slot];
+            const std::uint32_t picked = pick_mesh_lod(
+                lod_view, u.model, mesh.bounds.low, mesh.bounds.high, mesh.lod_distances,
+                inst.lod_bias, lod, static_cast<std::uint32_t>(mesh.ranges.size()));
+            const bool need_scratch =
+                (picked != inst.lod) || (draw.ignore_previous && inst.has_motion);
             MeshBatch item_batch = batch;
+            item_batch.range = mesh.ranges[picked];
             item_batch.persistent_slot = need_scratch ? kNoSlot : slot;
             mesh_draws_.push_back({.mesh = inst.mesh,
                                    .transform = u.model,
@@ -2601,11 +2624,12 @@ public:
                                    .layers = layers,
                                    .shadows = shadows,
                                    .previous = draw.ignore_previous ? u.model : u.previous_model,
-                                   .lod = lod});
+                                   .lod = picked});
             mesh_batches_.push_back(item_batch);
+            triangles += item_batch.range.count / 3;
         }
         ++stats_.draws;
-        stats_.triangles += std::uint64_t{inst.slot_count} * (batch.range.count / 3);
+        stats_.triangles += triangles;
         return {};
     }
 
@@ -3683,7 +3707,8 @@ public:
 
     Result<void> draw_mesh(MeshId mesh, const Mat4& transform, const Material3D& material,
                            std::uint32_t layers, ShadowCasting shadows,
-                           const std::optional<Mat4>& previous, std::uint32_t lod) override {
+                           const std::optional<Mat4>& previous, std::uint32_t lod,
+                           float lod_bias) override {
         if (!in_frame_) {
             return no_frame("draw_mesh");
         }
@@ -3698,6 +3723,9 @@ public:
             return checked;
         }
         if (auto checked = check_lod(lod, it->second.ranges.size() - 1); !checked) {
+            return checked;
+        }
+        if (auto checked = check_lod_bias(lod_bias); !checked) {
             return checked;
         }
         if (auto checked = check_spatial_shader(material.shader); !checked) {
@@ -3720,9 +3748,16 @@ public:
         if (!pipeline) {
             return pipeline.error();
         }
+        const LodView lod_view =
+            make_lod_view(frame_.scene->camera, frame_.scene->projection,
+                          static_cast<float>(scene_width_), frame_.scene->mesh_lod_threshold);
+        const std::uint32_t picked =
+            pick_mesh_lod(lod_view, transform, it->second.bounds.low, it->second.bounds.high,
+                          it->second.lod_distances, lod_bias, lod,
+                          static_cast<std::uint32_t>(it->second.ranges.size()));
         MeshBatch batch{.vertices = it->second.vertices,
                         .indices = it->second.indices,
-                        .range = it->second.ranges[lod],
+                        .range = it->second.ranges[picked],
                         .bounds = it->second.bounds,
                         .pipeline = pipeline.value()};
         batch.previous_vertices = it->second.moved ? it->second.previous : it->second.vertices;
@@ -4523,7 +4558,8 @@ private:
         SDL_GPUBuffer* vertices = nullptr;
         SDL_GPUBuffer* indices = nullptr;
         std::size_t vertex_count = 0;
-        std::vector<IndexRange> ranges{}; // NOLINT(readability-redundant-member-init)
+        std::vector<IndexRange> ranges{};   // NOLINT(readability-redundant-member-init)
+        std::vector<float> lod_distances{}; // NOLINT(readability-redundant-member-init)
         Bounds bounds;
         SDL_GPUBuffer* previous = nullptr;
         SDL_GPUBuffer* spare = nullptr;
@@ -6687,7 +6723,7 @@ private:
 
     Result<void> cull_meshes(SDL_GPUCommandBuffer* commands, const Mat4& view_projection,
                              const ShadowPlan* plan, std::span<const std::size_t> order,
-                             std::span<const CullRun> runs) {
+                             std::span<CullRun> runs) {
         const std::uint64_t raw_passes =
             std::uint64_t{1} + (plan != nullptr ? plan->passes.size() : std::size_t{0});
         if (mesh_draws_.size() > std::numeric_limits<std::uint32_t>::max() ||
@@ -6704,6 +6740,7 @@ private:
         const std::uint32_t high_water = persistent_slots_.high_water();
         std::vector<std::uint32_t> active_slots;
         active_slots.reserve(mesh_draws_.size());
+        std::vector<std::array<std::uint32_t, 2>> draw_lod_meta(mesh_draws_.size(), {0U, 1U});
         std::vector<MeshInstanceUniforms> scratch_instances;
         std::vector<std::uint32_t> scratch_records;
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
@@ -6716,7 +6753,7 @@ private:
             const auto scratch_slot =
                 high_water + static_cast<std::uint32_t>(scratch_instances.size());
             active_slots.push_back(scratch_slot);
-            push_cull_record(scratch_records, draw.transform, batch.bounds, batch.range,
+            push_cull_record(scratch_records, draw.transform, batch.bounds, 1.0F, 0U,
                              draw.material.shader != ShaderId::None ||
                                  batch.cluster_job != kNoClusterJob);
             push_instance(scratch_instances, draw.transform, draw.material, draw.previous);
@@ -6725,14 +6762,16 @@ private:
         const std::uint64_t total_slots = std::uint64_t{high_water} + std::uint64_t{scratch_count};
         const std::uint64_t record_words = total_slots * kCullRecordWords;
         const std::uint64_t frame_words = (std::uint64_t{pass_count} * kCullPassWords) +
+                                          (std::uint64_t{run_count} * kCullLodEntryWords) +
                                           (std::uint64_t{run_count} * kCullRunWords) +
-                                          std::uint64_t{draws} + std::uint64_t{places};
+                                          std::uint64_t{draws} + (std::uint64_t{draws} * 2U) +
+                                          std::uint64_t{places};
         constexpr std::uint64_t kMaxWords =
             std::numeric_limits<std::uint32_t>::max() / sizeof(std::uint32_t);
         if (record_words > kMaxWords || frame_words > kMaxWords ||
             total_slots * sizeof(MeshInstanceUniforms) >
                 std::numeric_limits<std::uint32_t>::max() ||
-            !cull_dispatch_fits(draws, pass_count, run_count, places,
+            !cull_dispatch_fits(draws, pass_count, run_count, run_count, places,
                                 static_cast<std::size_t>(record_words),
                                 static_cast<std::size_t>(frame_words))) {
             return make_error(ErrorCode::InvalidArgument,
@@ -6747,7 +6786,17 @@ private:
                                multiply(shadow.uniforms.projection, shadow.uniforms.view), true);
             }
         }
-        push_cull_runs(frame_data, runs, active_slots, order);
+        for (std::uint32_t r = 0; r < run_count; ++r) {
+            CullRun& run = runs[r];
+            run.lod_offset = r;
+            run.lod_count = 1U;
+            run.arg_offset = r;
+            run.list_offset = run.first;
+            const IndexRange range =
+                run.count > 0U ? mesh_batches_[order[run.first]].range : IndexRange{};
+            push_cull_lod_entry(frame_data, range, 0.0F);
+        }
+        push_cull_runs(frame_data, runs, active_slots, draw_lod_meta, order);
         constexpr SDL_GPUBufferUsageFlags kOutputs = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE |
                                                      SDL_GPU_BUFFERUSAGE_INDIRECT |
                                                      SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
@@ -6848,8 +6897,11 @@ private:
             all_records.insert(all_records.end(), scene_records_cpu_.begin(),
                                scene_records_cpu_.end());
             all_records.insert(all_records.end(), scratch_records.begin(), scratch_records.end());
+            const CullUniforms cpu_uniforms{.counts = {draws, run_count, pass_count, 0U},
+                                            .offsets = {run_count, run_count, 0U, 0U},
+                                            .camera = {}};
             const std::vector<std::uint32_t> all =
-                detail::cull_meshes(all_records, frame_data, draws, pass_count, run_count, true);
+                detail::cull_meshes(all_records, frame_data, cpu_uniforms, places, true);
             uploaded = upload_storage(copy, cull_outputs_, std::as_bytes(std::span(all)), kOutputs);
         }
         SDL_EndGPUCopyPass(copy);
@@ -6882,7 +6934,9 @@ private:
             const std::array cull_inputs{scene_cull_records_.buffer, cull_frame_data_.buffer};
             SDL_BindGPUComputeStorageBuffers(pass, 0, cull_inputs.data(),
                                              static_cast<std::uint32_t>(cull_inputs.size()));
-            const CullUniforms uniforms{.counts = {draws, run_count, pass_count, step}};
+            const CullUniforms uniforms{.counts = {draws, run_count, pass_count, step},
+                                        .offsets = {run_count, run_count, 0U, 0U},
+                                        .camera = {}};
             SDL_PushGPUComputeUniformData(commands, 0, &uniforms,
                                           static_cast<std::uint32_t>(sizeof(uniforms)));
             SDL_DispatchGPUCompute(pass, groups_x, groups_y, 1);
@@ -13022,6 +13076,7 @@ private:
         std::uint32_t layers = 1;
         ShadowCasting shadows = ShadowCasting::On;
         std::uint32_t lod = 0;
+        float lod_bias = 1.0F;
         bool has_motion = false;
     };
 
@@ -13038,7 +13093,6 @@ private:
                                         std::span<const Mat4> transforms,
                                         std::span<const Mat4> previous_transforms) {
         const bool keep = material.shader != ShaderId::None;
-        const IndexRange range = mesh.ranges[inst.lod];
         bool has_motion = false;
         for (std::uint32_t k = 0; k < inst.slot_count; ++k) {
             const std::uint32_t slot = inst.slot_base + k;
@@ -13050,7 +13104,7 @@ private:
             scene_instances_cpu_[slot] = mesh_instance_uniforms(transform, material, previous);
             write_cull_record(std::span<std::uint32_t>(scene_records_cpu_)
                                   .subspan(std::size_t{slot} * kCullRecordWords, kCullRecordWords),
-                              transform, mesh.bounds, range, keep);
+                              transform, mesh.bounds, inst.lod_bias, inst.lod, keep);
         }
         inst.has_motion = has_motion;
         if (inst.slot_count > 0U) {
@@ -13066,19 +13120,19 @@ private:
         }
         const Mesh& found = mesh_it->second;
         for (const auto& [inst_id, inst] : instances_) {
-            if (inst.mesh != mesh || inst.slot_count == 0U || inst.lod >= found.ranges.size()) {
+            if (inst.mesh != mesh || inst.slot_count == 0U ||
+                (inst.lod != kAutoLod && inst.lod >= found.ranges.size())) {
                 continue;
             }
             const auto mat_it = materials_.find(inst.material);
             const bool keep =
                 mat_it != materials_.end() && mat_it->second.material.shader != ShaderId::None;
-            const IndexRange range = found.ranges[inst.lod];
             for (std::uint32_t k = 0; k < inst.slot_count; ++k) {
                 const std::uint32_t slot = inst.slot_base + k;
                 write_cull_record(
                     std::span<std::uint32_t>(scene_records_cpu_)
                         .subspan(std::size_t{slot} * kCullRecordWords, kCullRecordWords),
-                    scene_instances_cpu_[slot].model, found.bounds, range, keep);
+                    scene_instances_cpu_[slot].model, found.bounds, inst.lod_bias, inst.lod, keep);
             }
             dirty_records_.mark(inst.slot_base, inst.slot_count);
         }

@@ -983,17 +983,20 @@ public:
 
     Result<MeshId> create_mesh(std::span<const Vertex3D> vertices,
                                std::span<const std::uint32_t> indices,
-                               std::span<const std::span<const std::uint32_t>> lods) override {
-        if (auto checked = detail::check_mesh(vertices, indices, lods); !checked) {
+                               std::span<const std::span<const std::uint32_t>> lods,
+                               std::span<const float> lod_distances) override {
+        if (auto checked = detail::check_mesh(vertices, indices, lods, lod_distances); !checked) {
             return checked.error();
         }
         const auto id = static_cast<MeshId>(next_mesh_++);
         Counts& counts = meshes_[id];
         counts.vertices = vertices.size();
+        counts.bounds = detail::mesh_bounds(vertices);
         counts.triangles = {(indices.empty() ? vertices.size() : indices.size()) / 3};
         for (const std::span<const std::uint32_t> lod : lods) {
             counts.triangles.push_back(lod.size() / 3);
         }
+        counts.lod_distances.assign(lod_distances.begin(), lod_distances.end());
         return id;
     }
 
@@ -1005,7 +1008,11 @@ public:
         if (it == meshes_.end()) {
             return detail::unknown_mesh(mesh);
         }
-        return detail::check_mesh_update(vertices, it->second.vertices);
+        if (auto checked = detail::check_mesh_update(vertices, it->second.vertices); !checked) {
+            return checked;
+        }
+        it->second.bounds = detail::mesh_bounds(vertices);
+        return {};
     }
 
     Result<void> update_mesh_indices(MeshId mesh, std::span<const std::uint32_t> indices) override {
@@ -1020,6 +1027,7 @@ public:
             return checked;
         }
         it->second.triangles = {indices.size() / 3};
+        it->second.lod_distances.clear();
         return {};
     }
 
@@ -1108,7 +1116,8 @@ public:
                                       .previous_transforms = previous,
                                       .layers = desc.layers,
                                       .shadows = desc.shadows,
-                                      .lod = desc.lod});
+                                      .lod = desc.lod,
+                                      .lod_bias = desc.lod_bias});
     }
 
     Result<void> update_mesh_instance(MeshInstanceId id, const MeshInstanceDesc& desc) override {
@@ -1123,7 +1132,8 @@ public:
                                           .previous_transforms = previous,
                                           .layers = desc.layers,
                                           .shadows = desc.shadows,
-                                          .lod = desc.lod});
+                                          .lod = desc.lod,
+                                          .lod_bias = desc.lod_bias});
     }
 
     Result<MeshInstanceId> create_mesh_instances(const MultiMeshInstanceDesc& desc) override {
@@ -1141,6 +1151,9 @@ public:
             !checked) {
             return checked.error();
         }
+        if (auto checked = detail::check_lod_bias(desc.lod_bias); !checked) {
+            return checked.error();
+        }
         if (auto checked =
                 detail::check_transforms_and_previous(desc.transforms, desc.previous_transforms);
             !checked) {
@@ -1152,14 +1165,17 @@ public:
             return detail::instance_slots_overflow();
         }
         const auto id = static_cast<MeshInstanceId>(next_instance_++);
-        instances_[id] = PersistentInstance{.mesh = desc.mesh,
-                                            .material = desc.material,
-                                            .slot_base = *base,
-                                            .slot_count = count,
-                                            .layers = desc.layers,
-                                            .shadows = desc.shadows,
-                                            .lod = desc.lod,
-                                            .dirty_uv = false};
+        instances_[id] =
+            PersistentInstance{.mesh = desc.mesh,
+                               .material = desc.material,
+                               .slot_base = *base,
+                               .slot_count = count,
+                               .layers = desc.layers,
+                               .shadows = desc.shadows,
+                               .lod = desc.lod,
+                               .lod_bias = desc.lod_bias,
+                               .transforms = {desc.transforms.begin(), desc.transforms.end()},
+                               .dirty_uv = false};
         stats_.scene_instance_uploads += count;
         return id;
     }
@@ -1184,6 +1200,9 @@ public:
             !checked) {
             return checked;
         }
+        if (auto checked = detail::check_lod_bias(desc.lod_bias); !checked) {
+            return checked;
+        }
         if (auto checked =
                 detail::check_transforms_and_previous(desc.transforms, desc.previous_transforms);
             !checked) {
@@ -1204,6 +1223,8 @@ public:
         it->second.layers = desc.layers;
         it->second.shadows = desc.shadows;
         it->second.lod = desc.lod;
+        it->second.lod_bias = desc.lod_bias;
+        it->second.transforms.assign(desc.transforms.begin(), desc.transforms.end());
         it->second.dirty_uv = false;
         stats_.scene_instance_uploads += count;
         return {};
@@ -1273,7 +1294,17 @@ public:
             return {};
         }
         ++stats_.draws;
-        stats_.triangles += std::uint64_t{inst.slot_count} * mesh_it->second.triangles[lod];
+        const LodView lod_view =
+            scene_ ? make_lod_view(scene_->camera, scene_->projection,
+                                   static_cast<float>(frame_width_), scene_->mesh_lod_threshold)
+                   : LodView{};
+        for (const Mat4& transform : inst.transforms) {
+            const std::uint32_t picked = pick_mesh_lod(
+                lod_view, transform, mesh_it->second.bounds.low, mesh_it->second.bounds.high,
+                mesh_it->second.lod_distances, inst.lod_bias, lod,
+                static_cast<std::uint32_t>(mesh_it->second.triangles.size()));
+            stats_.triangles += mesh_it->second.triangles[picked];
+        }
         return {};
     }
 
@@ -1418,6 +1449,9 @@ public:
             }
             lighting_ = {};
             has_scene_ = true;
+            scene_ = *frame.scene;
+            frame_width_ =
+                frame.scene->capture ? textures_.at(frame.scene->capture->atlas).desc.width : 0U;
             in_frame_ = true;
             target_ = TextureId::None;
             frame_vertices_ = 0;
@@ -1443,6 +1477,8 @@ public:
         it->second.cleared = detail::to_rgba8(frame.clear);
         lighting_ = frame.lighting;
         has_scene_ = frame.scene.has_value();
+        scene_ = frame.scene;
+        frame_width_ = it->second.desc.width;
         in_frame_ = true;
         target_ = frame.target;
         frame_vertices_ = 0;
@@ -1482,7 +1518,8 @@ public:
 
     Result<void> draw_mesh(MeshId mesh, const Mat4& transform, const Material3D& material,
                            std::uint32_t /*layers*/, ShadowCasting /*shadows*/,
-                           const std::optional<Mat4>& previous, std::uint32_t lod) override {
+                           const std::optional<Mat4>& previous, std::uint32_t lod,
+                           float lod_bias) override {
         if (!in_frame_) {
             return detail::no_frame("draw_mesh");
         }
@@ -1499,6 +1536,9 @@ public:
         if (auto checked = detail::check_lod(lod, it->second.triangles.size() - 1); !checked) {
             return checked;
         }
+        if (auto checked = detail::check_lod_bias(lod_bias); !checked) {
+            return checked;
+        }
         if (material.shader != ShaderId::None) {
             const auto found = shaders_.find(material.shader);
             if (found == shaders_.end() || found->second.type != ShaderType::Spatial) {
@@ -1506,7 +1546,15 @@ public:
             }
         }
         ++stats_.draws;
-        stats_.triangles += it->second.triangles[lod];
+        const LodView lod_view =
+            scene_ ? make_lod_view(scene_->camera, scene_->projection,
+                                   static_cast<float>(frame_width_), scene_->mesh_lod_threshold)
+                   : LodView{};
+        const std::uint32_t picked =
+            pick_mesh_lod(lod_view, transform, it->second.bounds.low, it->second.bounds.high,
+                          it->second.lod_distances, lod_bias, lod,
+                          static_cast<std::uint32_t>(it->second.triangles.size()));
+        stats_.triangles += it->second.triangles[picked];
         return {};
     }
 
@@ -1613,6 +1661,8 @@ private:
     struct Counts {
         std::size_t vertices = 0;
         std::vector<std::size_t> triangles;
+        std::vector<float> lod_distances;
+        detail::Bounds bounds;
     };
     std::unordered_map<MeshId, Counts> meshes_;
     std::uint32_t next_mesh_ = 1;
@@ -1630,6 +1680,8 @@ private:
         std::uint32_t layers = 1;
         ShadowCasting shadows = ShadowCasting::On;
         std::uint32_t lod = 0;
+        float lod_bias = 1.0F;
+        std::vector<Mat4> transforms;
         bool dirty_uv = false;
     };
     std::unordered_map<MaterialId, StoredMaterial> materials_;
@@ -1652,6 +1704,8 @@ private:
     std::uint32_t next_cluster_mesh_ = 1;
     bool in_frame_ = false;
     bool has_scene_ = false;
+    std::optional<Scene3D> scene_;
+    std::uint32_t frame_width_ = 0;
     TextureId target_ = TextureId::None;
     std::size_t frame_vertices_ = 0;
     std::optional<TextureId> last_texture_;

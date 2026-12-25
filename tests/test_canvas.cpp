@@ -1780,8 +1780,9 @@ TEST_CASE("non-overlapping sprites never reorder across a reflection boundary") 
         slash::Result<render::MeshId>
         create_mesh(std::span<const render::Vertex3D> vertices,
                     std::span<const std::uint32_t> indices,
-                    std::span<const std::span<const std::uint32_t>> lods) override {
-            return inner_->create_mesh(vertices, indices, lods);
+                    std::span<const std::span<const std::uint32_t>> lods,
+                    std::span<const float> lod_distances) override {
+            return inner_->create_mesh(vertices, indices, lods, lod_distances);
         }
         slash::Result<void> update_mesh(render::MeshId mesh,
                                         std::span<const render::Vertex3D> vertices) override {
@@ -1809,8 +1810,9 @@ TEST_CASE("non-overlapping sprites never reorder across a reflection boundary") 
                                       const render::Material3D& material, std::uint32_t layers,
                                       render::ShadowCasting shadows,
                                       const std::optional<render::Mat4>& previous,
-                                      std::uint32_t lod) override {
-            return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+                                      std::uint32_t lod, float lod_bias) override {
+            return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod,
+                                     lod_bias);
         }
         slash::Result<void> end_frame() override {
             in_main_ = false;
@@ -2183,8 +2185,9 @@ TEST_CASE("sprite coalescing uses true default projection and minimum mirror pas
             slash::Result<render::MeshId>
             create_mesh(std::span<const render::Vertex3D> vertices,
                         std::span<const std::uint32_t> indices,
-                        std::span<const std::span<const std::uint32_t>> lods) override {
-                return inner_->create_mesh(vertices, indices, lods);
+                        std::span<const std::span<const std::uint32_t>> lods,
+                        std::span<const float> lod_distances) override {
+                return inner_->create_mesh(vertices, indices, lods, lod_distances);
             }
             slash::Result<void> update_mesh(render::MeshId mesh,
                                             std::span<const render::Vertex3D> vertices) override {
@@ -2215,8 +2218,9 @@ TEST_CASE("sprite coalescing uses true default projection and minimum mirror pas
                                           const render::Material3D& material, std::uint32_t layers,
                                           render::ShadowCasting shadows,
                                           const std::optional<render::Mat4>& previous,
-                                          std::uint32_t lod) override {
-                return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+                                          std::uint32_t lod, float lod_bias) override {
+                return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod,
+                                         lod_bias);
             }
             slash::Result<void> end_frame() override {
                 in_final_ = false;

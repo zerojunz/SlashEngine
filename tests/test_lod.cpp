@@ -193,6 +193,10 @@ TEST_CASE("pick_lod picks the coarsest LOD that looks right from where it is see
     CHECK(scene3d::pick_lod(lods, 1.0F, 100.0F, 0.005F) == 2);
     CHECK(scene3d::pick_lod(lods, 10.0F, 100.0F, 0.005F) == 1);
     CHECK(scene3d::pick_lod({}, 1.0F, 100.0F, 0.005F) == 0);
+    CHECK(scene3d::pick_lod(lods, 1.0F, 0.0F, 0.005F) == 0);
+    CHECK(scene3d::pick_lod(lods, 0.0F, 100.0F, 0.005F) == 2);
+    CHECK(scene3d::pick_lod(lods, 1.0F, 100.0F, 0.0F) == 0);
+    CHECK(scene3d::pick_lod(lods, 1.0F, 100.0F, -1.0F) == 0);
 }
 
 TEST_CASE("models draw coarser LODs further from the camera in the clustered renderer") {

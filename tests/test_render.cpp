@@ -2570,7 +2570,8 @@ TEST_CASE("RenderDevice default YUV conversion returns an error safely") {
         [[nodiscard]] slash::Result<slash::render::MeshId>
         create_mesh(std::span<const slash::render::Vertex3D> /*vertices*/,
                     std::span<const std::uint32_t> /*indices*/,
-                    std::span<const std::span<const std::uint32_t>> /*lods*/) override {
+                    std::span<const std::span<const std::uint32_t>> /*lods*/,
+                    std::span<const float> /*lod_distances*/) override {
             return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
         }
         [[nodiscard]] slash::Result<void>
@@ -2596,7 +2597,7 @@ TEST_CASE("RenderDevice default YUV conversion returns an error safely") {
         draw_mesh(slash::render::MeshId /*mesh*/, const Mat4& /*transform*/,
                   const slash::render::Material3D& /*material*/, std::uint32_t /*layers*/,
                   slash::render::ShadowCasting /*shadows*/, const std::optional<Mat4>& /*previous*/,
-                  std::uint32_t /*lod*/) override {
+                  std::uint32_t /*lod*/, float /*lod_bias*/) override {
             return slash::make_error(slash::ErrorCode::PlatformFailure, "stub");
         }
         [[nodiscard]] slash::Result<void> end_frame() override {

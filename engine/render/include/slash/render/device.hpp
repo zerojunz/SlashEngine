@@ -390,6 +390,7 @@ struct MeshInstanceDesc {
     std::uint32_t layers = 1;
     ShadowCasting shadows = ShadowCasting::On;
     std::uint32_t lod = 0;
+    float lod_bias = 1.0F;
 };
 
 struct MultiMeshInstanceDesc {
@@ -400,6 +401,7 @@ struct MultiMeshInstanceDesc {
     std::uint32_t layers = 1;
     ShadowCasting shadows = ShadowCasting::On;
     std::uint32_t lod = 0;
+    float lod_bias = 1.0F;
 };
 
 struct MeshInstanceDraw {
@@ -625,7 +627,8 @@ public:
 
     [[nodiscard]] virtual Result<MeshId>
     create_mesh(std::span<const Vertex3D> vertices, std::span<const std::uint32_t> indices,
-                std::span<const std::span<const std::uint32_t>> lods = {}) = 0;
+                std::span<const std::span<const std::uint32_t>> lods = {},
+                std::span<const float> lod_distances = {}) = 0;
     [[nodiscard]] virtual Result<void> update_mesh(MeshId mesh,
                                                    std::span<const Vertex3D> vertices) = 0;
     [[nodiscard]] virtual Result<void>
@@ -715,10 +718,12 @@ public:
     [[nodiscard]] Result<void> draw(TextureId texture, std::span<const Vertex2D> vertices) {
         return draw(texture, vertices, Material{});
     }
-    [[nodiscard]] virtual Result<void>
-    draw_mesh(MeshId mesh, const Mat4& transform, const Material3D& material,
-              std::uint32_t layers = 1, ShadowCasting shadows = ShadowCasting::On,
-              const std::optional<Mat4>& previous = std::nullopt, std::uint32_t lod = 0) = 0;
+    [[nodiscard]] virtual Result<void> draw_mesh(MeshId mesh, const Mat4& transform,
+                                                 const Material3D& material,
+                                                 std::uint32_t layers = 1,
+                                                 ShadowCasting shadows = ShadowCasting::On,
+                                                 const std::optional<Mat4>& previous = std::nullopt,
+                                                 std::uint32_t lod = 0, float lod_bias = 1.0F) = 0;
     [[nodiscard]] virtual Result<void> end_frame() = 0;
 
     [[nodiscard]] virtual Result<Image> read_texture(TextureId texture) = 0;

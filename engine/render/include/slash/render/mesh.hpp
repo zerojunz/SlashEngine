@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -38,6 +39,24 @@ struct Vertex3D {
 
 inline constexpr std::uint32_t kMaxMeshVertices = 1U << 24U;
 inline constexpr std::uint32_t kMaxMeshIndices = 1U << 26U;
+inline constexpr std::uint32_t kAutoLod = std::numeric_limits<std::uint32_t>::max();
+inline constexpr std::uint32_t kMaxMeshLods = 16U;
+
+struct LodView {
+    std::array<float, 3> camera_pos{};
+    float lod_scale = 0.0F;
+    bool orthogonal = false;
+};
+
+[[nodiscard]] LodView make_lod_view(const std::array<float, 16>& camera,
+                                    const std::array<float, 16>& projection, float width,
+                                    float threshold_pixels);
+
+[[nodiscard]] std::uint32_t pick_mesh_lod(const LodView& view, const std::array<float, 16>& model,
+                                          const std::array<float, 3>& low,
+                                          const std::array<float, 3>& high,
+                                          std::span<const float> lod_distances, float lod_bias,
+                                          std::uint32_t fixed_lod, std::uint32_t lod_count);
 
 // NOLINTNEXTLINE(performance-enum-size)
 enum class ClusterMeshId : std::uint32_t { None = 0 };
@@ -848,6 +867,7 @@ struct Scene3D {
     MeshBlendSettings mesh_blend;
     bool voxel_gi_high_quality = false;
     bool use_taa = false;
+    float mesh_lod_threshold = 0.0F;
     std::uint64_t hzb_origin_revision = 0;
     std::optional<Fsr2Scaling> fsr2{}; // NOLINT(readability-redundant-member-init)
     bool frame_generation = false;

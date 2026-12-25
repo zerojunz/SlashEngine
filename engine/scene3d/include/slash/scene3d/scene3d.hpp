@@ -356,6 +356,7 @@ private:
         std::uint32_t layers = 1;
         render::ShadowCasting shadows = render::ShadowCasting::On;
         std::uint32_t lod = 0;
+        float lod_bias = 1.0F;
 
         render::MeshInstanceId shadow_instance_id = render::MeshInstanceId::None;
         render::MeshId shadow_mesh = render::MeshId::None;
@@ -364,6 +365,7 @@ private:
         bool shadow_had_previous = false;
         std::uint32_t shadow_layers = 1;
         std::uint32_t shadow_lod = 0;
+        float shadow_lod_bias = 1.0F;
     };
     struct Draw {
         DrawKey key;

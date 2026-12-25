@@ -612,10 +612,11 @@ public:
     read_particles(render::ParticlesId particles) override {
         return inner_->read_particles(particles);
     }
-    slash::Result<render::MeshId>
-    create_mesh(std::span<const render::Vertex3D> vertices, std::span<const std::uint32_t> indices,
-                std::span<const std::span<const std::uint32_t>> lods) override {
-        return inner_->create_mesh(vertices, indices, lods);
+    slash::Result<render::MeshId> create_mesh(std::span<const render::Vertex3D> vertices,
+                                              std::span<const std::uint32_t> indices,
+                                              std::span<const std::span<const std::uint32_t>> lods,
+                                              std::span<const float> lod_distances) override {
+        return inner_->create_mesh(vertices, indices, lods, lod_distances);
     }
     slash::Result<void> update_mesh(render::MeshId mesh,
                                     std::span<const render::Vertex3D> vertices) override {
@@ -641,11 +642,12 @@ public:
     slash::Result<void> draw_mesh(render::MeshId mesh, const render::Mat4& transform,
                                   const render::Material3D& material, std::uint32_t layers,
                                   render::ShadowCasting shadows,
-                                  const std::optional<render::Mat4>& previous,
-                                  std::uint32_t lod) override {
+                                  const std::optional<render::Mat4>& previous, std::uint32_t lod,
+                                  float lod_bias) override {
         ++draws;
         moved += previous.has_value() ? 1U : 0U;
-        return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+        return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod,
+                                 lod_bias);
     }
     slash::Result<void> end_frame() override { return inner_->end_frame(); }
     slash::Result<render::Image> read_texture(Id texture) override {
