@@ -1508,15 +1508,23 @@ Renderer::load_pipeline(const world::World& world, entt::entity camera, bool rec
     return std::make_shared<const PipelineFile>(std::move(parsed).value());
 }
 
-void Renderer::add_effects(const world::World& world, entt::entity camera,
-                           const std::shared_ptr<const PipelineFile>& file,
-                           render::RenderMethod method, Frame3D& frame) {
+Renderer::EffectLayers Renderer::add_effects(const world::World& world, entt::entity camera,
+                                             const std::shared_ptr<const PipelineFile>& file,
+                                             render::RenderMethod method, Frame3D& frame) {
+    EffectLayers result;
+    frame.scene.effects.clear();
+    frame.scene.mesh_passes.clear();
     if (file == nullptr || method != render::RenderMethod::ForwardPlus) {
-        return;
+        return result;
     }
+    constexpr float kScaleEpsilon = 1e-6F;
     const PipelineChoice choice = pipeline_of(world, camera);
     const auto problem = [&](std::string message) {
         problems_.push_back({choice.entity, choice.at, std::move(message)});
+    };
+    const auto has_depth_point = [](render::EffectCallback callback) {
+        return callback != render::EffectCallback::PostUpscale &&
+               callback != render::EffectCallback::PostTonemap;
     };
     std::map<std::string, std::int32_t, std::less<>> named_index;
     frame.scene.effect_textures.clear();
@@ -1544,11 +1552,10 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         };
         const auto extent_of = [&](std::int32_t target) {
             if (target == render::kCompositorOutputScreen) {
-                const bool has_depth = callback != render::EffectCallback::PostUpscale &&
-                                       callback != render::EffectCallback::PostTonemap;
                 return Extent{.fixed = false,
-                              .size_space = has_depth ? render::CompositorSizeSpace::Scene
-                                                      : render::CompositorSizeSpace::Output,
+                              .size_space = has_depth_point(callback)
+                                                ? render::CompositorSizeSpace::Scene
+                                                : render::CompositorSizeSpace::Output,
                               .scale = 1.0F};
             }
             const render::CompositorTextureDesc& desc =
@@ -1569,13 +1576,18 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         return ea.size_space == eb.size_space && ea.scale == eb.scale;
     };
     struct Candidate {
+        PipelineEffectKind kind = PipelineEffectKind::Screen;
         std::string named;
         std::string material;
+        render::EffectCallback callback = render::EffectCallback::PostTransparent;
+        std::uint32_t order = 0;
         render::CompositorEffect3D effect;
+        render::MeshPass3D mesh_pass;
         std::array<OverrideMaterial::Texture, render::kSpatialShaderTextures> textures{};
     };
     std::vector<Candidate> candidates;
     candidates.reserve(file->effects.size());
+    std::uint32_t next_order = 0;
     for (const PipelineEffect& written : file->effects) {
         PipelineEffect effect = written;
         const std::string named = "effects/" + written.name + ": ";
@@ -1591,9 +1603,144 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         if (!effect.enabled) {
             continue;
         }
+        if (effect.kind == PipelineEffectKind::MeshPass) {
+            bool failed = false;
+            if (!has_depth_point(effect.callback)) {
+                problem(named + "a mesh pass requires a depth-bearing callback point");
+                failed = true;
+            }
+            if (effect.layer_mask == 0 || (effect.layer_mask & ~render::kRenderLayers) != 0) {
+                problem(named + "layer_mask must be in 1.." +
+                        std::to_string(render::kRenderLayers));
+                failed = true;
+            }
+            if (!effect.inputs.empty()) {
+                problem(named + "a mesh pass cannot declare inputs");
+                failed = true;
+            }
+            if (effect.needs_normal_roughness) {
+                problem(named + "a mesh pass cannot request normal/roughness");
+                failed = true;
+            }
+            if (!std::isfinite(effect.clear_color.r) || !std::isfinite(effect.clear_color.g) ||
+                !std::isfinite(effect.clear_color.b) || !std::isfinite(effect.clear_color.a)) {
+                problem(named + "clear_color channels must be finite");
+                failed = true;
+            }
+            render::MeshPass3D out_pass;
+            out_pass.callback = effect.callback;
+            out_pass.order = next_order;
+            out_pass.layer_mask = effect.layer_mask;
+            out_pass.queue = effect.queue;
+            out_pass.clear_output = effect.clear_output;
+            out_pass.clear_color = effect.clear_color;
+            out_pass.depth_test = effect.depth_test;
+            out_pass.depth_write = effect.depth_write;
+            out_pass.depth_compare = effect.depth_compare;
+            out_pass.override_cull = effect.override_cull;
+            if (effect.outputs.empty()) {
+                out_pass.output = render::kCompositorOutputScreen;
+            } else if (effect.outputs.size() != 1) {
+                problem(named + "a mesh pass must specify exactly 1 output target");
+                failed = true;
+            } else {
+                const std::string& target_name = effect.outputs[0];
+                if (target_name == "screen") {
+                    out_pass.output = render::kCompositorOutputScreen;
+                } else {
+                    const auto found_tex = named_index.find(target_name);
+                    if (found_tex == named_index.end()) {
+                        problem(named + "outputs/0: unknown pipeline texture \"" + target_name +
+                                "\"");
+                        failed = true;
+                    } else {
+                        const render::CompositorTextureDesc& desc = frame.scene.effect_textures.at(
+                            static_cast<std::size_t>(found_tex->second));
+                        if (desc.size_space != render::CompositorSizeSpace::Scene) {
+                            problem(named + "outputs/0: mesh pass output \"" + target_name +
+                                    "\" must use scene size_space");
+                            failed = true;
+                        } else if ((out_pass.depth_test || out_pass.depth_write) &&
+                                   (desc.width != 0 || desc.height != 0 ||
+                                    std::abs(desc.scale - 1.0F) > kScaleEpsilon)) {
+                            problem(named + "outputs/0: mesh pass output \"" + target_name +
+                                    "\" must match full scene resolution when depth_test or "
+                                    "depth_write is enabled");
+                            failed = true;
+                        } else {
+                            out_pass.output = found_tex->second;
+                        }
+                    }
+                }
+            }
+            if (!failed && !effect.material.empty()) {
+                if (!override_materials_) {
+                    problem(named + "override materials can't load here");
+                    failed = true;
+                } else {
+                    auto loaded =
+                        override_materials_(effect.material, effect.material_params, capture_time_);
+                    if (!loaded) {
+                        problem(named + loaded.error().message);
+                        failed = true;
+                    } else {
+                        const OverrideMaterial& found = loaded.value();
+                        if (found.standard) {
+                            out_pass.override_material =
+                                material(*found.standard, textures_, problems_, choice.entity,
+                                         static_cast<std::uint8_t>(max_anisotropy_));
+                        } else if (found.type == render::ShaderType::Spatial) {
+                            render::Material3D override_mat;
+                            override_mat.shader = found.shader;
+                            override_mat.shader_constants = found.constants;
+                            for (std::size_t slot = 0; slot < found.textures.size(); ++slot) {
+                                const OverrideMaterial::Texture& texture = found.textures.at(slot);
+                                if (texture.path.empty()) {
+                                    continue;
+                                }
+                                const render::Filter filter = texture.filter == "nearest"
+                                                                  ? render::Filter::Nearest
+                                                                  : render::Filter::Linear;
+                                auto made = textures_(texture.path, filter, false, 1, false,
+                                                      render::MipMode::Linear);
+                                if (!made) {
+                                    problem(named + "\"" + effect.material +
+                                            "\"'s texture: " + made.error().message);
+                                    continue;
+                                }
+                                override_mat.shader_textures.at(slot) = {.texture = made.value().id,
+                                                                         .repeat = texture.repeat};
+                            }
+                            override_mat.blend = found.blend;
+                            override_mat.cull = found.cull;
+                            override_mat.unshaded = found.unshaded;
+                            override_mat.disable_fog = found.fog_disabled;
+                            override_mat.transparency = found.transparency;
+                            out_pass.override_material = override_mat;
+                        } else {
+                            problem(named + "\"" + effect.material +
+                                    "\" isn't a spatial or standard material; a mesh pass takes "
+                                    "a .standard_material.json or spatial .material.json");
+                            failed = true;
+                        }
+                    }
+                }
+            }
+            if (failed) {
+                continue;
+            }
+            ++next_order;
+            candidates.push_back({.kind = PipelineEffectKind::MeshPass,
+                                  .named = named,
+                                  .material = effect.material,
+                                  .callback = out_pass.callback,
+                                  .order = out_pass.order,
+                                  .mesh_pass = std::move(out_pass)});
+            continue;
+        }
         if (!override_materials_) {
             problem("compositor materials can't load here");
-            return;
+            return result;
         }
         auto loaded = override_materials_(effect.material, effect.material_params, capture_time_);
         if (!loaded) {
@@ -1612,6 +1759,7 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         out.callback = effect.callback;
         out.constants = found.constants;
         out.normal_roughness = effect.needs_normal_roughness;
+        out.order = next_order;
         bool failed = false;
         for (const auto& [param_name, tex_name] : effect.inputs) {
             std::size_t matched_slot = render::kCompositorTextures;
@@ -1713,58 +1861,80 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         if (failed) {
             continue;
         }
-        candidates.push_back({.named = named,
+        ++next_order;
+        candidates.push_back({.kind = PipelineEffectKind::Screen,
+                              .named = named,
                               .material = effect.material,
+                              .callback = out.callback,
+                              .order = out.order,
                               .effect = out,
                               .textures = found.textures});
     }
     std::vector<bool> written(frame.scene.effect_textures.size(), false);
     std::vector<bool> keep(candidates.size(), true);
-    for (std::size_t cb = 0; cb < render::kEffectCallbacks; ++cb) {
-        const auto point = static_cast<render::EffectCallback>(cb);
-        for (std::size_t i = 0; i < candidates.size(); ++i) {
-            Candidate& candidate = candidates[i];
-            if (candidate.effect.callback != point) {
+    std::vector<std::size_t> step_order(candidates.size());
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        step_order[i] = i;
+    }
+    std::ranges::stable_sort(step_order, [&](std::size_t a, std::size_t b) {
+        const Candidate& ca = candidates[a];
+        const Candidate& cb = candidates[b];
+        if (ca.callback != cb.callback) {
+            return static_cast<std::uint8_t>(ca.callback) < static_cast<std::uint8_t>(cb.callback);
+        }
+        if (ca.order != cb.order) {
+            return ca.order < cb.order;
+        }
+        if (ca.kind != cb.kind) {
+            return ca.kind == PipelineEffectKind::MeshPass;
+        }
+        return a < b;
+    });
+    for (const std::size_t i : step_order) {
+        Candidate& candidate = candidates[i];
+        if (candidate.kind == PipelineEffectKind::MeshPass) {
+            if (candidate.mesh_pass.output >= 0) {
+                written[static_cast<std::size_t>(candidate.mesh_pass.output)] = true;
+            }
+            continue;
+        }
+        bool ok = true;
+        for (const std::int32_t target : candidate.effect.named_textures) {
+            if (target < 0) {
                 continue;
             }
-            bool ok = true;
-            for (const std::int32_t target : candidate.effect.named_textures) {
-                if (target < 0) {
-                    continue;
-                }
-                const auto index = static_cast<std::size_t>(target);
-                const render::CompositorTextureDesc& desc = frame.scene.effect_textures[index];
-                if (desc.history) {
-                    continue;
-                }
-                bool self_rw = false;
-                for (std::uint32_t o = 0; o < candidate.effect.output_count; ++o) {
-                    if (candidate.effect.outputs.at(o) == target) {
-                        self_rw = true;
-                        break;
-                    }
-                }
-                if (self_rw) {
-                    problem(candidate.named + "reads and writes non-history texture \"" +
-                            desc.name + "\"");
-                    ok = false;
-                    continue;
-                }
-                if (!written[index]) {
-                    problem(candidate.named + "reads non-history texture \"" + desc.name +
-                            "\" before any active effect writes it");
-                    ok = false;
-                }
-            }
-            if (!ok) {
-                keep[i] = false;
+            const auto index = static_cast<std::size_t>(target);
+            const render::CompositorTextureDesc& desc = frame.scene.effect_textures[index];
+            if (desc.history) {
                 continue;
             }
+            bool self_rw = false;
             for (std::uint32_t o = 0; o < candidate.effect.output_count; ++o) {
-                const std::int32_t target = candidate.effect.outputs.at(o);
-                if (target >= 0) {
-                    written[static_cast<std::size_t>(target)] = true;
+                if (candidate.effect.outputs.at(o) == target) {
+                    self_rw = true;
+                    break;
                 }
+            }
+            if (self_rw) {
+                problem(candidate.named + "reads and writes non-history texture \"" + desc.name +
+                        "\"");
+                ok = false;
+                continue;
+            }
+            if (!written[index]) {
+                problem(candidate.named + "reads non-history texture \"" + desc.name +
+                        "\" before any active effect writes it");
+                ok = false;
+            }
+        }
+        if (!ok) {
+            keep[i] = false;
+            continue;
+        }
+        for (std::uint32_t o = 0; o < candidate.effect.output_count; ++o) {
+            const std::int32_t target = candidate.effect.outputs.at(o);
+            if (target >= 0) {
+                written[static_cast<std::size_t>(target)] = true;
             }
         }
     }
@@ -1772,12 +1942,28 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         if (!keep[i]) {
             continue;
         }
-        if (frame.scene.effects.size() >= render::kMaxCompositorEffects) {
-            problem(candidates[i].named + "a frame draws up to " +
-                    std::to_string(render::kMaxCompositorEffects) + " compositor effects");
-            break;
-        }
         Candidate& candidate = candidates[i];
+        if (candidate.kind == PipelineEffectKind::MeshPass) {
+            if (frame.scene.mesh_passes.size() >= render::kMaxMeshPasses) {
+                problem(candidate.named + "a frame draws up to " +
+                        std::to_string(render::kMaxMeshPasses) + " mesh passes");
+                continue;
+            }
+            result.mesh_pass |= candidate.mesh_pass.layer_mask;
+            if (!candidate.mesh_pass.depth_test ||
+                (candidate.mesh_pass.depth_compare != render::DepthCompare::Less &&
+                 candidate.mesh_pass.depth_compare != render::DepthCompare::LessEqual &&
+                 candidate.mesh_pass.depth_compare != render::DepthCompare::Never)) {
+                result.non_less_depth |= candidate.mesh_pass.layer_mask;
+            }
+            frame.scene.mesh_passes.push_back(std::move(candidate.mesh_pass));
+            continue;
+        }
+        if (frame.scene.effects.size() >= render::kMaxCompositorEffects) {
+            problem(candidate.named + "a frame draws up to " +
+                    std::to_string(render::kMaxCompositorEffects) + " compositor effects");
+            continue;
+        }
         for (std::size_t slot = 0; slot < render::kCompositorTextures; ++slot) {
             if (candidate.effect.named_textures.at(slot) >= 0) {
                 continue;
@@ -1798,6 +1984,7 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         }
         frame.scene.effects.push_back(candidate.effect);
     }
+    return result;
 }
 
 Renderer::Renderer(render::RenderDevice& device, TextureSource textures, ModelSource models,
@@ -5251,8 +5438,12 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     add_projectors(world, light_entities, time, frame.scene.lights);
     frame.scene.shadows = shadows;
     frame.scene.voxel_gi_high_quality = voxel_gi_high_quality;
+    frame.scene.camera_layer_mask = lens.layer_filter;
     capture_time_ = time;
-    add_effects(world, camera, pipeline_file, method, frame);
+    const EffectLayers effect_layers = add_effects(world, camera, pipeline_file, method, frame);
+    const std::uint32_t gather_layers = lens.layer_filter | effect_layers.mesh_pass;
+    world::Camera3D gather_lens = lens;
+    gather_lens.layer_filter = gather_layers;
     const bool taa_on = use_taa && !pipeline_pass_off(frame.pipeline_passes, "taa");
     const render::RayTracing3D active_ray_tracing =
         ray_tracing_off ? render::RayTracing3D{} : ray_tracing;
@@ -5286,7 +5477,7 @@ Renderer::prepare(const world::World& world, float width, float height, double i
             continue;
         }
         const std::optional<render::ShadowCasting> cast =
-            casting_for(instance.cast_shadow, instance.layers, lens.layer_filter);
+            casting_for(instance.cast_shadow, instance.layers, gather_layers);
         if (!cast) {
             continue;
         }
@@ -5365,66 +5556,66 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     }
     for (const entt::entity entity : made<world::ModelInstances3D>(world)) {
         if (tree.visible(entity)) {
-            add_multimesh(world, entity, global(entity), global, lens.layer_filter, t);
+            add_multimesh(world, entity, global(entity), global, gather_layers, t);
         }
     }
     for (const entt::entity entity : made<world::Foliage3D>(world)) {
         if (tree.visible(entity)) {
-            add_foliage(world, entity, global(entity), global, camera_global, lens.layer_filter, t);
+            add_foliage(world, entity, global(entity), global, camera_global, gather_layers, t);
         }
     }
     for (const entt::entity root : csg_roots(world, tree)) {
         if (tree.visible(root)) {
-            add_csg(world, tree, root, global(root), lens.layer_filter);
+            add_csg(world, tree, root, global(root), gather_layers);
         }
     }
     for (const entt::entity entity : made<world::SplineMesh3D>(world)) {
         if (tree.visible(entity)) {
-            add_spline_mesh(world, entity, global, lens.layer_filter);
+            add_spline_mesh(world, entity, global, gather_layers);
         }
     }
     for (const entt::entity entity : made<world::BlockMap3D>(world)) {
         if (tree.visible(entity)) {
-            add_gridmap(world, entity, global(entity), lens.layer_filter);
+            add_gridmap(world, entity, global(entity), gather_layers);
         }
     }
     for (const entt::entity entity : made<world::Emitter3D>(world)) {
         if (tree.visible(entity)) {
-            add_particles(world, entity, global(entity), camera_global, lens.layer_filter, t);
+            add_particles(world, entity, global(entity), camera_global, gather_layers, t);
         }
     }
     for (const entt::entity entity : made<world::Hair3D>(world)) {
         if (tree.visible(entity)) {
-            add_hair(world, tree, entity, lens.layer_filter, t);
+            add_hair(world, tree, entity, gather_layers, t);
         }
     }
     for (const entt::entity entity : made<world::Fluid3D>(world)) {
         if (tree.visible(entity)) {
-            add_fluid(world, entity, lens.layer_filter, frame.scene);
+            add_fluid(world, entity, gather_layers, frame.scene);
         }
     }
     for (const entt::entity entity : made<world::Grains3D>(world)) {
         if (tree.visible(entity)) {
-            add_grains(world, entity, lens.layer_filter);
+            add_grains(world, entity, gather_layers);
         }
     }
     if (!ecs.view<const world::Water3D>().empty()) {
         const double water_time = world::water_time(world, t);
         for (const world::WaterBody& body : world::water_bodies(world, false)) {
             if (tree.visible(body.entity)) {
-                add_water(body, lens.layer_filter, water_time);
+                add_water(body, gather_layers, water_time);
             }
         }
     }
     for (const entt::entity entity : made<world::GpuEmitter3D>(world)) {
         if (tree.visible(entity)) {
-            add_gpu_particles(world, entity, global(entity), view, lens.layer_filter, t);
+            add_gpu_particles(world, entity, global(entity), view, gather_layers, t);
         }
     }
     prepare_virtual_textures(world, tree, global);
     for (const entt::entity entity : made<world::Terrain3D>(world)) {
         if (tree.visible(entity)) {
-            add_terrain(world, entity, global(entity), camera_global, lens);
+            add_terrain(world, entity, global(entity), camera_global, gather_lens);
         }
     }
     virtual_tiles_ = drawn_tiles_.size();
@@ -5558,7 +5749,7 @@ Renderer::prepare(const world::World& world, float width, float height, double i
                                  .message = reflected.error().message});
         }
     }
-    cull_occluded(world, tree, view, lens, width, height, occlusion);
+    cull_occluded(world, tree, view, lens, width, height, occlusion, effect_layers.non_less_depth);
     const bool cull_clusters =
         cluster_culling_ && allow_gpu_clusters && lens.projection != "orthogonal";
     pick_lods(camera_global.origin, view.projection, lens.projection == "orthogonal", width,
@@ -6702,7 +6893,8 @@ void Renderer::apply_mesh_blend(const world::World& world,
 
 void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tree,
                              const CameraView& view, const world::Camera3D& lens, float width,
-                             float height, const render::OcclusionCulling& settings) {
+                             float height, const render::OcclusionCulling& settings,
+                             std::uint32_t non_less_depth_layers) {
     occluded_ = 0;
     if (!settings.enabled) {
         occlusion_buffer_.resize(0, 0);
@@ -6745,6 +6937,7 @@ void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tre
         bool hidden = false;
         if (draw.shadows != render::ShadowCasting::ShadowsOnly &&
             draw.shadows != render::ShadowCasting::DoubleSided && draw_bounds != nullptr &&
+            (draw.layers & non_less_depth_layers) == 0 &&
             (instance == nullptr || !instance->skip_occlusion)) {
             std::uint64_t timeout = 0;
             if (const auto found = occlusion_timeouts_.find(key);

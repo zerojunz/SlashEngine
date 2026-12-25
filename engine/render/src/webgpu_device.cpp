@@ -2484,7 +2484,13 @@ public:
                                    ? found->second.compositor_outputs
                                    : std::uint8_t{0};
                     },
-                    [&](TextureId id) { return usable(id); });
+                    [&](TextureId id) { return usable(id); },
+                    [&](ShaderId id) {
+                        const auto found = game_shaders_.find(id);
+                        return found != game_shaders_.end() && !found->second.retired &&
+                               found->second.type == ShaderType::Spatial;
+                    },
+                    frame.target);
                 !checked) {
                 return checked.error();
             }

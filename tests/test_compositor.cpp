@@ -3603,3 +3603,655 @@ TEST_CASE("GPU devices match software device for named sized textures, MRT, alia
         }
     }
 }
+
+TEST_CASE("mesh pass helpers, pipeline schema, and validation") {
+    for (const render::DepthCompare cmp :
+         {render::DepthCompare::Never, render::DepthCompare::Less, render::DepthCompare::LessEqual,
+          render::DepthCompare::Equal, render::DepthCompare::GreaterEqual,
+          render::DepthCompare::Greater, render::DepthCompare::NotEqual,
+          render::DepthCompare::Always}) {
+        const std::string_view name = render::depth_compare_name(cmp);
+        CHECK(render::parse_depth_compare(name) == cmp);
+    }
+    CHECK_FALSE(render::parse_depth_compare("invalid").has_value());
+    for (const render::MeshPassQueue q :
+         {render::MeshPassQueue::Opaque, render::MeshPassQueue::Transparent,
+          render::MeshPassQueue::All}) {
+        CHECK(render::parse_mesh_pass_queue(render::mesh_pass_queue_name(q)) == q);
+    }
+    CHECK_FALSE(render::parse_mesh_pass_queue("invalid").has_value());
+
+    const auto first_err = [](std::string_view text) {
+        const auto errors = scene3d::validate_pipeline(parse(text));
+        REQUIRE_FALSE(errors.empty());
+        return errors.front();
+    };
+
+    const json::Value valid = parse(R"({
+        "textures": [
+            {"name": "mask", "format": "rgba8"},
+            {"name": "half_mask", "format": "r8", "scale": 0.5}
+        ],
+        "effects": [
+            {"name": "mp_full", "kind": "mesh_pass", "effect_callback_type": "post_opaque",
+             "layer_mask": 2, "queue": "opaque", "outputs": ["mask"],
+             "clear_output": true, "clear_color": [0.1, 0.2, 0.3, 1.0],
+             "depth_test": true, "depth_write": false, "depth_compare": "greater",
+             "override_cull": "front", "material": "mat/xray.standard_material.json"},
+            {"name": "mp_half", "kind": "mesh_pass", "effect_callback_type": "post_opaque",
+             "layer_mask": 4, "queue": "all", "outputs": ["half_mask"],
+             "depth_test": false, "depth_write": false, "material": "mat/mask.material.json"},
+            {"name": "mp_screen", "kind": "mesh_pass", "effect_callback_type": "post_transparent",
+             "layer_mask": 8, "queue": "transparent"},
+            {"name": "read_mask", "effect_callback_type": "post_opaque",
+             "material": "fx/read.material.json", "inputs": {"src": "mask"},
+             "outputs": ["screen"]}
+        ]
+    })");
+    const auto valid_errors = scene3d::validate_pipeline(valid);
+    CHECK_MESSAGE(valid_errors.empty(), (valid_errors.empty() ? ""
+                                                              : valid_errors.front().path + ": " +
+                                                                    valid_errors.front().message));
+    const auto parsed = scene3d::parse_pipeline(valid);
+    REQUIRE_MESSAGE(parsed.ok(), (parsed.ok() ? "" : parsed.error().message));
+    REQUIRE(parsed.value().effects.size() == 4);
+    const scene3d::PipelineEffect& mp0 = parsed.value().effects[0];
+    CHECK(mp0.kind == scene3d::PipelineEffectKind::MeshPass);
+    CHECK(mp0.callback == EffectCallback::PostOpaque);
+    CHECK(mp0.layer_mask == 2U);
+    CHECK(mp0.queue == render::MeshPassQueue::Opaque);
+    CHECK(mp0.clear_output);
+    CHECK(mp0.clear_color.r == doctest::Approx(0.1F));
+    CHECK(mp0.clear_color.g == doctest::Approx(0.2F));
+    CHECK(mp0.clear_color.b == doctest::Approx(0.3F));
+    CHECK(mp0.clear_color.a == doctest::Approx(1.0F));
+    CHECK(mp0.depth_test);
+    CHECK_FALSE(mp0.depth_write);
+    CHECK(mp0.depth_compare == render::DepthCompare::Greater);
+    CHECK(mp0.override_cull == render::CullMode::Front);
+    CHECK(mp0.material == "mat/xray.standard_material.json");
+    CHECK(parsed.value().effects[1].outputs == std::vector<std::string>{"half_mask"});
+    CHECK(parsed.value().effects[2].outputs.empty());
+    CHECK(parsed.value().effects[3].kind == scene3d::PipelineEffectKind::Screen);
+
+    CHECK(first_err(R"({"effects": [{"name": "a", "kind": "bad"}]})").path == "/effects/0/kind");
+    CHECK(first_err(R"({"effects": [{"name": "a"}]})").path == "/effects/0/material");
+    CHECK(
+        first_err(R"({"effects": [{"name": "a", "material": "a.standard_material.json"}]})").path ==
+        "/effects/0/material");
+    CHECK(first_err(R"({"effects": [{"name": "a", "kind": "mesh_pass", "layer_mask": 0}]})").path ==
+          "/effects/0/layer_mask");
+    CHECK(first_err(R"({"effects": [{"name": "a", "kind": "mesh_pass", "layer_mask": 1048576}]})")
+              .path == "/effects/0/layer_mask");
+    CHECK(first_err(R"({"effects": [{"name": "a", "kind": "mesh_pass",
+                                     "effect_callback_type": "post_upscale"}]})")
+              .path == "/effects/0/effect_callback_type");
+    CHECK(first_err(R"({"effects": [{"name": "a", "kind": "mesh_pass",
+                                     "effect_callback_type": "post_tonemap"}]})")
+              .path == "/effects/0/effect_callback_type");
+    CHECK(first_err(R"({"textures": [{"name": "m"}],
+                        "effects": [{"name": "a", "kind": "mesh_pass", "inputs": {"s": "m"}}]})")
+              .path == "/effects/0/inputs");
+    CHECK(first_err(R"({"effects": [{"name": "a", "kind": "mesh_pass",
+                                     "needs_normal_roughness": true}]})")
+              .path == "/effects/0/needs_normal_roughness");
+    CHECK(first_err(R"({"effects": [{"name": "a", "material": "a.material.json",
+                                     "layer_mask": 2}]})")
+              .path == "/effects/0/layer_mask");
+    CHECK(first_err(R"({"effects": [{"name": "a", "material": "a.material.json",
+                                     "depth_compare": "greater"}]})")
+              .path == "/effects/0/depth_compare");
+    CHECK(first_err(R"({"textures": [{"name": "a"}, {"name": "b"}],
+                        "effects": [{"name": "p", "kind": "mesh_pass",
+                                     "outputs": ["a", "b"]}]})")
+              .path == "/effects/0/outputs");
+    CHECK(first_err(R"({"textures": [{"name": "o", "size_space": "output"}],
+                        "effects": [{"name": "p", "kind": "mesh_pass",
+                                     "outputs": ["o"]}]})")
+              .path == "/effects/0/outputs/0");
+    CHECK(first_err(R"({"textures": [{"name": "s", "scale": 0.5}],
+                        "effects": [{"name": "p", "kind": "mesh_pass",
+                                     "outputs": ["s"], "depth_test": true}]})")
+              .path == "/effects/0/outputs/0");
+    CHECK(first_err(R"({"textures": [{"name": "s", "width": 8, "height": 8}],
+                        "effects": [{"name": "p", "kind": "mesh_pass",
+                                     "outputs": ["s"], "depth_write": true}]})")
+              .path == "/effects/0/outputs/0");
+    CHECK(first_err(R"({"textures": [{"name": "m"}],
+                        "effects": [{"name": "r", "material": "r.material.json",
+                                     "effect_callback_type": "post_opaque",
+                                     "inputs": {"s": "m"}},
+                                    {"name": "w", "kind": "mesh_pass",
+                                     "effect_callback_type": "post_opaque",
+                                     "outputs": ["m"]}]})")
+              .path == "/effects/0/inputs/s");
+}
+
+TEST_CASE("device validation rejects invalid mesh passes on software and null devices") {
+    const render::CompiledShader comp = compiled(tint());
+    const auto check_on = [&](render::RenderDevice& device) {
+        auto comp_s = device.create_shader(comp);
+        auto target = device.create_texture({.width = 8, .height = 8, .render_target = true}, {});
+        REQUIRE(comp_s.ok());
+        REQUIRE(target.ok());
+
+        const auto submit = [&](render::Scene3D& scene) {
+            auto began =
+                device.begin_frame({.target = target.value(), .clear = {}, .scene = scene});
+            if (began.ok()) {
+                (void)device.end_frame();
+            }
+            return began;
+        };
+
+        render::Scene3D bad_cb = lit_scene(render::RenderMethod::ForwardPlus);
+        bad_cb.mesh_passes.push_back({.callback = render::EffectCallback::PostUpscale});
+        CHECK_FALSE(submit(bad_cb).ok());
+        bad_cb.mesh_passes[0].callback = render::EffectCallback::PostTonemap;
+        CHECK_FALSE(submit(bad_cb).ok());
+
+        render::Scene3D bad_mask = lit_scene(render::RenderMethod::ForwardPlus);
+        bad_mask.mesh_passes.push_back({.layer_mask = 0});
+        CHECK_FALSE(submit(bad_mask).ok());
+        bad_mask.mesh_passes[0].layer_mask = render::kRenderLayers + 1U;
+        CHECK_FALSE(submit(bad_mask).ok());
+
+        render::Scene3D bad_out = lit_scene(render::RenderMethod::ForwardPlus);
+        bad_out.mesh_passes.push_back({.output = 0});
+        CHECK_FALSE(submit(bad_out).ok());
+
+        render::Scene3D non_scene = lit_scene(render::RenderMethod::ForwardPlus);
+        non_scene.effect_textures.push_back(
+            {.name = "out", .size_space = render::CompositorSizeSpace::Output});
+        non_scene.mesh_passes.push_back({.output = 0, .depth_test = false, .depth_write = false});
+        CHECK_FALSE(submit(non_scene).ok());
+
+        render::Scene3D scaled_depth = lit_scene(render::RenderMethod::ForwardPlus);
+        scaled_depth.effect_textures.push_back({.name = "half", .scale = 0.5F});
+        scaled_depth.mesh_passes.push_back({.output = 0, .depth_test = true, .depth_write = false});
+        CHECK_FALSE(submit(scaled_depth).ok());
+
+        render::Scene3D bad_clear = lit_scene(render::RenderMethod::ForwardPlus);
+        bad_clear.mesh_passes.push_back(
+            {.clear_output = true, .clear_color = {.r = std::numeric_limits<float>::quiet_NaN()}});
+        CHECK_FALSE(submit(bad_clear).ok());
+
+        render::Scene3D bad_shader = lit_scene(render::RenderMethod::ForwardPlus);
+        render::Material3D bad_mat;
+        bad_mat.shader = comp_s.value();
+        bad_shader.mesh_passes.push_back({.override_material = bad_mat});
+        CHECK_FALSE(submit(bad_shader).ok());
+
+        render::Scene3D alias_target = lit_scene(render::RenderMethod::ForwardPlus);
+        render::Material3D alias_mat;
+        alias_mat.albedo_texture = {.texture = target.value()};
+        alias_target.mesh_passes.push_back({.override_material = alias_mat});
+        CHECK_FALSE(submit(alias_target).ok());
+
+        render::Scene3D too_many = lit_scene(render::RenderMethod::ForwardPlus);
+        for (std::uint32_t i = 0; i <= render::kMaxMeshPasses; ++i) {
+            too_many.mesh_passes.push_back({});
+        }
+        CHECK_FALSE(submit(too_many).ok());
+
+        render::Scene3D valid_pair = lit_scene(render::RenderMethod::ForwardPlus);
+        valid_pair.effect_textures.push_back({.name = "mask"});
+        valid_pair.mesh_passes.push_back(
+            {.callback = render::EffectCallback::PostOpaque, .order = 0, .output = 0});
+        valid_pair.effects.push_back({.shader = comp_s.value(),
+                                      .callback = render::EffectCallback::PostOpaque,
+                                      .named_textures = {0, -1, -1, -1},
+                                      .outputs = {-1, -2, -2, -2},
+                                      .output_count = 1,
+                                      .order = 0});
+        CHECK(submit(valid_pair).ok());
+
+        device.destroy_texture(target.value());
+        device.destroy_shader(comp_s.value());
+    };
+
+    const auto sw = render::create_software_device();
+    check_on(*sw);
+    const auto null_dev = render::create_null_device();
+    check_on(*null_dev);
+    for (const auto& hw : slash::test::hardware_devices()) {
+        if (hw != nullptr) {
+            check_on(*hw);
+        }
+    }
+}
+
+TEST_CASE("software device renders layer-filtered mesh passes with full feature coverage") {
+    const auto dev = render::create_software_device();
+    const auto target = dev->create_texture({.width = 32, .height = 32, .render_target = true}, {});
+    const auto plane = dev->create_mesh(quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 2.0F), {});
+    REQUIRE(target.ok());
+    REQUIRE(plane.ok());
+
+    const auto base_scene = []() {
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.camera = render::look_at({0.0F, 0.0F, 2.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+        scene.post.tonemapper = render::Tonemapper::Linear;
+        return scene;
+    };
+    const auto unlit = [](float r, float g, float b, float a = 1.0F) {
+        render::Material3D mat;
+        mat.albedo = {r, g, b, a};
+        mat.unshaded = true;
+        mat.transparency = a < 1.0F ? render::Transparency::Alpha : render::Transparency::Disabled;
+        return mat;
+    };
+    const auto render_center = [&](const render::Scene3D& scene, auto&& submit_draws) {
+        REQUIRE(
+            dev->begin_frame(
+                   {.target = target.value(), .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                .ok());
+        submit_draws();
+        REQUIRE(dev->end_frame().ok());
+        const auto img = dev->read_texture(target.value());
+        REQUIRE(img.ok());
+        return pixel(img.value(), 16, 16);
+    };
+
+    SUBCASE("layer isolation and empty main camera pass") {
+        render::Scene3D scene = base_scene();
+        scene.camera_layer_mask = 1U;
+        scene.mesh_passes.push_back(
+            {.callback = render::EffectCallback::PostOpaque, .layer_mask = 2U});
+        const auto px = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 1, 0), 2U).ok());
+        });
+        CHECK(px[0] < 10);
+        CHECK(px[1] > 230);
+        CHECK(px[2] < 10);
+
+        scene.camera_layer_mask = 0U;
+        const auto px0 = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 0, 1), 2U).ok());
+        });
+        CHECK(px0[2] > 230);
+    }
+
+    SUBCASE("x-ray behind occluder and all DepthCompare modes") {
+        const auto check_cmp = [&](render::DepthCompare cmp, float z_front, float z_back,
+                                   bool depth_test, bool expect_back) {
+            render::Scene3D scene = base_scene();
+            scene.camera_layer_mask = 1U;
+            scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                         .layer_mask = 2U,
+                                         .depth_test = depth_test,
+                                         .depth_write = false,
+                                         .depth_compare = cmp,
+                                         .override_material = unlit(1, 0, 0)});
+            const auto px = render_center(scene, [&]() {
+                CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, z_front), unlit(0, 1, 0), 1U)
+                          .ok());
+                CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, z_back), unlit(0, 0, 1), 2U)
+                          .ok());
+            });
+            if (expect_back) {
+                CHECK(px[0] > 200);
+            } else {
+                CHECK(px[1] > 200);
+            }
+        };
+        check_cmp(render::DepthCompare::Never, 0.0F, 0.5F, true, false);
+        check_cmp(render::DepthCompare::Less, 0.0F, 0.5F, true, true);
+        check_cmp(render::DepthCompare::Less, 0.0F, -0.5F, true, false);
+        check_cmp(render::DepthCompare::LessEqual, 0.0F, 0.0F, true, true);
+        check_cmp(render::DepthCompare::LessEqual, 0.0F, -0.5F, true, false);
+        check_cmp(render::DepthCompare::Equal, 0.0F, 0.0F, true, true);
+        check_cmp(render::DepthCompare::Equal, 0.0F, 0.5F, true, false);
+        check_cmp(render::DepthCompare::GreaterEqual, 0.0F, 0.0F, true, true);
+        check_cmp(render::DepthCompare::GreaterEqual, 0.0F, 0.5F, true, false);
+        check_cmp(render::DepthCompare::Greater, 0.0F, -0.5F, true, true);
+        check_cmp(render::DepthCompare::Greater, 0.0F, 0.5F, true, false);
+        check_cmp(render::DepthCompare::NotEqual, 0.0F, -0.5F, true, true);
+        check_cmp(render::DepthCompare::NotEqual, 0.0F, 0.0F, true, false);
+        check_cmp(render::DepthCompare::Always, 0.0F, -0.5F, true, true);
+        check_cmp(render::DepthCompare::Never, 0.0F, -0.5F, false, true);
+    }
+
+    SUBCASE("depth_write false does not occlude subsequent pass") {
+        render::Scene3D scene = base_scene();
+        scene.camera_layer_mask = 1U;
+        scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                     .order = 0,
+                                     .layer_mask = 2U,
+                                     .depth_test = true,
+                                     .depth_write = false,
+                                     .depth_compare = render::DepthCompare::Less});
+        scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                     .order = 1,
+                                     .layer_mask = 4U,
+                                     .depth_test = true,
+                                     .depth_write = false,
+                                     .depth_compare = render::DepthCompare::Less});
+        const auto px = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0.5F), unlit(0, 1, 0), 2U).ok());
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, -0.5F), unlit(1, 0, 0), 4U).ok());
+        });
+        CHECK(px[0] > 200);
+        CHECK(px[1] < 10);
+    }
+
+    SUBCASE("override_cull selects front, back, or disabled") {
+        const auto check_cull = [&](render::CullMode mode, bool expect_drawn) {
+            render::Scene3D scene = base_scene();
+            scene.camera_layer_mask = 1U;
+            scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                         .layer_mask = 2U,
+                                         .override_cull = mode});
+            const auto px = render_center(scene, [&]() {
+                CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(1, 0, 0), 2U).ok());
+            });
+            if (expect_drawn) {
+                CHECK(px[0] > 200);
+            } else {
+                CHECK(px[0] < 10);
+            }
+        };
+        check_cull(render::CullMode::Back, true);
+        check_cull(render::CullMode::Front, false);
+        check_cull(render::CullMode::Disabled, true);
+    }
+
+    SUBCASE("queue filters opaque, transparent, and all") {
+        render::Scene3D scene = base_scene();
+        scene.camera_layer_mask = 1U;
+        scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                     .layer_mask = 2U,
+                                     .queue = render::MeshPassQueue::Opaque});
+        const auto px_o = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(1, 0, 0, 0.5F), 2U).ok());
+        });
+        CHECK(px_o[0] < 10);
+
+        scene.mesh_passes[0].queue = render::MeshPassQueue::Transparent;
+        const auto px_t = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 1, 0), 2U).ok());
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0.2F), unlit(1, 0, 0, 0.5F), 2U)
+                      .ok());
+        });
+        CHECK(px_t[0] > 100);
+        CHECK(px_t[1] < 10);
+
+        scene.mesh_passes[0].queue = render::MeshPassQueue::All;
+        const auto px_a = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 1, 0), 2U).ok());
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0.2F), unlit(1, 0, 0, 0.5F), 2U)
+                      .ok());
+        });
+        CHECK(px_a[0] > 100);
+        CHECK(px_a[1] > 100);
+    }
+
+    SUBCASE("named texture accumulation and screen effect read at same callback") {
+        const auto sample_mask = dev->create_shader(compiled(
+            render::ShaderSource{.path = "shaders/mp_sample_mask.hlsl",
+                                 .code = R"(void fragment() { COLOR = texture(mask, SCREEN_UV); })",
+                                 .type = render::ShaderType::Compositor,
+                                 .params = {{.name = "mask", .components = 0, .slot = 0}}}));
+        REQUIRE(sample_mask.ok());
+        render::Scene3D scene = base_scene();
+        scene.camera_layer_mask = 1U;
+        scene.effect_textures.push_back(
+            {.name = "mask", .format = render::CompositorTextureFormat::Rgba16f});
+        scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                     .order = 0,
+                                     .layer_mask = 2U,
+                                     .output = 0,
+                                     .clear_output = true,
+                                     .clear_color = {0.0F, 0.0F, 1.0F, 1.0F},
+                                     .depth_test = false,
+                                     .depth_write = false});
+        scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                     .order = 1,
+                                     .layer_mask = 4U,
+                                     .queue = render::MeshPassQueue::All,
+                                     .output = 0,
+                                     .clear_output = false,
+                                     .depth_test = false,
+                                     .depth_write = false});
+        scene.effects.push_back({.shader = sample_mask.value(),
+                                 .callback = render::EffectCallback::PostOpaque,
+                                 .named_textures = {0, -1, -1, -1},
+                                 .outputs = {-1, -2, -2, -2},
+                                 .output_count = 1,
+                                 .order = 2});
+        const auto px = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 1, 0), 2U).ok());
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(1, 0, 0, 0.5F), 4U).ok());
+        });
+        CHECK(px[0] > 100);
+        CHECK(px[1] > 100);
+        dev->destroy_shader(sample_mask.value());
+    }
+
+    SUBCASE("scaled named texture with depth disabled and history accumulation across frames") {
+        const auto sample_hist = dev->create_shader(compiled(
+            render::ShaderSource{.path = "shaders/mp_sample_hist.hlsl",
+                                 .code = R"(void fragment() { COLOR = texture(hist, SCREEN_UV); })",
+                                 .type = render::ShaderType::Compositor,
+                                 .params = {{.name = "hist", .components = 0, .slot = 0}}}));
+        REQUIRE(sample_hist.ok());
+        render::Scene3D scene = base_scene();
+        scene.camera_layer_mask = 1U;
+        scene.effect_textures.push_back({.name = "hist",
+                                         .format = render::CompositorTextureFormat::Rgba16f,
+                                         .scale = 0.5F,
+                                         .history = true});
+        scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                     .order = 0,
+                                     .layer_mask = 2U,
+                                     .queue = render::MeshPassQueue::All,
+                                     .output = 0,
+                                     .clear_output = false,
+                                     .depth_test = false,
+                                     .depth_write = false});
+        scene.effects.push_back({.shader = sample_hist.value(),
+                                 .callback = render::EffectCallback::PostTransparent,
+                                 .named_textures = {0, -1, -1, -1},
+                                 .outputs = {-1, -2, -2, -2},
+                                 .output_count = 1,
+                                 .order = 0});
+        const auto px1 = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 1, 0), 2U).ok());
+        });
+        CHECK(px1[1] > 200);
+        const auto px2 = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(1, 0, 0, 0.5F), 2U).ok());
+        });
+        CHECK(px2[0] > 100);
+        CHECK(px2[1] > 100);
+        scene.mesh_passes[0].clear_output = true;
+        scene.mesh_passes[0].clear_color = {0.0F, 0.0F, 1.0F, 1.0F};
+        const auto px3 = render_center(scene, [&]() {});
+        CHECK(px3[0] < 10);
+        CHECK(px3[1] < 10);
+        CHECK(px3[2] > 200);
+        scene.mesh_passes[0].clear_output = false;
+        scene.effect_textures[0].format = render::CompositorTextureFormat::Rgba8;
+        const auto px4 = render_center(scene, [&]() {});
+        CHECK(px4[0] < 10);
+        CHECK(px4[1] < 10);
+        CHECK(px4[2] < 10);
+        scene.effect_textures[0].scale = 1.0F;
+        const auto px5 = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 1, 0), 2U).ok());
+        });
+        CHECK(px5[1] > 200);
+        scene.effect_textures[0].scale = 0.5F;
+        const auto px6 = render_center(scene, [&]() {});
+        CHECK(px6[1] < 10);
+        dev->destroy_shader(sample_hist.value());
+    }
+
+    SUBCASE("interleaving order between screen effect and mesh pass") {
+        const auto fill_blue = dev->create_shader(compiled(render::ShaderSource{
+            .path = "shaders/mp_fill_blue.hlsl",
+            .code = R"(void fragment() { COLOR = float4(0.0, 0.0, 1.0, 1.0); })",
+            .type = render::ShaderType::Compositor,
+            .params = {}}));
+        REQUIRE(fill_blue.ok());
+        render::Scene3D scene = base_scene();
+        scene.camera_layer_mask = 1U;
+        scene.effects.push_back({.shader = fill_blue.value(),
+                                 .callback = render::EffectCallback::PostOpaque,
+                                 .order = 0});
+        scene.mesh_passes.push_back(
+            {.callback = render::EffectCallback::PostOpaque, .order = 1, .layer_mask = 2U});
+        const auto px_mesh_last = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(1, 0, 0), 2U).ok());
+        });
+        CHECK(px_mesh_last[0] > 200);
+        CHECK(px_mesh_last[2] < 10);
+
+        scene.effects[0].order = 0;
+        scene.mesh_passes[0].order = 0;
+        const auto px_tie_screen_last = render_center(scene, [&]() {
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(1, 0, 0), 2U).ok());
+        });
+        CHECK(px_tie_screen_last[2] > 200);
+        CHECK(px_tie_screen_last[0] < 10);
+        dev->destroy_shader(fill_blue.value());
+    }
+
+    SUBCASE("cluster mesh participates in layer-filtered mesh pass") {
+        const std::vector<render::Vertex3D> verts =
+            quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 2.0F);
+        const std::vector<std::uint32_t> indices{0, 1, 2, 3, 4, 5};
+        const render::ClusterGroupDesc group{
+            .center = {0, 0, 0}, .radius = 2.0F, .error = std::numeric_limits<float>::max()};
+        const render::ClusterDesc cluster{.first_index = 0,
+                                          .index_count = 6,
+                                          .center = {0, 0, 0},
+                                          .radius = 2.0F,
+                                          .cone_cutoff = 1.0F,
+                                          .refined = -1,
+                                          .group = 0};
+        const auto cmesh = dev->create_cluster_mesh({.vertices = verts,
+                                                     .indices = indices,
+                                                     .groups = std::span(&group, 1),
+                                                     .clusters = std::span(&cluster, 1),
+                                                     .low = {-1, -1, -0.1F},
+                                                     .high = {1, 1, 0.1F}});
+        REQUIRE(cmesh.ok());
+        render::Scene3D scene = base_scene();
+        scene.camera_layer_mask = 1U;
+        scene.mesh_passes.push_back(
+            {.callback = render::EffectCallback::PostOpaque, .layer_mask = 2U});
+        const auto px = render_center(scene, [&]() {
+            CHECK(dev->draw_cluster_mesh(cmesh.value(), placed(0, 0, 0, 0), unlit(0, 1, 0), {}, 2U)
+                      .ok());
+        });
+        CHECK(px[1] > 200);
+        dev->destroy_cluster_mesh(cmesh.value());
+    }
+
+    dev->destroy_mesh(plane.value());
+    dev->destroy_texture(target.value());
+}
+
+TEST_CASE("scene3d renderer integrates pipeline mesh passes, overrides, code, and occlusion") {
+    Scene scene;
+    scene.files["fx/xray.pipeline.json"] = R"({
+        "effects": [
+            {"name": "xray_std", "kind": "mesh_pass", "effect_callback_type": "post_opaque",
+             "layer_mask": 2, "depth_compare": "greater", "depth_write": false,
+             "material": "mat/xray.standard_material.json", "code": "rg_sp04_toggle"},
+            {"name": "xray_spatial", "kind": "mesh_pass", "effect_callback_type": "post_opaque",
+             "layer_mask": 4, "material": "mat/sp.material.json"},
+            {"name": "xray_bad", "kind": "mesh_pass", "effect_callback_type": "post_opaque",
+             "layer_mask": 8, "material": "mat/comp.material.json"}
+        ]
+    })";
+    scene.create("camera",
+                 R"({"Transform3D": {"position": [0, 0, 3]},
+                     "Camera3D": {"layer_filter": 1, "compositor": "fx/xray.pipeline.json"}})");
+    scene.create("env", R"({"Environment3D": {"background_mode": "color",
+                                              "background_color": [0, 0, 0, 1]}})");
+    scene.create("wall",
+                 R"({"Transform3D": {"position": [0, 0, 0]},
+                     "Model3D": {"layers": 1, "cast_shadow": "off"},
+                     "BoxGeometry": {"size": [4, 4, 0.2]},
+                     "Occluder3D": {}})");
+    scene.create("hidden",
+                 R"({"Transform3D": {"position": [0, 0, -1]},
+                     "Model3D": {"layers": 2, "cast_shadow": "off"},
+                     "BoxGeometry": {"size": [1, 1, 1]}})");
+
+    const auto dev = render::create_null_device();
+    const auto sp_shader = dev->create_shader(compiled(
+        render::ShaderSource{.path = "shaders/rg_sp04_spatial.hlsl",
+                             .code = R"(void fragment() { ALBEDO = float3(1.0, 0.0, 0.0); })",
+                             .type = render::ShaderType::Spatial,
+                             .params = {}}));
+    const auto comp_shader = dev->create_shader(compiled(tint()));
+    REQUIRE(sp_shader.ok());
+    REQUIRE(comp_shader.ok());
+
+    int code_calls = 0;
+    bool enable_xray = true;
+    scene3d::add_compositor_code("rg_sp04_toggle",
+                                 [&](const world::World&, scene3d::PipelineEffect& effect) {
+                                     ++code_calls;
+                                     effect.enabled = enable_xray;
+                                 });
+
+    scene3d::Renderer renderer(*dev, nullptr);
+    renderer.set_override_materials([&](const std::string& path,
+                                        const std::map<std::string, json::Value>&,
+                                        double) -> slash::Result<scene3d::OverrideMaterial> {
+        scene3d::OverrideMaterial out;
+        if (path == "mat/xray.standard_material.json") {
+            world::Surface3D std_mat;
+            std_mat.albedo_color = {1.0F, 0.0F, 0.0F, 1.0F};
+            std_mat.shading = "unshaded";
+            out.standard = std_mat;
+        } else if (path == "mat/sp.material.json") {
+            out.type = render::ShaderType::Spatial;
+            out.shader = sp_shader.value();
+        } else {
+            out.type = render::ShaderType::Compositor;
+            out.shader = comp_shader.value();
+        }
+        return out;
+    });
+
+    const auto frame =
+        renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, {}, {}, {},
+                         render::RenderMethod::ForwardPlus, false, false, std::nullopt,
+                         render::DecalFilter::LinearMipmaps, {}, 1.0F, {.enabled = true});
+    REQUIRE(frame.has_value());
+    CHECK(code_calls == 1);
+    CHECK(frame->scene.camera_layer_mask == 1U);
+    REQUIRE(frame->scene.mesh_passes.size() == 2);
+    CHECK(frame->scene.mesh_passes[0].layer_mask == 2U);
+    CHECK(frame->scene.mesh_passes[0].order == 0U);
+    CHECK(frame->scene.mesh_passes[0].depth_compare == render::DepthCompare::Greater);
+    REQUIRE(frame->scene.mesh_passes[0].override_material.has_value());
+    CHECK(frame->scene.mesh_passes[0].override_material->unshaded);
+    CHECK(frame->scene.mesh_passes[1].layer_mask == 4U);
+    CHECK(frame->scene.mesh_passes[1].order == 1U);
+    REQUIRE(frame->scene.mesh_passes[1].override_material.has_value());
+    CHECK(frame->scene.mesh_passes[1].override_material->shader == sp_shader.value());
+    CHECK(renderer.occluded() == 0U);
+    CHECK(std::ranges::any_of(renderer.problems(), [](const scene3d::Problem& p) {
+        return p.message.find("xray_bad") != std::string::npos;
+    }));
+
+    enable_xray = false;
+    code_calls = 0;
+    const auto frame_off = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {});
+    REQUIRE(frame_off.has_value());
+    CHECK(code_calls == 1);
+    REQUIRE(frame_off->scene.mesh_passes.size() == 1);
+    CHECK(frame_off->scene.mesh_passes[0].layer_mask == 4U);
+
+    scene3d::add_compositor_code("rg_sp04_toggle", {});
+    dev->destroy_shader(sp_shader.value());
+    dev->destroy_shader(comp_shader.value());
+}

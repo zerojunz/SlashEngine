@@ -1148,7 +1148,12 @@ public:
                                    ? found->second.compositor_outputs
                                    : std::uint8_t{0};
                     },
-                    [&](TextureId id) { return textures_.contains(id); });
+                    [&](TextureId id) { return textures_.contains(id); },
+                    [&](ShaderId id) {
+                        const auto found = shaders_.find(id);
+                        return found != shaders_.end() && found->second.type == ShaderType::Spatial;
+                    },
+                    frame.target);
                 !checked) {
                 return checked.error();
             }

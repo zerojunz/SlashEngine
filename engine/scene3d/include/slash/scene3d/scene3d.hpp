@@ -362,7 +362,8 @@ private:
                            const std::function<Vec3(entt::entity)>& origin);
     void cull_occluded(const world::World& world, const world::Tree3D& tree, const CameraView& view,
                        const world::Camera3D& lens, float width, float height,
-                       const render::OcclusionCulling& settings);
+                       const render::OcclusionCulling& settings,
+                       std::uint32_t non_less_depth_layers = 0);
     [[nodiscard]] std::unordered_map<render::MeshId, Bounds> mesh_boxes() const;
 
     struct ProbeKey {
@@ -556,9 +557,13 @@ private:
                     std::uint32_t cull_mask, float exposure, render::Decals3D& out);
     std::shared_ptr<const PipelineFile>
     load_pipeline(const world::World& world, entt::entity camera, bool record_problems = true);
-    void add_effects(const world::World& world, entt::entity camera,
-                     const std::shared_ptr<const PipelineFile>& file, render::RenderMethod method,
-                     Frame3D& frame);
+    struct EffectLayers {
+        std::uint32_t mesh_pass = 0;
+        std::uint32_t non_less_depth = 0;
+    };
+    EffectLayers add_effects(const world::World& world, entt::entity camera,
+                             const std::shared_ptr<const PipelineFile>& file,
+                             render::RenderMethod method, Frame3D& frame);
     void add_splats(const world::World& world, const world::Tree3D& tree,
                     const std::function<world::Affine3D(entt::entity)>& global,
                     std::uint32_t cull_mask, render::Splats3D& out);

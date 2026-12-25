@@ -4,6 +4,7 @@
 #include "slash/core/json_schema.hpp"
 #include "slash/core/result.hpp"
 #include "slash/render/compositor.hpp"
+#include "slash/render/mesh.hpp"
 #include "slash/world/world.hpp"
 
 #include <array>
@@ -13,10 +14,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-
-namespace slash::render {
-struct Scene3D;
-}
 
 namespace slash::scene3d {
 
@@ -40,9 +37,12 @@ struct PipelineTexture {
     bool history = false;
 };
 
+enum class PipelineEffectKind : std::uint8_t { Screen, MeshPass };
+
 struct PipelineEffect {
     std::string name;
     bool enabled = true;
+    PipelineEffectKind kind = PipelineEffectKind::Screen;
     render::EffectCallback callback = render::EffectCallback::PostTransparent;
     std::string material;
     std::map<std::string, json::Value> material_params;
@@ -50,6 +50,14 @@ struct PipelineEffect {
     std::vector<std::string> outputs;
     bool needs_normal_roughness = false;
     std::string code;
+    std::uint32_t layer_mask = render::kRenderLayers;
+    render::MeshPassQueue queue = render::MeshPassQueue::Opaque;
+    bool clear_output = false;
+    render::Color clear_color{};
+    bool depth_test = true;
+    bool depth_write = true;
+    render::DepthCompare depth_compare = render::DepthCompare::Less;
+    std::optional<render::CullMode> override_cull{}; // NOLINT(readability-redundant-member-init)
 };
 
 struct PipelineFile {

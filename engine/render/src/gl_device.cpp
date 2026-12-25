@@ -1911,7 +1911,8 @@ public:
                         const auto found = compositor_shaders_.find(id);
                         return found != compositor_shaders_.end() ? found->second : std::uint8_t{0};
                     },
-                    [&](TextureId id) { return textures_.contains(id); });
+                    [&](TextureId id) { return textures_.contains(id); },
+                    [&](ShaderId id) { return spatial_programs_.contains(id); }, frame.target);
                 !checked) {
                 return checked.error();
             }
