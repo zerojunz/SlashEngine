@@ -295,16 +295,17 @@ public:
 
 private:
     std::optional<CameraView> view_;
-    bool frame_generation_ = false;
     std::string frame_generator_;
-    bool cluster_culling_ = true;
-    bool sync_cluster_streaming_ = false;
     ClusterStreamingSettings cluster_streaming_;
     ClusterStreamPool stream_pool_;
-    bool any_gpu_feedback_drawn_ = false;
     double probe_update_speed_ = 15.0;
     std::uint32_t ggx_samples_ = 32;
     int max_anisotropy_ = 8;
+    bool frame_generation_ = false;
+    bool cluster_culling_ = true;
+    bool sync_cluster_streaming_ = false;
+    bool any_gpu_feedback_drawn_ = false;
+    bool persistent_supported_ = true;
     struct Local {
         Vec3 position;
         Quat rotation;
@@ -766,7 +767,6 @@ private:
     std::unordered_map<std::string, Shared> shared_;
     std::vector<Draw> draws_;
     std::unordered_map<DrawKey, PersistentDraw, DrawKeyHash> persistent_draws_;
-    bool persistent_supported_ = true;
     std::unordered_map<DrawKey, std::vector<render::Mat4>, DrawKeyHash> drawn_multi_;
     std::size_t lods_drawn_ = 0;
     std::size_t clusters_drawn_ = 0;
