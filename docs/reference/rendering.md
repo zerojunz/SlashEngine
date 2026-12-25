@@ -958,6 +958,38 @@ the WebGPU device); `tests/test_mesh_cull.cpp` holds every device to the softwar
 camera and multi-pass shadow culling and, on those, gives a mesh a box out of view
 (`fill_particle_mesh`, and `skin_mesh` where `gpu_skinning()`) to show the GPU chose.
 
+Persistent GPU scene handles let draws stay on the GPU between frames without re-uploading
+unchanged transforms or materials. `RenderDevice` exposes `MaterialId` and `MeshInstanceId`
+handles (`create_material` / `update_material` / `destroy_material`,
+`create_mesh_instance` / `update_mesh_instance`, `create_mesh_instances` /
+`update_mesh_instances` for multi-instance draws, `destroy_mesh_instance`, and
+`draw_mesh_instance(id, overrides)` with non-pure defaults so minimal test wrappers keep working
+through immediate `draw_mesh`). `shaders/mesh_cull.hlsl` reads two raw `ByteAddressBuffer` inputs:
+persistent `records` at `t0` (model transform, local bounds and index range) and per-frame
+`frame_data` at `t1` (passes, runs, active slot map and draw order). Pass 1 writes persistent GPU
+slot indices into `places[]`, so `mesh_instanced.hlsl`, `mesh_motion_instanced.hlsl` and
+`shadow_instanced.hlsl` read `scene_instances_` directly without per-frame instance copying.
+`GpuDevice` (`SDL_UploadToGPUBuffer`, `cycle = false`, fenced with `scene_read_fences_`) and
+`WebGpuDevice` (`wgpuQueueWriteBuffer` byte offsets) upload only dirty slot spans, preserving
+existing data on capacity growth and reserving a scratch tail for immediate `draw_mesh` calls and
+`MeshInstanceDraw` overrides whose `lod` or `ignore_previous` differ from the persistent slot.
+`Stats::scene_instance_uploads`, `Stats::scene_material_uploads` and `Stats::persistent_instances`
+report delta upload work and live slot counts.
+
+`scene3d::Renderer` keeps entity-keyed persistent `MaterialId` and `MeshInstanceId` handles
+(`DrawKey`), syncing deltas strictly outside `begin_frame()`/`end_frame()` (pre-cleanup before
+unused meshes and textures are destroyed, on-demand for dirty reflection probes, final state after
+`cull_occluded` and `pick_lods`, and material-only deltas in `apply_mesh_blend`). Stationary frames
+perform zero instance and zero material uploads; moving entities settle `previous` to match
+`transform` on the first stationary frame after motion so motion vectors return to zero before
+subsequent frames return to zero uploads. Double-precision `render_origin_` shifts automatically
+rebase both current and `previous` transforms across the 1024-unit grid. Each `ModelInstances3D`
+surface resolves its mesh and material once and submits a single persistent multi-instance handle
+(`stats().draws == 1` per surface) while `Renderer::meshes()` continues to report total visible
+instance counts. Reflection probes submit persistent handles with `{.lod = 0, .ignore_previous =
+true}` without mutating main-camera `lod`, `shadows` or `previous`. `examples/persistent-scene`
+exercises persistent scenes and single-draw `ModelInstances3D` headless.
+
 Occlusion culling is a raycast culler (`slash/scene3d/occlusion.hpp`,
 `src/occlusion.cpp`). `Occluder3D`'s quad, box, sphere,
 polygon and array shapes (`occluder_mesh`) go into an

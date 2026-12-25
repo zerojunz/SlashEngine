@@ -594,10 +594,10 @@ public:
             SDL_SubmitGPUCommandBuffer(frame_commands_);
         }
         SDL_WaitForGPUIdle(device_);
-        if (scene_read_fence_ != nullptr) {
-            SDL_ReleaseGPUFence(device_, scene_read_fence_);
-            scene_read_fence_ = nullptr;
+        for (SDL_GPUFence* fence : scene_read_fences_) {
+            SDL_ReleaseGPUFence(device_, fence);
         }
+        scene_read_fences_.clear();
         rays_.reset();
         release_ray_shadows();
         release_pending();
@@ -12524,13 +12524,29 @@ private:
         return {};
     }
 
+    void prune_scene_read_fences() {
+        for (std::size_t i = 0; i < scene_read_fences_.size();) {
+            if (SDL_QueryGPUFence(device_, scene_read_fences_[i])) {
+                SDL_ReleaseGPUFence(device_, scene_read_fences_[i]);
+                scene_read_fences_[i] = scene_read_fences_.back();
+                scene_read_fences_.pop_back();
+            } else {
+                ++i;
+            }
+        }
+    }
+
     Result<void> wait_for_scene_reads() {
-        if (scene_read_fence_ == nullptr) {
+        prune_scene_read_fences();
+        if (scene_read_fences_.empty()) {
             return {};
         }
-        const bool finished = SDL_WaitForGPUFences(device_, true, &scene_read_fence_, 1);
-        SDL_ReleaseGPUFence(device_, scene_read_fence_);
-        scene_read_fence_ = nullptr;
+        const bool finished = SDL_WaitForGPUFences(device_, true, scene_read_fences_.data(),
+                                                   static_cast<Uint32>(scene_read_fences_.size()));
+        for (SDL_GPUFence* fence : scene_read_fences_) {
+            SDL_ReleaseGPUFence(device_, fence);
+        }
+        scene_read_fences_.clear();
         if (!finished) {
             return sdl_error("waiting for the GPU failed");
         }
@@ -12542,15 +12558,12 @@ private:
             return SDL_SubmitGPUCommandBuffer(commands);
         }
         frame_read_scene_buffers_ = false;
-        if (scene_read_fence_ != nullptr) {
-            SDL_ReleaseGPUFence(device_, scene_read_fence_);
-            scene_read_fence_ = nullptr;
-        }
+        prune_scene_read_fences();
         SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
         if (fence == nullptr) {
             return false;
         }
-        scene_read_fence_ = fence;
+        scene_read_fences_.push_back(fence);
         return true;
     }
 
@@ -12609,6 +12622,9 @@ private:
                 .buffer = storage.buffer, .offset = cmd.dst, .size = cmd.size};
             SDL_UploadToGPUBuffer(copy, &source, &destination, false);
         }
+        if (!cmds.empty()) {
+            frame_read_scene_buffers_ = true;
+        }
         return {};
     }
 
@@ -12617,7 +12633,7 @@ private:
     StorageBuffer cull_outputs_;
     StorageBuffer scene_cull_records_;
     StorageBuffer scene_instances_;
-    SDL_GPUFence* scene_read_fence_ = nullptr;
+    std::vector<SDL_GPUFence*> scene_read_fences_;
     bool frame_read_scene_buffers_ = false;
     std::unordered_map<MaterialId, StoredMaterial> materials_;
     std::uint32_t next_material_ = 1;
