@@ -230,7 +230,8 @@ void generate_lods(ModelSurface& surface, std::span<const world::Affine3D> bones
 
 std::uint32_t pick_lod(std::span<const SurfaceLod> lods, float model_scale, float distance,
                        float threshold) {
-    if (!(threshold > 0.0F) || !std::isfinite(threshold)) {
+    if (!(threshold > 0.0F) || !std::isfinite(threshold) || !std::isfinite(distance) ||
+        !std::isfinite(model_scale) || model_scale < 0.0F) {
         return 0;
     }
     std::uint32_t current = 0;

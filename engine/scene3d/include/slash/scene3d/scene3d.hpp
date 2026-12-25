@@ -400,8 +400,9 @@ private:
     void sync_persistent_draw(Draw& draw, bool sync_final_state);
     void sync_persistent_draws(bool sync_final_state, bool prune);
     void sync_persistent_material(const Draw& draw);
-    void pick_lods(const Vec3& camera_position, const std::array<float, 16>& projection,
-                   bool orthogonal, float width, float threshold_pixels, bool cut = true,
+    void pick_lods(const Vec3& camera_position, const std::array<float, 16>& camera,
+                   const std::array<float, 16>& projection, float width, float threshold_pixels,
+                   float cluster_threshold_pixels, bool cut = true,
                    const CameraView* culled = nullptr, bool allow_gpu_clusters = true);
     struct Clustered {
         std::shared_ptr<const ClusterHierarchy> hierarchy;

@@ -2691,3 +2691,32 @@ TEST_CASE("ModelInstances3D counts all instances in lods_drawn_ when using a coa
     CHECK(renderer.meshes() == 3U);
     CHECK(renderer.lods_drawn() == 3U);
 }
+
+TEST_CASE("path-traced frames report zero ordinary-mesh lods_drawn") {
+    auto lod_model =
+        std::make_shared<scene3d::Model>(make_box_model({0.9F, 0.2F, 0.2F, 1.0F}, "unshaded"));
+    auto& surf = lod_model->meshes[0].surfaces[0];
+    surf.lods.push_back(
+        {.distance = 2.0F,
+         .indices = std::vector<std::uint32_t>(surf.indices.begin(), surf.indices.begin() + 6)});
+    const scene3d::ModelSource models =
+        [&](const std::string& path) -> slash::Result<scene3d::SourceModel> {
+        if (path == "lod.model.json") {
+            return scene3d::SourceModel{.model = lod_model, .version = 1};
+        }
+        return slash::make_error(slash::ErrorCode::NotFound, "missing model");
+    };
+    const auto device = render::create_null_device();
+    Scene scene;
+    scene.create("camera", R"({"Camera3D": {"current": true, "fov": 60},
+                               "Transform3D": {"position": [0, 0, 20]}})");
+    scene.create("box", R"({"Model3D": {"mesh": "lod.model.json"},
+                              "Transform3D": {}})");
+    scene3d::Renderer renderer(*device, nullptr, models);
+    auto traced = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, {}, {}, {},
+                                   render::RenderMethod::ForwardPlus, false, false, std::nullopt,
+                                   render::DecalFilter::LinearMipmaps, {}, 100.0F, {}, {}, true);
+    REQUIRE(traced.has_value());
+    CHECK(traced->scene.mesh_lod_threshold == 0.0F);
+    CHECK(renderer.lods_drawn() == 0U);
+}

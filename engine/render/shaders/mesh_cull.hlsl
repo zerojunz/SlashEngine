@@ -143,6 +143,10 @@ uint pick_lod_for_slot(uint slot, uint lod_entries_at, uint lod_offset, uint lod
     if (!is_finite_f32(lod_scale) || lod_scale <= 0.0) {
         return 0u;
     }
+    float raw_d0 = asfloat(load_frame_uint(lod_entries_at + (lod_offset + 1u) * kLodEntryWords + 2u));
+    if (!is_finite_f32(raw_d0) || raw_d0 < 0.0) {
+        return 0u;
+    }
     float raw_bias = load_record_float(record_at + 22u);
     if (!is_finite_f32(raw_bias) || raw_bias < 0.0) {
         return 0u;
@@ -215,20 +219,33 @@ uint pick_lod_for_slot(uint slot, uint lod_entries_at, uint lod_offset, uint lod
             !is_finite_f32(high.x) || !is_finite_f32(high.y) || !is_finite_f32(high.z)) {
             return 0u;
         }
-        float3 t_rel = float3(ftz_f32(m3.x - camera.x), ftz_f32(m3.y - camera.y),
-                              ftz_f32(m3.z - camera.z));
+        float3 t_rel = float3(ftz_f32(ftz_f32(m3.x) - ftz_f32(camera.x)),
+                              ftz_f32(ftz_f32(m3.y) - ftz_f32(camera.y)),
+                              ftz_f32(ftz_f32(m3.z) - ftz_f32(camera.z)));
         if (!is_finite_f32(t_rel.x) || !is_finite_f32(t_rel.y) || !is_finite_f32(t_rel.z)) {
             return 0u;
         }
-        float3 p0_lo = float3(ftz_f32(m0.x * low.x), ftz_f32(m0.y * low.x), ftz_f32(m0.z * low.x));
-        float3 p0_hi =
-            float3(ftz_f32(m0.x * high.x), ftz_f32(m0.y * high.x), ftz_f32(m0.z * high.x));
-        float3 p1_lo = float3(ftz_f32(m1.x * low.y), ftz_f32(m1.y * low.y), ftz_f32(m1.z * low.y));
-        float3 p1_hi =
-            float3(ftz_f32(m1.x * high.y), ftz_f32(m1.y * high.y), ftz_f32(m1.z * high.y));
-        float3 p2_lo = float3(ftz_f32(m2.x * low.z), ftz_f32(m2.y * low.z), ftz_f32(m2.z * low.z));
-        float3 p2_hi =
-            float3(ftz_f32(m2.x * high.z), ftz_f32(m2.y * high.z), ftz_f32(m2.z * high.z));
+        float fm0x = ftz_f32(m0.x);
+        float fm0y = ftz_f32(m0.y);
+        float fm0z = ftz_f32(m0.z);
+        float fm1x = ftz_f32(m1.x);
+        float fm1y = ftz_f32(m1.y);
+        float fm1z = ftz_f32(m1.z);
+        float fm2x = ftz_f32(m2.x);
+        float fm2y = ftz_f32(m2.y);
+        float fm2z = ftz_f32(m2.z);
+        float flx = ftz_f32(low.x);
+        float fly = ftz_f32(low.y);
+        float flz = ftz_f32(low.z);
+        float fhx = ftz_f32(high.x);
+        float fhy = ftz_f32(high.y);
+        float fhz = ftz_f32(high.z);
+        float3 p0_lo = float3(ftz_f32(fm0x * flx), ftz_f32(fm0y * flx), ftz_f32(fm0z * flx));
+        float3 p0_hi = float3(ftz_f32(fm0x * fhx), ftz_f32(fm0y * fhx), ftz_f32(fm0z * fhx));
+        float3 p1_lo = float3(ftz_f32(fm1x * fly), ftz_f32(fm1y * fly), ftz_f32(fm1z * fly));
+        float3 p1_hi = float3(ftz_f32(fm1x * fhy), ftz_f32(fm1y * fhy), ftz_f32(fm1z * fhy));
+        float3 p2_lo = float3(ftz_f32(fm2x * flz), ftz_f32(fm2y * flz), ftz_f32(fm2z * flz));
+        float3 p2_hi = float3(ftz_f32(fm2x * fhz), ftz_f32(fm2y * fhz), ftz_f32(fm2z * fhz));
         float3 mn0 = min(p0_lo, p0_hi);
         float3 mx0 = max(p0_lo, p0_hi);
         float3 mn1 = min(p1_lo, p1_hi);

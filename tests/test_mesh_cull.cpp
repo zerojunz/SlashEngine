@@ -2843,6 +2843,22 @@ TEST_CASE("fixed-point pick_mesh_lod handles distances, orthogonal, bias, extrem
                                 3U) == 1U);
     CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, {}, 1.0F,
                                 render::kAutoLod, 3U) == 0U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, {}, 0.0F,
+                                render::kAutoLod, 3U) == 0U);
+    const std::array<float, 1> neg_sentinel{-1.0F};
+    const std::array<float, 1> nan_sentinel{std::numeric_limits<float>::quiet_NaN()};
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, neg_sentinel,
+                                0.0F, render::kAutoLod, 2U) == 0U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, nan_sentinel,
+                                0.0F, render::kAutoLod, 2U) == 0U);
+    const std::array<float, render::kMaxMeshLods> many_dists{0.1F, 0.2F, 0.3F, 0.4F, 0.5F, 0.6F,
+                                                             0.7F, 0.8F, 0.9F, 1.0F, 1.1F, 1.2F,
+                                                             1.3F, 1.4F, 1.5F, 1.6F};
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, many_dists, 0.0F,
+                                render::kAutoLod,
+                                render::kMaxMeshLods + 4U) == render::kMaxMeshLods - 1U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, dists, 0.0F,
+                                render::kAutoLod, 8U) == 2U);
 
     const std::array<float, 2> ortho_dists{0.05F, 0.2F};
     CHECK(render::pick_mesh_lod(ortho_view, translation(0.0F, 0.0F, -5.0F), low, high, ortho_dists,
@@ -2854,6 +2870,15 @@ TEST_CASE("fixed-point pick_mesh_lod handles distances, orthogonal, bias, extrem
     zero_scale[15] = 1.0F;
     CHECK(render::pick_mesh_lod(view, zero_scale, low, high, dists, 1.0F, render::kAutoLod, 3U) ==
           2U);
+    CHECK(render::pick_mesh_lod(view, zero_scale, low, high, {}, 1.0F, render::kAutoLod, 3U) == 0U);
+    CHECK(render::pick_mesh_lod(view, zero_scale, low, high, neg_sentinel, 1.0F, render::kAutoLod,
+                                2U) == 0U);
+
+    Mat4 subnormal_x = translation(0.0F, 0.0F, -4.0F);
+    subnormal_x[0] = 1e-38F;
+    const std::array<float, 1> daz_dist{0.09F};
+    CHECK(render::pick_mesh_lod(view, subnormal_x, {3e38F, 0.0F, 0.0F}, {3e38F, 0.0F, 0.0F},
+                                daz_dist, 1.0F, render::kAutoLod, 2U) == 0U);
 
     Mat4 huge_scale{};
     huge_scale[0] = 1e30F;
@@ -2993,6 +3018,98 @@ TEST_CASE("create_mesh validates lod_distances and kMaxMeshLods and MultiMesh pi
         REQUIRE(device->draw_mesh_instance(inst.value()).ok());
         REQUIRE(device->end_frame().ok());
         CHECK(device->stats().triangles - before_tris == 3U);
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("detail::cull_meshes returns LOD 0 for negative sentinel distances even when bias or "
+          "scale is zero") {
+    const render::detail::Bounds unit{.low = {-0.5F, -0.5F, -0.5F}, .high = {0.5F, 0.5F, 0.5F}};
+    Mat4 zero_scale{};
+    zero_scale[14] = -40.0F;
+    zero_scale[15] = 1.0F;
+    std::vector<std::uint32_t> records;
+    render::detail::push_cull_record(records, translation(0.0F, 0.0F, -40.0F), unit, 0.0F,
+                                     render::kAutoLod, false);
+    render::detail::push_cull_record(records, zero_scale, unit, 1.0F, render::kAutoLod, false);
+    const Mat4 cam = render::look_at({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+    const Mat4 persp = render::perspective(90.0F, 1.0F, 0.1F, 500.0F);
+    const render::LodView view = render::make_lod_view(cam, persp, 100.0F, 1.0F);
+    std::vector<std::uint32_t> frame_data;
+    render::detail::push_cull_pass(frame_data, render::multiply(persp, cam), false);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 0U, .count = 6U}, 0.0F);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 6U, .count = 3U}, -1.0F);
+    const std::vector<std::uint32_t> active_slots{0U, 1U};
+    const std::vector<std::array<std::uint32_t, 2>> meta{{0U, 2U}, {0U, 2U}};
+    const std::vector<std::size_t> order{0U, 1U};
+    const std::vector<render::detail::CullRun> runs{{.first = 0U,
+                                                     .count = 2U,
+                                                     .pass = 0U,
+                                                     .lod_offset = 0U,
+                                                     .lod_count = 2U,
+                                                     .arg_offset = 0U,
+                                                     .list_offset = 0U}};
+    render::detail::push_cull_runs(frame_data, runs, active_slots, meta, order);
+    const render::detail::CullUniforms uniforms{
+        .counts = {2U, 1U, 1U, 0U},
+        .offsets = {2U, 2U, 0U, 0U},
+        .camera = {view.camera_pos[0], view.camera_pos[1], view.camera_pos[2], view.lod_scale}};
+    const std::vector<std::uint32_t> out =
+        render::detail::cull_meshes(records, frame_data, uniforms, 4U);
+    const std::uint32_t picked_at = render::detail::cull_picked_at(2U, 1U, 2U);
+    CHECK(out.at(picked_at + 0U) == 0U);
+    CHECK(out.at(picked_at + 1U) == 0U);
+}
+
+TEST_CASE("auto LOD uses target frame_width_ under FSR2 across draw_mesh and draw_mesh_instance") {
+    const std::vector<Vertex3D> verts = square();
+    const std::array<std::uint32_t, 3> lod1{0U, 1U, 2U};
+    const std::array<std::span<const std::uint32_t>, 1> one_lod{lod1};
+    const std::array<float, 1> dist{0.3F};
+    std::vector<std::unique_ptr<RenderDevice>> devices;
+    devices.push_back(render::create_null_device());
+    for (auto& device : slash::test::drawing_devices()) {
+        devices.push_back(std::move(device));
+    }
+    for (auto& device : devices) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto mesh = device->create_mesh(verts, kSquareIndices, one_lod, dist);
+        auto mat = device->create_material({});
+        auto target = device->create_texture({.width = 100, .height = 100, .render_target = true});
+        REQUIRE(mesh.ok());
+        REQUIRE(mat.ok());
+        REQUIRE(target.ok());
+        const Mat4 xf = translation(0.0F, 0.0F, -10.5F);
+        auto inst = device->create_mesh_instance({.mesh = mesh.value(),
+                                                  .material = mat.value(),
+                                                  .transform = xf,
+                                                  .lod = render::kAutoLod,
+                                                  .lod_bias = 1.0F});
+        REQUIRE(inst.ok());
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.camera = render::look_at({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(90.0F, 1.0F, 0.1F, 500.0F);
+        scene.mesh_lod_threshold = 1.0F;
+        scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F};
+        const std::uint64_t before_draw = device->stats().triangles;
+        REQUIRE(device->begin_frame({.target = target.value(), .scene = scene}).ok());
+        REQUIRE(device
+                    ->draw_mesh(mesh.value(), xf, {}, 1U, render::ShadowCasting::On, std::nullopt,
+                                render::kAutoLod, 1.0F)
+                    .ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().triangles - before_draw == 2U);
+
+        const std::uint64_t before_inst = device->stats().triangles;
+        REQUIRE(device->begin_frame({.target = target.value(), .scene = scene}).ok());
+        REQUIRE(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().triangles - before_inst == 2U);
 
         device->destroy_mesh_instance(inst.value());
         device->destroy_material(mat.value());

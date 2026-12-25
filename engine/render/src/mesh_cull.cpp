@@ -115,25 +115,30 @@ std::uint32_t pick_mesh_lod(const LodView& view, const std::array<float, 16>& mo
                             const std::array<float, 3>& low, const std::array<float, 3>& high,
                             std::span<const float> lod_distances, float lod_bias,
                             std::uint32_t fixed_lod, std::uint32_t lod_count) {
-    if (lod_count <= 1U) {
+    const std::uint32_t clamped_count = std::min(lod_count, kMaxMeshLods);
+    if (clamped_count <= 1U) {
         return 0U;
     }
     if (fixed_lod != kAutoLod) {
-        return std::min(fixed_lod, lod_count - 1U);
+        return std::min(fixed_lod, clamped_count - 1U);
     }
     const float lod_scale = ftz_f32(view.lod_scale);
     if (!is_finite_f32(lod_scale) || lod_scale <= 0.0F || lod_distances.empty()) {
         return 0U;
     }
+    const float raw_d0 = lod_distances[0];
+    if (!is_finite_f32(raw_d0) || raw_d0 < 0.0F) {
+        return 0U;
+    }
     if (!is_finite_f32(lod_bias) || lod_bias < 0.0F) {
         return 0U;
     }
+    const std::uint32_t max_steps = std::min<std::uint32_t>(
+        clamped_count - 1U, static_cast<std::uint32_t>(lod_distances.size()));
     const float bias = ftz_f32(lod_bias);
     if (bias == 0.0F) {
-        return lod_count - 1U;
+        return max_steps;
     }
-    const std::uint32_t max_steps =
-        std::min<std::uint32_t>(lod_count - 1U, static_cast<std::uint32_t>(lod_distances.size()));
     float max_s = 0.0F;
     for (std::size_t k = 0; k < 3; ++k) {
         for (std::size_t r = 0; r < 3; ++r) {
@@ -184,7 +189,7 @@ std::uint32_t pick_mesh_lod(const LodView& view, const std::array<float, 16>& mo
             if (!is_finite_f32(mr) || !is_finite_f32(cr)) {
                 return 0U;
             }
-            const float tr = ftz_f32(mr - cr);
+            const float tr = ftz_f32(ftz_f32(mr) - ftz_f32(cr));
             if (!is_finite_f32(tr)) {
                 return 0U;
             }
@@ -197,8 +202,9 @@ std::uint32_t pick_mesh_lod(const LodView& view, const std::array<float, 16>& mo
                 if (!is_finite_f32(lo_k) || !is_finite_f32(hi_k)) {
                     return 0U;
                 }
-                const float p_lo = ftz_f32(mk * lo_k);
-                const float p_hi = ftz_f32(mk * hi_k);
+                const float fmk = ftz_f32(mk);
+                const float p_lo = ftz_f32(fmk * ftz_f32(lo_k));
+                const float p_hi = ftz_f32(fmk * ftz_f32(hi_k));
                 if (!is_finite_f32(p_lo) || !is_finite_f32(p_hi)) {
                     return 0U;
                 }

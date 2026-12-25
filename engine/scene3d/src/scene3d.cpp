@@ -5839,8 +5839,9 @@ std::optional<Frame3D> Renderer::prepare(
     cull_occluded(world, tree, view, lens, width, height, occlusion);
     const bool cull_clusters =
         cluster_culling_ && allow_gpu_clusters && lens.projection != "orthogonal";
-    pick_lods(camera_global.origin, view.projection, lens.projection == "orthogonal", width,
-              mesh_lod_threshold, true, cull_clusters ? &view : nullptr, allow_gpu_clusters);
+    pick_lods(camera_global.origin, frame.scene.camera, view.projection, width,
+              frame.scene.mesh_lod_threshold, mesh_lod_threshold, true,
+              cull_clusters ? &view : nullptr, allow_gpu_clusters);
     sync_persistent_draws(true, true);
     return frame;
 }
@@ -6210,8 +6211,6 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
             const std::array<float, 16> probe_projection =
                 render::probe_face_projection(size, offset, p.max_distance, 0);
             const Vec3 probe_origin = f.place.apply(p.origin_offset);
-            pick_lods(probe_origin, probe_projection, false,
-                      static_cast<float>(settings.reflection_size), p.mesh_lod_threshold, false);
             for (const Draw& draw : draws_) {
                 if ((draw.layers & p.layer_filter) == 0 || draw.cut.empty()) {
                     continue;
@@ -6433,21 +6432,12 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
     return {};
 }
 
-void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16>& projection,
-                         bool orthogonal, float width, float threshold_pixels, bool cut,
+void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16>& camera,
+                         const std::array<float, 16>& projection, float width,
+                         float threshold_pixels, float cluster_threshold_pixels, bool cut,
                          const CameraView* culled, bool allow_gpu_clusters) {
-    const float proj_x = std::abs(projection[0]);
-    const float lod_scale =
-        (std::isfinite(threshold_pixels) && std::isfinite(width) && std::isfinite(proj_x) &&
-         threshold_pixels > 0.0F && width > 0.0F && proj_x > 0.0F)
-            ? (proj_x * width) / (2.0F * threshold_pixels)
-            : 0.0F;
-    const render::LodView lod_view{
-        .camera_pos = {static_cast<float>(camera_position.x), static_cast<float>(camera_position.y),
-                       static_cast<float>(camera_position.z)},
-        .lod_scale = std::isfinite(lod_scale) ? lod_scale : 0.0F,
-        .orthogonal = orthogonal,
-    };
+    const render::LodView lod_view =
+        render::make_lod_view(camera, projection, width, threshold_pixels);
     lods_drawn_ = 0;
     if (cut) {
         clusters_drawn_ = 0;
@@ -6460,8 +6450,9 @@ void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16
         if (!draw.cut.empty()) {
             if (cut) {
                 cut_clusters(draw, camera_position,
-                             orthogonal ? 1.0F : projection[0] * 0.5F * width,
-                             orthogonal ? 0.0F : threshold_pixels, culled, allow_gpu_clusters);
+                             lod_view.orthogonal ? 1.0F : projection[0] * 0.5F * width,
+                             lod_view.orthogonal ? 0.0F : cluster_threshold_pixels, culled,
+                             allow_gpu_clusters);
             }
             continue;
         }

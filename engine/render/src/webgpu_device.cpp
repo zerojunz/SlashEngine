@@ -2319,7 +2319,7 @@ public:
         }
         const LodView lod_view =
             make_lod_view(frame_.scene->camera, frame_.scene->projection,
-                          static_cast<float>(scene_width_), frame_.scene->mesh_lod_threshold);
+                          static_cast<float>(frame_width_), frame_.scene->mesh_lod_threshold);
         std::uint64_t triangles = 0;
         for (std::uint32_t k = 0; k < inst.slot_count; ++k) {
             const std::uint32_t slot = inst.slot_base + k;
@@ -3163,7 +3163,7 @@ public:
         prepare_radiance(*frame_.scene);
         const LodView lod_view =
             make_lod_view(frame_.scene->camera, frame_.scene->projection,
-                          static_cast<float>(scene_width_), frame_.scene->mesh_lod_threshold);
+                          static_cast<float>(frame_width_), frame_.scene->mesh_lod_threshold);
         const std::uint32_t picked =
             pick_mesh_lod(lod_view, transform, it->second.bounds.low, it->second.bounds.high,
                           it->second.lod_distances, lod_bias, lod,

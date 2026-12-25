@@ -146,7 +146,6 @@ struct DepthTie {
     bool valid = false;
     int layer = 0;
     std::uint32_t mesh = 0;
-    std::uint32_t lod = 0;
     float depth = 0.0F;
     std::uint64_t ordinal = 0;
     std::uint32_t primitive = 0;
@@ -161,9 +160,6 @@ bool depth_tie_before(const DepthTie& a, const DepthTie& b) noexcept {
     }
     if (a.mesh != b.mesh) {
         return a.mesh < b.mesh;
-    }
-    if (a.lod != b.lod) {
-        return a.lod < b.lod;
     }
     if (a.depth != b.depth) {
         return a.depth < b.depth;
@@ -3411,7 +3407,6 @@ private:
             return DepthTie{.valid = true,
                             .layer = tie_layer(d),
                             .mesh = tie_mesh,
-                            .lod = draw.lod,
                             .depth = d,
                             .ordinal = mesh_draw_ordinals_[draw_idx],
                             .primitive = 0};
