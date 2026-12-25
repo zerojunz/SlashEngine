@@ -1969,6 +1969,52 @@ TEST_CASE("scene3d::Renderer rebases persistent handles across render_origin_ sh
                        "Surface3D": {"albedo_color": [0, 1, 0, 1], "shading": "unshaded"},
                        "Transform3D": {"position": [0, 0, 0]}})");
 
+        Scene stationary_scene;
+        const entt::entity scam = stationary_scene.create(
+            "camera", R"({"Camera3D": {"current": true, "projection": "orthogonal", "size": 4},
+                          "Transform3D": {"position": [0, 0, 5]}})");
+        stationary_scene.create("env", R"({"Environment3D": {"background_mode": "color",
+                                                              "background_color": [0, 0, 0, 1]}})");
+        stationary_scene.create("anchor",
+                                R"({"BoxGeometry": {"size": [1.5, 1.5, 1.5]}, "Model3D": {},
+                          "Surface3D": {"albedo_color": [0, 1, 0, 1], "shading": "unshaded"},
+                          "Transform3D": {"position": [2048, 0, 0]}})");
+        scene3d::Renderer stationary_renderer(device, nullptr);
+        std::optional<scene3d::Frame3D> sf1;
+        (void)render_persistent_frame(stationary_renderer, device, target, stationary_scene.world,
+                                      kSize, kSize, 1.0, 0.0, true, {}, {}, &sf1);
+        REQUIRE(sf1.has_value());
+        if (!sf1.has_value()) {
+            continue;
+        }
+        const render::Stats st1 = device.stats();
+        stationary_scene.world.ecs().get<world::Transform3D>(scam).position = {2048.0F, 0.0F, 5.0F};
+        std::optional<scene3d::Frame3D> sf2;
+        const render::Image simg2 =
+            render_persistent_frame(stationary_renderer, device, target, stationary_scene.world,
+                                    kSize, kSize, 1.0, 0.016, true, {}, {}, &sf2);
+        REQUIRE(sf2.has_value());
+        if (!sf2.has_value()) {
+            continue;
+        }
+        CHECK(pixel_at(simg2, 16, 16)[1] > 200);
+        const render::Stats st2 = device.stats();
+        (void)render_persistent_frame(stationary_renderer, device, target, stationary_scene.world,
+                                      kSize, kSize, 1.0, 0.032, true);
+        const render::Stats st3 = device.stats();
+        if constexpr (std::is_same_v<slash::real_t, double>) {
+            CHECK(stationary_renderer.render_origin().x == doctest::Approx(2048.0));
+            CHECK(sf2->scene.hzb_origin_revision > sf1->scene.hzb_origin_revision);
+            CHECK(st2.scene_instance_uploads - st1.scene_instance_uploads == 1U);
+            CHECK(st3.scene_instance_uploads - st2.scene_instance_uploads == 0U);
+        } else {
+            CHECK(stationary_renderer.render_origin().x == 0.0F);
+            CHECK(sf2->scene.hzb_origin_revision == sf1->scene.hzb_origin_revision);
+            CHECK(st2.scene_instance_uploads - st1.scene_instance_uploads == 0U);
+            CHECK(st3.scene_instance_uploads - st2.scene_instance_uploads == 0U);
+        }
+        CHECK(st3.scene_material_uploads - st2.scene_material_uploads == 0U);
+
         scene3d::Renderer renderer(device, nullptr);
         std::optional<scene3d::Frame3D> f1;
         const render::Image img1 = render_persistent_frame(
@@ -1997,26 +2043,27 @@ TEST_CASE("scene3d::Renderer rebases persistent handles across render_origin_ sh
         if constexpr (std::is_same_v<slash::real_t, double>) {
             CHECK(renderer.render_origin().x == doctest::Approx(2048.0));
             CHECK(f2->scene.hzb_origin_revision > rev1);
-            CHECK(s3.scene_instance_uploads - s2.scene_instance_uploads == 0U);
         } else {
             CHECK(renderer.render_origin().x == 0.0F);
             CHECK(f2->scene.hzb_origin_revision == rev1);
-            CHECK(s3.scene_instance_uploads - s2.scene_instance_uploads == 1U);
-            (void)render_persistent_frame(renderer, device, target, scene.world, kSize, kSize, 1.0,
-                                          0.040, true);
-            CHECK(device.stats().scene_instance_uploads - s3.scene_instance_uploads == 0U);
         }
+        CHECK(s3.scene_instance_uploads - s2.scene_instance_uploads == 1U);
         CHECK(s3.scene_material_uploads - s2.scene_material_uploads == 0U);
+        (void)render_persistent_frame(renderer, device, target, scene.world, kSize, kSize, 1.0,
+                                      0.040, true);
+        const render::Stats s3b = device.stats();
+        CHECK(s3b.scene_instance_uploads - s3.scene_instance_uploads == 0U);
+        CHECK(s3b.scene_material_uploads - s3.scene_material_uploads == 0U);
 
         scene.world.ecs().get<world::Transform3D>(box).position = {0.0F, 0.0F, 0.0F};
         scene.world.ecs().get<world::Transform3D>(camera).position = {0.0F, 0.0F, 5.0F};
         (void)render_persistent_frame(renderer, device, target, scene.world, kSize, kSize, 1.0,
                                       0.048, true);
-        if constexpr (!std::is_same_v<slash::real_t, double>) {
-            (void)render_persistent_frame(renderer, device, target, scene.world, kSize, kSize, 1.0,
-                                          0.056, true);
-        }
+        const render::Stats s4a = device.stats();
+        (void)render_persistent_frame(renderer, device, target, scene.world, kSize, kSize, 1.0,
+                                      0.056, true);
         const render::Stats s4 = device.stats();
+        CHECK(s4.scene_instance_uploads - s4a.scene_instance_uploads == 1U);
         (void)render_persistent_frame(renderer, device, target, scene.world, kSize, kSize, 1.0,
                                       0.064, true);
         const render::Stats s5 = device.stats();
@@ -2217,4 +2264,420 @@ TEST_CASE(
     CHECK(device.immediate_draw_calls == 1U);
     CHECK(renderer.problems().empty());
     device.destroy_texture(target);
+}
+
+TEST_CASE("scene3d::Renderer immediate fallback draws all ModelInstances3D instances") {
+    const auto model =
+        std::make_shared<scene3d::Model>(make_box_model({0.9F, 0.2F, 0.2F, 1.0F}, "unshaded"));
+    const scene3d::ModelSource models =
+        [&](const std::string& path) -> slash::Result<scene3d::SourceModel> {
+        if (path == "pillar.model.json") {
+            return scene3d::SourceModel{.model = model, .version = 1};
+        }
+        return slash::make_error(slash::ErrorCode::NotFound, "missing model");
+    };
+    LegacyDrawOnlyDevice device;
+    const render::TextureId target = make_target(device, 16, 16);
+    Scene scene;
+    scene.create("camera", R"({"Camera3D": {"current": true, "projection": "orthogonal", "size": 6},
+                               "Transform3D": {"position": [0, 0, 6]}})");
+    scene.create("many", R"({"ModelInstances3D": {"mesh": "pillar.model.json", "instances": [
+                                  {"position": [-2, 0, 0]},
+                                  {"position": [-0.7, 0, 0]},
+                                  {"position": [0.7, 0, 0]},
+                                  {"position": [2, 0, 0]}]},
+                              "Transform3D": {}})");
+    scene3d::Renderer renderer(device, nullptr, models);
+    auto frame = renderer.prepare(scene.world, 16.0F, 16.0F, 1.0, {});
+    REQUIRE(frame.has_value());
+    if (!frame.has_value()) {
+        device.destroy_texture(target);
+        return;
+    }
+    const scene3d::Frame3D& prepared = *frame;
+    REQUIRE(device
+                .begin_frame(render::Frame{
+                    .target = target, .clear = prepared.clear, .scene = prepared.scene})
+                .ok());
+    REQUIRE(renderer.draw().ok());
+    REQUIRE(device.end_frame().ok());
+    CHECK(device.immediate_draw_calls == 4U);
+    CHECK(renderer.problems().empty());
+
+    device.immediate_draw_calls = 0;
+    scene.create("probe", R"({"ReflectionProbe": {"size": [10, 10, 10]},
+                              "Transform3D": {"position": [0, 0, 2]}})");
+    auto frame2 = renderer.prepare(scene.world, 16.0F, 16.0F, 1.0, {}, {}, 0.0, {}, {}, {},
+                                   {.reflection_size = 32, .reflection_count = 2});
+    REQUIRE(frame2.has_value());
+    if (frame2.has_value()) {
+        const scene3d::Frame3D& prepared2 = *frame2;
+        REQUIRE(device
+                    .begin_frame(render::Frame{
+                        .target = target, .clear = prepared2.clear, .scene = prepared2.scene})
+                    .ok());
+        REQUIRE(renderer.draw().ok());
+        REQUIRE(device.end_frame().ok());
+        CHECK(device.immediate_draw_calls == 28U);
+        CHECK(renderer.problems().empty());
+    }
+    device.destroy_texture(target);
+}
+
+TEST_CASE("ReflectionProbe honors mesh_lod_threshold and mesh replacement updates persistent LOD") {
+    class PersistentSpyDevice final : public render::RenderDevice {
+    public:
+        PersistentSpyDevice() : inner_(render::create_null_device()) {}
+
+        [[nodiscard]] render::Backend backend() const override { return inner_->backend(); }
+        [[nodiscard]] bool supports(render::TextureFormat format) const override {
+            return inner_->supports(format);
+        }
+        [[nodiscard]] slash::Result<render::TextureId>
+        create_texture(const render::TextureDesc& desc,
+                       std::span<const std::uint8_t> texels = {}) override {
+            return inner_->create_texture(desc, texels);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_texture(render::TextureId texture, std::span<const std::uint8_t> texels) override {
+            return inner_->update_texture(texture, texels);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_texture_region(render::TextureId texture, std::uint32_t x, std::uint32_t y,
+                              std::uint32_t width, std::uint32_t height,
+                              std::span<const std::uint8_t> texels) override {
+            return inner_->update_texture_region(texture, x, y, width, height, texels);
+        }
+        void destroy_texture(render::TextureId texture) override {
+            inner_->destroy_texture(texture);
+        }
+        [[nodiscard]] slash::Result<render::ShaderId>
+        create_shader(const render::CompiledShader& shader) override {
+            return inner_->create_shader(shader);
+        }
+        void destroy_shader(render::ShaderId shader) override { inner_->destroy_shader(shader); }
+        [[nodiscard]] slash::Result<render::ParticlesId>
+        create_particles(std::uint32_t amount, std::uint32_t trail = 1) override {
+            return inner_->create_particles(amount, trail);
+        }
+        void destroy_particles(render::ParticlesId particles) override {
+            inner_->destroy_particles(particles);
+        }
+        [[nodiscard]] slash::Result<void>
+        process_particle_chain(std::span<const render::ParticleRun> chain) override {
+            return inner_->process_particle_chain(chain);
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_particles(render::ParticlesId particles, render::TextureId texture,
+                       const render::ParticleDraw& look,
+                       const render::Material& material) override {
+            return inner_->draw_particles(particles, texture, look, material);
+        }
+        [[nodiscard]] slash::Result<std::vector<render::Particle>>
+        read_particles(render::ParticlesId particles) override {
+            return inner_->read_particles(particles);
+        }
+        [[nodiscard]] slash::Result<render::MeshId>
+        create_mesh(std::span<const render::Vertex3D> vertices,
+                    std::span<const std::uint32_t> indices,
+                    std::span<const std::span<const std::uint32_t>> lods = {}) override {
+            return inner_->create_mesh(vertices, indices, lods);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh(render::MeshId mesh, std::span<const render::Vertex3D> vertices) override {
+            return inner_->update_mesh(mesh, vertices);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh_indices(render::MeshId mesh, std::span<const std::uint32_t> indices) override {
+            return inner_->update_mesh_indices(mesh, indices);
+        }
+        void destroy_mesh(render::MeshId mesh) override { inner_->destroy_mesh(mesh); }
+        [[nodiscard]] slash::Result<render::MaterialId>
+        create_material(const render::Material3D& material) override {
+            return inner_->create_material(material);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_material(render::MaterialId id, const render::Material3D& material) override {
+            return inner_->update_material(id, material);
+        }
+        void destroy_material(render::MaterialId id) override { inner_->destroy_material(id); }
+        [[nodiscard]] slash::Result<render::MeshInstanceId>
+        create_mesh_instance(const render::MeshInstanceDesc& desc) override {
+            last_desc_lod = desc.lod;
+            return inner_->create_mesh_instance(desc);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh_instance(render::MeshInstanceId id,
+                             const render::MeshInstanceDesc& desc) override {
+            last_desc_lod = desc.lod;
+            auto res = inner_->update_mesh_instance(id, desc);
+            if (!res) {
+                ++update_errors;
+            }
+            return res;
+        }
+        [[nodiscard]] slash::Result<render::MeshInstanceId>
+        create_mesh_instances(const render::MultiMeshInstanceDesc& desc) override {
+            last_desc_lod = desc.lod;
+            return inner_->create_mesh_instances(desc);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh_instances(render::MeshInstanceId id,
+                              const render::MultiMeshInstanceDesc& desc) override {
+            last_desc_lod = desc.lod;
+            auto res = inner_->update_mesh_instances(id, desc);
+            if (!res) {
+                ++update_errors;
+            }
+            return res;
+        }
+        void destroy_mesh_instance(render::MeshInstanceId id) override {
+            inner_->destroy_mesh_instance(id);
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_mesh_instance(render::MeshInstanceId id,
+                           const render::MeshInstanceDraw& draw = {}) override {
+            if (in_probe_capture_) {
+                probe_lods.push_back(draw.lod);
+            } else {
+                main_lods.push_back(draw.lod);
+            }
+            return inner_->draw_mesh_instance(id, draw);
+        }
+        [[nodiscard]] slash::Result<bool> begin_frame(const render::Frame& frame) override {
+            in_probe_capture_ = frame.scene.has_value() && frame.scene->capture.has_value();
+            return inner_->begin_frame(frame);
+        }
+        [[nodiscard]] slash::Result<void> draw(render::TextureId texture,
+                                               std::span<const render::Vertex2D> vertices,
+                                               const render::Material& material) override {
+            return inner_->draw(texture, vertices, material);
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_mesh(render::MeshId mesh, const render::Mat4& transform,
+                  const render::Material3D& material, std::uint32_t layers = 1,
+                  render::ShadowCasting shadows = render::ShadowCasting::On,
+                  const std::optional<render::Mat4>& previous = std::nullopt,
+                  std::uint32_t lod = 0) override {
+            ++immediate_draw_calls;
+            return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+        }
+        [[nodiscard]] slash::Result<void> end_frame() override {
+            in_probe_capture_ = false;
+            return inner_->end_frame();
+        }
+        [[nodiscard]] slash::Result<render::Image>
+        read_texture(render::TextureId texture) override {
+            return inner_->read_texture(texture);
+        }
+        render::VsyncMode set_vsync(render::VsyncMode mode) override {
+            return inner_->set_vsync(mode);
+        }
+        [[nodiscard]] render::VsyncMode vsync() const override { return inner_->vsync(); }
+        [[nodiscard]] render::Stats stats() const override { return inner_->stats(); }
+
+        std::vector<std::optional<std::uint32_t>> probe_lods;
+        std::vector<std::optional<std::uint32_t>> main_lods;
+        std::uint32_t last_desc_lod = 0;
+        std::size_t update_errors = 0;
+        std::size_t immediate_draw_calls = 0;
+
+    private:
+        bool in_probe_capture_ = false;
+        std::unique_ptr<render::RenderDevice> inner_;
+    };
+
+    auto lod_model =
+        std::make_shared<scene3d::Model>(make_box_model({0.2F, 0.8F, 0.3F, 1.0F}, "unshaded"));
+    auto& surf = lod_model->meshes[0].surfaces[0];
+    surf.lods.push_back(
+        {.distance = 1.0F,
+         .indices = std::vector<std::uint32_t>(surf.indices.begin(), surf.indices.begin() + 6)});
+    surf.lods.push_back(
+        {.distance = 2.0F,
+         .indices = std::vector<std::uint32_t>(surf.indices.begin(), surf.indices.begin() + 3)});
+    auto single_model =
+        std::make_shared<scene3d::Model>(make_box_model({0.9F, 0.3F, 0.2F, 1.0F}, "unshaded"));
+
+    const scene3d::ModelSource models =
+        [&](const std::string& path) -> slash::Result<scene3d::SourceModel> {
+        if (path == "lod.model.json") {
+            return scene3d::SourceModel{.model = lod_model, .version = 1};
+        }
+        if (path == "single.model.json") {
+            return scene3d::SourceModel{.model = single_model, .version = 1};
+        }
+        return slash::make_error(slash::ErrorCode::NotFound, "missing model");
+    };
+
+    PersistentSpyDevice device;
+    const render::TextureId target = make_target(device, 32, 32);
+    Scene scene;
+    scene.create("camera", R"({"Camera3D": {"current": true, "fov": 60},
+                               "Transform3D": {"position": [0, 0, 10]}})");
+    const entt::entity obj =
+        scene.create("obj", R"({"Model3D": {"mesh": "lod.model.json"}, "Transform3D": {}})");
+    scene.create("probe", R"({"ReflectionProbe": {"size": [20, 20, 20],
+                                                  "mesh_lod_threshold": 16.0,
+                                                  "update_mode": "always"},
+                              "Transform3D": {"position": [0, 0, 5]}})");
+    scene3d::Renderer renderer(device, nullptr, models);
+
+    auto f1 = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, {}, {},
+                               {.reflection_size = 32, .reflection_count = 2},
+                               render::RenderMethod::ForwardPlus, false, false, std::nullopt,
+                               render::DecalFilter::LinearMipmaps, {}, 0.0F);
+    REQUIRE(f1.has_value());
+    if (!f1.has_value()) {
+        device.destroy_texture(target);
+        return;
+    }
+    REQUIRE(device.begin_frame({.target = target, .clear = f1->clear, .scene = f1->scene}).ok());
+    REQUIRE(renderer.draw().ok());
+    REQUIRE(device.end_frame().ok());
+    REQUIRE(device.probe_lods.size() == 6U);
+    for (const auto lod : device.probe_lods) {
+        CHECK(lod == std::optional<std::uint32_t>{2U});
+    }
+    REQUIRE(device.main_lods.size() == 1U);
+    CHECK_FALSE(device.main_lods[0].has_value());
+    CHECK(device.last_desc_lod == 0U);
+    CHECK(device.immediate_draw_calls == 0U);
+
+    device.probe_lods.clear();
+    device.main_lods.clear();
+    auto f2 = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.016, {}, {}, {},
+                               {.reflection_size = 32, .reflection_count = 2},
+                               render::RenderMethod::ForwardPlus, false, false, std::nullopt,
+                               render::DecalFilter::LinearMipmaps, {}, 100.0F);
+    REQUIRE(f2.has_value());
+    if (!f2.has_value()) {
+        device.destroy_texture(target);
+        return;
+    }
+    REQUIRE(device.begin_frame({.target = target, .clear = f2->clear, .scene = f2->scene}).ok());
+    REQUIRE(renderer.draw().ok());
+    REQUIRE(device.end_frame().ok());
+    CHECK(device.last_desc_lod == 2U);
+
+    device.probe_lods.clear();
+    device.main_lods.clear();
+    scene.world.ecs().get<world::Model3D>(obj).mesh = "single.model.json";
+    auto f3 = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.032, {}, {}, {},
+                               {.reflection_size = 32, .reflection_count = 2},
+                               render::RenderMethod::ForwardPlus, false, false, std::nullopt,
+                               render::DecalFilter::LinearMipmaps, {}, 100.0F);
+    REQUIRE(f3.has_value());
+    if (!f3.has_value()) {
+        device.destroy_texture(target);
+        return;
+    }
+    REQUIRE(device.begin_frame({.target = target, .clear = f3->clear, .scene = f3->scene}).ok());
+    REQUIRE(renderer.draw().ok());
+    REQUIRE(device.end_frame().ok());
+    CHECK(device.update_errors == 0U);
+    CHECK(device.immediate_draw_calls == 0U);
+    CHECK(device.last_desc_lod == 0U);
+    CHECK(device.stats().persistent_instances == 1U);
+    CHECK(renderer.problems().empty());
+
+    device.destroy_texture(target);
+}
+
+TEST_CASE("scene3d::Renderer stationary MeshBlend3D performs zero material uploads") {
+    constexpr std::uint32_t kSize = 32;
+    for (const auto& entry : drawing_devices()) {
+        CAPTURE(entry->backend());
+        render::RenderDevice& device = *entry;
+        const render::TextureId target = make_target(device, kSize, kSize);
+        Scene scene;
+        scene.create("camera",
+                     R"({"Camera3D": {"current": true, "projection": "orthogonal", "size": 4},
+                         "Transform3D": {"position": [0, 0, 5]}})");
+        scene.create("env", R"({"Environment3D": {"background_mode": "color",
+                                                  "background_color": [0, 0, 0, 1]}})");
+        scene.create("a", R"({"BoxGeometry": {"size": [1.5, 1.5, 1.5]}, "Model3D": {},
+                              "MeshBlend3D": {"enabled": true},
+                              "Surface3D": {"albedo_color": [1, 0, 0, 1]},
+                              "Transform3D": {"position": [-0.3, 0, 0]}})");
+        scene.create("b", R"({"BoxGeometry": {"size": [1.5, 1.5, 1.5]}, "Model3D": {},
+                              "MeshBlend3D": {"enabled": true},
+                              "Surface3D": {"albedo_color": [0, 0, 1, 1]},
+                              "Transform3D": {"position": [0.3, 0, 0]}})");
+
+        render::MeshBlendSettings blend_settings;
+        blend_settings.quality = render::MeshBlendQuality::Medium;
+        scene3d::Renderer renderer(device, nullptr);
+        auto run_frame = [&](const render::MeshBlendSettings& settings, double time) {
+            auto frame = renderer.prepare(
+                scene.world, static_cast<float>(kSize), static_cast<float>(kSize), 1.0,
+                render::Color{.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 1.0F}, {}, time, {}, {}, {}, {},
+                render::RenderMethod::ForwardPlus, false, false, std::nullopt,
+                render::DecalFilter::LinearMipmaps, {}, 1.0F, {}, {}, false, settings);
+            REQUIRE(frame.has_value());
+            if (!frame.has_value()) {
+                return;
+            }
+            frame->scene.mesh_blend = settings;
+            REQUIRE(
+                device.begin_frame({.target = target, .clear = frame->clear, .scene = frame->scene})
+                    .ok());
+            REQUIRE(renderer.draw().ok());
+            REQUIRE(device.end_frame().ok());
+        };
+
+        run_frame(blend_settings, 0.0);
+        const render::Stats s1 = device.stats();
+        CHECK(s1.scene_material_uploads == 2U);
+
+        run_frame(blend_settings, 0.016);
+        const render::Stats s2 = device.stats();
+        CHECK(s2.scene_material_uploads - s1.scene_material_uploads == 0U);
+        CHECK(s2.scene_instance_uploads - s1.scene_instance_uploads == 0U);
+
+        run_frame(blend_settings, 0.032);
+        const render::Stats s3 = device.stats();
+        CHECK(s3.scene_material_uploads - s2.scene_material_uploads == 0U);
+        CHECK(s3.scene_instance_uploads - s2.scene_instance_uploads == 0U);
+
+        render::MeshBlendSettings disabled = blend_settings;
+        disabled.quality = render::MeshBlendQuality::Disabled;
+        run_frame(disabled, 0.048);
+        const render::Stats s4 = device.stats();
+        CHECK(s4.scene_material_uploads - s3.scene_material_uploads == 2U);
+
+        device.destroy_texture(target);
+    }
+}
+
+TEST_CASE("ModelInstances3D counts all instances in lods_drawn_ when using a coarser LOD") {
+    auto lod_model =
+        std::make_shared<scene3d::Model>(make_box_model({0.9F, 0.2F, 0.2F, 1.0F}, "unshaded"));
+    auto& surf = lod_model->meshes[0].surfaces[0];
+    surf.lods.push_back(
+        {.distance = 2.0F,
+         .indices = std::vector<std::uint32_t>(surf.indices.begin(), surf.indices.begin() + 6)});
+    const scene3d::ModelSource models =
+        [&](const std::string& path) -> slash::Result<scene3d::SourceModel> {
+        if (path == "lod.model.json") {
+            return scene3d::SourceModel{.model = lod_model, .version = 1};
+        }
+        return slash::make_error(slash::ErrorCode::NotFound, "missing model");
+    };
+    const auto device = render::create_null_device();
+    Scene scene;
+    scene.create("camera", R"({"Camera3D": {"current": true, "fov": 60},
+                               "Transform3D": {"position": [0, 0, 20]}})");
+    scene.create("many", R"({"ModelInstances3D": {"mesh": "lod.model.json", "instances": [
+                                  {"position": [-2, 0, 0]},
+                                  {"position": [0, 0, 0]},
+                                  {"position": [2, 0, 0]}]},
+                              "Transform3D": {}})");
+    scene3d::Renderer renderer(*device, nullptr, models);
+    auto frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, {}, {}, {},
+                                  render::RenderMethod::ForwardPlus, false, false, std::nullopt,
+                                  render::DecalFilter::LinearMipmaps, {}, 100.0F);
+    REQUIRE(frame.has_value());
+    CHECK(renderer.meshes() == 3U);
+    CHECK(renderer.lods_drawn() == 3U);
 }

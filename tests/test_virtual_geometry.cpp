@@ -788,6 +788,87 @@ TEST_CASE("a virtualized Model3D leaves out the clusters the camera can't see") 
     CHECK(occluded.culled > seen.culled);
 }
 
+TEST_CASE("stationary CPU-culled virtualized dual draw performs zero persistent uploads") {
+    scene3d::ModelSurface surf = bumpy_ground();
+    surf.material = 0;
+    scene3d::ModelMesh mesh;
+    mesh.surfaces.push_back(std::move(surf));
+    scene3d::ModelMaterial mat;
+    mat.standard.albedo_color = {0.7F, 0.7F, 0.7F, 1.0F};
+    scene3d::ModelPart part;
+    part.mesh = 0;
+    auto model = std::make_shared<scene3d::Model>();
+    model->meshes.push_back(std::move(mesh));
+    model->materials.push_back(std::move(mat));
+    model->parts.push_back(part);
+
+    const scene3d::ModelSource models =
+        [&](const std::string& path) -> slash::Result<scene3d::SourceModel> {
+        if (path == "ground.model.json") {
+            return scene3d::SourceModel{.model = model, .version = 1};
+        }
+        return slash::make_error(slash::ErrorCode::NotFound, "missing model");
+    };
+
+    slash::world::ComponentRegistry components;
+    slash::world::register_builtin_components(components);
+    slash::world::World world{components};
+    const entt::entity camera = world.create("camera").value();
+    world.ecs().emplace<slash::world::Transform3D>(camera);
+    world.ecs().emplace<slash::world::Camera3D>(camera);
+    const entt::entity sun = world.create("sun").value();
+    world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.3F, 1.2F, 0.0F};
+    world.ecs().emplace<slash::world::SunLight3D>(sun).shadow_enabled = true;
+    const entt::entity ground = world.create("ground").value();
+    world.ecs().emplace<slash::world::Transform3D>(ground).position = {0.0F, -3.0F, -25.0F};
+    auto& instance = world.ecs().emplace<slash::world::Model3D>(ground);
+    instance.mesh = "ground.model.json";
+    instance.virtualized = true;
+    instance.cast_shadow = "on";
+
+    const auto device = slash::render::create_software_device();
+    REQUIRE(device != nullptr);
+    const auto target = device->create_texture(slash::render::TextureDesc{
+        .width = 64,
+        .height = 48,
+        .render_target = true,
+        .format = slash::render::TextureFormat::Rgba8,
+    });
+    REQUIRE(target.ok());
+
+    scene3d::Renderer renderer(*device, nullptr, models);
+    renderer.set_cluster_culling(true);
+    auto run_frame = [&](double time) {
+        auto frame = renderer.prepare(world, 64.0F, 48.0F, 1.0, {}, {}, time);
+        REQUIRE(frame.has_value());
+        REQUIRE(device
+                    ->begin_frame(
+                        {.target = target.value(), .clear = frame->clear, .scene = frame->scene})
+                    .ok());
+        REQUIRE(renderer.draw().ok());
+        REQUIRE(device->end_frame().ok());
+    };
+
+    run_frame(0.0);
+    CHECK(renderer.clusters_culled() > 0U);
+    CHECK(device->stats().persistent_instances == 2U);
+    const slash::render::Stats s1 = device->stats();
+
+    run_frame(0.016);
+    const slash::render::Stats s2 = device->stats();
+    CHECK(s2.scene_instance_uploads - s1.scene_instance_uploads == 0U);
+    CHECK(s2.scene_material_uploads - s1.scene_material_uploads == 0U);
+    CHECK(s2.persistent_instances == 2U);
+
+    run_frame(0.032);
+    const slash::render::Stats s3 = device->stats();
+    CHECK(s3.scene_instance_uploads - s2.scene_instance_uploads == 0U);
+    CHECK(s3.scene_material_uploads - s2.scene_material_uploads == 0U);
+    CHECK(s3.persistent_instances == 2U);
+
+    device->destroy_texture(target.value());
+}
+
 TEST_CASE("a cluster page file reads back the hierarchy, its pages loaded as views need them") {
     const scene3d::ModelSurface ground = bumpy_ground();
     const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(ground);

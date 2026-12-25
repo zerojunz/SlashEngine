@@ -4187,7 +4187,8 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
                 continue;
             }
             Draw draw;
-            draw.key = {entity, DrawKind::GpuParticle, 0, 0, 0};
+            draw.key = {entity, DrawKind::GpuParticle, static_cast<std::uint32_t>(pass),
+                        static_cast<std::uint32_t>(i), 0};
             draw.mesh = mesh.id;
             draw.entity = entity;
             draw.transform = world::Affine3D{.origin = Vec3{} - shift}.matrix();
@@ -5005,7 +5006,19 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
         if (draw_bounds == nullptr) {
             continue;
         }
-        const Bounds placed = placed_bounds(*draw_bounds, draw.transform);
+        Bounds placed = placed_bounds(*draw_bounds, draw.transform);
+        if (draw.multi && !draw.transforms.empty()) {
+            placed = placed_bounds(*draw_bounds, draw.transforms.front());
+            for (std::size_t i = 1; i < draw.transforms.size(); ++i) {
+                const Bounds next = placed_bounds(*draw_bounds, draw.transforms[i]);
+                placed.min.x = std::min(placed.min.x, next.min.x);
+                placed.min.y = std::min(placed.min.y, next.min.y);
+                placed.min.z = std::min(placed.min.z, next.min.z);
+                placed.max.x = std::max(placed.max.x, next.max.x);
+                placed.max.y = std::max(placed.max.y, next.max.y);
+                placed.max.z = std::max(placed.max.z, next.max.z);
+            }
+        }
         render::VoxelGIShading shading{.atlas = voxel_atlas_, .probes = {}, .count = 0};
         for (std::size_t i = 0; i < traced.size() && shading.count < shading.probes.size(); ++i) {
             if (touches(placed, traced[i].box)) {
@@ -5024,17 +5037,16 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
     }
 }
 
-std::optional<Frame3D>
-Renderer::prepare(const world::World& world, float width, float height, double interpolation,
-                  render::Color clear, const render::ShadowSettings& shadows, double time,
-                  const render::DepthOfFieldSettings& depth_of_field,
-                  const render::SsaoSettings& ssao, const render::SsrSettings& ssr,
-                  const render::ReflectionAtlasSettings& reflection_atlas,
-                  render::RenderMethod method, bool voxel_gi_high_quality, bool use_taa,
-                  const std::optional<render::Fsr2Scaling>& fsr2, render::DecalFilter decal_filter,
-                  const render::VolumetricFogSettings& volumetric_fog, float mesh_lod_threshold,
-                  const render::OcclusionCulling& occlusion,
-                  const render::RayTracing3D& ray_tracing, bool path_traced) {
+std::optional<Frame3D> Renderer::prepare(
+    const world::World& world, float width, float height, double interpolation, render::Color clear,
+    const render::ShadowSettings& shadows, double time,
+    const render::DepthOfFieldSettings& depth_of_field, const render::SsaoSettings& ssao,
+    const render::SsrSettings& ssr, const render::ReflectionAtlasSettings& reflection_atlas,
+    render::RenderMethod method, bool voxel_gi_high_quality, bool use_taa,
+    const std::optional<render::Fsr2Scaling>& fsr2, render::DecalFilter decal_filter,
+    const render::VolumetricFogSettings& volumetric_fog, float mesh_lod_threshold,
+    const render::OcclusionCulling& occlusion, const render::RayTracing3D& ray_tracing,
+    bool path_traced, const std::optional<render::MeshBlendSettings>& mesh_blend) {
     ++frame_;
     draws_.clear();
     problems_.clear();
@@ -5522,6 +5534,9 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     drawn_time_ = time;
     hide_out_of_range(world, camera_global.origin,
                       [&](entt::entity entity) { return global(entity).origin; });
+    if (mesh_blend.has_value() && !pipeline_pass_off(frame.pipeline_passes, "mesh_blend")) {
+        apply_mesh_blend(world, *mesh_blend, false);
+    }
     sync_persistent_draws(false, true);
     for (auto it = shared_.begin(); it != shared_.end();) {
         if (it->second.used != frame_) {
@@ -6124,12 +6139,20 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                     }
                     if (draw.persistent != render::MeshInstanceId::None) {
                         render::MeshInstanceDraw probe_draw{.ignore_previous = true};
-                        probe_draw.lod = 0;
+                        probe_draw.lod = draw.lod;
                         if (const auto pit = persistent_draws_.find(draw.key);
                             pit != persistent_draws_.end() && pit->second.shadows != draw.shadows) {
                             probe_draw.shadows = draw.shadows;
                         }
                         drawn = device_->draw_mesh_instance(draw.persistent, probe_draw);
+                    } else if (draw.multi) {
+                        for (const render::Mat4& m : draw.transforms) {
+                            drawn = device_->draw_mesh(draw.mesh, m, draw.material, draw.layers,
+                                                       draw.shadows, std::nullopt, draw.lod);
+                            if (!drawn) {
+                                break;
+                            }
+                        }
                     } else {
                         drawn =
                             device_->draw_mesh(draw.mesh, draw.transform, draw.material,
@@ -6216,7 +6239,7 @@ void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16
                                     best_distance * multiplier, threshold);
             }
             if (draw.lod > 0) {
-                ++lods_drawn_;
+                lods_drawn_ += draw.transforms.size();
             }
             continue;
         }
@@ -6730,9 +6753,23 @@ void Renderer::hide_out_of_range(const world::World& world, const Vec3& camera_p
 
 void Renderer::apply_mesh_blend(const world::World& world,
                                 const render::MeshBlendSettings& settings) {
+    apply_mesh_blend(world, settings, true);
+}
+
+void Renderer::apply_mesh_blend(const world::World& world,
+                                const render::MeshBlendSettings& settings, bool sync_materials) {
     const auto& ecs = world.ecs();
-    if (settings.quality == render::MeshBlendQuality::Disabled ||
-        ecs.view<const world::MeshBlend3D>().empty()) {
+    const bool enabled = settings.quality != render::MeshBlendQuality::Disabled &&
+                         !ecs.view<const world::MeshBlend3D>().empty();
+    if (!enabled) {
+        for (Draw& draw : draws_) {
+            if (draw.material.mesh_blend != render::MeshBlendShading{}) {
+                draw.material.mesh_blend = {};
+                if (sync_materials) {
+                    sync_persistent_material(draw);
+                }
+            }
+        }
         return;
     }
     const auto shading_of = [&](entt::entity entity) -> std::optional<render::MeshBlendShading> {
@@ -6771,9 +6808,12 @@ void Renderer::apply_mesh_blend(const world::World& world,
         if (added) {
             blend = shading_of(draw.entity);
         }
-        if (blend.has_value() && draw.material.mesh_blend != *blend) {
-            draw.material.mesh_blend = *blend;
-            sync_persistent_material(draw);
+        const render::MeshBlendShading target = blend.value_or(render::MeshBlendShading{});
+        if (draw.material.mesh_blend != target) {
+            draw.material.mesh_blend = target;
+            if (sync_materials) {
+                sync_persistent_material(draw);
+            }
         }
     }
 }
@@ -6952,8 +6992,10 @@ void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
         (sync_final_state || entry.instance_id == render::MeshInstanceId::None) ? draw.shadows
                                                                                 : entry.shadows;
     const std::uint32_t target_lod =
-        (sync_final_state || entry.instance_id == render::MeshInstanceId::None) ? draw.lod
-                                                                                : entry.lod;
+        (sync_final_state || entry.instance_id == render::MeshInstanceId::None ||
+         entry.mesh != draw.mesh)
+            ? draw.lod
+            : entry.lod;
     if (entry.instance_id != render::MeshInstanceId::None && entry.multi != draw.multi) {
         device_->destroy_mesh_instance(entry.instance_id);
         entry.instance_id = render::MeshInstanceId::None;
@@ -7130,13 +7172,28 @@ void Renderer::sync_persistent_draws(bool sync_final_state, bool prune) {
                 continue;
             }
             const PersistentDraw& entry = it->second;
-            if (entry.mesh != draw.mesh || entry.material != draw.material ||
-                entry.multi != draw.multi) {
+            const auto cut_it = draw.cut.empty() ? cuts_.end() : cuts_.find(draw.cut);
+            const bool live_cut = cut_it != cuts_.end() && cut_it->second.used == frame_;
+            const bool live_cut_mesh =
+                live_cut && (entry.mesh == cut_it->second.id ||
+                             (cut_it->second.seen_id != render::MeshId::None &&
+                              entry.mesh == cut_it->second.seen_id));
+            const bool live_cut_shadow =
+                live_cut && (entry.shadow_mesh == cut_it->second.id ||
+                             (cut_it->second.seen_id != render::MeshId::None &&
+                              entry.shadow_mesh == cut_it->second.seen_id));
+            if (live_cut_mesh && entry.multi == draw.multi) {
+                draw.persistent = entry.instance_id;
+                if (entry.material != draw.material) {
+                    sync_persistent_material(draw);
+                }
+            } else if (entry.mesh != draw.mesh || entry.material != draw.material ||
+                       entry.multi != draw.multi) {
                 sync_persistent_draw(draw, false);
             } else {
                 draw.persistent = entry.instance_id;
             }
-            if (entry.shadow_instance_id != render::MeshInstanceId::None &&
+            if (!live_cut_shadow && entry.shadow_instance_id != render::MeshInstanceId::None &&
                 entry.shadow_mesh != draw.shadow_mesh) {
                 destroy_shadow_persistent(it->second);
             }
@@ -7194,9 +7251,22 @@ Result<void> Renderer::draw() {
             }
             continue;
         }
-        if (auto drawn = device_->draw_mesh(draw.mesh, draw.transform, draw.material, draw.layers,
-                                            draw.shadows, draw.previous, draw.lod);
-            !drawn) {
+        if (draw.multi) {
+            for (std::size_t i = 0; i < draw.transforms.size(); ++i) {
+                const std::optional<render::Mat4> previous =
+                    i < draw.previous_transforms.size()
+                        ? std::optional<render::Mat4>{draw.previous_transforms[i]}
+                        : std::nullopt;
+                if (auto drawn = device_->draw_mesh(draw.mesh, draw.transforms[i], draw.material,
+                                                    draw.layers, draw.shadows, previous, draw.lod);
+                    !drawn) {
+                    return drawn;
+                }
+            }
+        } else if (auto drawn =
+                       device_->draw_mesh(draw.mesh, draw.transform, draw.material, draw.layers,
+                                          draw.shadows, draw.previous, draw.lod);
+                   !drawn) {
             return drawn;
         }
         if (draw.shadow_mesh != render::MeshId::None) {

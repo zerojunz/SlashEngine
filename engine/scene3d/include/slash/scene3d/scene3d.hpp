@@ -236,7 +236,8 @@ public:
             render::DecalFilter decal_filter = render::DecalFilter::LinearMipmaps,
             const render::VolumetricFogSettings& volumetric_fog = {},
             float mesh_lod_threshold = 1.0F, const render::OcclusionCulling& occlusion = {},
-            const render::RayTracing3D& ray_tracing = {}, bool path_traced = false);
+            const render::RayTracing3D& ray_tracing = {}, bool path_traced = false,
+            const std::optional<render::MeshBlendSettings>& mesh_blend = std::nullopt);
     void set_particle_processes(ParticleProcessSource processes) {
         processes_ = std::move(processes);
     }
@@ -390,6 +391,8 @@ private:
     void destroy_persistent_draw(PersistentDraw& entry);
     void destroy_shadow_persistent(PersistentDraw& entry);
     void disambiguate_draw_keys();
+    void apply_mesh_blend(const world::World& world, const render::MeshBlendSettings& settings,
+                          bool sync_materials);
     void sync_persistent_draw(Draw& draw, bool sync_final_state);
     void sync_persistent_draws(bool sync_final_state, bool prune);
     void sync_persistent_material(const Draw& draw);

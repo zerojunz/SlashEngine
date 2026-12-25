@@ -1002,10 +1002,12 @@ perform zero instance and zero material uploads; moving entities settle `previou
 subsequent frames return to zero uploads. Double-precision `render_origin_` shifts automatically
 rebase both current and `previous` transforms across the 1024-unit grid. Each `ModelInstances3D`
 surface resolves its mesh and material once and submits a single persistent multi-instance handle
-(`stats().draws == 1` per surface) while `Renderer::meshes()` continues to report total visible
-instance counts. Reflection probes submit persistent handles with `{.lod = 0, .ignore_previous =
-true}` without mutating main-camera `lod`, `shadows` or `previous`. `examples/persistent-scene`
-exercises persistent scenes and single-draw `ModelInstances3D` headless.
+(`stats().draws == 1` per surface) sharing one nearest-instance LOD per surface (until compute LOD
+selection lands), while `Renderer::meshes()` continues to report total visible instance counts.
+Reflection probes submit persistent handles with `{.lod = draw.lod, .ignore_previous = true}`
+(honoring `ReflectionProbe.mesh_lod_threshold`) without mutating main-camera `lod`, `shadows` or
+`previous`. `examples/persistent-scene` exercises persistent scenes and single-draw
+`ModelInstances3D` headless.
 
 Occlusion culling is a raycast culler (`slash/scene3d/occlusion.hpp`,
 `src/occlusion.cpp`). `Occluder3D`'s quad, box, sphere,
