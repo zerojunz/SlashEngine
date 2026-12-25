@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -19,8 +18,6 @@ namespace {
 constexpr std::array<std::string_view, render::kEffectCallbacks> kCallbackNames{
     "pre_opaque",       "post_opaque",  "post_sky",    "pre_transparent",
     "post_transparent", "post_upscale", "post_tonemap"};
-
-constexpr float kScaleEpsilon = 1e-6F;
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -174,7 +171,7 @@ bool compatible(const TextureInfo& a, const TextureInfo& b) {
     if (a.fixed) {
         return a.width == b.width && a.height == b.height;
     }
-    return a.size_space == b.size_space && std::abs(a.scale - b.scale) <= kScaleEpsilon;
+    return a.size_space == b.size_space && a.scale == b.scale;
 }
 
 }

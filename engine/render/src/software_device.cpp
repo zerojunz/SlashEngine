@@ -45,6 +45,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -2453,7 +2454,7 @@ private:
     };
 
     struct CompositorHistory {
-        std::vector<std::pair<std::string, CompositorHistoryEntry>> entries;
+        std::map<std::string, CompositorHistoryEntry, std::less<>> entries;
     };
 
     struct EffectsFrame {
@@ -2477,16 +2478,11 @@ private:
     CompositorHistoryEntry& compositor_history_entry(CompositorHistory& history,
                                                      const CompositorTextureDesc& desc,
                                                      std::uint32_t width, std::uint32_t height) {
-        CompositorHistoryEntry* found = nullptr;
-        for (auto& [name, entry] : history.entries) {
-            if (name == desc.name) {
-                found = &entry;
-                break;
-            }
+        auto it = history.entries.find(desc.name);
+        if (it == history.entries.end()) {
+            it = history.entries.try_emplace(desc.name).first;
         }
-        if (found == nullptr) {
-            found = &history.entries.emplace_back(desc.name, CompositorHistoryEntry{}).second;
-        }
+        CompositorHistoryEntry* found = &it->second;
         if (found->width != width || found->height != height || found->format != desc.format) {
             const std::size_t pixels = std::size_t{width} * height;
             const std::array<float, 4> clear =

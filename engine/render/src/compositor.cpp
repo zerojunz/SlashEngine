@@ -16,7 +16,6 @@ namespace slash::render::detail {
 namespace {
 
 constexpr std::uint32_t kMaxCompositorFixedDimension = 8192;
-constexpr float kScaleEpsilon = 1e-6F;
 
 struct OutputExtent {
     bool fixed = false;
@@ -116,7 +115,7 @@ bool compositor_output_compatible(const Scene3D& scene, const CompositorEffect3D
     if (ea.fixed) {
         return ea.width == eb.width && ea.height == eb.height;
     }
-    return ea.size_space == eb.size_space && std::abs(ea.scale - eb.scale) <= kScaleEpsilon;
+    return ea.size_space == eb.size_space && ea.scale == eb.scale;
 }
 
 std::array<float, 4> quantize_compositor_texel(std::array<float, 4> value,

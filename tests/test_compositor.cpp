@@ -1531,6 +1531,9 @@ TEST_CASE("pipeline schema validates named textures, inputs, outputs, and histor
         {"name": "w", "enabled": false, "material": "fx/w.material.json", "outputs": ["a"]},
         {"name": "r", "material": "fx/r.material.json", "inputs": {"src": "a"}, "outputs": ["screen"]}]})",
                  "/effects/1/inputs/src");
+    expect_error(R"({"textures": [{"name": "r", "scale": 0.5}, {"name": "s", "scale": 0.4999995}],
+        "effects": [{"name": "e", "material": "fx/e.material.json", "outputs": ["r", "s"]}]})",
+                 "/effects/0/outputs/1");
     expect_error(R"({"textures": [{"name": "a"}], "effects": [
         {"name": "r", "effect_callback_type": "post_opaque", "material": "fx/r.material.json",
          "inputs": {"src": "a"}, "outputs": ["screen"]},
@@ -1658,6 +1661,13 @@ TEST_CASE("check_effects rejects invalid named textures, outputs, and ordering o
                                              .outputs = {-1, -2, -2, -2},
                                              .output_count = 1});
         CHECK_FALSE(submit(read_before_write).ok());
+
+        render::Scene3D near_scale = lit_scene(render::RenderMethod::ForwardPlus);
+        near_scale.effect_textures.push_back({.name = "s0", .scale = 0.5F});
+        near_scale.effect_textures.push_back({.name = "s1", .scale = 0.4999995F});
+        near_scale.effects.push_back(
+            {.shader = s2.value(), .outputs = {0, 1, -2, -2}, .output_count = 2});
+        CHECK_FALSE(submit(near_scale).ok());
 
         render::Scene3D hist_ok = lit_scene(render::RenderMethod::ForwardPlus);
         hist_ok.effect_textures.push_back({.name = "hist", .history = true});
@@ -2412,7 +2422,10 @@ TEST_CASE("compositor fixes cover sparse MRT, discard targets, history alpha, SS
             ]
         })";
         scene.files["fx/code_edits.pipeline.json"] = R"({
-            "textures": [{"name": "a"}, {"name": "b"}, {"name": "half", "scale": 0.5}],
+            "textures": [
+                {"name": "a"}, {"name": "b"}, {"name": "half", "scale": 0.5},
+                {"name": "near_half", "scale": 0.4999995}
+            ],
             "effects": [
                 {"name": "disable_w", "material": "fx/one.material.json", "outputs": ["a"],
                  "code": "rg_sp03_disable"},
@@ -2422,6 +2435,8 @@ TEST_CASE("compositor fixes cover sparse MRT, discard targets, history alpha, SS
                  "code": "rg_sp03_dup"},
                 {"name": "incompat_out", "material": "fx/mrt2.material.json",
                  "outputs": ["b", "screen"], "code": "rg_sp03_incompat"},
+                {"name": "near_scale", "material": "fx/mrt2.material.json",
+                 "outputs": ["b", "screen"], "code": "rg_sp03_near_scale"},
                 {"name": "self_rw", "material": "fx/use.material.json",
                  "inputs": {"buf": "b"}, "outputs": ["screen"], "code": "rg_sp03_self_rw"},
                 {"name": "survivor", "material": "fx/one.material.json", "outputs": ["screen"]}
@@ -2436,6 +2451,10 @@ TEST_CASE("compositor fixes cover sparse MRT, discard targets, history alpha, SS
         scene3d::add_compositor_code("rg_sp03_incompat",
                                      [](const world::World&, scene3d::PipelineEffect& e) {
                                          e.outputs = {"screen", "half"};
+                                     });
+        scene3d::add_compositor_code("rg_sp03_near_scale",
+                                     [](const world::World&, scene3d::PipelineEffect& e) {
+                                         e.outputs = {"half", "near_half"};
                                      });
         scene3d::add_compositor_code(
             "rg_sp03_self_rw",
@@ -2503,6 +2522,7 @@ TEST_CASE("compositor fixes cover sparse MRT, discard targets, history alpha, SS
         CHECK(has_problem("reader_dropped"));
         CHECK(has_problem("dup_out"));
         CHECK(has_problem("incompat_out"));
+        CHECK(has_problem("near_scale"));
         CHECK(has_problem("self_rw"));
         auto began_edits =
             dev->begin_frame({.target = target.value(), .clear = {}, .scene = edits_scene});
@@ -2514,6 +2534,7 @@ TEST_CASE("compositor fixes cover sparse MRT, discard targets, history alpha, SS
         scene3d::add_compositor_code("rg_sp03_disable", {});
         scene3d::add_compositor_code("rg_sp03_dup", {});
         scene3d::add_compositor_code("rg_sp03_incompat", {});
+        scene3d::add_compositor_code("rg_sp03_near_scale", {});
         scene3d::add_compositor_code("rg_sp03_self_rw", {});
         dev->destroy_texture(target.value());
         dev->destroy_shader(s1.value());
@@ -3166,6 +3187,415 @@ TEST_CASE("GPU devices match software device for named sized textures, MRT, alia
             CHECK(same_image(sw_frames[0], gpu_frames[0]));
             CHECK(same_image(sw_frames[1], gpu_frames[1]));
             CHECK(pixel(gpu_frames[1], 8, 8)[0] > pixel(gpu_frames[0], 8, 8)[0] + 15);
+        }
+
+        SUBCASE("three simultaneous history textures accumulate without pointer invalidation") {
+            const render::CompiledShader accum_ch = compiled(
+                render::ShaderSource{.path = "shaders/gpu_hist_accum_ch.hlsl",
+                                     .code = R"(void fragment() {
+    float4 prev = texture(hist, SCREEN_UV);
+    COLOR = float4(prev.r + step.r, prev.g + step.g, prev.b + step.b, 1.0);
+}
+)",
+                                     .type = render::ShaderType::Compositor,
+                                     .params = {{.name = "hist", .components = 0, .slot = 0},
+                                                {.name = "step", .components = 4, .slot = 0}}});
+            const render::CompiledShader combine_h = compiled(
+                render::ShaderSource{.path = "shaders/gpu_hist_combine3.hlsl",
+                                     .code = R"(void fragment() {
+    float4 a = texture(h0, SCREEN_UV);
+    float4 b = texture(h1, SCREEN_UV);
+    float4 c = texture(h2, SCREEN_UV);
+    COLOR = float4(a.r, b.g, c.b, 1.0);
+}
+)",
+                                     .type = render::ShaderType::Compositor,
+                                     .params = {{.name = "h0", .components = 0, .slot = 0},
+                                                {.name = "h1", .components = 0, .slot = 1},
+                                                {.name = "h2", .components = 0, .slot = 2}}});
+
+            const auto run_three = [&](render::RenderDevice& dev) {
+                auto s_accum = dev.create_shader(accum_ch);
+                auto s_comb = dev.create_shader(combine_h);
+                auto target =
+                    dev.create_texture({.width = 8, .height = 8, .render_target = true}, {});
+                REQUIRE(s_accum.ok());
+                REQUIRE(s_comb.ok());
+                REQUIRE(target.ok());
+
+                render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+                scene.post.tonemapper = render::Tonemapper::Linear;
+                scene.effect_textures.push_back({.name = "h0",
+                                                 .format = render::CompositorTextureFormat::Rgba16f,
+                                                 .history = true});
+                scene.effect_textures.push_back({.name = "h1",
+                                                 .format = render::CompositorTextureFormat::Rgba16f,
+                                                 .history = true});
+                scene.effect_textures.push_back({.name = "h2",
+                                                 .format = render::CompositorTextureFormat::Rgba16f,
+                                                 .history = true});
+
+                render::CompositorEffect3D e0{.shader = s_accum.value(),
+                                              .callback = render::EffectCallback::PostOpaque,
+                                              .named_textures = {0, -1, -1, -1},
+                                              .outputs = {0, -2, -2, -2},
+                                              .output_count = 1};
+                e0.constants[0] = {0.1F, 0.0F, 0.0F, 1.0F};
+                render::CompositorEffect3D e1{.shader = s_accum.value(),
+                                              .callback = render::EffectCallback::PostOpaque,
+                                              .named_textures = {1, -1, -1, -1},
+                                              .outputs = {1, -2, -2, -2},
+                                              .output_count = 1};
+                e1.constants[0] = {0.0F, 0.2F, 0.0F, 1.0F};
+                render::CompositorEffect3D e2{.shader = s_accum.value(),
+                                              .callback = render::EffectCallback::PostOpaque,
+                                              .named_textures = {2, -1, -1, -1},
+                                              .outputs = {2, -2, -2, -2},
+                                              .output_count = 1};
+                e2.constants[0] = {0.0F, 0.0F, 0.3F, 1.0F};
+                const render::CompositorEffect3D show{.shader = s_comb.value(),
+                                                      .callback =
+                                                          render::EffectCallback::PostTransparent,
+                                                      .named_textures = {0, 1, 2, -1},
+                                                      .outputs = {-1, -2, -2, -2},
+                                                      .output_count = 1};
+                scene.effects = {e0, e1, e2, show};
+
+                std::vector<render::Image> frames;
+                for (int f = 0; f < 2; ++f) {
+                    REQUIRE(dev.begin_frame({.target = target.value(), .clear = {}, .scene = scene})
+                                .ok());
+                    REQUIRE(dev.end_frame().ok());
+                    const auto img = dev.read_texture(target.value());
+                    REQUIRE(img.ok());
+                    frames.push_back(img.value());
+                }
+                dev.destroy_texture(target.value());
+                dev.destroy_shader(s_accum.value());
+                dev.destroy_shader(s_comb.value());
+                return frames;
+            };
+
+            const auto sw_frames = run_three(*sw);
+            const auto gpu_frames = run_three(*gpu);
+            CHECK(same_image(sw_frames[0], gpu_frames[0]));
+            CHECK(same_image(sw_frames[1], gpu_frames[1]));
+            const auto p0 = pixel(gpu_frames[0], 4, 4);
+            const auto p1 = pixel(gpu_frames[1], 4, 4);
+            CHECK(p1[0] > p0[0] + 25);
+            CHECK(p1[1] > p0[1] + 35);
+            CHECK(p1[2] > p0[2] + 45);
+        }
+
+        SUBCASE("same-frame double-write to the same history texture matches software device") {
+            const render::CompiledShader step_only = compiled(
+                render::ShaderSource{.path = "shaders/gpu_hist_dbl_a.hlsl",
+                                     .code = R"(void fragment() {
+    float4 prev = texture(hist, SCREEN_UV);
+    COLOR = float4(prev.r + 0.1, prev.g, prev.b, 1.0);
+}
+)",
+                                     .type = render::ShaderType::Compositor,
+                                     .params = {{.name = "hist", .components = 0, .slot = 0}}});
+            const render::CompiledShader step_and_show = compiled(
+                render::ShaderSource{.path = "shaders/gpu_hist_dbl_b.hlsl",
+                                     .code = R"(void fragment() {
+    float4 prev = texture(hist, SCREEN_UV);
+    float4 next = float4(prev.r + 0.2, 0.1, 0.0, 1.0);
+    COLOR = next;
+    COLOR1 = next;
+}
+)",
+                                     .type = render::ShaderType::Compositor,
+                                     .params = {{.name = "hist", .components = 0, .slot = 0}}});
+
+            const auto run_double = [&](render::RenderDevice& dev) {
+                auto sa = dev.create_shader(step_only);
+                auto sb = dev.create_shader(step_and_show);
+                auto target =
+                    dev.create_texture({.width = 8, .height = 8, .render_target = true}, {});
+                REQUIRE(sa.ok());
+                REQUIRE(sb.ok());
+                REQUIRE(target.ok());
+
+                render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+                scene.post.tonemapper = render::Tonemapper::Linear;
+                scene.effect_textures.push_back({.name = "hist",
+                                                 .format = render::CompositorTextureFormat::Rgba16f,
+                                                 .history = true});
+                scene.effects.push_back({.shader = sa.value(),
+                                         .callback = render::EffectCallback::PostOpaque,
+                                         .named_textures = {0, -1, -1, -1},
+                                         .outputs = {0, -2, -2, -2},
+                                         .output_count = 1});
+                scene.effects.push_back({.shader = sb.value(),
+                                         .callback = render::EffectCallback::PostTransparent,
+                                         .named_textures = {0, -1, -1, -1},
+                                         .outputs = {-1, 0, -2, -2},
+                                         .output_count = 2});
+
+                std::vector<render::Image> frames;
+                for (int f = 0; f < 2; ++f) {
+                    REQUIRE(dev.begin_frame({.target = target.value(), .clear = {}, .scene = scene})
+                                .ok());
+                    REQUIRE(dev.end_frame().ok());
+                    const auto img = dev.read_texture(target.value());
+                    REQUIRE(img.ok());
+                    frames.push_back(img.value());
+                }
+                dev.destroy_texture(target.value());
+                dev.destroy_shader(sa.value());
+                dev.destroy_shader(sb.value());
+                return frames;
+            };
+
+            const auto sw_frames = run_double(*sw);
+            const auto gpu_frames = run_double(*gpu);
+            CHECK(same_image(sw_frames[0], gpu_frames[0]));
+            CHECK(same_image(sw_frames[1], gpu_frames[1]));
+            CHECK(std::abs(pixel(gpu_frames[0], 4, 4)[0] - 149) <= 4);
+            CHECK(std::abs(pixel(gpu_frames[1], 4, 4)[0] - 203) <= 4);
+        }
+
+        SUBCASE("post_tonemap writing only a history texture preserves the tonemapped frame") {
+            const render::CompiledShader capture_ldr =
+                compiled(render::ShaderSource{.path = "shaders/gpu_pt_capture_ldr.hlsl",
+                                              .code = R"(void fragment() {
+    float4 c = screen_texture(SCREEN_UV);
+    COLOR = float4(c.r, c.g, c.b, 1.0);
+}
+)",
+                                              .type = render::ShaderType::Compositor,
+                                              .params = {}});
+
+            const auto run_pt_only = [&](render::RenderDevice& dev) {
+                auto s_cap = dev.create_shader(capture_ldr);
+                auto s_show = dev.create_shader(show_src);
+                auto target =
+                    dev.create_texture({.width = 16, .height = 16, .render_target = true}, {});
+                REQUIRE(s_cap.ok());
+                REQUIRE(s_show.ok());
+                REQUIRE(target.ok());
+
+                render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+                scene.sky.kind = render::SkyKind::Color;
+                scene.sky.color = {2.0F, 0.5F, 0.0F};
+                scene.post.tonemapper = render::Tonemapper::Reinhard;
+                scene.effect_textures.push_back({.name = "ldr_hist",
+                                                 .format = render::CompositorTextureFormat::Rgba8,
+                                                 .size_space = render::CompositorSizeSpace::Output,
+                                                 .history = true});
+                scene.effects.push_back({.shader = s_cap.value(),
+                                         .callback = render::EffectCallback::PostTonemap,
+                                         .outputs = {0, -2, -2, -2},
+                                         .output_count = 1});
+
+                REQUIRE(
+                    dev.begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+                REQUIRE(dev.end_frame().ok());
+                const auto f1 = dev.read_texture(target.value());
+                REQUIRE(f1.ok());
+
+                scene.sky.color = {0.0F, 0.0F, 0.0F};
+                scene.effects = {{.shader = s_show.value(),
+                                  .callback = render::EffectCallback::PostTonemap,
+                                  .named_textures = {0, -1, -1, -1},
+                                  .outputs = {-1, -2, -2, -2},
+                                  .output_count = 1}};
+                REQUIRE(
+                    dev.begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+                REQUIRE(dev.end_frame().ok());
+                const auto f2 = dev.read_texture(target.value());
+                REQUIRE(f2.ok());
+
+                dev.destroy_texture(target.value());
+                dev.destroy_shader(s_cap.value());
+                dev.destroy_shader(s_show.value());
+                return std::pair{f1.value(), f2.value()};
+            };
+
+            const auto [sw_f1, sw_f2] = run_pt_only(*sw);
+            const auto [gpu_f1, gpu_f2] = run_pt_only(*gpu);
+            CHECK(same_image(sw_f1, gpu_f1));
+            CHECK(same_image(sw_f2, gpu_f2));
+            CHECK(pixel(gpu_f1, 8, 8)[0] > 100);
+            CHECK(pixel(gpu_f2, 8, 8)[0] > 100);
+        }
+
+        SUBCASE("upscaled fsr2 frame shares scene-space and output-space named textures across "
+                "callbacks") {
+            const render::CompiledShader write_scene_size =
+                compiled(render::ShaderSource{.path = "shaders/gpu_fsr2_scene_tex.hlsl",
+                                              .code = R"(void fragment() {
+    float inv_w = SCREEN_PIXEL_SIZE.x;
+    COLOR = float4(saturate(inv_w * 16.0), SCREEN_UV.x, 0.25, 1.0);
+}
+)",
+                                              .type = render::ShaderType::Compositor,
+                                              .params = {}});
+            const render::CompiledShader lift_to_output = compiled(render::ShaderSource{
+                .path = "shaders/gpu_fsr2_out_tex.hlsl",
+                .code = R"(void fragment() {
+    float4 s = texture(scene_tex, SCREEN_UV);
+    float out_check = saturate(SCREEN_PIXEL_SIZE.x * 32.0);
+    COLOR = float4(s.r * 0.5, s.g, out_check, 1.0);
+}
+)",
+                .type = render::ShaderType::Compositor,
+                .params = {{.name = "scene_tex", .components = 0, .slot = 0}}});
+
+            const auto run_upscaled = [&](render::RenderDevice& dev) {
+                auto s_scene = dev.create_shader(write_scene_size);
+                auto s_out = dev.create_shader(lift_to_output);
+                auto s_show = dev.create_shader(show_src);
+                auto target =
+                    dev.create_texture({.width = 32, .height = 32, .render_target = true}, {});
+                REQUIRE(s_scene.ok());
+                REQUIRE(s_out.ok());
+                REQUIRE(s_show.ok());
+                REQUIRE(target.ok());
+
+                render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+                scene.sky.kind = render::SkyKind::Color;
+                scene.sky.color = {0.1F, 0.2F, 0.3F};
+                scene.post.tonemapper = render::Tonemapper::Linear;
+                scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .sharpness = 0.0F};
+                scene.effect_textures.push_back({.name = "scene_tex",
+                                                 .format = render::CompositorTextureFormat::Rgba16f,
+                                                 .size_space = render::CompositorSizeSpace::Scene});
+                scene.effect_textures.push_back(
+                    {.name = "out_tex",
+                     .format = render::CompositorTextureFormat::Rgba16f,
+                     .size_space = render::CompositorSizeSpace::Output});
+                scene.effects.push_back({.shader = s_scene.value(),
+                                         .callback = render::EffectCallback::PostOpaque,
+                                         .outputs = {0, -2, -2, -2},
+                                         .output_count = 1});
+                scene.effects.push_back({.shader = s_out.value(),
+                                         .callback = render::EffectCallback::PostUpscale,
+                                         .named_textures = {0, -1, -1, -1},
+                                         .outputs = {1, -2, -2, -2},
+                                         .output_count = 1});
+                scene.effects.push_back({.shader = s_show.value(),
+                                         .callback = render::EffectCallback::PostTonemap,
+                                         .named_textures = {1, -1, -1, -1},
+                                         .outputs = {-1, -2, -2, -2},
+                                         .output_count = 1});
+
+                REQUIRE(
+                    dev.begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+                REQUIRE(dev.end_frame().ok());
+                const auto img = dev.read_texture(target.value());
+                REQUIRE(img.ok());
+                dev.destroy_texture(target.value());
+                dev.destroy_shader(s_scene.value());
+                dev.destroy_shader(s_out.value());
+                dev.destroy_shader(s_show.value());
+                return img.value();
+            };
+
+            const auto sw_img = run_upscaled(*sw);
+            const auto gpu_img = run_upscaled(*gpu);
+            CHECK(same_image(sw_img, gpu_img));
+            CHECK(pixel(gpu_img, 16, 16)[0] > 110);
+            CHECK(pixel(gpu_img, 16, 16)[2] > 240);
+        }
+
+        SUBCASE("named MRT and history effects match software device with drawn 3D meshes") {
+            const render::CompiledShader mesh_mrt = compiled(
+                render::ShaderSource{.path = "shaders/gpu_mesh_mrt.hlsl",
+                                     .code = R"(void fragment() {
+    float4 prev = texture(hist, SCREEN_UV);
+    float d = depth_texture(SCREEN_UV);
+    float4 next = float4(prev.r + 0.15, d > 0.0 ? 0.5 : 0.0, 0.0, 1.0);
+    COLOR = float4(COLOR.rgb * 0.5 + float3(prev.r, d > 0.0 ? 0.25 : 0.0, 0.0), 1.0);
+    COLOR1 = next;
+}
+)",
+                                     .type = render::ShaderType::Compositor,
+                                     .params = {{.name = "hist", .components = 0, .slot = 0}}});
+            const render::CompiledShader mesh_blend = compiled(
+                render::ShaderSource{.path = "shaders/gpu_mesh_blend.hlsl",
+                                     .code = R"(void fragment() {
+    float4 a = texture(aux, SCREEN_UV);
+    COLOR = float4(saturate(COLOR.rgb * 0.5 + a.rgb * 0.5), 1.0);
+}
+)",
+                                     .type = render::ShaderType::Compositor,
+                                     .params = {{.name = "aux", .components = 0, .slot = 0}}});
+
+            const auto run_meshes = [&](render::RenderDevice& dev) {
+                auto s_mrt = dev.create_shader(mesh_mrt);
+                auto s_blend = dev.create_shader(mesh_blend);
+                auto target =
+                    dev.create_texture({.width = 64, .height = 64, .render_target = true}, {});
+                auto box = dev.create_mesh(cube(), {});
+                auto card =
+                    dev.create_mesh(quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 1.0F), {});
+                REQUIRE(s_mrt.ok());
+                REQUIRE(s_blend.ok());
+                REQUIRE(target.ok());
+                REQUIRE(box.ok());
+                REQUIRE(card.ok());
+
+                render::Material3D solid;
+                solid.albedo = {0.9F, 0.6F, 0.4F, 1.0F};
+                render::Material3D sheet;
+                sheet.albedo = {0.2F, 0.5F, 0.9F, 0.5F};
+                sheet.cull = render::CullMode::Disabled;
+                sheet.transparency = render::Transparency::Alpha;
+
+                render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+                scene.sky.kind = render::SkyKind::Color;
+                scene.sky.color = {0.05F, 0.1F, 0.25F};
+                scene.post.tonemapper = render::Tonemapper::Linear;
+                scene.effect_textures.push_back(
+                    {.name = "aux", .format = render::CompositorTextureFormat::Rgba16f});
+                scene.effect_textures.push_back({.name = "hist",
+                                                 .format = render::CompositorTextureFormat::Rgba16f,
+                                                 .history = true});
+                scene.effects.push_back({.shader = s_mrt.value(),
+                                         .callback = render::EffectCallback::PostOpaque,
+                                         .named_textures = {1, -1, -1, -1},
+                                         .outputs = {0, 1, -2, -2},
+                                         .output_count = 2});
+                scene.effects.push_back({.shader = s_blend.value(),
+                                         .callback = render::EffectCallback::PostTransparent,
+                                         .named_textures = {0, -1, -1, -1},
+                                         .outputs = {-1, -2, -2, -2},
+                                         .output_count = 1});
+
+                std::vector<render::Image> frames;
+                for (int f = 0; f < 2; ++f) {
+                    REQUIRE(dev.begin_frame({.target = target.value(),
+                                             .clear = {0.2F, 0.3F, 0.5F, 1.0F},
+                                             .scene = scene})
+                                .ok());
+                    CHECK(dev.draw_mesh(box.value(), placed(30, -0.5F, 0, -0.6F), solid).ok());
+                    CHECK(dev.draw_mesh(card.value(), placed(-20, 0.4F, 0.1F, 0.8F), sheet).ok());
+                    REQUIRE(dev.end_frame().ok());
+                    const auto img = dev.read_texture(target.value());
+                    REQUIRE(img.ok());
+                    frames.push_back(img.value());
+                }
+
+                dev.destroy_mesh(box.value());
+                dev.destroy_mesh(card.value());
+                dev.destroy_texture(target.value());
+                dev.destroy_shader(s_mrt.value());
+                dev.destroy_shader(s_blend.value());
+                return frames;
+            };
+
+            const auto sw_frames = run_meshes(*sw);
+            const auto gpu_frames = run_meshes(*gpu);
+            const auto [diff0, first0] = differences(gpu_frames[0], sw_frames[0]);
+            const auto [diff1, first1] = differences(gpu_frames[1], sw_frames[1]);
+            CAPTURE(first0);
+            CAPTURE(first1);
+            CHECK(diff0 <= 12);
+            CHECK(diff1 <= 12);
+            CHECK(differences(gpu_frames[1], gpu_frames[0]).first > 500);
         }
     }
 }

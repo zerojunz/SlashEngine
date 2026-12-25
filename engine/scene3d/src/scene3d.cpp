@@ -1566,8 +1566,7 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         if (ea.fixed) {
             return ea.width == eb.width && ea.height == eb.height;
         }
-        constexpr float kScaleEpsilon = 1e-6F;
-        return ea.size_space == eb.size_space && std::abs(ea.scale - eb.scale) <= kScaleEpsilon;
+        return ea.size_space == eb.size_space && ea.scale == eb.scale;
     };
     struct Candidate {
         std::string named;

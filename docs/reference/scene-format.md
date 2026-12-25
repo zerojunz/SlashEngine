@@ -4196,11 +4196,11 @@ In a compositor shader's `fragment()`:
 
 | Built-in | Type | Value |
 | --- | --- | --- |
-| `COLOR` | float4 | In and out: the world's color at the pixel (linear HDR before tonemap, LDR at `post_tonemap`), or `SV_Target0` when writing a named texture |
+| `COLOR` | float4 | In and out: initialized to the active screen color at `SCREEN_UV` (linear HDR before tonemap, LDR at `post_tonemap`; bilinearly sampled when the target size differs from the screen size) and written to `SV_Target0` (`outputs[0]`) |
 | `COLOR1`..`COLOR3` | float4 | Optional extra outputs (`SV_Target1`..`SV_Target3`), initialized to `(0, 0, 0, 0)`; referencing `COLORn` selects `n + 1` outputs |
-| `FRAGCOORD` | float4 | The pixel's center, in pixels from the top left |
-| `SCREEN_UV` | float2 | From 0 to 1 across the frame |
-| `SCREEN_PIXEL_SIZE` | float2 | One over the frame's width and height |
+| `FRAGCOORD` | float4 | The pixel's center, in pixels from the top left of the active output target |
+| `SCREEN_UV` | float2 | From 0 to 1 across the active output target |
+| `SCREEN_PIXEL_SIZE` | float2 | One over the active output target's width and height |
 | `TIME` | float | Seconds of game time |
 | `PROJECTION_MATRIX`, `INV_PROJECTION_MATRIX`, `VIEW_MATRIX`, `INV_VIEW_MATRIX` | float4x4 | The camera's, as in spatial shaders |
 | `screen_texture(uv)` | float4 | The world as drawn so far, filtered linearly |

@@ -6651,7 +6651,7 @@ private:
     };
 
     struct CompositorHistory {
-        std::vector<std::pair<std::string, CompositorHistoryEntry>> entries;
+        std::map<std::string, CompositorHistoryEntry, std::less<>> entries;
     };
 
     struct EffectsFrame {
@@ -6714,16 +6714,11 @@ private:
                                                              const CompositorTextureDesc& desc,
                                                              std::uint32_t width,
                                                              std::uint32_t height) {
-        CompositorHistoryEntry* found = nullptr;
-        for (auto& [name, entry] : history.entries) {
-            if (name == desc.name) {
-                found = &entry;
-                break;
-            }
+        auto it = history.entries.find(desc.name);
+        if (it == history.entries.end()) {
+            it = history.entries.try_emplace(desc.name).first;
         }
-        if (found == nullptr) {
-            found = &history.entries.emplace_back(desc.name, CompositorHistoryEntry{}).second;
-        }
+        CompositorHistoryEntry* found = &it->second;
         if (found->width != width || found->height != height || found->format != desc.format ||
             found->textures[0].texture == nullptr || found->textures[1].texture == nullptr) {
             for (GpuTexture& texture : found->textures) {
