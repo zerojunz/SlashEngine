@@ -90,7 +90,8 @@ public:
             auto prev = std::prev(it);
             if (prev->start + prev->count == it->start) {
                 prev->count += it->count;
-                it = free_.erase(it);
+                free_.erase(it);
+                it = prev;
             }
         }
         if (auto next = std::next(it);

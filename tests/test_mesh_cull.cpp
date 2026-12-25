@@ -2714,3 +2714,41 @@ TEST_CASE("back-to-back probe faces, slot reuse, and scratch draws stay hazard f
         device->destroy_texture(target.value());
     }
 }
+
+TEST_CASE("persistent slot allocator coalesces tail and bridge frees cleanly") {
+    const std::vector<Vertex3D> verts = square();
+    const auto device = render::create_software_device();
+    REQUIRE(device != nullptr);
+    const auto mesh = device->create_mesh(verts, kSquareIndices);
+    const auto mat = device->create_material({});
+    REQUIRE(mesh.ok());
+    REQUIRE(mat.ok());
+
+    for (int round = 0; round < 4; ++round) {
+        std::array<render::MeshInstanceId, 5> ids{};
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            auto made = device->create_mesh_instance(
+                {.mesh = mesh.value(), .material = mat.value(), .transform = translation(0, 0, 0)});
+            REQUIRE(made.ok());
+            ids.at(i) = made.value();
+        }
+        CHECK(device->stats().persistent_instances == 5U);
+        if (round % 2 == 0) {
+            device->destroy_mesh_instance(ids.at(0));
+            device->destroy_mesh_instance(ids.at(1));
+            device->destroy_mesh_instance(ids.at(2));
+            device->destroy_mesh_instance(ids.at(3));
+            device->destroy_mesh_instance(ids.at(4));
+        } else {
+            device->destroy_mesh_instance(ids.at(0));
+            device->destroy_mesh_instance(ids.at(2));
+            device->destroy_mesh_instance(ids.at(1));
+            device->destroy_mesh_instance(ids.at(4));
+            device->destroy_mesh_instance(ids.at(3));
+        }
+        CHECK(device->stats().persistent_instances == 0U);
+    }
+
+    device->destroy_material(mat.value());
+    device->destroy_mesh(mesh.value());
+}
