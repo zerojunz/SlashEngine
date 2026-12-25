@@ -1739,8 +1739,8 @@ Renderer::EffectLayers Renderer::add_effects(const world::World& world, entt::en
             continue;
         }
         if (!override_materials_) {
-            problem("compositor materials can't load here");
-            return result;
+            problem(named + "compositor materials can't load here");
+            continue;
         }
         auto loaded = override_materials_(effect.material, effect.material_params, capture_time_);
         if (!loaded) {
@@ -5632,6 +5632,12 @@ Renderer::prepare(const world::World& world, float width, float height, double i
             draw.material.emission_energy *=
                 env.exposure * (units ? draw.material.emission_intensity : 1.0F);
         }
+        for (render::MeshPass3D& pass : frame.scene.mesh_passes) {
+            if (pass.override_material.has_value()) {
+                pass.override_material->emission_energy *=
+                    env.exposure * (units ? pass.override_material->emission_intensity : 1.0F);
+            }
+        }
     }
     std::map<std::pair<entt::entity, std::size_t>, std::array<float, 16>> drawn;
     const bool has_cuts =
@@ -5680,6 +5686,20 @@ Renderer::prepare(const world::World& world, float width, float height, double i
                 blowing = wind.at(at, wind_time);
             }
             draw.material.shader_constants.at(render::kShaderWindConstant) = {
+                static_cast<float>(blowing.x), static_cast<float>(blowing.y),
+                static_cast<float>(blowing.z), 0.0F};
+        }
+    }
+    for (render::MeshPass3D& pass : frame.scene.mesh_passes) {
+        if (pass.override_material.has_value() &&
+            pass.override_material->shader != render::ShaderId::None) {
+            auto& clock = pass.override_material->shader_constants.at(render::kShaderTimeConstant);
+            clock[1] = clock[0] - static_cast<float>(step);
+            Vec3 blowing;
+            if (!wind.empty()) {
+                blowing = wind.at(render_origin_, wind_time);
+            }
+            pass.override_material->shader_constants.at(render::kShaderWindConstant) = {
                 static_cast<float>(blowing.x), static_cast<float>(blowing.y),
                 static_cast<float>(blowing.z), 0.0F};
         }
@@ -5753,7 +5773,8 @@ Renderer::prepare(const world::World& world, float width, float height, double i
     const bool cull_clusters =
         cluster_culling_ && allow_gpu_clusters && lens.projection != "orthogonal";
     pick_lods(camera_global.origin, view.projection, lens.projection == "orthogonal", width,
-              mesh_lod_threshold, true, cull_clusters ? &view : nullptr, allow_gpu_clusters);
+              mesh_lod_threshold, true, cull_clusters ? &view : nullptr, allow_gpu_clusters,
+              effect_layers.non_less_depth);
     return frame;
 }
 
@@ -6097,6 +6118,10 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
         if (p.update_mode == "always" || slot->second.drawn != key) {
             render::Scene3D scene = frame.scene;
             scene.method = render::RenderMethod::ForwardPlus;
+            scene.camera_layer_mask = p.layer_filter;
+            scene.effects.clear();
+            scene.effect_textures.clear();
+            scene.mesh_passes.clear();
             scene.ssao.enabled = false;
             scene.ssr.enabled = false;
             scene.reflections = {};
@@ -6312,7 +6337,8 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
 
 void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16>& projection,
                          bool orthogonal, float width, float threshold_pixels, bool cut,
-                         const CameraView* culled, bool allow_gpu_clusters) {
+                         const CameraView* culled, bool allow_gpu_clusters,
+                         std::uint32_t non_less_depth_layers) {
     const float threshold = width > 0.0F ? threshold_pixels / width : 0.0F;
     const float multiplier = 2.0F / projection[0];
     lods_drawn_ = 0;
@@ -6327,7 +6353,8 @@ void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16
             if (cut) {
                 cut_clusters(draw, camera_position,
                              orthogonal ? 1.0F : projection[0] * 0.5F * width,
-                             orthogonal ? 0.0F : threshold_pixels, culled, allow_gpu_clusters);
+                             orthogonal ? 0.0F : threshold_pixels, culled, allow_gpu_clusters,
+                             non_less_depth_layers);
             }
             continue;
         }
@@ -6553,7 +6580,7 @@ ClusterCulling build_cluster_culling(const world::Affine3D& place,
 
 void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixels_per_unit,
                             float threshold_pixels, const CameraView* culled,
-                            bool allow_gpu_clusters) {
+                            bool allow_gpu_clusters, std::uint32_t non_less_depth_layers) {
     Cut& cut = cuts_.at(draw.cut);
     Clustered& clustered = clustered_.at(cut.clustered);
     const std::array<float, 16>& m = draw.transform;
@@ -6665,7 +6692,7 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
         return;
     }
     if (culled != nullptr) {
-        cull_clusters(draw, cut, view, *culled);
+        cull_clusters(draw, cut, view, *culled, (draw.layers & non_less_depth_layers) != 0);
         return;
     }
     clusters_drawn_ += cut.clusters.size();
@@ -6673,7 +6700,7 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
 }
 
 void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_view,
-                             const CameraView& camera) {
+                             const CameraView& camera, bool skip_occlusion) {
     const ClusterHierarchy& hierarchy = clustered_.at(cut.clustered).active();
     const auto keep_all = [&] {
         clusters_drawn_ += cut.clusters.size();
@@ -6696,7 +6723,7 @@ void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_vi
         if (cluster_culled(cluster, cull_params)) {
             continue;
         }
-        if (!occlusion_buffer_.empty() && !cut.ignore_occlusion) {
+        if (!occlusion_buffer_.empty() && !cut.ignore_occlusion && !skip_occlusion) {
             const ClusterBounds& sphere = cluster.bounds;
             const Vec3 center =
                 cut.place.apply(Vec3{sphere.center.x, sphere.center.y, sphere.center.z});

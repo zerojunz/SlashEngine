@@ -2569,6 +2569,7 @@ private:
                 detail::GraphPassDesc pass;
                 pass.name = "mesh_pass_" + std::to_string(idx);
                 pass.kind = detail::GraphPassKind::Cpu;
+                pass.side_effects = mesh_pass.depth_write;
                 if (mesh_pass.output == kCompositorOutputScreen) {
                     if (!mesh_pass.clear_output) {
                         pass.reads.push_back(screen_res);
@@ -2911,17 +2912,17 @@ private:
                     (draw.layers & pass.layer_mask) == 0) {
                     continue;
                 }
+                const bool source_blended = draw.material.transparency == Transparency::Alpha;
+                if ((pass.queue == MeshPassQueue::Opaque && source_blended) ||
+                    (pass.queue == MeshPassQueue::Transparent && !source_blended)) {
+                    continue;
+                }
                 detail::MeshDraw effective = draw;
                 if (pass.override_material.has_value()) {
                     effective.material = *pass.override_material;
                 }
                 if (pass.override_cull.has_value()) {
                     effective.material.cull = *pass.override_cull;
-                }
-                const bool blended = effective.material.transparency == Transparency::Alpha;
-                if ((pass.queue == MeshPassQueue::Opaque && blended) ||
-                    (pass.queue == MeshPassQueue::Transparent && !blended)) {
-                    continue;
                 }
                 const detail::Bounds& bounds = find_mesh(effective.mesh).bounds;
                 if (effective.material.shader == ShaderId::None &&
@@ -2937,14 +2938,38 @@ private:
             const bool uses_depth = pass.depth_test || pass.depth_write;
             const std::span<float> depth_span =
                 uses_depth ? fx.active_depth_mut : std::span<float>{};
+            const bool size_mismatch =
+                out_target.width() != fx.active_width || out_target.height() != fx.active_height;
+            detail::MeshMaps pass_maps = *fx.active_maps;
+            if (size_mismatch) {
+                pass_maps.ao = {};
+                pass_maps.ssr = {};
+                pass_maps.ray_shadows = {};
+                pass_maps.gi = {};
+                pass_maps.sdfgi = {};
+                pass_maps.restir = {};
+                pass_maps.ao_width = 0;
+            }
             const auto shade_pass_color = [&](const MeshShader& shader,
                                               const MeshFragment& fragment, std::size_t at) {
                 const Material3D& material = *shader.material;
                 const bool blended = material.transparency == Transparency::Alpha;
-                const auto color =
-                    shade_mesh_pixel(shader, fragment,
-                                     {static_cast<std::uint32_t>(at % out_target.width()),
-                                      static_cast<std::uint32_t>(at / out_target.width())});
+                const auto px = static_cast<std::uint32_t>(at % out_target.width());
+                const auto py = static_cast<std::uint32_t>(at / out_target.width());
+                std::array<std::uint32_t, 2> sample_at{px, py};
+                if (size_mismatch && fx.active_width > 0U && fx.active_height > 0U) {
+                    sample_at[0] =
+                        std::min(static_cast<std::uint32_t>(((static_cast<float>(px) + 0.5F) *
+                                                             static_cast<float>(fx.active_width)) /
+                                                            static_cast<float>(out_target.width())),
+                                 fx.active_width - 1U);
+                    sample_at[1] = std::min(
+                        static_cast<std::uint32_t>(((static_cast<float>(py) + 0.5F) *
+                                                    static_cast<float>(fx.active_height)) /
+                                                   static_cast<float>(out_target.height())),
+                        fx.active_height - 1U);
+                }
+                const auto color = shade_mesh_pixel(shader, fragment, sample_at);
                 if (!color) {
                     return false;
                 }
@@ -2952,7 +2977,7 @@ private:
                 return true;
             };
             for (const std::size_t index : draw_order) {
-                draw_mesh(matching[index], *fx.active_camera, *fx.active_lights, *fx.active_maps,
+                draw_mesh(matching[index], *fx.active_camera, *fx.active_lights, pass_maps,
                           depth_span, out_target, shade_pass_color, *fx.active_corners, false, {},
                           {}, pass.depth_test, pass.depth_write, pass.depth_compare);
             }
@@ -3131,12 +3156,45 @@ private:
             }
             const SoftwareClusterMesh& data = *found;
             ClusterDrawView effective = job.view;
+            bool block_hzb = false;
+            bool keep_all_faces = false;
+            bool keep_all_clusters = false;
+            for (const MeshPass3D& mp : scene.mesh_passes) {
+                if ((job.layers & mp.layer_mask) == 0) {
+                    continue;
+                }
+                const bool source_blended = job.material.transparency == Transparency::Alpha;
+                if ((mp.queue == MeshPassQueue::Opaque && source_blended) ||
+                    (mp.queue == MeshPassQueue::Transparent && !source_blended)) {
+                    continue;
+                }
+                if (mp.callback == EffectCallback::PreOpaque || !mp.depth_test ||
+                    (mp.depth_compare != DepthCompare::Less &&
+                     mp.depth_compare != DepthCompare::LessEqual &&
+                     mp.depth_compare != DepthCompare::Never)) {
+                    block_hzb = true;
+                }
+                if (mp.override_cull.has_value()) {
+                    if (*mp.override_cull != CullMode::Back) {
+                        keep_all_faces = true;
+                    }
+                } else if (mp.override_material.has_value() &&
+                           mp.override_material->cull != CullMode::Back) {
+                    keep_all_faces = true;
+                }
+                if (mp.override_material.has_value() &&
+                    mp.override_material->shader != ShaderId::None) {
+                    keep_all_clusters = true;
+                }
+            }
             if (job.shadows == ShadowCasting::ShadowsOnly ||
                 job.shadows == ShadowCasting::DoubleSided ||
-                job.material.shader != ShaderId::None) {
+                job.material.shader != ShaderId::None || keep_all_clusters) {
                 effective.enable_culling = false;
                 effective.cull_back_faces = false;
                 effective.plane_count = 0;
+            } else if (keep_all_faces) {
+                effective.cull_back_faces = false;
             }
             const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
             const auto capacity = static_cast<std::uint32_t>(data.indices.size());
@@ -3146,7 +3204,8 @@ private:
             detail::ClusterCullUniforms uniforms = detail::make_cluster_cull_uniforms(
                 data.group_count, data.cluster_count, capacity, 0U, vis_base, 0U, want_cut,
                 max_extent, effective);
-            const bool hzb_eligible = hzb_hist != nullptr && effective.enable_culling &&
+            const bool hzb_eligible = hzb_hist != nullptr && !block_hzb &&
+                                      effective.enable_culling &&
                                       (job.layers & scene.camera_layer_mask) != 0 &&
                                       job.material.transparency != Transparency::Alpha &&
                                       job.material.shader == ShaderId::None &&

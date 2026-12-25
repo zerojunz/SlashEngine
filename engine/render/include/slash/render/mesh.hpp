@@ -963,7 +963,7 @@ struct MeshPass3D {
     MeshPassQueue queue = MeshPassQueue::Opaque;
     std::int32_t output = kCompositorOutputScreen;
     bool clear_output = false;
-    Color clear_color{};
+    Color clear_color{.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F};
     bool depth_test = true;
     bool depth_write = true;
     DepthCompare depth_compare = DepthCompare::Less;

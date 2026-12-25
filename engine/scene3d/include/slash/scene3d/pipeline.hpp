@@ -53,7 +53,7 @@ struct PipelineEffect {
     std::uint32_t layer_mask = render::kRenderLayers;
     render::MeshPassQueue queue = render::MeshPassQueue::Opaque;
     bool clear_output = false;
-    render::Color clear_color{};
+    render::Color clear_color{.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F};
     bool depth_test = true;
     bool depth_write = true;
     render::DepthCompare depth_compare = render::DepthCompare::Less;
