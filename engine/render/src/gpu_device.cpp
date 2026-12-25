@@ -579,9 +579,8 @@ class GpuDevice final : public RenderDevice {
 public:
     using RenderDevice::draw;
 
-    GpuDevice(SDL_GPUDevice* device, SDL_Window* window, bool owns_video, bool debug_mode = false)
-        : device_(device), window_(window), owns_video_(owns_video), debug_mode_(debug_mode),
-          backend_(backend_of(device)),
+    GpuDevice(SDL_GPUDevice* device, SDL_Window* window, bool owns_video)
+        : device_(device), window_(window), owns_video_(owns_video), backend_(backend_of(device)),
           metalfx_(backend_ == Backend::Metal ? metalfx_support(device) : MetalFxSupport{}) {}
 
     GpuDevice(const GpuDevice&) = delete;
@@ -3930,20 +3929,36 @@ public:
         if (shown) {
             presenting(false);
         }
-        const bool submitted = SDL_SubmitGPUCommandBuffer(commands);
+        SDL_GPUFence* frame_fence = nullptr;
+        bool submitted = false;
+        if (queued_feedback.transfer != nullptr && sync_feedback) {
+            frame_fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+            submitted = frame_fence != nullptr;
+        } else {
+            submitted = SDL_SubmitGPUCommandBuffer(commands);
+        }
         if (shown) {
             presenting(true);
         }
         if (queued_feedback.transfer != nullptr) {
             if (!submitted) {
+                log::warn("submitting cluster frame command buffer failed",
+                          {{"error", SDL_GetError()}});
                 recycle_cluster_feedback_transfer(queued_feedback.transfer,
                                                   queued_feedback.capacity);
             } else {
-                if (debug_mode_) {
-                    const bool idle_ok = SDL_WaitForGPUIdle(device_);
-                    log::info("cluster frame idle", {{"ok", idle_ok ? "true" : "false"}});
+                bool frame_ok = true;
+                if (frame_fence != nullptr) {
+                    frame_ok = SDL_WaitForGPUFences(device_, true, &frame_fence, 1);
+                    if (!frame_ok) {
+                        log::warn("waiting for cluster frame fence failed",
+                                  {{"error", SDL_GetError()}});
+                    }
+                    SDL_ReleaseGPUFence(device_, frame_fence);
+                    frame_fence = nullptr;
                 }
-                SDL_GPUCommandBuffer* dl_commands = SDL_AcquireGPUCommandBuffer(device_);
+                SDL_GPUCommandBuffer* dl_commands =
+                    frame_ok ? SDL_AcquireGPUCommandBuffer(device_) : nullptr;
                 SDL_GPUFence* fence = nullptr;
                 if (dl_commands != nullptr) {
                     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(dl_commands);
@@ -3962,6 +3977,13 @@ public:
                     }
                     SDL_EndGPUCopyPass(copy);
                     fence = SDL_SubmitGPUCommandBufferAndAcquireFence(dl_commands);
+                    if (fence == nullptr) {
+                        log::warn("submitting cluster feedback download failed",
+                                  {{"error", SDL_GetError()}});
+                    }
+                } else if (frame_ok) {
+                    log::warn("acquiring cluster feedback command buffer failed",
+                              {{"error", SDL_GetError()}});
                 }
                 if (fence == nullptr) {
                     recycle_cluster_feedback_transfer(queued_feedback.transfer,
@@ -6446,7 +6468,8 @@ private:
         if (cluster_jobs_.empty()) {
             return {};
         }
-        constexpr SDL_GPUBufferUsageFlags kScratchUsage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+        constexpr SDL_GPUBufferUsageFlags kScratchUsage =
+            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
         constexpr SDL_GPUBufferUsageFlags kArgsUsage = SDL_GPU_BUFFERUSAGE_INDIRECT;
         constexpr SDL_GPUBufferUsageFlags kStageUsage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
         constexpr SDL_GPUBufferUsageFlags kIndexUsage = SDL_GPU_BUFFERUSAGE_INDEX;
@@ -12192,7 +12215,6 @@ private:
     SDL_GPUDevice* device_;
     SDL_Window* window_;
     bool owns_video_;
-    bool debug_mode_;
     Backend backend_;
     std::array<SDL_GPUShader*, 4> shaders_{};
     std::vector<Pipeline> pipelines_;
@@ -12662,7 +12684,7 @@ Result<std::unique_ptr<RenderDevice>> create_gpu_device(const DeviceOptions& opt
         }
         return error;
     }
-    auto gpu = std::make_unique<GpuDevice>(device, options.window, owns_video, options.debug);
+    auto gpu = std::make_unique<GpuDevice>(device, options.window, owns_video);
     if (auto ready = gpu->init(); !ready) {
         return ready.error();
     }
