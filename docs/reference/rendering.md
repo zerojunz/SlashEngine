@@ -777,9 +777,11 @@ texture (`transient`, by its `GraphShape`) an allocation from a `TransientPool` 
 uses don't overlap share, and puts compute passes next to each other that touch nothing another
 writes in one device pass; `import` names what lives outside the frame (the world, the target,
 histories). The compatibility renderer's post passes, the clustered renderer's (depth of field,
-luminance, glow and the tonemap), the compositor's effect points, mesh blending, SSAO, SSR and
-subsurface scattering run that way (`run_graph` in each device), each feature in a graph of its own,
-so only its own transient textures share, the pool keeping its textures from frame to frame, and
+luminance, glow and tonemap), the compositor's effects across all seven callback points, mesh
+blending, SSAO, SSR and subsurface scattering run that way (`run_graph` in each device; the
+compositor keeps one `FrameGraph` and one `TransientPool` per frame so named transient textures
+survive across callback points and alias across non-overlapping lifetimes, while dead passes are
+culled), each feature in a graph of its own, the pool keeping its textures from frame to frame, and
 `render::Stats` and `perf.stats`' `frame_graph` report what the last frame's graph did.
 `tests/test_frame_graph.cpp` checks the graph, and each feature's test the pool it shares.
 
@@ -793,13 +795,38 @@ TAA's or motion blur's previous transforms, so none is gathered or kept for a pa
 `apply_settings`, is the final say; reflection probes' faces take their scene from before it, so
 they too leave out the decals, shadows, sky, volumetric fog and ray tracing a pipeline turns off) and lists effects. An effect is a material with
 `"shader_type": "compositor"`, whose `fragment()` reads `SCREEN_TEXTURE` through `screen_texture()`,
-`depth_texture()` and `normal_roughness_texture()` and writes `COLOR` (`ShaderType::Compositor`,
-`compile_compositor` in `tools/shader_compiler`), drawn over the world at one of the callback points
-(`render::EffectCallback`, `Scene3D::effects`, `slash/render/compositor.hpp`), in the file's order
-within a point. In the clustered renderer, `pre_opaque` runs before the opaque meshes and the sky;
+`depth_texture()` and `normal_roughness_texture()` and writes `COLOR` (plus optional `COLOR1`
+through `COLOR3` for multiple render-target outputs, `SV_Target0`..`SV_Target3`)
+(`ShaderType::Compositor`, `compile_compositor` in `tools/shader_compiler`), drawn at one of the
+callback points (`render::EffectCallback`, `Scene3D::effects`, `slash/render/compositor.hpp`), in
+the file's order within a point. Up to 16 named textures (`Scene3D::effect_textures`,
+`CompositorTextureDesc`) can be declared in `rgba16f`, `rgba8`, `rg16f`, `r16f`, or `r8` format at
+scaled scene/output resolution or fixed `(width, height)` with `linear` or `nearest` clamp-to-edge
+filtering. Non-history named textures are transients in the single per-frame effects `FrameGraph`
+(executed per callback point with `FrameGraph::execute_if`), so they persist across callback
+points, alias via the effects `TransientPool` when lifetimes do not overlap, and dead passes that
+write only unread transients are culled. History textures (`"history": true`) are double-buffered
+per render target (`TextureId::None` for swapchain), cleared to `(0, 0, 0, 0)` on creation, resize,
+or format change (1- and 2-channel textures sample `.a == 1.0`), readable before write and in the
+same pass that writes them, flipped only when written, and released on `destroy_texture`, when
+effects stop running, when removed, and on device destruction. Passes writing `"screen"` snapshot
+the active screen into a transient copy and use `LOADOP_LOAD` to preserve screen pixels on
+`discard`, while non-screen targets use `LOADOP_CLEAR` with `(0, 0, 0, 0)`. In the clustered
+renderer, `pre_opaque` runs before the opaque meshes and the sky;
 the sky (and volumetric fog over the sky) then draws between `post_opaque` and `post_sky` with
 depth comparison `EQUAL` against reversed-Z far depth `0`, so `post_opaque` sees the opaque meshes
 over the clear color while `post_sky` and `pre_transparent` see both the opaque meshes and the sky.
+`post_transparent` runs after the blended meshes and before TAA and FSR2/FSR3 temporal upscaling.
+`post_upscale` runs after temporal upscaling at the clustered renderer's output size in linear HDR
+(`RGBA16F`) before depth of field, motion blur, auto exposure, glow and tonemapping, and
+`post_tonemap` runs after tonemapping at the same output size in the frame's LDR target format
+before 2D canvas drawing (spatial upscalers such as `fsr`, `bilinear` and `metalfx_spatial` scale
+the finished LDR frame afterwards in `CanvasRenderer`). Neither `post_upscale` nor `post_tonemap`
+has display-resolution depth or normals: `depth_texture()` returns `0.0` and
+`normal_roughness_texture()` returns `(0, 0, 1, 1)` (even when `needs_normal_roughness` is set,
+and the prepass is not run for them). `post_tonemap` renders
+tonemapping into an offscreen target of the frame's format, runs the effects there, and blits the
+result into the frame target so swapchain surfaces need only render-attachment usage.
 `code` names a C++ callback the game registers with
 `scene3d::add_compositor_code`, run before each frame's effect to change it. `Renderer::load_pipeline`
 loads the file and `Renderer::add_effects` loads the materials through the `ShaderMaterialSource`; each device draws the effects
@@ -963,6 +990,40 @@ plane, then mesh, then LOD, then nearest first), so a mesh's copies sit next to 
 the WebGPU device); `tests/test_mesh_cull.cpp` holds every device to the software device for both
 camera and multi-pass shadow culling and, on those, gives a mesh a box out of view
 (`fill_particle_mesh`, and `skin_mesh` where `gpu_skinning()`) to show the GPU chose.
+
+Persistent GPU scene handles let draws stay on the GPU between frames without re-uploading
+unchanged transforms or materials. `RenderDevice` exposes `MaterialId` and `MeshInstanceId`
+handles (`create_material` / `update_material` / `destroy_material`,
+`create_mesh_instance` / `update_mesh_instance`, `create_mesh_instances` /
+`update_mesh_instances` for multi-instance draws, `destroy_mesh_instance`, and
+`draw_mesh_instance(id, overrides)` with non-pure defaults so minimal test wrappers keep working
+through immediate `draw_mesh`). `shaders/mesh_cull.hlsl` reads two raw `ByteAddressBuffer` inputs:
+persistent `records` at `t0` (model transform, local bounds and index range) and per-frame
+`frame_data` at `t1` (passes, runs, active slot map and draw order). Pass 1 writes persistent GPU
+slot indices into `places[]`, so `mesh_instanced.hlsl`, `mesh_motion_instanced.hlsl` and
+`shadow_instanced.hlsl` read `scene_instances_` directly without per-frame instance copying.
+`GpuDevice` (`SDL_UploadToGPUBuffer`, `cycle = false`, fenced with `scene_read_fences_`) and
+`WebGpuDevice` (`wgpuQueueWriteBuffer` byte offsets) upload only dirty slot spans, preserving
+existing data on capacity growth and reserving a scratch tail for immediate `draw_mesh` calls and
+`MeshInstanceDraw` overrides whose `lod` or `ignore_previous` differ from the persistent slot.
+`Stats::scene_instance_uploads`, `Stats::scene_material_uploads` and `Stats::persistent_instances`
+report delta upload work and live slot counts.
+
+`scene3d::Renderer` keeps entity-keyed persistent `MaterialId` and `MeshInstanceId` handles
+(`DrawKey`), syncing deltas strictly outside `begin_frame()`/`end_frame()` (pre-cleanup before
+unused meshes and textures are destroyed, on-demand for dirty reflection probes, final state after
+`cull_occluded` and `pick_lods`, and material-only deltas in `apply_mesh_blend`). Stationary frames
+perform zero instance and zero material uploads; moving entities settle `previous` to match
+`transform` on the first stationary frame after motion so motion vectors return to zero before
+subsequent frames return to zero uploads. Double-precision `render_origin_` shifts automatically
+rebase both current and `previous` transforms across the 1024-unit grid. Each `ModelInstances3D`
+surface resolves its mesh and material once and submits a single persistent multi-instance handle
+(`stats().draws == 1` per surface) sharing one nearest-instance LOD per surface (until compute LOD
+selection lands), while `Renderer::meshes()` continues to report total visible instance counts.
+Reflection probes submit persistent handles with `{.lod = draw.lod, .ignore_previous = true}`
+(honoring `ReflectionProbe.mesh_lod_threshold`) without mutating main-camera `lod`, `shadows` or
+`previous`. `examples/persistent-scene` exercises persistent scenes and single-draw
+`ModelInstances3D` headless.
 
 Occlusion culling is a raycast culler (`slash/scene3d/occlusion.hpp`,
 `src/occlusion.cpp`). `Occluder3D`'s quad, box, sphere,

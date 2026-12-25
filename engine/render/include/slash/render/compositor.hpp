@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace slash::render {
 
@@ -17,12 +18,37 @@ enum class EffectCallback : std::uint8_t {
     PostOpaque,
     PostSky,
     PreTransparent,
-    PostTransparent
+    PostTransparent,
+    PostUpscale,
+    PostTonemap
 };
-inline constexpr std::size_t kEffectCallbacks = 5;
+inline constexpr std::size_t kEffectCallbacks = 7;
 
 inline constexpr std::uint32_t kCompositorTextures = 4;
 inline constexpr std::size_t kMaxCompositorEffects = 16;
+inline constexpr std::size_t kMaxCompositorTextures = 16;
+inline constexpr std::size_t kMaxCompositorOutputs = 4;
+inline constexpr std::int32_t kCompositorOutputNone = -2;
+inline constexpr std::int32_t kCompositorOutputScreen = -1;
+
+enum class CompositorTextureFormat : std::uint8_t { Rgba16f, Rgba8, Rg16f, R16f, R8 };
+
+enum class CompositorSizeSpace : std::uint8_t { Scene, Output };
+
+enum class CompositorFilter : std::uint8_t { Linear, Nearest };
+
+struct CompositorTextureDesc {
+    std::string name;
+    CompositorTextureFormat format = CompositorTextureFormat::Rgba16f;
+    CompositorSizeSpace size_space = CompositorSizeSpace::Scene;
+    CompositorFilter filter = CompositorFilter::Linear;
+    float scale = 1.0F;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    bool history = false;
+
+    bool operator==(const CompositorTextureDesc&) const = default;
+};
 
 struct CompositorEffect3D {
     ShaderId shader{};
@@ -30,6 +56,11 @@ struct CompositorEffect3D {
     std::array<std::array<float, 4>, 32> constants{};
     std::array<TextureId, kCompositorTextures> textures{};
     bool normal_roughness = false;
+    std::array<std::int32_t, kCompositorTextures> named_textures{-1, -1, -1, -1};
+    std::array<std::int32_t, kMaxCompositorOutputs> outputs{
+        kCompositorOutputScreen, kCompositorOutputNone, kCompositorOutputNone,
+        kCompositorOutputNone};
+    std::uint32_t output_count = 1;
 
     bool operator==(const CompositorEffect3D&) const = default;
 };
@@ -41,9 +72,10 @@ struct CompositorUniforms {
     std::array<float, 16> view{};
     std::array<float, 16> inv_view{};
     std::array<float, 4> screen{};
+    std::array<float, 4> target{};
     std::array<std::uint32_t, 4> options{};
 };
-static_assert(sizeof(CompositorUniforms) == 800);
+static_assert(sizeof(CompositorUniforms) == 816);
 
 namespace cpu_compositor {
 inline constexpr std::uint32_t kFragCoord = 0;

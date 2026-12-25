@@ -2,10 +2,12 @@
 #ifdef SLASH_MSL
 #define UNIFORMS register(b0)
 #define RECORDS register(t1)
-#define OUT register(u2)
+#define FRAME_DATA register(t2)
+#define OUT register(u3)
 #else
 #define UNIFORMS register(b0, space2)
 #define RECORDS register(t0, space0)
+#define FRAME_DATA register(t1, space0)
 #define OUT register(u0, space1)
 #endif
 
@@ -14,6 +16,7 @@ cbuffer Params : UNIFORMS {
 };
 
 ByteAddressBuffer records : RECORDS;
+ByteAddressBuffer frame_data : FRAME_DATA;
 RWByteAddressBuffer outputs : OUT;
 
 static const uint kRecordWords = 24u;
@@ -23,33 +26,41 @@ static const uint kArgsWords = 5u;
 static const uint kPassShadow = 1u;
 static const float kMargin = 1.0 / 64.0;
 
-uint load_uint(uint word) {
+uint load_record_uint(uint word) {
     return records.Load(word * 4u);
 }
 
-float3 load_float3(uint word) {
+float3 load_record_float3(uint word) {
     return asfloat(records.Load3(word * 4u));
 }
 
-float4 load_float4(uint word) {
+float4 load_record_float4(uint word) {
     return asfloat(records.Load4(word * 4u));
 }
 
-bool in_pass(uint pass_idx, uint draw, uint passes_at) {
-    uint draw_at = draw * kRecordWords;
-    uint pass_at = passes_at + pass_idx * kPassWords;
-    float3 low = load_float3(draw_at + 16u);
-    float3 high = load_float3(draw_at + 19u);
+uint load_frame_uint(uint word) {
+    return frame_data.Load(word * 4u);
+}
+
+float4 load_frame_float4(uint word) {
+    return asfloat(frame_data.Load4(word * 4u));
+}
+
+bool in_pass(uint pass_idx, uint slot) {
+    uint record_at = slot * kRecordWords;
+    uint pass_at = pass_idx * kPassWords;
+    float3 low = load_record_float3(record_at + 16u);
+    float3 high = load_record_float3(record_at + 19u);
     bool shown = low.x > high.x || low.y > high.y || low.z > high.z;
-    bool shadow = (load_uint(pass_at + 16u) & kPassShadow) != 0u;
-    float4 m0 = load_float4(draw_at + 0u);
-    float4 m1 = load_float4(draw_at + 4u);
-    float4 m2 = load_float4(draw_at + 8u);
-    float4 m3 = load_float4(draw_at + 12u);
-    float4 vp0 = load_float4(pass_at + 0u);
-    float4 vp1 = load_float4(pass_at + 4u);
-    float4 vp2 = load_float4(pass_at + 8u);
-    float4 vp3 = load_float4(pass_at + 12u);
+    bool shadow = (load_frame_uint(pass_at + 16u) & kPassShadow) != 0u;
+    float4 m0 = load_record_float4(record_at + 0u);
+    float4 m1 = load_record_float4(record_at + 4u);
+    float4 m2 = load_record_float4(record_at + 8u);
+    float4 m3 = load_record_float4(record_at + 12u);
+    float4 vp0 = load_frame_float4(pass_at + 0u);
+    float4 vp1 = load_frame_float4(pass_at + 4u);
+    float4 vp2 = load_frame_float4(pass_at + 8u);
+    float4 vp3 = load_frame_float4(pass_at + 12u);
     float4 c0 = vp0 * m0.x + vp1 * m0.y + vp2 * m0.z + vp3 * m0.w;
     float4 c1 = vp0 * m1.x + vp1 * m1.y + vp2 * m1.z + vp3 * m1.w;
     float4 c2 = vp0 * m2.x + vp1 * m2.y + vp2 * m2.z + vp3 * m2.w;
@@ -80,14 +91,16 @@ bool in_pass(uint pass_idx, uint draw, uint passes_at) {
     uint draws = counts.x;
     uint runs = counts.y;
     uint passes = counts.z;
-    uint passes_at = draws * kRecordWords;
+    uint runs_at = passes * kPassWords;
+    uint active_slots_at = runs_at + runs * kRunWords;
     uint flags_at = runs * kArgsWords;
     if (counts.w == 0u) {
         uint draw = id.x;
         uint pass_idx = id.y;
         if (draw < draws && pass_idx < passes) {
+            uint slot = load_frame_uint(active_slots_at + draw);
             outputs.Store((flags_at + pass_idx * draws + draw) * 4u,
-                          in_pass(pass_idx, draw, passes_at) ? 1u : 0u);
+                          in_pass(pass_idx, slot) ? 1u : 0u);
         }
         return;
     }
@@ -95,13 +108,12 @@ bool in_pass(uint pass_idx, uint draw, uint passes_at) {
     if (run >= runs) {
         return;
     }
-    uint runs_at = passes_at + passes * kPassWords;
-    uint order_at = runs_at + runs * kRunWords;
+    uint order_at = active_slots_at + draws;
     uint list_at = flags_at + passes * draws;
     uint run_at = runs_at + run * kRunWords;
-    uint first = load_uint(run_at);
-    uint count = load_uint(run_at + 1u);
-    uint pass_idx = load_uint(run_at + 2u);
+    uint first = load_frame_uint(run_at);
+    uint count = load_frame_uint(run_at + 1u);
+    uint pass_idx = load_frame_uint(run_at + 2u);
     uint out_at = run * kArgsWords;
     if (count == 0u) {
         outputs.Store(out_at * 4u, 0u);
@@ -114,17 +126,20 @@ bool in_pass(uint pass_idx, uint draw, uint passes_at) {
     uint pass_flags_at = flags_at + pass_idx * draws;
     uint shown = 0u;
     for (uint i = 0u; i < count; ++i) {
-        uint draw = load_uint(order_at + first + i);
+        uint draw = load_frame_uint(order_at + first + i);
         uint flag = outputs.Load((pass_flags_at + draw) * 4u);
         if (flag != 0u) {
-            outputs.Store((list_at + first + shown) * 4u, draw);
+            uint slot = load_frame_uint(active_slots_at + draw);
+            outputs.Store((list_at + first + shown) * 4u, slot);
         }
         shown += flag;
     }
-    uint lead = load_uint(order_at + first) * kRecordWords;
-    outputs.Store(out_at * 4u, load_uint(lead + 23u));
+    uint lead_draw = load_frame_uint(order_at + first);
+    uint lead_slot = load_frame_uint(active_slots_at + lead_draw);
+    uint lead = lead_slot * kRecordWords;
+    outputs.Store(out_at * 4u, load_record_uint(lead + 23u));
     outputs.Store((out_at + 1u) * 4u, shown);
-    outputs.Store((out_at + 2u) * 4u, load_uint(lead + 22u));
+    outputs.Store((out_at + 2u) * 4u, load_record_uint(lead + 22u));
     outputs.Store((out_at + 3u) * 4u, 0u);
     outputs.Store((out_at + 4u) * 4u, 0u);
 }

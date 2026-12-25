@@ -21,6 +21,12 @@ namespace slash::render {
 // A mesh on the device. NOLINTNEXTLINE(performance-enum-size): ids count up, past 255
 enum class MeshId : std::uint32_t { None = 0 };
 
+// NOLINTNEXTLINE(performance-enum-size): ids count up, past 255
+enum class MaterialId : std::uint32_t { None = 0 };
+
+// NOLINTNEXTLINE(performance-enum-size): ids count up, past 255
+enum class MeshInstanceId : std::uint32_t { None = 0 };
+
 struct Vertex3D {
     std::array<float, 3> position{};
     std::array<float, 3> normal{0.0F, 1.0F, 0.0F};
@@ -866,6 +872,7 @@ struct Scene3D {
     std::optional<PathTrace3D> path_trace{}; // NOLINT(readability-redundant-member-init)
     RayTracing3D ray_tracing;
     std::vector<CompositorEffect3D> effects;
+    std::vector<CompositorTextureDesc> effect_textures;
 
     static std::array<float, 16> perspective_default();
 };

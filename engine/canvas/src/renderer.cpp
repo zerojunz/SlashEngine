@@ -1228,7 +1228,15 @@ CanvasRenderer::override_material(const std::string& path,
     for (std::size_t slot = 0; slot < out.textures.size(); ++slot) {
         const MaterialTextureRef& texture = made.spatial_textures.at(slot);
         out.textures.at(slot) = {
-            .path = texture.path, .repeat = texture.repeat, .filter = texture.filter};
+            .path = texture.path, .repeat = texture.repeat, .filter = texture.filter, .name = {}};
+    }
+    for (const auto& [name, param] : found.material->params) {
+        if (param.type == "texture" && param.slot && *param.slot < out.textures.size()) {
+            out.textures.at(*param.slot).name = name;
+        }
+    }
+    if (found.compiled) {
+        out.compositor_outputs = found.compiled->compositor_outputs;
     }
     out.blend = made.modes.blend;
     out.cull = made.modes.cull;
@@ -4383,7 +4391,8 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         settings(world).decal_filter, settings(world).volumetric_fog,
         traced ? 0.0F : settings(world).mesh_lod_threshold,
         traced ? render::OcclusionCulling{} : settings(world).occlusion_culling,
-        traced ? render::RayTracing3D{} : settings(world).ray_tracing, traced);
+        traced ? render::RayTracing3D{} : settings(world).ray_tracing, traced,
+        settings(world).mesh_blend);
     if (scene) {
         apply_settings(scene->scene, settings(world));
         scene3d::apply_pipeline_passes(scene->pipeline_passes, scene->scene);
@@ -4392,7 +4401,6 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         }
         scene->scene.mesh_blend.frame = static_cast<std::uint32_t>(
             static_cast<std::uint64_t>(std::max(options.time, 0.0) * 60.0) & 0xFFFFFFFFU);
-        scene3d_.apply_mesh_blend(world, scene->scene.mesh_blend);
     }
     const bool scaling_off = scene && scene3d::pipeline_pass_off(scene->pipeline_passes, "scaling");
     const render::Scaling effective_scaling =

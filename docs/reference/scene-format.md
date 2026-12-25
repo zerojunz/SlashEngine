@@ -4157,10 +4157,25 @@ An effect's fields:
 | `name` | | Unique in the file |
 | `material` | | A `.material.json` file with `"shader_type": "compositor"` |
 | `material_params` | `{}` | Its params' values over the material's |
-| `effect_callback_type` | `"post_transparent"` | Where it draws: `pre_opaque` before the opaque meshes and sky; `post_opaque` after the opaque meshes and subsurface scattering and before the sky; `post_sky` and `pre_transparent`, in that order, after the sky; `post_transparent` after the blended meshes, before TAA, FSR and post-processing |
+| `effect_callback_type` | `"post_transparent"` | Where it draws: `pre_opaque` before the opaque meshes and sky; `post_opaque` after the opaque meshes and subsurface scattering and before the sky; `post_sky` and `pre_transparent`, in that order, after the sky; `post_transparent` after the blended meshes, before TAA, FSR2/FSR3 and post-processing; `post_upscale` after temporal upscaling at the clustered renderer's output size in linear HDR before depth of field, motion blur, glow and tonemapping (with `depth_texture()` returning `0.0` and `normal_roughness_texture()` returning `(0, 0, 1, 1)`); `post_tonemap` after tonemapping at the same output size in LDR before 2D canvas drawing and spatial upscaling (same depth and normal fallbacks) |
 | `needs_normal_roughness` | `false` | Draws the prepass, so `normal_roughness_texture` reads the meshes' normals and roughness |
+| `inputs` | `{}` | Maps material texture parameter names to named textures declared in the file's root `textures` array |
+| `outputs` | `["screen"]` | 1 to 4 output targets (`"screen"` or declared texture names) matching the shader's `COLOR`..`COLOR3` outputs; all outputs in one effect must share compatible dimensions |
 | `enabled` | `true` | Whether it draws |
 | `code` | `""` | A C++ callback the game's code registers with `scene3d::add_compositor_code(name, fn)` (`slash/scene3d/pipeline.hpp`) in its `SLASH_GAME_MODULE` function: run each frame before the effect draws, with the world and the effect to change (its params, `enabled` and the rest) |
+
+Root `textures` declares up to 16 named compositor textures that effects read via `inputs` and
+write via `outputs`:
+
+| Field | Default | Value |
+| --- | --- | --- |
+| `name` | | Unique in the file, and not `"screen"` |
+| `format` | `"rgba16f"` | One of `rgba16f`, `rgba8`, `rg16f`, `r16f`, `r8` |
+| `size_space` | `"scene"` | `scene` (clustered render size) or `output` (display size) when scaled |
+| `filter` | `"linear"` | Clamp-to-edge sampling filter: `linear` or `nearest` |
+| `scale` | `1.0` | Resolution scale in `(0, 1]`; mutually exclusive with `width`/`height` |
+| `width`, `height` | | Explicit fixed dimensions (`1..8192`), specified together |
+| `history` | `false` | Double-buffered per render target across frames; zero-initialized on creation, resize, or format change, and may be read before write or read and written by the same effect |
 
 `passes` turns off what the environment and project.json would draw, by name: `ssao`, `ssr`,
 `glow`, `adjustments`, `subsurface`, `volumetric_fog`, `sdfgi`, `dof`, `auto_exposure`, `taa`,
@@ -4181,10 +4196,11 @@ In a compositor shader's `fragment()`:
 
 | Built-in | Type | Value |
 | --- | --- | --- |
-| `COLOR` | float4 | In and out: the world's color at the pixel, linear and not yet tonemapped |
-| `FRAGCOORD` | float4 | The pixel's center, in pixels from the top left |
-| `SCREEN_UV` | float2 | From 0 to 1 across the frame |
-| `SCREEN_PIXEL_SIZE` | float2 | One over the frame's width and height |
+| `COLOR` | float4 | In and out: initialized to the active screen color at `SCREEN_UV` (linear HDR before tonemap, LDR at `post_tonemap`; bilinearly sampled when the target size differs from the screen size) and written to `SV_Target0` (`outputs[0]`) |
+| `COLOR1`..`COLOR3` | float4 | Optional extra outputs (`SV_Target1`..`SV_Target3`), initialized to `(0, 0, 0, 0)`; referencing `COLORn` selects `n + 1` outputs |
+| `FRAGCOORD` | float4 | The pixel's center, in pixels from the top left of the active output target |
+| `SCREEN_UV` | float2 | From 0 to 1 across the active output target |
+| `SCREEN_PIXEL_SIZE` | float2 | One over the active output target's width and height |
 | `TIME` | float | Seconds of game time |
 | `PROJECTION_MATRIX`, `INV_PROJECTION_MATRIX`, `VIEW_MATRIX`, `INV_VIEW_MATRIX` | float4x4 | The camera's, as in spatial shaders |
 | `screen_texture(uv)` | float4 | The world as drawn so far, filtered linearly |
@@ -4194,8 +4210,13 @@ In a compositor shader's `fragment()`:
 - Effects draw only in the clustered renderer, as the compatibility renderer has none: the
   OpenGL devices draw none, nor do reflection probes' captures or path-traced frames. A frame
   draws up to 16.
-- Each device copies the world into a texture of its own before an effect, so an effect reads
-  what came before it, effects at one point in the file's order.
+- Effects run through one per-frame `FrameGraph` across all seven callback points on the
+  software, GPU (Vulkan, Metal, Direct3D 12) and WebGPU devices, aliasing non-overlapping
+  transient textures and culling passes that write only unread transients. Passes that write
+  `"screen"` snapshot the active screen into a transient copy and preserve pixels on `discard`;
+  non-screen targets clear to `(0, 0, 0, 0)` before rendering.
+- In execution order among enabled effects, a non-history texture cannot be read before it is
+  written or be both read and written by the same effect; history textures can.
 - A compositor material takes up to 4 texture params; its params are globals as in canvas
   shaders. Validating, formatting and exporting take `.pipeline.json` files, and a scene's
   problems name the `compositor` field whose file, effect or material can't draw.

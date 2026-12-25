@@ -1114,29 +1114,36 @@ launch rows and the after-launch features above.
   and omni shadow faces share one draw-record table of model transforms in mesh_cull.hlsl with no
   near plane and no margin, drawn with shadow_instanced.hlsl indirect draws on Vulkan, Metal,
   Direct3D 12 and WebGPU, while custom spatial shaders and clustered meshes keep their direct
-  paths), and a frame
+  paths), a persistent GPU scene (done: `MaterialId` and `MeshInstanceId` handles keep draws and
+  `ModelInstances3D` instances on the GPU between frames with delta span uploads in `GpuDevice` and
+  `WebGpuDevice`, split persistent/per-frame cull buffers in `mesh_cull.hlsl`, `scene3d::Renderer`
+  entity-keyed handles with `previous` settling and double-precision `render_origin_` rebasing, and
+  one draw per `ModelInstances3D` surface), and a frame
   graph over the devices' passes (done: what each reads and writes, passes nothing uses left out,
   transient textures of the same shape sharing memory within one feature's graph, for the
   post-processing, compositor effect points, SSAO, SSR, subsurface and mesh blending passes on the
   GPU and WebGPU devices; the graph merges independent compute work so it shares barriers, but only
   `FrameGraph` and its test have such a pass, since no device graph has a compute pass yet; FSR's
-  and the mesh passes' own textures stay theirs for now). What remains: a persistent GPU scene, so
-  draws stay on the GPU between frames; LOD picks in compute (they wait for that scene: while the
-  CPU hands every draw over each frame, its pick is a few multiplies, and the order already keeps
-  a LOD's copies in one run); occlusion culling of ordinary draws on the GPU; FSR's and the mesh
+  and the mesh passes' own textures stay theirs for now). What remains: LOD picks in compute (while
+  the CPU hands every draw over only on change, LOD picks still run on the CPU per frame);
+  occlusion culling of ordinary draws on the GPU; FSR's and the mesh
   passes' textures in the frame graph; and, optionally, instancing on OpenGL
 - Scriptable pipelines on that frame graph, in the style of Unity's SRP: a `.pipeline.json` file an
   agent edits that turns built-in passes on and off, reorders them and adds its own compute and
   fragment passes in the game's HLSL at named points, with C++ callbacks for what JSON can't say; no
   scripting language (done: 19 built-in passes turned off over the environment's including
   shadows, sky, probes, ray tracing, motion blur and scaling, fragment passes in the game's
-  HLSL at five named points reading the screen, depth and the prepass's normals with `post_sky`
-  running after the sky in the clustered renderer, and C++ callbacks by name; built-in passes
-  keep their order). What remains: effect points after upscaling and after the tonemap; named and
-  sized textures, several outputs and history, with one effects graph per frame; mesh passes
-  filtered by layer, as Unity's RenderObjects; compute effects; effects in the compatibility
-  renderer and on OpenGL, fragment effects only, since those have no compute (the owner,
-  2026-12-17); and free reordering of built-in passes through one frame graph for the whole
+  HLSL at seven named points reading the screen, depth and the prepass's normals with `post_sky`
+  running after the sky in the clustered renderer, `post_upscale` running at display resolution in
+  linear HDR after upscaling and before tonemapping, `post_tonemap` running at display resolution
+  in LDR after tonemapping, named and sized textures in `rgba16f`/`rgba8`/`rg16f`/`r16f`/`r8`
+  with `linear`/`nearest` filtering, multiple outputs `COLOR`..`COLOR3`, double-buffered per-target
+  history, one per-frame effects `FrameGraph` with transient aliasing and dead-pass culling across
+  software, Vulkan, Metal, Direct3D 12 and WebGPU, and C++ callbacks by name; built-in passes keep
+  their order). What remains: mesh passes filtered by layer, as Unity's RenderObjects; compute
+  effects; effects in the
+  compatibility renderer and on OpenGL, fragment effects only, since those have no compute (the
+  owner, 2026-12-17); and free reordering of built-in passes through one frame graph for the whole
   frame, refusing orders that break a dependency (the owner, 2026-12-17)
 - Digital humans in the style of MetaHuman. Research note:
   [digital-humans.md](reference/digital-humans.md). Its parts are done (blend shapes, hair and eye

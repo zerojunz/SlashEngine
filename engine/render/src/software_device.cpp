@@ -6,6 +6,7 @@
 #include "decal.hpp"
 #include "forward_post.hpp"
 #include "frame_generation.hpp"
+#include "frame_graph.hpp"
 #include "fsr2.hpp"
 #include "fsr3.hpp"
 #include "hzb.hpp"
@@ -13,6 +14,7 @@
 #include "mesh_cull.hpp"
 #include "mesh_shading.hpp"
 #include "path_trace.hpp"
+#include "persistent_scene.hpp"
 #include "post_shading.hpp"
 #include "ray_shadows.hpp"
 #include "reflection.hpp"
@@ -44,6 +46,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -208,6 +211,7 @@ struct SoftwareShader {
     std::optional<ShaderVm> light;
     bool normal_used = false;
     bool specular_used = false;
+    std::uint8_t compositor_outputs = 1;
 };
 
 std::int64_t edge(const ScreenVertex& a, const ScreenVertex& b, std::int64_t px, std::int64_t py) {
@@ -414,6 +418,7 @@ public:
         keep_floats(texture, texels);
         const auto id = static_cast<TextureId>(next_texture_++);
         textures_[id] = std::move(texture);
+        ++texture_epoch_;
         return id;
     }
 
@@ -582,8 +587,10 @@ public:
             retired_[texture] = std::move(it->second);
         }
         textures_.erase(it);
+        ++texture_epoch_;
         forget_ssr_history(texture);
         forget_taa_history(texture);
+        forget(compositor_histories_, texture);
         forget(hzb_histories_, texture);
         forget(fsr2_states_, texture);
         forget(fog_states_, texture);
@@ -615,6 +622,7 @@ public:
         made->type = shader.type;
         made->normal_used = shader.normal_map_used;
         made->specular_used = shader.specular_used;
+        made->compositor_outputs = shader.compositor_outputs;
         auto fragment = ShaderVm::load(shader.cpu_fragment);
         if (!fragment) {
             return fragment.error();
@@ -793,6 +801,286 @@ public:
             retired_meshes_[mesh] = std::move(it->second);
         }
         meshes_.erase(it);
+    }
+
+    Result<MaterialId> create_material(const Material3D& material) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("create_material");
+        }
+        if (auto checked = detail::check_material_3d(material, TextureId::None,
+                                                     [&](TextureId id) { return usable(id); });
+            !checked) {
+            return checked.error();
+        }
+        if (material.shader != ShaderId::None) {
+            const auto found = shaders_.find(material.shader);
+            if (found == shaders_.end() || found->second->type != ShaderType::Spatial) {
+                return detail::not_spatial_shader(material.shader);
+            }
+        }
+        const auto id = static_cast<MaterialId>(next_material_++);
+        detail::MeshSurfaceUniforms surface = detail::mesh_surface_uniforms(material, 0);
+        detail::apply_mesh_srgb_flags(surface, material, [&](TextureId tex) {
+            const auto found = textures_.find(tex);
+            return found != textures_.end() && found->second.desc.srgb;
+        });
+        materials_[id] = StoredMaterial{.material = material,
+                                        .surface = surface,
+                                        .texture_epoch = texture_epoch_,
+                                        .has_textures = detail::material_has_textures(material)};
+        ++stats_.scene_material_uploads;
+        return id;
+    }
+
+    Result<void> update_material(MaterialId id, const Material3D& material) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("update_material");
+        }
+        const auto it = materials_.find(id);
+        if (it == materials_.end()) {
+            return detail::unknown_material(id);
+        }
+        if (auto checked = detail::check_material_3d(material, TextureId::None,
+                                                     [&](TextureId tex) { return usable(tex); });
+            !checked) {
+            return checked;
+        }
+        if (material.shader != ShaderId::None) {
+            const auto found = shaders_.find(material.shader);
+            if (found == shaders_.end() || found->second->type != ShaderType::Spatial) {
+                return detail::not_spatial_shader(material.shader);
+            }
+        }
+        const bool uv_dirty = detail::material_uv_changed(it->second.material, material);
+        detail::MeshSurfaceUniforms surface = detail::mesh_surface_uniforms(material, 0);
+        detail::apply_mesh_srgb_flags(surface, material, [&](TextureId tex) {
+            const auto found = textures_.find(tex);
+            return found != textures_.end() && found->second.desc.srgb;
+        });
+        it->second = StoredMaterial{.material = material,
+                                    .surface = surface,
+                                    .texture_epoch = texture_epoch_,
+                                    .has_textures = detail::material_has_textures(material)};
+        ++stats_.scene_material_uploads;
+        if (uv_dirty) {
+            for (auto& [inst_id, inst] : instances_) {
+                if (inst.material == id && inst.slot_count > 0U) {
+                    inst.dirty_uv = true;
+                }
+            }
+        }
+        return {};
+    }
+
+    void destroy_material(MaterialId id) override { materials_.erase(id); }
+
+    Result<MeshInstanceId> create_mesh_instance(const MeshInstanceDesc& desc) override {
+        const std::array<Mat4, 1> transforms{desc.transform};
+        std::span<const Mat4> previous{};
+        if (desc.previous) {
+            previous = {&*desc.previous, 1};
+        }
+        return create_mesh_instances({.mesh = desc.mesh,
+                                      .material = desc.material,
+                                      .transforms = transforms,
+                                      .previous_transforms = previous,
+                                      .layers = desc.layers,
+                                      .shadows = desc.shadows,
+                                      .lod = desc.lod});
+    }
+
+    Result<void> update_mesh_instance(MeshInstanceId id, const MeshInstanceDesc& desc) override {
+        const std::array<Mat4, 1> transforms{desc.transform};
+        std::span<const Mat4> previous{};
+        if (desc.previous) {
+            previous = {&*desc.previous, 1};
+        }
+        return update_mesh_instances(id, {.mesh = desc.mesh,
+                                          .material = desc.material,
+                                          .transforms = transforms,
+                                          .previous_transforms = previous,
+                                          .layers = desc.layers,
+                                          .shadows = desc.shadows,
+                                          .lod = desc.lod});
+    }
+
+    Result<MeshInstanceId> create_mesh_instances(const MultiMeshInstanceDesc& desc) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("create_mesh_instances");
+        }
+        const auto mesh_it = meshes_.find(desc.mesh);
+        if (mesh_it == meshes_.end()) {
+            return detail::unknown_mesh(desc.mesh);
+        }
+        if (!materials_.contains(desc.material)) {
+            return detail::unknown_material(desc.material);
+        }
+        if (auto checked = detail::check_lod(desc.lod, mesh_it->second.ranges.size() - 1);
+            !checked) {
+            return checked.error();
+        }
+        if (auto checked =
+                detail::check_transforms_and_previous(desc.transforms, desc.previous_transforms);
+            !checked) {
+            return checked.error();
+        }
+        const auto count = static_cast<std::uint32_t>(desc.transforms.size());
+        const std::optional<std::uint32_t> base = persistent_slots_.allocate(count);
+        if (!base) {
+            return detail::instance_slots_overflow();
+        }
+        const auto id = static_cast<MeshInstanceId>(next_instance_++);
+        PersistentInstance inst;
+        inst.mesh = desc.mesh;
+        inst.material = desc.material;
+        inst.slot_base = *base;
+        inst.slot_count = count;
+        inst.layers = desc.layers;
+        inst.shadows = desc.shadows;
+        inst.lod = desc.lod;
+        inst.transforms.assign(desc.transforms.begin(), desc.transforms.end());
+        if (!desc.previous_transforms.empty()) {
+            inst.previous.assign(desc.previous_transforms.begin(), desc.previous_transforms.end());
+        } else {
+            inst.previous.assign(desc.transforms.begin(), desc.transforms.end());
+        }
+        instances_[id] = std::move(inst);
+        stats_.scene_instance_uploads += count;
+        return id;
+    }
+
+    Result<void> update_mesh_instances(MeshInstanceId id,
+                                       const MultiMeshInstanceDesc& desc) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("update_mesh_instances");
+        }
+        const auto it = instances_.find(id);
+        if (it == instances_.end()) {
+            return detail::unknown_mesh_instance(id);
+        }
+        const auto mesh_it = meshes_.find(desc.mesh);
+        if (mesh_it == meshes_.end()) {
+            return detail::unknown_mesh(desc.mesh);
+        }
+        if (!materials_.contains(desc.material)) {
+            return detail::unknown_material(desc.material);
+        }
+        if (auto checked = detail::check_lod(desc.lod, mesh_it->second.ranges.size() - 1);
+            !checked) {
+            return checked;
+        }
+        if (auto checked =
+                detail::check_transforms_and_previous(desc.transforms, desc.previous_transforms);
+            !checked) {
+            return checked;
+        }
+        const auto count = static_cast<std::uint32_t>(desc.transforms.size());
+        PersistentInstance& inst = it->second;
+        if (count != inst.slot_count) {
+            const std::optional<std::uint32_t> next_base =
+                persistent_slots_.reallocate(inst.slot_base, inst.slot_count, count);
+            if (!next_base) {
+                return detail::instance_slots_overflow();
+            }
+            inst.slot_base = *next_base;
+            inst.slot_count = count;
+        }
+        inst.mesh = desc.mesh;
+        inst.material = desc.material;
+        inst.layers = desc.layers;
+        inst.shadows = desc.shadows;
+        inst.lod = desc.lod;
+        inst.transforms.assign(desc.transforms.begin(), desc.transforms.end());
+        if (!desc.previous_transforms.empty()) {
+            inst.previous.assign(desc.previous_transforms.begin(), desc.previous_transforms.end());
+        } else {
+            inst.previous.assign(desc.transforms.begin(), desc.transforms.end());
+        }
+        inst.dirty_uv = false;
+        stats_.scene_instance_uploads += count;
+        return {};
+    }
+
+    void destroy_mesh_instance(MeshInstanceId id) override {
+        const auto it = instances_.find(id);
+        if (it == instances_.end()) {
+            return;
+        }
+        persistent_slots_.free(it->second.slot_base, it->second.slot_count);
+        instances_.erase(it);
+    }
+
+    Result<void> draw_mesh_instance(MeshInstanceId id, const MeshInstanceDraw& draw) override {
+        if (!in_frame_) {
+            return detail::no_frame("draw_mesh_instance");
+        }
+        if (!frame_.scene) {
+            return detail::no_scene();
+        }
+        const auto it = instances_.find(id);
+        if (it == instances_.end()) {
+            return detail::unknown_mesh_instance(id);
+        }
+        PersistentInstance& inst = it->second;
+        const auto mesh_it = meshes_.find(inst.mesh);
+        if (mesh_it == meshes_.end()) {
+            return detail::unknown_mesh(inst.mesh);
+        }
+        const auto mat_it = materials_.find(inst.material);
+        if (mat_it == materials_.end()) {
+            return detail::unknown_material(inst.material);
+        }
+        StoredMaterial& mat = mat_it->second;
+        if (mat.has_textures &&
+            (mat.texture_epoch != texture_epoch_ || frame_.target != TextureId::None)) {
+            if (auto checked = detail::check_material_textures(
+                    mat.material, frame_.target, [&](TextureId tex) { return usable(tex); });
+                !checked) {
+                return checked;
+            }
+            if (mat.texture_epoch != texture_epoch_) {
+                mat.surface = detail::mesh_surface_uniforms(mat.material, 0);
+                detail::apply_mesh_srgb_flags(mat.surface, mat.material, [&](TextureId tex) {
+                    const auto found = textures_.find(tex);
+                    return found != textures_.end() && found->second.desc.srgb;
+                });
+                mat.texture_epoch = texture_epoch_;
+            }
+        }
+        const std::uint32_t lod = draw.lod.value_or(inst.lod);
+        if (auto checked = detail::check_lod(lod, mesh_it->second.ranges.size() - 1); !checked) {
+            return checked;
+        }
+        if (mat.material.shader != ShaderId::None) {
+            const auto found = shaders_.find(mat.material.shader);
+            if (found == shaders_.end() || found->second->type != ShaderType::Spatial) {
+                return detail::not_spatial_shader(mat.material.shader);
+            }
+        }
+        if (inst.dirty_uv) {
+            stats_.scene_instance_uploads += inst.slot_count;
+            inst.dirty_uv = false;
+        }
+        if (inst.slot_count == 0U) {
+            return {};
+        }
+        const std::uint32_t layers = draw.layers.value_or(inst.layers);
+        const ShadowCasting shadows = draw.shadows.value_or(inst.shadows);
+        for (std::size_t i = 0; i < inst.transforms.size(); ++i) {
+            mesh_draws_.push_back(
+                {.mesh = inst.mesh,
+                 .transform = inst.transforms[i],
+                 .material = mat.material,
+                 .layers = layers,
+                 .shadows = shadows,
+                 .previous = draw.ignore_previous ? inst.transforms[i] : inst.previous[i],
+                 .lod = lod});
+            mesh_draw_ordinals_.push_back(next_draw_ordinal_++);
+        }
+        ++stats_.draws;
+        stats_.triangles +=
+            std::uint64_t{inst.slot_count} * (mesh_it->second.ranges[lod].count / 3);
+        return {};
     }
 
     Result<ClusterMeshId> create_cluster_mesh(const ClusterMeshDesc& desc) override {
@@ -976,10 +1264,12 @@ public:
             }
             if (auto checked = detail::check_effects(
                     *frame.scene,
-                    [&](ShaderId id) {
+                    [&](ShaderId id) -> std::uint8_t {
                         const auto found = shaders_.find(id);
-                        return found != shaders_.end() &&
-                               found->second->type == ShaderType::Compositor;
+                        return (found != shaders_.end() &&
+                                found->second->type == ShaderType::Compositor)
+                                   ? found->second->compositor_outputs
+                                   : std::uint8_t{0};
                     },
                     [&](TextureId id) { return usable(id); });
                 !checked) {
@@ -1174,9 +1464,11 @@ public:
                 self->mesh_draws_.clear();
                 self->mesh_draw_ordinals_.clear();
                 self->cluster_jobs_.clear();
+                self->effects_frame_.reset();
             }
         };
         const FrameCleanup cleanup{this};
+        graph_report_ = {};
         if (frame_.scene && frame_.scene->capture) {
             draw_capture(*frame_.scene, *frame_.scene->capture);
             return {};
@@ -1191,6 +1483,7 @@ public:
                       target.pixels.begin() + static_cast<std::ptrdiff_t>(i));
         }
         if (frame_.scene && frame_.scene->path_trace) {
+            forget(compositor_histories_, frame_.target);
             const detail::HdrImage world =
                 path_trace(*frame_.scene, frame_.target, target.width, target.height);
             forward_post(frame_.scene->post, world, target);
@@ -1200,6 +1493,12 @@ public:
             const std::array<std::uint32_t, 2> size =
                 fsr2 ? detail::fsr2_render_size(scene, target.width, target.height)
                      : std::array{target.width, target.height};
+            if (detail::uses_effects(scene)) {
+                prepare_effects(scene, frame_.target, size[0], size[1], target.width,
+                                target.height);
+            } else {
+                forget(compositor_histories_, frame_.target);
+            }
             detail::HdrImage world = cleared_world(size[0], size[1]);
             std::vector<float> depth;
             std::vector<float> velocity;
@@ -1258,6 +1557,8 @@ public:
                 world = upscale_fsr2(scene, *fsr2_state, fsr2_camera, world, depth, velocity,
                                      target.width, target.height);
             }
+            run_effects(scene, {.bytes = nullptr, .hdr = &world}, EffectCallback::PostUpscale, {},
+                        {});
             if (detail::uses_dof(scene.post)) {
                 world =
                     depth_of_field(scene, world, depth,
@@ -1268,7 +1569,9 @@ public:
                                     fsr2 ? detail::PostSize{size[0], size[1]} : detail::PostSize{});
             }
             forward_post(scene.post, world, target);
+            run_tonemap_effects(scene, target);
         } else if (frame_.scene && detail::post_processes(frame_.scene->post)) {
+            forget(compositor_histories_, frame_.target);
             Image world = target;
             draw_sky(*frame_.scene, {.bytes = &world, .hdr = nullptr});
             if (!mesh_draws_.empty() || !cluster_jobs_.empty()) {
@@ -1278,12 +1581,15 @@ public:
             }
             post_process(frame_.scene->post, world, target);
         } else if (frame_.scene) {
+            forget(compositor_histories_, frame_.target);
             draw_sky(*frame_.scene, {.bytes = &target, .hdr = nullptr});
             if (!mesh_draws_.empty() || !cluster_jobs_.empty()) {
                 draw_meshes(*frame_.scene, {.bytes = &target, .hdr = nullptr});
             } else {
                 forget(hzb_histories_, frame_.target);
             }
+        } else {
+            forget(compositor_histories_, frame_.target);
         }
         const Mat4 view = frame_.view.value_or(
             pixel_projection(static_cast<float>(target.width), static_cast<float>(target.height)));
@@ -1488,6 +1794,13 @@ public:
                 }
             }
         }
+        stats.persistent_instances = persistent_slots_.live();
+        for (const detail::FrameGraphReport::Pass& pass : graph_report_.passes) {
+            ++(pass.culled ? stats.graph_culled : stats.graph_passes);
+        }
+        stats.graph_groups = graph_report_.groups;
+        stats.transient_bytes = graph_report_.transient_bytes;
+        stats.transient_allocated_bytes = graph_report_.allocated_bytes;
         return stats;
     }
 
@@ -2473,15 +2786,338 @@ private:
         return &radiance_;
     }
 
+    struct CompositorHistoryEntry {
+        std::array<std::vector<std::array<float, 4>>, 2> buffers{};
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        CompositorTextureFormat format = CompositorTextureFormat::Rgba16f;
+        std::uint8_t front = 0;
+    };
+
+    struct CompositorHistory {
+        std::map<std::string, CompositorHistoryEntry, std::less<>> entries;
+    };
+
+    struct EffectsFrame {
+        detail::FrameGraph graph;
+        detail::CompiledGraph compiled;
+        std::vector<EffectCallback> pass_callbacks;
+        std::vector<std::array<std::uint32_t, 2>> texture_sizes;
+        std::vector<std::vector<std::array<float, 4>>> transient_slots;
+        std::vector<std::int32_t> texture_slots;
+        std::vector<CompositorHistoryEntry*> history_entries;
+        const Scene3D* active_scene = nullptr;
+        const WorldTarget* active_hdr = nullptr;
+        Image* active_ldr = nullptr;
+        std::uint32_t active_width = 0;
+        std::uint32_t active_height = 0;
+        std::span<const float> active_depth;
+        std::span<const std::array<float, 4>> active_normals;
+        bool active_has_depth = false;
+    };
+
+    CompositorHistoryEntry& compositor_history_entry(CompositorHistory& history,
+                                                     const CompositorTextureDesc& desc,
+                                                     std::uint32_t width, std::uint32_t height) {
+        auto it = history.entries.find(desc.name);
+        if (it == history.entries.end()) {
+            it = history.entries.try_emplace(desc.name).first;
+        }
+        CompositorHistoryEntry* found = &it->second;
+        if (found->width != width || found->height != height || found->format != desc.format) {
+            const std::size_t pixels = std::size_t{width} * height;
+            const std::array<float, 4> clear =
+                detail::quantize_compositor_texel({0.0F, 0.0F, 0.0F, 0.0F}, desc.format);
+            found->buffers[0].assign(pixels, clear);
+            found->buffers[1].assign(pixels, clear);
+            found->width = width;
+            found->height = height;
+            found->format = desc.format;
+            found->front = 0;
+        }
+        return *found;
+    }
+
+    void prepare_effects(const Scene3D& scene, TextureId target_id, std::uint32_t scene_w,
+                         std::uint32_t scene_h, std::uint32_t output_w, std::uint32_t output_h) {
+        auto frame = std::make_unique<EffectsFrame>();
+        const std::size_t tex_count = scene.effect_textures.size();
+        frame->texture_sizes.resize(tex_count);
+        frame->texture_slots.assign(tex_count, -1);
+        frame->history_entries.assign(tex_count, nullptr);
+        std::vector<detail::GraphResource> tex_resources(tex_count);
+        const detail::GraphResource screen_res = frame->graph.import("screen");
+
+        bool any_history = false;
+        for (const CompositorTextureDesc& desc : scene.effect_textures) {
+            if (desc.history) {
+                any_history = true;
+                break;
+            }
+        }
+        CompositorHistory* history = nullptr;
+        if (any_history) {
+            history = &state_for(compositor_histories_, target_id);
+            std::erase_if(history->entries, [&](const auto& pair) {
+                return std::ranges::none_of(scene.effect_textures,
+                                            [&](const CompositorTextureDesc& desc) {
+                                                return desc.history && desc.name == pair.first;
+                                            });
+            });
+        } else {
+            forget(compositor_histories_, target_id);
+        }
+
+        for (std::size_t i = 0; i < tex_count; ++i) {
+            const CompositorTextureDesc& desc = scene.effect_textures[i];
+            const std::array<std::uint32_t, 2> size =
+                detail::compositor_texture_size(desc, scene_w, scene_h, output_w, output_h);
+            frame->texture_sizes[i] = size;
+            if (desc.history) {
+                tex_resources[i] = frame->graph.import(desc.name);
+                frame->history_entries[i] =
+                    &compositor_history_entry(*history, desc, size[0], size[1]);
+            } else {
+                const std::uint64_t bytes =
+                    std::uint64_t{size[0]} * size[1] * detail::compositor_format_bytes(desc.format);
+                const std::uint64_t key = (std::uint64_t{size[0]} << 32U) |
+                                          (std::uint64_t{size[1]} << 8U) |
+                                          static_cast<std::uint64_t>(desc.format);
+                tex_resources[i] = frame->graph.transient(desc.name, {.key = key, .bytes = bytes});
+            }
+        }
+
+        for (std::size_t cb = 0; cb < kEffectCallbacks; ++cb) {
+            const auto point = static_cast<EffectCallback>(cb);
+            for (std::size_t idx = 0; idx < scene.effects.size(); ++idx) {
+                const CompositorEffect3D& effect = scene.effects[idx];
+                if (effect.callback != point) {
+                    continue;
+                }
+                detail::GraphPassDesc pass;
+                pass.name = "compositor_" + std::to_string(idx);
+                pass.kind = detail::GraphPassKind::Cpu;
+                pass.reads.push_back(screen_res);
+                for (const std::int32_t named : effect.named_textures) {
+                    if (named >= 0) {
+                        const detail::GraphResource res =
+                            tex_resources.at(static_cast<std::size_t>(named));
+                        if (std::ranges::find(pass.reads, res) == pass.reads.end()) {
+                            pass.reads.push_back(res);
+                        }
+                    }
+                }
+                for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                    const std::int32_t target = effect.outputs.at(o);
+                    const detail::GraphResource res =
+                        target == kCompositorOutputScreen
+                            ? screen_res
+                            : tex_resources.at(static_cast<std::size_t>(target));
+                    if (std::ranges::find(pass.writes, res) == pass.writes.end()) {
+                        pass.writes.push_back(res);
+                    }
+                }
+                const std::uint32_t pass_id = frame->graph.add_pass(
+                    std::move(pass),
+                    [this, idx](const detail::GraphContext&) { run_effect_pass(idx); });
+                if (frame->pass_callbacks.size() <= pass_id) {
+                    frame->pass_callbacks.resize(static_cast<std::size_t>(pass_id) + 1);
+                }
+                frame->pass_callbacks[pass_id] = point;
+            }
+        }
+
+        auto compiled = frame->graph.compile();
+        if (!compiled) {
+            return;
+        }
+        frame->compiled = std::move(compiled).value();
+        graph_report_.add(frame->graph.report(frame->compiled));
+        frame->transient_slots.resize(frame->compiled.allocations.size());
+        for (std::size_t s = 0; s < frame->compiled.allocations.size(); ++s) {
+            const std::uint64_t key = frame->compiled.allocations[s].key;
+            const auto w = static_cast<std::uint32_t>(key >> 32U);
+            const auto h = static_cast<std::uint32_t>((key >> 8U) & 0xFFFFFFU);
+            frame->transient_slots[s].assign(std::size_t{w} * h, {0.0F, 0.0F, 0.0F, 0.0F});
+        }
+        for (std::size_t i = 0; i < tex_count; ++i) {
+            if (!scene.effect_textures[i].history) {
+                const std::uint32_t slot = frame->compiled.slots[tex_resources[i]];
+                if (slot < frame->transient_slots.size()) {
+                    frame->texture_slots[i] = static_cast<std::int32_t>(slot);
+                }
+            }
+        }
+        effects_frame_ = std::move(frame);
+    }
+
+    void run_effect_pass(std::size_t effect_index) {
+        if (!effects_frame_ || effects_frame_->active_scene == nullptr) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const Scene3D& scene = *fx.active_scene;
+        const CompositorEffect3D& effect = scene.effects.at(effect_index);
+        SoftwareShader* shader = find_shader(effect.shader);
+        if (shader == nullptr) {
+            return;
+        }
+        const std::uint32_t screen_w = fx.active_width;
+        const std::uint32_t screen_h = fx.active_height;
+        const std::size_t screen_pixels = std::size_t{screen_w} * screen_h;
+        std::vector<std::array<float, 4>> screen(screen_pixels);
+        if (fx.active_hdr != nullptr) {
+            for (std::size_t at = 0; at < screen_pixels; ++at) {
+                screen[at] = fx.active_hdr->load(at);
+            }
+        } else if (fx.active_ldr != nullptr) {
+            for (std::size_t at = 0; at < screen_pixels; ++at) {
+                const std::size_t off = at * 4;
+                for (std::size_t c = 0; c < 4; ++c) {
+                    screen[at].at(c) = static_cast<float>(fx.active_ldr->pixels[off + c]) / 255.0F;
+                }
+            }
+        } else {
+            return;
+        }
+
+        std::uint32_t target_w = screen_w;
+        std::uint32_t target_h = screen_h;
+        if (effect.outputs[0] >= 0) {
+            const auto size = fx.texture_sizes.at(static_cast<std::size_t>(effect.outputs[0]));
+            target_w = size[0];
+            target_h = size[1];
+        }
+
+        const bool read_normals =
+            fx.active_has_depth && effect.normal_roughness && !fx.active_normals.empty();
+        const CompositorUniforms uniforms =
+            detail::compositor_uniforms(scene, effect, screen_w, screen_h, read_normals,
+                                        fx.active_has_depth, target_w, target_h);
+
+        std::array<Bound, kCompositorTextures> params;
+        for (std::size_t slot = 0; slot < params.size(); ++slot) {
+            if (effect.named_textures.at(slot) < 0) {
+                params.at(slot) = bound(effect.textures.at(slot), false);
+            }
+        }
+        const auto sample_param = [&](std::uint32_t slot, float u,
+                                      float v) -> std::array<float, 4> {
+            const std::size_t idx_slot = std::min<std::size_t>(slot, params.size() - 1);
+            const std::int32_t named = effect.named_textures.at(idx_slot);
+            if (named >= 0) {
+                const auto tex_idx = static_cast<std::size_t>(named);
+                const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                const auto size = fx.texture_sizes.at(tex_idx);
+                const std::vector<std::array<float, 4>>* buf = nullptr;
+                if (desc.history) {
+                    CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
+                    if (entry != nullptr) {
+                        buf = &entry->buffers.at(entry->front);
+                    }
+                } else {
+                    const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+                    if (alloc >= 0) {
+                        buf = &fx.transient_slots.at(static_cast<std::size_t>(alloc));
+                    }
+                }
+                if (buf == nullptr) {
+                    return {0.0F, 0.0F, 0.0F, 0.0F};
+                }
+                return detail::sample_compositor_buffer(*buf, size[0], size[1], desc.filter, u, v);
+            }
+            return params.at(idx_slot).sample(u, v);
+        };
+
+        std::vector<std::array<float, 4>> out_screen;
+        std::array<std::span<std::array<float, 4>>, kMaxCompositorOutputs> out_spans{};
+        std::vector<CompositorHistoryEntry*> flip_history;
+        std::int32_t screen_out_slot = -1;
+        for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+            const std::int32_t out_target = effect.outputs.at(o);
+            if (out_target == kCompositorOutputScreen) {
+                if (target_w == screen_w && target_h == screen_h) {
+                    out_screen = screen;
+                } else {
+                    out_screen.resize(std::size_t{target_w} * target_h);
+                    for (std::uint32_t y = 0; y < target_h; ++y) {
+                        const float v = (static_cast<float>(y) + 0.5F) * uniforms.target[1];
+                        for (std::uint32_t x = 0; x < target_w; ++x) {
+                            const float u = (static_cast<float>(x) + 0.5F) * uniforms.target[0];
+                            out_screen[(std::size_t{y} * target_w) + x] =
+                                detail::sample_compositor_buffer(screen, screen_w, screen_h,
+                                                                 CompositorFilter::Linear, u, v);
+                        }
+                    }
+                }
+                out_spans.at(o) = out_screen;
+                screen_out_slot = static_cast<std::int32_t>(o);
+            } else {
+                const auto tex_idx = static_cast<std::size_t>(out_target);
+                const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                const std::array<float, 4> clear =
+                    detail::quantize_compositor_texel({0.0F, 0.0F, 0.0F, 0.0F}, desc.format);
+                if (desc.history) {
+                    CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
+                    const auto back = static_cast<std::uint8_t>(1U - entry->front);
+                    out_spans.at(o) = entry->buffers.at(back);
+                    flip_history.push_back(entry);
+                } else {
+                    const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+                    out_spans.at(o) = fx.transient_slots.at(static_cast<std::size_t>(alloc));
+                }
+                std::ranges::fill(out_spans.at(o), clear);
+            }
+        }
+
+        detail::run_compositor(
+            shader->fragment, uniforms,
+            {.width = screen_w,
+             .height = screen_h,
+             .color = screen,
+             .depth = fx.active_has_depth ? fx.active_depth : std::span<const float>{},
+             .normal_roughness =
+                 read_normals ? fx.active_normals : std::span<const std::array<float, 4>>{}},
+            sample_param, target_w, target_h, std::span(out_spans.data(), effect.output_count));
+
+        for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+            const std::int32_t out_target = effect.outputs.at(o);
+            if (out_target == kCompositorOutputScreen) {
+                continue;
+            }
+            const auto tex_idx = static_cast<std::size_t>(out_target);
+            const CompositorTextureFormat fmt = scene.effect_textures.at(tex_idx).format;
+            for (std::array<float, 4>& pixel : out_spans.at(o)) {
+                pixel = detail::quantize_compositor_texel(pixel, fmt);
+            }
+        }
+        for (CompositorHistoryEntry* entry : flip_history) {
+            entry->front = static_cast<std::uint8_t>(1U - entry->front);
+        }
+        if (screen_out_slot >= 0) {
+            const std::size_t count = std::size_t{target_w} * target_h;
+            if (fx.active_hdr != nullptr) {
+                for (std::size_t at = 0; at < count; ++at) {
+                    fx.active_hdr->store(at, out_screen[at]);
+                }
+            } else if (fx.active_ldr != nullptr) {
+                for (std::size_t at = 0; at < count; ++at) {
+                    const std::size_t off = at * 4;
+                    for (std::size_t c = 0; c < 4; ++c) {
+                        fx.active_ldr->pixels[off + c] = static_cast<std::uint8_t>(
+                            std::lround(std::clamp(out_screen[at].at(c), 0.0F, 1.0F) * 255.0F));
+                    }
+                }
+            }
+        }
+    }
+
     void run_effects(const Scene3D& scene, const WorldTarget& target, EffectCallback point,
                      std::span<const float> depth, std::span<const float> normals) {
-        const std::vector<const CompositorEffect3D*> effects = detail::effects_at(scene, point);
-        if (effects.empty() || target.hdr == nullptr) {
+        if (!effects_frame_ || target.hdr == nullptr) {
             return;
         }
         const std::size_t pixels = std::size_t{target.width()} * target.height();
-        std::vector<std::array<float, 4>> screen(pixels);
-        std::vector<std::array<float, 4>> out(pixels);
         std::vector<std::array<float, 4>> normal_roughness;
         if (normals.size() >= pixels * 4) {
             normal_roughness.resize(pixels);
@@ -2491,38 +3127,40 @@ private:
                 }
             }
         }
-        for (const CompositorEffect3D* effect : effects) {
-            SoftwareShader* shader = find_shader(effect->shader);
-            if (shader == nullptr) {
-                continue;
-            }
-            for (std::size_t at = 0; at < pixels; ++at) {
-                screen[at] = target.load(at);
-            }
-            const bool read_normals = effect->normal_roughness && !normal_roughness.empty();
-            const CompositorUniforms uniforms = detail::compositor_uniforms(
-                scene, *effect, target.width(), target.height(), read_normals);
-            std::array<Bound, kCompositorTextures> params;
-            for (std::size_t slot = 0; slot < params.size(); ++slot) {
-                params.at(slot) = bound(effect->textures.at(slot), false);
-            }
-            detail::run_compositor(
-                shader->fragment, uniforms,
-                {.width = target.width(),
-                 .height = target.height(),
-                 .color = screen,
-                 .depth = depth,
-                 .normal_roughness = read_normals
-                                         ? std::span<const std::array<float, 4>>(normal_roughness)
-                                         : std::span<const std::array<float, 4>>()},
-                [&](std::uint32_t slot, float u, float v) {
-                    return params.at(std::min<std::size_t>(slot, params.size() - 1)).sample(u, v);
-                },
-                out);
-            for (std::size_t at = 0; at < pixels; ++at) {
-                target.store(at, out[at]);
-            }
+        effects_frame_->active_scene = &scene;
+        effects_frame_->active_hdr = &target;
+        effects_frame_->active_ldr = nullptr;
+        effects_frame_->active_width = target.width();
+        effects_frame_->active_height = target.height();
+        effects_frame_->active_depth = depth;
+        effects_frame_->active_normals = normal_roughness;
+        effects_frame_->active_has_depth = detail::effect_point_has_depth(point);
+        effects_frame_->graph.execute_if(effects_frame_->compiled, [&](std::uint32_t pass) {
+            return pass < effects_frame_->pass_callbacks.size() &&
+                   effects_frame_->pass_callbacks[pass] == point;
+        });
+        effects_frame_->active_scene = nullptr;
+        effects_frame_->active_hdr = nullptr;
+    }
+
+    void run_tonemap_effects(const Scene3D& scene, Image& target) {
+        if (!effects_frame_) {
+            return;
         }
+        effects_frame_->active_scene = &scene;
+        effects_frame_->active_hdr = nullptr;
+        effects_frame_->active_ldr = &target;
+        effects_frame_->active_width = target.width;
+        effects_frame_->active_height = target.height;
+        effects_frame_->active_depth = {};
+        effects_frame_->active_normals = {};
+        effects_frame_->active_has_depth = false;
+        effects_frame_->graph.execute_if(effects_frame_->compiled, [&](std::uint32_t pass) {
+            return pass < effects_frame_->pass_callbacks.size() &&
+                   effects_frame_->pass_callbacks[pass] == EffectCallback::PostTonemap;
+        });
+        effects_frame_->active_scene = nullptr;
+        effects_frame_->active_ldr = nullptr;
     }
 
     std::vector<float> draw_meshes(const Scene3D& scene, const WorldTarget& target,
@@ -4727,6 +5365,9 @@ private:
     detail::DecalAtlasCache decal_atlas_;
     std::vector<std::pair<TextureId, SsrHistory>> ssr_histories_;
     std::vector<std::pair<TextureId, TaaHistory>> taa_histories_;
+    std::vector<std::pair<TextureId, CompositorHistory>> compositor_histories_;
+    std::unique_ptr<EffectsFrame> effects_frame_;
+    detail::FrameGraphReport graph_report_;
     std::vector<std::pair<TextureId, HzbHistory>> hzb_histories_;
     std::vector<std::pair<TextureId, Fsr2State>> fsr2_states_;
     std::vector<std::pair<TextureId, FogState>> fog_states_;
@@ -4742,6 +5383,30 @@ private:
     std::unordered_map<ShaderId, std::shared_ptr<SoftwareShader>> shaders_;
     std::unordered_map<ShaderId, std::shared_ptr<SoftwareShader>> retired_shaders_;
     std::uint32_t next_shader_ = 1;
+    struct StoredMaterial {
+        Material3D material;
+        detail::MeshSurfaceUniforms surface;
+        std::uint64_t texture_epoch = 0;
+        bool has_textures = false;
+    };
+    struct PersistentInstance {
+        MeshId mesh = MeshId::None;
+        MaterialId material = MaterialId::None;
+        std::uint32_t slot_base = 0;
+        std::uint32_t slot_count = 0;
+        std::uint32_t layers = 1;
+        ShadowCasting shadows = ShadowCasting::On;
+        std::uint32_t lod = 0;
+        std::vector<Mat4> transforms;
+        std::vector<Mat4> previous;
+        bool dirty_uv = false;
+    };
+    std::unordered_map<MaterialId, StoredMaterial> materials_;
+    std::uint32_t next_material_ = 1;
+    std::unordered_map<MeshInstanceId, PersistentInstance> instances_;
+    std::uint32_t next_instance_ = 1;
+    detail::SlotAllocator persistent_slots_;
+    std::uint64_t texture_epoch_ = 1;
     detail::CpuParticles particles_;
     std::vector<Vertex2D> particle_vertices_;
     struct Brightness {
