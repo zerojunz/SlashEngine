@@ -4162,7 +4162,7 @@ An effect's fields:
 | `needs_normal_roughness` | `false` | Screen passes only: draws the prepass, so `normal_roughness_texture` reads the meshes' normals and roughness |
 | `inputs` | `{}` | Screen passes only: maps material texture parameter names to named textures declared in the file's root `textures` array |
 | `outputs` | `["screen"]` | For `"screen"`: 1 to 4 output targets (`"screen"` or declared texture names) matching the shader's `COLOR`..`COLOR3` outputs; all outputs in one effect must share compatible dimensions. For `"mesh_pass"`: optional single entry (`"screen"` or a declared scene-space texture; must match full scene resolution when `depth_test` or `depth_write` is `true`) |
-| `layer_mask` | `1048575` | Mesh passes only: bitmask (`1..1048575`) selecting which `MeshInstance3D` layers draw |
+| `layer_mask` | `1048575` | Mesh passes only: bitmask (`1..1048575`) selecting which `Model3D` (and other 3D renderable) layers draw |
 | `queue` | `"opaque"` | Mesh passes only: `"opaque"`, `"transparent"`, or `"all"` (filtered against each mesh's original material transparency before `override_material` is applied) |
 | `clear_output` | `false` | Mesh passes only: clears the target to `clear_color` before drawing (first write to a non-history transient texture always clears) |
 | `clear_color` | `[0, 0, 0, 0]` | Mesh passes only: RGBA clear color used when `clear_output` is `true` or on a transient target's first write |

@@ -3231,6 +3231,9 @@ private:
         for (const std::size_t i :
              mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
                              [&](std::size_t at) { return mesh_batches_[at].bounds; })) {
+            if ((mesh_draws_[i].layers & scene.camera_layer_mask) == 0) {
+                continue;
+            }
             const Bounds& bounds = mesh_batches_[i].bounds;
             if (mesh_draws_[i].material.shader != ShaderId::None ||
                 box_in_view(multiply(seen_from, mesh_draws_[i].transform), bounds.low,

@@ -811,6 +811,16 @@ public:
         }
         release_uniform_groups();
         release_cluster_group();
+        for (TargetClusters& target : mesh_pass_clusters_) {
+            if (target.group != nullptr) {
+                wgpuBindGroupRelease(target.group);
+                target.group = nullptr;
+            }
+            destroy_buffer(target.cells.buffer);
+            target.cells.buffer = nullptr;
+            target.cells.capacity = 0;
+        }
+        mesh_pass_clusters_.clear();
         for (WGPUBindGroupLayout layout : {empty_layout_,
                                            vertex_uniforms_layout_,
                                            sprite_textures_layout_,
@@ -3133,10 +3143,18 @@ public:
         const std::uint32_t taa_uniforms_at =
             taa != nullptr ? uniforms_.add(taa_uniforms(frame_width_, frame_height_)) : 0;
         std::optional<std::array<std::uint32_t, 2>> subsurface_at;
-        if (forward && uses_subsurface(*frame_.scene) &&
-            std::ranges::any_of(mesh_batches_, [](const MeshBatch& batch) {
-                return batch.subsurface_pipeline != nullptr;
-            })) {
+        bool has_subsurface = false;
+        if (forward && uses_subsurface(*frame_.scene)) {
+            for (std::size_t i = 0; i < mesh_batches_.size(); ++i) {
+                if (mesh_batches_[i].subsurface_pipeline != nullptr &&
+                    (mesh_draws_[i].layers & frame_.scene->camera_layer_mask) != 0 &&
+                    mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly) {
+                    has_subsurface = true;
+                    break;
+                }
+            }
+        }
+        if (has_subsurface) {
             subsurface_at = std::array<std::uint32_t, 2>{
                 uniforms_.add(
                     subsurface_uniforms(*frame_.scene, scene_width_, scene_height_, false)),
@@ -3744,6 +3762,10 @@ private:
         std::vector<std::size_t> order;
         std::uint32_t run_first = 0;
         std::uint32_t run_count = 0;
+        std::uint32_t target_width = 0;
+        std::uint32_t target_height = 0;
+        std::uint32_t scene_at = 0;
+        WGPUBindGroup cluster_group = nullptr;
     };
 
     struct StorageBuffer;
@@ -3873,6 +3895,7 @@ private:
         std::vector<std::size_t> order;
         std::vector<CullRun> runs;
         std::uint32_t camera_runs = 0;
+        std::uint32_t cull_draws = 0;
         std::uint32_t cull_passes = 1;
         std::vector<ShadowRunRange> shadow_ranges;
         std::vector<std::vector<std::size_t>> shadow_direct;
@@ -6336,6 +6359,25 @@ private:
             no_screen_lights.screen[3] = 0.0F;
             no_screen_lights.voxel_gi[2] = 0.0F;
             at.scene_no_screen = uniforms_.add(no_screen_lights);
+            if (scene.method == RenderMethod::ForwardPlus) {
+                for (MeshPassPlan& pass_plan : at.mesh_pass_plans) {
+                    if (pass_plan.draws.empty() || (pass_plan.target_width == scene_width_ &&
+                                                    pass_plan.target_height == scene_height_)) {
+                        continue;
+                    }
+                    for (const TargetClusters& target : mesh_pass_clusters_) {
+                        if (target.width == pass_plan.target_width &&
+                            target.height == pass_plan.target_height) {
+                            MeshSceneUniforms target_lights = no_screen_lights;
+                            set_cluster_uniforms(target_lights, target.clusters,
+                                                 &decal_atlas_.atlas(), scene.decals.filter);
+                            pass_plan.scene_at = uniforms_.add(target_lights);
+                            pass_plan.cluster_group = target.group;
+                            break;
+                        }
+                    }
+                }
+            }
         }
         if (uses_ssr(scene)) {
             lights->ssao[3] = 0.0F;
@@ -6435,25 +6477,89 @@ private:
             cluster_lights_.buffer, cluster_cells_.buffer,      probe_buffer_.buffer,
             decal_buffer_.buffer,   decal_atlas_buffer_.buffer, fog,
             mesh_instances_.buffer, cull_outputs_.buffer};
-        if (cluster_group_ != nullptr && !lights_grew && !cells_grew && !probes_grew &&
-            !decals_grew && !atlas_grew && !instances_grew &&
-            cluster_group_buffers_ == current_buffers) {
-            return;
+        if (cluster_group_ == nullptr || lights_grew || cells_grew || probes_grew || decals_grew ||
+            atlas_grew || instances_grew || cluster_group_buffers_ != current_buffers) {
+            release_cluster_group();
+            std::array<WGPUBindGroupEntry, 8> entries{};
+            const std::array<const StorageBuffer*, 7> buffers{
+                &cluster_lights_,     &cluster_cells_, &probe_buffer_,  &decal_buffer_,
+                &decal_atlas_buffer_, nullptr,         &mesh_instances_};
+            for (std::uint32_t binding = 0; binding < buffers.size(); ++binding) {
+                if (const StorageBuffer* storage = buffers.at(binding); storage != nullptr) {
+                    entries.at(binding) = buffer_entry(binding, storage->buffer, storage->capacity);
+                }
+            }
+            entries[5] = buffer_entry(5, fog);
+            entries[7] = buffer_entry(7, cull_outputs_.buffer, cull_outputs_.capacity);
+            cluster_group_ = bind_group(mesh_clusters_layout_, entries);
+            cluster_group_buffers_ = current_buffers;
         }
-        release_cluster_group();
-        std::array<WGPUBindGroupEntry, 8> entries{};
-        const std::array<const StorageBuffer*, 7> buffers{
-            &cluster_lights_,     &cluster_cells_, &probe_buffer_,  &decal_buffer_,
-            &decal_atlas_buffer_, nullptr,         &mesh_instances_};
-        for (std::uint32_t binding = 0; binding < buffers.size(); ++binding) {
-            if (const StorageBuffer* storage = buffers.at(binding); storage != nullptr) {
-                entries.at(binding) = buffer_entry(binding, storage->buffer, storage->capacity);
+        std::size_t used_targets = 0;
+        if (detail::uses_effects(*frame_.scene) && !frame_.scene->mesh_passes.empty()) {
+            for (const MeshPass3D& mp : frame_.scene->mesh_passes) {
+                if (mp.output < 0) {
+                    continue;
+                }
+                const CompositorTextureDesc& desc =
+                    frame_.scene->effect_textures.at(static_cast<std::size_t>(mp.output));
+                const auto size = detail::compositor_texture_size(desc, scene_width_, scene_height_,
+                                                                  frame_width_, frame_height_);
+                if (size[0] == scene_width_ && size[1] == scene_height_) {
+                    continue;
+                }
+                bool seen = false;
+                for (std::size_t k = 0; k < used_targets; ++k) {
+                    if (mesh_pass_clusters_[k].width == size[0] &&
+                        mesh_pass_clusters_[k].height == size[1]) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (seen) {
+                    continue;
+                }
+                if (used_targets == mesh_pass_clusters_.size()) {
+                    mesh_pass_clusters_.emplace_back();
+                }
+                TargetClusters& target = mesh_pass_clusters_[used_targets++];
+                target.width = size[0];
+                target.height = size[1];
+                target.clusters = build_clusters(*frame_.scene, size[0], size[1], &atlas);
+                const bool target_cells_grew =
+                    upload_storage(target.cells, std::as_bytes(std::span(target.clusters.cells)));
+                const std::array<WGPUBuffer, 8> target_buffers{
+                    cluster_lights_.buffer, target.cells.buffer,        probe_buffer_.buffer,
+                    decal_buffer_.buffer,   decal_atlas_buffer_.buffer, fog,
+                    mesh_instances_.buffer, cull_outputs_.buffer};
+                if (target.group == nullptr || lights_grew || target_cells_grew || probes_grew ||
+                    decals_grew || atlas_grew || instances_grew ||
+                    target.buffers != target_buffers) {
+                    if (target.group != nullptr) {
+                        wgpuBindGroupRelease(target.group);
+                        target.group = nullptr;
+                    }
+                    std::array<WGPUBindGroupEntry, 8> entries{};
+                    const std::array<const StorageBuffer*, 7> buffers{
+                        &cluster_lights_,     &target.cells, &probe_buffer_,  &decal_buffer_,
+                        &decal_atlas_buffer_, nullptr,       &mesh_instances_};
+                    for (std::uint32_t binding = 0; binding < buffers.size(); ++binding) {
+                        if (const StorageBuffer* storage = buffers.at(binding);
+                            storage != nullptr) {
+                            entries.at(binding) =
+                                buffer_entry(binding, storage->buffer, storage->capacity);
+                        }
+                    }
+                    entries[5] = buffer_entry(5, fog);
+                    entries[7] = buffer_entry(7, cull_outputs_.buffer, cull_outputs_.capacity);
+                    target.group = bind_group(mesh_clusters_layout_, entries);
+                    target.buffers = target_buffers;
+                }
             }
         }
-        entries[5] = buffer_entry(5, fog);
-        entries[7] = buffer_entry(7, cull_outputs_.buffer, cull_outputs_.capacity);
-        cluster_group_ = bind_group(mesh_clusters_layout_, entries);
-        cluster_group_buffers_ = current_buffers;
+        for (std::size_t k = used_targets; k < mesh_pass_clusters_.size(); ++k) {
+            mesh_pass_clusters_[k].width = 0;
+            mesh_pass_clusters_[k].height = 0;
+        }
     }
 
     void release_mesh_instances_group() {
@@ -6484,6 +6590,14 @@ private:
         if (cluster_group_ != nullptr &&
             std::ranges::find(cluster_group_buffers_, buffer) != cluster_group_buffers_.end()) {
             release_cluster_group();
+        }
+        for (TargetClusters& target : mesh_pass_clusters_) {
+            if (target.group != nullptr &&
+                std::ranges::find(target.buffers, buffer) != target.buffers.end()) {
+                wgpuBindGroupRelease(target.group);
+                target.group = nullptr;
+                target.buffers.fill(nullptr);
+            }
         }
     }
 
@@ -7167,6 +7281,7 @@ private:
         depth.view = depth_.view;
         depth.depthLoadOp = WGPULoadOp_Load;
         depth.depthStoreOp = WGPUStoreOp_Store;
+        depth.depthClearValue = 0.0F;
         WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         descriptor.colorAttachmentCount = 1;
         descriptor.colorAttachments = &color;
@@ -7180,9 +7295,16 @@ private:
             if (!pass_plan.draws.empty()) {
                 const bool clustered = scene.method == RenderMethod::ForwardPlus;
                 const bool size_mismatch = target_w != scene_width_ || target_h != scene_height_;
-                const std::uint32_t scene_at = size_mismatch ? at.scene_no_screen : at.scene;
-                wgpuRenderPassEncoderSetBindGroup(
-                    draw, 0, clustered ? cluster_group_ : mesh_instances_group_, 0, nullptr);
+                const std::uint32_t scene_at =
+                    clustered && size_mismatch && pass_plan.cluster_group != nullptr
+                        ? pass_plan.scene_at
+                        : (size_mismatch ? at.scene_no_screen : at.scene);
+                WGPUBindGroup group0 = !clustered
+                                           ? mesh_instances_group_
+                                           : (size_mismatch && pass_plan.cluster_group != nullptr
+                                                  ? pass_plan.cluster_group
+                                                  : cluster_group_);
+                wgpuRenderPassEncoderSetBindGroup(draw, 0, group0, 0, nullptr);
                 WGPURenderPipeline bound = nullptr;
                 for (std::uint32_t local_r = 0; local_r < pass_plan.run_count; ++local_r) {
                     const std::uint32_t r = pass_plan.run_first + local_r;
@@ -7200,8 +7322,7 @@ private:
                     }
                     const bool game = entry.has_game_shader;
                     const std::array<std::uint32_t, 3> vertex_offsets{
-                        at.camera, entry.has_game_vertex ? entry.instance_at : at.bases[r],
-                        entry.game_at};
+                        at.camera, game ? entry.instance_at : at.bases[r], entry.game_at};
                     wgpuRenderPassEncoderSetBindGroup(
                         draw, 1, game ? mesh_game_vertex_group_ : mesh_vertex_group_, game ? 3 : 2,
                         vertex_offsets.data());
@@ -7245,7 +7366,9 @@ private:
                                                                  job.vis_args_byte_offset);
                     } else {
                         wgpuRenderPassEncoderDrawIndexedIndirect(
-                            draw, cull_outputs_.buffer, r * kCullArgsWords * sizeof(std::uint32_t));
+                            draw, cull_outputs_.buffer,
+                            static_cast<std::uint32_t>(std::size_t{r} * kCullArgsWords *
+                                                       sizeof(std::uint32_t)));
                     }
                 }
             }
@@ -8353,14 +8476,12 @@ private:
                             *matrix = transposed(*matrix);
                         }
                         meta.draw.game_at = uniforms_.add(game);
-                        if (meta.draw.has_game_vertex) {
-                            MeshInstanceUniforms instance = mesh_instance_uniforms(
-                                draw.transform, effective.material, draw.previous);
-                            instance.model = transposed(instance.model);
-                            instance.normal_model = transposed(instance.normal_model);
-                            instance.previous_model = transposed(instance.previous_model);
-                            meta.draw.instance_at = uniforms_.add(instance);
-                        }
+                        MeshInstanceUniforms instance = mesh_instance_uniforms(
+                            draw.transform, effective.material, draw.previous);
+                        instance.model = transposed(instance.model);
+                        instance.normal_model = transposed(instance.normal_model);
+                        instance.previous_model = transposed(instance.previous_model);
+                        meta.draw.instance_at = uniforms_.add(instance);
                     }
                     if (mp.override_material.has_value()) {
                         const std::array<MaterialTexture, kMeshTextures> slots =
@@ -8372,17 +8493,17 @@ private:
                     } else {
                         meta.draw.bindings = mesh_batches_[i].bindings;
                     }
-                    if (mp.override_material.has_value() && !meta.draw.has_game_vertex &&
-                        detail::mesh_pass_needs_override_instance(draw.material,
-                                                                  effective.material)) {
+                    if (mp.override_material.has_value() &&
+                        detail::mesh_pass_needs_override_instance(draw.material, effective.material,
+                                                                  !meta.draw.has_game_shader)) {
                         meta.draw.instance_index = mesh_draws_.size() + override_instances.size();
                         override_instances.push_back(
                             {.source_index = i, .material = effective.material});
                     } else {
                         meta.draw.instance_index = i;
                     }
-                    effective_draws.push_back(std::move(effective));
-                    pass_meta.push_back(std::move(meta));
+                    effective_draws.push_back(effective);
+                    pass_meta.push_back(meta);
                 }
                 if (pass_meta.empty()) {
                     continue;
@@ -8392,6 +8513,8 @@ private:
                         return mesh_batches_[pass_meta[idx].draw.source_index].bounds;
                     });
                 MeshPassPlan& plan_out = at.mesh_pass_plans[mp_idx];
+                plan_out.target_width = target_w;
+                plan_out.target_height = target_h;
                 std::vector<PassDrawMeta> sorted_meta;
                 sorted_meta.reserve(local_order.size());
                 plan_out.draws.reserve(local_order.size());
@@ -8403,7 +8526,7 @@ private:
                     pass_instance_order.push_back(pass_meta[local].draw.instance_index);
                     plan_out.order.push_back(draw_pos);
                     plan_out.draws.push_back(pass_meta[local].draw);
-                    sorted_meta.push_back(std::move(pass_meta[local]));
+                    sorted_meta.push_back(pass_meta[local]);
                 }
                 const auto base_order = static_cast<std::uint32_t>(at.order.size());
                 const auto base_run = static_cast<std::uint32_t>(at.runs.size());
@@ -8547,6 +8670,7 @@ private:
             return Error{ErrorCode::InvalidArgument, "mesh culling dispatch exceeds GPU limits"};
         }
         const auto draws = static_cast<std::uint32_t>(total_draws);
+        at.cull_draws = draws;
         const auto runs = static_cast<std::uint32_t>(at.runs.size());
         const auto places = static_cast<std::uint32_t>(at.order.size());
         if (!cull_dispatch_fits(draws, at.cull_passes, runs, places, records.size())) {
@@ -9258,7 +9382,7 @@ private:
             cull_outputs_.buffer == nullptr) {
             return;
         }
-        const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
+        const std::uint32_t draws = at.cull_draws;
         const auto runs = static_cast<std::uint32_t>(at.runs.size());
         const std::array<std::uint32_t, 2> groups_x{cull_groups(draws), cull_groups(runs)};
         const std::array<std::uint32_t, 2> groups_y{at.cull_passes, 1U};
@@ -12586,6 +12710,15 @@ private:
     StorageBuffer decal_atlas_buffer_;
     WGPUBindGroup cluster_group_ = nullptr;
     std::array<WGPUBuffer, 8> cluster_group_buffers_{};
+    struct TargetClusters {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        StorageBuffer cells;
+        LightClusters clusters;
+        WGPUBindGroup group = nullptr;
+        std::array<WGPUBuffer, 8> buffers{};
+    };
+    std::vector<TargetClusters> mesh_pass_clusters_;
     GpuTexture depth_;
     std::uint32_t depth_width_ = 0;
     std::uint32_t depth_height_ = 0;

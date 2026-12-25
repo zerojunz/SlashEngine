@@ -5124,6 +5124,127 @@ TEST_CASE("GPU devices match software device for layer-filtered mesh passes") {
             CHECK(same_image(run(*sw, 64, 64, 1.0F), run(*gpu, 64, 64, 1.0F), 6));
         }
 
+        SUBCASE("mismatched-size named targets with lit clustered point and spot lights match "
+                "software") {
+            const auto run = [&](render::RenderDevice& dev, std::uint32_t fixed_w,
+                                 std::uint32_t fixed_h, float scale) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                auto s_mask = dev.create_shader(sample_mask);
+                REQUIRE(plane.ok());
+                REQUIRE(s_mask.ok());
+                render::Scene3D scene = base_scene();
+                scene.method = render::RenderMethod::ForwardPlus;
+                scene.camera_layer_mask = 1U;
+                scene.ambient = {0.02F, 0.02F, 0.02F};
+                render::Light3D point;
+                point.type = render::LightType::Omni;
+                point.position = {-0.75F, 0.65F, 0.8F};
+                point.color = {1.0F, 0.1F, 0.05F};
+                point.energy = 2.5F;
+                point.range = 2.2F;
+                render::Light3D spot;
+                spot.type = render::LightType::Spot;
+                spot.position = {0.75F, -0.65F, 0.9F};
+                spot.direction = {0.0F, 0.0F, -1.0F};
+                spot.color = {0.05F, 0.2F, 1.0F};
+                spot.energy = 3.0F;
+                spot.range = 2.4F;
+                spot.spot_angle = 45.0F;
+                scene.lights = {point, spot};
+                render::Material3D lit_mat;
+                lit_mat.albedo = {0.6F, 0.6F, 0.6F, 1.0F};
+                lit_mat.roughness = 0.85F;
+                lit_mat.unshaded = false;
+                scene.effect_textures.push_back({.name = "sized_lit",
+                                                 .format = render::CompositorTextureFormat::Rgba16f,
+                                                 .scale = scale,
+                                                 .width = fixed_w,
+                                                 .height = fixed_h});
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .order = 0,
+                                             .layer_mask = 2U,
+                                             .output = 0,
+                                             .clear_output = true,
+                                             .depth_test = false,
+                                             .depth_write = false});
+                scene.effects.push_back({.shader = s_mask.value(),
+                                         .callback = render::EffectCallback::PostOpaque,
+                                         .named_textures = {0, -1, -1, -1},
+                                         .outputs = {-1, -2, -2, -2},
+                                         .output_count = 1,
+                                         .order = 1});
+                auto img = render_with(dev, 32, 32, scene, [&]() {
+                    CHECK(
+                        dev.draw_mesh(plane.value(), placed(0, 0, 0, -2), unlit(0, 0, 0), 1U).ok());
+                    CHECK(dev.draw_mesh(plane.value(), placed(0, 0, 0, 0), lit_mat, 2U).ok());
+                });
+                dev.destroy_shader(s_mask.value());
+                dev.destroy_mesh(plane.value());
+                return img;
+            };
+            const auto sw_half = run(*sw, 0, 0, 0.5F);
+            const auto gpu_half = run(*gpu, 0, 0, 0.5F);
+            CHECK(same_image(sw_half, gpu_half, 10));
+            CHECK(pixel(gpu_half, 8, 8)[0] > pixel(gpu_half, 24, 24)[0]);
+            CHECK(pixel(gpu_half, 24, 24)[2] > pixel(gpu_half, 8, 8)[2]);
+            const auto sw_large = run(*sw, 64, 64, 1.0F);
+            const auto gpu_large = run(*gpu, 64, 64, 1.0F);
+            CHECK(same_image(sw_large, gpu_large, 10));
+            CHECK(pixel(gpu_large, 8, 8)[0] > pixel(gpu_large, 24, 24)[0]);
+            CHECK(pixel(gpu_large, 24, 24)[2] > pixel(gpu_large, 8, 8)[2]);
+        }
+
+        SUBCASE("spatial fragment-only and vertex-displacing override materials match software") {
+            const render::CompiledShader vert_spatial =
+                compiled(render::ShaderSource{.path = "shaders/gpu_mp_vert_override.hlsl",
+                                              .code = R"(
+void vertex() {
+    VERTEX.x -= 20.0;
+}
+void fragment() {
+    ALBEDO = float3(0.2, 0.9, 0.4);
+})",
+                                              .type = render::ShaderType::Spatial,
+                                              .params = {}});
+            const auto run = [&](render::RenderDevice& dev, const render::CompiledShader& sp,
+                                 float offset_x) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                auto shader = dev.create_shader(sp);
+                REQUIRE(plane.ok());
+                REQUIRE(shader.ok());
+                render::Scene3D scene = base_scene();
+                scene.method = render::RenderMethod::ForwardPlus;
+                scene.camera_layer_mask = 1U;
+                render::Material3D over;
+                over.shader = shader.value();
+                over.unshaded = true;
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .order = 0,
+                                             .layer_mask = 2U,
+                                             .output = render::kCompositorOutputScreen,
+                                             .depth_test = false,
+                                             .depth_write = false,
+                                             .override_material = over});
+                auto img = render_with(dev, 32, 32, scene, [&]() {
+                    CHECK(
+                        dev.draw_mesh(plane.value(), placed(0, 0, 0, -2), unlit(0, 0, 0), 1U).ok());
+                    CHECK(dev.draw_mesh(plane.value(), placed(0, offset_x, 0, 0),
+                                        unlit(0.1F, 0.1F, 0.1F), 2U)
+                              .ok());
+                });
+                dev.destroy_shader(shader.value());
+                dev.destroy_mesh(plane.value());
+                return img;
+            };
+            const auto sw_frag = run(*sw, uv_spatial, 0.0F);
+            const auto gpu_frag = run(*gpu, uv_spatial, 0.0F);
+            CHECK(same_image(sw_frag, gpu_frag, 6));
+            const auto sw_vert = run(*sw, vert_spatial, 20.0F);
+            const auto gpu_vert = run(*gpu, vert_spatial, 20.0F);
+            CHECK(same_image(sw_vert, gpu_vert, 6));
+            CHECK(pixel(gpu_vert, 16, 16)[1] > 180);
+        }
+
         SUBCASE("cluster mesh participates in layer-filtered mesh pass with HZB protection") {
             const auto run = [&](render::RenderDevice& dev) {
                 auto plane = dev.create_mesh(quad_verts, {});

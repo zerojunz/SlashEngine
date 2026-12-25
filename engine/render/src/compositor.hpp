@@ -35,9 +35,14 @@ struct MeshPassClusterProtection {
 mesh_pass_cluster_protection(const Scene3D& scene, std::uint32_t layers, Transparency transparency);
 
 [[nodiscard]] inline bool mesh_pass_needs_override_instance(const Material3D& source,
-                                                            const Material3D& effective) noexcept {
-    return effective.uv1_scale != source.uv1_scale || effective.uv1_offset != source.uv1_offset ||
-           effective.lightmap.uv_rect != source.lightmap.uv_rect;
+                                                            const Material3D& effective,
+                                                            bool uses_instance_buffer) noexcept {
+    if (source.shader == ShaderId::None && effective.shader != ShaderId::None) {
+        return true;
+    }
+    return uses_instance_buffer &&
+           (effective.uv1_scale != source.uv1_scale || effective.uv1_offset != source.uv1_offset ||
+            effective.lightmap.uv_rect != source.lightmap.uv_rect);
 }
 
 inline constexpr float kCompositorScaleEpsilon = 1e-6F;

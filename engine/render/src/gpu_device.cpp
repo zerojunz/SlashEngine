@@ -676,6 +676,12 @@ public:
                 SDL_ReleaseGPUTransferBuffer(device_, storage.transfer);
             }
         }
+        for (const TargetClusters& target : mesh_pass_clusters_) {
+            if (target.cells.buffer != nullptr) {
+                SDL_ReleaseGPUBuffer(device_, target.cells.buffer);
+                SDL_ReleaseGPUTransferBuffer(device_, target.cells.transfer);
+            }
+        }
         if (vertex_buffer_ != nullptr) {
             SDL_ReleaseGPUBuffer(device_, vertex_buffer_);
         }
@@ -4350,7 +4356,6 @@ private:
         FogFrames* fog = nullptr;
         bool clustered = false;
         bool cull_ready = false;
-        bool screen_space = false;
     };
 
     struct StorageBuffer {
@@ -6795,9 +6800,9 @@ private:
                             } else {
                                 entry.samplers = mesh_batches_[i].samplers;
                             }
-                            if (mp.override_material.has_value() && !entry.has_game_vertex &&
-                                detail::mesh_pass_needs_override_instance(draw.material,
-                                                                          effective.material)) {
+                            if (mp.override_material.has_value() &&
+                                detail::mesh_pass_needs_override_instance(
+                                    draw.material, effective.material, !entry.has_game_vertex)) {
                                 entry.instance_index =
                                     mesh_draws_.size() + override_instances.size();
                                 override_instances.push_back(
@@ -6805,8 +6810,8 @@ private:
                             } else {
                                 entry.instance_index = i;
                             }
-                            effective_draws.push_back(std::move(effective));
-                            pass_draws.push_back(std::move(entry));
+                            effective_draws.push_back(effective);
+                            pass_draws.push_back(entry);
                         }
                         if (pass_draws.empty()) {
                             continue;
@@ -6824,7 +6829,7 @@ private:
                             const std::size_t draw_pos = plan_out.draws.size();
                             pass_instance_order.push_back(pass_draws[local].instance_index);
                             plan_out.order.push_back(draw_pos);
-                            plan_out.draws.push_back(std::move(pass_draws[local]));
+                            plan_out.draws.push_back(pass_draws[local]);
                         }
                         const auto base_order = static_cast<std::uint32_t>(order.size());
                         const auto base_run = static_cast<std::uint32_t>(all_runs.size());
@@ -7193,7 +7198,6 @@ private:
         active_mesh_passes_.lights = std::make_unique<MeshSceneUniforms>(*lights);
         active_mesh_passes_.samplers = samplers;
         active_mesh_passes_.fog = fog;
-        active_mesh_passes_.screen_space = ssao || ssr || traced || sdfgi;
         const bool subsurface =
             plan != nullptr && clustered && uses_subsurface(scene) &&
             std::ranges::any_of(std::span<const std::size_t>(order).first(camera_order_count),
@@ -9183,8 +9187,19 @@ private:
                         .sampler = sampler_for({.filter = Filter::Nearest, .repeat = false})};
                 }
                 if (clustered) {
+                    SDL_GPUBuffer* cells_buffer = cluster_cells_.buffer;
+                    if (size_mismatch) {
+                        for (const TargetClusters& target : mesh_pass_clusters_) {
+                            if (target.width == target_w && target.height == target_h) {
+                                set_cluster_uniforms(local_lights, target.clusters,
+                                                     &decal_atlas_.atlas(), scene.decals.filter);
+                                cells_buffer = target.cells.buffer;
+                                break;
+                            }
+                        }
+                    }
                     const std::array storage{cluster_lights_.buffer,
-                                             cluster_cells_.buffer,
+                                             cells_buffer,
                                              probe_buffer_.buffer,
                                              decal_buffer_.buffer,
                                              decal_atlas_buffer_.buffer,
@@ -9268,7 +9283,8 @@ private:
                     } else {
                         SDL_DrawGPUIndexedPrimitivesIndirect(
                             render, cull_outputs_.buffer,
-                            static_cast<std::uint32_t>(r * kCullArgsWords * sizeof(std::uint32_t)),
+                            static_cast<std::uint32_t>(std::size_t{r} * kCullArgsWords *
+                                                       sizeof(std::uint32_t)),
                             1);
                     }
                 }
@@ -12590,6 +12606,48 @@ private:
             !uploaded) {
             return uploaded;
         }
+        std::size_t used_targets = 0;
+        if (uses_effects(scene) && !scene.mesh_passes.empty()) {
+            for (const MeshPass3D& mp : scene.mesh_passes) {
+                if (mp.output < 0) {
+                    continue;
+                }
+                const CompositorTextureDesc& desc =
+                    scene.effect_textures.at(static_cast<std::size_t>(mp.output));
+                const auto size = detail::compositor_texture_size(desc, scene_width_, scene_height_,
+                                                                  frame_width_, frame_height_);
+                if (size[0] == scene_width_ && size[1] == scene_height_) {
+                    continue;
+                }
+                bool seen = false;
+                for (std::size_t k = 0; k < used_targets; ++k) {
+                    if (mesh_pass_clusters_[k].width == size[0] &&
+                        mesh_pass_clusters_[k].height == size[1]) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (seen) {
+                    continue;
+                }
+                if (used_targets == mesh_pass_clusters_.size()) {
+                    mesh_pass_clusters_.emplace_back();
+                }
+                TargetClusters& target = mesh_pass_clusters_[used_targets++];
+                target.width = size[0];
+                target.height = size[1];
+                target.clusters = build_clusters(scene, size[0], size[1], &atlas);
+                if (auto uploaded = upload_storage(copy, target.cells,
+                                                   std::as_bytes(std::span(target.clusters.cells)));
+                    !uploaded) {
+                    return uploaded;
+                }
+            }
+        }
+        for (std::size_t k = used_targets; k < mesh_pass_clusters_.size(); ++k) {
+            mesh_pass_clusters_[k].width = 0;
+            mesh_pass_clusters_[k].height = 0;
+        }
         std::vector<MeshProbeUniforms> probes = probe_uniforms(scene.reflections);
         if (probes.empty()) {
             probes.emplace_back();
@@ -12830,6 +12888,13 @@ private:
     StorageBuffer fog_items_;
     StorageBuffer sdfgi_items_;
     StorageBuffer cluster_cells_;
+    struct TargetClusters {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        StorageBuffer cells;
+        LightClusters clusters;
+    };
+    std::vector<TargetClusters> mesh_pass_clusters_;
     StorageBuffer probe_buffer_;
     DecalAtlasCache decal_atlas_;
     std::uint64_t decal_atlas_uploaded_ = 0;

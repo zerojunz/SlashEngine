@@ -1581,8 +1581,8 @@ Renderer::EffectLayers Renderer::add_effects(const world::World& world, entt::en
         std::string material;
         render::EffectCallback callback = render::EffectCallback::PostTransparent;
         std::uint32_t order = 0;
-        render::CompositorEffect3D effect;
-        render::MeshPass3D mesh_pass;
+        render::CompositorEffect3D effect{};
+        render::MeshPass3D mesh_pass{};
         std::array<OverrideMaterial::Texture, render::kSpatialShaderTextures> textures{};
     };
     std::vector<Candidate> candidates;
@@ -1650,22 +1650,31 @@ Renderer::EffectLayers Renderer::add_effects(const world::World& world, entt::en
                 } else {
                     const auto found_tex = named_index.find(target_name);
                     if (found_tex == named_index.end()) {
-                        problem(named + "outputs/0: unknown pipeline texture \"" + target_name +
-                                "\"");
+                        std::string message = named;
+                        message += "outputs/0: unknown pipeline texture \"";
+                        message += target_name;
+                        message += '"';
+                        problem(std::move(message));
                         failed = true;
                     } else {
                         const render::CompositorTextureDesc& desc = frame.scene.effect_textures.at(
                             static_cast<std::size_t>(found_tex->second));
                         if (desc.size_space != render::CompositorSizeSpace::Scene) {
-                            problem(named + "outputs/0: mesh pass output \"" + target_name +
-                                    "\" must use scene size_space");
+                            std::string message = named;
+                            message += "outputs/0: mesh pass output \"";
+                            message += target_name;
+                            message += "\" must use scene size_space";
+                            problem(std::move(message));
                             failed = true;
                         } else if ((out_pass.depth_test || out_pass.depth_write) &&
                                    (desc.width != 0 || desc.height != 0 ||
                                     std::abs(desc.scale - 1.0F) > kScaleEpsilon)) {
-                            problem(named + "outputs/0: mesh pass output \"" + target_name +
-                                    "\" must match full scene resolution when depth_test or "
-                                    "depth_write is enabled");
+                            std::string message = named;
+                            message += "outputs/0: mesh pass output \"";
+                            message += target_name;
+                            message += "\" must match full scene resolution when depth_test or "
+                                       "depth_write is enabled";
+                            problem(std::move(message));
                             failed = true;
                         } else {
                             out_pass.output = found_tex->second;
@@ -1735,7 +1744,8 @@ Renderer::EffectLayers Renderer::add_effects(const world::World& world, entt::en
                                   .material = effect.material,
                                   .callback = out_pass.callback,
                                   .order = out_pass.order,
-                                  .mesh_pass = std::move(out_pass)});
+                                  .effect = {},
+                                  .mesh_pass = out_pass});
             continue;
         }
         if (!override_materials_) {
@@ -1868,6 +1878,7 @@ Renderer::EffectLayers Renderer::add_effects(const world::World& world, entt::en
                               .callback = out.callback,
                               .order = out.order,
                               .effect = out,
+                              .mesh_pass = {},
                               .textures = found.textures});
     }
     std::vector<bool> written(frame.scene.effect_textures.size(), false);
@@ -1950,7 +1961,8 @@ Renderer::EffectLayers Renderer::add_effects(const world::World& world, entt::en
                 continue;
             }
             result.mesh_pass |= candidate.mesh_pass.layer_mask;
-            if (!candidate.mesh_pass.depth_test ||
+            if (candidate.mesh_pass.callback == render::EffectCallback::PreOpaque ||
+                !candidate.mesh_pass.depth_test ||
                 (candidate.mesh_pass.depth_compare != render::DepthCompare::Less &&
                  candidate.mesh_pass.depth_compare != render::DepthCompare::LessEqual &&
                  candidate.mesh_pass.depth_compare != render::DepthCompare::Never)) {
@@ -1968,7 +1980,7 @@ Renderer::EffectLayers Renderer::add_effects(const world::World& world, entt::en
                 candidate.mesh_pass.override_material->shader != render::ShaderId::None) {
                 result.keep_all_clusters |= candidate.mesh_pass.layer_mask;
             }
-            frame.scene.mesh_passes.push_back(std::move(candidate.mesh_pass));
+            frame.scene.mesh_passes.push_back(candidate.mesh_pass);
             continue;
         }
         if (frame.scene.effects.size() >= render::kMaxCompositorEffects) {

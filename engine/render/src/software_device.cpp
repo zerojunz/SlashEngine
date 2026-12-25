@@ -3156,37 +3156,11 @@ private:
             }
             const SoftwareClusterMesh& data = *found;
             ClusterDrawView effective = job.view;
-            bool block_hzb = false;
-            bool keep_all_faces = false;
-            bool keep_all_clusters = false;
-            for (const MeshPass3D& mp : scene.mesh_passes) {
-                if ((job.layers & mp.layer_mask) == 0) {
-                    continue;
-                }
-                const bool source_blended = job.material.transparency == Transparency::Alpha;
-                if ((mp.queue == MeshPassQueue::Opaque && source_blended) ||
-                    (mp.queue == MeshPassQueue::Transparent && !source_blended)) {
-                    continue;
-                }
-                if (mp.callback == EffectCallback::PreOpaque || !mp.depth_test ||
-                    (mp.depth_compare != DepthCompare::Less &&
-                     mp.depth_compare != DepthCompare::LessEqual &&
-                     mp.depth_compare != DepthCompare::Never)) {
-                    block_hzb = true;
-                }
-                if (mp.override_cull.has_value()) {
-                    if (*mp.override_cull != CullMode::Back) {
-                        keep_all_faces = true;
-                    }
-                } else if (mp.override_material.has_value() &&
-                           mp.override_material->cull != CullMode::Back) {
-                    keep_all_faces = true;
-                }
-                if (mp.override_material.has_value() &&
-                    mp.override_material->shader != ShaderId::None) {
-                    keep_all_clusters = true;
-                }
-            }
+            const detail::MeshPassClusterProtection protection =
+                detail::mesh_pass_cluster_protection(scene, job.layers, job.material.transparency);
+            const bool block_hzb = protection.block_hzb;
+            const bool keep_all_faces = protection.keep_all_faces;
+            const bool keep_all_clusters = protection.keep_all_clusters;
             if (job.shadows == ShadowCasting::ShadowsOnly ||
                 job.shadows == ShadowCasting::DoubleSided ||
                 job.material.shader != ShaderId::None || keep_all_clusters) {
