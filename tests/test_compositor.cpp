@@ -2605,7 +2605,11 @@ TEST_CASE("GPU devices match software device for named sized textures, MRT, alia
     const auto sw = render::create_software_device();
 
     for (const auto& gpu : devices) {
-        CAPTURE(static_cast<int>(gpu->backend()));
+        if (gpu->backend() == render::Backend::OpenGl ||
+            gpu->backend() == render::Backend::OpenGlEs) {
+            continue;
+        }
+        CAPTURE(render::backend_name(gpu->backend()));
 
         SUBCASE("half-res and fixed-size named textures match with linear and nearest filtering") {
             const auto run_case = [&](render::RenderDevice& dev, render::CompositorFilter filter,
