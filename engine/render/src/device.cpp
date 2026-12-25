@@ -296,6 +296,13 @@ Result<void> check_compiled_shader(const CompiledShader& shader, Backend backend
                                                           std::string(backend_name(backend)) +
                                                           " backend");
     }
+    if (shader.type == ShaderType::Compositor &&
+        (shader.compositor_outputs < 1 || shader.compositor_outputs > kMaxCompositorOutputs)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a compositor shader has between 1 and " +
+                              std::to_string(kMaxCompositorOutputs) + " outputs, not " +
+                              std::to_string(shader.compositor_outputs));
+    }
     return {};
 }
 
@@ -846,6 +853,9 @@ public:
     void destroy_texture(TextureId texture) override { textures_.erase(texture); }
 
     Result<ShaderId> create_shader(const CompiledShader& shader) override {
+        if (auto checked = detail::check_compiled_shader(shader, Backend::Null); !checked) {
+            return checked.error();
+        }
         const auto id = static_cast<ShaderId>(next_shader_++);
         shaders_[id] = {.type = shader.type, .compositor_outputs = shader.compositor_outputs};
         return id;

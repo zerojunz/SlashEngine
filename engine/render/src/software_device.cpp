@@ -2489,8 +2489,10 @@ private:
         }
         if (found->width != width || found->height != height || found->format != desc.format) {
             const std::size_t pixels = std::size_t{width} * height;
-            found->buffers[0].assign(pixels, {0.0F, 0.0F, 0.0F, 0.0F});
-            found->buffers[1].assign(pixels, {0.0F, 0.0F, 0.0F, 0.0F});
+            const std::array<float, 4> clear =
+                detail::quantize_compositor_texel({0.0F, 0.0F, 0.0F, 0.0F}, desc.format);
+            found->buffers[0].assign(pixels, clear);
+            found->buffers[1].assign(pixels, clear);
             found->width = width;
             found->height = height;
             found->format = desc.format;
@@ -2697,12 +2699,27 @@ private:
         for (std::uint32_t o = 0; o < effect.output_count; ++o) {
             const std::int32_t out_target = effect.outputs.at(o);
             if (out_target == kCompositorOutputScreen) {
-                out_screen.resize(std::size_t{target_w} * target_h);
+                if (target_w == screen_w && target_h == screen_h) {
+                    out_screen = screen;
+                } else {
+                    out_screen.resize(std::size_t{target_w} * target_h);
+                    for (std::uint32_t y = 0; y < target_h; ++y) {
+                        const float v = (static_cast<float>(y) + 0.5F) * uniforms.target[1];
+                        for (std::uint32_t x = 0; x < target_w; ++x) {
+                            const float u = (static_cast<float>(x) + 0.5F) * uniforms.target[0];
+                            out_screen[(std::size_t{y} * target_w) + x] =
+                                detail::sample_compositor_buffer(screen, screen_w, screen_h,
+                                                                 CompositorFilter::Linear, u, v);
+                        }
+                    }
+                }
                 out_spans.at(o) = out_screen;
                 screen_out_slot = static_cast<std::int32_t>(o);
             } else {
                 const auto tex_idx = static_cast<std::size_t>(out_target);
                 const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                const std::array<float, 4> clear =
+                    detail::quantize_compositor_texel({0.0F, 0.0F, 0.0F, 0.0F}, desc.format);
                 if (desc.history) {
                     CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
                     const auto back = static_cast<std::uint8_t>(1U - entry->front);
@@ -2712,6 +2729,7 @@ private:
                     const std::int32_t alloc = fx.texture_slots.at(tex_idx);
                     out_spans.at(o) = fx.transient_slots.at(static_cast<std::size_t>(alloc));
                 }
+                std::ranges::fill(out_spans.at(o), clear);
             }
         }
 

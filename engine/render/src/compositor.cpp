@@ -123,6 +123,9 @@ std::array<float, 4> quantize_compositor_texel(std::array<float, 4> value,
                                                CompositorTextureFormat format) {
     const auto half = [](float v) { return half_to_float(float_to_half(v)); };
     const auto unorm8 = [](float v) {
+        if (!std::isfinite(v)) {
+            return 0.0F;
+        }
         return static_cast<float>(std::lround(std::clamp(v, 0.0F, 1.0F) * 255.0F)) / 255.0F;
     };
     switch (format) {
@@ -153,13 +156,15 @@ std::array<float, 4> sample_compositor_buffer(std::span<const std::array<float, 
         const auto cy = static_cast<std::size_t>(std::clamp(y, 0, h - 1));
         return texels[(cy * width) + cx];
     };
+    const float su = std::clamp(std::isfinite(u) ? u : 0.0F, 0.0F, 1.0F);
+    const float sv = std::clamp(std::isfinite(v) ? v : 0.0F, 0.0F, 1.0F);
     if (filter == CompositorFilter::Nearest) {
-        const auto x = static_cast<std::int32_t>(std::floor(u * static_cast<float>(width)));
-        const auto y = static_cast<std::int32_t>(std::floor(v * static_cast<float>(height)));
+        const auto x = static_cast<std::int32_t>(std::floor(su * static_cast<float>(width)));
+        const auto y = static_cast<std::int32_t>(std::floor(sv * static_cast<float>(height)));
         return fetch(x, y);
     }
-    const float fx = (u * static_cast<float>(width)) - 0.5F;
-    const float fy = (v * static_cast<float>(height)) - 0.5F;
+    const float fx = (su * static_cast<float>(width)) - 0.5F;
+    const float fy = (sv * static_cast<float>(height)) - 0.5F;
     const auto x0 = static_cast<std::int32_t>(std::floor(fx));
     const auto y0 = static_cast<std::int32_t>(std::floor(fy));
     const float tx = fx - static_cast<float>(x0);
@@ -392,7 +397,6 @@ void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
     const auto at_target = [&](std::int32_t x, std::int32_t y) {
         return (static_cast<std::size_t>(y) * target_width) + static_cast<std::size_t>(x);
     };
-    const bool same_size = target_width == screen.width && target_height == screen.height;
     ShaderVm::Textures textures;
     textures.fetch = [&](std::uint32_t binding, std::int32_t x,
                          std::int32_t y) -> ShaderVm::Float4 {
@@ -441,30 +445,12 @@ void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
             for (std::uint32_t lane = 0; lane < 4; ++lane) {
                 const std::int32_t px = x + static_cast<std::int32_t>(lane & 1U);
                 const std::int32_t py = y + static_cast<std::int32_t>(lane >> 1U);
-                if (!inside_target(px, py)) {
+                if (!inside_target(px, py) || lanes.discarded.at(lane)) {
                     continue;
                 }
                 const std::size_t dst = at_target(px, py);
                 for (std::size_t o = 0; o < outputs.size(); ++o) {
-                    if (lanes.discarded.at(lane)) {
-                        if (o == 0) {
-                            if (same_size) {
-                                outputs[o][dst] = screen.color[at_screen(px, py)];
-                            } else {
-                                const float u =
-                                    (static_cast<float>(px) + 0.5F) * uniforms.target[0];
-                                const float v =
-                                    (static_cast<float>(py) + 0.5F) * uniforms.target[1];
-                                outputs[o][dst] = sample_compositor_buffer(
-                                    screen.color, screen.width, screen.height,
-                                    CompositorFilter::Linear, u, v);
-                            }
-                        } else {
-                            outputs[o][dst] = {0.0F, 0.0F, 0.0F, 0.0F};
-                        }
-                    } else {
-                        outputs[o][dst] = lanes.outputs.at(lane).at(o);
-                    }
+                    outputs[o][dst] = lanes.outputs.at(lane).at(o);
                 }
             }
         }
