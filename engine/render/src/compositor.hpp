@@ -19,9 +19,26 @@ namespace slash::render::detail {
 [[nodiscard]] std::vector<const CompositorEffect3D*> effects_at(const Scene3D& scene,
                                                                 EffectCallback point);
 
+[[nodiscard]] bool has_effect_step(const Scene3D& scene, EffectCallback point);
+
 [[nodiscard]] bool effect_point_has_depth(EffectCallback point);
 
 [[nodiscard]] bool effects_need_normals(const Scene3D& scene);
+
+struct MeshPassClusterProtection {
+    bool block_hzb = false;
+    bool keep_all_faces = false;
+    bool keep_all_clusters = false;
+};
+
+[[nodiscard]] MeshPassClusterProtection
+mesh_pass_cluster_protection(const Scene3D& scene, std::uint32_t layers, Transparency transparency);
+
+[[nodiscard]] inline bool mesh_pass_needs_override_instance(const Material3D& source,
+                                                            const Material3D& effective) noexcept {
+    return effective.uv1_scale != source.uv1_scale || effective.uv1_offset != source.uv1_offset ||
+           effective.lightmap.uv_rect != source.lightmap.uv_rect;
+}
 
 inline constexpr float kCompositorScaleEpsilon = 1e-6F;
 

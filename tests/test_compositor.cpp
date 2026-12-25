@@ -4241,12 +4241,13 @@ TEST_CASE("software device renders layer-filtered mesh passes with full feature 
                                      .depth_write = false,
                                      .depth_compare = render::DepthCompare::Less});
         const auto px = render_center(scene, [&]() {
-            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0.5F), unlit(0, 1, 0), 1U).ok());
-            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0.8F), unlit(1, 0, 0), 2U).ok());
-            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0.6F), unlit(0, 0, 1), 4U).ok());
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0.8F), unlit(0, 1, 0), 1U).ok());
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0.2F), unlit(1, 0, 0), 2U).ok());
+            CHECK(dev->draw_mesh(plane.value(), placed(0, 0, 0, 0.5F), unlit(0, 0, 1), 4U).ok());
         });
-        CHECK(px[0] > 200);
-        CHECK(px[2] < 10);
+        CHECK(px[2] > 200);
+        CHECK(px[0] < 10);
+        CHECK(px[1] < 10);
     }
 
     SUBCASE("depth_write true to unread transient texture is not dead-pass culled") {
@@ -4674,5 +4675,597 @@ TEST_CASE("scene3d renderer preserves mesh passes without override loader, scale
         }
         CHECK(max_green > 80);
         dev->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("GPU devices match software device for layer-filtered mesh passes") {
+    const auto devices = slash::test::hardware_devices();
+    if (devices.empty()) {
+        return;
+    }
+
+    const auto same_pixel = [](const render::Image& a, const render::Image& b, std::uint32_t x,
+                               std::uint32_t y, int tol = 4) {
+        const auto pa = pixel(a, x, y);
+        const auto pb = pixel(b, x, y);
+        const std::size_t off = ((std::size_t{y} * a.width) + x) * 4;
+        const int aa = a.pixels[off + 3];
+        const int ab = b.pixels[off + 3];
+        return std::abs(pa[0] - pb[0]) <= tol && std::abs(pa[1] - pb[1]) <= tol &&
+               std::abs(pa[2] - pb[2]) <= tol && std::abs(aa - ab) <= tol;
+    };
+
+    const auto same_image = [&](const render::Image& a, const render::Image& b, int tol = 4) {
+        REQUIRE(a.width == b.width);
+        REQUIRE(a.height == b.height);
+        for (std::uint32_t y = 0; y < a.height; ++y) {
+            for (std::uint32_t x = 0; x < a.width; ++x) {
+                if (!same_pixel(a, b, x, y, tol)) {
+                    const auto pa = pixel(a, x, y);
+                    const auto pb = pixel(b, x, y);
+                    CAPTURE(x);
+                    CAPTURE(y);
+                    CAPTURE(pa[0]);
+                    CAPTURE(pa[1]);
+                    CAPTURE(pa[2]);
+                    CAPTURE(pb[0]);
+                    CAPTURE(pb[1]);
+                    CAPTURE(pb[2]);
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    const auto base_scene = []() {
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.camera = render::look_at({0.0F, 0.0F, 2.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+        scene.post.tonemapper = render::Tonemapper::Linear;
+        return scene;
+    };
+    const auto unlit = [](float r, float g, float b, float a = 1.0F) {
+        render::Material3D mat;
+        mat.albedo = {r, g, b, a};
+        mat.unshaded = true;
+        mat.transparency = a < 1.0F ? render::Transparency::Alpha : render::Transparency::Disabled;
+        return mat;
+    };
+
+    const render::CompiledShader sample_mask = compiled(
+        render::ShaderSource{.path = "shaders/gpu_mp_sample_mask.hlsl",
+                             .code = R"(void fragment() { COLOR = texture(mask, SCREEN_UV); })",
+                             .type = render::ShaderType::Compositor,
+                             .params = {{.name = "mask", .components = 0, .slot = 0}}});
+    const render::CompiledShader screen_tint =
+        compiled(render::ShaderSource{.path = "shaders/gpu_mp_tint.hlsl",
+                                      .code = R"(void fragment() { COLOR.rgb = COLOR.rgb * 0.5; })",
+                                      .type = render::ShaderType::Compositor,
+                                      .params = {}});
+    const render::CompiledShader uv_spatial =
+        compiled(render::ShaderSource{.path = "shaders/gpu_mp_uv_spatial.hlsl",
+                                      .code = R"(void fragment() {
+    float2 u = frac(UV);
+    ALBEDO = float3(u.x, u.y, 0.25);
+})",
+                                      .type = render::ShaderType::Spatial,
+                                      .params = {}});
+
+    const std::vector<render::Vertex3D> quad_verts =
+        quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 2.0F);
+
+    const auto render_with = [&](render::RenderDevice& dev, std::uint32_t w, std::uint32_t h,
+                                 const render::Scene3D& scene, auto&& submit_draws) {
+        auto target = dev.create_texture({.width = w, .height = h, .render_target = true}, {});
+        REQUIRE(target.ok());
+        REQUIRE(
+            dev.begin_frame(
+                   {.target = target.value(), .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                .ok());
+        submit_draws();
+        REQUIRE(dev.end_frame().ok());
+        auto img = dev.read_texture(target.value());
+        REQUIRE(img.ok());
+        dev.destroy_texture(target.value());
+        return img.value();
+    };
+
+    const auto sw = render::create_software_device();
+
+    for (const auto& gpu : devices) {
+        if (gpu->backend() == render::Backend::OpenGl ||
+            gpu->backend() == render::Backend::OpenGlEs) {
+            continue;
+        }
+        CAPTURE(render::backend_name(gpu->backend()));
+
+        SUBCASE("layer isolation and empty main camera pass match software") {
+            const auto run = [&](render::RenderDevice& dev) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                REQUIRE(plane.ok());
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                scene.mesh_passes.push_back(
+                    {.callback = render::EffectCallback::PostOpaque, .layer_mask = 2U});
+                auto img = render_with(dev, 32, 32, scene, [&]() {
+                    CHECK(
+                        dev.draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 1, 0), 2U).ok());
+                });
+                dev.destroy_mesh(plane.value());
+                return img;
+            };
+            const auto sw_img = run(*sw);
+            const auto gpu_img = run(*gpu);
+            CHECK(same_image(sw_img, gpu_img));
+            CHECK(pixel(gpu_img, 16, 16)[1] > 230);
+        }
+
+        SUBCASE("x-ray behind occluder with opaque and alpha override on opaque queue matches") {
+            const auto run = [&](render::RenderDevice& dev, float override_alpha) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                REQUIRE(plane.ok());
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .layer_mask = 2U,
+                                             .queue = render::MeshPassQueue::Opaque,
+                                             .depth_test = true,
+                                             .depth_write = false,
+                                             .depth_compare = render::DepthCompare::Greater,
+                                             .override_material = unlit(1, 0, 0, override_alpha)});
+                auto img = render_with(dev, 32, 32, scene, [&]() {
+                    CHECK(dev.draw_mesh(plane.value(), placed(0, 0, 0, 0.5F), unlit(0, 1, 0), 1U)
+                              .ok());
+                    CHECK(dev.draw_mesh(plane.value(), placed(0, 0, 0, -0.5F), unlit(0, 0, 1), 2U)
+                              .ok());
+                });
+                dev.destroy_mesh(plane.value());
+                return img;
+            };
+            CHECK(same_image(run(*sw, 1.0F), run(*gpu, 1.0F)));
+            CHECK(same_image(run(*sw, 0.5F), run(*gpu, 0.5F)));
+        }
+
+        SUBCASE("depth_test false with depth_write true and unread transient depth pass match") {
+            const auto run_overwrite = [&](render::RenderDevice& dev) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                REQUIRE(plane.ok());
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                scene.effect_textures.push_back({.name = "unread_mask"});
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .order = 0,
+                                             .layer_mask = 2U,
+                                             .output = 0,
+                                             .clear_output = true,
+                                             .depth_test = false,
+                                             .depth_write = true});
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .order = 1,
+                                             .layer_mask = 4U,
+                                             .depth_test = true,
+                                             .depth_write = false,
+                                             .depth_compare = render::DepthCompare::Less});
+                auto img = render_with(dev, 32, 32, scene, [&]() {
+                    CHECK(dev.draw_mesh(plane.value(), placed(0, 0, 0, 0.8F), unlit(0, 1, 0), 1U)
+                              .ok());
+                    CHECK(dev.draw_mesh(plane.value(), placed(0, 0, 0, 0.2F), unlit(1, 0, 0), 2U)
+                              .ok());
+                    CHECK(dev.draw_mesh(plane.value(), placed(0, 0, 0, 0.5F), unlit(0, 0, 1), 4U)
+                              .ok());
+                });
+                dev.destroy_mesh(plane.value());
+                return img;
+            };
+            const auto sw_ov = run_overwrite(*sw);
+            const auto gpu_ov = run_overwrite(*gpu);
+            CHECK(same_image(sw_ov, gpu_ov));
+            CHECK(pixel(gpu_ov, 16, 16)[2] > 200);
+
+            const auto run_preopaque_unread = [&](render::RenderDevice& dev) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                REQUIRE(plane.ok());
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                scene.effect_textures.push_back({.name = "unread_pre_mask"});
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PreOpaque,
+                                             .order = 0,
+                                             .layer_mask = 2U,
+                                             .output = 0,
+                                             .clear_output = true,
+                                             .depth_test = true,
+                                             .depth_write = true});
+                auto img = render_with(dev, 32, 32, scene, [&]() {
+                    CHECK(dev.draw_mesh(plane.value(), placed(0, 0, 0, 0.9F), unlit(1, 0, 0), 2U)
+                              .ok());
+                    CHECK(dev.draw_mesh(plane.value(), placed(0, 0, 0, 0.5F), unlit(0, 1, 0), 1U)
+                              .ok());
+                });
+                dev.destroy_mesh(plane.value());
+                return img;
+            };
+            const auto sw_pre = run_preopaque_unread(*sw);
+            const auto gpu_pre = run_preopaque_unread(*gpu);
+            CHECK(same_image(sw_pre, gpu_pre));
+            CHECK(pixel(gpu_pre, 16, 16)[1] < 10);
+        }
+
+        SUBCASE("override_cull and spatial/standard override_material with non-default uv1 match") {
+            const auto run_cull = [&](render::RenderDevice& dev, render::CullMode mode) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                REQUIRE(plane.ok());
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .layer_mask = 2U,
+                                             .override_cull = mode});
+                auto img = render_with(dev, 32, 32, scene, [&]() {
+                    CHECK(
+                        dev.draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(1, 0, 0), 2U).ok());
+                });
+                dev.destroy_mesh(plane.value());
+                return img;
+            };
+            CHECK(same_image(run_cull(*sw, render::CullMode::Back),
+                             run_cull(*gpu, render::CullMode::Back)));
+            CHECK(same_image(run_cull(*sw, render::CullMode::Front),
+                             run_cull(*gpu, render::CullMode::Front)));
+            CHECK(same_image(run_cull(*sw, render::CullMode::Disabled),
+                             run_cull(*gpu, render::CullMode::Disabled)));
+
+            const auto run_uv = [&](render::RenderDevice& dev, bool use_spatial) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                REQUIRE(plane.ok());
+                render::Image checker{
+                    .width = 2,
+                    .height = 2,
+                    .pixels = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255}};
+                auto tex = dev.create_texture(
+                    {.width = 2, .height = 2, .filter = render::Filter::Nearest}, checker.pixels);
+                REQUIRE(tex.ok());
+                render::ShaderId sh = render::ShaderId::None;
+                if (use_spatial) {
+                    auto made = dev.create_shader(uv_spatial);
+                    REQUIRE(made.ok());
+                    sh = made.value();
+                }
+                render::Material3D override_mat = unlit(1, 1, 1);
+                override_mat.uv1_scale = {2.0F, 2.0F};
+                override_mat.uv1_offset = {0.25F, 0.5F};
+                if (use_spatial) {
+                    override_mat.shader = sh;
+                } else {
+                    override_mat.albedo_texture = {.texture = tex.value(), .repeat = true};
+                }
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .layer_mask = 2U,
+                                             .override_material = override_mat});
+                auto img = render_with(dev, 32, 32, scene, [&]() {
+                    CHECK(
+                        dev.draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 0, 0), 2U).ok());
+                });
+                if (sh != render::ShaderId::None) {
+                    dev.destroy_shader(sh);
+                }
+                dev.destroy_texture(tex.value());
+                dev.destroy_mesh(plane.value());
+                return img;
+            };
+            CHECK(same_image(run_uv(*sw, false), run_uv(*gpu, false), 8));
+            CHECK(same_image(run_uv(*sw, true), run_uv(*gpu, true), 8));
+        }
+
+        SUBCASE("named texture accumulation and screen effect ordering at same callback match") {
+            const auto run = [&](render::RenderDevice& dev, bool tint_before) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                auto s_mask = dev.create_shader(sample_mask);
+                auto s_tint = dev.create_shader(screen_tint);
+                REQUIRE(plane.ok());
+                REQUIRE(s_mask.ok());
+                REQUIRE(s_tint.ok());
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                if (tint_before) {
+                    scene.effects.push_back({.shader = s_tint.value(),
+                                             .callback = render::EffectCallback::PostOpaque,
+                                             .outputs = {-1, -2, -2, -2},
+                                             .output_count = 1,
+                                             .order = 0});
+                    scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                                 .order = 1,
+                                                 .layer_mask = 2U,
+                                                 .queue = render::MeshPassQueue::All});
+                } else {
+                    scene.effect_textures.push_back(
+                        {.name = "mask", .format = render::CompositorTextureFormat::Rgba16f});
+                    scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                                 .order = 0,
+                                                 .layer_mask = 2U,
+                                                 .output = 0,
+                                                 .clear_output = true,
+                                                 .clear_color = {0.0F, 0.0F, 1.0F, 1.0F},
+                                                 .depth_test = false,
+                                                 .depth_write = false});
+                    scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                                 .order = 1,
+                                                 .layer_mask = 4U,
+                                                 .queue = render::MeshPassQueue::All,
+                                                 .output = 0,
+                                                 .clear_output = false,
+                                                 .depth_test = false,
+                                                 .depth_write = false});
+                    scene.effects.push_back({.shader = s_mask.value(),
+                                             .callback = render::EffectCallback::PostOpaque,
+                                             .named_textures = {0, -1, -1, -1},
+                                             .outputs = {-1, -2, -2, -2},
+                                             .output_count = 1,
+                                             .order = 2});
+                }
+                auto img = render_with(dev, 32, 32, scene, [&]() {
+                    CHECK(
+                        dev.draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 1, 0), 1U).ok());
+                    CHECK(
+                        dev.draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 1, 0), 2U).ok());
+                    CHECK(dev.draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(1, 0, 0, 0.5F), 4U)
+                              .ok());
+                });
+                dev.destroy_shader(s_tint.value());
+                dev.destroy_shader(s_mask.value());
+                dev.destroy_mesh(plane.value());
+                return img;
+            };
+            CHECK(same_image(run(*sw, false), run(*gpu, false), 6));
+            CHECK(same_image(run(*sw, true), run(*gpu, true), 6));
+        }
+
+        SUBCASE("history texture accumulation and format reset match across frames") {
+            const auto run = [&](render::RenderDevice& dev) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                auto s_mask = dev.create_shader(sample_mask);
+                auto target =
+                    dev.create_texture({.width = 32, .height = 32, .render_target = true}, {});
+                REQUIRE(plane.ok());
+                REQUIRE(s_mask.ok());
+                REQUIRE(target.ok());
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                scene.effect_textures.push_back({.name = "hist",
+                                                 .format = render::CompositorTextureFormat::Rgba16f,
+                                                 .scale = 0.5F,
+                                                 .history = true});
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .order = 0,
+                                             .layer_mask = 2U,
+                                             .queue = render::MeshPassQueue::All,
+                                             .output = 0,
+                                             .clear_output = false,
+                                             .depth_test = false,
+                                             .depth_write = false});
+                scene.effects.push_back({.shader = s_mask.value(),
+                                         .callback = render::EffectCallback::PostTransparent,
+                                         .named_textures = {0, -1, -1, -1},
+                                         .outputs = {-1, -2, -2, -2},
+                                         .output_count = 1,
+                                         .order = 0});
+                std::vector<render::Image> frames;
+                const auto draw_one = [&](const render::Material3D& mat, bool draw_it) {
+                    REQUIRE(dev.begin_frame({.target = target.value(),
+                                             .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                             .scene = scene})
+                                .ok());
+                    if (draw_it) {
+                        CHECK(dev.draw_mesh(plane.value(), placed(0, 0, 0, 0), mat, 2U).ok());
+                    }
+                    REQUIRE(dev.end_frame().ok());
+                    auto img = dev.read_texture(target.value());
+                    REQUIRE(img.ok());
+                    frames.push_back(img.value());
+                };
+                draw_one(unlit(0, 1, 0), true);
+                draw_one(unlit(1, 0, 0, 0.5F), true);
+                scene.effect_textures[0].format = render::CompositorTextureFormat::Rgba8;
+                draw_one(unlit(0, 0, 1), false);
+                dev.destroy_texture(target.value());
+                dev.destroy_shader(s_mask.value());
+                dev.destroy_mesh(plane.value());
+                return frames;
+            };
+            const auto sw_frames = run(*sw);
+            const auto gpu_frames = run(*gpu);
+            REQUIRE(sw_frames.size() == gpu_frames.size());
+            for (std::size_t i = 0; i < sw_frames.size(); ++i) {
+                CHECK(same_image(sw_frames[i], gpu_frames[i], 6));
+            }
+        }
+
+        SUBCASE("mismatched-size named textures with SSAO enabled match software") {
+            const auto run = [&](render::RenderDevice& dev, std::uint32_t fixed_w,
+                                 std::uint32_t fixed_h, float scale) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                auto s_mask = dev.create_shader(sample_mask);
+                REQUIRE(plane.ok());
+                REQUIRE(s_mask.ok());
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                scene.ssao.enabled = true;
+                scene.effect_textures.push_back({.name = "sized",
+                                                 .format = render::CompositorTextureFormat::Rgba16f,
+                                                 .scale = scale,
+                                                 .width = fixed_w,
+                                                 .height = fixed_h});
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .order = 0,
+                                             .layer_mask = 2U,
+                                             .output = 0,
+                                             .clear_output = true,
+                                             .depth_test = false,
+                                             .depth_write = false});
+                scene.effects.push_back({.shader = s_mask.value(),
+                                         .callback = render::EffectCallback::PostOpaque,
+                                         .named_textures = {0, -1, -1, -1},
+                                         .outputs = {-1, -2, -2, -2},
+                                         .output_count = 1,
+                                         .order = 1});
+                auto img = render_with(dev, 32, 32, scene, [&]() {
+                    CHECK(
+                        dev.draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(0, 1, 0), 1U).ok());
+                    CHECK(
+                        dev.draw_mesh(plane.value(), placed(0, 0, 0, 0), unlit(1, 0, 0), 2U).ok());
+                });
+                dev.destroy_shader(s_mask.value());
+                dev.destroy_mesh(plane.value());
+                return img;
+            };
+            CHECK(same_image(run(*sw, 0, 0, 0.5F), run(*gpu, 0, 0, 0.5F), 6));
+            CHECK(same_image(run(*sw, 64, 64, 1.0F), run(*gpu, 64, 64, 1.0F), 6));
+        }
+
+        SUBCASE("cluster mesh participates in layer-filtered mesh pass with HZB protection") {
+            const auto run = [&](render::RenderDevice& dev) {
+                auto plane = dev.create_mesh(quad_verts, {});
+                REQUIRE(plane.ok());
+                const std::vector<std::uint32_t> indices{0, 1, 2, 3, 4, 5};
+                const render::ClusterGroupDesc group{.center = {0, 0, 0},
+                                                     .radius = 2.0F,
+                                                     .error = std::numeric_limits<float>::max()};
+                const render::ClusterDesc cluster{.first_index = 0,
+                                                  .index_count = 6,
+                                                  .center = {0, 0, 0},
+                                                  .radius = 2.0F,
+                                                  .cone_cutoff = 1.0F,
+                                                  .refined = -1,
+                                                  .group = 0};
+                auto cmesh = dev.create_cluster_mesh({.vertices = quad_verts,
+                                                      .indices = indices,
+                                                      .groups = std::span(&group, 1),
+                                                      .clusters = std::span(&cluster, 1),
+                                                      .low = {-1, -1, -0.1F},
+                                                      .high = {1, 1, 0.1F}});
+                REQUIRE(cmesh.ok());
+                auto target =
+                    dev.create_texture({.width = 32, .height = 32, .render_target = true}, {});
+                REQUIRE(target.ok());
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .layer_mask = 2U,
+                                             .depth_test = true,
+                                             .depth_write = false,
+                                             .depth_compare = render::DepthCompare::Greater,
+                                             .override_material = unlit(1, 0, 0)});
+                render::ClusterDrawView cull_view;
+                cull_view.camera = {0.0F, 0.0F, 2.0F};
+                cull_view.projection = 16.0F;
+                cull_view.height = 2.0F;
+                cull_view.near = 0.1F;
+                cull_view.scale = 1.0F;
+                cull_view.enable_culling = true;
+                cull_view.cull_back_faces = true;
+                render::Image last;
+                for (int f = 0; f < 2; ++f) {
+                    REQUIRE(dev.begin_frame({.target = target.value(),
+                                             .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                             .scene = scene})
+                                .ok());
+                    CHECK(dev.draw_mesh(plane.value(), placed(0, 0, 0, 0.5F), unlit(0, 1, 0), 1U)
+                              .ok());
+                    CHECK(dev.draw_cluster_mesh(cmesh.value(), placed(0, 0, 0, -0.5F),
+                                                unlit(0, 0, 1), cull_view, 3U)
+                              .ok());
+                    REQUIRE(dev.end_frame().ok());
+                    auto img = dev.read_texture(target.value());
+                    REQUIRE(img.ok());
+                    last = img.value();
+                }
+                dev.destroy_texture(target.value());
+                dev.destroy_cluster_mesh(cmesh.value());
+                dev.destroy_mesh(plane.value());
+                return last;
+            };
+            const auto sw_img = run(*sw);
+            const auto gpu_img = run(*gpu);
+            CHECK(same_image(sw_img, gpu_img));
+            CHECK(pixel(gpu_img, 16, 16)[0] > 200);
+        }
+
+        SUBCASE("end-to-end pipeline.json mesh passes through scene3d match software") {
+            const auto run = [&](render::RenderDevice& dev) {
+                Scene scene;
+                scene.files["fx/gpu_mp.pipeline.json"] = R"({
+                    "effects": [
+                        {"name": "xray_std", "kind": "mesh_pass",
+                         "effect_callback_type": "post_opaque",
+                         "layer_mask": 2, "depth_compare": "greater", "depth_write": false,
+                         "material": "mat/xray.standard_material.json",
+                         "code": "rg_sp04_gpu_toggle"},
+                        {"name": "sp_pass", "kind": "mesh_pass",
+                         "effect_callback_type": "post_opaque",
+                         "layer_mask": 4, "depth_test": false, "depth_write": false,
+                         "material": "mat/sp.material.json"}
+                    ]
+                })";
+                scene.create("camera",
+                             R"({"Transform3D": {"position": [0, 0, 3]},
+                                 "Camera3D": {"layer_filter": 1,
+                                              "compositor": "fx/gpu_mp.pipeline.json"}})");
+                scene.create("env", R"({"Environment3D": {"background_mode": "color",
+                                                          "background_color": [0, 0, 0, 1]}})");
+                scene.create("wall",
+                             R"({"Transform3D": {"position": [0, 0, 0]},
+                                 "Model3D": {"layers": 1, "cast_shadow": "off"},
+                                 "BoxGeometry": {"size": [4, 4, 0.2]}})");
+                scene.create("hidden",
+                             R"({"Transform3D": {"position": [0, 0, -1]},
+                                 "Model3D": {"layers": 2, "cast_shadow": "off"},
+                                 "BoxGeometry": {"size": [1, 1, 1]}})");
+                auto sp_shader = dev.create_shader(uv_spatial);
+                REQUIRE(sp_shader.ok());
+                scene3d::add_compositor_code(
+                    "rg_sp04_gpu_toggle", [](const world::World&, scene3d::PipelineEffect& effect) {
+                        effect.enabled = true;
+                    });
+                scene3d::Renderer renderer(dev, nullptr);
+                renderer.set_override_materials(
+                    [&](const std::string& path, const std::map<std::string, json::Value>&,
+                        double) -> slash::Result<scene3d::OverrideMaterial> {
+                        scene3d::OverrideMaterial out;
+                        if (path == "mat/xray.standard_material.json") {
+                            world::Surface3D std_mat;
+                            std_mat.albedo_color = {1.0F, 0.0F, 0.0F, 1.0F};
+                            std_mat.shading = "unshaded";
+                            out.standard = std_mat;
+                        } else {
+                            out.type = render::ShaderType::Spatial;
+                            out.shader = sp_shader.value();
+                        }
+                        return out;
+                    });
+                const auto frame = renderer.prepare(scene.world, 32.0F, 32.0F, 1.0, {});
+                REQUIRE(frame.has_value());
+                auto target =
+                    dev.create_texture({.width = 32, .height = 32, .render_target = true}, {});
+                REQUIRE(target.ok());
+                REQUIRE(
+                    dev.begin_frame(
+                           {.target = target.value(), .clear = frame->clear, .scene = frame->scene})
+                        .ok());
+                REQUIRE(renderer.draw().ok());
+                REQUIRE(dev.end_frame().ok());
+                auto img = dev.read_texture(target.value());
+                REQUIRE(img.ok());
+                scene3d::add_compositor_code("rg_sp04_gpu_toggle", {});
+                dev.destroy_texture(target.value());
+                dev.destroy_shader(sp_shader.value());
+                return img.value();
+            };
+            const auto sw_img = run(*sw);
+            const auto gpu_img = run(*gpu);
+            CHECK(same_image(sw_img, gpu_img, 6));
+            CHECK(pixel(gpu_img, 16, 16)[0] > 200);
+        }
     }
 }

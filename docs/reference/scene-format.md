@@ -4155,12 +4155,21 @@ An effect's fields:
 | Field | Default | Value |
 | --- | --- | --- |
 | `name` | | Unique in the file |
-| `material` | | A `.material.json` file with `"shader_type": "compositor"` |
+| `kind` | `"screen"` | `"screen"` (compositor fragment pass) or `"mesh_pass"` (layer-filtered 3D mesh pass) |
+| `material` | | For `"screen"`: a `.material.json` file with `"shader_type": "compositor"`. For `"mesh_pass"`: optional override material (`.standard_material.json` or spatial `.material.json`); leave empty to keep each mesh's own material |
 | `material_params` | `{}` | Its params' values over the material's |
-| `effect_callback_type` | `"post_transparent"` | Where it draws: `pre_opaque` before the opaque meshes and sky; `post_opaque` after the opaque meshes and subsurface scattering and before the sky; `post_sky` and `pre_transparent`, in that order, after the sky; `post_transparent` after the blended meshes, before TAA, FSR2/FSR3 and post-processing; `post_upscale` after temporal upscaling at the clustered renderer's output size in linear HDR before depth of field, motion blur, glow and tonemapping (with `depth_texture()` returning `0.0` and `normal_roughness_texture()` returning `(0, 0, 1, 1)`); `post_tonemap` after tonemapping at the same output size in LDR before 2D canvas drawing and spatial upscaling (same depth and normal fallbacks) |
-| `needs_normal_roughness` | `false` | Draws the prepass, so `normal_roughness_texture` reads the meshes' normals and roughness |
-| `inputs` | `{}` | Maps material texture parameter names to named textures declared in the file's root `textures` array |
-| `outputs` | `["screen"]` | 1 to 4 output targets (`"screen"` or declared texture names) matching the shader's `COLOR`..`COLOR3` outputs; all outputs in one effect must share compatible dimensions |
+| `effect_callback_type` | `"post_transparent"` | Where it draws: `pre_opaque` before the opaque meshes and sky; `post_opaque` after the opaque meshes and subsurface scattering and before the sky; `post_sky` and `pre_transparent`, in that order, after the sky; `post_transparent` after the blended meshes, before TAA, FSR2/FSR3 and post-processing; `post_upscale` after temporal upscaling at the clustered renderer's output size in linear HDR before depth of field, motion blur, glow and tonemapping (with `depth_texture()` returning `0.0` and `normal_roughness_texture()` returning `(0, 0, 1, 1)`); `post_tonemap` after tonemapping at the same output size in LDR before 2D canvas drawing and spatial upscaling (same depth and normal fallbacks). `"mesh_pass"` supports the five depth-bearing points (`pre_opaque` through `post_transparent`) and rejects `post_upscale` and `post_tonemap` |
+| `needs_normal_roughness` | `false` | Screen passes only: draws the prepass, so `normal_roughness_texture` reads the meshes' normals and roughness |
+| `inputs` | `{}` | Screen passes only: maps material texture parameter names to named textures declared in the file's root `textures` array |
+| `outputs` | `["screen"]` | For `"screen"`: 1 to 4 output targets (`"screen"` or declared texture names) matching the shader's `COLOR`..`COLOR3` outputs; all outputs in one effect must share compatible dimensions. For `"mesh_pass"`: optional single entry (`"screen"` or a declared scene-space texture; must match full scene resolution when `depth_test` or `depth_write` is `true`) |
+| `layer_mask` | `1048575` | Mesh passes only: bitmask (`1..1048575`) selecting which `MeshInstance3D` layers draw |
+| `queue` | `"opaque"` | Mesh passes only: `"opaque"`, `"transparent"`, or `"all"` (filtered against each mesh's original material transparency before `override_material` is applied) |
+| `clear_output` | `false` | Mesh passes only: clears the target to `clear_color` before drawing (first write to a non-history transient texture always clears) |
+| `clear_color` | `[0, 0, 0, 0]` | Mesh passes only: RGBA clear color used when `clear_output` is `true` or on a transient target's first write |
+| `depth_test` | `true` | Mesh passes only: enables depth testing (if `false` while `depth_write` is `true`, overwrites depth unconditionally) |
+| `depth_write` | `true` | Mesh passes only: enables depth writes (depth-writing passes are kept even when writing only to an unread transient texture) |
+| `depth_compare` | `"less"` | Mesh passes only: standard camera-distance comparison (`never`, `less`, `less_equal`, `equal`, `greater_equal`, `greater`, `not_equal`, `always`), mapped internally to reversed-Z |
+| `override_cull` | | Mesh passes only: optional cull mode override (`"back"`, `"front"`, or `"disabled"`) |
 | `enabled` | `true` | Whether it draws |
 | `code` | `""` | A C++ callback the game's code registers with `scene3d::add_compositor_code(name, fn)` (`slash/scene3d/pipeline.hpp`) in its `SLASH_GAME_MODULE` function: run each frame before the effect draws, with the world and the effect to change (its params, `enabled` and the rest) |
 

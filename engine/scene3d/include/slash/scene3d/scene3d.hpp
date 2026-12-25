@@ -318,7 +318,8 @@ private:
     void pick_lods(const Vec3& camera_position, const std::array<float, 16>& projection,
                    bool orthogonal, float width, float threshold_pixels, bool cut = true,
                    const CameraView* culled = nullptr, bool allow_gpu_clusters = true,
-                   std::uint32_t non_less_depth_layers = 0);
+                   std::uint32_t non_less_depth_layers = 0, std::uint32_t keep_all_faces_layers = 0,
+                   std::uint32_t keep_all_clusters_layers = 0);
     struct Clustered {
         std::shared_ptr<const ClusterHierarchy> hierarchy;
         std::shared_ptr<ClusterStreamer> streamer;
@@ -356,9 +357,12 @@ private:
     void destroy_cuts(bool unused_only);
     void cut_clusters(Draw& draw, const Vec3& camera_position, float pixels_per_unit,
                       float threshold_pixels, const CameraView* culled,
-                      bool allow_gpu_clusters = true, std::uint32_t non_less_depth_layers = 0);
+                      bool allow_gpu_clusters = true, std::uint32_t non_less_depth_layers = 0,
+                      std::uint32_t keep_all_faces_layers = 0,
+                      std::uint32_t keep_all_clusters_layers = 0);
     void cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_view,
-                       const CameraView& camera, bool skip_occlusion = false);
+                       const CameraView& camera, bool skip_occlusion = false,
+                       bool keep_all_faces = false, bool keep_all_clusters = false);
     void hide_out_of_range(const world::World& world, const Vec3& camera_position,
                            const std::function<Vec3(entt::entity)>& origin);
     void cull_occluded(const world::World& world, const world::Tree3D& tree, const CameraView& view,
@@ -561,6 +565,8 @@ private:
     struct EffectLayers {
         std::uint32_t mesh_pass = 0;
         std::uint32_t non_less_depth = 0;
+        std::uint32_t keep_all_faces = 0;
+        std::uint32_t keep_all_clusters = 0;
     };
     EffectLayers add_effects(const world::World& world, entt::entity camera,
                              const std::shared_ptr<const PipelineFile>& file,

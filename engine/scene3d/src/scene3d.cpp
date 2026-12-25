@@ -1956,6 +1956,18 @@ Renderer::EffectLayers Renderer::add_effects(const world::World& world, entt::en
                  candidate.mesh_pass.depth_compare != render::DepthCompare::Never)) {
                 result.non_less_depth |= candidate.mesh_pass.layer_mask;
             }
+            if (candidate.mesh_pass.override_cull.has_value()) {
+                if (*candidate.mesh_pass.override_cull != render::CullMode::Back) {
+                    result.keep_all_faces |= candidate.mesh_pass.layer_mask;
+                }
+            } else if (candidate.mesh_pass.override_material.has_value() &&
+                       candidate.mesh_pass.override_material->cull != render::CullMode::Back) {
+                result.keep_all_faces |= candidate.mesh_pass.layer_mask;
+            }
+            if (candidate.mesh_pass.override_material.has_value() &&
+                candidate.mesh_pass.override_material->shader != render::ShaderId::None) {
+                result.keep_all_clusters |= candidate.mesh_pass.layer_mask;
+            }
             frame.scene.mesh_passes.push_back(std::move(candidate.mesh_pass));
             continue;
         }
@@ -5774,7 +5786,8 @@ Renderer::prepare(const world::World& world, float width, float height, double i
         cluster_culling_ && allow_gpu_clusters && lens.projection != "orthogonal";
     pick_lods(camera_global.origin, view.projection, lens.projection == "orthogonal", width,
               mesh_lod_threshold, true, cull_clusters ? &view : nullptr, allow_gpu_clusters,
-              effect_layers.non_less_depth);
+              effect_layers.non_less_depth, effect_layers.keep_all_faces,
+              effect_layers.keep_all_clusters);
     return frame;
 }
 
@@ -6338,7 +6351,8 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
 void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16>& projection,
                          bool orthogonal, float width, float threshold_pixels, bool cut,
                          const CameraView* culled, bool allow_gpu_clusters,
-                         std::uint32_t non_less_depth_layers) {
+                         std::uint32_t non_less_depth_layers, std::uint32_t keep_all_faces_layers,
+                         std::uint32_t keep_all_clusters_layers) {
     const float threshold = width > 0.0F ? threshold_pixels / width : 0.0F;
     const float multiplier = 2.0F / projection[0];
     lods_drawn_ = 0;
@@ -6351,10 +6365,10 @@ void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16
         draw.lod = 0;
         if (!draw.cut.empty()) {
             if (cut) {
-                cut_clusters(draw, camera_position,
-                             orthogonal ? 1.0F : projection[0] * 0.5F * width,
-                             orthogonal ? 0.0F : threshold_pixels, culled, allow_gpu_clusters,
-                             non_less_depth_layers);
+                cut_clusters(
+                    draw, camera_position, orthogonal ? 1.0F : projection[0] * 0.5F * width,
+                    orthogonal ? 0.0F : threshold_pixels, culled, allow_gpu_clusters,
+                    non_less_depth_layers, keep_all_faces_layers, keep_all_clusters_layers);
             }
             continue;
         }
@@ -6580,7 +6594,9 @@ ClusterCulling build_cluster_culling(const world::Affine3D& place,
 
 void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixels_per_unit,
                             float threshold_pixels, const CameraView* culled,
-                            bool allow_gpu_clusters, std::uint32_t non_less_depth_layers) {
+                            bool allow_gpu_clusters, std::uint32_t non_less_depth_layers,
+                            std::uint32_t keep_all_faces_layers,
+                            std::uint32_t keep_all_clusters_layers) {
     Cut& cut = cuts_.at(draw.cut);
     Clustered& clustered = clustered_.at(cut.clustered);
     const std::array<float, 16>& m = draw.transform;
@@ -6606,14 +6622,16 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
                                           .scale = view.scale};
         if (culled != nullptr && draw.material.shader == render::ShaderId::None &&
             draw.shadows != render::ShadowCasting::ShadowsOnly &&
-            draw.shadows != render::ShadowCasting::DoubleSided) {
+            draw.shadows != render::ShadowCasting::DoubleSided &&
+            (draw.layers & keep_all_clusters_layers) == 0) {
             const ClusterCulling culling = build_cluster_culling(cut.place, draw.material, *culled);
             const std::size_t count = std::min<std::size_t>(culling.planes.size(), 6);
             for (std::size_t p = 0; p < count; ++p) {
                 draw_view.planes.at(p) = culling.planes[p];
             }
             draw_view.plane_count = static_cast<std::uint32_t>(count);
-            draw_view.cull_back_faces = culling.back_faces;
+            draw_view.cull_back_faces =
+                culling.back_faces && (draw.layers & keep_all_faces_layers) == 0;
             draw_view.enable_culling = true;
         }
         draw.cluster_mesh = clustered.gpu_mesh;
@@ -6692,7 +6710,9 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
         return;
     }
     if (culled != nullptr) {
-        cull_clusters(draw, cut, view, *culled, (draw.layers & non_less_depth_layers) != 0);
+        cull_clusters(draw, cut, view, *culled, (draw.layers & non_less_depth_layers) != 0,
+                      (draw.layers & keep_all_faces_layers) != 0,
+                      (draw.layers & keep_all_clusters_layers) != 0);
         return;
     }
     clusters_drawn_ += cut.clusters.size();
@@ -6700,19 +6720,23 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
 }
 
 void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_view,
-                             const CameraView& camera, bool skip_occlusion) {
+                             const CameraView& camera, bool skip_occlusion, bool keep_all_faces,
+                             bool keep_all_clusters) {
     const ClusterHierarchy& hierarchy = clustered_.at(cut.clustered).active();
     const auto keep_all = [&] {
         clusters_drawn_ += cut.clusters.size();
         cluster_triangles_drawn_ += cut.triangles;
     };
-    if (draw.material.shader != render::ShaderId::None ||
+    if (draw.material.shader != render::ShaderId::None || keep_all_clusters ||
         draw.shadows == render::ShadowCasting::ShadowsOnly ||
         draw.shadows == render::ShadowCasting::DoubleSided) {
         keep_all();
         return;
     }
-    const ClusterCulling culling = build_cluster_culling(cut.place, draw.material, camera);
+    ClusterCulling culling = build_cluster_culling(cut.place, draw.material, camera);
+    if (keep_all_faces) {
+        culling.back_faces = false;
+    }
 
     const ClusterCullParams cull_params = prepare_cluster_culling(hierarchy, cluster_view, culling);
     std::vector<std::uint32_t> seen;

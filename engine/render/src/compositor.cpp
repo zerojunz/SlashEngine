@@ -127,6 +127,17 @@ std::vector<const CompositorEffect3D*> effects_at(const Scene3D& scene, EffectCa
     return out;
 }
 
+bool has_effect_step(const Scene3D& scene, EffectCallback point) {
+    if (!uses_effects(scene)) {
+        return false;
+    }
+    return std::ranges::any_of(
+               scene.effects,
+               [point](const CompositorEffect3D& effect) { return effect.callback == point; }) ||
+           std::ranges::any_of(scene.mesh_passes,
+                               [point](const MeshPass3D& pass) { return pass.callback == point; });
+}
+
 bool effect_point_has_depth(EffectCallback point) {
     return point != EffectCallback::PostUpscale && point != EffectCallback::PostTonemap;
 }
@@ -136,6 +147,42 @@ bool effects_need_normals(const Scene3D& scene) {
            std::ranges::any_of(scene.effects, [](const CompositorEffect3D& effect) {
                return effect.normal_roughness && effect_point_has_depth(effect.callback);
            });
+}
+
+MeshPassClusterProtection mesh_pass_cluster_protection(const Scene3D& scene, std::uint32_t layers,
+                                                       Transparency transparency) {
+    MeshPassClusterProtection out;
+    if (!uses_effects(scene)) {
+        return out;
+    }
+    const bool source_blended = transparency == Transparency::Alpha;
+    for (const MeshPass3D& mp : scene.mesh_passes) {
+        if ((layers & mp.layer_mask) == 0) {
+            continue;
+        }
+        if ((mp.queue == MeshPassQueue::Opaque && source_blended) ||
+            (mp.queue == MeshPassQueue::Transparent && !source_blended)) {
+            continue;
+        }
+        if (mp.callback == EffectCallback::PreOpaque || !mp.depth_test ||
+            (mp.depth_compare != DepthCompare::Less &&
+             mp.depth_compare != DepthCompare::LessEqual &&
+             mp.depth_compare != DepthCompare::Never)) {
+            out.block_hzb = true;
+        }
+        if (mp.override_cull.has_value()) {
+            if (*mp.override_cull != CullMode::Back) {
+                out.keep_all_faces = true;
+            }
+        } else if (mp.override_material.has_value() &&
+                   mp.override_material->cull != CullMode::Back) {
+            out.keep_all_faces = true;
+        }
+        if (mp.override_material.has_value() && mp.override_material->shader != ShaderId::None) {
+            out.keep_all_clusters = true;
+        }
+    }
+    return out;
 }
 
 std::array<std::uint32_t, 2> compositor_texture_size(const CompositorTextureDesc& desc,
