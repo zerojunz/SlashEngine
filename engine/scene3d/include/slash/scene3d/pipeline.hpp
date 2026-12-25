@@ -29,18 +29,32 @@ inline constexpr std::array<std::string_view, 19> kPipelinePasses{
     "decals",         "fog",         "mesh_blend",  "shadows",       "sky",
     "probes",         "ray_tracing", "motion_blur", "scaling"};
 
+struct PipelineTexture {
+    std::string name;
+    render::CompositorTextureFormat format = render::CompositorTextureFormat::Rgba16f;
+    render::CompositorSizeSpace size_space = render::CompositorSizeSpace::Scene;
+    render::CompositorFilter filter = render::CompositorFilter::Linear;
+    float scale = 1.0F;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    bool history = false;
+};
+
 struct PipelineEffect {
     std::string name;
     bool enabled = true;
     render::EffectCallback callback = render::EffectCallback::PostTransparent;
     std::string material;
     std::map<std::string, json::Value> material_params;
+    std::map<std::string, std::string> inputs;
+    std::vector<std::string> outputs;
     bool needs_normal_roughness = false;
     std::string code;
 };
 
 struct PipelineFile {
     std::map<std::string, bool> passes;
+    std::vector<PipelineTexture> textures;
     std::vector<PipelineEffect> effects;
 };
 

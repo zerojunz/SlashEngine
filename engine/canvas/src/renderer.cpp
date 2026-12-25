@@ -1228,7 +1228,15 @@ CanvasRenderer::override_material(const std::string& path,
     for (std::size_t slot = 0; slot < out.textures.size(); ++slot) {
         const MaterialTextureRef& texture = made.spatial_textures.at(slot);
         out.textures.at(slot) = {
-            .path = texture.path, .repeat = texture.repeat, .filter = texture.filter};
+            .path = texture.path, .repeat = texture.repeat, .filter = texture.filter, .name = {}};
+    }
+    for (const auto& [name, param] : found.material->params) {
+        if (param.type == "texture" && param.slot && *param.slot < out.textures.size()) {
+            out.textures.at(*param.slot).name = name;
+        }
+    }
+    if (found.compiled) {
+        out.compositor_outputs = found.compiled->compositor_outputs;
     }
     out.blend = made.modes.blend;
     out.cull = made.modes.cull;

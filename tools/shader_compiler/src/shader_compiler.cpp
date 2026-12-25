@@ -4,6 +4,7 @@
 #include "slash/render/compositor.hpp"
 
 #include <SPIRV/GlslangToSpv.h>
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstddef>
@@ -59,6 +60,7 @@ struct Scan {
     bool specular = false;
     bool alpha = false;
     bool alpha_scissor = false;
+    std::uint8_t compositor_outputs = 1;
 };
 
 Scan scan(std::string_view code) {
@@ -120,6 +122,12 @@ Scan scan(std::string_view code) {
             out.alpha = true;
         } else if (token == "ALPHA_SCISSOR_THRESHOLD") {
             out.alpha_scissor = true;
+        } else if (token == "COLOR1") {
+            out.compositor_outputs = std::max<std::uint8_t>(out.compositor_outputs, 2);
+        } else if (token == "COLOR2") {
+            out.compositor_outputs = std::max<std::uint8_t>(out.compositor_outputs, 3);
+        } else if (token == "COLOR3") {
+            out.compositor_outputs = std::max<std::uint8_t>(out.compositor_outputs, 4);
         }
     }
     return out;
@@ -763,7 +771,7 @@ Parts cpu_spatial_light_parts(const render::ShaderSource& source, const Scan& fo
     return parts;
 }
 
-std::string compositor_declarations(const render::ShaderSource& source) {
+std::string compositor_declarations(const render::ShaderSource& source, const Scan& found) {
     std::string out = "cbuffer Compositor : register(b0, space3) {\n"
                       "    float4 compositor_constants[32];\n"
                       "    float4x4 compositor_projection;\n"
@@ -771,6 +779,7 @@ std::string compositor_declarations(const render::ShaderSource& source) {
                       "    float4x4 compositor_view;\n"
                       "    float4x4 compositor_inv_view;\n"
                       "    float4 compositor_screen;\n"
+                      "    float4 compositor_target;\n"
                       "    uint4 compositor_options;\n"
                       "};\n"
                       "Texture2D<float4> compositor_screen_buffer : register(t0, space2);\n"
@@ -792,8 +801,11 @@ std::string compositor_declarations(const render::ShaderSource& source) {
     out += "static float4 FRAGCOORD;\n"
            "static float2 SCREEN_UV;\n"
            "static float2 SCREEN_PIXEL_SIZE;\n"
-           "static float4 COLOR;\n"
-           "static float TIME;\n"
+           "static float4 COLOR;\n";
+    for (std::uint8_t i = 1; i < found.compositor_outputs; ++i) {
+        out += "static float4 COLOR" + std::to_string(i) + ";\n";
+    }
+    out += "static float TIME;\n"
            "static float4x4 PROJECTION_MATRIX;\n"
            "static float4x4 INV_PROJECTION_MATRIX;\n"
            "static float4x4 VIEW_MATRIX;\n"
@@ -843,54 +855,114 @@ std::string compositor_declarations(const render::ShaderSource& source) {
     return out;
 }
 
-std::string compositor_setup(std::string_view frag_coord) {
-    return "    FRAGCOORD = float4(" + std::string(frag_coord) +
-           ", 0.0, 1.0);\n"
-           "    SCREEN_PIXEL_SIZE = compositor_screen.xy;\n"
-           "    SCREEN_UV = FRAGCOORD.xy * SCREEN_PIXEL_SIZE;\n"
-           "    PROJECTION_MATRIX = compositor_projection;\n"
-           "    INV_PROJECTION_MATRIX = compositor_inv_projection;\n"
-           "    VIEW_MATRIX = compositor_view;\n"
-           "    INV_VIEW_MATRIX = compositor_inv_view;\n"
-           "    COLOR = compositor_texel(int2(floor(FRAGCOORD.xy)));\n";
+std::string compositor_setup(std::string_view frag_coord, const Scan& found) {
+    std::string out = "    FRAGCOORD = float4(" + std::string(frag_coord) +
+                      ", 0.0, 1.0);\n"
+                      "    SCREEN_PIXEL_SIZE = compositor_target.xy;\n"
+                      "    SCREEN_UV = FRAGCOORD.xy * SCREEN_PIXEL_SIZE;\n"
+                      "    PROJECTION_MATRIX = compositor_projection;\n"
+                      "    INV_PROJECTION_MATRIX = compositor_inv_projection;\n"
+                      "    VIEW_MATRIX = compositor_view;\n"
+                      "    INV_VIEW_MATRIX = compositor_inv_view;\n"
+                      "    COLOR = compositor_options.z != 0u ? screen_texture(SCREEN_UV) : "
+                      "compositor_texel(int2(floor(FRAGCOORD.xy)));\n";
+    for (std::uint8_t i = 1; i < found.compositor_outputs; ++i) {
+        out += "    COLOR" + std::to_string(i) + " = float4(0.0, 0.0, 0.0, 0.0);\n";
+    }
+    return out;
 }
 
 Parts compositor_parts(const render::ShaderSource& source, const Scan& found) {
     Parts parts;
     parts.before = "// A game's compositor shader (tools/shader_compiler).\n" +
-                   compositor_declarations(source);
+                   compositor_declarations(source, found);
     parts.after = "\nfloat4 vs_main(uint id : SV_VertexID) : SV_Position {\n"
                   "    float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));\n"
                   "    return float4(corner * 2.0 - 1.0, 0.0, 1.0);\n"
-                  "}\n\n"
-                  "float4 fs_main(float4 position : SV_Position) : SV_Target0 {\n";
-    parts.after += load_params(source, "compositor_constants", "");
-    parts.after += compositor_setup("position.xy");
-    if (found.fragment) {
-        parts.after += "    fragment();\n";
+                  "}\n\n";
+    if (found.compositor_outputs == 1) {
+        parts.after += "float4 fs_main(float4 position : SV_Position) : SV_Target0 {\n";
+        parts.after += load_params(source, "compositor_constants", "");
+        parts.after += compositor_setup("position.xy", found);
+        if (found.fragment) {
+            parts.after += "    fragment();\n";
+        }
+        parts.after += "    return COLOR;\n}\n";
+    } else {
+        parts.after += "struct CompositorOut {\n";
+        for (std::uint8_t i = 0; i < found.compositor_outputs; ++i) {
+            const std::string index = std::to_string(i);
+            parts.after += "    float4 color";
+            parts.after += index;
+            parts.after += " : SV_Target";
+            parts.after += index;
+            parts.after += ";\n";
+        }
+        parts.after += "};\n\n"
+                       "CompositorOut fs_main(float4 position : SV_Position) {\n";
+        parts.after += load_params(source, "compositor_constants", "");
+        parts.after += compositor_setup("position.xy", found);
+        if (found.fragment) {
+            parts.after += "    fragment();\n";
+        }
+        parts.after += "    CompositorOut output;\n"
+                       "    output.color0 = COLOR;\n";
+        for (std::uint8_t i = 1; i < found.compositor_outputs; ++i) {
+            const std::string index = std::to_string(i);
+            parts.after += "    output.color";
+            parts.after += index;
+            parts.after += " = COLOR";
+            parts.after += index;
+            parts.after += ";\n";
+        }
+        parts.after += "    return output;\n}\n";
     }
-    parts.after += "    return COLOR;\n}\n";
     return parts;
 }
 
 Parts cpu_compositor_parts(const render::ShaderSource& source, const Scan& found) {
     Parts parts;
-    parts.before = compositor_declarations(source);
+    parts.before = compositor_declarations(source, found);
     parts.after = "\nstruct CpuCompositor {\n"
                   "    [[vk::location(0)]] float2 frag_coord : TEXCOORD0;\n"
                   "};\n\n"
-                  "struct CpuCompositorColor {\n"
-                  "    [[vk::location(0)]] float4 color : SV_Target0;\n"
-                  "};\n\n"
-                  "CpuCompositorColor cpu_fragment(CpuCompositor input) {\n";
+                  "struct CpuCompositorColor {\n";
+    if (found.compositor_outputs == 1) {
+        parts.after += "    [[vk::location(0)]] float4 color : SV_Target0;\n";
+    } else {
+        for (std::uint8_t i = 0; i < found.compositor_outputs; ++i) {
+            const std::string index = std::to_string(i);
+            parts.after += "    [[vk::location(";
+            parts.after += index;
+            parts.after += ")]] float4 color";
+            parts.after += index;
+            parts.after += " : SV_Target";
+            parts.after += index;
+            parts.after += ";\n";
+        }
+    }
+    parts.after += "};\n\n"
+                   "CpuCompositorColor cpu_fragment(CpuCompositor input) {\n";
     parts.after += load_params(source, "compositor_constants", "");
-    parts.after += compositor_setup("input.frag_coord");
+    parts.after += compositor_setup("input.frag_coord", found);
     if (found.fragment) {
         parts.after += "    fragment();\n";
     }
-    parts.after += "    CpuCompositorColor output;\n"
-                   "    output.color = COLOR;\n"
-                   "    return output;\n"
+    parts.after += "    CpuCompositorColor output;\n";
+    if (found.compositor_outputs == 1) {
+        parts.after += "    output.color = COLOR;\n";
+    } else {
+        parts.after += "    output.color0 = COLOR;\n";
+        for (std::uint8_t i = 1; i < found.compositor_outputs; ++i) {
+            const std::string index = std::to_string(i);
+            parts.after += "    output.color";
+            parts.after += index;
+            parts.after += " = COLOR";
+            parts.after += index;
+            parts.after += ";\n";
+        }
+    }
+    parts.after += "    return output;\n"
                    "}\n";
     return parts;
 }
@@ -1281,6 +1353,7 @@ Result<render::CompiledShader> compile_compositor(const render::ShaderSource& so
     const Scan found = scan(source.code);
     render::CompiledShader out;
     out.type = render::ShaderType::Compositor;
+    out.compositor_outputs = found.compositor_outputs;
     std::vector<std::string> errors;
     const Parts gpu = compositor_parts(source, found);
     compile_gpu_stages(gpu, source, out, errors);

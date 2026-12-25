@@ -297,6 +297,13 @@ Result<void> check_compiled_shader(const CompiledShader& shader, Backend backend
                                                           std::string(backend_name(backend)) +
                                                           " backend");
     }
+    if (shader.type == ShaderType::Compositor &&
+        (shader.compositor_outputs < 1 || shader.compositor_outputs > kMaxCompositorOutputs)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a compositor shader has between 1 and " +
+                              std::to_string(kMaxCompositorOutputs) + " outputs, not " +
+                              std::to_string(shader.compositor_outputs));
+    }
     return {};
 }
 
@@ -852,8 +859,11 @@ public:
     }
 
     Result<ShaderId> create_shader(const CompiledShader& shader) override {
+        if (auto checked = detail::check_compiled_shader(shader, Backend::Null); !checked) {
+            return checked.error();
+        }
         const auto id = static_cast<ShaderId>(next_shader_++);
-        shaders_[id] = shader.type;
+        shaders_[id] = {.type = shader.type, .compositor_outputs = shader.compositor_outputs};
         return id;
     }
 
@@ -1026,7 +1036,7 @@ public:
         }
         if (material.shader != ShaderId::None) {
             const auto found = shaders_.find(material.shader);
-            if (found == shaders_.end() || found->second != ShaderType::Spatial) {
+            if (found == shaders_.end() || found->second.type != ShaderType::Spatial) {
                 return detail::not_spatial_shader(material.shader);
             }
         }
@@ -1059,7 +1069,7 @@ public:
         }
         if (material.shader != ShaderId::None) {
             const auto found = shaders_.find(material.shader);
-            if (found == shaders_.end() || found->second != ShaderType::Spatial) {
+            if (found == shaders_.end() || found->second.type != ShaderType::Spatial) {
                 return detail::not_spatial_shader(material.shader);
             }
         }
@@ -1251,7 +1261,7 @@ public:
         }
         if (mat.material.shader != ShaderId::None) {
             const auto found = shaders_.find(mat.material.shader);
-            if (found == shaders_.end() || found->second != ShaderType::Spatial) {
+            if (found == shaders_.end() || found->second.type != ShaderType::Spatial) {
                 return detail::not_spatial_shader(mat.material.shader);
             }
         }
@@ -1321,7 +1331,7 @@ public:
         }
         if (material.shader != ShaderId::None) {
             const auto found = shaders_.find(material.shader);
-            if (found == shaders_.end() || found->second != ShaderType::Spatial) {
+            if (found == shaders_.end() || found->second.type != ShaderType::Spatial) {
                 return detail::not_spatial_shader(material.shader);
             }
         }
@@ -1389,9 +1399,12 @@ public:
             }
             if (auto checked = detail::check_effects(
                     *frame.scene,
-                    [&](ShaderId id) {
+                    [&](ShaderId id) -> std::uint8_t {
                         const auto found = shaders_.find(id);
-                        return found != shaders_.end() && found->second == ShaderType::Compositor;
+                        return (found != shaders_.end() &&
+                                found->second.type == ShaderType::Compositor)
+                                   ? found->second.compositor_outputs
+                                   : std::uint8_t{0};
                     },
                     [&](TextureId id) { return textures_.contains(id); });
                 !checked) {
@@ -1488,7 +1501,7 @@ public:
         }
         if (material.shader != ShaderId::None) {
             const auto found = shaders_.find(material.shader);
-            if (found == shaders_.end() || found->second != ShaderType::Spatial) {
+            if (found == shaders_.end() || found->second.type != ShaderType::Spatial) {
                 return detail::not_spatial_shader(material.shader);
             }
         }
@@ -1570,7 +1583,7 @@ private:
                 material, target_, [&](TextureId id) { return textures_.contains(id); },
                 [&](ShaderId id) {
                     const auto found = shaders_.find(id);
-                    return found != shaders_.end() && found->second == ShaderType::Canvas;
+                    return found != shaders_.end() && found->second.type == ShaderType::Canvas;
                 });
             !checked) {
             return checked;
@@ -1584,7 +1597,11 @@ private:
 
     std::unordered_map<TextureId, Texture> textures_;
     std::uint32_t next_texture_ = 1;
-    std::unordered_map<ShaderId, ShaderType> shaders_;
+    struct NullShader {
+        ShaderType type = ShaderType::Canvas;
+        std::uint8_t compositor_outputs = 1;
+    };
+    std::unordered_map<ShaderId, NullShader> shaders_;
     std::uint32_t next_shader_ = 1;
     struct Shape {
         std::uint32_t amount = 0;

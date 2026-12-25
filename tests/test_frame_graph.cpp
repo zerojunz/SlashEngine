@@ -191,3 +191,81 @@ TEST_CASE("a frame's graph reports add up, numbering the later graph's groups af
     CHECK(first.resources == 3);
     CHECK(first.transient_bytes == 15);
 }
+
+TEST_CASE("execute_if runs selected passes in order and balances compute group callbacks") {
+    FrameGraph graph;
+    const auto target = graph.import("target");
+    const auto a = graph.transient("a", kHalf);
+    const auto b = graph.transient("b", kHalf);
+    const auto c = graph.transient("c", kHalf);
+    const auto dead = graph.transient("dead", kHalf);
+    std::vector<std::string> events;
+    const auto record = [&](const char* name) {
+        return [&events, name](const GraphContext&) { events.emplace_back(name); };
+    };
+    const auto p0 = graph.add_pass(
+        {.name = "c0", .kind = GraphPassKind::Compute, .reads = {}, .writes = {a}}, record("c0"));
+    const auto p1 = graph.add_pass(
+        {.name = "c1", .kind = GraphPassKind::Compute, .reads = {}, .writes = {b}}, record("c1"));
+    const auto p_dead = graph.add_pass(
+        {.name = "dead", .kind = GraphPassKind::Render, .reads = {a}, .writes = {dead}},
+        record("dead"));
+    const auto p2 = graph.add_pass(
+        {.name = "c2", .kind = GraphPassKind::Compute, .reads = {}, .writes = {c}}, record("c2"));
+    const auto p3 = graph.add_pass(
+        {.name = "out", .kind = GraphPassKind::Render, .reads = {a, b, c}, .writes = {target}},
+        record("out"));
+    const auto compiled = graph.compile();
+    REQUIRE(compiled.ok());
+    CHECK(compiled.value().culled == std::vector<std::uint32_t>{p_dead});
+    const auto begin_group = [&](std::uint32_t g) {
+        events.push_back("begin:" + std::to_string(g));
+    };
+    const auto end_group = [&](std::uint32_t g) { events.push_back("end:" + std::to_string(g)); };
+    graph.execute_if(
+        compiled.value(), [&](std::uint32_t pass) { return pass == p0 || pass == p2; }, begin_group,
+        end_group);
+    CHECK(events == std::vector<std::string>{"begin:0", "c0", "end:0", "begin:0", "c2", "end:0"});
+    events.clear();
+    graph.execute_if(
+        compiled.value(), [&](std::uint32_t pass) { return pass == p1 || pass == p3; }, begin_group,
+        end_group);
+    CHECK(events == std::vector<std::string>{"begin:0", "c1", "end:0", "out"});
+}
+
+TEST_CASE("execute_if aliases transient resources across distinct phase callbacks") {
+    FrameGraph graph;
+    const auto screen = graph.import("screen");
+    const auto t0 = graph.transient("t0", kHalf);
+    const auto t1 = graph.transient("t1", kHalf);
+    const auto t2 = graph.transient("t2", kHalf);
+    std::vector<int> phase_of;
+    std::vector<std::string> ran;
+    auto add = [&](const char* name, int phase, std::vector<slash::render::detail::GraphResource> r,
+                   std::vector<slash::render::detail::GraphResource> w) {
+        const auto id =
+            graph.add_pass({.name = name,
+                            .kind = GraphPassKind::Cpu,
+                            .reads = std::move(r),
+                            .writes = std::move(w)},
+                           [&ran, name](const GraphContext&) { ran.emplace_back(name); });
+        if (phase_of.size() <= id) {
+            phase_of.resize(id + 1);
+        }
+        phase_of[id] = phase;
+    };
+    add("post_opaque", 0, {screen}, {t0});
+    add("post_transparent", 1, {screen, t0}, {t1});
+    add("post_upscale_a", 2, {screen, t1}, {t2});
+    add("post_upscale_b", 2, {screen, t2}, {screen});
+    const auto compiled = graph.compile();
+    REQUIRE(compiled.ok());
+    CHECK(compiled.value().slots[t0] == compiled.value().slots[t2]);
+    CHECK(compiled.value().allocated_bytes < compiled.value().transient_bytes);
+    for (int phase = 0; phase < 3; ++phase) {
+        graph.execute_if(compiled.value(),
+                         [&](std::uint32_t pass) { return phase_of[pass] == phase; });
+    }
+    CHECK(ran == std::vector<std::string>{"post_opaque", "post_transparent", "post_upscale_a",
+                                          "post_upscale_b"});
+}

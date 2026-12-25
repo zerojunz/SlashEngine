@@ -777,9 +777,11 @@ texture (`transient`, by its `GraphShape`) an allocation from a `TransientPool` 
 uses don't overlap share, and puts compute passes next to each other that touch nothing another
 writes in one device pass; `import` names what lives outside the frame (the world, the target,
 histories). The compatibility renderer's post passes, the clustered renderer's (depth of field,
-luminance, glow and the tonemap), the compositor's effect points, mesh blending, SSAO, SSR and
-subsurface scattering run that way (`run_graph` in each device), each feature in a graph of its own,
-so only its own transient textures share, the pool keeping its textures from frame to frame, and
+luminance, glow and tonemap), the compositor's effects across all seven callback points, mesh
+blending, SSAO, SSR and subsurface scattering run that way (`run_graph` in each device; the
+compositor keeps one `FrameGraph` and one `TransientPool` per frame so named transient textures
+survive across callback points and alias across non-overlapping lifetimes, while dead passes are
+culled), each feature in a graph of its own, the pool keeping its textures from frame to frame, and
 `render::Stats` and `perf.stats`' `frame_graph` report what the last frame's graph did.
 `tests/test_frame_graph.cpp` checks the graph, and each feature's test the pool it shares.
 
@@ -793,10 +795,24 @@ TAA's or motion blur's previous transforms, so none is gathered or kept for a pa
 `apply_settings`, is the final say; reflection probes' faces take their scene from before it, so
 they too leave out the decals, shadows, sky, volumetric fog and ray tracing a pipeline turns off) and lists effects. An effect is a material with
 `"shader_type": "compositor"`, whose `fragment()` reads `SCREEN_TEXTURE` through `screen_texture()`,
-`depth_texture()` and `normal_roughness_texture()` and writes `COLOR` (`ShaderType::Compositor`,
-`compile_compositor` in `tools/shader_compiler`), drawn over the world at one of the callback points
-(`render::EffectCallback`, `Scene3D::effects`, `slash/render/compositor.hpp`), in the file's order
-within a point. In the clustered renderer, `pre_opaque` runs before the opaque meshes and the sky;
+`depth_texture()` and `normal_roughness_texture()` and writes `COLOR` (plus optional `COLOR1`
+through `COLOR3` for multiple render-target outputs, `SV_Target0`..`SV_Target3`)
+(`ShaderType::Compositor`, `compile_compositor` in `tools/shader_compiler`), drawn at one of the
+callback points (`render::EffectCallback`, `Scene3D::effects`, `slash/render/compositor.hpp`), in
+the file's order within a point. Up to 16 named textures (`Scene3D::effect_textures`,
+`CompositorTextureDesc`) can be declared in `rgba16f`, `rgba8`, `rg16f`, `r16f`, or `r8` format at
+scaled scene/output resolution or fixed `(width, height)` with `linear` or `nearest` clamp-to-edge
+filtering. Non-history named textures are transients in the single per-frame effects `FrameGraph`
+(executed per callback point with `FrameGraph::execute_if`), so they persist across callback
+points, alias via the effects `TransientPool` when lifetimes do not overlap, and dead passes that
+write only unread transients are culled. History textures (`"history": true`) are double-buffered
+per render target (`TextureId::None` for swapchain), cleared to `(0, 0, 0, 0)` on creation, resize,
+or format change (1- and 2-channel textures sample `.a == 1.0`), readable before write and in the
+same pass that writes them, flipped only when written, and released on `destroy_texture`, when
+effects stop running, when removed, and on device destruction. Passes writing `"screen"` snapshot
+the active screen into a transient copy and use `LOADOP_LOAD` to preserve screen pixels on
+`discard`, while non-screen targets use `LOADOP_CLEAR` with `(0, 0, 0, 0)`. In the clustered
+renderer, `pre_opaque` runs before the opaque meshes and the sky;
 the sky (and volumetric fog over the sky) then draws between `post_opaque` and `post_sky` with
 depth comparison `EQUAL` against reversed-Z far depth `0`, so `post_opaque` sees the opaque meshes
 over the clear color while `post_sky` and `pre_transparent` see both the opaque meshes and the sky.
