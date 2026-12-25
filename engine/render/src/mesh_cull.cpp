@@ -58,17 +58,17 @@ bool is_finite_f32(float x) noexcept {
 }
 
 float ftz_f32(float x) noexcept {
-    const std::uint32_t bits = slash::bit_cast<std::uint32_t>(x);
+    const auto bits = slash::bit_cast<std::uint32_t>(x);
     return (bits & 0x7F800000U) == 0U ? 0.0F : x;
 }
 
 int f32_exp(float x) noexcept {
-    const std::uint32_t bits = slash::bit_cast<std::uint32_t>(x);
+    const auto bits = slash::bit_cast<std::uint32_t>(x);
     return static_cast<int>((bits >> 23U) & 0xFFU) - 127;
 }
 
 float f32_mant(float x) noexcept {
-    const std::uint32_t bits = slash::bit_cast<std::uint32_t>(x);
+    const auto bits = slash::bit_cast<std::uint32_t>(x);
     return slash::bit_cast<float>((bits & 0x007FFFFFU) | 0x3F800000U);
 }
 
@@ -228,15 +228,20 @@ std::uint32_t pick_mesh_lod(const LodView& view, const std::array<float, 16>& mo
                     qt + static_cast<std::int32_t>(mul_pow2(mx.at(r)[0], coord_shift)) +
                     static_cast<std::int32_t>(mul_pow2(mx.at(r)[1], coord_shift)) +
                     static_cast<std::int32_t>(mul_pow2(mx.at(r)[2], coord_shift));
-                d.at(r) = wmin > 0 ? static_cast<std::uint32_t>(wmin)
-                                   : (wmax < 0 ? static_cast<std::uint32_t>(-wmax) : 0U);
+                if (wmin > 0) {
+                    d.at(r) = static_cast<std::uint32_t>(wmin);
+                } else if (wmax < 0) {
+                    d.at(r) = static_cast<std::uint32_t>(-wmax);
+                } else {
+                    d.at(r) = 0U;
+                }
             }
             dist2_q64 =
                 u64_add(u64_add(u64_mul(d[0], d[0]), u64_mul(d[1], d[1])), u64_mul(d[2], d[2]));
         }
     }
     const bool dist_zero = dist2_q64.lo == 0U && dist2_q64.hi == 0U;
-    const float scale_qf = static_cast<float>(scale_q);
+    const auto scale_qf = static_cast<float>(scale_q);
     const float mb = f32_mant(bias);
     const int eb = f32_exp(bias);
     const float mc = f32_mant(lod_scale);
@@ -435,8 +440,9 @@ std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> records,
             out.at(flags + (static_cast<std::size_t>(p) * draws) + i) =
                 keep || rec_keep || box_in_view(clip, low, high, shadow) ? 1U : 0U;
             if (p == 0U) {
-                const std::uint32_t lod_offset = frame_data[draw_lod_meta_at + (i * 2U)];
-                const std::uint32_t lod_count = frame_data[draw_lod_meta_at + (i * 2U) + 1U];
+                const std::size_t meta_idx = draw_lod_meta_at + (static_cast<std::size_t>(i) * 2U);
+                const std::uint32_t lod_offset = frame_data[meta_idx];
+                const std::uint32_t lod_count = frame_data[meta_idx + 1U];
                 const std::uint32_t raw_lod = record[23] & kCullRecordLodMask;
                 const std::uint32_t fixed_lod = raw_lod == kCullRecordAutoLod ? kAutoLod : raw_lod;
                 const float lod_bias = float_of(record[22]);
