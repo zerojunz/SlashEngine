@@ -3958,6 +3958,7 @@ public:
                     SDL_ReleaseGPUFence(device_, frame_fence);
                     frame_fence = nullptr;
                 }
+                trace_d3d12_cluster_device("frame");
                 SDL_GPUCommandBuffer* dl_commands =
                     frame_ok ? SDL_AcquireGPUCommandBuffer(device_) : nullptr;
                 SDL_GPUFence* fence = nullptr;
@@ -3992,6 +3993,7 @@ public:
                 } else if (sync_feedback) {
                     queued_feedback.fence = fence;
                     finish_cluster_feedback_slot(queued_feedback, true);
+                    trace_d3d12_cluster_device("download");
                 } else {
                     queued_feedback.fence = fence;
                     pending_cluster_feedback_.push_back(std::move(queued_feedback));
@@ -6465,6 +6467,28 @@ private:
         }
     }
 
+    [[nodiscard]] bool d3d12_cluster_trace_enabled() const noexcept {
+        return backend_ == Backend::D3D12 &&
+               SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "SLASH_D3D12_CLUSTER_TRACE") !=
+                   nullptr;
+    }
+
+    void trace_d3d12_cluster_device(const char* step) {
+        if (!d3d12_cluster_trace_enabled()) {
+            return;
+        }
+        const SDL_GPUTransferBufferCreateInfo info{
+            .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = 4, .props = 0};
+        SDL_GPUTransferBuffer* probe = SDL_CreateGPUTransferBuffer(device_, &info);
+        const bool alive = probe != nullptr;
+        const std::string err = alive ? std::string() : std::string(SDL_GetError());
+        if (probe != nullptr) {
+            SDL_ReleaseGPUTransferBuffer(device_, probe);
+        }
+        log::info("d3d12 cluster trace",
+                  {{"step", step}, {"alive", alive ? "true" : "false"}, {"error", err}});
+    }
+
     Result<void> run_cluster_cull(SDL_GPUCommandBuffer* commands, HzbHistory* hzb) {
         cluster_cull_ready_ = false;
         if (cluster_jobs_.empty()) {
@@ -6627,6 +6651,7 @@ private:
             hzb != nullptr && hzb->primed && hzb->buffers[hzb->last] != nullptr;
         SDL_GPUBuffer* prev_hzb_buf =
             use_prev_hzb ? hzb->buffers.at(hzb->last) : cluster_hzb_dummy_;
+        const bool trace = d3d12_cluster_trace_enabled();
         for (std::size_t j = 0; j < cluster_jobs_.size(); ++j) {
             ClusterCullJob& job = cluster_jobs_[j];
             const bool job_hzb = use_prev_hzb && job.hzb_eligible;
@@ -6648,8 +6673,10 @@ private:
                      .padding2 = 0,
                      .padding3 = 0},
                 }};
+                SDL_GPUCommandBuffer* phase_cmd =
+                    trace ? SDL_AcquireGPUCommandBuffer(device_) : commands;
                 SDL_GPUComputePass* pass =
-                    SDL_BeginGPUComputePass(commands, nullptr, 0, rw.data(), 2);
+                    SDL_BeginGPUComputePass(phase_cmd, nullptr, 0, rw.data(), 2);
                 SDL_BindGPUComputePipeline(pass,
                                            (phase == 0U && cluster_cull_groups_pipeline_ != nullptr)
                                                ? cluster_cull_groups_pipeline_
@@ -6664,7 +6691,7 @@ private:
                     u.plane_info[2] = job.vis2_index_base;
                 }
                 u.counts[2] = phase;
-                SDL_PushGPUComputeUniformData(commands, 0, &u,
+                SDL_PushGPUComputeUniformData(phase_cmd, 0, &u,
                                               static_cast<std::uint32_t>(sizeof(u)));
                 std::uint32_t groups_x = 1U;
                 if (phase == 0U) {
@@ -6674,9 +6701,16 @@ private:
                 }
                 SDL_DispatchGPUCompute(pass, groups_x, 1, 1);
                 SDL_EndGPUComputePass(pass);
+                if (trace) {
+                    SDL_SubmitGPUCommandBuffer(phase_cmd);
+                    SDL_WaitForGPUIdle(device_);
+                    const std::string label = "phase" + std::to_string(phase);
+                    trace_d3d12_cluster_device(label.c_str());
+                }
             }
         }
-        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+        SDL_GPUCommandBuffer* copy_cmd = trace ? SDL_AcquireGPUCommandBuffer(device_) : commands;
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(copy_cmd);
         if (scratch_bytes > 0U) {
             const SDL_GPUBufferLocation src{.buffer = cluster_scratch_.buffer, .offset = 0};
             const SDL_GPUBufferLocation dst{.buffer = cluster_args_.buffer, .offset = 0};
@@ -6690,6 +6724,11 @@ private:
                 static_cast<std::uint32_t>(cluster_out_indices_ * sizeof(std::uint32_t)), true);
         }
         SDL_EndGPUCopyPass(copy);
+        if (trace) {
+            SDL_SubmitGPUCommandBuffer(copy_cmd);
+            SDL_WaitForGPUIdle(device_);
+            trace_d3d12_cluster_device("copy");
+        }
         cluster_cull_ready_ = true;
         return {};
     }
