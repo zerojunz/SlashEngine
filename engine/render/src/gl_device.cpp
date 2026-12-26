@@ -2020,21 +2020,27 @@ public:
             return checked.error();
         }
         const Bounds bounds = resolve_cluster_mesh_bounds(desc);
+        const std::array<float, 3> zero{};
+        const bool has_base_bounds =
+            !desc.vertices.empty() || desc.low != zero || desc.high != zero;
         GlClusterMesh mesh{
             .vertices = 0,
             .indices = {desc.indices.begin(), desc.indices.end()},
             .groups = pack_cluster_groups(desc.groups),
             .clusters = pack_cluster_descs(desc.clusters),
+            .feedback = std::vector<std::uint32_t>(desc.groups.size(), 0U),
             .group_count = static_cast<std::uint32_t>(desc.groups.size()),
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
             .bounds = bounds,
+            .base_bounds = bounds,
+            .has_base_bounds = has_base_bounds,
             .max_extent = cluster_mesh_max_extent(desc),
         };
         make_current();
         gl_.gen_buffers(1, &mesh.vertices);
         gl_.bind_buffer(gl::kArrayBuffer, mesh.vertices);
         gl_.buffer_data(gl::kArrayBuffer, static_cast<GLsizeiptr>(desc.vertices.size_bytes()),
-                        desc.vertices.data(), gl::kStaticDraw);
+                        desc.vertices.empty() ? nullptr : desc.vertices.data(), gl::kStaticDraw);
         gl_.bind_buffer(gl::kArrayBuffer, 0);
         if (auto checked = check_errors("creating a cluster mesh"); !checked) {
             gl_.delete_buffers(1, &mesh.vertices);
@@ -2043,6 +2049,65 @@ public:
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_[id] = std::move(mesh);
         return id;
+    }
+
+    Result<void> update_cluster_mesh_pages(ClusterMeshId mesh,
+                                           const ClusterMeshPageUpdate& update) override {
+        if (in_frame_) {
+            return frame_in_progress("update_cluster_mesh_pages");
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return unknown_cluster_mesh(mesh);
+        }
+        GlClusterMesh& data = it->second;
+        if (auto checked = validate_cluster_mesh_page_update(data.group_count, data.cluster_count,
+                                                             data.clusters, update);
+            !checked) {
+            return checked;
+        }
+        make_current();
+        GLuint next_vertices = 0;
+        gl_.gen_buffers(1, &next_vertices);
+        gl_.bind_buffer(gl::kArrayBuffer, next_vertices);
+        gl_.buffer_data(gl::kArrayBuffer, static_cast<GLsizeiptr>(update.vertices.size_bytes()),
+                        update.vertices.empty() ? nullptr : update.vertices.data(),
+                        gl::kStreamDraw);
+        gl_.bind_buffer(gl::kArrayBuffer, 0);
+        if (auto checked = check_errors("updating a cluster mesh's pages"); !checked) {
+            gl_.delete_buffers(1, &next_vertices);
+            return checked;
+        }
+        std::vector<std::uint32_t> next_indices(update.indices.begin(), update.indices.end());
+        gl_.delete_buffers(1, &data.vertices);
+        data.vertices = next_vertices;
+        data.indices = std::move(next_indices);
+        apply_cluster_mesh_page_update(data.groups, data.clusters, update);
+        data.feedback.assign(data.group_count, 0U);
+        if (update.vertices.empty()) {
+            data.bounds = data.base_bounds;
+        } else {
+            Bounds bounds = mesh_bounds(update.vertices);
+            if (data.has_base_bounds) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    bounds.low.at(i) = std::min(bounds.low.at(i), data.base_bounds.low.at(i));
+                    bounds.high.at(i) = std::max(bounds.high.at(i), data.base_bounds.high.at(i));
+                }
+            }
+            data.bounds = bounds;
+        }
+        return {};
+    }
+
+    Result<std::vector<std::uint32_t>> read_cluster_feedback(ClusterMeshId mesh) override {
+        if (in_frame_) {
+            return frame_in_progress("read_cluster_feedback");
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return unknown_cluster_mesh(mesh);
+        }
+        return it->second.feedback;
     }
 
     void destroy_cluster_mesh(ClusterMeshId mesh) override {
@@ -2115,6 +2180,16 @@ public:
                                        0U, want_cut, max_extent, effective);
         const ClusterCullOutput culled =
             cull_clusters(data.groups, data.clusters, data.indices, uniforms);
+        if (!frame_.scene->capture) {
+            std::vector<std::uint32_t>& dst = it->second.feedback;
+            if (cluster_feedback_seen_.try_emplace(mesh, true).second) {
+                dst.assign(it->second.group_count, 0U);
+            }
+            const std::size_t n = std::min(dst.size(), culled.group_feedback.size());
+            for (std::size_t g = 0; g < n; ++g) {
+                dst[g] = merge_cluster_feedback(dst[g], culled.group_feedback[g]);
+            }
+        }
 
         const bool any_culled = culled.clusters_culled > 0U;
         const bool has_vis = culled.vis_args[0] > 0U;
@@ -2398,6 +2473,7 @@ public:
             }
         }
         in_frame_ = true;
+        cluster_feedback_seen_.clear();
         frame_ = frame;
         if (frame_.scene) {
             frame_.scene->method = RenderMethod::Compatibility;
@@ -2940,9 +3016,12 @@ private:
         std::vector<std::uint32_t> indices;
         std::vector<std::uint32_t> groups;
         std::vector<std::uint32_t> clusters;
+        std::vector<std::uint32_t> feedback;
         std::uint32_t group_count = 0;
         std::uint32_t cluster_count = 0;
         Bounds bounds;
+        Bounds base_bounds;
+        bool has_base_bounds = false;
         double max_extent = 0.0;
     };
 
@@ -5270,6 +5349,7 @@ private:
     std::uint32_t next_mesh_ = 1;
     std::vector<GlMesh> pending_meshes_;
     std::unordered_map<ClusterMeshId, GlClusterMesh> cluster_meshes_;
+    std::unordered_map<ClusterMeshId, bool> cluster_feedback_seen_;
     std::uint32_t next_cluster_mesh_ = 1;
     std::vector<GLuint> pending_cluster_meshes_;
     std::vector<GlClusterBatch> frame_cluster_batches_;

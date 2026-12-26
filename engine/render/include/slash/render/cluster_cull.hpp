@@ -118,6 +118,24 @@ make_cluster_fixed_params(const std::array<float, 3>& camera, float projection, 
                           float near_plane, float threshold, float scale, double max_extent,
                           std::span<const std::array<float, 4>> planes = {}) noexcept;
 
+inline constexpr std::uint32_t kClusterFeedbackUsed = 1U << 0U;
+inline constexpr std::uint32_t kClusterFeedbackWanted = 1U << 1U;
+inline constexpr std::uint32_t kClusterFeedbackPriorityShift = 2U;
+inline constexpr std::uint32_t kClusterFeedbackMaxPriority = 0x3FFFFFFFU;
+
+[[nodiscard]] constexpr std::uint32_t merge_cluster_feedback(std::uint32_t a,
+                                                             std::uint32_t b) noexcept {
+    const std::uint32_t flags = (a | b) & (kClusterFeedbackUsed | kClusterFeedbackWanted);
+    const std::uint32_t pa = a >> kClusterFeedbackPriorityShift;
+    const std::uint32_t pb = b >> kClusterFeedbackPriorityShift;
+    return flags | ((pa > pb ? pa : pb) << kClusterFeedbackPriorityShift);
+}
+
+[[nodiscard]] std::uint32_t cluster_group_feedback(const std::array<float, 3>& center, float radius,
+                                                   float error, bool resident,
+                                                   const std::array<float, 3>& camera,
+                                                   const ClusterFixedParams& params) noexcept;
+
 [[nodiscard]] bool cluster_group_fine(const std::array<float, 3>& center, float radius, float error,
                                       const std::array<float, 3>& camera,
                                       const ClusterFixedParams& params) noexcept;

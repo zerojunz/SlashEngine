@@ -62,7 +62,7 @@ static_assert(sizeof(ClusterCullUniforms) == 496);
 
 [[nodiscard]] constexpr std::uint32_t cluster_scratch_words(std::uint32_t group_count,
                                                             std::uint32_t cluster_count) noexcept {
-    return (3U * kClusterArgsWords) + group_count + (5U * cluster_count);
+    return (3U * kClusterArgsWords) + (2U * group_count) + (5U * cluster_count);
 }
 
 [[nodiscard]] constexpr std::uint32_t cluster_cut_args_at(std::uint32_t scratch_base) noexcept {
@@ -81,9 +81,14 @@ static_assert(sizeof(ClusterCullUniforms) == 496);
     return scratch_base + (3U * kClusterArgsWords);
 }
 
+[[nodiscard]] constexpr std::uint32_t
+cluster_group_feedback_at(std::uint32_t scratch_base, std::uint32_t group_count) noexcept {
+    return cluster_group_fine_at(scratch_base) + group_count;
+}
+
 [[nodiscard]] constexpr std::uint32_t cluster_cut_counts_at(std::uint32_t scratch_base,
                                                             std::uint32_t group_count) noexcept {
-    return cluster_group_fine_at(scratch_base) + group_count;
+    return cluster_group_feedback_at(scratch_base, group_count) + group_count;
 }
 
 [[nodiscard]] constexpr std::uint32_t cluster_vis_counts_at(std::uint32_t scratch_base,
@@ -111,6 +116,13 @@ static_assert(sizeof(ClusterCullUniforms) == 496);
 }
 
 [[nodiscard]] Result<void> validate_cluster_mesh_desc(const ClusterMeshDesc& desc);
+[[nodiscard]] Result<void>
+validate_cluster_mesh_page_update(std::uint32_t group_count, std::uint32_t cluster_count,
+                                  std::span<const std::uint32_t> clusters,
+                                  const ClusterMeshPageUpdate& update);
+void apply_cluster_mesh_page_update(std::span<std::uint32_t> groups,
+                                    std::span<std::uint32_t> clusters,
+                                    const ClusterMeshPageUpdate& update) noexcept;
 [[nodiscard]] Result<void> check_cluster_draw_view(const ClusterDrawView& view);
 [[nodiscard]] Error unknown_cluster_mesh(ClusterMeshId mesh);
 
@@ -137,6 +149,7 @@ void set_cluster_cull_hzb(ClusterCullUniforms& uniforms, std::uint32_t mode, con
 struct ClusterCullOutput {
     std::vector<std::uint32_t> scratch;
     std::vector<std::uint32_t> out_indices;
+    std::vector<std::uint32_t> group_feedback;
     std::array<std::uint32_t, kClusterArgsWords> cut_args{};
     std::array<std::uint32_t, kClusterArgsWords> vis_args{};
     std::array<std::uint32_t, kClusterArgsWords> vis2_args{};

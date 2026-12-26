@@ -480,20 +480,28 @@ json::Value virtual_geometry_schema() {
     pool["minimum"] = 0;
     pool["default"] = 0;
     pool["description"] =
-        "Kilobytes of virtualized surfaces' cluster pages kept loaded, per surface: their "
-        "clusters' triangles load as the camera's cuts need them and the least recently used are "
-        "dropped for room. 0 keeps every page loaded.";
+        "Kilobytes of virtualized surfaces' cluster pages kept loaded in the shared global pool: "
+        "their clusters' triangles load as the camera's cuts need them and the least recently used "
+        "are dropped for room. 0 keeps every page loaded.";
     json::Value loads;
     loads["type"] = "integer";
     loads["minimum"] = 1;
     loads["default"] = 32;
-    loads["description"] = "How many cluster pages a surface loads at most in a frame.";
+    loads["description"] =
+        "How many cluster pages are loaded at most in a frame across all virtualized surfaces.";
+    json::Value async_reads;
+    async_reads["type"] = "boolean";
+    async_reads["default"] = false;
+    async_reads["description"] =
+        "Read and decode cluster pages and read back GPU feedback asynchronously during "
+        "interactive frames. Headless captures force synchronous reads for determinism.";
     json::Value out;
     out["type"] = "object";
     out["additionalProperties"] = false;
     out["description"] = "Virtualized geometry's cluster streaming.";
     out["properties"]["streaming_pool_kb"] = std::move(pool);
     out["properties"]["max_page_loads_per_frame"] = std::move(loads);
+    out["properties"]["async_reads"] = std::move(async_reads);
     return out;
 }
 
@@ -1240,6 +1248,10 @@ std::vector<json::ValidationError> validate_project(const json::Value& given) {
                 errors.push_back(
                     {"/rendering/virtual_geometry/max_page_loads_per_frame",
                      "expected an integer from 1 to " + std::to_string(kMaxPageLoads)});
+            }
+            if (const json::Value* async_reads = virtual_geometry->find("async_reads");
+                async_reads != nullptr && !async_reads->is_bool()) {
+                errors.push_back({"/rendering/virtual_geometry/async_reads", "expected a boolean"});
             }
         }
     }

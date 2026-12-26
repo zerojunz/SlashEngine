@@ -126,6 +126,7 @@ struct CanvasOptions {
     std::optional<scene3d::CameraView> view3d{};     // NOLINT(readability-redundant-member-init)
     std::optional<world::Affine2D> view2d{};         // NOLINT(readability-redundant-member-init)
     bool cull_clusters = true;
+    bool sync_cluster_streaming = false;
     const world::World* overlay = nullptr;
     FrameContents* contents = nullptr;
     bool generate = false;

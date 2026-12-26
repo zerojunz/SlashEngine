@@ -1133,6 +1133,15 @@ Result<void> check_vertices(std::span<const Vertex3D> vertices) {
 
 }
 
+Result<void> check_mesh_vertices(std::span<const Vertex3D> vertices) {
+    if (vertices.size() > kMaxMeshVertices) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a mesh has at most " + std::to_string(kMaxMeshVertices) +
+                              " vertices, not " + std::to_string(vertices.size()));
+    }
+    return check_vertices(vertices);
+}
+
 Result<void> check_mesh(std::span<const Vertex3D> vertices, std::span<const std::uint32_t> indices,
                         std::span<const std::span<const std::uint32_t>> lods,
                         std::span<const float> lod_distances) {
