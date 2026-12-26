@@ -381,7 +381,7 @@ TEST_CASE("the GPU device runs SSAO as a frame graph whose textures the pool kee
         const detail::SsaoPlan plan = detail::ssao_plan(corner.ssao.settings, 64, 64);
         draw_corner(*gpu, corner);
         const render::Stats stats = gpu->stats();
-        CHECK(stats.graph_passes == plan.steps.size() + 1);
+        CHECK(stats.graph_passes == plan.steps.size() + 3);
         CHECK(stats.graph_culled == 0);
         CHECK(stats.transient_bytes > 0);
         CHECK(stats.transient_allocated_bytes <= stats.transient_bytes);

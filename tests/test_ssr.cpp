@@ -391,11 +391,14 @@ TEST_CASE("the GPU device runs SSR as a frame graph whose textures the pool keep
         const detail::SsrPlan plan = detail::ssr_plan(ssr.settings, 64, 64);
         draw_mirror(*gpu, {.ssr = ssr});
         const render::Stats stats = gpu->stats();
-        CHECK(stats.graph_passes == plan.steps.size() + 1);
+        CHECK(stats.graph_passes == plan.steps.size() + 6);
         CHECK(stats.graph_culled == 0);
         CHECK(stats.transient_bytes > 0);
         CHECK(stats.transient_allocated_bytes <= stats.transient_bytes);
         draw_mirror(*gpu, {.ssr = ssr});
         CHECK(gpu->stats().transient_allocated_bytes == stats.transient_allocated_bytes);
+        draw_mirror(*gpu, {.ssr = ssr, .frames = 2});
+        CHECK(gpu->stats().graph_passes == plan.steps.size() + 4);
+        CHECK(gpu->stats().transient_allocated_bytes < gpu->stats().transient_bytes);
     }
 }

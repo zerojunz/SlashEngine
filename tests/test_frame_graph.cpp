@@ -1,8 +1,16 @@
 
 #include "../engine/render/src/frame_graph.hpp"
+#include "devices.hpp"
+
+#include "slash/render/device.hpp"
+#include "slash/render/image.hpp"
+#include "slash/render/mesh.hpp"
+#include "slash/shader_compiler/shader_compiler.hpp"
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -297,4 +305,285 @@ TEST_CASE("execute_if aliases transient resources across distinct phase callback
     }
     CHECK(ran == std::vector<std::string>{"post_opaque", "post_transparent", "post_upscale_a",
                                           "post_upscale_b"});
+}
+
+TEST_CASE(
+    "depth shape keys never alias color shapes and alias only when lifetimes do not overlap") {
+    constexpr std::uint64_t kColorFormat = 40U;
+    constexpr std::uint64_t kDepthFormat = 55U;
+    constexpr std::uint64_t kW = 64U;
+    constexpr std::uint64_t kH = 32U;
+    const GraphShape color_same_fmt{.key = (kDepthFormat << 48U) | (kW << 24U) | kH,
+                                    .bytes = kW * kH * 4U};
+    const GraphShape storage_color{.key = (std::uint64_t{1U} << 56U) | (kColorFormat << 48U) |
+                                          (kW << 24U) | kH,
+                                   .bytes = kW * kH * 4U};
+    const GraphShape depth{.key = (std::uint64_t{1U} << 57U) | (kDepthFormat << 48U) | (kW << 24U) |
+                                  kH,
+                           .bytes = kW * kH * 4U};
+    CHECK(depth != color_same_fmt);
+    CHECK(depth != storage_color);
+
+    SUBCASE("non-overlapping depth shapes share one slot and never share with color") {
+        FrameGraph graph;
+        const auto target = graph.import("target");
+        const auto color = graph.transient("color", color_same_fmt);
+        const auto prepass_depth = graph.transient("prepass_depth", depth);
+        const auto scene_depth = graph.transient("scene_depth", depth);
+        graph.add_pass({.name = "prepass",
+                        .kind = GraphPassKind::Render,
+                        .reads = {},
+                        .writes = {prepass_depth}});
+        graph.add_pass({.name = "ssao",
+                        .kind = GraphPassKind::Render,
+                        .reads = {prepass_depth},
+                        .writes = {color}});
+        graph.add_pass({.name = "main",
+                        .kind = GraphPassKind::Render,
+                        .reads = {color},
+                        .writes = {scene_depth, target}});
+        const auto compiled = graph.compile();
+        REQUIRE(compiled.ok());
+        CHECK(compiled.value().slots[prepass_depth] == compiled.value().slots[scene_depth]);
+        CHECK(compiled.value().slots[prepass_depth] != compiled.value().slots[color]);
+        CHECK(compiled.value().allocations.size() == 2);
+        CHECK(compiled.value().allocated_bytes == depth.bytes + color_same_fmt.bytes);
+    }
+
+    SUBCASE("overlapping depth shapes get two distinct slots") {
+        FrameGraph graph;
+        const auto target = graph.import("target");
+        const auto prepass_depth = graph.transient("prepass_depth", depth);
+        const auto scene_depth = graph.transient("scene_depth", depth);
+        graph.add_pass({.name = "prepass",
+                        .kind = GraphPassKind::Render,
+                        .reads = {},
+                        .writes = {prepass_depth}});
+        graph.add_pass(
+            {.name = "main", .kind = GraphPassKind::Render, .reads = {}, .writes = {scene_depth}});
+        graph.add_pass({.name = "taa",
+                        .kind = GraphPassKind::Render,
+                        .reads = {prepass_depth, scene_depth},
+                        .writes = {target}});
+        const auto compiled = graph.compile();
+        REQUIRE(compiled.ok());
+        CHECK(compiled.value().slots[prepass_depth] != compiled.value().slots[scene_depth]);
+        CHECK(compiled.value().allocations.size() == 2);
+        CHECK(compiled.value().allocated_bytes == 2 * depth.bytes);
+    }
+}
+
+TEST_CASE("consecutive compute passes writing the same imported resource stay in distinct groups") {
+    FrameGraph graph;
+    const auto dilated_depth = graph.transient("dilated_depth", kHalf);
+    const auto dilated_motion = graph.transient("dilated_motion", kHalf);
+    const auto reconstructed = graph.import("fsr_reconstructed");
+    const auto output = graph.import("output");
+    graph.add_pass({.name = "dilate",
+                    .kind = GraphPassKind::Render,
+                    .reads = {},
+                    .writes = {dilated_depth, dilated_motion}});
+    graph.add_pass({.name = "reconstruct_clear",
+                    .kind = GraphPassKind::Compute,
+                    .reads = {dilated_depth, dilated_motion},
+                    .writes = {reconstructed}});
+    graph.add_pass({.name = "reconstruct_scatter",
+                    .kind = GraphPassKind::Compute,
+                    .reads = {dilated_depth, dilated_motion},
+                    .writes = {reconstructed}});
+    graph.add_pass({.name = "depth_clip",
+                    .kind = GraphPassKind::Render,
+                    .reads = {reconstructed, dilated_depth},
+                    .writes = {output}});
+    const auto compiled = graph.compile();
+    REQUIRE(compiled.ok());
+    REQUIRE(compiled.value().passes.size() == 4);
+    CHECK(compiled.value().passes[1].group != compiled.value().passes[2].group);
+    CHECK(compiled.value().passes[2].group == compiled.value().passes[1].group + 1);
+    CHECK(compiled.value().groups == 4);
+}
+
+TEST_CASE("unified frame graph aliases depth without TAA and keeps two slots with TAA") {
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr) {
+        return;
+    }
+    const auto software = slash::render::create_software_device();
+    const slash::render::Mat4 kIdentity{1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F,
+                                        0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F};
+    const auto make_translation = [kIdentity](float x, float y, float z) {
+        slash::render::Mat4 m = kIdentity;
+        m[12] = x;
+        m[13] = y;
+        m[14] = z;
+        return m;
+    };
+    const auto run_scene = [&](slash::render::RenderDevice& dev, bool with_taa, int frames) {
+        const std::vector<slash::render::Vertex3D> verts{
+            {.position = {-0.5F, -0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 0.0F}},
+            {.position = {0.5F, -0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 0.0F}},
+            {.position = {0.5F, 0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 1.0F}},
+            {.position = {-0.5F, 0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 1.0F}},
+        };
+        const std::vector<std::uint32_t> indices{0, 1, 2, 0, 2, 3};
+        const auto mesh = dev.create_mesh(verts, indices);
+        REQUIRE(mesh.ok());
+        const auto target =
+            dev.create_texture({.width = 64, .height = 64, .render_target = true}, {});
+        REQUIRE(target.ok());
+        slash::render::Scene3D scene;
+        scene.method = slash::render::RenderMethod::ForwardPlus;
+        scene.ssao.enabled = true;
+        scene.use_taa = with_taa;
+        scene.projection = slash::render::orthogonal(1.0F, 1.0F, 0.1F, 10.0F);
+        scene.camera = kIdentity;
+        scene.lights.push_back(slash::render::Light3D{.type = slash::render::LightType::Directional,
+                                                      .color = {1.0F, 1.0F, 1.0F},
+                                                      .energy = 1.0F,
+                                                      .direction = {0.0F, 0.0F, -1.0F}});
+        slash::render::Material3D mat;
+        mat.albedo = {0.8F, 0.3F, 0.2F, 1.0F};
+        for (int f = 0; f < frames; ++f) {
+            REQUIRE(dev.begin_frame({.target = target.value(),
+                                     .clear = {0.05F, 0.05F, 0.1F, 1.0F},
+                                     .scene = scene})
+                        .ok());
+            REQUIRE(dev.draw_mesh(mesh.value(), make_translation(0.0F, 0.0F, -2.0F), mat).ok());
+            REQUIRE(dev.end_frame().ok());
+        }
+        const slash::render::Stats stats = dev.stats();
+        const auto img = dev.read_texture(target.value());
+        REQUIRE(img.ok());
+        dev.destroy_texture(target.value());
+        dev.destroy_mesh(mesh.value());
+        return std::pair{img.value(), stats};
+    };
+
+    const auto [gpu_no_taa, gpu_no_taa_stats] = run_scene(*gpu, false, 2);
+    const auto [sw_no_taa, sw_no_taa_stats] = run_scene(*software, false, 2);
+    CHECK(gpu_no_taa_stats.transient_allocated_bytes < gpu_no_taa_stats.transient_bytes);
+    CHECK(gpu_no_taa_stats.graph_passes == sw_no_taa_stats.graph_passes);
+    int max_diff_no_taa = 0;
+    for (std::size_t i = 0; i < gpu_no_taa.pixels.size(); ++i) {
+        max_diff_no_taa =
+            std::max(max_diff_no_taa, std::abs(static_cast<int>(gpu_no_taa.pixels[i]) -
+                                               static_cast<int>(sw_no_taa.pixels[i])));
+    }
+    CHECK(max_diff_no_taa <= 6);
+
+    const auto [gpu_taa, gpu_taa_stats] = run_scene(*gpu, true, 3);
+    const auto [sw_taa, sw_taa_stats] = run_scene(*software, true, 3);
+    CHECK(gpu_taa_stats.graph_passes == sw_taa_stats.graph_passes);
+    CHECK(gpu_taa_stats.transient_bytes == gpu_no_taa_stats.transient_bytes);
+    CHECK(gpu_taa_stats.transient_allocated_bytes >=
+          gpu_no_taa_stats.transient_allocated_bytes + (64U * 64U * 4U));
+    int max_diff_taa = 0;
+    for (std::size_t i = 0; i < gpu_taa.pixels.size(); ++i) {
+        max_diff_taa = std::max(max_diff_taa, std::abs(static_cast<int>(gpu_taa.pixels[i]) -
+                                                       static_cast<int>(sw_taa.pixels[i])));
+    }
+    CHECK(max_diff_taa <= 8);
+}
+
+TEST_CASE("combined Forward+ frame runs in one unified graph with culling, aliasing, and parity") {
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr) {
+        return;
+    }
+    const auto software = slash::render::create_software_device();
+    const slash::render::Mat4 kIdentity{1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F,
+                                        0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F};
+    const slash::render::CompiledShader dead_fx_compiled = [&]() {
+        const auto compiled = slash::shader_compiler::compile(slash::render::ShaderSource{
+            .path = "shaders/rg_dead_fx.hlsl",
+            .code = "void fragment() { COLOR = float4(1.0, 0.0, 1.0, 1.0); }\n",
+            .type = slash::render::ShaderType::Compositor});
+        REQUIRE(compiled.ok());
+        return compiled.value();
+    }();
+    const auto run_combined = [&](slash::render::RenderDevice& dev, bool use_fsr3) {
+        const std::vector<slash::render::Vertex3D> verts{
+            {.position = {-0.6F, -0.6F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 0.0F}},
+            {.position = {0.6F, -0.6F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 0.0F}},
+            {.position = {0.6F, 0.6F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 1.0F}},
+            {.position = {-0.6F, 0.6F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 1.0F}},
+        };
+        const std::vector<std::uint32_t> indices{0, 1, 2, 0, 2, 3};
+        const auto mesh = dev.create_mesh(verts, indices);
+        REQUIRE(mesh.ok());
+        const auto dead_shader = dev.create_shader(dead_fx_compiled);
+        REQUIRE(dead_shader.ok());
+        const auto target =
+            dev.create_texture({.width = 64, .height = 64, .render_target = true}, {});
+        REQUIRE(target.ok());
+        slash::render::Scene3D scene;
+        scene.method = slash::render::RenderMethod::ForwardPlus;
+        scene.projection = slash::render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+        scene.camera =
+            slash::render::look_at({0.0F, 0.0F, 2.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.ssao.enabled = true;
+        scene.ssr.enabled = true;
+        scene.subsurface.quality = slash::render::SubsurfaceQuality::High;
+        scene.mesh_blend.quality = slash::render::MeshBlendQuality::Medium;
+        scene.fsr2 = slash::render::Fsr2Scaling{.scale = 0.5F, .sharpness = 0.2F, .fsr3 = use_fsr3};
+        scene.post.glow = true;
+        scene.post.auto_exposure = true;
+        scene.post.dof_far = true;
+        scene.post.dof_far_distance = 4.0F;
+        scene.post.dof_far_transition = 2.0F;
+        slash::render::CompositorTextureDesc unused_tex;
+        unused_tex.name = "dead_out";
+        unused_tex.format = slash::render::CompositorTextureFormat::Rgba16f;
+        scene.effect_textures.push_back(unused_tex);
+        scene.effects.push_back({.shader = dead_shader.value(),
+                                 .callback = slash::render::EffectCallback::PostOpaque,
+                                 .outputs = {0, -2, -2, -2},
+                                 .output_count = 1});
+        scene.lights.push_back(slash::render::Light3D{.type = slash::render::LightType::Directional,
+                                                      .color = {1.0F, 1.0F, 1.0F},
+                                                      .energy = 1.0F,
+                                                      .direction = {0.0F, 0.0F, -1.0F}});
+        slash::render::Material3D mat;
+        mat.albedo = {0.7F, 0.4F, 0.2F, 1.0F};
+        mat.subsurface = 0.5F;
+        mat.mesh_blend = {.enabled = true, .id = 1, .size = 0.2F};
+        for (int f = 0; f < 2; ++f) {
+            REQUIRE(dev.begin_frame({.target = target.value(),
+                                     .clear = {0.05F, 0.05F, 0.1F, 1.0F},
+                                     .scene = scene})
+                        .ok());
+            REQUIRE(dev.draw_mesh(mesh.value(), kIdentity, mat).ok());
+            REQUIRE(dev.end_frame().ok());
+        }
+        const slash::render::Stats stats = dev.stats();
+        const auto img = dev.read_texture(target.value());
+        REQUIRE(img.ok());
+        dev.destroy_texture(target.value());
+        dev.destroy_shader(dead_shader.value());
+        dev.destroy_mesh(mesh.value());
+        return std::pair{img.value(), stats};
+    };
+
+    for (const bool use_fsr3 : {false, true}) {
+        CAPTURE(use_fsr3);
+        const auto [gpu_img, gpu_stats] = run_combined(*gpu, use_fsr3);
+        const auto [sw_img, sw_stats] = run_combined(*software, use_fsr3);
+        CHECK(gpu_stats.graph_culled >= 1);
+        CHECK(sw_stats.graph_culled >= 1);
+        CHECK(gpu_stats.transient_allocated_bytes < gpu_stats.transient_bytes);
+        CHECK(gpu_stats.graph_passes == sw_stats.graph_passes);
+        int differing = 0;
+        for (std::size_t i = 0; i < gpu_img.pixels.size(); i += 4) {
+            const int dr =
+                std::abs(static_cast<int>(gpu_img.pixels[i]) - static_cast<int>(sw_img.pixels[i]));
+            const int dg = std::abs(static_cast<int>(gpu_img.pixels[i + 1]) -
+                                    static_cast<int>(sw_img.pixels[i + 1]));
+            const int db = std::abs(static_cast<int>(gpu_img.pixels[i + 2]) -
+                                    static_cast<int>(sw_img.pixels[i + 2]));
+            if (std::max({dr, dg, db}) > 24) {
+                ++differing;
+            }
+        }
+        CHECK(differing <= static_cast<int>(gpu_img.pixels.size() / 4 / 10));
+    }
 }

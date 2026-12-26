@@ -868,16 +868,16 @@ TEST_CASE("the GPU device runs the clustered renderer's post passes as a frame g
     }
     draw(*gpu, {}, kBright);
     render::Stats stats = gpu->stats();
-    CHECK(stats.graph_passes == 1);
+    CHECK(stats.graph_passes == 2);
     CHECK(stats.graph_culled == 0);
-    CHECK(stats.transient_bytes == 0);
+    CHECK(stats.transient_bytes > 0);
     const PostProcess post{
         .glow = true, .dof_far = true, .dof_far_distance = 3.0F, .dof_far_transition = 1.0F};
     const auto steps = render::detail::dof_plan(post, 32, 32).size();
     const auto levels = render::detail::forward_glow_plan(post, 32, 32).count;
     draw(*gpu, post, kBright);
     stats = gpu->stats();
-    CHECK(stats.graph_passes == steps + (levels * 2) + 1);
+    CHECK(stats.graph_passes == steps + (levels * 2) + 2);
     CHECK(stats.graph_groups == stats.graph_passes);
     CHECK(stats.transient_bytes > 0);
     CHECK(stats.transient_allocated_bytes < stats.transient_bytes);

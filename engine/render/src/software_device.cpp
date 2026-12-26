@@ -1534,12 +1534,20 @@ public:
             const detail::HdrImage world =
                 path_trace(*frame_.scene, frame_.target, target.width, target.height);
             forward_post(frame_.scene->post, world, target);
+            record_frame_graph(*frame_.scene, target.width, target.height, target.width,
+                               target.height, false, false, false, false, false);
         } else if (frame_.scene && frame_.scene->method == RenderMethod::ForwardPlus) {
             const Scene3D& scene = *frame_.scene;
             const bool fsr2 = detail::uses_fsr2(scene);
             const std::array<std::uint32_t, 2> size =
                 fsr2 ? detail::fsr2_render_size(scene, target.width, target.height)
                      : std::array{target.width, target.height};
+            const bool has_meshes = !mesh_draws_.empty() || !cluster_jobs_.empty();
+            const bool ssr_was_primed =
+                has_meshes && detail::uses_ssr(scene) &&
+                std::ranges::any_of(ssr_histories_, [&](const auto& pair) {
+                    return pair.first == frame_.target && pair.second.primed;
+                });
             if (detail::uses_effects(scene)) {
                 prepare_effects(scene, frame_.target, size[0], size[1], target.width,
                                 target.height);
@@ -1552,6 +1560,7 @@ public:
             blur_motion_.clear();
             Fsr2State* fsr2_state = nullptr;
             Fsr2Camera fsr2_camera;
+            bool fsr2_first_frame = false;
             if (fsr2) {
                 auto state = this->fsr2_state(
                     frame_.target, {size[0], size[1], target.width, target.height},
@@ -1562,6 +1571,7 @@ public:
                 fsr2_state = state.value();
                 const std::uint32_t phases = detail::fsr2_phase_count(size[0], target.width);
                 fsr2_state->clock.advance(phases);
+                fsr2_first_frame = fsr2_state->clock.frames == 0;
                 fsr2_camera = Fsr2Camera{.jitter = detail::camera_jitter(fsr2_state->clock.frames,
                                                                          phases, size[0], size[1]),
                                          .previous = fsr2_state->clock.frames == 0
@@ -1569,6 +1579,11 @@ public:
                                                          : fsr2_state->view_projection,
                                          .velocity = &velocity};
             }
+            const bool taa_was_primed =
+                has_meshes && detail::uses_taa(scene) &&
+                std::ranges::any_of(taa_histories_, [&](const auto& pair) {
+                    return pair.first == frame_.target && pair.second.primed;
+                });
             std::array<float, 2> sky_jitter = fsr2_camera.jitter;
             if (detail::uses_taa(scene) && (!mesh_draws_.empty() || !cluster_jobs_.empty())) {
                 sky_jitter = detail::taa_jitter(taa_history(frame_.target, size[0], size[1]).frames,
@@ -1617,13 +1632,17 @@ public:
             }
             forward_post(scene.post, world, target);
             run_tonemap_effects(scene, target);
+            record_frame_graph(scene, size[0], size[1], target.width, target.height, has_meshes,
+                               taa_was_primed, ssr_was_primed, fsr2_first_frame,
+                               !blur_motion_.empty());
         } else if (frame_.scene && detail::uses_effects(*frame_.scene)) {
             const Scene3D& scene = *frame_.scene;
+            const bool has_meshes = !mesh_draws_.empty() || !cluster_jobs_.empty();
             prepare_effects(scene, frame_.target, target.width, target.height, target.width,
                             target.height);
             Image world = target;
             const std::array<float, 2> sky_jitter{};
-            if (!mesh_draws_.empty() || !cluster_jobs_.empty()) {
+            if (has_meshes) {
                 (void)draw_meshes(scene, {.bytes = &world, .hdr = nullptr}, nullptr, &sky_jitter);
             } else {
                 forget(hzb_histories_, frame_.target);
@@ -1647,16 +1666,21 @@ public:
                 target = std::move(world);
             }
             run_tonemap_effects(scene, target);
+            record_frame_graph(scene, target.width, target.height, target.width, target.height,
+                               has_meshes, false, false, false, false);
         } else if (frame_.scene && detail::post_processes(frame_.scene->post)) {
             forget(compositor_histories_, frame_.target);
+            const bool has_meshes = !mesh_draws_.empty() || !cluster_jobs_.empty();
             Image world = target;
             draw_sky(*frame_.scene, {.bytes = &world, .hdr = nullptr});
-            if (!mesh_draws_.empty() || !cluster_jobs_.empty()) {
+            if (has_meshes) {
                 draw_meshes(*frame_.scene, {.bytes = &world, .hdr = nullptr});
             } else {
                 forget(hzb_histories_, frame_.target);
             }
             post_process(frame_.scene->post, world, target);
+            record_frame_graph(*frame_.scene, target.width, target.height, target.width,
+                               target.height, has_meshes, false, false, false, false);
         } else if (frame_.scene) {
             forget(compositor_histories_, frame_.target);
             draw_sky(*frame_.scene, {.bytes = &target, .hdr = nullptr});
@@ -3051,7 +3075,6 @@ private:
             return;
         }
         frame->compiled = std::move(compiled).value();
-        graph_report_.add(frame->graph.report(frame->compiled));
         frame->transient_slots.resize(frame->compiled.allocations.size());
         frame->transient_written.assign(tex_count, false);
         for (std::size_t s = 0; s < frame->compiled.allocations.size(); ++s) {
@@ -3069,6 +3092,956 @@ private:
             }
         }
         effects_frame_ = std::move(frame);
+    }
+
+    static detail::GraphShape sw_color_shape(std::uint8_t format, detail::PostSize size,
+                                             std::uint64_t texel_bytes, bool storage = false) {
+        return {.key = (static_cast<std::uint64_t>(storage ? 1U : 0U) << 56U) |
+                       (static_cast<std::uint64_t>(format) << 48U) |
+                       (static_cast<std::uint64_t>(size.width) << 24U) | size.height,
+                .bytes = std::uint64_t{size.width} * size.height * texel_bytes};
+    }
+
+    static detail::GraphShape sw_depth_shape(detail::PostSize size) {
+        return {.key = (std::uint64_t{1U} << 57U) | (std::uint64_t{200U} << 48U) |
+                       (static_cast<std::uint64_t>(size.width) << 24U) | size.height,
+                .bytes = std::uint64_t{size.width} * size.height * 4U};
+    }
+
+    static std::pair<std::uint8_t, std::uint64_t> sw_ssao_format(std::uint32_t texture) {
+        if (texture == detail::kSsaoFinal) {
+            return {1, 8};
+        }
+        switch (detail::ssao_format(texture)) {
+        case detail::SsaoFormat::R16F:
+            return {10, 2};
+        case detail::SsaoFormat::RG8:
+            return {11, 2};
+        case detail::SsaoFormat::R8:
+            return {12, 1};
+        case detail::SsaoFormat::R32F:
+            return {13, 4};
+        }
+        return {13, 4};
+    }
+
+    static std::pair<std::uint8_t, std::uint64_t> sw_ssr_format(std::uint32_t texture) {
+        switch (detail::ssr_format(texture)) {
+        case detail::SsrFormat::R32F:
+            return {13, 4};
+        case detail::SsrFormat::RGBA8:
+            return {2, 4};
+        case detail::SsrFormat::RGBA16F:
+            return {1, 8};
+        case detail::SsrFormat::RGBA32F:
+            return {14, 16};
+        case detail::SsrFormat::R8:
+            return {12, 1};
+        }
+        return {2, 4};
+    }
+
+    static std::uint8_t sw_compositor_format(CompositorTextureFormat format) {
+        switch (format) {
+        case CompositorTextureFormat::Rgba16f:
+            return 1;
+        case CompositorTextureFormat::Rgba8:
+            return 2;
+        case CompositorTextureFormat::R16f:
+            return 10;
+        case CompositorTextureFormat::R8:
+            return 12;
+        case CompositorTextureFormat::Rg16f:
+            return 15;
+        }
+        return 1;
+    }
+
+    bool is_compositor_compute(ShaderId shader) const {
+        const auto it = shaders_.find(shader);
+        return it != shaders_.end() && it->second->compositor_compute;
+    }
+
+    void record_frame_graph(const Scene3D& scene, std::uint32_t scene_w, std::uint32_t scene_h,
+                            std::uint32_t display_w, std::uint32_t display_h, bool has_meshes,
+                            bool taa_primed, bool ssr_primed, bool fsr_first_frame,
+                            bool has_blur_motion) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        constexpr GraphResource kNoRes = std::numeric_limits<GraphResource>::max();
+        constexpr std::uint8_t kFmtHdr = 1;
+        constexpr std::uint8_t kFmtRgba8 = 2;
+        constexpr std::uint8_t kFmtLuma = 13;
+        constexpr std::uint8_t kFmtNormal = 2;
+        constexpr std::uint8_t kFmtVel = 15;
+        constexpr std::uint8_t kFmtRg8 = 11;
+        constexpr std::uint8_t kFmtR16f = 10;
+        constexpr std::uint8_t kFmtR8 = 12;
+        const detail::PostSize render_size{.width = scene_w, .height = scene_h};
+        const detail::PostSize display_size{.width = display_w, .height = display_h};
+        const bool forward = scene.method == RenderMethod::ForwardPlus;
+        const bool path_traced = scene.path_trace.has_value();
+        const bool compat_effects = !forward && detail::uses_effects(scene);
+        const bool post = !forward && detail::post_processes(scene.post);
+        const bool fsr2 = forward && detail::uses_fsr2(scene);
+        const bool fsr3 = fsr2 && detail::uses_fsr3(scene);
+        const bool effects = detail::uses_effects(scene) && !path_traced;
+        const bool post_tonemap =
+            effects && !detail::effects_at(scene, EffectCallback::PostTonemap).empty();
+        const bool world = has_meshes || detail::sky_draws(scene) ||
+                           (forward && (detail::uses_dof(scene.post) || fsr2 ||
+                                        detail::uses_motion_blur(scene) || effects)) ||
+                           compat_effects || path_traced;
+        if (!world && !forward && !compat_effects && !post) {
+            return;
+        }
+
+        detail::FrameGraph graph;
+        const GraphResource frame_res = graph.import("frame");
+        const GraphResource screen_res = graph.import("screen");
+        const GraphResource forward_world_res =
+            forward
+                ? graph.transient("forward_world", sw_color_shape(kFmtHdr, display_size, 8, true))
+                : kNoRes;
+        const GraphResource fsr_color_res =
+            fsr2 ? graph.transient("fsr_color", sw_color_shape(kFmtHdr, render_size, 8, true))
+                 : kNoRes;
+        const GraphResource post_world_res =
+            (!forward && (post || compat_effects))
+                ? graph.transient("post_world", sw_color_shape(kFmtRgba8, display_size, 4))
+                : kNoRes;
+        const GraphResource ldr_res =
+            post_tonemap ? graph.transient("ldr", sw_color_shape(kFmtRgba8, display_size, 4))
+                         : kNoRes;
+        const GraphResource depth_res =
+            world ? graph.transient("scene_depth", sw_depth_shape(render_size)) : kNoRes;
+        const GraphResource scene_world_res =
+            forward ? (fsr2 ? fsr_color_res : forward_world_res)
+                    : ((post || compat_effects) ? post_world_res : frame_res);
+        const GraphResource upscale_world_res =
+            forward ? forward_world_res : ((post || compat_effects) ? post_world_res : frame_res);
+
+        std::vector<GraphResource> effect_tex(scene.effect_textures.size(), kNoRes);
+        std::vector<bool> effect_written(scene.effect_textures.size(), false);
+        std::vector<bool> effect_storage(scene.effect_textures.size(), false);
+        if (effects) {
+            for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
+                if (step.kind == detail::EffectStep::Kind::MeshPass) {
+                    continue;
+                }
+                const CompositorEffect3D& fx = scene.effects[step.index];
+                if (!is_compositor_compute(fx.shader)) {
+                    continue;
+                }
+                for (std::uint32_t o = 0; o < fx.output_count; ++o) {
+                    const std::int32_t out = fx.outputs.at(o);
+                    if (out >= 0) {
+                        const auto idx = static_cast<std::size_t>(out);
+                        const CompositorTextureDesc& desc = scene.effect_textures.at(idx);
+                        if (!desc.history && desc.format == CompositorTextureFormat::Rgba16f) {
+                            effect_storage[idx] = true;
+                        }
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < scene.effect_textures.size(); ++i) {
+                const CompositorTextureDesc& desc = scene.effect_textures[i];
+                const std::array<std::uint32_t, 2> sz =
+                    detail::compositor_texture_size(desc, scene_w, scene_h, display_w, display_h);
+                if (desc.history) {
+                    effect_tex[i] = graph.import(desc.name);
+                } else {
+                    effect_tex[i] = graph.transient(
+                        desc.name, sw_color_shape(sw_compositor_format(desc.format), {sz[0], sz[1]},
+                                                  detail::compositor_format_bytes(desc.format),
+                                                  effect_storage[i]));
+                }
+            }
+        }
+        const auto add_fx_point = [&](EffectCallback point, GraphResource scr, GraphResource dep,
+                                      GraphResource norm, bool has_norm) {
+            if (!effects) {
+                return;
+            }
+            const bool has_depth = detail::effect_point_has_depth(point);
+            const std::uint32_t sw =
+                point == EffectCallback::PostUpscale || point == EffectCallback::PostTonemap
+                    ? display_w
+                    : scene_w;
+            const std::uint32_t sh =
+                point == EffectCallback::PostUpscale || point == EffectCallback::PostTonemap
+                    ? display_h
+                    : scene_h;
+            const std::uint8_t sfmt =
+                point == EffectCallback::PostTonemap ? kFmtRgba8 : (forward ? kFmtHdr : kFmtRgba8);
+            const std::uint64_t sbytes = sfmt == kFmtHdr ? 8 : 4;
+            for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
+                if (step.callback != point) {
+                    continue;
+                }
+                if (step.kind == detail::EffectStep::Kind::MeshPass) {
+                    const MeshPass3D& mp = scene.mesh_passes[step.index];
+                    detail::GraphPassDesc pass;
+                    pass.name = "mesh_pass_" + std::to_string(step.index);
+                    pass.kind = GraphPassKind::Render;
+                    pass.side_effects = mp.depth_write;
+                    if (has_depth && (mp.depth_test || mp.depth_write) && dep != kNoRes) {
+                        pass.reads.push_back(dep);
+                        if (mp.depth_write) {
+                            pass.writes.push_back(dep);
+                        }
+                    }
+                    if (mp.output == kCompositorOutputScreen) {
+                        if (!mp.clear_output) {
+                            pass.reads.push_back(scr);
+                        }
+                        pass.writes.push_back(scr);
+                    } else {
+                        const auto idx = static_cast<std::size_t>(mp.output);
+                        const CompositorTextureDesc& desc = scene.effect_textures.at(idx);
+                        if (!desc.history && !mp.clear_output && effect_written[idx]) {
+                            pass.reads.push_back(effect_tex[idx]);
+                        }
+                        pass.writes.push_back(effect_tex[idx]);
+                        effect_written[idx] = true;
+                    }
+                    graph.add_pass(std::move(pass));
+                    continue;
+                }
+                const CompositorEffect3D& fx = scene.effects[step.index];
+                const bool compute = is_compositor_compute(fx.shader);
+                bool writes_screen = false;
+                for (std::uint32_t o = 0; o < fx.output_count; ++o) {
+                    if (fx.outputs.at(o) == kCompositorOutputScreen) {
+                        writes_screen = true;
+                        break;
+                    }
+                }
+                detail::GraphPassDesc pass;
+                pass.name = "compositor_" + std::to_string(step.index);
+                pass.kind = compute ? GraphPassKind::Compute : GraphPassKind::Render;
+                if (has_depth && dep != kNoRes) {
+                    pass.reads.push_back(dep);
+                }
+                if (has_depth && has_norm && norm != kNoRes && fx.normal_roughness) {
+                    pass.reads.push_back(norm);
+                }
+                if (writes_screen) {
+                    const GraphResource copy_res =
+                        graph.transient("effect screen", sw_color_shape(sfmt, {sw, sh}, sbytes));
+                    graph.add_pass({.name = "effect copy",
+                                    .kind = GraphPassKind::Copy,
+                                    .reads = {scr},
+                                    .writes = {copy_res}});
+                    pass.reads.push_back(copy_res);
+                } else {
+                    pass.reads.push_back(scr);
+                }
+                for (const std::int32_t named : fx.named_textures) {
+                    if (named >= 0) {
+                        const GraphResource res = effect_tex.at(static_cast<std::size_t>(named));
+                        if (std::ranges::find(pass.reads, res) == pass.reads.end()) {
+                            pass.reads.push_back(res);
+                        }
+                    }
+                }
+                std::vector<std::pair<GraphResource, GraphResource>> staged;
+                for (std::uint32_t o = 0; o < fx.output_count; ++o) {
+                    const std::int32_t out = fx.outputs.at(o);
+                    const GraphResource dst = out == kCompositorOutputScreen
+                                                  ? scr
+                                                  : effect_tex.at(static_cast<std::size_t>(out));
+                    const bool has_storage =
+                        out == kCompositorOutputScreen
+                            ? (point != EffectCallback::PostTonemap && sfmt == kFmtHdr)
+                            : (scene.effect_textures.at(static_cast<std::size_t>(out)).format ==
+                               CompositorTextureFormat::Rgba16f);
+                    if (compute && !has_storage) {
+                        const std::uint32_t tw =
+                            out == kCompositorOutputScreen
+                                ? sw
+                                : detail::compositor_texture_size(
+                                      scene.effect_textures.at(static_cast<std::size_t>(out)),
+                                      scene_w, scene_h, display_w, display_h)[0];
+                        const std::uint32_t th =
+                            out == kCompositorOutputScreen
+                                ? sh
+                                : detail::compositor_texture_size(
+                                      scene.effect_textures.at(static_cast<std::size_t>(out)),
+                                      scene_w, scene_h, display_w, display_h)[1];
+                        const GraphResource stage_res = graph.transient(
+                            "compositor stage", sw_color_shape(kFmtHdr, {tw, th}, 8, true));
+                        pass.writes.push_back(stage_res);
+                        staged.emplace_back(stage_res, dst);
+                    } else if (std::ranges::find(pass.writes, dst) == pass.writes.end()) {
+                        pass.writes.push_back(dst);
+                    }
+                    if (out >= 0) {
+                        effect_written[static_cast<std::size_t>(out)] = true;
+                    }
+                }
+                graph.add_pass(std::move(pass));
+                for (const auto& [stage_res, dst] : staged) {
+                    graph.add_pass({.name = "compositor stage copy",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {stage_res},
+                                    .writes = {dst}});
+                }
+            }
+        };
+
+        GraphResource motion_res = kNoRes;
+        if (path_traced) {
+            const GraphResource pd = graph.transient("prepass_depth", sw_depth_shape(render_size));
+            const GraphResource pn =
+                graph.transient("prepass_normals", sw_color_shape(kFmtNormal, render_size, 4));
+            graph.add_pass(
+                {.name = "path_prepass_clear", .kind = GraphPassKind::Render, .writes = {pd, pn}});
+            graph.add_pass({.name = "path_trace",
+                            .kind = GraphPassKind::Compute,
+                            .reads = {pd, pn},
+                            .writes = {scene_world_res, depth_res}});
+        } else if (world) {
+            const bool ssao = has_meshes && forward && detail::uses_ssao(scene);
+            const bool ssr = has_meshes && forward && detail::uses_ssr(scene);
+            const bool taa = has_meshes && forward && detail::uses_taa(scene);
+            const bool blur = has_meshes && forward && detail::uses_motion_blur(scene);
+            const bool motion = has_meshes && (taa || fsr2 || blur);
+            const bool effect_normals = has_meshes && detail::effects_need_normals(scene);
+            const bool has_prepass = ssao || ssr || motion || effect_normals;
+            const bool has_subsurface_draw = std::ranges::any_of(mesh_draws_, [](const auto& d) {
+                return d.shadows != ShadowCasting::ShadowsOnly &&
+                       detail::draws_subsurface(d.material);
+            });
+            const bool has_blend_draw = std::ranges::any_of(mesh_draws_, [](const auto& d) {
+                return d.shadows != ShadowCasting::ShadowsOnly &&
+                       detail::draws_mesh_blend(d.material);
+            });
+            const bool subsurface =
+                has_meshes && forward && detail::uses_subsurface(scene) && has_subsurface_draw;
+            const bool blending =
+                has_meshes && forward && detail::uses_mesh_blend(scene) && has_blend_draw;
+            const bool forward_sky = (forward || effects) && detail::sky_draws(scene);
+            GraphResource prepass_depth_res = kNoRes;
+            GraphResource prepass_normals_res = kNoRes;
+            GraphResource fsr_vel_res = kNoRes;
+            if (fsr2) {
+                fsr_vel_res =
+                    graph.transient("fsr_velocity", sw_color_shape(kFmtVel, render_size, 4));
+            }
+            if (has_prepass) {
+                prepass_normals_res =
+                    graph.transient("prepass_normals", sw_color_shape(kFmtNormal, render_size, 4));
+                prepass_depth_res = graph.transient("prepass_depth", sw_depth_shape(render_size));
+                std::vector<GraphResource> writes{prepass_normals_res, prepass_depth_res};
+                if (motion) {
+                    motion_res = fsr2 && !taa ? fsr_vel_res : graph.import("motion_velocity");
+                    writes.push_back(motion_res);
+                }
+                graph.add_pass({.name = "prepass",
+                                .kind = GraphPassKind::Render,
+                                .writes = std::move(writes)});
+                if (ssao) {
+                    const detail::SsaoPlan plan =
+                        detail::ssao_plan(scene.ssao.settings, scene_w, scene_h);
+                    std::array<GraphResource, detail::kSsaoTextures> made{};
+                    made.fill(kNoRes);
+                    for (std::uint32_t i = 0; i < detail::kSsaoTextures; ++i) {
+                        const detail::PostSize sz = plan.sizes.at(i);
+                        if (sz.width != 0 && i != detail::kSsaoFinal) {
+                            const auto [fmt, bytes] = sw_ssao_format(i);
+                            made.at(i) = graph.transient("ssao " + std::to_string(i),
+                                                         sw_color_shape(fmt, sz, bytes));
+                        }
+                    }
+                    made.at(detail::kSsaoFinal) = screen_res;
+                    std::array<bool, detail::kSsaoTextures> written{};
+                    for (const detail::SsaoStep& step : plan.steps) {
+                        std::vector<GraphResource> reads;
+                        for (const std::uint32_t idx : step.slots) {
+                            GraphResource r = kNoRes;
+                            if (idx == detail::kSsaoDepthBuffer) {
+                                r = prepass_depth_res;
+                            } else if (idx == detail::kSsaoNormals) {
+                                r = prepass_normals_res;
+                            } else if (idx < detail::kSsaoTextures && written.at(idx)) {
+                                r = made.at(idx);
+                            }
+                            if (r != kNoRes && std::ranges::find(reads, r) == reads.end()) {
+                                reads.push_back(r);
+                            }
+                        }
+                        written.at(step.target) = true;
+                        graph.add_pass({.name = "ssao",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = std::move(reads),
+                                        .writes = {made.at(step.target)}});
+                    }
+                }
+            } else if (fsr2) {
+                graph.add_pass({.name = "fsr_clear_velocity",
+                                .kind = GraphPassKind::Render,
+                                .writes = {fsr_vel_res}});
+            }
+            const auto add_ssr_block = [&](GraphResource hist_res) {
+                const detail::SsrPlan plan = detail::ssr_plan(scene.ssr.settings, scene_w, scene_h);
+                std::array<GraphResource, detail::kSsrTextures> made{};
+                made.fill(kNoRes);
+                for (std::uint32_t i = 0; i < detail::kSsrTextures; ++i) {
+                    const detail::PostSize sz = plan.sizes.at(i);
+                    if (sz.width != 0 && i != detail::kSsrFinal) {
+                        const auto [fmt, bytes] = sw_ssr_format(i);
+                        made.at(i) = graph.transient("ssr " + std::to_string(i),
+                                                     sw_color_shape(fmt, sz, bytes));
+                    }
+                }
+                made.at(detail::kSsrFinal) = screen_res;
+                const GraphResource hiz_mips = graph.import("ssr hiz mips");
+                const GraphResource color_mips = graph.import("ssr color mips");
+                std::array<bool, detail::kSsrTextures> written{};
+                for (const detail::SsrStep& step : plan.steps) {
+                    if (step.pass == detail::SsrPass::CopyLevels) {
+                        const bool hiz = step.target == detail::kSsrHizMips;
+                        std::vector<GraphResource> reads;
+                        for (std::uint32_t l = 0; l < plan.levels; ++l) {
+                            reads.push_back(
+                                made.at((hiz ? detail::kSsrHiz : detail::kSsrColor) + l));
+                        }
+                        graph.add_pass({.name = hiz ? "ssr copy hiz" : "ssr copy color",
+                                        .kind = GraphPassKind::Copy,
+                                        .reads = std::move(reads),
+                                        .writes = {hiz ? hiz_mips : color_mips}});
+                        continue;
+                    }
+                    std::vector<GraphResource> reads;
+                    for (const std::uint32_t idx : step.slots) {
+                        GraphResource r = kNoRes;
+                        if (idx == detail::kSsrDepthBuffer) {
+                            r = prepass_depth_res;
+                        } else if (idx == detail::kSsrNormals) {
+                            r = prepass_normals_res;
+                        } else if (idx == detail::kSsrLastFrame) {
+                            r = hist_res;
+                        } else if (idx == detail::kSsrWorld) {
+                            r = scene_world_res;
+                        } else if (idx < detail::kSsrTextures && written.at(idx)) {
+                            r = made.at(idx);
+                        } else if (idx == detail::kSsrHizMips) {
+                            r = hiz_mips;
+                        } else if (idx == detail::kSsrColorMips) {
+                            r = color_mips;
+                        }
+                        if (r != kNoRes && std::ranges::find(reads, r) == reads.end()) {
+                            reads.push_back(r);
+                        }
+                    }
+                    std::vector<GraphResource> writes{made.at(step.target)};
+                    written.at(step.target) = true;
+                    if (step.pass == detail::SsrPass::Trace) {
+                        writes.push_back(made.at(detail::kSsrMipLevel));
+                        written.at(detail::kSsrMipLevel) = true;
+                    }
+                    graph.add_pass({.name = "ssr",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = std::move(reads),
+                                    .writes = std::move(writes)});
+                }
+            };
+            const auto add_color_block = [&](bool with_fx) {
+                const bool fx_on = with_fx && effects;
+                const bool has_norm =
+                    has_prepass && has_meshes && detail::effects_need_normals(scene);
+                if (!has_meshes) {
+                    graph.add_pass({.name = "color_clear",
+                                    .kind = GraphPassKind::Render,
+                                    .writes = {scene_world_res, depth_res}});
+                    if (fx_on) {
+                        add_fx_point(EffectCallback::PreOpaque, scene_world_res, depth_res,
+                                     prepass_normals_res, has_norm);
+                        add_fx_point(EffectCallback::PostOpaque, scene_world_res, depth_res,
+                                     prepass_normals_res, has_norm);
+                        if (forward_sky) {
+                            graph.add_pass({.name = "sky",
+                                            .kind = GraphPassKind::Render,
+                                            .reads = {scene_world_res, depth_res},
+                                            .writes = {scene_world_res, depth_res}});
+                        }
+                        for (const EffectCallback point :
+                             {EffectCallback::PostSky, EffectCallback::PreTransparent,
+                              EffectCallback::PostTransparent}) {
+                            add_fx_point(point, scene_world_res, depth_res, prepass_normals_res,
+                                         has_norm);
+                        }
+                    }
+                    return;
+                }
+                if (!subsurface && !fx_on && !blending) {
+                    std::vector<GraphResource> reads;
+                    if (ssao || ssr) {
+                        reads.push_back(screen_res);
+                    }
+                    graph.add_pass({.name = "color",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = std::move(reads),
+                                    .writes = {scene_world_res, depth_res}});
+                    return;
+                }
+                const bool pre_fx =
+                    fx_on && !detail::effects_at(scene, EffectCallback::PreOpaque).empty();
+                if (pre_fx) {
+                    graph.add_pass({.name = "color_clear",
+                                    .kind = GraphPassKind::Render,
+                                    .writes = {scene_world_res, depth_res}});
+                    add_fx_point(EffectCallback::PreOpaque, scene_world_res, depth_res,
+                                 prepass_normals_res, has_norm);
+                }
+                std::vector<GraphResource> op_reads;
+                if (ssao || ssr) {
+                    op_reads.push_back(screen_res);
+                }
+                if (pre_fx) {
+                    op_reads.push_back(scene_world_res);
+                    op_reads.push_back(depth_res);
+                }
+                graph.add_pass({.name = "color_opaque",
+                                .kind = GraphPassKind::Render,
+                                .reads = std::move(op_reads),
+                                .writes = {scene_world_res, depth_res}});
+                if (subsurface) {
+                    const detail::GraphShape sss_shape = sw_color_shape(kFmtHdr, render_size, 8);
+                    const GraphResource light = graph.transient("subsurface light", sss_shape);
+                    const GraphResource across = graph.transient("subsurface across", sss_shape);
+                    graph.add_pass({.name = "subsurface light",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {depth_res},
+                                    .writes = {light}});
+                    graph.add_pass({.name = "subsurface across",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {light, depth_res},
+                                    .writes = {across}});
+                    graph.add_pass({.name = "subsurface down",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {across, light, depth_res, scene_world_res},
+                                    .writes = {scene_world_res}});
+                }
+                if (blending) {
+                    const GraphResource slots = graph.transient(
+                        "mesh blend slots", sw_color_shape(kFmtRgba8, render_size, 4));
+                    const GraphResource scr = graph.transient(
+                        "mesh blend world", sw_color_shape(kFmtHdr, render_size, 8));
+                    graph.add_pass({.name = "mesh blend slots",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {depth_res},
+                                    .writes = {slots}});
+                    graph.add_pass({.name = "mesh blend copy",
+                                    .kind = GraphPassKind::Copy,
+                                    .reads = {scene_world_res},
+                                    .writes = {scr}});
+                    graph.add_pass({.name = "mesh blend",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {scr, slots, depth_res, scene_world_res},
+                                    .writes = {scene_world_res}});
+                }
+                if (fx_on) {
+                    add_fx_point(EffectCallback::PostOpaque, scene_world_res, depth_res,
+                                 prepass_normals_res, has_norm);
+                }
+                const bool post_sky_fx =
+                    fx_on && (!detail::effects_at(scene, EffectCallback::PostSky).empty() ||
+                              !detail::effects_at(scene, EffectCallback::PreTransparent).empty());
+                if (forward_sky && post_sky_fx) {
+                    graph.add_pass({.name = "sky",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {scene_world_res, depth_res},
+                                    .writes = {scene_world_res, depth_res}});
+                }
+                if (fx_on) {
+                    add_fx_point(EffectCallback::PostSky, scene_world_res, depth_res,
+                                 prepass_normals_res, has_norm);
+                    add_fx_point(EffectCallback::PreTransparent, scene_world_res, depth_res,
+                                 prepass_normals_res, has_norm);
+                }
+                std::vector<GraphResource> bl_reads{scene_world_res, depth_res};
+                if (ssao || ssr) {
+                    bl_reads.push_back(screen_res);
+                }
+                graph.add_pass({.name = "color_blended",
+                                .kind = GraphPassKind::Render,
+                                .reads = std::move(bl_reads),
+                                .writes = {scene_world_res, depth_res}});
+                if (fx_on) {
+                    add_fx_point(EffectCallback::PostTransparent, scene_world_res, depth_res,
+                                 prepass_normals_res, has_norm);
+                }
+            };
+            const GraphResource ssr_hist_res = ssr ? graph.import("ssr_history") : kNoRes;
+            if (ssr) {
+                if (!ssr_primed) {
+                    add_color_block(false);
+                    graph.add_pass({.name = "ssr_prime_keep",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {scene_world_res},
+                                    .writes = {ssr_hist_res}});
+                }
+                add_ssr_block(ssr_hist_res);
+            }
+            add_color_block(true);
+            if (taa) {
+                const GraphResource c_last = graph.import("taa_color_last");
+                const GraphResource c_next = graph.import("taa_color_next");
+                const GraphResource v_last = graph.import("taa_vel_last");
+                if (taa_primed) {
+                    graph.add_pass(
+                        {.name = "taa resolve",
+                         .kind = GraphPassKind::Render,
+                         .reads = {scene_world_res, prepass_depth_res, motion_res, v_last, c_last},
+                         .writes = {c_next}});
+                    graph.add_pass({.name = "taa copy",
+                                    .kind = GraphPassKind::Copy,
+                                    .reads = {c_next},
+                                    .writes = {scene_world_res}});
+                } else {
+                    graph.add_pass({.name = "taa prime",
+                                    .kind = GraphPassKind::Copy,
+                                    .reads = {scene_world_res},
+                                    .writes = {c_next}});
+                }
+            }
+            if (fsr2) {
+                const GraphResource reconstructed = graph.import("fsr_reconstructed");
+                if (fsr3) {
+                    const auto [hw, hh] = detail::fsr3_half_size(scene_w, scene_h);
+                    const detail::PostSize half_size{.width = hw, .height = hh};
+                    const GraphResource d_depth =
+                        graph.transient("fsr3_dd", sw_color_shape(kFmtR16f, render_size, 2));
+                    const GraphResource d_motion =
+                        graph.transient("fsr3_dm", sw_color_shape(kFmtVel, render_size, 4));
+                    const GraphResource f_depth =
+                        graph.transient("fsr3_fd", sw_color_shape(kFmtR16f, render_size, 2));
+                    const GraphResource f_half =
+                        graph.transient("fsr3_fh", sw_color_shape(kFmtVel, half_size, 4));
+                    const GraphResource sc =
+                        graph.transient("fsr3_sc", sw_color_shape(kFmtR16f, half_size, 2));
+                    const GraphResource masks =
+                        graph.transient("fsr3_masks", sw_color_shape(kFmtRg8, render_size, 2));
+                    const GraphResource inst =
+                        graph.transient("fsr3_inst", sw_color_shape(kFmtR16f, render_size, 2));
+                    const GraphResource locks =
+                        graph.transient("fsr3_locks", sw_color_shape(kFmtR8, display_size, 1));
+                    std::array<GraphResource, detail::kFsr3ShadingLevels> lvls{};
+                    for (std::uint32_t l = 0; l < detail::kFsr3ShadingLevels; ++l) {
+                        const auto [lw, lh] = detail::fsr3_level_size(scene_w, scene_h, l);
+                        lvls.at(l) = graph.transient("fsr3_l" + std::to_string(l),
+                                                     sw_color_shape(kFmtR16f, {lw, lh}, 2));
+                    }
+                    const GraphResource hc_last = graph.import("fsr3_hc_last");
+                    const GraphResource hc_next = graph.import("fsr3_hc_next");
+                    const GraphResource hl_last = graph.import("fsr3_hl_last");
+                    const GraphResource hl_next = graph.import("fsr3_hl_next");
+                    const GraphResource ha_last = graph.import("fsr3_ha_last");
+                    const GraphResource ha_next = graph.import("fsr3_ha_next");
+                    const GraphResource hls_last = graph.import("fsr3_hls_last");
+                    const GraphResource hls_next = graph.import("fsr3_hls_next");
+                    if (fsr_first_frame) {
+                        graph.add_pass({.name = "fsr3_clear_history",
+                                        .kind = GraphPassKind::Render,
+                                        .writes = {hc_last, hl_last, ha_last, hls_last}});
+                    }
+                    graph.add_pass({.name = "fsr3_prepare",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {depth_res, fsr_vel_res, scene_world_res},
+                                    .writes = {d_depth, d_motion, f_depth, hl_next}});
+                    graph.add_pass({.name = "fsr3_reconstruct_clear",
+                                    .kind = GraphPassKind::Compute,
+                                    .reads = {d_depth, d_motion},
+                                    .writes = {reconstructed}});
+                    graph.add_pass({.name = "fsr3_reconstruct_scatter",
+                                    .kind = GraphPassKind::Compute,
+                                    .reads = {d_depth, d_motion},
+                                    .writes = {reconstructed}});
+                    graph.add_pass({.name = "fsr3_pyramid",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {f_depth, d_motion, hl_next, hl_last},
+                                    .writes = {f_half, lvls[0]}});
+                    for (std::uint32_t l = 1; l < detail::kFsr3ShadingLevels; ++l) {
+                        graph.add_pass({.name = "fsr3_reduce",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = {lvls.at(l - 1)},
+                                        .writes = {lvls.at(l)}});
+                    }
+                    graph.add_pass({.name = "fsr3_shading_change",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {lvls[0], lvls[1], lvls[2]},
+                                    .writes = {sc}});
+                    graph.add_pass({.name = "fsr3_reactivity",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {d_motion, d_depth, sc, ha_last, reconstructed},
+                                    .writes = {masks, ha_next}});
+                    graph.add_pass({.name = "fsr3_lock",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {hl_next},
+                                    .writes = {locks}});
+                    graph.add_pass({.name = "fsr3_instability",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {d_motion, masks, hl_next, hls_last},
+                                    .writes = {hls_next, inst}});
+                    graph.add_pass(
+                        {.name = "fsr3_accumulate",
+                         .kind = GraphPassKind::Render,
+                         .reads = {scene_world_res, d_motion, inst, f_half, masks, hc_last, locks},
+                         .writes = {hc_next}});
+                    graph.add_pass({.name = "fsr3_rcas",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {hc_next},
+                                    .writes = {upscale_world_res}});
+                } else {
+                    const auto [mw, mh] = detail::fsr2_luma_mip_size(scene_w, scene_h);
+                    const GraphResource luma_mip =
+                        graph.transient("fsr2_luma", sw_color_shape(kFmtVel, {mw, mh}, 4));
+                    const GraphResource d_depth =
+                        graph.transient("fsr2_dd", sw_color_shape(kFmtR16f, render_size, 2));
+                    const GraphResource lock_luma =
+                        graph.transient("fsr2_ll", sw_color_shape(kFmtVel, render_size, 4));
+                    const GraphResource prepared =
+                        graph.transient("fsr2_prep", sw_color_shape(kFmtHdr, render_size, 8));
+                    const GraphResource reactive =
+                        graph.transient("fsr2_react", sw_color_shape(kFmtR8, render_size, 1));
+                    const GraphResource locks =
+                        graph.transient("fsr2_locks", sw_color_shape(kFmtRg8, display_size, 2));
+                    const GraphResource hc_last = graph.import("fsr2_hc_last");
+                    const GraphResource hc_next = graph.import("fsr2_hc_next");
+                    const GraphResource hlk_last = graph.import("fsr2_hlk_last");
+                    const GraphResource hlk_next = graph.import("fsr2_hlk_next");
+                    const GraphResource hlu_last = graph.import("fsr2_hlu_last");
+                    const GraphResource hlu_next = graph.import("fsr2_hlu_next");
+                    const GraphResource hm_last = graph.import("fsr2_hm_last");
+                    const GraphResource hm_next = graph.import("fsr2_hm_next");
+                    if (fsr_first_frame) {
+                        graph.add_pass({.name = "fsr2_clear_history",
+                                        .kind = GraphPassKind::Render,
+                                        .writes = {hc_last, hlk_last, hlu_last, hm_last}});
+                    }
+                    graph.add_pass({.name = "fsr2_luma",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {scene_world_res},
+                                    .writes = {luma_mip}});
+                    graph.add_pass({.name = "fsr2_dilate",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {depth_res, fsr_vel_res, scene_world_res},
+                                    .writes = {d_depth, hm_next, lock_luma}});
+                    graph.add_pass({.name = "fsr2_reconstruct_clear",
+                                    .kind = GraphPassKind::Compute,
+                                    .reads = {d_depth, hm_next},
+                                    .writes = {reconstructed}});
+                    graph.add_pass({.name = "fsr2_reconstruct_scatter",
+                                    .kind = GraphPassKind::Compute,
+                                    .reads = {d_depth, hm_next},
+                                    .writes = {reconstructed}});
+                    graph.add_pass({.name = "fsr2_depth_clip",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {hm_next, d_depth, scene_world_res, hm_last,
+                                              fsr_vel_res, depth_res, reconstructed},
+                                    .writes = {prepared, reactive}});
+                    graph.add_pass({.name = "fsr2_lock",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {lock_luma},
+                                    .writes = {locks}});
+                    graph.add_pass({.name = "fsr2_accumulate",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {hm_next, prepared, reactive, hc_last, hlk_last, locks,
+                                              luma_mip, hlu_last},
+                                    .writes = {hc_next, hlk_next, hlu_next}});
+                    graph.add_pass({.name = "fsr2_rcas",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {hc_next},
+                                    .writes = {upscale_world_res}});
+                }
+            }
+            if (ssr) {
+                graph.add_pass({.name = "ssr_keep_last_frame",
+                                .kind = GraphPassKind::Render,
+                                .reads = {scene_world_res},
+                                .writes = {ssr_hist_res}});
+            }
+        }
+
+        if (forward) {
+            if (!world) {
+                graph.add_pass({.name = "forward_clear",
+                                .kind = GraphPassKind::Render,
+                                .writes = {forward_world_res}});
+            }
+            add_fx_point(EffectCallback::PostUpscale, forward_world_res, kNoRes, kNoRes, false);
+            GraphResource post_src = forward_world_res;
+            const GraphResource tonemap_dst = post_tonemap ? ldr_res : frame_res;
+            if (detail::uses_dof(scene.post)) {
+                const detail::PostSize half{.width = std::max(display_w >> 1U, 1U),
+                                            .height = std::max(display_h >> 1U, 1U)};
+                std::array<GraphResource, 5> dof{};
+                for (std::size_t i = 0; i < dof.size(); ++i) {
+                    dof.at(i) = graph.transient(
+                        "dof_" + std::to_string(i),
+                        sw_color_shape(kFmtHdr, i == 2 || i == 3 ? half : display_size, 8));
+                }
+                const auto res_of = [&](detail::DofTexture which) {
+                    return which == detail::DofTexture::World
+                               ? forward_world_res
+                               : dof.at(static_cast<std::size_t>(which) - 1);
+                };
+                for (const detail::DofStep& step :
+                     detail::dof_plan(scene.post, display_w, display_h)) {
+                    graph.add_pass({.name = "dof",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {res_of(step.source), depth_res, forward_world_res},
+                                    .writes = {res_of(step.target)}});
+                }
+                post_src = res_of(detail::DofTexture::Out);
+            }
+            if (detail::uses_motion_blur(scene)) {
+                const GraphResource blur_dst =
+                    graph.transient("motion_blur", sw_color_shape(kFmtHdr, display_size, 8));
+                std::vector<GraphResource> reads{post_src, depth_res};
+                if (has_blur_motion && motion_res != kNoRes) {
+                    reads.push_back(motion_res);
+                }
+                graph.add_pass({.name = "motion_blur",
+                                .kind = GraphPassKind::Render,
+                                .reads = std::move(reads),
+                                .writes = {blur_dst}});
+                post_src = blur_dst;
+            }
+            GraphResource brightness = kNoRes;
+            if (scene.post.auto_exposure) {
+                const std::vector<detail::PostSize> plan =
+                    detail::luminance_plan(display_w, display_h);
+                const GraphResource prev_b = graph.import("brightness_prev");
+                const GraphResource next_b = graph.import("brightness_next");
+                GraphResource src = post_src;
+                for (std::size_t i = 0; i < plan.size(); ++i) {
+                    const bool is_last = i + 1 == plan.size();
+                    const GraphResource lvl =
+                        is_last ? next_b
+                                : graph.transient("luminance_" + std::to_string(i),
+                                                  sw_color_shape(kFmtLuma, plan.at(i), 4));
+                    std::vector<GraphResource> reads{src, prev_b};
+                    if (i > 0) {
+                        reads.push_back(post_src);
+                    }
+                    graph.add_pass({.name = "luminance",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = std::move(reads),
+                                    .writes = {lvl}});
+                    src = lvl;
+                }
+                brightness = next_b;
+            }
+            std::vector<GraphResource> glow_lvls;
+            if (scene.post.glow) {
+                const detail::GlowPlan plan =
+                    detail::forward_glow_plan(scene.post, display_w, display_h);
+                for (std::size_t i = 0; i < plan.count; ++i) {
+                    const GraphResource h =
+                        graph.transient("glow_h", sw_color_shape(kFmtHdr, plan.sizes.at(i), 8));
+                    const GraphResource v =
+                        graph.transient("glow", sw_color_shape(kFmtHdr, plan.sizes.at(i), 8));
+                    graph.add_pass({.name = "glow_h",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {i == 0 ? post_src : glow_lvls.back()},
+                                    .writes = {h}});
+                    std::vector<GraphResource> reads{h};
+                    if (brightness != kNoRes) {
+                        reads.push_back(brightness);
+                    }
+                    graph.add_pass({.name = "glow",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = std::move(reads),
+                                    .writes = {v}});
+                    glow_lvls.push_back(v);
+                }
+            }
+            std::vector<GraphResource> tm_reads{post_src};
+            tm_reads.insert(tm_reads.end(), glow_lvls.begin(), glow_lvls.end());
+            if (brightness != kNoRes) {
+                tm_reads.push_back(brightness);
+            }
+            graph.add_pass({.name = "tonemap",
+                            .kind = GraphPassKind::Render,
+                            .reads = std::move(tm_reads),
+                            .writes = {tonemap_dst}});
+            if (post_tonemap) {
+                add_fx_point(EffectCallback::PostTonemap, ldr_res, kNoRes, kNoRes, false);
+                graph.add_pass({.name = "tonemap_blit",
+                                .kind = GraphPassKind::Copy,
+                                .reads = {ldr_res},
+                                .writes = {frame_res}});
+            }
+        } else if (compat_effects || post) {
+            if (!world) {
+                graph.add_pass({.name = "compat_clear",
+                                .kind = GraphPassKind::Render,
+                                .writes = {post_world_res}});
+            }
+            if (compat_effects) {
+                add_fx_point(EffectCallback::PostUpscale, post_world_res, kNoRes, kNoRes, false);
+            }
+            const GraphResource present = post_tonemap ? ldr_res : frame_res;
+            if (post) {
+                const auto sizes = detail::glow_sizes(display_w, display_h);
+                GraphResource glowed = kNoRes;
+                if (scene.post.glow) {
+                    std::array<GraphResource, detail::kGlowLevels> down{};
+                    down[0] =
+                        graph.transient("glow down 0", sw_color_shape(kFmtRgba8, sizes[0], 4));
+                    graph.add_pass({.name = "glow filter",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {post_world_res},
+                                    .writes = {down[0]}});
+                    for (std::size_t i = 1; i < detail::kGlowLevels; ++i) {
+                        down.at(i) = graph.transient("glow down " + std::to_string(i),
+                                                     sw_color_shape(kFmtRgba8, sizes.at(i), 4));
+                        graph.add_pass({.name = "glow downsample",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = {down.at(i - 1)},
+                                        .writes = {down.at(i)}});
+                    }
+                    glowed = down.back();
+                    for (std::size_t i = detail::kGlowLevels - 1; i-- > 0;) {
+                        const GraphResource up =
+                            graph.transient("glow up " + std::to_string(i),
+                                            sw_color_shape(kFmtRgba8, sizes.at(i), 4));
+                        graph.add_pass({.name = "glow upsample",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = {glowed},
+                                        .writes = {up}});
+                        glowed = up;
+                    }
+                }
+                std::vector<GraphResource> reads{post_world_res};
+                if (glowed != kNoRes) {
+                    reads.push_back(glowed);
+                }
+                graph.add_pass({.name = "post",
+                                .kind = GraphPassKind::Render,
+                                .reads = std::move(reads),
+                                .writes = {present}});
+            } else {
+                graph.add_pass({.name = "compat_blit",
+                                .kind = GraphPassKind::Copy,
+                                .reads = {post_world_res},
+                                .writes = {present}});
+            }
+            if (post_tonemap) {
+                add_fx_point(EffectCallback::PostTonemap, ldr_res, kNoRes, kNoRes, false);
+                graph.add_pass({.name = "tonemap_blit",
+                                .kind = GraphPassKind::Copy,
+                                .reads = {ldr_res},
+                                .writes = {frame_res}});
+            }
+        }
+        auto compiled = graph.compile();
+        if (compiled) {
+            graph_report_ = graph.report(compiled.value());
+        }
     }
 
     void run_effect_pass(std::size_t effect_index) {

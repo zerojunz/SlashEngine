@@ -542,7 +542,7 @@ TEST_CASE("the GPU device blends meshes as a frame graph whose textures the pool
     CAPTURE(render::backend_name(gpu->backend()));
     draw_crossing(*gpu, {});
     const render::Stats stats = gpu->stats();
-    CHECK(stats.graph_passes == 4);
+    CHECK(stats.graph_passes == 6);
     CHECK(stats.graph_culled == 0);
     CHECK(stats.transient_bytes > 0);
     draw_crossing(*gpu, {});

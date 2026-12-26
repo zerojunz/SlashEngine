@@ -138,3 +138,92 @@ TEST_CASE("GPUs draw FSR 3 as the software device does") {
         CHECK(difference(drawn, expected) <= 24);
     }
 }
+
+TEST_CASE("FSR 3 runs inside the unified frame graph with aliasing, steady pool, resize, and "
+          "multi-target isolation") {
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr) {
+        return;
+    }
+    CAPTURE(render::backend_name(gpu->backend()));
+    const auto software = render::create_software_device();
+    const render::Mat4 identity{1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F,
+                                0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F};
+    const auto make_translation = [identity](float x, float y, float z) {
+        render::Mat4 m = identity;
+        m[12] = x;
+        m[13] = y;
+        m[14] = z;
+        return m;
+    };
+    const auto run_sequence = [&](render::RenderDevice& dev, std::uint32_t width,
+                                  std::uint32_t height, std::size_t frames,
+                                  const render::Mat4& cam_transform, render::TextureId target) {
+        const std::vector<render::Vertex3D> verts{
+            {.position = {-0.5F, -0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 0.0F}},
+            {.position = {0.5F, -0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 0.0F}},
+            {.position = {0.5F, 0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 1.0F}},
+            {.position = {-0.5F, 0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 1.0F}},
+        };
+        const std::vector<std::uint32_t> indices{0, 1, 2, 0, 2, 3};
+        const auto mesh = dev.create_mesh(verts, indices);
+        REQUIRE(mesh.ok());
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.camera = cam_transform;
+        scene.projection = render::orthogonal(
+            1.0F, static_cast<float>(width) / static_cast<float>(height), 0.1F, 10.0F);
+        scene.fsr2 = kFsr3;
+        scene.lights.push_back(render::Light3D{.type = render::LightType::Directional,
+                                               .color = {1.0F, 1.0F, 1.0F},
+                                               .energy = 1.0F,
+                                               .direction = {0.0F, 0.0F, -1.0F}});
+        render::Material3D mat;
+        mat.albedo = {0.2F, 0.8F, 0.3F, 1.0F};
+        mat.unshaded = true;
+        mat.cull = render::CullMode::Disabled;
+        std::vector<render::Stats> out;
+        for (std::size_t f = 0; f < frames; ++f) {
+            REQUIRE(dev.begin_frame(
+                           {.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                        .ok());
+            REQUIRE(dev.draw_mesh(mesh.value(), make_translation(0.0F, 0.0F, -2.0F), mat).ok());
+            REQUIRE(dev.end_frame().ok());
+            out.push_back(dev.stats());
+        }
+        dev.destroy_mesh(mesh.value());
+        return out;
+    };
+    const auto t1 = gpu->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    const auto t2 = gpu->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    const auto sw_t =
+        software->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    REQUIRE(t1.ok());
+    REQUIRE(t2.ok());
+    REQUIRE(sw_t.ok());
+    const auto s1 = run_sequence(*gpu, 64, 64, 3, identity, t1.value());
+    const auto s_sw = run_sequence(*software, 64, 64, 3, identity, sw_t.value());
+    CHECK(s1[0].graph_passes > 0);
+    CHECK(s1[0].transient_bytes > 0);
+    CHECK(s1[0].transient_allocated_bytes < s1[0].transient_bytes);
+    CHECK(s1[2].transient_allocated_bytes == s1[1].transient_allocated_bytes);
+    CHECK(s1[2].graph_passes == s_sw[2].graph_passes);
+    CHECK(s1[2].graph_culled == 0);
+    const auto s2 = run_sequence(*gpu, 64, 64, 2, make_translation(0.25F, 0.0F, 0.0F), t2.value());
+    CHECK(s2[1].graph_passes == s1[1].graph_passes);
+    const auto img1 = gpu->read_texture(t1.value());
+    const auto img2 = gpu->read_texture(t2.value());
+    REQUIRE(img1.ok());
+    REQUIRE(img2.ok());
+    CHECK(difference(img1.value(), img2.value()) > 0);
+    const auto resized =
+        gpu->create_texture({.width = 48, .height = 48, .render_target = true}, {});
+    REQUIRE(resized.ok());
+    const auto sr = run_sequence(*gpu, 48, 48, 2, identity, resized.value());
+    CHECK(sr[1].graph_passes == s1[1].graph_passes);
+    CHECK(sr[1].transient_allocated_bytes < sr[1].transient_bytes);
+    gpu->destroy_texture(t1.value());
+    gpu->destroy_texture(t2.value());
+    gpu->destroy_texture(resized.value());
+    software->destroy_texture(sw_t.value());
+}
