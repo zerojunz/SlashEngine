@@ -388,7 +388,8 @@ void push_cull_runs(std::vector<std::uint32_t>& words, std::span<const CullRun> 
 std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> records,
                                        std::span<const std::uint32_t> frame_data,
                                        const CullUniforms& uniforms, std::uint32_t total_list_slots,
-                                       bool keep) {
+                                       bool keep, std::span<const MeshInstanceUniforms> instances,
+                                       const HzbPyramidView* hzb) {
     const std::uint32_t draws = uniforms.counts[0];
     const std::uint32_t runs = uniforms.counts[1];
     const std::uint32_t passes = uniforms.counts[2];
@@ -416,6 +417,8 @@ std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> records,
     std::vector<std::uint32_t> out(static_cast<std::size_t>(total_words), 0);
     const auto flags = static_cast<std::size_t>(cull_flags_at_u64(total_args));
     const auto picked_at = static_cast<std::size_t>(cull_picked_at_u64(draws, passes, total_args));
+    const auto pass2_flags_at =
+        static_cast<std::size_t>(cull_pass2_flags_at_u64(draws, passes, total_args));
     std::array<float, kMaxMeshLods> dist_scratch{};
     for (std::uint32_t p = 0; p < passes; ++p) {
         const std::span<const std::uint32_t> pass_words =
@@ -437,12 +440,13 @@ std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> records,
             const Float3 low{float_of(record[16]), float_of(record[17]), float_of(record[18])};
             const Float3 high{float_of(record[19]), float_of(record[20]), float_of(record[21])};
             const bool rec_keep = (record[23] & kCullRecordKeepBit) != 0U;
-            out.at(flags + (static_cast<std::size_t>(p) * draws) + i) =
-                keep || rec_keep || box_in_view(clip, low, high, shadow) ? 1U : 0U;
+            bool vis = keep || rec_keep || box_in_view(clip, low, high, shadow);
             if (p == 0U) {
                 const std::size_t meta_idx = draw_lod_meta_at + (static_cast<std::size_t>(i) * 2U);
                 const std::uint32_t lod_offset = frame_data[meta_idx];
-                const std::uint32_t lod_count = frame_data[meta_idx + 1U];
+                const std::uint32_t meta_word1 = frame_data[meta_idx + 1U];
+                const std::uint32_t lod_count = meta_word1 & kCullDrawLodMask;
+                const bool hzb_eligible = (meta_word1 & kCullDrawHzbEligibleBit) != 0U;
                 const std::uint32_t raw_lod = record[23] & kCullRecordLodMask;
                 const std::uint32_t fixed_lod = raw_lod == kCullRecordAutoLod ? kAutoLod : raw_lod;
                 const float lod_bias = float_of(record[22]);
@@ -457,7 +461,18 @@ std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> records,
                     pick_mesh_lod(lod_view, model, low, high,
                                   std::span<const float>(dist_scratch).first(dist_count), lod_bias,
                                   fixed_lod, clamped_count);
+                std::uint32_t pass2_flag = 0U;
+                if (!keep && !rec_keep && vis && uniforms.hzb_dims[3] == 1U && hzb_eligible &&
+                    hzb != nullptr && slot < instances.size()) {
+                    if (hzb_aabb_occluded(instances[slot].previous_model, uniforms.hzb_vp, low,
+                                          high, *hzb)) {
+                        vis = false;
+                        pass2_flag = 1U;
+                    }
+                }
+                out.at(pass2_flags_at + i) = pass2_flag;
             }
+            out.at(flags + (static_cast<std::size_t>(p) * draws) + i) = vis ? 1U : 0U;
         }
     }
     const auto list = static_cast<std::size_t>(cull_list_at_u64(draws, passes, total_args));
@@ -490,6 +505,86 @@ std::vector<std::uint32_t> cull_meshes(std::span<const std::uint32_t> records,
         }
     }
     return out;
+}
+
+void cull_meshes_pass2(std::span<const std::uint32_t> records,
+                       std::span<const std::uint32_t> frame_data, const CullUniforms& uniforms,
+                       const HzbPyramidView& hzb, std::span<std::uint32_t> outputs) {
+    const std::uint32_t draws = uniforms.counts[0];
+    const std::uint32_t runs = uniforms.counts[1];
+    const std::uint32_t passes = uniforms.counts[2];
+    const std::uint32_t lod_entries = uniforms.offsets[0];
+    const std::uint32_t total_args = uniforms.offsets[1];
+    const std::uint32_t camera_runs = std::min(uniforms.offsets[2], runs);
+    const std::size_t lod_entries_at = static_cast<std::size_t>(passes) * kCullPassWords;
+    const std::size_t runs_at =
+        lod_entries_at + (static_cast<std::size_t>(lod_entries) * kCullLodEntryWords);
+    const std::size_t active_slots_at = runs_at + (static_cast<std::size_t>(runs) * kCullRunWords);
+    const std::size_t draw_lod_meta_at = active_slots_at + draws;
+    const std::size_t order_at = draw_lod_meta_at + (static_cast<std::size_t>(draws) * 2U);
+    if (frame_data.size() < order_at) {
+        return;
+    }
+    const auto flags = static_cast<std::size_t>(cull_flags_at_u64(total_args));
+    const auto picked_at = static_cast<std::size_t>(cull_picked_at_u64(draws, passes, total_args));
+    const auto pass2_flags_at =
+        static_cast<std::size_t>(cull_pass2_flags_at_u64(draws, passes, total_args));
+    const auto list = static_cast<std::size_t>(cull_list_at_u64(draws, passes, total_args));
+    if (outputs.size() < list) {
+        return;
+    }
+    if (uniforms.hzb_dims[3] == 2U) {
+        for (std::uint32_t i = 0; i < draws; ++i) {
+            if (outputs[pass2_flags_at + i] == 0U) {
+                continue;
+            }
+            const std::uint32_t slot = frame_data[active_slots_at + i];
+            const std::span<const std::uint32_t> record = records.subspan(
+                static_cast<std::size_t>(slot) * kCullRecordWords, kCullRecordWords);
+            Mat4 model{};
+            for (std::size_t k = 0; k < 16; ++k) {
+                model.at(k) = float_of(record[k]);
+            }
+            const Float3 low{float_of(record[16]), float_of(record[17]), float_of(record[18])};
+            const Float3 high{float_of(record[19]), float_of(record[20]), float_of(record[21])};
+            if (!hzb_aabb_occluded(model, uniforms.hzb_vp, low, high, hzb)) {
+                outputs[flags + i] = 1U;
+                outputs[pass2_flags_at + i] = 0U;
+            }
+        }
+    }
+    for (std::uint32_t run = 0; run < camera_runs; ++run) {
+        const std::size_t run_at = runs_at + (static_cast<std::size_t>(run) * kCullRunWords);
+        const std::uint32_t pass = frame_data[run_at + 2];
+        if (pass != 0U) {
+            continue;
+        }
+        const std::uint32_t first = frame_data[run_at];
+        const std::uint32_t count = frame_data[run_at + 1];
+        const std::uint32_t lod_offset = frame_data[run_at + 3];
+        const std::uint32_t lod_count = frame_data[run_at + 4];
+        const std::uint32_t arg_offset = frame_data[run_at + 5];
+        const std::uint32_t list_offset = frame_data[run_at + 6];
+        for (std::uint32_t l = 0; l < lod_count; ++l) {
+            std::uint32_t shown = 0;
+            const std::size_t lod_list = list + list_offset + (static_cast<std::size_t>(l) * count);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const std::uint32_t draw = frame_data[order_at + first + i];
+                if (outputs[flags + draw] != 0U && outputs[picked_at + draw] == l) {
+                    outputs[lod_list + shown] = frame_data[active_slots_at + draw];
+                    ++shown;
+                }
+            }
+            const std::size_t entry =
+                lod_entries_at + ((std::size_t{lod_offset} + l) * kCullLodEntryWords);
+            const std::size_t at = (std::size_t{arg_offset} + l) * kCullArgsWords;
+            outputs[at] = frame_data[entry + 1U];
+            outputs[at + 1U] = shown;
+            outputs[at + 2U] = frame_data[entry];
+            outputs[at + 3U] = 0U;
+            outputs[at + 4U] = 0U;
+        }
+    }
 }
 
 void push_instance(std::vector<MeshInstanceUniforms>& instances, const Mat4& transform,

@@ -5026,7 +5026,8 @@ private:
         const std::array grains_entries{
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(detail::GrainsUniforms))};
         grains_uniforms_layout_ = layout(grains_entries);
-        const std::array cull_inputs{storage_entry(0, true), storage_entry(1, true)};
+        const std::array cull_inputs{storage_entry(0, true), storage_entry(1, true),
+                                     storage_entry(2, true), storage_entry(3, true)};
         cull_inputs_layout_ = layout(cull_inputs);
         const std::array cull_entries{
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(CullUniforms))};
@@ -9353,8 +9354,17 @@ private:
             info.compute.entryPoint = text_view("cs_main");
             cull_pipeline_ = wgpuDeviceCreateComputePipeline(device_, &info);
         }
+        if (cluster_hzb_dummy_ == nullptr) {
+            const float zero = 0.0F;
+            cluster_hzb_dummy_ =
+                create_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, sizeof(float));
+            if (cluster_hzb_dummy_ != nullptr) {
+                wgpuQueueWriteBuffer(queue_, cluster_hzb_dummy_, 0, &zero, sizeof(float));
+            }
+        }
         if (cull_pipeline_ == nullptr || scene_cull_records_.buffer == nullptr ||
-            cull_frame_data_.buffer == nullptr || cull_outputs_.buffer == nullptr) {
+            cull_frame_data_.buffer == nullptr || scene_instances_.buffer == nullptr ||
+            cluster_hzb_dummy_ == nullptr || cull_outputs_.buffer == nullptr) {
             return;
         }
         const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
@@ -9367,7 +9377,9 @@ private:
         }
         const std::array input_entries{
             buffer_entry(0, scene_cull_records_.buffer, scene_cull_records_.capacity),
-            buffer_entry(1, cull_frame_data_.buffer, cull_frame_data_.capacity)};
+            buffer_entry(1, cull_frame_data_.buffer, cull_frame_data_.capacity),
+            buffer_entry(2, scene_instances_.buffer, scene_instances_.capacity),
+            buffer_entry(3, cluster_hzb_dummy_, sizeof(float))};
         WGPUBindGroup inputs = bind_group(cull_inputs_layout_, input_entries);
         const std::array output_entries{
             buffer_entry(0, cull_outputs_.buffer, cull_outputs_.capacity)};

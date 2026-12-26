@@ -2720,3 +2720,172 @@ TEST_CASE("path-traced frames report zero ordinary-mesh lods_drawn") {
     CHECK(traced->scene.mesh_lod_threshold == 0.0F);
     CHECK(renderer.lods_drawn() == 0U);
 }
+
+TEST_CASE("scene3d tracks previous transforms for moving ordinary meshes without TAA while keeping "
+          "static uploads at zero") {
+    class PreviousTrackingDevice final : public render::RenderDevice {
+    public:
+        explicit PreviousTrackingDevice(std::unique_ptr<render::RenderDevice> inner)
+            : inner_(std::move(inner)) {}
+        [[nodiscard]] render::Backend backend() const override { return inner_->backend(); }
+        [[nodiscard]] bool supports(render::TextureFormat format) const override {
+            return inner_->supports(format);
+        }
+        [[nodiscard]] slash::Result<render::TextureId>
+        create_texture(const render::TextureDesc& desc,
+                       std::span<const std::uint8_t> texels = {}) override {
+            return inner_->create_texture(desc, texels);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_texture(render::TextureId texture, std::span<const std::uint8_t> texels) override {
+            return inner_->update_texture(texture, texels);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_texture_region(render::TextureId texture, std::uint32_t x, std::uint32_t y,
+                              std::uint32_t width, std::uint32_t height,
+                              std::span<const std::uint8_t> texels) override {
+            return inner_->update_texture_region(texture, x, y, width, height, texels);
+        }
+        void destroy_texture(render::TextureId id) override { inner_->destroy_texture(id); }
+        [[nodiscard]] slash::Result<render::ShaderId>
+        create_shader(const render::CompiledShader& shader) override {
+            return inner_->create_shader(shader);
+        }
+        void destroy_shader(render::ShaderId shader) override { inner_->destroy_shader(shader); }
+        [[nodiscard]] slash::Result<render::ParticlesId>
+        create_particles(std::uint32_t amount, std::uint32_t trail = 1) override {
+            return inner_->create_particles(amount, trail);
+        }
+        void destroy_particles(render::ParticlesId particles) override {
+            inner_->destroy_particles(particles);
+        }
+        [[nodiscard]] slash::Result<void>
+        process_particle_chain(std::span<const render::ParticleRun> chain) override {
+            return inner_->process_particle_chain(chain);
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_particles(render::ParticlesId particles, render::TextureId texture,
+                       const render::ParticleDraw& look,
+                       const render::Material& material) override {
+            return inner_->draw_particles(particles, texture, look, material);
+        }
+        [[nodiscard]] slash::Result<std::vector<render::Particle>>
+        read_particles(render::ParticlesId particles) override {
+            return inner_->read_particles(particles);
+        }
+        [[nodiscard]] slash::Result<render::MeshId>
+        create_mesh(std::span<const render::Vertex3D> vertices,
+                    std::span<const std::uint32_t> indices,
+                    std::span<const std::span<const std::uint32_t>> lods = {},
+                    std::span<const float> lod_distances = {}) override {
+            return inner_->create_mesh(vertices, indices, lods, lod_distances);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh(render::MeshId mesh, std::span<const render::Vertex3D> vertices) override {
+            return inner_->update_mesh(mesh, vertices);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh_indices(render::MeshId mesh, std::span<const std::uint32_t> indices) override {
+            return inner_->update_mesh_indices(mesh, indices);
+        }
+        void destroy_mesh(render::MeshId mesh) override { inner_->destroy_mesh(mesh); }
+        [[nodiscard]] slash::Result<render::MaterialId>
+        create_material(const render::Material3D& material) override {
+            return inner_->create_material(material);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_material(render::MaterialId id, const render::Material3D& material) override {
+            return inner_->update_material(id, material);
+        }
+        void destroy_material(render::MaterialId id) override { inner_->destroy_material(id); }
+        [[nodiscard]] slash::Result<render::MeshInstanceId>
+        create_mesh_instance(const render::MeshInstanceDesc& desc) override {
+            return inner_->create_mesh_instance(desc);
+        }
+        [[nodiscard]] slash::Result<void>
+        update_mesh_instance(render::MeshInstanceId id,
+                             const render::MeshInstanceDesc& desc) override {
+            updates.push_back({desc.transform, desc.previous});
+            return inner_->update_mesh_instance(id, desc);
+        }
+        void destroy_mesh_instance(render::MeshInstanceId id) override {
+            inner_->destroy_mesh_instance(id);
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_mesh_instance(render::MeshInstanceId id,
+                           const render::MeshInstanceDraw& draw = {}) override {
+            return inner_->draw_mesh_instance(id, draw);
+        }
+        [[nodiscard]] slash::Result<bool> begin_frame(const render::Frame& frame) override {
+            return inner_->begin_frame(frame);
+        }
+        [[nodiscard]] slash::Result<void> draw(render::TextureId texture,
+                                               std::span<const render::Vertex2D> vertices,
+                                               const render::Material& material) override {
+            return inner_->draw(texture, vertices, material);
+        }
+        [[nodiscard]] slash::Result<void>
+        draw_mesh(render::MeshId mesh, const render::Mat4& transform,
+                  const render::Material3D& material, std::uint32_t layers = 1,
+                  render::ShadowCasting shadows = render::ShadowCasting::On,
+                  const std::optional<render::Mat4>& previous = std::nullopt, std::uint32_t lod = 0,
+                  float lod_bias = 1.0F) override {
+            return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod,
+                                     lod_bias);
+        }
+        [[nodiscard]] slash::Result<void> end_frame() override { return inner_->end_frame(); }
+        [[nodiscard]] slash::Result<render::Image>
+        read_texture(render::TextureId texture) override {
+            return inner_->read_texture(texture);
+        }
+        render::VsyncMode set_vsync(render::VsyncMode mode) override {
+            return inner_->set_vsync(mode);
+        }
+        [[nodiscard]] render::VsyncMode vsync() const override { return inner_->vsync(); }
+        [[nodiscard]] render::Stats stats() const override { return inner_->stats(); }
+
+        std::vector<std::pair<render::Mat4, std::optional<render::Mat4>>> updates;
+
+    private:
+        std::unique_ptr<render::RenderDevice> inner_;
+    };
+
+    constexpr std::uint32_t kSize = 32;
+    auto sw = render::create_software_device();
+    REQUIRE(sw != nullptr);
+    PreviousTrackingDevice device(std::move(sw));
+    const render::TextureId target = make_target(device, kSize, kSize);
+    Scene scene;
+    scene.create("camera", R"({"Camera3D": {"current": true, "fov": 60},
+                               "Transform3D": {"position": [0, 0, 5]}})");
+    scene.create("static_box",
+                 R"({"BoxGeometry": {"size": [1, 1, 1]}, "Model3D": {},
+                     "Surface3D": {"albedo_color": [1, 0, 0, 1], "shading": "unshaded"},
+                     "Transform3D": {"position": [-1.5, 0, 0]}})");
+    const entt::entity mover =
+        scene.create("mover", R"({"BoxGeometry": {"size": [1, 1, 1]}, "Model3D": {},
+                     "Surface3D": {"albedo_color": [0, 1, 0, 1], "shading": "unshaded"},
+                     "Transform3D": {"position": [0, 0, 0]}})");
+
+    scene3d::Renderer renderer(device, nullptr);
+    (void)render_persistent_frame(renderer, device, target, scene.world, kSize, kSize, 1.0, 0.0,
+                                  false);
+    const render::Stats s1 = device.stats();
+    (void)render_persistent_frame(renderer, device, target, scene.world, kSize, kSize, 1.0, 0.016,
+                                  false);
+    const render::Stats s2 = device.stats();
+    CHECK(s2.scene_instance_uploads - s1.scene_instance_uploads == 0U);
+    CHECK(device.updates.empty());
+
+    scene.world.ecs().get<world::Transform3D>(mover).position = {1.0F, 0.0F, 0.0F};
+    (void)render_persistent_frame(renderer, device, target, scene.world, kSize, kSize, 1.0, 0.032,
+                                  false);
+    const render::Stats s3 = device.stats();
+    CHECK(s3.scene_instance_uploads - s2.scene_instance_uploads == 1U);
+    REQUIRE(device.updates.size() == 1U);
+    REQUIRE(device.updates[0].second.has_value());
+    CHECK((*device.updates[0].second)[12] == doctest::Approx(0.0F));
+    CHECK(device.updates[0].first[12] == doctest::Approx(1.0F));
+
+    device.destroy_texture(target);
+}

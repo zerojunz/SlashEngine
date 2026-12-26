@@ -1,6 +1,7 @@
 
 #pragma once
 
+#include "hzb.hpp"
 #include "mesh_shading.hpp"
 
 #include "slash/render/device.hpp"
@@ -25,6 +26,8 @@ inline constexpr std::uint32_t kCullPassShadow = 1;
 inline constexpr std::uint32_t kCullRecordKeepBit = 1U << 31U;
 inline constexpr std::uint32_t kCullRecordLodMask = 0x7FFFFFFFU;
 inline constexpr std::uint32_t kCullRecordAutoLod = 0x7FFFFFFFU;
+inline constexpr std::uint32_t kCullDrawHzbEligibleBit = 1U << 31U;
+inline constexpr std::uint32_t kCullDrawLodMask = 0x7FFFFFFFU;
 inline constexpr std::uint32_t kInstanceFloat4s = 14;
 inline constexpr float kCullMargin = 1.0F / 64.0F;
 
@@ -32,8 +35,11 @@ struct CullUniforms {
     std::array<std::uint32_t, 4> counts{};
     std::array<std::uint32_t, 4> offsets{};
     std::array<float, 4> camera{};
+    Mat4 hzb_vp{};
+    std::array<std::uint32_t, 4> hzb_dims{};
+    std::array<std::uint32_t, kHzbMaxLevels> hzb_offsets{};
 };
-static_assert(sizeof(CullUniforms) == 48);
+static_assert(sizeof(CullUniforms) == 192);
 static_assert(sizeof(MeshInstanceUniforms) == std::size_t{kInstanceFloat4s} * 16);
 
 struct InstanceBaseUniforms {
@@ -95,9 +101,13 @@ void push_cull_runs(std::vector<std::uint32_t>& words, std::span<const CullRun> 
                                                          std::uint32_t total_args) {
     return cull_flags_at_u64(total_args) + (std::uint64_t{draws} * std::uint64_t{passes});
 }
+[[nodiscard]] constexpr std::uint64_t
+cull_pass2_flags_at_u64(std::uint32_t draws, std::uint32_t passes, std::uint32_t total_args) {
+    return cull_picked_at_u64(draws, passes, total_args) + std::uint64_t{draws};
+}
 [[nodiscard]] constexpr std::uint64_t cull_list_at_u64(std::uint32_t draws, std::uint32_t passes,
                                                        std::uint32_t total_args) {
-    return cull_picked_at_u64(draws, passes, total_args) + std::uint64_t{draws};
+    return cull_pass2_flags_at_u64(draws, passes, total_args) + std::uint64_t{draws};
 }
 [[nodiscard]] constexpr std::uint64_t cull_output_words_u64(std::uint32_t draws,
                                                             std::uint32_t passes,
@@ -111,6 +121,10 @@ void push_cull_runs(std::vector<std::uint32_t>& words, std::span<const CullRun> 
 [[nodiscard]] constexpr std::uint32_t cull_picked_at(std::uint32_t draws, std::uint32_t passes,
                                                      std::uint32_t total_args) {
     return static_cast<std::uint32_t>(cull_picked_at_u64(draws, passes, total_args));
+}
+[[nodiscard]] constexpr std::uint32_t cull_pass2_flags_at(std::uint32_t draws, std::uint32_t passes,
+                                                          std::uint32_t total_args) {
+    return static_cast<std::uint32_t>(cull_pass2_flags_at_u64(draws, passes, total_args));
 }
 [[nodiscard]] constexpr std::uint32_t cull_list_at(std::uint32_t draws, std::uint32_t passes,
                                                    std::uint32_t total_args) {
@@ -145,7 +159,13 @@ void push_cull_runs(std::vector<std::uint32_t>& words, std::span<const CullRun> 
 
 [[nodiscard]] std::vector<std::uint32_t>
 cull_meshes(std::span<const std::uint32_t> records, std::span<const std::uint32_t> frame_data,
-            const CullUniforms& uniforms, std::uint32_t total_list_slots, bool keep = false);
+            const CullUniforms& uniforms, std::uint32_t total_list_slots, bool keep = false,
+            std::span<const MeshInstanceUniforms> instances = {},
+            const HzbPyramidView* hzb = nullptr);
+
+void cull_meshes_pass2(std::span<const std::uint32_t> records,
+                       std::span<const std::uint32_t> frame_data, const CullUniforms& uniforms,
+                       const HzbPyramidView& hzb, std::span<std::uint32_t> outputs);
 
 void push_instance(std::vector<MeshInstanceUniforms>& instances, const Mat4& transform,
                    const Material3D& material, const Mat4& previous);

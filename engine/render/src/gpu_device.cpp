@@ -6862,7 +6862,7 @@ private:
         if (cull_pipeline_ == nullptr) {
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
-            info.num_readonly_storage_buffers = 2;
+            info.num_readonly_storage_buffers = 4;
             info.num_readwrite_storage_buffers = 1;
             info.num_uniform_buffers = 1;
             info.threadcount_x = kCullThreads;
@@ -6883,7 +6883,8 @@ private:
         const auto rec_needed = static_cast<std::uint32_t>(record_words * sizeof(std::uint32_t));
         bool inst_full = false;
         if (auto room = reserve_persistent_storage(scene_instances_, inst_needed,
-                                                   SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+                                                   SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ |
+                                                       SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
                                                    high_water > 0U, inst_full);
             !room) {
             return room;
@@ -6982,6 +6983,18 @@ private:
             !room) {
             return room;
         }
+        if (cluster_hzb_dummy_ == nullptr) {
+            const float zero = 0.0F;
+            auto dummy = make_graph_buffer(std::as_bytes(std::span<const float>(&zero, 1)),
+                                           SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
+                                           "cluster HZB placeholder");
+            if (!dummy) {
+                log::error("allocating cluster HZB placeholder failed",
+                           {{"error", dummy.error().message}});
+                return dummy.error();
+            }
+            cluster_hzb_dummy_ = dummy.value();
+        }
         frame_read_scene_buffers_ = true;
         for (std::uint32_t step = 0; step < 2; ++step) {
             const std::uint32_t groups_x = step == 0 ? cull_groups(draws) : cull_groups(run_count);
@@ -6994,7 +7007,8 @@ private:
             output.cycle = step == 0;
             SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(commands, nullptr, 0, &output, 1);
             SDL_BindGPUComputePipeline(pass, cull_pipeline_);
-            const std::array cull_inputs{scene_cull_records_.buffer, cull_frame_data_.buffer};
+            const std::array cull_inputs{scene_cull_records_.buffer, cull_frame_data_.buffer,
+                                         scene_instances_.buffer, cluster_hzb_dummy_};
             SDL_BindGPUComputeStorageBuffers(pass, 0, cull_inputs.data(),
                                              static_cast<std::uint32_t>(cull_inputs.size()));
             const CullUniforms uniforms{

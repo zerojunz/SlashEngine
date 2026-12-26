@@ -3679,3 +3679,145 @@ TEST_CASE("destroying a multi-LOD mesh mid-frame preserves distinct LOD draws an
         device->destroy_texture(target.value());
     }
 }
+
+TEST_CASE(
+    "detail::cull_meshes two-pass HZB occludes, rescues, and preserves shadows and bypasses") {
+    constexpr std::uint32_t kW = 64U;
+    constexpr std::uint32_t kH = 64U;
+    const render::Mat4 vp = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+    const render::detail::Bounds unit{.low = {-0.5F, -0.5F, -0.5F}, .high = {0.5F, 0.5F, 0.5F}};
+    const render::Mat4 hidden_model = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.0F, 0.0F, -6.0F, 1};
+    const render::Mat4 visible_model = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1.5F, 0.0F, -6.0F, 1};
+
+    std::vector<float> occluded_depth(std::size_t{kW} * kH, 0.0F);
+    for (std::uint32_t y = 16U; y < 48U; ++y) {
+        for (std::uint32_t x = 16U; x < 48U; ++x) {
+            occluded_depth[(std::size_t{y} * kW) + x] = 0.8F;
+        }
+    }
+    std::vector<float> prev_pyr;
+    render::detail::build_hzb_cpu(occluded_depth, kW, kH, prev_pyr);
+    const render::detail::HzbPyramidView prev_hzb{
+        .data = prev_pyr,
+        .width = kW,
+        .height = kH,
+        .levels = render::detail::hzb_mip_levels(kW, kH),
+        .offsets = render::detail::hzb_level_offsets(kW, kH),
+    };
+    const std::vector<float> clear_depth(std::size_t{kW} * kH, 0.0F);
+    std::vector<float> curr_pyr;
+    render::detail::build_hzb_cpu(clear_depth, kW, kH, curr_pyr);
+    const render::detail::HzbPyramidView curr_hzb{
+        .data = curr_pyr,
+        .width = kW,
+        .height = kH,
+        .levels = render::detail::hzb_mip_levels(kW, kH),
+        .offsets = render::detail::hzb_level_offsets(kW, kH),
+    };
+
+    std::vector<std::uint32_t> records;
+    std::vector<render::detail::MeshInstanceUniforms> instances;
+    const auto push_draw = [&](const Mat4& model, const Mat4& prev_model, bool rec_keep) {
+        render::detail::push_cull_record(records, model, unit, 1.0F, render::kAutoLod, rec_keep);
+        render::detail::MeshInstanceUniforms inst{};
+        inst.model = model;
+        inst.previous_model = prev_model;
+        instances.push_back(inst);
+    };
+    push_draw(hidden_model, hidden_model, false);
+    push_draw(visible_model, hidden_model, false);
+    push_draw(hidden_model, hidden_model, false);
+    push_draw(hidden_model, hidden_model, true);
+
+    std::vector<std::uint32_t> frame_data;
+    render::detail::push_cull_pass(frame_data, vp, false);
+    render::detail::push_cull_pass(frame_data, vp, true);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 0U, .count = 6U}, 0.0F);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 6U, .count = 6U}, 1.0F);
+    const std::array<render::detail::CullRun, 2> runs{{
+        {.first = 0U,
+         .count = 4U,
+         .pass = 0U,
+         .lod_offset = 0U,
+         .lod_count = 2U,
+         .arg_offset = 0U,
+         .list_offset = 0U},
+        {.first = 4U,
+         .count = 4U,
+         .pass = 1U,
+         .lod_offset = 0U,
+         .lod_count = 2U,
+         .arg_offset = 2U,
+         .list_offset = 8U},
+    }};
+    const std::array<std::uint32_t, 4> active_slots{0U, 1U, 2U, 3U};
+    const std::array<std::array<std::uint32_t, 2>, 4> meta{{
+        {0U, 2U | render::detail::kCullDrawHzbEligibleBit},
+        {0U, 2U | render::detail::kCullDrawHzbEligibleBit},
+        {0U, 2U},
+        {0U, 2U | render::detail::kCullDrawHzbEligibleBit},
+    }};
+    const std::array<std::size_t, 8> order{0U, 1U, 2U, 3U, 0U, 1U, 2U, 3U};
+    render::detail::push_cull_runs(frame_data, runs, active_slots, meta, order);
+
+    render::detail::CullUniforms pass1_u{
+        .counts = {4U, 2U, 2U, 0U},
+        .offsets = {2U, 4U, 1U, 0U},
+        .camera = {0.0F, 0.0F, 0.0F, 100.0F},
+        .hzb_vp = vp,
+        .hzb_dims = {prev_hzb.width, prev_hzb.height, prev_hzb.levels, 1U},
+        .hzb_offsets = prev_hzb.offsets,
+    };
+    std::vector<std::uint32_t> out =
+        render::detail::cull_meshes(records, frame_data, pass1_u, 16U, false, instances, &prev_hzb);
+    const std::uint32_t flags_at = render::detail::cull_flags_at(4U);
+    const std::uint32_t picked_at = render::detail::cull_picked_at(4U, 2U, 4U);
+    const std::uint32_t pass2_at = render::detail::cull_pass2_flags_at(4U, 2U, 4U);
+
+    CHECK(out[flags_at + 0U] == 0U);
+    CHECK(out[pass2_at + 0U] == 1U);
+    CHECK(out[flags_at + 1U] == 0U);
+    CHECK(out[pass2_at + 1U] == 1U);
+    CHECK(out[flags_at + 2U] == 1U);
+    CHECK(out[pass2_at + 2U] == 0U);
+    CHECK(out[flags_at + 3U] == 1U);
+    CHECK(out[pass2_at + 3U] == 0U);
+
+    for (std::uint32_t i = 0; i < 4U; ++i) {
+        CHECK(out[flags_at + 4U + i] == 1U);
+    }
+    const std::uint32_t saved_shadow_lod0 = out[(2U * render::detail::kCullArgsWords) + 1U];
+    const std::uint32_t saved_shadow_lod1 = out[(3U * render::detail::kCullArgsWords) + 1U];
+    CHECK(saved_shadow_lod0 + saved_shadow_lod1 == 4U);
+    const std::vector<std::uint32_t> saved_picked(
+        out.begin() + static_cast<std::ptrdiff_t>(picked_at),
+        out.begin() + static_cast<std::ptrdiff_t>(picked_at + 4U));
+
+    render::detail::CullUniforms pass2_u = pass1_u;
+    pass2_u.hzb_dims = {curr_hzb.width, curr_hzb.height, curr_hzb.levels, 2U};
+    pass2_u.hzb_offsets = curr_hzb.offsets;
+    render::detail::cull_meshes_pass2(records, frame_data, pass2_u, curr_hzb, out);
+
+    CHECK(out[flags_at + 0U] == 1U);
+    CHECK(out[pass2_at + 0U] == 0U);
+    CHECK(out[flags_at + 1U] == 1U);
+    CHECK(out[pass2_at + 1U] == 0U);
+    CHECK(out[(2U * render::detail::kCullArgsWords) + 1U] == saved_shadow_lod0);
+    CHECK(out[(3U * render::detail::kCullArgsWords) + 1U] == saved_shadow_lod1);
+    for (std::uint32_t i = 0; i < 4U; ++i) {
+        CHECK(out[picked_at + i] == saved_picked[i]);
+    }
+    CHECK(out[0U * render::detail::kCullArgsWords + 1U] +
+              out[1U * render::detail::kCullArgsWords + 1U] ==
+          4U);
+
+    pass2_u.hzb_dims = {prev_hzb.width, prev_hzb.height, prev_hzb.levels, 2U};
+    pass2_u.hzb_offsets = prev_hzb.offsets;
+    out =
+        render::detail::cull_meshes(records, frame_data, pass1_u, 16U, false, instances, &prev_hzb);
+    render::detail::cull_meshes_pass2(records, frame_data, pass2_u, prev_hzb, out);
+    CHECK(out[flags_at + 0U] == 0U);
+    CHECK(out[pass2_at + 0U] == 1U);
+    CHECK(out[flags_at + 1U] == 1U);
+    CHECK(out[pass2_at + 1U] == 0U);
+}
