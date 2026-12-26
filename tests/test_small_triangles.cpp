@@ -813,6 +813,39 @@ TEST_CASE("small triangles deterministic random coverage matches independent ora
     }
 }
 
+TEST_CASE("small triangles reject uncertain projection and unusable covered samples") {
+    using Status = detail::SmallTriangleStatus;
+    const auto check = [](std::uint32_t size, std::array<PointF, 3> points,
+                          std::array<float, 3> weights, Status expected) {
+        const auto tri = clip_from_subpixel_f(points, {0.5F, 0.5F, 0.5F}, weights, size, size);
+        for (const bool reversed : {false, true}) {
+            const auto winding = reversed ? std::array{tri[0], tri[2], tri[1]} : tri;
+            for (const CullMode cull : {CullMode::Back, CullMode::Front, CullMode::Disabled}) {
+                if (expected == Status::UnsafeDecoder &&
+                    cull == (reversed ? CullMode::Back : CullMode::Front)) {
+                    continue;
+                }
+                CAPTURE(size);
+                CAPTURE(points[1].x);
+                CAPTURE(reversed);
+                CAPTURE(static_cast<int>(cull));
+                const auto setup = detail::classify_small_triangle(winding, size, size, cull);
+                CHECK_FALSE(setup.eligible);
+                CHECK(setup.status == expected);
+                CHECK(detail::rasterize_small_triangle(setup).count == 0U);
+            }
+        }
+    };
+    check(16384U, {PointF{128.375, 128.375}, PointF{129.0, 128.0}, PointF{128.0, 128.625}},
+          {1.0F, 1.0F, 5.0F}, Status::Degenerate);
+    check(16384U, {PointF{128.375, 128.375}, PointF{128.875, 128.0}, PointF{128.0, 128.625}},
+          {1.0F, 1.0F, 3.0F}, Status::OrientationMismatch);
+    for (const double x : {384.0, 383.75}) {
+        check(16U, {PointF{128.25, 128.0}, PointF{x, 128.0}, PointF{128.25, 384.0}},
+              {1.0F, 1.0F / 1024.0F, 1.0F}, Status::UnsafeDecoder);
+    }
+}
+
 TEST_CASE("small triangles orientation mismatch and extreme perspective decoder safety") {
     constexpr std::uint32_t kSize = 16U;
     constexpr std::array<CullMode, 3> kCulls{CullMode::Back, CullMode::Front, CullMode::Disabled};
