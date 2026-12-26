@@ -1141,7 +1141,9 @@ public:
         if (desc.render_target) {
             ++render_target_count_;
             if (retired_exposure_.measured) {
-                std::swap(exposure_histories_[id], retired_exposure_);
+                auto& meter = exposure_histories_[id];
+                std::swap(meter, retired_exposure_);
+                meter.measured = meter.width == desc.width && meter.height == desc.height;
             }
         }
         ++texture_epoch_;

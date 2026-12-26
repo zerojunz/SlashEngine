@@ -559,6 +559,35 @@ TEST_CASE("a new exposure meter never inherits a destroyed target's lighting on 
     }
 }
 
+TEST_CASE("resizing a replacement view resets exposure even when its meter is off") {
+    for (const auto version : {0U, 7U}) {
+        CAPTURE(version);
+        for (auto& device : forward_devices()) {
+            CAPTURE(render::backend_name(device->backend()));
+            PostProcess post{.auto_exposure = true,
+                             .auto_exposure_scale = 0.1F,
+                             .auto_exposure_max = 10.0F,
+                             .auto_exposure_adjust = 0.5F,
+                             .auto_exposure_version = version};
+            Material3D dark = kBright;
+            dark.emission_energy = 0.5F;
+            for (const auto& [width, height] : {std::pair{48U, 32U}, std::pair{32U, 48U}}) {
+                CAPTURE(width);
+                CAPTURE(height);
+                (void)draw(*device, post, kBright);
+                (void)draw_size(*device, {}, dark, {0, 0, 0, 1}, width, height);
+                const auto first = draw(*device, post, dark);
+                const auto second = draw(*device, post, dark);
+                ++post.auto_exposure_version;
+                const auto fresh = draw(*device, post, dark);
+                CHECK(difference(first, fresh) <= 1);
+                CHECK(difference(second, fresh) <= 1);
+                post.auto_exposure_version = version;
+            }
+        }
+    }
+}
+
 TEST_CASE("clustered-renderer auto exposure brightens a dark frame and darkens a bright one") {
     const auto exposed = [](std::uint64_t version, float adjust = 1.0F) {
         return PostProcess{.auto_exposure = true,

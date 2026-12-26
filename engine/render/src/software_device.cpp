@@ -431,7 +431,10 @@ public:
         if (desc.render_target) {
             ++render_target_count_;
             if (retired_exposure_) {
-                exposure_histories_.emplace(id, *retired_exposure_);
+                if (retired_exposure_->width == desc.width &&
+                    retired_exposure_->height == desc.height) {
+                    exposure_histories_.emplace(id, *retired_exposure_);
+                }
                 retired_exposure_.reset();
             }
         }
