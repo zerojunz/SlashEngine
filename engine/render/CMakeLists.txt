@@ -130,6 +130,34 @@ else()
     target_sources(slash_render PRIVATE src/small_triangle_support_none.cpp)
 endif()
 
+if(WIN32)
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles("
+        #ifndef NOMINMAX
+        #define NOMINMAX
+        #endif
+        #include <d3d12.h>
+        int main() {
+            D3D12_FEATURE_DATA_SHADER_MODEL sm{};
+            sm.HighestShaderModel = D3D_SHADER_MODEL_6_6;
+            D3D12_FEATURE_DATA_D3D12_OPTIONS1 o1{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS11 o11{};
+            const int f0 = static_cast<int>(D3D12_FEATURE_SHADER_MODEL);
+            const int f1 = static_cast<int>(D3D12_FEATURE_D3D12_OPTIONS1);
+            const int f11 = static_cast<int>(D3D12_FEATURE_D3D12_OPTIONS11);
+            return (sm.HighestShaderModel == D3D_SHADER_MODEL_6_6 &&
+                    o1.Int64ShaderOps != FALSE &&
+                    o11.AtomicInt64OnDescriptorHeapResourceSupported != FALSE &&
+                    f0 >= 0 && f1 >= 0 && f11 >= 0) ? 0 : 1;
+        }
+    " SLASH_HAS_D3D12_INT64_ATOMICS_SDK)
+    if(SLASH_HAS_D3D12_INT64_ATOMICS_SDK)
+        target_compile_definitions(slash_render PRIVATE SLASH_HAS_D3D12_INT64_ATOMICS_SDK=1)
+    else()
+        target_compile_definitions(slash_render PRIVATE SLASH_HAS_D3D12_INT64_ATOMICS_SDK=0)
+    endif()
+endif()
+
 if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_sources(slash_render PRIVATE src/metal_rays.mm)
     set_source_files_properties(src/metal_rays.mm PROPERTIES

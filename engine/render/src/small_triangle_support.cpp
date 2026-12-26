@@ -10,17 +10,16 @@
 
 #include <cstring>
 
-#if !defined(__EMSCRIPTEN__)
-#include <vulkan/vulkan_core.h>
-#endif
-
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(SLASH_HAS_D3D12_INT64_ATOMICS_SDK) &&                               \
+    SLASH_HAS_D3D12_INT64_ATOMICS_SDK
 #include <d3d12.h>
 #endif
 
+#if !defined(__EMSCRIPTEN__)
 extern "C" {
 bool SDL_SlashGPUBufferInt64Atomics(SDL_GPUDevice* device);
 }
+#endif
 
 namespace slash::render::detail {
 namespace {
@@ -47,7 +46,8 @@ bool supports_vulkan_small_triangle_atomics(SDL_GPUDevice* device) noexcept {
 }
 
 bool supports_d3d12_small_triangle_atomics(SDL_GPUDevice* device) noexcept {
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(SLASH_HAS_D3D12_INT64_ATOMICS_SDK) &&                               \
+    SLASH_HAS_D3D12_INT64_ATOMICS_SDK
     const bool has_dxil = (SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_DXIL) != 0;
     if (!has_dxil) {
         return false;
@@ -93,23 +93,6 @@ bool supports_d3d12_small_triangle_atomics(SDL_GPUDevice* device) noexcept {
 
 }
 
-void* small_triangle_vulkan_options() noexcept {
-#if !defined(__EMSCRIPTEN__)
-    static SDL_GPUVulkanOptions options{
-        .vulkan_api_version = VK_API_VERSION_1_2,
-        .feature_list = nullptr,
-        .vulkan_10_physical_device_features = nullptr,
-        .device_extension_count = 0,
-        .device_extension_names = nullptr,
-        .instance_extension_count = 0,
-        .instance_extension_names = nullptr,
-    };
-    return &options;
-#else
-    return nullptr;
-#endif
-}
-
 bool supports_small_triangle_atomics(SDL_GPUDevice* device, Backend backend) noexcept {
     if (device == nullptr) {
         return false;
@@ -120,9 +103,7 @@ bool supports_small_triangle_atomics(SDL_GPUDevice* device, Backend backend) noe
     }
     switch (backend) {
     case Backend::Metal:
-        return std::strcmp(driver, "metal") == 0 &&
-               (SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_MSL) != 0 &&
-               metal_small_triangle_atomics_supported(device);
+        return std::strcmp(driver, "metal") == 0 && metal_small_triangle_atomics_supported(device);
     case Backend::Vulkan:
         return std::strcmp(driver, "vulkan") == 0 && supports_vulkan_small_triangle_atomics(device);
     case Backend::D3D12:

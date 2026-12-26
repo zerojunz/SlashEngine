@@ -11,10 +11,7 @@ using slash::render::detail::d3d12_small_triangle_atomics_supported;
 using slash::render::detail::D3D12SmallTriangleCaps;
 using slash::render::detail::metal_small_triangle_atomics_supported;
 using slash::render::detail::MetalSmallTriangleCaps;
-using slash::render::detail::should_enable_vulkan_small_triangle_atomics;
-using slash::render::detail::small_triangle_vulkan_options;
 using slash::render::detail::supports_small_triangle_atomics;
-using slash::render::detail::VulkanSmallTriangleRequest;
 
 constexpr MetalSmallTriangleCaps kValidMacMetal{
     .has_native_device = true,
@@ -26,7 +23,6 @@ constexpr MetalSmallTriangleCaps kValidMacMetal{
     .has_msl3_family = true,
     .has_apple8_family = true,
     .has_apple9_family = false,
-    .default_compile_ok = true,
 };
 
 constexpr MetalSmallTriangleCaps kValidIosMetal{
@@ -39,7 +35,6 @@ constexpr MetalSmallTriangleCaps kValidIosMetal{
     .has_msl3_family = true,
     .has_apple8_family = true,
     .has_apple9_family = true,
-    .default_compile_ok = true,
 };
 
 constexpr D3D12SmallTriangleCaps kValidD3D12{
@@ -48,13 +43,6 @@ constexpr D3D12SmallTriangleCaps kValidD3D12{
     .has_shader_model_6_6 = true,
     .has_int64_shader_ops = true,
     .has_atomic_int64_on_descriptor_heap = true,
-};
-
-constexpr VulkanSmallTriangleRequest kValidVulkan{
-    .uses_custom_options = true,
-    .has_api_1_2 = true,
-    .has_shader_int64 = true,
-    .has_shader_buffer_int64_atomics = true,
 };
 
 }
@@ -67,6 +55,7 @@ TEST_CASE("small triangle atomics reject null devices across all backends") {
     for (const Backend backend : kBackends) {
         CHECK_FALSE(supports_small_triangle_atomics(nullptr, backend));
     }
+    CHECK_FALSE(metal_small_triangle_atomics_supported(nullptr));
 }
 
 TEST_CASE("small triangle Metal capability gate is conservative") {
@@ -98,10 +87,6 @@ TEST_CASE("small triangle Metal capability gate is conservative") {
     mac_no_metal3.has_msl3_family = false;
     CHECK_FALSE(metal_small_triangle_atomics_supported(mac_no_metal3));
 
-    MetalSmallTriangleCaps mac_compile_failed = kValidMacMetal;
-    mac_compile_failed.default_compile_ok = false;
-    CHECK_FALSE(metal_small_triangle_atomics_supported(mac_compile_failed));
-
     MetalSmallTriangleCaps mac_sim = kValidMacMetal;
     mac_sim.is_simulator = true;
     CHECK_FALSE(metal_small_triangle_atomics_supported(mac_sim));
@@ -119,10 +104,6 @@ TEST_CASE("small triangle Metal capability gate is conservative") {
     MetalSmallTriangleCaps ios_sim = kValidIosMetal;
     ios_sim.is_simulator = true;
     CHECK_FALSE(metal_small_triangle_atomics_supported(ios_sim));
-
-    MetalSmallTriangleCaps ios_compile_failed = kValidIosMetal;
-    ios_compile_failed.default_compile_ok = false;
-    CHECK_FALSE(metal_small_triangle_atomics_supported(ios_compile_failed));
 
     MetalSmallTriangleCaps unknown_platform = kValidMacMetal;
     unknown_platform.is_macos = false;
@@ -153,41 +134,4 @@ TEST_CASE("small triangle D3D12 capability gate requires SM6.6, Int64 ops, and d
     missing = kValidD3D12;
     missing.has_atomic_int64_on_descriptor_heap = false;
     CHECK_FALSE(d3d12_small_triangle_atomics_supported(missing));
-}
-
-TEST_CASE("small triangle Vulkan opt-in requires custom Vulkan 1.2 options and both features") {
-    CHECK(should_enable_vulkan_small_triangle_atomics(kValidVulkan));
-
-    VulkanSmallTriangleRequest missing = kValidVulkan;
-    missing.uses_custom_options = false;
-    CHECK_FALSE(should_enable_vulkan_small_triangle_atomics(missing));
-
-    missing = kValidVulkan;
-    missing.has_api_1_2 = false;
-    CHECK_FALSE(should_enable_vulkan_small_triangle_atomics(missing));
-
-    missing = kValidVulkan;
-    missing.has_shader_int64 = false;
-    CHECK_FALSE(should_enable_vulkan_small_triangle_atomics(missing));
-
-    missing = kValidVulkan;
-    missing.has_shader_buffer_int64_atomics = false;
-    CHECK_FALSE(should_enable_vulkan_small_triangle_atomics(missing));
-}
-
-TEST_CASE("small triangle Vulkan fallback options request only API 1.2") {
-    void* raw = small_triangle_vulkan_options();
-#if defined(__EMSCRIPTEN__)
-    CHECK(raw == nullptr);
-#else
-    REQUIRE(raw != nullptr);
-    const auto* options = static_cast<const SDL_GPUVulkanOptions*>(raw);
-    CHECK(options->vulkan_api_version == ((1U << 22U) | (2U << 12U)));
-    CHECK(options->feature_list == nullptr);
-    CHECK(options->vulkan_10_physical_device_features == nullptr);
-    CHECK(options->device_extension_count == 0U);
-    CHECK(options->device_extension_names == nullptr);
-    CHECK(options->instance_extension_count == 0U);
-    CHECK(options->instance_extension_names == nullptr);
-#endif
 }

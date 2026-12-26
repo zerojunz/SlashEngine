@@ -359,6 +359,46 @@ add_dependencies(slash_tests fake-assetripper)
 target_compile_definitions(slash_tests PRIVATE
     SLASH_FAKE_ASSETRIPPER="$<TARGET_FILE:fake-assetripper>")
 
+if(NOT ANDROID AND NOT IOS)
+    add_executable(slash_small_triangle_dispatch_test
+        test_small_triangle_dispatch.cpp
+        ${PROJECT_SOURCE_DIR}/engine/render/src/small_triangle_support.cpp
+        ${PROJECT_SOURCE_DIR}/engine/render/src/small_triangle_support_none.cpp)
+    target_include_directories(slash_small_triangle_dispatch_test PRIVATE
+        ${PROJECT_SOURCE_DIR}/engine/render/include
+        ${PROJECT_SOURCE_DIR}/engine/core/include)
+    target_include_directories(slash_small_triangle_dispatch_test SYSTEM PRIVATE
+        ${SDL3_SOURCE_DIR}/include)
+    slash_target_warnings(slash_small_triangle_dispatch_test)
+    add_test(NAME small_triangle_dispatch COMMAND slash_small_triangle_dispatch_test)
+
+    set(slash_sdl_int64_slice_dir ${CMAKE_CURRENT_BINARY_DIR}/sdl_int64_atomics_test)
+    set(slash_sdl_int64_slice ${slash_sdl_int64_slice_dir}/sdl_vulkan_int64_atomics_slice.inc)
+    add_custom_command(
+        OUTPUT ${slash_sdl_int64_slice}
+        COMMAND ${CMAKE_COMMAND}
+            -DSDL3_SOURCE_DIR=${SDL3_SOURCE_DIR}
+            -DOUT_DIR=${slash_sdl_int64_slice_dir}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/extract_sdl_int64_atomics_test.cmake
+        DEPENDS
+            ${CMAKE_CURRENT_SOURCE_DIR}/extract_sdl_int64_atomics_test.cmake
+            ${SDL3_SOURCE_DIR}/src/gpu/vulkan/SDL_gpu_vulkan.c
+            ${SDL3_SOURCE_DIR}/src/gpu/SDL_gpu.c
+        VERBATIM)
+    add_executable(slash_sdl_vulkan_int64_atomics_test
+        test_sdl_vulkan_int64_atomics.c
+        ${slash_sdl_int64_slice})
+    target_include_directories(slash_sdl_vulkan_int64_atomics_test PRIVATE
+        ${slash_sdl_int64_slice_dir})
+    target_include_directories(slash_sdl_vulkan_int64_atomics_test SYSTEM PRIVATE
+        ${SDL3_SOURCE_DIR}/src/video/khronos)
+    set_target_properties(slash_sdl_vulkan_int64_atomics_test PROPERTIES C_STANDARD 11)
+    if(NOT MSVC)
+        target_compile_options(slash_sdl_vulkan_int64_atomics_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME sdl_vulkan_int64_atomics COMMAND slash_sdl_vulkan_int64_atomics_test)
+endif()
+
 add_executable(fake-butler fake_butler.cpp)
 slash_target_warnings(fake-butler)
 add_dependencies(slash_tests fake-butler)
