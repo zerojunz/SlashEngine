@@ -174,7 +174,11 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     mesh_blend_id:MeshBlendId:normal_alone shadow:Shadow:depth
     mesh_plain:MeshPlain:3d_plain shadow_plain:ShadowPlain:depth_plain
     shadow_instanced:ShadowInstanced:depth_instanced
+    shadow_gl_instanced:ShadowGlInstanced:depth_gl_instanced
+    shadow_plain_gl_instanced:ShadowPlainGlInstanced:depth_plain_gl_instanced
     mesh_instanced:MeshInstanced:instanced
+    mesh_gl_instanced:MeshGlInstanced:3d_gl_instanced
+    mesh_plain_gl_instanced:MeshPlainGlInstanced:3d_plain_gl_instanced
     mesh_motion_instanced:MeshMotionInstanced:instanced
     post:Post:post yuv_to_rgba:YuvToRgba:post yuv_mip:YuvMip:post sky:Sky:sky forward_post:ForwardPost:ssao ssao:Ssao:ssao ssr:Ssr:ssao
     ssr_trace:SsrTrace:ssr_trace radiance:Radiance:post taa:Taa:post subsurface:Subsurface:post
@@ -263,6 +267,18 @@ foreach(entry IN LISTS slash_shaders)
             set(interface v_uv,v_color)
             set(fixup ON)
             set(glsl_only ON)
+        elseif(kind STREQUAL "depth_gl_instanced")
+            set(include shadow_gl_instanced)
+            set(interface v_uv,v_color,v_object)
+            set(fixup ON)
+            set(vertex_only ON)
+            set(glsl_only ON)
+        elseif(kind STREQUAL "depth_plain_gl_instanced")
+            set(include shadow_gl_instanced)
+            set(interface v_uv,v_color)
+            set(fixup ON)
+            set(vertex_only ON)
+            set(glsl_only ON)
         elseif(kind STREQUAL "depth_instanced")
             set(include shadow)
             set(interface v_uv,v_color,v_object)
@@ -296,6 +312,15 @@ foreach(entry IN LISTS slash_shaders)
             set(sampler_shift 16)
             if(kind STREQUAL "3d_plain")
                 set(interface v_world,v_normal,v_tangent,v_binormal,v_uv,v_color,v_uv2)
+                set(glsl_only ON)
+            elseif(kind STREQUAL "3d_gl_instanced")
+                set(include mesh_gl_instanced)
+                set(vertex_only ON)
+                set(glsl_only ON)
+            elseif(kind STREQUAL "3d_plain_gl_instanced")
+                set(include mesh_gl_instanced)
+                set(interface v_world,v_normal,v_tangent,v_binormal,v_uv,v_color,v_uv2)
+                set(vertex_only ON)
                 set(glsl_only ON)
             elseif(kind STREQUAL "clustered")
                 set(fragment_only ON)
