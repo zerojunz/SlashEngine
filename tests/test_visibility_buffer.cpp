@@ -7,6 +7,8 @@
 #include "slash/render/mesh.hpp"
 #ifndef __EMSCRIPTEN__
 #include "slash/shader_compiler/shader_compiler.hpp"
+#else
+#include <emscripten/em_js.h>
 #endif
 
 #include <doctest/doctest.h>
@@ -1647,3 +1649,351 @@ void fragment() {
         }
     }
 }
+
+#ifdef __EMSCRIPTEN__
+
+EM_JS(void, slash_vis_injector_install, (int mode), {
+    const state = Module["slashWebGpu"];
+    if (!state || !state.device) {
+        return;
+    }
+    const device = state.device;
+    if (globalThis.__slashVisInjector) {
+        globalThis.__slashVisInjector.restore();
+    }
+    const origCreateTexture = device.createTexture;
+    const origCreatePipeline = device.createRenderPipeline;
+    const origCreateShaderModule = device.createShaderModule;
+    const origPushErrorScope = device.pushErrorScope;
+    const origPopErrorScope = device.popErrorScope;
+    const visTextures = new WeakSet();
+    const origTexDestroy = new Map();
+    const origTexCreateView = new Map();
+    const ctx = {
+        mode,
+        armed: true,
+        pushes: 0,
+        pops: 0,
+        visTexturesCreated: 0,
+        visTexturesDestroyed: 0,
+        visWritePipelines: 0,
+        visResolvePipelines: 0,
+        failedNonNull: 0,
+        moduleInjected: 0,
+        restore() {
+            device.createTexture = origCreateTexture;
+            device.createRenderPipeline = origCreatePipeline;
+            device.createShaderModule = origCreateShaderModule;
+            device.pushErrorScope = origPushErrorScope;
+            device.popErrorScope = origPopErrorScope;
+            for (const [proto, fn] of origTexDestroy) {
+                proto.destroy = fn;
+            }
+            for (const [proto, fn] of origTexCreateView) {
+                proto.createView = fn;
+            }
+            origTexDestroy.clear();
+            origTexCreateView.clear();
+            globalThis.__slashVisInjector = null;
+        },
+    };
+    const trackTextureProto = (tex) => {
+        const proto = Object.getPrototypeOf(tex);
+        if (!proto) {
+            return;
+        }
+        if (!origTexDestroy.has(proto)) {
+            const origDestroy = proto.destroy;
+            origTexDestroy.set(proto, origDestroy);
+            proto.destroy = function() {
+                if (visTextures.has(this)) {
+                    visTextures.delete(this);
+                    ctx.visTexturesDestroyed++;
+                }
+                return origDestroy.call(this);
+            };
+        }
+        if (!origTexCreateView.has(proto)) {
+            const origCreateView = proto.createView;
+            origTexCreateView.set(proto, origCreateView);
+            proto.createView = function(desc) {
+                if (ctx.armed && ctx.mode === 2 && ctx.failedNonNull === 0 &&
+                    visTextures.has(this)) {
+                    const bad = origCreateView.call(this, { format: "rgba8unorm" });
+                    if (bad != null) {
+                        ctx.failedNonNull++;
+                    }
+                    return bad;
+                }
+                return origCreateView.call(this, desc);
+            };
+        }
+    };
+    device.pushErrorScope = function(filter) {
+        ctx.pushes++;
+        return origPushErrorScope.call(this, filter);
+    };
+    device.popErrorScope = function() {
+        ctx.pops++;
+        return origPopErrorScope.call(this);
+    };
+    device.createTexture = function(desc) {
+        const isVis = desc && desc.format === "rg32uint";
+        let tex;
+        if (isVis && ctx.armed && ctx.mode === 1 && ctx.failedNonNull === 0) {
+            ctx.visTexturesCreated++;
+            tex = origCreateTexture.call(this, Object.assign({}, desc, { mipLevelCount: 99 }));
+            if (tex != null) {
+                ctx.failedNonNull++;
+            }
+        } else {
+            if (isVis) {
+                ctx.visTexturesCreated++;
+            }
+            tex = origCreateTexture.call(this, desc);
+        }
+        if (isVis && tex != null) {
+            visTextures.add(tex);
+            trackTextureProto(tex);
+        }
+        return tex;
+    };
+    device.createShaderModule = function(desc) {
+        if (ctx.armed && ctx.mode === 4 && ctx.visTexturesCreated > 0 &&
+            ctx.failedNonNull === 0) {
+            ctx.moduleInjected++;
+            const bad = origCreateShaderModule.call(this, { code: "invalid wgsl {{{" });
+            if (bad != null) {
+                ctx.failedNonNull++;
+            }
+            return bad;
+        }
+        return origCreateShaderModule.call(this, desc);
+    };
+    device.createRenderPipeline = function(desc) {
+        const targets = desc && desc.fragment && desc.fragment.targets;
+        const singleFormat = targets && targets.length === 1 && targets[0] ? targets[0].format : "";
+        if (singleFormat === "rg32uint") {
+            ctx.visWritePipelines++;
+            if (ctx.armed && ctx.mode === 3 && ctx.visWritePipelines === 3 &&
+                ctx.failedNonNull === 0) {
+                const badDesc = Object.assign({}, desc, {
+                    fragment: Object.assign({}, desc.fragment, { entryPoint: "missing_vis_entry" }),
+                });
+                const bad = origCreatePipeline.call(this, badDesc);
+                if (bad != null) {
+                    ctx.failedNonNull++;
+                }
+                return bad;
+            }
+        }
+        if (ctx.armed && ctx.mode === 5 && ctx.failedNonNull === 0 &&
+            singleFormat === "rgba8unorm") {
+            ctx.visResolvePipelines++;
+            const badDesc = Object.assign({}, desc, {
+                fragment: Object.assign({}, desc.fragment, { entryPoint: "missing_vis_entry" }),
+            });
+            const bad = origCreatePipeline.call(this, badDesc);
+            if (bad != null) {
+                ctx.failedNonNull++;
+            }
+            return bad;
+        }
+        return origCreatePipeline.call(this, desc);
+    };
+    globalThis.__slashVisInjector = ctx;
+});
+
+EM_JS(void, slash_vis_injector_set_armed, (int armed), {
+    if (globalThis.__slashVisInjector) {
+        globalThis.__slashVisInjector.armed = armed !== 0;
+    }
+});
+
+EM_JS(int, slash_vis_injector_stat, (int which), {
+    const ctx = globalThis.__slashVisInjector;
+    if (!ctx) {
+        return -1;
+    }
+    switch (which) {
+    case 0: return ctx.pushes;
+    case 1: return ctx.pops;
+    case 2: return ctx.visTexturesCreated;
+    case 3: return ctx.visTexturesDestroyed;
+    case 4: return ctx.visWritePipelines;
+    case 5: return ctx.visResolvePipelines;
+    case 6: return ctx.failedNonNull;
+    default: return -1;
+    }
+});
+
+EM_JS(void, slash_vis_injector_restore, (), {
+    if (globalThis.__slashVisInjector) {
+        globalThis.__slashVisInjector.restore();
+    }
+});
+
+namespace {
+
+struct VisInjectorGuard {
+    explicit VisInjectorGuard(int mode) { slash_vis_injector_install(mode); }
+    ~VisInjectorGuard() { slash_vis_injector_restore(); }
+    VisInjectorGuard(const VisInjectorGuard&) = delete;
+    VisInjectorGuard& operator=(const VisInjectorGuard&) = delete;
+};
+
+}
+
+TEST_CASE("WebGpuDevice validates visibility resources and evicts them on failure") {
+    const Geometry geom = make_quad_geometry(1.0F, 1.0F);
+    render::Material3D mat;
+    mat.albedo = {0.8F, 0.35F, 0.2F, 1.0F};
+    mat.roughness = 0.45F;
+    const render::Color clear{.r = 0.08F, .g = 0.1F, .b = 0.14F, .a = 1.0F};
+
+    const auto render_frame = [&](render::RenderDevice& device, render::TextureId target,
+                                  const render::Scene3D& scene, bool clustered,
+                                  render::ClusterMeshId cm, render::MeshId m) {
+        const std::uint64_t before = device.stats().visibility_draws;
+        REQUIRE(device.begin_frame({.target = target, .clear = clear, .scene = scene}).ok());
+        if (clustered) {
+            REQUIRE(device.draw_cluster_mesh(cm, kIdentity, mat, default_cluster_view(false)).ok());
+        } else {
+            REQUIRE(device.draw_mesh(m, kIdentity, mat).ok());
+        }
+        auto ended = device.end_frame();
+        REQUIRE_MESSAGE(ended.ok(), (ended.ok() ? "" : ended.error().message));
+        auto read = device.read_texture(target);
+        REQUIRE_MESSAGE(read.ok(), (read.ok() ? "" : read.error().message));
+        return std::pair{std::move(read).value(), device.stats().visibility_draws - before};
+    };
+
+    SUBCASE("non-null failed setup falls back across two frames") {
+        for (const int mode : {1, 2, 3, 4}) {
+            CAPTURE(mode);
+            VisInjectorGuard guard(mode);
+            auto device = slash::test::gpu_device();
+            if (device == nullptr) {
+                return;
+            }
+            REQUIRE(device->backend() == render::Backend::WebGpu);
+            const render::TextureId target = make_target(*device, 64, 64);
+            const render::Scene3D scene = base_scene();
+            auto cm = device->create_cluster_mesh(geom.cluster_desc());
+            auto m = device->create_mesh(geom.vertices, geom.indices);
+            REQUIRE(cm.ok());
+            REQUIRE(m.ok());
+            const auto [ord_img, ord_vis] =
+                render_frame(*device, target, scene, false, cm.value(), m.value());
+            CHECK(ord_vis == 0U);
+            const int pushes_before = slash_vis_injector_stat(0);
+            const int pops_before = slash_vis_injector_stat(1);
+            const auto [f1_img, f1_vis] =
+                render_frame(*device, target, scene, true, cm.value(), m.value());
+            const auto [f2_img, f2_vis] =
+                render_frame(*device, target, scene, true, cm.value(), m.value());
+            CHECK(slash_vis_injector_stat(6) == 1);
+            CHECK(f1_vis == 0U);
+            CHECK(f2_vis == 0U);
+            const auto [diff1, worst1] = differing(ord_img, f1_img, 2);
+            const auto [diff2, worst2] = differing(ord_img, f2_img, 2);
+            CHECK_MESSAGE(diff1 == 0, "mode=", mode, " frame1 diff=", diff1, " worst=", worst1);
+            CHECK_MESSAGE(diff2 == 0, "mode=", mode, " frame2 diff=", diff2, " worst=", worst2);
+            CHECK(slash_vis_injector_stat(2) == 1);
+            CHECK(slash_vis_injector_stat(3) == 1);
+            if (mode == 3) {
+                CHECK(slash_vis_injector_stat(4) == 3);
+            }
+            CHECK(slash_vis_injector_stat(0) - slash_vis_injector_stat(1) ==
+                  pushes_before - pops_before);
+            device.reset();
+            CHECK(slash_vis_injector_stat(0) == slash_vis_injector_stat(1));
+        }
+    }
+
+    SUBCASE("late resolve pipeline failure at fixed resolution evicts rg32uint texture") {
+        VisInjectorGuard guard(5);
+        slash_vis_injector_set_armed(0);
+        auto device = slash::test::gpu_device();
+        if (device == nullptr) {
+            return;
+        }
+        REQUIRE(device->backend() == render::Backend::WebGpu);
+        const render::TextureId target = make_target(*device, 64, 64);
+        render::Scene3D scene = base_scene();
+        auto cm = device->create_cluster_mesh(geom.cluster_desc());
+        auto m = device->create_mesh(geom.vertices, geom.indices);
+        REQUIRE(cm.ok());
+        REQUIRE(m.ok());
+
+        const auto [f1_img, f1_vis] =
+            render_frame(*device, target, scene, true, cm.value(), m.value());
+        (void)f1_img;
+        CHECK(f1_vis == 1U);
+        CHECK(slash_vis_injector_stat(2) == 1);
+        CHECK(slash_vis_injector_stat(3) == 0);
+
+        scene.ssao.enabled = true;
+        const auto [ord_img, ord_vis] =
+            render_frame(*device, target, scene, false, cm.value(), m.value());
+        CHECK(ord_vis == 0U);
+        slash_vis_injector_set_armed(1);
+        const auto [f2_img, f2_vis] =
+            render_frame(*device, target, scene, true, cm.value(), m.value());
+        const auto [f3_img, f3_vis] =
+            render_frame(*device, target, scene, true, cm.value(), m.value());
+        CHECK(slash_vis_injector_stat(6) == 1);
+        CHECK(slash_vis_injector_stat(5) == 1);
+        CHECK(f2_vis == 0U);
+        CHECK(f3_vis == 0U);
+        CHECK(slash_vis_injector_stat(2) == 1);
+        CHECK(slash_vis_injector_stat(3) == 1);
+        const auto [diff2, worst2] = differing(ord_img, f2_img, 2);
+        const auto [diff3, worst3] = differing(ord_img, f3_img, 2);
+        CHECK_MESSAGE(diff2 == 0, "late fail frame2 diff=", diff2, " worst=", worst2);
+        CHECK_MESSAGE(diff3 == 0, "late fail frame3 diff=", diff3, " worst=", worst3);
+        device.reset();
+        CHECK(slash_vis_injector_stat(0) == slash_vis_injector_stat(1));
+    }
+
+    SUBCASE("visibility buffer resize and teardown retire textures and balance scopes") {
+        VisInjectorGuard guard(0);
+        auto device = slash::test::gpu_device();
+        if (device == nullptr) {
+            return;
+        }
+        REQUIRE(device->backend() == render::Backend::WebGpu);
+        const render::TextureId t64 = make_target(*device, 64, 64);
+        const render::TextureId t96 = make_target(*device, 96, 96);
+        const render::Scene3D scene = base_scene();
+        auto cm = device->create_cluster_mesh(geom.cluster_desc());
+        auto m = device->create_mesh(geom.vertices, geom.indices);
+        REQUIRE(cm.ok());
+        REQUIRE(m.ok());
+
+        const auto [v64, v64_vis] =
+            render_frame(*device, t64, scene, true, cm.value(), m.value());
+        (void)v64;
+        CHECK(v64_vis == 1U);
+        CHECK(slash_vis_injector_stat(2) == 1);
+        CHECK(slash_vis_injector_stat(3) == 0);
+
+        const auto [o96, o96_vis] =
+            render_frame(*device, t96, scene, false, cm.value(), m.value());
+        CHECK(o96_vis == 0U);
+        const auto [v96, v96_vis] =
+            render_frame(*device, t96, scene, true, cm.value(), m.value());
+        CHECK(v96_vis == 1U);
+        CHECK(slash_vis_injector_stat(2) == 2);
+        CHECK(slash_vis_injector_stat(3) == 1);
+        const auto [diff96, worst96] = differing(o96, v96, 2);
+        CHECK_MESSAGE(diff96 == 0, "resize96 diff=", diff96, " worst=", worst96);
+
+        device.reset();
+        CHECK(slash_vis_injector_stat(2) == 2);
+        CHECK(slash_vis_injector_stat(3) == 2);
+        CHECK(slash_vis_injector_stat(0) == slash_vis_injector_stat(1));
+    }
+}
+
+#endif

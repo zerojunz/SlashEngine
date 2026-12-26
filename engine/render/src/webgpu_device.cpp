@@ -3698,7 +3698,7 @@ public:
         const bool sky = frame_.scene && sky_draws(*frame_.scene);
         const bool dof =
             forward && (uses_dof(frame_.scene->post) || uses_motion_blur(*frame_.scene));
-        if (dof || fsr2 != nullptr) {
+        if (dof || capture || fsr2 != nullptr) {
             make_depth_target(scene_width_, scene_height_);
         }
         std::optional<std::uint32_t> sky_uniforms_at;
@@ -4808,6 +4808,10 @@ private:
         std::vector<std::pair<std::uint32_t, std::uint32_t>> blend_draws;
         std::optional<std::array<std::uint32_t, 2>> mesh_blend;
         std::vector<VisDrawEntry> vis_draws;
+        WGPURenderPipeline vis_resolve_pipeline = nullptr;
+        WGPURenderPipeline vis_world_pipeline = nullptr;
+        WGPURenderPipeline vis_subsurface_pipeline = nullptr;
+        WGPURenderPipeline vis_mesh_blend_pipeline = nullptr;
     };
 
     struct ShadowAtlasTexture {
@@ -7768,9 +7772,8 @@ private:
             hzb_committed_ = true;
         }
         if (has_vis) {
-            encode_vis_shaded(encoder, at, world_view(*frame_.scene),
-                              vis_material_pipeline_for(world_format(*frame_.scene, frame_format_)),
-                              ssao, ssr, false);
+            encode_vis_shaded(encoder, at, world_view(*frame_.scene), at.vis_world_pipeline, ssao,
+                              ssr, false);
         }
         if (subsurface) {
             encode_subsurface(encoder, *subsurface, [&](WGPUTextureView view) {
@@ -7789,8 +7792,8 @@ private:
                 wgpuRenderPassEncoderEnd(draw);
                 wgpuRenderPassEncoderRelease(draw);
                 if (has_vis) {
-                    encode_vis_shaded(encoder, at, view, vis_material_pipeline_for(kHdrFormat),
-                                      ssao, ssr, true);
+                    encode_vis_shaded(encoder, at, view, at.vis_subsurface_pipeline, ssao, ssr,
+                                      true);
                 }
             });
         }
@@ -11076,37 +11079,481 @@ private:
         prepass_.height = 0;
     }
 
-    void release_vis_buffer() {
-        release_pass_texture(vis_buffer_);
+    enum class VisSetupState : std::uint8_t { Pending, Ready, Failed };
+
+    enum class VisPipelineKind : std::uint8_t {
+        Write,
+        Resolve,
+        ResolveMotion,
+        Material,
+        MeshBlend,
+    };
+
+    struct VisErrorResult {
+        bool ok = false;
+        std::string message;
+    };
+
+    struct AsyncVisBuffer {
+        bool alive = true;
+        bool cancelled = false;
+        bool failed = false;
+        bool check_inline = false;
+        int remaining = static_cast<int>(kErrorFilters.size());
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        WebGpuDevice* owner = nullptr;
+        WGPUTexture texture = nullptr;
+        WGPUTextureView view = nullptr;
+        std::string error;
+    };
+
+    struct AsyncVisPipeline {
+        bool alive = true;
+        bool cancelled = false;
+        bool failed = false;
+        bool check_inline = false;
+        VisPipelineKind kind = VisPipelineKind::Write;
+        WGPUTextureFormat format = WGPUTextureFormat_Undefined;
+        int module_scopes_remaining = 0;
+        int pipelines_remaining = 0;
+        WebGpuDevice* owner = nullptr;
+        WGPUShaderModule vs = nullptr;
+        WGPUShaderModule fs = nullptr;
+        std::array<WGPURenderPipeline, 3> pipelines{};
+        std::size_t pipeline_count = 1;
+        std::string stage;
+        std::string error;
+    };
+
+    struct AsyncVisPipelineSlot {
+        std::shared_ptr<AsyncVisPipeline> request;
+        std::size_t index = 0;
+    };
+
+    void push_vis_error_scopes() {
+        for (const WGPUErrorFilter filter : kErrorFilters) {
+            wgpuDevicePushErrorScope(device_, filter);
+        }
+    }
+
+    void pop_vis_error_scopes_noop(std::size_t count = kErrorFilters.size()) {
+        for (std::size_t i = 0; i < count; ++i) {
+            WGPUPopErrorScopeCallbackInfo noop = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+            noop.mode = WGPUCallbackMode_AllowSpontaneous;
+            noop.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType, WGPUStringView, void*,
+                               void*) {};
+            (void)wgpuDevicePopErrorScope(device_, noop);
+        }
+    }
+
+    VisErrorResult pop_vis_error_scopes_sync(std::string_view label) {
+        bool ok = true;
+        std::string message;
+        for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
+            struct Popped {
+                WGPUErrorType type = WGPUErrorType_Unknown;
+                std::string message;
+            } popped;
+            WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+            callback.mode = WGPUCallbackMode_WaitAnyOnly;
+            callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                                   WGPUStringView text, void* userdata, void* /*unused*/) {
+                auto* out = static_cast<Popped*>(userdata);
+                out->type =
+                    status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
+                out->message = view_string(text);
+            };
+            callback.userdata1 = &popped;
+            WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
+            wait.future = wgpuDevicePopErrorScope(device_, callback);
+            const WGPUWaitStatus waited = wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX);
+            if (waited != WGPUWaitStatus_Success) {
+                ok = false;
+                if (message.empty()) {
+                    message = "waiting for " + std::string(label) + " error scope failed";
+                }
+            } else if (popped.type != WGPUErrorType_NoError) {
+                ok = false;
+                const std::string text =
+                    popped.message.empty() ? std::string(label) + " failed" : popped.message;
+                message += (message.empty() ? "" : "; ") + text;
+            }
+        }
+        return {.ok = ok, .message = std::move(message)};
+    }
+
+    static void destroy_vis_buffer_handles(WGPUTexture& texture, WGPUTextureView& view) {
+        if (view != nullptr) {
+            wgpuTextureViewRelease(std::exchange(view, nullptr));
+        }
+        if (texture != nullptr) {
+            wgpuTextureDestroy(texture);
+            wgpuTextureRelease(std::exchange(texture, nullptr));
+        }
+    }
+
+    void retire_or_destroy_vis_handles(WGPUTexture& texture, WGPUTextureView& view) {
+        if (view != nullptr) {
+            forget_texture_groups(view);
+        }
+        if (texture != nullptr && view != nullptr && in_frame_) {
+            pending_textures_.push_back(GpuTexture{.texture = std::exchange(texture, nullptr),
+                                                   .view = std::exchange(view, nullptr),
+                                                   .filter = Filter::Nearest});
+            return;
+        }
+        destroy_vis_buffer_handles(texture, view);
+    }
+
+    void retire_or_release_vis_pipeline(WGPURenderPipeline pipeline) {
+        if (pipeline == nullptr) {
+            return;
+        }
+        if (in_frame_) {
+            pending_pipelines_.push_back(pipeline);
+        } else {
+            wgpuRenderPipelineRelease(pipeline);
+        }
+    }
+
+    void retire_or_release_vis_module(WGPUShaderModule mod) {
+        if (mod == nullptr) {
+            return;
+        }
+        if (in_frame_) {
+            pending_modules_.push_back(mod);
+        } else {
+            wgpuShaderModuleRelease(mod);
+        }
+    }
+
+    void release_async_vis_pipeline_handles(AsyncVisPipeline& req) {
+        for (WGPURenderPipeline& pipeline : req.pipelines) {
+            if (pipeline != nullptr) {
+                retire_or_release_vis_pipeline(std::exchange(pipeline, nullptr));
+            }
+        }
+        if (req.vs != nullptr) {
+            retire_or_release_vis_module(std::exchange(req.vs, nullptr));
+        }
+        if (req.fs != nullptr) {
+            retire_or_release_vis_module(std::exchange(req.fs, nullptr));
+        }
+    }
+
+    void cancel_vis_buffer() {
+        std::shared_ptr<AsyncVisBuffer> req = std::exchange(pending_vis_buffer_, nullptr);
+        if (!req) {
+            return;
+        }
+        req->alive = false;
+        req->cancelled = true;
+        req->owner = nullptr;
+        retire_or_destroy_vis_handles(req->texture, req->view);
+    }
+
+    void cancel_vis_async() {
+        cancel_vis_buffer();
+        auto pending = std::exchange(pending_vis_pipelines_, {});
+        for (const std::shared_ptr<AsyncVisPipeline>& req : pending) {
+            if (!req) {
+                continue;
+            }
+            req->alive = false;
+            req->cancelled = true;
+            req->owner = nullptr;
+            release_async_vis_pipeline_handles(*req);
+        }
+    }
+
+    void release_vis_buffer_only() {
+        if (vis_buffer_.texture != nullptr || vis_buffer_.view != nullptr) {
+            retire_or_destroy_vis_handles(vis_buffer_.texture, vis_buffer_.view);
+            vis_buffer_ = {};
+        }
         vis_buffer_width_ = 0;
         vis_buffer_height_ = 0;
     }
 
+    void release_vis_buffer() {
+        cancel_vis_buffer();
+        release_vis_buffer_only();
+    }
+
     void release_vis_resources() {
-        release_vis_buffer();
+        cancel_vis_async();
+        release_vis_buffer_only();
         for (WGPURenderPipeline& pipeline : vis_write_pipelines_) {
             if (pipeline != nullptr) {
-                wgpuRenderPipelineRelease(std::exchange(pipeline, nullptr));
+                retire_or_release_vis_pipeline(std::exchange(pipeline, nullptr));
             }
         }
         for (const auto& [format, pipeline] : vis_material_pipelines_) {
+            (void)format;
             if (pipeline != nullptr) {
-                wgpuRenderPipelineRelease(pipeline);
+                retire_or_release_vis_pipeline(pipeline);
             }
         }
         vis_material_pipelines_.clear();
         for (WGPURenderPipeline* pipeline :
              {&vis_resolve_pipeline_, &vis_resolve_motion_pipeline_, &vis_mesh_blend_pipeline_}) {
             if (*pipeline != nullptr) {
-                wgpuRenderPipelineRelease(std::exchange(*pipeline, nullptr));
+                retire_or_release_vis_pipeline(std::exchange(*pipeline, nullptr));
+            }
+        }
+        for (const std::size_t index :
+             {kVisWriteVertexModule, kVisWriteFragmentModule, kVisResolveVertexModule,
+              kVisResolveFragmentModule, kVisResolveMotionFragmentModule,
+              kVisMaterialFragmentModule, kVisMeshBlendFragmentModule}) {
+            WGPUShaderModule& slot = modules_.at(index);
+            if (slot != nullptr) {
+                retire_or_release_vis_module(std::exchange(slot, nullptr));
             }
         }
     }
 
-    bool ensure_vis_buffer(std::uint32_t width, std::uint32_t height) {
-        if (vis_buffer_.texture != nullptr && vis_buffer_width_ == width &&
-            vis_buffer_height_ == height) {
-            return true;
+    void disable_vis(std::string_view reason) {
+        if (vis_pipelines_failed_) {
+            return;
+        }
+        vis_pipelines_failed_ = true;
+        release_vis_resources();
+        if (reason.empty()) {
+            log::warn("visibility buffer setup failed; using forward clustered path");
+        } else {
+            log::warn("visibility buffer setup failed; using forward clustered path",
+                      {{"error", std::string(reason)}});
+        }
+    }
+
+    void commit_vis_pipeline(AsyncVisPipeline& req) {
+        switch (req.kind) {
+        case VisPipelineKind::Write:
+            for (std::size_t idx = 0; idx < 3; ++idx) {
+                if (vis_write_pipelines_.at(idx) != nullptr) {
+                    retire_or_release_vis_pipeline(
+                        std::exchange(vis_write_pipelines_.at(idx), nullptr));
+                }
+                vis_write_pipelines_.at(idx) = std::exchange(req.pipelines.at(idx), nullptr);
+            }
+            break;
+        case VisPipelineKind::Resolve:
+            if (vis_resolve_pipeline_ != nullptr) {
+                retire_or_release_vis_pipeline(std::exchange(vis_resolve_pipeline_, nullptr));
+            }
+            vis_resolve_pipeline_ = std::exchange(req.pipelines[0], nullptr);
+            break;
+        case VisPipelineKind::ResolveMotion:
+            if (vis_resolve_motion_pipeline_ != nullptr) {
+                retire_or_release_vis_pipeline(
+                    std::exchange(vis_resolve_motion_pipeline_, nullptr));
+            }
+            vis_resolve_motion_pipeline_ = std::exchange(req.pipelines[0], nullptr);
+            break;
+        case VisPipelineKind::Material:
+            for (const auto& [made_format, existing] : vis_material_pipelines_) {
+                (void)existing;
+                if (made_format == req.format) {
+                    retire_or_release_vis_pipeline(std::exchange(req.pipelines[0], nullptr));
+                    return;
+                }
+            }
+            vis_material_pipelines_.emplace_back(req.format,
+                                                 std::exchange(req.pipelines[0], nullptr));
+            break;
+        case VisPipelineKind::MeshBlend:
+            if (vis_mesh_blend_pipeline_ != nullptr) {
+                retire_or_release_vis_pipeline(std::exchange(vis_mesh_blend_pipeline_, nullptr));
+            }
+            vis_mesh_blend_pipeline_ = std::exchange(req.pipelines[0], nullptr);
+            break;
+        }
+    }
+
+    static void on_async_vis_buffer(WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                                    WGPUStringView text, void* userdata1, void* /*userdata2*/) {
+        std::unique_ptr<std::shared_ptr<AsyncVisBuffer>> holder(
+            static_cast<std::shared_ptr<AsyncVisBuffer>*>(userdata1));
+        AsyncVisBuffer& req = **holder;
+        if (status != WGPUPopErrorScopeStatus_Success || type != WGPUErrorType_NoError) {
+            req.failed = true;
+            if (req.error.empty()) {
+                req.error = view_string(text);
+            }
+        }
+        --req.remaining;
+        if (!req.alive || req.cancelled || req.owner == nullptr) {
+            if (req.remaining == 0) {
+                destroy_vis_buffer_handles(req.texture, req.view);
+            }
+            return;
+        }
+        if (req.check_inline) {
+            return;
+        }
+        WebGpuDevice* owner = req.owner;
+        if (req.failed) {
+            req.cancelled = true;
+            req.owner = nullptr;
+            if (owner->pending_vis_buffer_ == *holder) {
+                owner->pending_vis_buffer_.reset();
+            }
+            owner->retire_or_destroy_vis_handles(req.texture, req.view);
+            owner->disable_vis(req.error.empty() ? "creating visibility buffer failed" : req.error);
+            return;
+        }
+        if (req.remaining != 0) {
+            return;
+        }
+        if (owner->pending_vis_buffer_ == *holder) {
+            owner->pending_vis_buffer_.reset();
+        }
+        if (owner->vis_pipelines_failed_) {
+            owner->retire_or_destroy_vis_handles(req.texture, req.view);
+            return;
+        }
+        owner->release_vis_buffer_only();
+        owner->vis_buffer_ = {.texture = std::exchange(req.texture, nullptr),
+                              .view = std::exchange(req.view, nullptr),
+                              .filter = Filter::Nearest};
+        owner->vis_buffer_width_ = req.width;
+        owner->vis_buffer_height_ = req.height;
+    }
+
+    static void on_async_vis_pipeline_module(WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                                             WGPUStringView text, void* userdata1,
+                                             void* /*userdata2*/) {
+        std::unique_ptr<std::shared_ptr<AsyncVisPipeline>> holder(
+            static_cast<std::shared_ptr<AsyncVisPipeline>*>(userdata1));
+        AsyncVisPipeline& req = **holder;
+        if (status != WGPUPopErrorScopeStatus_Success || type != WGPUErrorType_NoError) {
+            req.failed = true;
+            if (req.error.empty()) {
+                req.error = view_string(text);
+            }
+        }
+        --req.module_scopes_remaining;
+        if (!req.alive || req.cancelled || req.owner == nullptr) {
+            return;
+        }
+        if (req.check_inline) {
+            return;
+        }
+        if (req.failed) {
+            req.cancelled = true;
+            WebGpuDevice* owner = std::exchange(req.owner, nullptr);
+            std::erase(owner->pending_vis_pipelines_, *holder);
+            owner->release_async_vis_pipeline_handles(req);
+            owner->disable_vis(req.error.empty() ? "creating " + req.stage + " failed" : req.error);
+            return;
+        }
+        if (req.module_scopes_remaining != 0 || req.pipelines_remaining != 0) {
+            return;
+        }
+        WebGpuDevice* owner = std::exchange(req.owner, nullptr);
+        std::erase(owner->pending_vis_pipelines_, *holder);
+        if (owner->vis_pipelines_failed_) {
+            owner->release_async_vis_pipeline_handles(req);
+            return;
+        }
+        owner->commit_vis_pipeline(req);
+    }
+
+    static void on_async_vis_pipeline_ready(WGPUCreatePipelineAsyncStatus status,
+                                            WGPURenderPipeline created, WGPUStringView message,
+                                            void* userdata1, void* /*userdata2*/) {
+        std::unique_ptr<AsyncVisPipelineSlot> slot(static_cast<AsyncVisPipelineSlot*>(userdata1));
+        const std::shared_ptr<AsyncVisPipeline> request = slot->request;
+        AsyncVisPipeline& req = *request;
+        --req.pipelines_remaining;
+        if (!req.alive || req.cancelled || req.owner == nullptr) {
+            if (created != nullptr) {
+                wgpuRenderPipelineRelease(created);
+            }
+            if (req.pipelines_remaining == 0) {
+                if (req.vs != nullptr) {
+                    wgpuShaderModuleRelease(std::exchange(req.vs, nullptr));
+                }
+                if (req.fs != nullptr) {
+                    wgpuShaderModuleRelease(std::exchange(req.fs, nullptr));
+                }
+            }
+            return;
+        }
+        if (status != WGPUCreatePipelineAsyncStatus_Success || created == nullptr) {
+            if (created != nullptr) {
+                wgpuRenderPipelineRelease(created);
+            }
+            req.failed = true;
+            if (req.error.empty()) {
+                req.error = view_string(message);
+            }
+        } else {
+            req.pipelines.at(slot->index) = created;
+        }
+        if (req.pipelines_remaining == 0) {
+            if (req.vs != nullptr) {
+                req.owner->retire_or_release_vis_module(std::exchange(req.vs, nullptr));
+            }
+            if (req.fs != nullptr) {
+                req.owner->retire_or_release_vis_module(std::exchange(req.fs, nullptr));
+            }
+        }
+        if (req.check_inline) {
+            return;
+        }
+        if (req.failed) {
+            req.cancelled = true;
+            WebGpuDevice* owner = std::exchange(req.owner, nullptr);
+            std::erase(owner->pending_vis_pipelines_, request);
+            owner->release_async_vis_pipeline_handles(req);
+            owner->disable_vis(req.error.empty() ? "creating " + req.stage + " failed" : req.error);
+            return;
+        }
+        if (req.module_scopes_remaining != 0 || req.pipelines_remaining != 0) {
+            return;
+        }
+        WebGpuDevice* owner = std::exchange(req.owner, nullptr);
+        std::erase(owner->pending_vis_pipelines_, request);
+        if (owner->vis_pipelines_failed_) {
+            owner->release_async_vis_pipeline_handles(req);
+            return;
+        }
+        owner->commit_vis_pipeline(req);
+    }
+
+    WGPUShaderModule create_vis_module_sync(std::size_t index, std::string_view wgsl,
+                                            std::string_view label) {
+        WGPUShaderModule& slot = modules_.at(index);
+        if (slot != nullptr) {
+            return slot;
+        }
+        push_vis_error_scopes();
+        WGPUShaderModule mod = create_module(wgsl);
+        const VisErrorResult checked = pop_vis_error_scopes_sync(label);
+        if (mod == nullptr || !checked.ok) {
+            if (mod != nullptr) {
+                wgpuShaderModuleRelease(mod);
+            }
+            log::warn("creating WebGPU visibility shader module failed",
+                      {{"stage", std::string(label)}, {"error", checked.message}});
+            return nullptr;
+        }
+        slot = mod;
+        return slot;
+    }
+
+    VisSetupState ensure_vis_buffer(std::uint32_t width, std::uint32_t height) {
+        if (vis_buffer_.texture != nullptr && vis_buffer_.view != nullptr &&
+            vis_buffer_width_ == width && vis_buffer_height_ == height) {
+            return VisSetupState::Ready;
+        }
+        if (!can_wait_ && pending_vis_buffer_) {
+            if (!pending_vis_buffer_->cancelled && !pending_vis_buffer_->failed &&
+                pending_vis_buffer_->width == width && pending_vis_buffer_->height == height) {
+                return VisSetupState::Pending;
+            }
         }
         release_vis_buffer();
         WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
@@ -11114,33 +11561,188 @@ private:
         info.size = {.width = width, .height = height, .depthOrArrayLayers = 1};
         info.format = kVisBufferFormat;
         info.mipLevelCount = 1;
-        WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
-        if (texture == nullptr) {
-            return false;
+        if (!can_wait_) {
+            auto req = std::make_shared<AsyncVisBuffer>();
+            req->owner = this;
+            req->width = width;
+            req->height = height;
+            req->check_inline = true;
+            push_vis_error_scopes();
+            req->texture = wgpuDeviceCreateTexture(device_, &info);
+            req->view =
+                req->texture != nullptr ? wgpuTextureCreateView(req->texture, nullptr) : nullptr;
+            if (req->texture == nullptr || req->view == nullptr) {
+                pop_vis_error_scopes_noop();
+                retire_or_destroy_vis_handles(req->texture, req->view);
+                log::warn("creating WebGPU visibility buffer failed");
+                return VisSetupState::Failed;
+            }
+            for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
+                WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+                cb.mode = WGPUCallbackMode_AllowSpontaneous;
+                cb.userdata1 = new std::shared_ptr<AsyncVisBuffer>(req);
+                cb.callback = &on_async_vis_buffer;
+                (void)wgpuDevicePopErrorScope(device_, cb);
+            }
+            req->check_inline = false;
+            if (req->failed) {
+                req->cancelled = true;
+                req->owner = nullptr;
+                retire_or_destroy_vis_handles(req->texture, req->view);
+                log::warn("creating WebGPU visibility buffer failed", {{"error", req->error}});
+                return VisSetupState::Failed;
+            }
+            if (req->remaining == 0) {
+                vis_buffer_ = {.texture = std::exchange(req->texture, nullptr),
+                               .view = std::exchange(req->view, nullptr),
+                               .filter = Filter::Nearest};
+                vis_buffer_width_ = width;
+                vis_buffer_height_ = height;
+                return VisSetupState::Ready;
+            }
+            pending_vis_buffer_ = req;
+            return VisSetupState::Pending;
         }
-        WGPUTextureView view = wgpuTextureCreateView(texture, nullptr);
-        if (view == nullptr) {
-            wgpuTextureDestroy(texture);
-            wgpuTextureRelease(texture);
-            return false;
+        push_vis_error_scopes();
+        WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
+        WGPUTextureView view =
+            texture != nullptr ? wgpuTextureCreateView(texture, nullptr) : nullptr;
+        const VisErrorResult checked = pop_vis_error_scopes_sync("visibility buffer");
+        if (texture == nullptr || view == nullptr || !checked.ok) {
+            destroy_vis_buffer_handles(texture, view);
+            log::warn("creating WebGPU visibility buffer failed", {{"error", checked.message}});
+            return VisSetupState::Failed;
         }
         vis_buffer_ = {.texture = texture, .view = view, .filter = Filter::Nearest};
         vis_buffer_width_ = width;
         vis_buffer_height_ = height;
-        return true;
+        return VisSetupState::Ready;
     }
 
-    bool ensure_vis_write_pipelines() {
-        if (vis_write_pipelines_[0] != nullptr) {
-            return true;
+    VisSetupState start_vis_pipeline_async(VisPipelineKind kind, WGPUTextureFormat format,
+                                           WGPUPipelineLayout layout, std::string_view vs_wgsl,
+                                           std::string_view fs_wgsl,
+                                           std::span<const WGPUColorTargetState> colors,
+                                           bool is_write, std::string_view label) {
+        for (const std::shared_ptr<AsyncVisPipeline>& existing : pending_vis_pipelines_) {
+            if (existing && !existing->cancelled && existing->kind == kind &&
+                existing->format == format) {
+                return existing->failed ? VisSetupState::Failed : VisSetupState::Pending;
+            }
         }
-        WGPUShaderModule vs = module(kVisWriteVertexModule, shaders::kVisWriteVertexWgsl);
-        WGPUShaderModule fs = module(kVisWriteFragmentModule, shaders::kVisWriteFragmentWgsl);
-        if (vs == nullptr || fs == nullptr) {
-            return false;
+        auto req = std::make_shared<AsyncVisPipeline>();
+        req->owner = this;
+        req->kind = kind;
+        req->format = format;
+        req->pipeline_count = is_write ? 3 : 1;
+        req->stage = std::string(label);
+        req->check_inline = true;
+        push_vis_error_scopes();
+        req->vs = create_module(vs_wgsl);
+        req->fs = req->vs != nullptr ? create_module(fs_wgsl) : nullptr;
+        if (req->vs == nullptr || req->fs == nullptr) {
+            pop_vis_error_scopes_noop();
+            release_async_vis_pipeline_handles(*req);
+            log::warn("creating WebGPU visibility shader module failed",
+                      {{"stage", std::string(label)}});
+            return VisSetupState::Failed;
+        }
+        req->module_scopes_remaining = static_cast<int>(kErrorFilters.size());
+        for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
+            WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+            cb.mode = WGPUCallbackMode_AllowSpontaneous;
+            cb.userdata1 = new std::shared_ptr<AsyncVisPipeline>(req);
+            cb.callback = &on_async_vis_pipeline_module;
+            (void)wgpuDevicePopErrorScope(device_, cb);
+        }
+        if (req->failed) {
+            req->cancelled = true;
+            req->owner = nullptr;
+            release_async_vis_pipeline_handles(*req);
+            log::warn("creating WebGPU visibility shader module failed",
+                      {{"stage", std::string(label)}, {"error", req->error}});
+            return VisSetupState::Failed;
+        }
+        WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+        fragment.module = req->fs;
+        fragment.entryPoint = text_view("fs_main");
+        fragment.targetCount = colors.size();
+        fragment.targets = colors.data();
+        WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
+        depth.format = kDepthFormat;
+        depth.depthWriteEnabled = WGPUOptionalBool_True;
+        depth.depthCompare = WGPUCompareFunction_Greater;
+        static constexpr std::array<CullMode, 3> kWriteCulls{CullMode::Back, CullMode::Front,
+                                                             CullMode::Disabled};
+        req->pipelines_remaining = static_cast<int>(req->pipeline_count);
+        for (std::size_t idx = 0; idx < req->pipeline_count; ++idx) {
+            WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+            info.layout = layout;
+            info.vertex.module = req->vs;
+            info.vertex.entryPoint = text_view("vs_main");
+            info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+            if (is_write) {
+                info.primitive.frontFace = WGPUFrontFace_CW;
+                info.primitive.cullMode = gpu_cull(kWriteCulls.at(idx));
+                info.depthStencil = &depth;
+            } else {
+                info.primitive.cullMode = WGPUCullMode_None;
+            }
+            info.fragment = &fragment;
+            WGPUCreateRenderPipelineAsyncCallbackInfo async_cb =
+                WGPU_CREATE_RENDER_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+            async_cb.mode = WGPUCallbackMode_AllowSpontaneous;
+            async_cb.userdata1 = new AsyncVisPipelineSlot{.request = req, .index = idx};
+            async_cb.callback = &on_async_vis_pipeline_ready;
+            (void)wgpuDeviceCreateRenderPipelineAsync(device_, &info, async_cb);
+        }
+        req->check_inline = false;
+        if (req->failed) {
+            req->cancelled = true;
+            req->owner = nullptr;
+            release_async_vis_pipeline_handles(*req);
+            log::warn("creating WebGPU visibility render pipeline failed",
+                      {{"stage", std::string(label)}, {"error", req->error}});
+            return VisSetupState::Failed;
+        }
+        if (req->module_scopes_remaining == 0 && req->pipelines_remaining == 0) {
+            if (req->vs != nullptr) {
+                retire_or_release_vis_module(std::exchange(req->vs, nullptr));
+            }
+            if (req->fs != nullptr) {
+                retire_or_release_vis_module(std::exchange(req->fs, nullptr));
+            }
+            commit_vis_pipeline(*req);
+            return VisSetupState::Ready;
+        }
+        pending_vis_pipelines_.push_back(req);
+        return VisSetupState::Pending;
+    }
+
+    VisSetupState ensure_vis_write_pipelines() {
+        if (vis_write_pipelines_[0] != nullptr && vis_write_pipelines_[1] != nullptr &&
+            vis_write_pipelines_[2] != nullptr) {
+            return VisSetupState::Ready;
         }
         WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
         color.format = kVisBufferFormat;
+        if (!can_wait_) {
+            return start_vis_pipeline_async(
+                VisPipelineKind::Write, WGPUTextureFormat_Undefined,
+                pipeline_layouts_.at(kVisWriteLayout), shaders::kVisWriteVertexWgsl,
+                shaders::kVisWriteFragmentWgsl, std::span<const WGPUColorTargetState>(&color, 1),
+                true, "visibility write pipeline");
+        }
+        WGPUShaderModule vs = create_vis_module_sync(
+            kVisWriteVertexModule, shaders::kVisWriteVertexWgsl, "visibility write vertex");
+        WGPUShaderModule fs =
+            vs != nullptr ? create_vis_module_sync(kVisWriteFragmentModule,
+                                                   shaders::kVisWriteFragmentWgsl,
+                                                   "visibility write fragment")
+                          : nullptr;
+        if (vs == nullptr || fs == nullptr) {
+            return VisSetupState::Failed;
+        }
         WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
         fragment.module = fs;
         fragment.entryPoint = text_view("fs_main");
@@ -11150,6 +11752,9 @@ private:
         depth.format = kDepthFormat;
         depth.depthWriteEnabled = WGPUOptionalBool_True;
         depth.depthCompare = WGPUCompareFunction_Greater;
+        std::array<WGPURenderPipeline, 3> made{};
+        push_vis_error_scopes();
+        bool all_non_null = true;
         for (const CullMode cull : {CullMode::Back, CullMode::Front, CullMode::Disabled}) {
             WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
             info.layout = pipeline_layouts_.at(kVisWriteLayout);
@@ -11162,28 +11767,40 @@ private:
             info.fragment = &fragment;
             WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
             if (pipeline == nullptr) {
-                for (WGPURenderPipeline& made : vis_write_pipelines_) {
-                    if (made != nullptr) {
-                        wgpuRenderPipelineRelease(std::exchange(made, nullptr));
-                    }
-                }
-                return false;
+                all_non_null = false;
+                break;
             }
-            vis_write_pipelines_.at(static_cast<std::size_t>(cull)) = pipeline;
+            made.at(static_cast<std::size_t>(cull)) = pipeline;
         }
-        return true;
+        const VisErrorResult checked = pop_vis_error_scopes_sync("visibility write pipeline");
+        if (!all_non_null || !checked.ok) {
+            for (WGPURenderPipeline& pipeline : made) {
+                if (pipeline != nullptr) {
+                    wgpuRenderPipelineRelease(std::exchange(pipeline, nullptr));
+                }
+            }
+            log::warn("creating WebGPU visibility write pipelines failed",
+                      {{"error", checked.message}});
+            return VisSetupState::Failed;
+        }
+        vis_write_pipelines_ = made;
+        return VisSetupState::Ready;
     }
 
-    WGPURenderPipeline make_vis_fullscreen_pipeline(WGPUPipelineLayout layout,
-                                                    WGPUShaderModule fragment_module,
-                                                    std::span<const WGPUColorTargetState> colors) {
-        WGPUShaderModule vs =
-            module(kVisResolveVertexModule, joined(shaders::kVisResolveVertexWgsl));
-        if (vs == nullptr || fragment_module == nullptr) {
+    WGPURenderPipeline make_vis_fullscreen_pipeline_sync(
+        WGPUPipelineLayout layout, std::size_t fragment_module_index,
+        std::string_view fragment_wgsl, std::span<const WGPUColorTargetState> colors,
+        std::string_view label) {
+        WGPUShaderModule vs = create_vis_module_sync(
+            kVisResolveVertexModule, joined(shaders::kVisResolveVertexWgsl), "visibility vertex");
+        WGPUShaderModule fs =
+            vs != nullptr ? create_vis_module_sync(fragment_module_index, fragment_wgsl, label)
+                          : nullptr;
+        if (vs == nullptr || fs == nullptr) {
             return nullptr;
         }
         WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
-        fragment.module = fragment_module;
+        fragment.module = fs;
         fragment.entryPoint = text_view("fs_main");
         fragment.targetCount = colors.size();
         fragment.targets = colors.data();
@@ -11194,69 +11811,121 @@ private:
         info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
         info.primitive.cullMode = WGPUCullMode_None;
         info.fragment = &fragment;
-        return wgpuDeviceCreateRenderPipeline(device_, &info);
-    }
-
-    WGPURenderPipeline vis_resolve_pipeline_for(bool motion) {
-        WGPURenderPipeline& cached = motion ? vis_resolve_motion_pipeline_ : vis_resolve_pipeline_;
-        if (cached != nullptr) {
-            return cached;
+        push_vis_error_scopes();
+        WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+        const VisErrorResult checked = pop_vis_error_scopes_sync(label);
+        if (pipeline == nullptr || !checked.ok) {
+            if (pipeline != nullptr) {
+                wgpuRenderPipelineRelease(pipeline);
+            }
+            log::warn("creating WebGPU visibility render pipeline failed",
+                      {{"stage", std::string(label)}, {"error", checked.message}});
+            return nullptr;
         }
-        WGPUShaderModule fs =
-            motion ? module(kVisResolveMotionFragmentModule,
-                            joined(shaders::kVisResolveMotionFragmentWgsl))
-                   : module(kVisResolveFragmentModule, joined(shaders::kVisResolveFragmentWgsl));
-        std::array<WGPUColorTargetState, 2> colors{};
-        colors[0] = WGPU_COLOR_TARGET_STATE_INIT;
-        colors[0].format = kNormalFormat;
-        colors[1] = WGPU_COLOR_TARGET_STATE_INIT;
-        colors[1].format = kVelocityFormat;
-        cached = make_vis_fullscreen_pipeline(
-            pipeline_layouts_.at(kVisResolveLayout), fs,
-            std::span<const WGPUColorTargetState>(colors).first(motion ? 2 : 1));
-        return cached;
+        return pipeline;
     }
 
-    WGPURenderPipeline vis_material_pipeline_for(WGPUTextureFormat format) {
+    [[nodiscard]] WGPURenderPipeline cached_vis_material_pipeline(WGPUTextureFormat format) const {
         for (const auto& [made_format, pipeline] : vis_material_pipelines_) {
             if (made_format == format) {
                 return pipeline;
             }
         }
-        WGPUShaderModule fs =
-            module(kVisMaterialFragmentModule, joined(shaders::kVisMaterialFragmentWgsl));
-        WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
-        color.format = format;
-        WGPURenderPipeline pipeline =
-            make_vis_fullscreen_pipeline(pipeline_layouts_.at(kVisMaterialLayout), fs,
-                                         std::span<const WGPUColorTargetState>(&color, 1));
-        if (pipeline == nullptr) {
-            return nullptr;
-        }
-        vis_material_pipelines_.emplace_back(format, pipeline);
-        return pipeline;
+        return nullptr;
     }
 
-    WGPURenderPipeline vis_mesh_blend_pipeline_for() {
-        if (vis_mesh_blend_pipeline_ != nullptr) {
-            return vis_mesh_blend_pipeline_;
+    VisSetupState ensure_vis_resolve_pipeline(bool motion) {
+        WGPURenderPipeline& cached = motion ? vis_resolve_motion_pipeline_ : vis_resolve_pipeline_;
+        if (cached != nullptr) {
+            return VisSetupState::Ready;
         }
-        WGPUShaderModule fs =
-            module(kVisMeshBlendFragmentModule, joined(shaders::kVisMeshBlendFragmentWgsl));
+        std::array<WGPUColorTargetState, 2> colors{};
+        colors[0] = WGPU_COLOR_TARGET_STATE_INIT;
+        colors[0].format = kNormalFormat;
+        colors[1] = WGPU_COLOR_TARGET_STATE_INIT;
+        colors[1].format = kVelocityFormat;
+        const std::span<const WGPUColorTargetState> targets =
+            std::span<const WGPUColorTargetState>(colors).first(motion ? 2 : 1);
+        const std::string fs_wgsl = motion ? joined(shaders::kVisResolveMotionFragmentWgsl)
+                                           : joined(shaders::kVisResolveFragmentWgsl);
+        const char* label =
+            motion ? "visibility resolve motion pipeline" : "visibility resolve pipeline";
+        if (!can_wait_) {
+            return start_vis_pipeline_async(
+                motion ? VisPipelineKind::ResolveMotion : VisPipelineKind::Resolve,
+                WGPUTextureFormat_Undefined, pipeline_layouts_.at(kVisResolveLayout),
+                joined(shaders::kVisResolveVertexWgsl), fs_wgsl, targets, false, label);
+        }
+        WGPURenderPipeline pipeline = make_vis_fullscreen_pipeline_sync(
+            pipeline_layouts_.at(kVisResolveLayout),
+            motion ? kVisResolveMotionFragmentModule : kVisResolveFragmentModule, fs_wgsl, targets,
+            label);
+        if (pipeline == nullptr) {
+            return VisSetupState::Failed;
+        }
+        cached = pipeline;
+        return VisSetupState::Ready;
+    }
+
+    VisSetupState ensure_vis_material_pipeline(WGPUTextureFormat format) {
+        if (cached_vis_material_pipeline(format) != nullptr) {
+            return VisSetupState::Ready;
+        }
+        WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+        color.format = format;
+        const std::string fs_wgsl = joined(shaders::kVisMaterialFragmentWgsl);
+        if (!can_wait_) {
+            return start_vis_pipeline_async(
+                VisPipelineKind::Material, format, pipeline_layouts_.at(kVisMaterialLayout),
+                joined(shaders::kVisResolveVertexWgsl), fs_wgsl,
+                std::span<const WGPUColorTargetState>(&color, 1), false,
+                "visibility material pipeline");
+        }
+        WGPURenderPipeline pipeline = make_vis_fullscreen_pipeline_sync(
+            pipeline_layouts_.at(kVisMaterialLayout), kVisMaterialFragmentModule, fs_wgsl,
+            std::span<const WGPUColorTargetState>(&color, 1), "visibility material pipeline");
+        if (pipeline == nullptr) {
+            return VisSetupState::Failed;
+        }
+        vis_material_pipelines_.emplace_back(format, pipeline);
+        return VisSetupState::Ready;
+    }
+
+    VisSetupState ensure_vis_mesh_blend_pipeline() {
+        if (vis_mesh_blend_pipeline_ != nullptr) {
+            return VisSetupState::Ready;
+        }
         WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
         color.format = kMeshBlendSlotFormat;
-        vis_mesh_blend_pipeline_ =
-            make_vis_fullscreen_pipeline(pipeline_layouts_.at(kVisMeshBlendLayout), fs,
-                                         std::span<const WGPUColorTargetState>(&color, 1));
-        return vis_mesh_blend_pipeline_;
+        const std::string fs_wgsl = joined(shaders::kVisMeshBlendFragmentWgsl);
+        if (!can_wait_) {
+            return start_vis_pipeline_async(
+                VisPipelineKind::MeshBlend, WGPUTextureFormat_Undefined,
+                pipeline_layouts_.at(kVisMeshBlendLayout), joined(shaders::kVisResolveVertexWgsl),
+                fs_wgsl, std::span<const WGPUColorTargetState>(&color, 1), false,
+                "visibility mesh blend pipeline");
+        }
+        WGPURenderPipeline pipeline = make_vis_fullscreen_pipeline_sync(
+            pipeline_layouts_.at(kVisMeshBlendLayout), kVisMeshBlendFragmentModule, fs_wgsl,
+            std::span<const WGPUColorTargetState>(&color, 1), "visibility mesh blend pipeline");
+        if (pipeline == nullptr) {
+            return VisSetupState::Failed;
+        }
+        vis_mesh_blend_pipeline_ = pipeline;
+        return VisSetupState::Ready;
     }
 
     void prepare_vis_pass(MeshUniforms& at, const Scene3D& scene, bool has_prepass, bool motion) {
         at.vis_draws.clear();
+        at.vis_resolve_pipeline = nullptr;
+        at.vis_world_pipeline = nullptr;
+        at.vis_subsurface_pipeline = nullptr;
+        at.vis_mesh_blend_pipeline = nullptr;
         if (vis_pipelines_failed_ || !cluster_cull_ready_ || cluster_jobs_.empty() ||
             !shadow_plan_.has_value()) {
             return;
         }
+        std::vector<VisDrawEntry> candidates;
         for (std::size_t r = 0; r < at.camera_runs; ++r) {
             const std::size_t i = at.order[at.runs[r].first];
             const MeshDraw& draw = mesh_draws_[i];
@@ -11266,40 +11935,72 @@ private:
                 !detail::is_visibility_eligible(scene, draw, true)) {
                 continue;
             }
-            at.vis_draws.push_back(
+            candidates.push_back(
                 {.draw_index = i,
                  .job_index = batch.cluster_job,
-                 .job_id = static_cast<std::uint32_t>(at.vis_draws.size() + 1U)});
+                 .job_id = static_cast<std::uint32_t>(candidates.size() + 1U)});
         }
-        if (at.vis_draws.empty()) {
+        if (candidates.empty()) {
             return;
         }
-        bool ready = ensure_vis_buffer(scene_width_, scene_height_);
-        if (ready) {
-            ready = ensure_vis_write_pipelines();
+        const bool need_subsurface = std::ranges::any_of(candidates, [&](const VisDrawEntry& entry) {
+            return mesh_batches_[entry.draw_index].subsurface_pipeline != nullptr;
+        });
+        const bool need_mesh_blend = std::ranges::any_of(candidates, [&](const VisDrawEntry& entry) {
+            return mesh_batches_[entry.draw_index].blend_slot != 0;
+        });
+        const WGPUTextureFormat scene_format = world_format(scene, frame_format_);
+        bool any_pending = false;
+        bool any_failed = false;
+        const auto check = [&](VisSetupState state) {
+            if (state == VisSetupState::Failed) {
+                any_failed = true;
+            } else if (state == VisSetupState::Pending) {
+                any_pending = true;
+            }
+        };
+        check(ensure_vis_buffer(scene_width_, scene_height_));
+        if (!any_failed) {
+            check(ensure_vis_write_pipelines());
         }
-        if (ready && has_prepass) {
-            ready = vis_resolve_pipeline_for(motion) != nullptr;
+        if (!any_failed && has_prepass) {
+            check(ensure_vis_resolve_pipeline(motion));
         }
-        if (ready) {
-            ready = vis_material_pipeline_for(world_format(scene, frame_format_)) != nullptr;
+        if (!any_failed) {
+            check(ensure_vis_material_pipeline(scene_format));
         }
-        if (ready && std::ranges::any_of(at.vis_draws, [&](const VisDrawEntry& entry) {
-                return mesh_batches_[entry.draw_index].subsurface_pipeline != nullptr;
-            })) {
-            ready = vis_material_pipeline_for(kHdrFormat) != nullptr;
+        if (!any_failed && need_subsurface) {
+            check(ensure_vis_material_pipeline(kHdrFormat));
         }
-        if (ready && std::ranges::any_of(at.vis_draws, [&](const VisDrawEntry& entry) {
-                return mesh_batches_[entry.draw_index].blend_slot != 0;
-            })) {
-            ready = vis_mesh_blend_pipeline_for() != nullptr;
+        if (!any_failed && need_mesh_blend) {
+            check(ensure_vis_mesh_blend_pipeline());
         }
-        if (!ready) {
-            vis_pipelines_failed_ = true;
-            at.vis_draws.clear();
-            log::warn("visibility buffer setup failed; using forward clustered path");
+        if (any_failed) {
+            disable_vis({});
             return;
         }
+        if (any_pending) {
+            return;
+        }
+        WGPURenderPipeline resolve_pipeline =
+            has_prepass ? (motion ? vis_resolve_motion_pipeline_ : vis_resolve_pipeline_) : nullptr;
+        WGPURenderPipeline world_pipeline = cached_vis_material_pipeline(scene_format);
+        WGPURenderPipeline subsurface_pipeline =
+            need_subsurface ? cached_vis_material_pipeline(kHdrFormat) : nullptr;
+        WGPURenderPipeline blend_pipeline = need_mesh_blend ? vis_mesh_blend_pipeline_ : nullptr;
+        if (vis_buffer_.texture == nullptr || vis_buffer_.view == nullptr ||
+            vis_write_pipelines_[0] == nullptr || vis_write_pipelines_[1] == nullptr ||
+            vis_write_pipelines_[2] == nullptr || (has_prepass && resolve_pipeline == nullptr) ||
+            world_pipeline == nullptr || (need_subsurface && subsurface_pipeline == nullptr) ||
+            (need_mesh_blend && blend_pipeline == nullptr)) {
+            disable_vis({});
+            return;
+        }
+        at.vis_resolve_pipeline = resolve_pipeline;
+        at.vis_world_pipeline = world_pipeline;
+        at.vis_subsurface_pipeline = subsurface_pipeline;
+        at.vis_mesh_blend_pipeline = blend_pipeline;
+        at.vis_draws = std::move(candidates);
         for (VisDrawEntry& entry : at.vis_draws) {
             const MeshDraw& draw = mesh_draws_[entry.draw_index];
             const MeshBatch& batch = mesh_batches_[entry.draw_index];
@@ -11432,7 +12133,7 @@ private:
             return;
         }
         const bool motion = velocity_view != nullptr;
-        WGPURenderPipeline pipeline = motion ? vis_resolve_motion_pipeline_ : vis_resolve_pipeline_;
+        WGPURenderPipeline pipeline = at.vis_resolve_pipeline;
         if (pipeline == nullptr) {
             return;
         }
@@ -11529,7 +12230,7 @@ private:
     void encode_vis_mesh_blend(WGPUCommandEncoder encoder, const MeshUniforms& at,
                                WGPUTextureView slot_view) {
         if (at.vis_draws.empty() || vis_buffer_.view == nullptr ||
-            vis_mesh_blend_pipeline_ == nullptr) {
+            at.vis_mesh_blend_pipeline == nullptr) {
             return;
         }
         const bool any = std::ranges::any_of(at.vis_draws, [&](const VisDrawEntry& entry) {
@@ -11546,7 +12247,7 @@ private:
         descriptor.colorAttachmentCount = 1;
         descriptor.colorAttachments = &color;
         WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-        wgpuRenderPassEncoderSetPipeline(pass, vis_mesh_blend_pipeline_);
+        wgpuRenderPassEncoderSetPipeline(pass, at.vis_mesh_blend_pipeline);
         for (const VisDrawEntry& entry : at.vis_draws) {
             const MeshBatch& batch = mesh_batches_[entry.draw_index];
             if (batch.blend_slot == 0) {
@@ -13992,7 +14693,9 @@ private:
         if (gpu.texture == nullptr) {
             return;
         }
-        wgpuTextureViewRelease(gpu.view);
+        if (gpu.view != nullptr) {
+            wgpuTextureViewRelease(gpu.view);
+        }
         wgpuTextureDestroy(gpu.texture);
         wgpuTextureRelease(gpu.texture);
     }
@@ -14078,6 +14781,9 @@ private:
     }
 
     void forget_texture_groups(WGPUTextureView view) {
+        if (view == nullptr) {
+            return;
+        }
         for (auto* groups : {&texture_groups_, &game_shadow_groups_}) {
             std::erase_if(*groups, [&](const auto& entry) {
                 const bool binds = std::ranges::any_of(
@@ -14201,6 +14907,10 @@ private:
             wgpuRenderPipelineRelease(pipeline);
         }
         pending_pipelines_.clear();
+        for (WGPUShaderModule mod : pending_modules_) {
+            wgpuShaderModuleRelease(mod);
+        }
+        pending_modules_.clear();
         for (WGPUBindGroup group : pending_bind_groups_) {
             wgpuBindGroupRelease(group);
         }
@@ -14622,6 +15332,7 @@ private:
     std::uint32_t next_texture_ = 1;
     std::vector<GpuTexture> pending_textures_;
     std::vector<WGPURenderPipeline> pending_pipelines_;
+    std::vector<WGPUShaderModule> pending_modules_;
     std::unordered_map<TextureBindings, WGPUBindGroup, BindingsHash> texture_groups_;
     WGPUBuffer vertex_buffer_ = nullptr;
     std::uint64_t vertex_capacity_ = 0;
@@ -14677,6 +15388,8 @@ private:
     WGPURenderPipeline vis_resolve_motion_pipeline_ = nullptr;
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> vis_material_pipelines_;
     WGPURenderPipeline vis_mesh_blend_pipeline_ = nullptr;
+    std::shared_ptr<AsyncVisBuffer> pending_vis_buffer_;
+    std::vector<std::shared_ptr<AsyncVisPipeline>> pending_vis_pipelines_;
     WGPUBindGroup compositor_uniforms_group_ = nullptr;
     WGPUBindGroup compositor_compute_uniforms_group_ = nullptr;
     std::unordered_map<ParticlesId, ParticleSystem> particle_systems_;
