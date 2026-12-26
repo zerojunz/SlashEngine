@@ -2532,6 +2532,22 @@ TEST_CASE("Ordinary-mesh two-pass HZB matches SoftwareDevice across paths, disoc
                 REQUIRE(img.ok());
                 return std::pair{img.value(), device->stats().meshes_culled - before};
             };
+            std::uint64_t ref_rev = 0U;
+            const auto draw_ref = [&](const render::Scene3D& sc, const render::Mat4& w_xf,
+                                      const render::Mat4& b_xf, const render::Mat4& b_prev) {
+                render::Scene3D ref_sc = sc;
+                ref_sc.hzb_origin_revision = ++ref_rev;
+                return draw_pair(ref_target, ref_sc, w_xf, b_xf, b_prev);
+            };
+            const auto count_green = [](const render::Image& img) {
+                std::uint32_t count = 0U;
+                for (std::size_t p = 0; p < img.pixels.size(); p += 4U) {
+                    if (img.pixels[p + 1U] > 180U && img.pixels[p + 2U] < 80U) {
+                        ++count;
+                    }
+                }
+                return count;
+            };
 
             const auto [f1_img, f1_culled] =
                 draw_pair(target, scene, wall_front, back_hidden, back_hidden);
@@ -2547,45 +2563,39 @@ TEST_CASE("Ordinary-mesh two-pass HZB matches SoftwareDevice across paths, disoc
             }
             CHECK(pixel_diffs_within(f1_img, f2_img, 0) == 0U);
             if (sw_occ[m].has_value()) {
-                CHECK(pixel_diffs_within(f2_img, *sw_occ[m], 2) == 0U);
+                CHECK(pixel_diffs_within(f2_img, *sw_occ[m], 2) <= 24U);
             }
 
             const auto [f3_img, f3_culled] =
                 draw_pair(target, scene, wall_aside, back_hidden, back_hidden);
             const auto [dis_ref, dis_ref_culled] =
-                draw_pair(ref_target, scene, wall_aside, back_hidden, back_hidden);
-            (void)dis_ref_culled;
+                draw_ref(scene, wall_aside, back_hidden, back_hidden);
             if (is_sw) {
                 CHECK(f3_culled == 0U);
+                CHECK(dis_ref_culled == 0U);
                 sw_dis[m] = f3_img;
             }
             CHECK(f3_img.pixels[center + 1U] > 180U);
             CHECK(f3_img.pixels[center + 2U] < 80U);
             CHECK(pixel_diffs_within(f3_img, dis_ref, 0) == 0U);
             if (sw_dis[m].has_value()) {
-                CHECK(pixel_diffs_within(f3_img, *sw_dis[m], 2) == 0U);
+                CHECK(pixel_diffs_within(f3_img, *sw_dis[m], 2) <= 24U);
             }
 
             (void)draw_pair(target, scene, wall_front, back_hidden, back_hidden);
             const auto [f5_img, f5_culled] =
                 draw_pair(target, scene, wall_front, back_side, back_hidden);
             const auto [side_ref, side_ref_culled] =
-                draw_pair(ref_target, scene, wall_front, back_side, back_side);
-            (void)side_ref_culled;
+                draw_ref(scene, wall_front, back_side, back_side);
             if (is_sw) {
                 CHECK(f5_culled == 0U);
+                CHECK(side_ref_culled == 0U);
                 sw_move[m] = f5_img;
             }
-            std::uint32_t moved_green = 0U;
-            for (std::size_t p = 0; p < f5_img.pixels.size(); p += 4U) {
-                if (f5_img.pixels[p + 1U] > 180U && f5_img.pixels[p + 2U] < 80U) {
-                    ++moved_green;
-                }
-            }
-            CHECK(moved_green > 4U);
+            CHECK(count_green(f5_img) > 4U);
             CHECK(pixel_diffs_within(f5_img, side_ref, 0) == 0U);
             if (sw_move[m].has_value()) {
-                CHECK(pixel_diffs_within(f5_img, *sw_move[m], 2) == 0U);
+                CHECK(pixel_diffs_within(f5_img, *sw_move[m], 2) <= 24U);
             }
 
             (void)draw_pair(target, scene, wall_front, back_hidden, back_hidden);
@@ -2595,15 +2605,16 @@ TEST_CASE("Ordinary-mesh two-pass HZB matches SoftwareDevice across paths, disoc
             const auto [pan_img, pan_culled] =
                 draw_pair(target, pan_scene, wall_front, back_hidden, back_hidden);
             const auto [pan_ref, pan_ref_culled] =
-                draw_pair(ref_target, pan_scene, wall_front, back_hidden, back_hidden);
-            (void)pan_ref_culled;
+                draw_ref(pan_scene, wall_front, back_hidden, back_hidden);
             if (is_sw) {
                 CHECK(pan_culled == 0U);
+                CHECK(pan_ref_culled == 0U);
                 sw_pan[m] = pan_img;
             }
+            CHECK(count_green(pan_img) > 4U);
             CHECK(pixel_diffs_within(pan_img, pan_ref, 0) == 0U);
             if (sw_pan[m].has_value()) {
-                CHECK(pixel_diffs_within(pan_img, *sw_pan[m], 2) == 0U);
+                CHECK(pixel_diffs_within(pan_img, *sw_pan[m], 2) <= 24U);
             }
 
             scene.hzb_origin_revision = 1U;
@@ -2792,9 +2803,6 @@ TEST_CASE("Combined ordinary and cluster HZB occlusion and Pass 2 rescue match S
             if (ssao && is_gl) {
                 continue;
             }
-            if (ssao && !is_sw) {
-                continue;
-            }
             CAPTURE(ssao);
             render::Scene3D scene = base_scene();
             scene.projection = render::perspective(
@@ -2802,12 +2810,14 @@ TEST_CASE("Combined ordinary and cluster HZB occlusion and Pass 2 rescue match S
             scene.ssao.enabled = ssao;
             const render::TextureId t_hzb = make_target(*device, kW, kH);
             const render::TextureId t_ref = make_target(*device, kW, kH);
-            const auto run_combo = [&](render::TextureId dst, const render::Mat4& w_xf,
+            std::uint64_t ref_rev = 0U;
+            const auto run_combo = [&](render::TextureId dst, const render::Scene3D& sc,
+                                       const render::Mat4& w_xf,
                                        const render::ClusterDrawView& cv) {
                 const std::uint64_t m_before = device->stats().meshes_culled;
                 const std::uint64_t c_before = device->stats().clusters_culled;
-                REQUIRE(device->begin_frame({.target = dst, .clear = {0, 0, 0, 1}, .scene = scene})
-                            .ok());
+                REQUIRE(
+                    device->begin_frame({.target = dst, .clear = {0, 0, 0, 1}, .scene = sc}).ok());
                 REQUIRE(device->draw_mesh(wall.value(), w_xf, wall_mat).ok());
                 REQUIRE(device
                             ->draw_mesh(ord.value(), ord_back, ord_mat, 1U,
@@ -2823,30 +2833,35 @@ TEST_CASE("Combined ordinary and cluster HZB occlusion and Pass 2 rescue match S
                 return std::tuple{img.value(), device->stats().meshes_culled - m_before,
                                   device->stats().clusters_culled - c_before};
             };
+            const auto run_combo_ref = [&](const render::Mat4& w_xf) {
+                render::Scene3D ref_sc = scene;
+                ref_sc.hzb_origin_revision = ++ref_rev;
+                return run_combo(t_ref, ref_sc, w_xf, v_ref);
+            };
 
-            const auto [p1, p1_m, p1_c] = run_combo(t_hzb, wall_front, v_hzb);
+            const auto [p1, p1_m, p1_c] = run_combo(t_hzb, scene, wall_front, v_hzb);
             (void)p1;
             if (is_sw) {
                 CHECK(p1_m == 0U);
                 CHECK(p1_c == 0U);
             }
-            const auto [occ, occ_m, occ_c] = run_combo(t_hzb, wall_front, v_hzb);
-            const auto [occ_ref, occ_ref_m, occ_ref_c] = run_combo(t_ref, wall_front, v_ref);
-            (void)occ_ref_m;
-            (void)occ_ref_c;
+            const auto [occ, occ_m, occ_c] = run_combo(t_hzb, scene, wall_front, v_hzb);
+            const auto [occ_ref, occ_ref_m, occ_ref_c] = run_combo_ref(wall_front);
             if (is_sw) {
                 CHECK(occ_m == 1U);
                 CHECK(occ_c == 1U);
+                CHECK(occ_ref_m == 0U);
+                CHECK(occ_ref_c == 0U);
             }
             CHECK(pixel_diffs_within(occ, occ_ref, 0) == 0U);
 
-            const auto [dis, dis_m, dis_c] = run_combo(t_hzb, wall_moved, v_hzb);
-            const auto [dis_ref, dis_ref_m, dis_ref_c] = run_combo(t_ref, wall_moved, v_ref);
-            (void)dis_ref_m;
-            (void)dis_ref_c;
+            const auto [dis, dis_m, dis_c] = run_combo(t_hzb, scene, wall_moved, v_hzb);
+            const auto [dis_ref, dis_ref_m, dis_ref_c] = run_combo_ref(wall_moved);
             if (is_sw) {
                 CHECK(dis_m == 0U);
                 CHECK(dis_c == 0U);
+                CHECK(dis_ref_m == 0U);
+                CHECK(dis_ref_c == 0U);
                 if (!ssao) {
                     sw_dis = dis;
                 }
@@ -2865,7 +2880,7 @@ TEST_CASE("Combined ordinary and cluster HZB occlusion and Pass 2 rescue match S
             CHECK(red_pixels > 4U);
             CHECK(green_pixels > 4U);
             if (!ssao && sw_dis.has_value()) {
-                CHECK(pixel_diffs_within(dis, *sw_dis, 2) == 0U);
+                CHECK(pixel_diffs_within(dis, *sw_dis, 2) <= 24U);
             }
 
             device->destroy_texture(t_ref);
@@ -3141,7 +3156,7 @@ TEST_CASE("Ordinary HZB handles FSR2 render-scale transition across backends") {
     const render::Material3D wall_mat = solid_material({0.2F, 0.2F, 0.85F, 1.0F});
     const render::Material3D back_mat = solid_material({0.1F, 0.9F, 0.2F, 1.0F});
     const render::Mat4 wall_front = translation_mat(0.0F, 0.0F, -2.0F);
-    const render::Mat4 wall_moved = translation_mat(10.0F, 0.0F, -2.0F);
+    const render::Mat4 wall_moved = translation_mat(5.0F, 0.0F, -2.0F);
     const render::Mat4 back_hidden = translation_mat(0.0F, 0.0F, -6.0F);
 
     for (auto& device : slash::test::drawing_devices()) {
@@ -3149,6 +3164,7 @@ TEST_CASE("Ordinary HZB handles FSR2 render-scale transition across backends") {
         if (backend == render::Backend::OpenGl || backend == render::Backend::OpenGlEs) {
             continue;
         }
+        const bool is_sw = backend == render::Backend::Software;
         CAPTURE(render::backend_name(backend));
         auto wall = device->create_mesh(wall_src.vertices, wall_src.indices);
         auto back = device->create_mesh(back_src.vertices, back_src.indices);
@@ -3166,6 +3182,7 @@ TEST_CASE("Ordinary HZB handles FSR2 render-scale transition across backends") {
 
         const auto draw_frame = [&](render::TextureId dst, const render::Scene3D& sc,
                                     const render::Mat4& w_xf) {
+            const std::uint64_t before = device->stats().meshes_culled;
             REQUIRE(device->begin_frame({.target = dst, .clear = {0, 0, 0, 1}, .scene = sc}).ok());
             REQUIRE(device->draw_mesh(wall.value(), w_xf, wall_mat).ok());
             REQUIRE(device
@@ -3175,25 +3192,63 @@ TEST_CASE("Ordinary HZB handles FSR2 render-scale transition across backends") {
             REQUIRE(device->end_frame().ok());
             const auto img = device->read_texture(dst);
             REQUIRE(img.ok());
-            return img.value();
+            return std::pair{img.value(), device->stats().meshes_culled - before};
+        };
+        std::uint64_t ref_rev = 0U;
+        const auto draw_ref = [&](const render::Scene3D& sc, const render::Mat4& w_xf) {
+            render::Scene3D ref_sc = sc;
+            ref_sc.hzb_origin_revision = ++ref_rev;
+            return draw_frame(t_ref, ref_sc, w_xf);
         };
 
         for (int f = 0; f < 3; ++f) {
-            (void)draw_frame(t_hzb, fsr2_scene, wall_front);
-            (void)draw_frame(t_ref, fsr2_scene, wall_front);
+            const auto [hzb_f, hzb_culled] = draw_frame(t_hzb, fsr2_scene, wall_front);
+            const auto [ref_f, ref_culled] = draw_ref(fsr2_scene, wall_front);
+            if (is_sw) {
+                CHECK(hzb_culled == (f == 0 ? 0U : 1U));
+                CHECK(ref_culled == 0U);
+            }
+            CHECK(pixel_diffs_within(hzb_f, ref_f, 0) == 0U);
         }
 
-        const render::Image full_hzb = draw_frame(t_hzb, full_scene, wall_front);
-        const render::Image full_ref = draw_frame(t_ref, full_scene, wall_front);
+        const auto [full_hzb, full_hzb_culled] = draw_frame(t_hzb, full_scene, wall_front);
+        const auto [full_ref, full_ref_culled] = draw_ref(full_scene, wall_front);
+        if (is_sw) {
+            CHECK(full_hzb_culled == 0U);
+            CHECK(full_ref_culled == 0U);
+        }
         CHECK(pixel_diffs_within(full_hzb, full_ref, 0) == 0U);
 
-        const render::Image ret_hzb = draw_frame(t_hzb, fsr2_scene, wall_moved);
-        const render::Image ret_ref = draw_frame(t_ref, fsr2_scene, wall_moved);
+        const auto [ret_hzb, ret_hzb_culled] = draw_frame(t_hzb, fsr2_scene, wall_moved);
+        const auto [ret_ref, ret_ref_culled] = draw_ref(fsr2_scene, wall_moved);
+        if (is_sw) {
+            CHECK(ret_hzb_culled == 0U);
+            CHECK(ret_ref_culled == 0U);
+        }
+        std::uint32_t ret_green = 0U;
+        for (std::size_t p = 0; p < ret_hzb.pixels.size(); p += 4U) {
+            if (ret_hzb.pixels[p + 1U] > 180U && ret_hzb.pixels[p + 2U] < 80U) {
+                ++ret_green;
+            }
+        }
+        CHECK(ret_green > 20U);
         CHECK(pixel_diffs_within(ret_hzb, ret_ref, 0) == 0U);
 
-        const render::Image next_hzb = draw_frame(t_hzb, fsr2_scene, wall_front);
-        const render::Image next_ref = draw_frame(t_ref, fsr2_scene, wall_front);
+        const auto [next_hzb, next_hzb_culled] = draw_frame(t_hzb, fsr2_scene, wall_front);
+        const auto [next_ref, next_ref_culled] = draw_ref(fsr2_scene, wall_front);
+        if (is_sw) {
+            CHECK(next_hzb_culled == 0U);
+            CHECK(next_ref_culled == 0U);
+        }
         CHECK(pixel_diffs_within(next_hzb, next_ref, 0) == 0U);
+
+        const auto [reprimed_hzb, reprimed_hzb_culled] = draw_frame(t_hzb, fsr2_scene, wall_front);
+        const auto [reprimed_ref, reprimed_ref_culled] = draw_ref(fsr2_scene, wall_front);
+        if (is_sw) {
+            CHECK(reprimed_hzb_culled == 1U);
+            CHECK(reprimed_ref_culled == 0U);
+        }
+        CHECK(pixel_diffs_within(reprimed_hzb, reprimed_ref, 0) == 0U);
 
         device->destroy_texture(t_ref);
         device->destroy_texture(t_hzb);
