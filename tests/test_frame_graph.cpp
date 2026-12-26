@@ -665,6 +665,15 @@ TEST_CASE("an aborted graph rebuilds its pending radiance on retry") {
     CHECK(green.pixels[center + 1U] > 200U);
     CHECK(retry.pixels == green.pixels);
     CHECK(cached.pixels == green.pixels);
+    scene.sky.color = {1, 0, 0};
+    REQUIRE(gpu->begin_frame({.target = next, .clear = {}, .scene = scene}).ok());
+    probe.failure = render::detail::GpuGraphProbe::Failure::MeshPipeline;
+    const auto rejected = gpu->draw_mesh(mesh, scene.camera, {.cull = render::CullMode::Front});
+    REQUIRE_FALSE(rejected.ok());
+    CHECK(rejected.error().message == "rejected mesh pipeline");
+    REQUIRE(gpu->end_frame().ok());
+    CHECK(draw({1, 0, 0}).pixels == red.pixels);
+    CHECK(draw({1, 0, 0}).pixels == red.pixels);
     gpu->destroy_texture(next);
     gpu->destroy_texture(first);
     gpu->destroy_mesh(mesh);
@@ -819,6 +828,76 @@ TEST_CASE("a failed graph allocation resets only the affected temporal history")
     gpu->destroy_mesh(mesh);
 }
 
+namespace {
+
+render::TextureId striped_sky(render::RenderDevice& device) {
+    std::vector<std::uint8_t> stripes;
+    for (int i = 0; i < 128; ++i) {
+        const std::uint8_t value = i % 2 == 0 ? 255 : 0;
+        stripes.insert(stripes.end(), {value, value, value, 255});
+    }
+    const auto panorama = device.create_texture(
+        {.width = 128, .height = 1, .filter = render::Filter::Nearest}, stripes);
+    REQUIRE(panorama.ok());
+    return panorama.value();
+}
+
+render::Scene3D panorama_scene(render::TextureId panorama) {
+    render::Scene3D scene;
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+    scene.sky.kind = render::SkyKind::Panorama;
+    scene.sky.panorama.panorama = panorama;
+    return scene;
+}
+
+}
+
+TEST_CASE("motion blur reprojects a moving panorama without mesh velocity") {
+    const auto frames = [](render::RenderDevice& device) {
+        const auto target = graph_target(device, 64);
+        const auto panorama = striped_sky(device);
+        auto scene = panorama_scene(panorama);
+        scene.post.motion_blur = 1.0F;
+        scene.post.motion_blur_max = 0.25F;
+        const auto draw = [&]() {
+            REQUIRE(device.begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+            REQUIRE(device.end_frame().ok());
+            auto read = device.read_texture(target);
+            REQUIRE_MESSAGE(read.ok(), (read.ok() ? "" : read.error().message));
+            return std::move(read).value();
+        };
+        (void)draw();
+        scene.camera = render::look_at({0, 0, 0}, {0.12F, 0, -1}, {0, 1, 0});
+        const auto moving = draw();
+        const auto still = draw();
+        scene.post.motion_blur = 0;
+        const auto sharp = draw();
+        device.destroy_texture(panorama);
+        device.destroy_texture(target);
+        std::size_t changed = 0;
+        int still_error = 0;
+        for (std::size_t i = 0; i < sharp.pixels.size(); i += 4) {
+            changed += std::abs(int{moving.pixels[i]} - int{sharp.pixels[i]}) > 16 ? 1U : 0U;
+            still_error =
+                std::max(still_error, std::abs(int{still.pixels[i]} - int{sharp.pixels[i]}));
+        }
+        CHECK(changed > 3500U);
+        CHECK(still_error <= 1);
+        return moving;
+    };
+    const auto expected = frames(*render::create_software_device());
+    if (auto gpu = slash::test::gpu_device()) {
+        const auto actual = frames(*gpu);
+        std::size_t differing = 0;
+        REQUIRE(expected.pixels.size() == actual.pixels.size());
+        for (std::size_t i = 0; i < expected.pixels.size(); i += 4) {
+            differing += std::abs(int{expected.pixels[i]} - int{actual.pixels[i]}) > 2 ? 1U : 0U;
+        }
+        CHECK(differing <= 32U);
+    }
+}
+
 TEST_CASE("panorama and geometry use the same temporal jitter before and after TAA priming") {
     auto gpu = slash::test::gpu_device();
     if (!gpu) {
@@ -828,19 +907,8 @@ TEST_CASE("panorama and geometry use the same temporal jitter before and after T
     const auto frames = [](render::RenderDevice& device) {
         const auto mesh = graph_quad(device);
         const auto target = graph_target(device, 64);
-        std::vector<std::uint8_t> stripes;
-        for (int i = 0; i < 128; ++i) {
-            const std::uint8_t value = i % 2 == 0 ? 255 : 0;
-            stripes.insert(stripes.end(), {value, value, value, 255});
-        }
-        const auto panorama = device.create_texture(
-            {.width = 128, .height = 1, .filter = render::Filter::Nearest}, stripes);
-        REQUIRE(panorama.ok());
-        render::Scene3D scene;
-        scene.method = render::RenderMethod::ForwardPlus;
-        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
-        scene.sky.kind = render::SkyKind::Panorama;
-        scene.sky.panorama.panorama = panorama.value();
+        const auto panorama = striped_sky(device);
+        auto scene = panorama_scene(panorama);
         scene.use_taa = true;
         std::array<render::Image, 3> results;
         for (auto& image : results) {
@@ -849,7 +917,7 @@ TEST_CASE("panorama and geometry use the same temporal jitter before and after T
             REQUIRE(read.ok());
             image = std::move(read).value();
         }
-        device.destroy_texture(panorama.value());
+        device.destroy_texture(panorama);
         device.destroy_texture(target);
         device.destroy_mesh(mesh);
         return results;

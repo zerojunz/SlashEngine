@@ -1418,6 +1418,43 @@ render::Image render_hzb_frame(
 
 }
 
+TEST_CASE("an empty Compatibility frame forgets the previous occlusion pyramid") {
+    auto device = slash::test::gpu_device();
+    if (!device) {
+        return;
+    }
+    const auto wall = make_quad_mesh(*device, 4.0F, 4.0F);
+    const QuadClusterMesh source(0.8F, 0.8F);
+    const auto mesh = device->create_cluster_mesh(source.desc());
+    REQUIRE(mesh.ok());
+    const auto scene = base_scene(render::RenderMethod::Compatibility);
+    const auto model = translation_mat(0, 0, -6);
+    const auto draw = [&](render::TextureId target, float x) {
+        return render_hzb_frame(*device, target, scene, wall, translation_mat(x, 0, -2),
+                                mesh.value(), model, model, solid_material({0.9F, 0.1F, 0.1F, 1}),
+                                default_view(49, true));
+    };
+    const auto old = make_target(*device, 65, 49);
+    const auto fresh = make_target(*device, 65, 49);
+    (void)draw(old, 0);
+    const auto initial = device->stats().graph_passes;
+    (void)draw(old, 0);
+    if (device->backend() == render::Backend::Metal) {
+        REQUIRE(device->stats().graph_passes > initial);
+    }
+    REQUIRE(device->begin_frame({.target = old, .clear = {}, .scene = scene}).ok());
+    REQUIRE(device->end_frame().ok());
+    const auto resumed = draw(old, 10);
+    const auto resumed_passes = device->stats().graph_passes;
+    const auto reference = draw(fresh, 10);
+    CHECK(resumed_passes == device->stats().graph_passes);
+    CHECK(resumed.pixels == reference.pixels);
+    device->destroy_texture(fresh);
+    device->destroy_texture(old);
+    device->destroy_cluster_mesh(mesh.value());
+    device->destroy_mesh(wall);
+}
+
 TEST_CASE("Two-pass HZB occlusion and Pass 2 disocclusion match no-HZB across backends") {
     const QuadClusterMesh back_src(0.8F, 0.8F);
     const render::Material3D back_mat = solid_material({0.9F, 0.1F, 0.1F, 1.0F});

@@ -428,6 +428,13 @@ public:
         keep_floats(texture, texels);
         const auto id = static_cast<TextureId>(next_texture_++);
         textures_[id] = std::move(texture);
+        if (desc.render_target) {
+            ++render_target_count_;
+            if (retired_exposure_) {
+                exposure_histories_.emplace(id, *retired_exposure_);
+                retired_exposure_.reset();
+            }
+        }
         ++texture_epoch_;
         return id;
     }
@@ -593,13 +600,17 @@ public:
         if (it == textures_.end()) {
             return;
         }
+        if (it->second.desc.render_target) {
+            --render_target_count_;
+        }
         if (in_frame_) {
             retired_[texture] = std::move(it->second);
         }
         textures_.erase(it);
         ++texture_epoch_;
         if (const auto found = exposure_histories_.find(texture);
-            !in_frame_ && exposure_histories_.size() == 1 && found != exposure_histories_.end()) {
+            !in_frame_ && render_target_count_ == 0 && exposure_histories_.size() == 1 &&
+            found != exposure_histories_.end()) {
             retired_exposure_ = found->second;
         }
         exposure_histories_.erase(texture);
@@ -6123,9 +6134,10 @@ private:
                 exec.gen_prev_vp = existing->view_projection;
             }
         }
-        exec.has_blur = exec.has_meshes && exec.forward && !exec.capture && !exec.path_traced &&
-                        detail::uses_motion_blur(scene);
-        if (exec.has_blur) {
+        const bool blur =
+            exec.forward && !exec.capture && !exec.path_traced && detail::uses_motion_blur(scene);
+        exec.has_blur = exec.has_meshes && blur;
+        if (blur) {
             if (const MotionBlurState* existing = find_state(motion_blur_states_, frame_.target);
                 existing != nullptr) {
                 exec.blur_was_primed = existing->primed;
@@ -6158,8 +6170,6 @@ private:
         if (const auto found = exposure_histories_.find(frame_.target);
             found != exposure_histories_.end()) {
             exec.brightness_prev = found->second;
-        } else if (frame_.target != TextureId::None) {
-            exec.brightness_prev = retired_exposure_;
         }
         exec.luminance = 1.0F;
 
@@ -6521,7 +6531,6 @@ private:
         }
         if (exec.brightness_updated &&
             (frame_.target == TextureId::None || textures_.contains(frame_.target))) {
-            retired_exposure_.reset();
             exposure_histories_[frame_.target] = exec.brightness_staged;
         }
         return {};
@@ -7673,6 +7682,7 @@ private:
     std::unordered_map<TextureId, Texture> textures_;
     std::unordered_map<TextureId, Texture> retired_;
     std::uint32_t next_texture_ = 1;
+    std::size_t render_target_count_ = 0;
     std::unordered_map<MeshId, SoftwareMesh> meshes_;
     std::unordered_map<MeshId, SoftwareMesh> retired_meshes_;
     std::unordered_map<MeshId, SoftwareMesh> frame_cluster_meshes_;

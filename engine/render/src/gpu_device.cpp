@@ -1138,6 +1138,12 @@ public:
                                 .desc = desc,
                                 .stored = stored.format,
                                 .renderable = desc.render_target};
+        if (desc.render_target) {
+            ++render_target_count_;
+            if (retired_exposure_.measured) {
+                std::swap(exposure_histories_[id], retired_exposure_);
+            }
+        }
         ++texture_epoch_;
         return id;
     }
@@ -1480,6 +1486,9 @@ public:
         if (it == textures_.end()) {
             return;
         }
+        if (it->second.desc.render_target) {
+            --render_target_count_;
+        }
         if (in_frame_) {
             pending_release_.push_back(it->second.gpu);
         } else {
@@ -1488,8 +1497,8 @@ public:
         textures_.erase(it);
         ++texture_epoch_;
         if (const auto found = exposure_histories_.find(texture);
-            !in_frame_ && exposure_histories_.size() == 1 && found != exposure_histories_.end() &&
-            found->second.measured) {
+            !in_frame_ && render_target_count_ == 0 && exposure_histories_.size() == 1 &&
+            found != exposure_histories_.end() && found->second.measured) {
             std::swap(retired_exposure_, found->second);
         }
         forget_exposure(texture);
@@ -4322,6 +4331,9 @@ public:
                          uses_motion_blur(*frame_.scene) || uses_effects(*frame_.scene))) ||
             compat_effects;
         const bool post = !forward && frame_.scene && post_processes(frame_.scene->post);
+        if (!meshes && !capture) {
+            forget_hzb_history(frame_.target);
+        }
         const bool run_3d_graph = frame_.scene && (world || forward || compat_effects || post);
         Result<void> drawn;
         detail::GraphResource graph_motion_res = std::numeric_limits<detail::GraphResource>::max();
@@ -4423,9 +4435,6 @@ public:
                 submit_frame_commands(commands);
                 finish_frame(false);
                 return drawn;
-            }
-            if (!meshes && !capture) {
-                forget_hzb_history(frame_.target);
             }
             if (!meshes && uses_taa(scene)) {
                 if (TaaHistory* history = find_taa_history(frame_.target); history != nullptr) {
@@ -6664,6 +6673,11 @@ private:
         }
         info.target_info.color_target_descriptions = &color;
         info.target_info.num_color_targets = 1;
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (graph_probe != nullptr && graph_probe->reject(GpuGraphProbe::Failure::MeshPipeline)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected mesh pipeline");
+        }
+#endif
         SDL_GPUGraphicsPipeline* pipeline = SDL_CreateGPUGraphicsPipeline(device_, &info);
         if (pipeline == nullptr) {
             return sdl_error("creating the 3D pipeline failed");
@@ -9509,7 +9523,6 @@ private:
             }
             const RadianceKey key = radiance_key(scene);
             radiance_draws_ = !radiance_.key || !(*radiance_.key == key);
-            radiance_.key = key;
         }
         radiance_prepared_ = true;
         return {};
@@ -9577,6 +9590,7 @@ private:
                 SDL_EndGPURenderPass(pass);
             }
         }
+        radiance_.key = radiance_key(scene);
     }
 
     static SDL_GPUTextureFormat world_format(const Scene3D& scene, SDL_GPUTextureFormat frame) {
@@ -9660,12 +9674,6 @@ private:
             return {};
         }
         auto& exposure = exposure_histories_[target];
-        if (retired_exposure_.measured) {
-            std::swap(exposure, retired_exposure_);
-            if (target == TextureId::None) {
-                exposure.measured = false;
-            }
-        }
         if (exposure.width != width || exposure.height != height) {
             exposure.measured = false;
             exposure.width = width;
@@ -15154,6 +15162,7 @@ private:
     std::uint32_t vertex_capacity_ = 0;
     std::unordered_map<TextureId, Texture> textures_;
     std::uint32_t next_texture_ = 1;
+    std::size_t render_target_count_ = 0;
     std::vector<SDL_GPUTexture*> pending_release_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;
     std::vector<ShaderId> retired_shaders_;

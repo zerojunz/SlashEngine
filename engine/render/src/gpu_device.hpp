@@ -31,7 +31,14 @@ struct GpuGraphProbe {
     GpuGraphProbe(GpuGraphProbe&&) = delete;
     GpuGraphProbe& operator=(GpuGraphProbe&&) = delete;
 
-    enum class Failure : std::uint8_t { None, Allocation, Effect, StageCopy, History };
+    enum class Failure : std::uint8_t {
+        None,
+        Allocation,
+        Effect,
+        StageCopy,
+        History,
+        MeshPipeline
+    };
     Failure failure = Failure::None;
     bool reject(Failure point) noexcept {
         if (failure != point) {

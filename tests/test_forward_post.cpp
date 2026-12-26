@@ -518,6 +518,47 @@ TEST_CASE("two live targets adapt exposure to their own previous views") {
     }
 }
 
+TEST_CASE("a new exposure meter never inherits a destroyed target's lighting on a live view") {
+    for (const auto version : {0U, 7U}) {
+        CAPTURE(version);
+        for (const bool metered_first : {false, true}) {
+            CAPTURE(metered_first);
+            for (auto& device : forward_devices()) {
+                CAPTURE(render::backend_name(device->backend()));
+                const auto make_target = [&]() {
+                    auto made =
+                        device->create_texture({.width = 32, .height = 32, .render_target = true});
+                    REQUIRE(made.ok());
+                    return made.value();
+                };
+                const auto first = make_target();
+                const auto second = make_target();
+                const auto metered = metered_first ? first : second;
+                const auto existing = metered_first ? second : first;
+                const PostProcess post{.auto_exposure = true,
+                                       .auto_exposure_scale = 0.1F,
+                                       .auto_exposure_max = 10.0F,
+                                       .auto_exposure_adjust = 0.5F,
+                                       .auto_exposure_version = version};
+                Material3D dark = kBright;
+                dark.emission_energy = 0.5F;
+                const auto red = [&](render::TextureId target, const Material3D& mat,
+                                     const PostProcess& settings) {
+                    return pixel(draw_to(*device, target, settings, mat, {0, 0, 0, 1},
+                                         RenderMethod::ForwardPlus),
+                                 kInside, kInside)[0];
+                };
+                CHECK(red(existing, dark, {}) == 188);
+                CHECK(std::abs(red(metered, kBright, post) - 170) <= 1);
+                device->destroy_texture(metered);
+                CHECK(std::abs(red(existing, dark, post) - 170) <= 1);
+                CHECK(std::abs(red(existing, dark, post) - 170) <= 1);
+                device->destroy_texture(existing);
+            }
+        }
+    }
+}
+
 TEST_CASE("clustered-renderer auto exposure brightens a dark frame and darkens a bright one") {
     const auto exposed = [](std::uint64_t version, float adjust = 1.0F) {
         return PostProcess{.auto_exposure = true,
