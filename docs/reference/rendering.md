@@ -1112,9 +1112,12 @@ maps (`Draw::shadow_mesh`), except where rays, SDFGI or path tracing need every 
 `rendering.virtual_geometry.streaming_pool_kb`, each surface's hierarchy is a compressed `SLCP` v2
 page file (`write_cluster_pages(hierarchy, vertices)`, `slash/scene3d/cluster_streaming.hpp`,
 lossless meshoptimizer vertex and index codecs with per-cluster local vertices; v1 index-only files
-remain readable) whose groups' pages a `ClusterStreamer` loads as cuts ask for them, coarser groups
-first, and drops least recently used for room or when a nonzero pool shrinks (freeing both vertices
-and indices, tracking decoded `resident_bytes` and `compressed_bytes`, skipping the eager
+remain readable) whose groups' pages a renderer-owned global `ClusterStreamPool` loads as cuts ask
+for them (via zero-atomic GPU feedback from `read_cluster_feedback` on GPU-culled paged
+`ClusterMesh`es updated with `update_cluster_mesh_pages`, or CPU `select()` on `SoftwareDevice`,
+OpenGL, and fallback paths), coarser groups
+first, and drops least recently used globally for room or when a nonzero pool shrinks (freeing both
+vertices and indices, tracking decoded `resident_bytes` and `compressed_bytes`, skipping the eager
 full-surface device mesh upload in `scene3d::Renderer` for eligible streaming surfaces when only
 streaming instances reference them, and dropping the duplicate `Clustered::vertices` renderer copy
 once opened; `CanvasRenderer` and the asset cache can still retain the loaded source model asset
@@ -1128,7 +1131,8 @@ transitioning from an all-visible cut to its first partial slice uploads vertice
 visible mesh), while subsequent visibility-only pans on an already-created visible mesh reuse that
 visible mesh's vertex buffer and call `update_mesh_indices` only. `cluster_indices` concatenates
 local indices without rebasing for
-non-streaming and v1 hierarchies, and `stream_clusters` updates page pools after the camera's cuts
+non-streaming and v1 hierarchies, and the single global `ClusterStreamPool` updates after
+`end_frame()` via `after_frame()` on GPU-feedback frames (or `stream_clusters()` on CPU fallback)
 (`pages`, `pending_pages`).
 `examples/cluster-streaming` streams a moon in. `examples/virtualized-geometry` cuts moons near
 and far.

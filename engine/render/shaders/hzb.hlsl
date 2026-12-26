@@ -14,7 +14,7 @@ cbuffer HzbParams : UNIFORMS {
     uint4 offsets;
 };
 
-RWStructuredBuffer<float> hzb_out : HZB_OUT;
+RWByteAddressBuffer hzb_out : HZB_OUT;
 
 static const uint kHzbOddWidth = 1u;
 static const uint kHzbOddHeight = 2u;
@@ -25,10 +25,11 @@ float sanitize_hzb_depth(float d) {
 
 float read_hzb(uint offset, uint w, uint h, int2 p) {
     int2 clamped = clamp(p, int2(0, 0), int2(int(w) - 1, int(h) - 1));
-    return hzb_out[offset + uint(clamped.y) * w + uint(clamped.x)];
+    return asfloat(hzb_out.Load((offset + uint(clamped.y) * w + uint(clamped.x)) * 4u));
 }
 
-[numthreads(8, 8, 1)] void cs_main(uint3 id : SV_DispatchThreadID) {
+[numthreads(8, 8, 1)] void cs_main(uint3 id
+                                   : SV_DispatchThreadID) {
     uint src_w = dims.x;
     uint src_h = dims.y;
     uint dst_w = dims.z;
@@ -42,8 +43,8 @@ float read_hzb(uint offset, uint w, uint h, int2 p) {
     uint flags = offsets.w;
     if (mode == 0u) {
         int2 p = clamp(int2(id.xy), int2(0, 0), int2(int(src_w) - 1, int(src_h) - 1));
-        hzb_out[dst_offset + id.y * dst_w + id.x] =
-            sanitize_hzb_depth(depth_tex.Load(int3(p, 0)).r);
+        hzb_out.Store((dst_offset + id.y * dst_w + id.x) * 4u,
+                      asuint(sanitize_hzb_depth(depth_tex.Load(int3(p, 0)).r)));
         return;
     }
     int2 base = int2(id.xy) * 2;
@@ -64,5 +65,5 @@ float read_hzb(uint offset, uint w, uint h, int2 p) {
     if (odd_w && odd_h) {
         d = min(d, read_hzb(src_offset, src_w, src_h, base + int2(2, 2)));
     }
-    hzb_out[dst_offset + id.y * dst_w + id.x] = d;
+    hzb_out.Store((dst_offset + id.y * dst_w + id.x) * 4u, asuint(d));
 }

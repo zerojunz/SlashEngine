@@ -117,9 +117,12 @@ struct SoftwareClusterMesh {
     std::vector<std::uint32_t> indices;
     std::vector<std::uint32_t> groups;
     std::vector<std::uint32_t> clusters;
+    std::vector<std::uint32_t> feedback;
     std::uint32_t group_count = 0;
     std::uint32_t cluster_count = 0;
     detail::Bounds bounds;
+    detail::Bounds base_bounds;
+    bool has_base_bounds = false;
     double max_extent = 0.0;
 };
 
@@ -1115,6 +1118,9 @@ public:
             return checked.error();
         }
         const detail::Bounds bounds = detail::resolve_cluster_mesh_bounds(desc);
+        const std::array<float, 3> zero{};
+        const bool has_base_bounds =
+            !desc.vertices.empty() || desc.low != zero || desc.high != zero;
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_[id] = SoftwareClusterMesh{
             .vertices =
@@ -1122,12 +1128,63 @@ public:
             .indices = {desc.indices.begin(), desc.indices.end()},
             .groups = detail::pack_cluster_groups(desc.groups),
             .clusters = detail::pack_cluster_descs(desc.clusters),
+            .feedback = std::vector<std::uint32_t>(desc.groups.size(), 0U),
             .group_count = static_cast<std::uint32_t>(desc.groups.size()),
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
             .bounds = bounds,
+            .base_bounds = bounds,
+            .has_base_bounds = has_base_bounds,
             .max_extent = detail::cluster_mesh_max_extent(desc),
         };
         return id;
+    }
+
+    Result<void> update_cluster_mesh_pages(ClusterMeshId mesh,
+                                           const ClusterMeshPageUpdate& update) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("update_cluster_mesh_pages");
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        SoftwareClusterMesh& data = it->second;
+        if (auto checked = detail::validate_cluster_mesh_page_update(
+                data.group_count, data.cluster_count, data.clusters, update);
+            !checked) {
+            return checked;
+        }
+        auto next_vertices =
+            std::make_shared<std::vector<Vertex3D>>(update.vertices.begin(), update.vertices.end());
+        std::vector<std::uint32_t> next_indices(update.indices.begin(), update.indices.end());
+        detail::apply_cluster_mesh_page_update(data.groups, data.clusters, update);
+        data.vertices = std::move(next_vertices);
+        data.indices = std::move(next_indices);
+        data.feedback.assign(data.group_count, 0U);
+        if (update.vertices.empty()) {
+            data.bounds = data.base_bounds;
+        } else {
+            detail::Bounds bounds = detail::mesh_bounds(update.vertices);
+            if (data.has_base_bounds) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    bounds.low.at(i) = std::min(bounds.low.at(i), data.base_bounds.low.at(i));
+                    bounds.high.at(i) = std::max(bounds.high.at(i), data.base_bounds.high.at(i));
+                }
+            }
+            data.bounds = bounds;
+        }
+        return {};
+    }
+
+    Result<std::vector<std::uint32_t>> read_cluster_feedback(ClusterMeshId mesh) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("read_cluster_feedback");
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        return it->second.feedback;
     }
 
     void destroy_cluster_mesh(ClusterMeshId mesh) override {
@@ -3482,6 +3539,7 @@ private:
                                          .levels = hzb_hist->levels,
                                          .offsets = hzb_hist->offsets}
                 : detail::HzbPyramidView{};
+        std::unordered_map<ClusterMeshId, bool> feedback_reset;
         for (SoftwareClusterJob& job : cluster_jobs_) {
             const SoftwareClusterMesh* found = find_cluster_mesh(job.mesh);
             if (found == nullptr) {
@@ -3527,6 +3585,19 @@ private:
             detail::ClusterCullOutput culled =
                 detail::cull_clusters(data.groups, data.clusters, data.indices, uniforms,
                                       use_prev_hzb ? &prev_hzb_view : nullptr);
+            if (!scene.capture) {
+                if (const auto live_it = cluster_meshes_.find(job.mesh);
+                    live_it != cluster_meshes_.end()) {
+                    std::vector<std::uint32_t>& dst = live_it->second.feedback;
+                    if (feedback_reset.try_emplace(job.mesh, true).second) {
+                        dst.assign(live_it->second.group_count, 0U);
+                    }
+                    const std::size_t n = std::min(dst.size(), culled.group_feedback.size());
+                    for (std::size_t g = 0; g < n; ++g) {
+                        dst[g] = merge_cluster_feedback(dst[g], culled.group_feedback[g]);
+                    }
+                }
+            }
             stats_.clusters_drawn += culled.clusters_drawn;
             stats_.clusters_culled += culled.clusters_culled;
             const bool any_culled = culled.clusters_culled > 0U || culled.clusters_pending > 0U;
@@ -4756,6 +4827,7 @@ private:
         }
         std::vector<std::pair<std::uint64_t, detail::MeshDraw>> expanded;
         expanded.reserve(cluster_jobs_.size());
+        std::unordered_map<ClusterMeshId, bool> feedback_reset;
         for (const SoftwareClusterJob& job : cluster_jobs_) {
             const SoftwareClusterMesh* found = find_cluster_mesh(job.mesh);
             if (found == nullptr) {
@@ -4779,6 +4851,19 @@ private:
                 max_extent, effective);
             const detail::ClusterCullOutput culled =
                 detail::cull_clusters(data.groups, data.clusters, data.indices, uniforms, nullptr);
+            if (!frame_.scene || !frame_.scene->capture) {
+                if (const auto live_it = cluster_meshes_.find(job.mesh);
+                    live_it != cluster_meshes_.end()) {
+                    std::vector<std::uint32_t>& dst = live_it->second.feedback;
+                    if (feedback_reset.try_emplace(job.mesh, true).second) {
+                        dst.assign(live_it->second.group_count, 0U);
+                    }
+                    const std::size_t n = std::min(dst.size(), culled.group_feedback.size());
+                    for (std::size_t g = 0; g < n; ++g) {
+                        dst[g] = merge_cluster_feedback(dst[g], culled.group_feedback[g]);
+                    }
+                }
+            }
             stats_.clusters_drawn += culled.clusters_drawn;
             stats_.clusters_culled += culled.clusters_culled;
             const bool any_culled = culled.clusters_culled > 0U;

@@ -4,8 +4,9 @@ A research spike of Nanite-style streaming for virtualized geometry
 ([docs/reference/virtualized-geometry.md](../../docs/reference/virtualized-geometry.md#streaming)).
 [props/moon.model.json](props/moon.model.json) is the cratered moon of
 [virtualized-geometry](../virtualized-geometry/), 41,018 triangles, drawn with
-`Model3D.virtualized`. [project.json](project.json) gives each virtualized surface a pool of
-1,536 KB for its decoded cluster pages (vertices and indices) and lets it load two pages a frame:
+`Model3D.virtualized`. [project.json](project.json) gives all virtualized surfaces a shared global pool of 1,536 KB for
+their decoded cluster pages (vertices and indices) and lets them load two pages a frame in total
+(with optional `async_reads` for interactive background I/O):
 
 ```json
 "rendering": {"virtual_geometry": {"max_page_loads_per_frame": 2, "streaming_pool_kb": 1536}}
@@ -45,4 +46,9 @@ cut uses are dropped (freeing both their vertex and index buffers), least recent
 when a page needs room.
 
 This is research with no commitment to ship. The page file is written in memory when the moon
-first draws, standing in for one read from disk, and pages load on the CPU between frames.
+first draws, standing in for one read from disk. On GPU backends with compute cluster culling
+(Vulkan, Metal, Direct3D 12, and WebGPU), streaming surfaces draw a paged `ClusterMesh` updated
+with `update_cluster_mesh_pages` and feed per-group GPU feedback from `read_cluster_feedback` into
+the renderer's global `ClusterStreamPool` (synchronously for headless captures, or asynchronously
+when `async_reads` is `true` in interactive frames). On `SoftwareDevice`, OpenGL, and CPU fallback
+paths, `ClusterStreamPool::select()` drives the compact cut mesh.

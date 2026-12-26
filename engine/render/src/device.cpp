@@ -1339,18 +1339,72 @@ public:
             return checked.error();
         }
         const detail::Bounds bounds = detail::resolve_cluster_mesh_bounds(desc);
+        const std::array<float, 3> zero{};
+        const bool has_base_bounds =
+            !desc.vertices.empty() || desc.low != zero || desc.high != zero;
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_[id] = ClusterMeshData{
             .groups = detail::pack_cluster_groups(desc.groups),
             .clusters = detail::pack_cluster_descs(desc.clusters),
             .indices = {desc.indices.begin(), desc.indices.end()},
+            .feedback = std::vector<std::uint32_t>(desc.groups.size(), 0U),
             .group_count = static_cast<std::uint32_t>(desc.groups.size()),
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
             .low = bounds.low,
             .high = bounds.high,
+            .base_low = bounds.low,
+            .base_high = bounds.high,
+            .has_base_bounds = has_base_bounds,
             .max_extent = detail::cluster_mesh_max_extent(desc),
         };
         return id;
+    }
+
+    Result<void> update_cluster_mesh_pages(ClusterMeshId mesh,
+                                           const ClusterMeshPageUpdate& update) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("update_cluster_mesh_pages");
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        ClusterMeshData& data = it->second;
+        if (auto checked = detail::validate_cluster_mesh_page_update(
+                data.group_count, data.cluster_count, data.clusters, update);
+            !checked) {
+            return checked;
+        }
+        std::vector<std::uint32_t> next_indices(update.indices.begin(), update.indices.end());
+        detail::apply_cluster_mesh_page_update(data.groups, data.clusters, update);
+        data.indices = std::move(next_indices);
+        data.feedback.assign(data.group_count, 0U);
+        if (update.vertices.empty()) {
+            data.low = data.base_low;
+            data.high = data.base_high;
+        } else {
+            detail::Bounds bounds = detail::mesh_bounds(update.vertices);
+            if (data.has_base_bounds) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    bounds.low.at(i) = std::min(bounds.low.at(i), data.base_low.at(i));
+                    bounds.high.at(i) = std::max(bounds.high.at(i), data.base_high.at(i));
+                }
+            }
+            data.low = bounds.low;
+            data.high = bounds.high;
+        }
+        return {};
+    }
+
+    Result<std::vector<std::uint32_t>> read_cluster_feedback(ClusterMeshId mesh) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("read_cluster_feedback");
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        return it->second.feedback;
     }
 
     void destroy_cluster_mesh(ClusterMeshId mesh) override { cluster_meshes_.erase(mesh); }
@@ -1400,6 +1454,16 @@ public:
             0U, 0U, 0U, false, max_extent, effective);
         const detail::ClusterCullOutput culled =
             detail::cull_clusters(data.groups, data.clusters, data.indices, uniforms);
+        if (!capture_) {
+            std::vector<std::uint32_t>& dst = it->second.feedback;
+            if (cluster_feedback_seen_.try_emplace(mesh, true).second) {
+                dst.assign(it->second.group_count, 0U);
+            }
+            const std::size_t n = std::min(dst.size(), culled.group_feedback.size());
+            for (std::size_t g = 0; g < n; ++g) {
+                dst[g] = merge_cluster_feedback(dst[g], culled.group_feedback[g]);
+            }
+        }
         stats_.clusters_drawn += culled.clusters_drawn;
         stats_.clusters_culled += culled.clusters_culled;
         const bool any_culled = culled.clusters_culled > 0U;
@@ -1477,6 +1541,7 @@ public:
             }
             lighting_ = {};
             has_scene_ = true;
+            capture_ = true;
             scene_ = *frame.scene;
             frame_width_ =
                 frame.scene->capture ? textures_.at(frame.scene->capture->atlas).desc.width : 0U;
@@ -1484,6 +1549,7 @@ public:
             target_ = TextureId::None;
             frame_vertices_ = 0;
             last_texture_.reset();
+            cluster_feedback_seen_.clear();
             return true;
         }
         const auto it = textures_.find(frame.target);
@@ -1505,12 +1571,14 @@ public:
         it->second.cleared = detail::to_rgba8(frame.clear);
         lighting_ = frame.lighting;
         has_scene_ = frame.scene.has_value();
+        capture_ = false;
         scene_ = frame.scene;
         frame_width_ = it->second.desc.width;
         in_frame_ = true;
         target_ = frame.target;
         frame_vertices_ = 0;
         last_texture_.reset();
+        cluster_feedback_seen_.clear();
         return true;
     }
 
@@ -1591,6 +1659,7 @@ public:
             return detail::no_frame("end_frame");
         }
         in_frame_ = false;
+        capture_ = false;
         ++stats_.frames;
         return {};
     }
@@ -1722,18 +1791,24 @@ private:
         std::vector<std::uint32_t> groups;
         std::vector<std::uint32_t> clusters;
         std::vector<std::uint32_t> indices;
+        std::vector<std::uint32_t> feedback;
         std::uint32_t group_count = 0;
         std::uint32_t cluster_count = 0;
         std::array<float, 3> low{};
         std::array<float, 3> high{};
+        std::array<float, 3> base_low{};
+        std::array<float, 3> base_high{};
+        bool has_base_bounds = false;
         double max_extent = 0.0;
     };
     std::unordered_map<ClusterMeshId, ClusterMeshData> cluster_meshes_;
+    std::unordered_map<ClusterMeshId, bool> cluster_feedback_seen_;
     std::uint32_t next_cluster_mesh_ = 1;
     bool in_frame_ = false;
     bool has_scene_ = false;
-    std::optional<Scene3D> scene_;
+    bool capture_ = false;
     std::uint32_t frame_width_ = 0;
+    std::optional<Scene3D> scene_;
     TextureId target_ = TextureId::None;
     std::size_t frame_vertices_ = 0;
     std::optional<TextureId> last_texture_;

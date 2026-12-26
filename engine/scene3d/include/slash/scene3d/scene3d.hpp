@@ -210,7 +210,21 @@ public:
     void set_cluster_culling(bool on) { cluster_culling_ = on; }
     void set_cluster_streaming(const ClusterStreamingSettings& settings) {
         cluster_streaming_ = settings;
+        ClusterStreamingSettings effective = settings;
+        if (sync_cluster_streaming_) {
+            effective.async_reads = false;
+        }
+        stream_pool_.set_settings(effective);
     }
+    void set_sync_cluster_streaming(bool sync) {
+        sync_cluster_streaming_ = sync;
+        ClusterStreamingSettings effective = cluster_streaming_;
+        if (sync_cluster_streaming_) {
+            effective.async_reads = false;
+        }
+        stream_pool_.set_settings(effective);
+    }
+    void after_frame();
     void set_probe_update_speed(double speed) { probe_update_speed_ = speed; }
     void set_ggx_samples(std::uint32_t samples) { ggx_samples_ = samples; }
     void set_max_anisotropy(int value) {
@@ -281,13 +295,17 @@ public:
 
 private:
     std::optional<CameraView> view_;
-    bool frame_generation_ = false;
     std::string frame_generator_;
-    bool cluster_culling_ = true;
     ClusterStreamingSettings cluster_streaming_;
+    ClusterStreamPool stream_pool_;
     double probe_update_speed_ = 15.0;
     std::uint32_t ggx_samples_ = 32;
     int max_anisotropy_ = 8;
+    bool frame_generation_ = false;
+    bool cluster_culling_ = true;
+    bool sync_cluster_streaming_ = false;
+    bool any_gpu_feedback_drawn_ = false;
+    bool persistent_supported_ = true;
     struct Local {
         Vec3 position;
         Quat rotation;
@@ -408,14 +426,14 @@ private:
                    std::uint32_t keep_all_clusters_layers = 0);
     struct Clustered {
         std::shared_ptr<const ClusterHierarchy> hierarchy;
-        std::shared_ptr<ClusterStreamer> streamer;
+        ClusterStreamSurfaceId stream_id = ClusterStreamSurfaceId::None;
         std::vector<render::Vertex3D> vertices;
         Bounds box;
         render::ClusterMeshId gpu_mesh = render::ClusterMeshId::None;
+        std::uint64_t uploaded_revision = 0;
         std::uint64_t used = 0;
-        [[nodiscard]] const ClusterHierarchy& active() const {
-            return streamer != nullptr ? streamer->hierarchy() : *hierarchy;
-        }
+        bool gpu_feedback_drawn = false;
+        bool gpu_upload_failed = false;
     };
     struct Cut {
         std::string clustered;
@@ -435,6 +453,9 @@ private:
         bool has_cut = false;
         bool ignore_occlusion = false;
     };
+    [[nodiscard]] const ClusterHierarchy& active_hierarchy(const Clustered& clustered) const;
+    [[nodiscard]] bool ensure_paged_cluster_mesh(Clustered& clustered, entt::entity entity);
+    void refresh_stream_stats() noexcept;
     void keep_clusters(Clustered& clustered, entt::entity entity, ClusterHierarchy hierarchy,
                        bool streaming);
     Result<bool> replace_paged_cut(Cut& cut, const ClusterHierarchy& active,
@@ -761,7 +782,6 @@ private:
     std::unordered_map<std::string, Shared> shared_;
     std::vector<Draw> draws_;
     std::unordered_map<DrawKey, PersistentDraw, DrawKeyHash> persistent_draws_;
-    bool persistent_supported_ = true;
     std::unordered_map<DrawKey, std::vector<render::Mat4>, DrawKeyHash> drawn_multi_;
     std::size_t lods_drawn_ = 0;
     std::size_t clusters_drawn_ = 0;

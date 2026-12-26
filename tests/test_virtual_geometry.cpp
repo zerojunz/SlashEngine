@@ -26,8 +26,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -36,11 +38,13 @@
 #include <map>
 #include <memory>
 #include <meshoptimizer.h>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1076,12 +1080,19 @@ TEST_CASE("project.json's rendering.virtual_geometry sets the streaming pool") {
         scene3d::cluster_streaming_settings(slash::json::Value(slash::json::Object{}));
     CHECK(off.pool_bytes == 0);
     CHECK(off.max_page_loads == 32);
+    CHECK_FALSE(off.async_reads);
     slash::json::Value rendering;
     rendering["virtual_geometry"]["streaming_pool_kb"] = 256;
     rendering["virtual_geometry"]["max_page_loads_per_frame"] = 2;
+    rendering["virtual_geometry"]["async_reads"] = true;
     const scene3d::ClusterStreamingSettings on = scene3d::cluster_streaming_settings(rendering);
     CHECK(on.pool_bytes == 256U * 1024U);
     CHECK(on.max_page_loads == 2);
+    CHECK(on.async_reads);
+
+    slash::json::Value async_off;
+    async_off["virtual_geometry"]["async_reads"] = false;
+    CHECK_FALSE(scene3d::cluster_streaming_settings(async_off).async_reads);
 
     slash::json::Value valid_max;
     valid_max["virtual_geometry"]["streaming_pool_kb"] = static_cast<double>(kMaxPoolKb);
@@ -1117,7 +1128,15 @@ TEST_CASE("project.json's rendering.virtual_geometry sets the streaming pool") {
     slash::json::Value ok_vg;
     ok_vg["streaming_pool_kb"] = 1536;
     ok_vg["max_page_loads_per_frame"] = 2;
+    ok_vg["async_reads"] = true;
     CHECK(slash::runtime::validate_project(make_project(ok_vg)).empty());
+    ok_vg["async_reads"] = false;
+    CHECK(slash::runtime::validate_project(make_project(ok_vg)).empty());
+
+    const auto bad_async_errors = slash::runtime::validate_project(
+        make_project(slash::json::Value(slash::json::Object{{"async_reads", "yes"}})));
+    REQUIRE(!bad_async_errors.empty());
+    CHECK(bad_async_errors.front().path == "/rendering/virtual_geometry/async_reads");
 
     const auto pool_errors =
         slash::runtime::validate_project(make_project(slash::json::Value(slash::json::Object{
@@ -1144,10 +1163,12 @@ TEST_CASE("project.json's rendering.virtual_geometry sets the streaming pool") {
     slash::json::Value bad_types;
     bad_types["virtual_geometry"]["streaming_pool_kb"] = -5;
     bad_types["virtual_geometry"]["max_page_loads_per_frame"] = 0;
+    bad_types["virtual_geometry"]["async_reads"] = "yes";
     const scene3d::ClusterStreamingSettings defaults =
         scene3d::cluster_streaming_settings(bad_types);
     CHECK(defaults.pool_bytes == 0U);
     CHECK(defaults.max_page_loads == 32U);
+    CHECK_FALSE(defaults.async_reads);
 }
 
 TEST_CASE("a broken cluster page file is refused") {
@@ -4225,11 +4246,20 @@ public:
     std::size_t last_created_indices = 0;
     std::size_t last_replaced_indices = 0;
     std::size_t max_created_vertices = 0;
+    std::size_t cluster_meshes_made = 0;
+    std::size_t cluster_meshes_destroyed = 0;
+    std::size_t cluster_mesh_page_updates = 0;
+    std::size_t cluster_feedback_reads = 0;
+    std::size_t cluster_mesh_draws = 0;
+    std::size_t max_cluster_vertices = 0;
     bool fail_creates = false;
+    bool fail_page_updates = false;
+    bool force_cpu_culling = false;
     bool used_destroyed_id = false;
     bool saw_none_mesh_draw = false;
     slash::render::MeshId last_drawn_mesh = slash::render::MeshId::None;
     std::map<slash::render::MeshId, std::pair<std::size_t, std::size_t>> live_meshes;
+    std::map<slash::render::ClusterMeshId, std::size_t> live_cluster_meshes;
     std::map<slash::render::MeshId, std::size_t> mesh_index_updates;
     std::map<slash::render::TextureId, slash::render::TextureDesc> live_textures;
     std::set<slash::render::MeshId> destroyed_ids;
@@ -4238,7 +4268,9 @@ public:
     [[nodiscard]] bool supports(slash::render::TextureFormat format) const override {
         return inner_.supports(format);
     }
-    [[nodiscard]] bool gpu_cluster_culling() const override { return inner_.gpu_cluster_culling(); }
+    [[nodiscard]] bool gpu_cluster_culling() const override {
+        return !force_cpu_culling && inner_.gpu_cluster_culling();
+    }
     [[nodiscard]] bool ray_tracing() const override { return inner_.ray_tracing(); }
     slash::Result<slash::render::TextureId>
     create_texture(const slash::render::TextureDesc& desc,
@@ -4354,9 +4386,41 @@ public:
     }
     slash::Result<slash::render::ClusterMeshId>
     create_cluster_mesh(const slash::render::ClusterMeshDesc& desc) override {
-        return inner_.create_cluster_mesh(desc);
+        auto made = inner_.create_cluster_mesh(desc);
+        if (made) {
+            ++cluster_meshes_made;
+            max_cluster_vertices = std::max(max_cluster_vertices, desc.vertices.size());
+            live_cluster_meshes[made.value()] = desc.vertices.size();
+        }
+        return made;
+    }
+    slash::Result<void>
+    update_cluster_mesh_pages(slash::render::ClusterMeshId mesh,
+                              const slash::render::ClusterMeshPageUpdate& update) override {
+        if (fail_page_updates) {
+            return slash::make_error(slash::ErrorCode::InvalidArgument,
+                                     "injected page update failure");
+        }
+        auto updated = inner_.update_cluster_mesh_pages(mesh, update);
+        if (updated) {
+            ++cluster_mesh_page_updates;
+            max_cluster_vertices = std::max(max_cluster_vertices, update.vertices.size());
+            if (auto it = live_cluster_meshes.find(mesh); it != live_cluster_meshes.end()) {
+                it->second = update.vertices.size();
+            }
+        }
+        return updated;
+    }
+    slash::Result<std::vector<std::uint32_t>>
+    read_cluster_feedback(slash::render::ClusterMeshId mesh) override {
+        ++cluster_feedback_reads;
+        return inner_.read_cluster_feedback(mesh);
     }
     void destroy_cluster_mesh(slash::render::ClusterMeshId mesh) override {
+        if (mesh != slash::render::ClusterMeshId::None) {
+            ++cluster_meshes_destroyed;
+            live_cluster_meshes.erase(mesh);
+        }
         inner_.destroy_cluster_mesh(mesh);
     }
     slash::Result<void>
@@ -4365,6 +4429,7 @@ public:
                       const slash::render::ClusterDrawView& view, std::uint32_t layers,
                       slash::render::ShadowCasting shadows,
                       const std::optional<slash::render::Mat4>& previous) override {
+        ++cluster_mesh_draws;
         return inner_.draw_cluster_mesh(mesh, transform, material, view, layers, shadows, previous);
     }
     slash::Result<bool> begin_frame(const slash::render::Frame& frame) override {
@@ -4880,9 +4945,17 @@ TEST_CASE("streamed v2 virtualized Model3D pages vertices and matches pixels acr
 
         s.cluster_streaming = {.pool_bytes = 8U * 1024U * 1024U, .max_page_loads = 4U};
         slash::canvas::set_settings(world, s);
+        const std::size_t cm_made_before = device.cluster_meshes_made;
+        const std::size_t cm_destroyed_before = device.cluster_meshes_destroyed;
         const render::Image first_streamed = draw_once();
-        CHECK(device.last_created_vertices > 0U);
-        CHECK(device.last_created_vertices < ground_surface.vertices.size());
+        if (device.gpu_cluster_culling()) {
+            CHECK(device.cluster_meshes_made > cm_made_before);
+            CHECK(device.max_cluster_vertices > 0U);
+            CHECK(device.live_meshes.empty());
+        } else {
+            CHECK(device.last_created_vertices > 0U);
+            CHECK(device.last_created_vertices < ground_surface.vertices.size());
+        }
         CHECK(first_streamed.pixels.size() == ref_img.pixels.size());
 
         render::Image streamed_img = first_streamed;
@@ -4898,44 +4971,61 @@ TEST_CASE("streamed v2 virtualized Model3D pages vertices and matches pixels acr
 
         const std::size_t made_before_toggle = device.meshes_made;
         const std::size_t destroyed_before_toggle = device.meshes_destroyed;
+        const std::size_t cm_destroyed_before_toggle = device.cluster_meshes_destroyed;
         s.cluster_streaming = {};
         slash::canvas::set_settings(world, s);
         const render::Image back_off = draw_once();
         CHECK(max_pixel_diff(back_off, ref_img) == 0U);
-        CHECK(device.meshes_destroyed >= destroyed_before_toggle + 1U);
+        if (device.gpu_cluster_culling()) {
+            CHECK(device.cluster_meshes_destroyed >= cm_destroyed_before_toggle + 1U);
+            CHECK(device.cluster_meshes_destroyed > cm_destroyed_before);
+        } else {
+            CHECK(device.meshes_destroyed >= destroyed_before_toggle + 1U);
+        }
 
         s.cluster_streaming = {.pool_bytes = 8U * 1024U * 1024U, .max_page_loads = 4U};
         slash::canvas::set_settings(world, s);
+        const std::size_t cm_made_before_re = device.cluster_meshes_made;
         render::Image back_on = draw_once();
         for (int k = 0; k < 120 && renderer.cluster_pages_pending() > 0; ++k) {
             back_on = draw_once();
         }
         back_on = draw_once();
-        CHECK(device.meshes_made > made_before_toggle);
-        CHECK(max_pixel_diff(back_on, ref_img) <= (backend == render::Backend::Software ? 0U : 2U));
+        if (device.gpu_cluster_culling()) {
+            CHECK(device.cluster_meshes_made > cm_made_before_re);
+            CHECK(max_pixel_diff(back_on, ref_img) <= 2U);
+            const std::size_t draws_before_pan = device.cluster_mesh_draws;
+            cam_tf.rotation = {0.0F, 0.35F, 0.0F};
+            static_cast<void>(draw_once());
+            CHECK(device.cluster_mesh_draws > draws_before_pan);
+        } else {
+            CHECK(device.meshes_made > made_before_toggle);
+            CHECK(max_pixel_diff(back_on, ref_img) <=
+                  (backend == render::Backend::Software ? 0U : 2U));
 
-        const render::MeshId before_pan_mesh = device.last_drawn_mesh;
-        REQUIRE(before_pan_mesh != render::MeshId::None);
-        const auto before_pan_live = device.live_meshes.find(before_pan_mesh);
-        REQUIRE(before_pan_live != device.live_meshes.end());
-        const std::size_t before_pan_made = device.meshes_made;
-        const std::size_t before_pan_uploads = device.vertices_uploaded;
-        const std::size_t before_pan_vertex_updates = device.vertex_updates;
-        const std::size_t before_pan_idx = device.indices_replaced;
-        const std::size_t before_pan_mesh_idx = device.mesh_index_updates[before_pan_mesh];
-        const std::size_t before_pan_count = before_pan_live->second.second;
-        cam_tf.rotation = {0.0F, 0.35F, 0.0F};
-        static_cast<void>(draw_once());
-        CHECK(device.meshes_made == before_pan_made);
-        CHECK(device.vertices_uploaded == before_pan_uploads);
-        CHECK(device.vertex_updates == before_pan_vertex_updates);
-        CHECK(device.indices_replaced == before_pan_idx + 1U);
-        CHECK(device.last_drawn_mesh == before_pan_mesh);
-        const auto after_pan_live = device.live_meshes.find(before_pan_mesh);
-        REQUIRE(after_pan_live != device.live_meshes.end());
-        CHECK(device.mesh_index_updates[before_pan_mesh] == before_pan_mesh_idx + 1U);
-        CHECK(after_pan_live->second.second > 0U);
-        CHECK(after_pan_live->second.second != before_pan_count);
+            const render::MeshId before_pan_mesh = device.last_drawn_mesh;
+            REQUIRE(before_pan_mesh != render::MeshId::None);
+            const auto before_pan_live = device.live_meshes.find(before_pan_mesh);
+            REQUIRE(before_pan_live != device.live_meshes.end());
+            const std::size_t before_pan_made = device.meshes_made;
+            const std::size_t before_pan_uploads = device.vertices_uploaded;
+            const std::size_t before_pan_vertex_updates = device.vertex_updates;
+            const std::size_t before_pan_idx = device.indices_replaced;
+            const std::size_t before_pan_mesh_idx = device.mesh_index_updates[before_pan_mesh];
+            const std::size_t before_pan_count = before_pan_live->second.second;
+            cam_tf.rotation = {0.0F, 0.35F, 0.0F};
+            static_cast<void>(draw_once());
+            CHECK(device.meshes_made == before_pan_made);
+            CHECK(device.vertices_uploaded == before_pan_uploads);
+            CHECK(device.vertex_updates == before_pan_vertex_updates);
+            CHECK(device.indices_replaced == before_pan_idx + 1U);
+            CHECK(device.last_drawn_mesh == before_pan_mesh);
+            const auto after_pan_live = device.live_meshes.find(before_pan_mesh);
+            REQUIRE(after_pan_live != device.live_meshes.end());
+            CHECK(device.mesh_index_updates[before_pan_mesh] == before_pan_mesh_idx + 1U);
+            CHECK(after_pan_live->second.second > 0U);
+            CHECK(after_pan_live->second.second != before_pan_count);
+        }
         CHECK_FALSE(device.used_destroyed_id);
         CHECK_FALSE(device.saw_none_mesh_draw);
         device.destroy_texture(target.value());
@@ -5042,8 +5132,11 @@ TEST_CASE("cold-start streamed v2 virtualized Model3D avoids uploading full sour
             const render::Image first = draw_once();
             CHECK_FALSE(device.saw_none_mesh_draw);
             CHECK_FALSE(has_full_mesh());
-            CHECK(device.max_created_vertices > 0U);
-            CHECK(device.max_created_vertices < ground_surface.vertices.size());
+            const std::size_t first_max_verts = device.gpu_cluster_culling()
+                                                    ? device.max_cluster_vertices
+                                                    : device.max_created_vertices;
+            CHECK(first_max_verts > 0U);
+            CHECK(first_max_verts < ground_surface.vertices.size());
 
             render::Image settled = first;
             for (int k = 0; k < 120 && renderer.cluster_pages_pending() > 0; ++k) {
@@ -5052,7 +5145,11 @@ TEST_CASE("cold-start streamed v2 virtualized Model3D avoids uploading full sour
             settled = draw_once();
             CHECK(renderer.cluster_pages_pending() == 0U);
             CHECK_FALSE(has_full_mesh());
-            CHECK(device.max_created_vertices < ground_surface.vertices.size());
+            if (device.gpu_cluster_culling()) {
+                CHECK(device.cluster_mesh_page_updates > 0U);
+            } else {
+                CHECK(device.max_created_vertices < ground_surface.vertices.size());
+            }
 
             if (backend != render::Backend::OpenGl && backend != render::Backend::OpenGlEs) {
                 const entt::entity probe = world.create("probe").value();
@@ -5221,6 +5318,7 @@ TEST_CASE("failed paged cut replacement preserves full fallback cut across evict
             slash::canvas::set_settings(world, s);
 
             PagingProbeDevice device(*raw_device);
+            device.force_cpu_culling = true;
             auto target =
                 device.create_texture({.width = 160, .height = 120, .render_target = true}, {});
             REQUIRE(target.ok());
@@ -5667,8 +5765,14 @@ TEST_CASE("cold-start streamed Model3D receives VoxelLighting3D on frame 1") {
                     CHECK(sizes.first != ground_surface.vertices.size());
                 }
                 CHECK_FALSE(device.saw_none_mesh_draw);
-                CHECK(device.max_created_vertices > 0U);
-                CHECK(device.max_created_vertices < ground_surface.vertices.size());
+                const std::size_t max_verts = device.gpu_cluster_culling()
+                                                  ? device.max_cluster_vertices
+                                                  : device.max_created_vertices;
+                CHECK(max_verts > 0U);
+                CHECK(max_verts < ground_surface.vertices.size());
+                for (const auto& [id, verts] : device.live_cluster_meshes) {
+                    CHECK(verts != ground_surface.vertices.size());
+                }
             }
             CHECK(device.live_meshes.empty());
             device.destroy_texture(target.value());
@@ -5817,4 +5921,866 @@ TEST_CASE("cold-start streamed Model3D honors CPU whole-mesh occlusion on frame 
         }
     }
 #endif
+}
+
+TEST_CASE("ClusterStreamPool enforces global budgets, eviction, and surface lifecycle") {
+    const scene3d::ModelSurface sphere = big_ball();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    REQUIRE(hierarchy.groups.size() >= 3U);
+    auto file = std::make_shared<const std::vector<std::uint8_t>>(
+        scene3d::write_cluster_pages(hierarchy, sphere.vertices));
+
+    scene3d::ClusterStreamPool pool({.pool_bytes = 0, .max_page_loads = 2, .async_reads = false});
+    auto s1_res = pool.add_surface(scene3d::cluster_pages_in_memory(file));
+    auto s2_res = pool.add_surface(scene3d::cluster_pages_in_memory(file));
+    REQUIRE(s1_res.ok());
+    REQUIRE(s2_res.ok());
+    const scene3d::ClusterStreamSurfaceId s1 = s1_res.value();
+    const scene3d::ClusterStreamSurfaceId s2 = s2_res.value();
+    CHECK(pool.paged_vertices(s1));
+    CHECK(pool.residency_revision(s1) == 1U);
+    const std::size_t root_bytes = pool.stats().resident_bytes;
+    const std::size_t root_pages = pool.stats().resident_pages;
+    REQUIRE(root_pages >= 2U);
+
+    const scene3d::ClusterView close = view_from(15.0F);
+    (void)pool.select(s1, close);
+    (void)pool.select(s2, close);
+    REQUIRE(pool.update().ok());
+    CHECK(pool.stats().loads <= 2U);
+    CHECK(pool.stats().in_flight_pages == 0U);
+    const std::size_t after_load_bytes = pool.stats().resident_bytes;
+    CHECK(after_load_bytes > root_bytes);
+
+    pool.set_settings({.pool_bytes = root_bytes, .max_page_loads = 2, .async_reads = false});
+    REQUIRE(pool.update().ok());
+    CHECK(pool.stats().resident_bytes <= root_bytes);
+    CHECK(pool.stats().evictions > 0U);
+    CHECK(pool.residency_revision(s1) + pool.residency_revision(s2) > 2U);
+
+    const std::size_t before_remove = pool.stats().resident_bytes;
+    pool.remove_surface(s1);
+    CHECK(pool.stats().resident_bytes < before_remove);
+    CHECK(pool.hierarchy(s1) == nullptr);
+    CHECK(pool.residency_revision(s1) == 0U);
+    pool.remove_surface(s2);
+    CHECK(pool.stats().resident_bytes == 0U);
+    CHECK(pool.stats().resident_pages == 0U);
+}
+
+TEST_CASE("ClusterStreamPool async reads match sync mode and handle removal and errors") {
+    const scene3d::ModelSurface sphere = big_ball();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    auto file = std::make_shared<const std::vector<std::uint8_t>>(
+        scene3d::write_cluster_pages(hierarchy, sphere.vertices));
+
+    const scene3d::ClusterView close = view_from(15.0F);
+    scene3d::ClusterStreamPool sync_pool(
+        {.pool_bytes = 0, .max_page_loads = 4, .async_reads = false});
+    scene3d::ClusterStreamPool async_pool(
+        {.pool_bytes = 0, .max_page_loads = 4, .async_reads = true});
+    const auto sync_s = sync_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+    const auto async_s = async_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+
+    for (int step = 0; step < 30; ++step) {
+        (void)sync_pool.select(sync_s, close);
+        REQUIRE(sync_pool.update().ok());
+        if (sync_pool.stats().pending_pages == 0U) {
+            break;
+        }
+    }
+    for (int step = 0; step < 30; ++step) {
+        (void)async_pool.select(async_s, close);
+        REQUIRE(async_pool.update().ok());
+        REQUIRE(async_pool.wait_idle().ok());
+        if (async_pool.stats().pending_pages == 0U && async_pool.stats().in_flight_pages == 0U) {
+            break;
+        }
+    }
+
+    CHECK(async_pool.stats().resident_pages == sync_pool.stats().resident_pages);
+    CHECK(async_pool.stats().resident_bytes == sync_pool.stats().resident_bytes);
+    CHECK(async_pool.stats().in_flight_pages == 0U);
+    for (std::size_t g = 0; g < hierarchy.groups.size(); ++g) {
+        CHECK(async_pool.resident(async_s, g) == sync_pool.resident(sync_s, g));
+    }
+
+    auto mid_s = async_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+    (void)async_pool.select(mid_s, close);
+    REQUIRE(async_pool.update().ok());
+    async_pool.remove_surface(mid_s);
+    REQUIRE(async_pool.wait_idle().ok());
+    CHECK(async_pool.stats().in_flight_pages == 0U);
+
+    auto index_opt = scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file));
+    REQUIRE(index_opt.ok());
+    const scene3d::ClusterPageIndex& idx = index_opt.value();
+    std::vector<bool> has_parent(idx.pages.size(), false);
+    for (const scene3d::Cluster& c : idx.hierarchy.clusters) {
+        if (c.refined >= 0 && static_cast<std::size_t>(c.refined) < has_parent.size()) {
+            has_parent[static_cast<std::size_t>(c.refined)] = true;
+        }
+    }
+    std::size_t fail_group = idx.pages.size();
+    for (const scene3d::Cluster& c : idx.hierarchy.clusters) {
+        if (c.group >= 0 && static_cast<std::size_t>(c.group) < has_parent.size() &&
+            !has_parent[static_cast<std::size_t>(c.group)] && c.refined >= 0 &&
+            static_cast<std::size_t>(c.refined) < idx.pages.size()) {
+            fail_group = static_cast<std::size_t>(c.refined);
+            break;
+        }
+    }
+    REQUIRE(fail_group < idx.pages.size());
+    const scene3d::ClusterPage fail_page = idx.pages[fail_group];
+    auto flaky = [file, fail_page](std::uint64_t offset,
+                                   std::size_t bytes) -> slash::Result<std::vector<std::uint8_t>> {
+        if (offset == fail_page.offset && bytes == fail_page.bytes) {
+            return slash::make_error(slash::ErrorCode::PlatformFailure,
+                                     "simulated page read error");
+        }
+        return scene3d::cluster_pages_in_memory(file)(offset, bytes);
+    };
+    scene3d::ClusterStreamPool err_pool(
+        {.pool_bytes = 0, .max_page_loads = 4, .async_reads = true});
+    auto err_s_res = err_pool.add_surface(flaky);
+    REQUIRE(err_s_res.ok());
+    const auto err_s = err_s_res.value();
+    const std::size_t baseline_pages = err_pool.stats().resident_pages;
+    bool saw_err = false;
+    const scene3d::ClusterView super_close = view_from(1.0F);
+    for (int step = 0; step < 32 && !saw_err; ++step) {
+        (void)err_pool.select(err_s, super_close);
+        if (!err_pool.update().ok()) {
+            saw_err = true;
+            break;
+        }
+        if (!err_pool.wait_idle().ok()) {
+            saw_err = true;
+            break;
+        }
+    }
+    CHECK(saw_err);
+    CHECK_FALSE(err_pool.resident(err_s, fail_group));
+    CHECK(err_pool.stats().resident_pages >= baseline_pages);
+    CHECK(err_pool.stats().in_flight_pages == 0U);
+}
+
+TEST_CASE("ClusterStreamPool depth tie-breaking loads coarser first and evicts finer first") {
+    std::vector<slash::render::Vertex3D> verts;
+    const auto add_tri = [&](float x) {
+        const auto base = static_cast<std::uint32_t>(verts.size());
+        verts.push_back({.position = {x, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        verts.push_back({.position = {x + 1.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        verts.push_back({.position = {x, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        return std::vector<std::uint32_t>{base, base + 1U, base + 2U};
+    };
+
+    scene3d::ClusterHierarchy h;
+
+    const std::vector<std::uint32_t> i0 = add_tri(0.0F);
+    const std::vector<std::uint32_t> i1 = add_tri(2.0F);
+    const std::vector<std::uint32_t> i2 = add_tri(4.0F);
+    const std::vector<std::uint32_t> i3 = add_tri(6.0F);
+
+    const scene3d::ClusterBounds child_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 1.0F,
+        .error = 10.0F,
+    };
+    const scene3d::ClusterBounds root_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 2.0F,
+        .error = std::numeric_limits<float>::max(),
+    };
+
+    h.clusters.push_back({.vertices = {},
+                          .indices = i2,
+                          .bounds = child_bounds,
+                          .cone = {},
+                          .refined = -1,
+                          .group = 0,
+                          .depth = 0});
+    h.clusters.push_back({.vertices = {},
+                          .indices = i3,
+                          .bounds = child_bounds,
+                          .cone = {},
+                          .refined = -1,
+                          .group = 1,
+                          .depth = 1});
+    h.clusters.push_back({.vertices = {},
+                          .indices = i0,
+                          .bounds = root_bounds,
+                          .cone = {},
+                          .refined = 0,
+                          .group = 2,
+                          .depth = 2});
+    h.clusters.push_back({.vertices = {},
+                          .indices = i1,
+                          .bounds = root_bounds,
+                          .cone = {},
+                          .refined = 1,
+                          .group = 2,
+                          .depth = 2});
+    h.groups.push_back({.simplified = child_bounds, .depth = 0, .clusters = {0}});
+    h.groups.push_back({.simplified = child_bounds, .depth = 1, .clusters = {1}});
+    h.groups.push_back({.simplified = root_bounds, .depth = 2, .clusters = {2, 3}});
+
+    auto file =
+        std::make_shared<const std::vector<std::uint8_t>>(scene3d::write_cluster_pages(h, verts));
+    auto idx_res = scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file));
+    REQUIRE(idx_res.ok());
+    const std::size_t root_bytes = idx_res.value().pages[2].decoded_bytes;
+    const std::size_t child_bytes = idx_res.value().pages[0].decoded_bytes;
+    REQUIRE(child_bytes == idx_res.value().pages[1].decoded_bytes);
+
+    scene3d::ClusterStreamPool load_pool(
+        {.pool_bytes = 0, .max_page_loads = 1, .async_reads = false});
+    const auto ls = load_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+    const scene3d::ClusterView close = view_from(5.0F);
+    (void)load_pool.select(ls, close);
+    REQUIRE(load_pool.update().ok());
+    CHECK_FALSE(load_pool.resident(ls, 0));
+    CHECK(load_pool.resident(ls, 1));
+
+    scene3d::ClusterStreamPool evict_pool(
+        {.pool_bytes = 0, .max_page_loads = 2, .async_reads = false});
+    const auto es = evict_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+    (void)evict_pool.select(es, close);
+    REQUIRE(evict_pool.update().ok());
+    REQUIRE(evict_pool.resident(es, 0));
+    REQUIRE(evict_pool.resident(es, 1));
+
+    evict_pool.set_settings(
+        {.pool_bytes = root_bytes + child_bytes, .max_page_loads = 0, .async_reads = false});
+    REQUIRE(evict_pool.update().ok());
+    CHECK_FALSE(evict_pool.resident(es, 0));
+    CHECK(evict_pool.resident(es, 1));
+}
+
+TEST_CASE("ClusterStreamPool drains in-flight reads when async_reads turns false") {
+    const scene3d::ModelSurface sphere = big_ball();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    auto file = std::make_shared<const std::vector<std::uint8_t>>(
+        scene3d::write_cluster_pages(hierarchy, sphere.vertices));
+    auto idx_res = scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file));
+    REQUIRE(idx_res.ok());
+    const std::uint64_t pages_start = idx_res.value().pages.front().offset;
+
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool gate_armed = false;
+    bool gate_entered = false;
+    bool gate_release = false;
+
+    auto gated_reader =
+        [file, pages_start, &gate_mu, &gate_cv, &gate_armed, &gate_entered, &gate_release](
+            std::uint64_t offset, std::size_t bytes) -> slash::Result<std::vector<std::uint8_t>> {
+        if (offset >= pages_start) {
+            std::unique_lock<std::mutex> lock(gate_mu);
+            if (gate_armed && !gate_release) {
+                gate_entered = true;
+                gate_cv.notify_all();
+                gate_cv.wait(lock, [&] { return gate_release; });
+            }
+        }
+        return scene3d::cluster_pages_in_memory(file)(offset, bytes);
+    };
+
+    scene3d::ClusterStreamPool pool({.pool_bytes = 0, .max_page_loads = 2, .async_reads = true});
+    const auto s = pool.add_surface(gated_reader).value();
+    const std::size_t root_pages = pool.stats().resident_pages;
+    {
+        const std::lock_guard<std::mutex> lock(gate_mu);
+        gate_armed = true;
+    }
+
+    const scene3d::ClusterView close = view_from(15.0F);
+    (void)pool.select(s, close);
+    REQUIRE(pool.update().ok());
+    CHECK(pool.stats().in_flight_pages > 0U);
+    CHECK(pool.stats().pending_pages > 0U);
+
+    {
+        std::unique_lock<std::mutex> lock(gate_mu);
+        gate_cv.wait(lock, [&] { return gate_entered; });
+    }
+
+    std::thread releaser([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        const std::lock_guard<std::mutex> lock(gate_mu);
+        gate_release = true;
+        gate_cv.notify_all();
+    });
+
+    pool.set_settings({.pool_bytes = 0, .max_page_loads = 2, .async_reads = false});
+    REQUIRE(pool.update().ok());
+    releaser.join();
+
+    CHECK(pool.stats().in_flight_pages == 0U);
+    CHECK(pool.stats().resident_pages > root_pages);
+    CHECK(pool.stats().pending_pages == 0U);
+}
+
+TEST_CASE("ClusterStreamPool async budgeting avoids premature eviction and drains by priority") {
+    std::vector<slash::render::Vertex3D> verts;
+    const auto add_tri = [&](float x) {
+        const auto base = static_cast<std::uint32_t>(verts.size());
+        verts.push_back({.position = {x, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        verts.push_back({.position = {x + 1.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        verts.push_back({.position = {x, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+        return std::vector<std::uint32_t>{base, base + 1U, base + 2U};
+    };
+
+    scene3d::ClusterHierarchy h;
+
+    const std::vector<std::uint32_t> i2 = add_tri(4.0F);
+    const std::vector<std::uint32_t> i3 = add_tri(6.0F);
+    const std::vector<std::uint32_t> i4 = add_tri(8.0F);
+
+    const auto root_base = static_cast<std::uint32_t>(verts.size());
+    verts.push_back({.position = {0.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+    verts.push_back({.position = {1.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+    verts.push_back({.position = {0.0F, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+    verts.push_back({.position = {1.0F, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}});
+    const std::vector<std::uint32_t> root_i{root_base,      root_base + 1U, root_base + 2U,
+                                            root_base + 1U, root_base + 3U, root_base + 2U};
+
+    const scene3d::ClusterBounds root_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 2.0F,
+        .error = std::numeric_limits<float>::max(),
+    };
+    const scene3d::ClusterBounds low_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 1.0F,
+        .error = 1.0F,
+    };
+    const scene3d::ClusterBounds high_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 1.0F,
+        .error = 20.0F,
+    };
+    const scene3d::ClusterBounds mid_bounds{
+        .center = {0.0F, 0.0F, 0.0F},
+        .radius = 1.0F,
+        .error = 0.5F,
+    };
+
+    h.clusters.push_back({.vertices = {},
+                          .indices = i2,
+                          .bounds = low_bounds,
+                          .cone = {},
+                          .refined = -1,
+                          .group = 0,
+                          .depth = 0});
+    h.clusters.push_back({.vertices = {},
+                          .indices = i3,
+                          .bounds = high_bounds,
+                          .cone = {},
+                          .refined = -1,
+                          .group = 1,
+                          .depth = 0});
+    h.clusters.push_back({.vertices = {},
+                          .indices = i4,
+                          .bounds = mid_bounds,
+                          .cone = {},
+                          .refined = -1,
+                          .group = 2,
+                          .depth = 0});
+    h.clusters.push_back({.vertices = {},
+                          .indices = root_i,
+                          .bounds = root_bounds,
+                          .cone = {},
+                          .refined = 0,
+                          .group = 3,
+                          .depth = 1});
+    h.clusters.push_back({.vertices = {},
+                          .indices = {},
+                          .bounds = root_bounds,
+                          .cone = {},
+                          .refined = 1,
+                          .group = 3,
+                          .depth = 1});
+    h.clusters.push_back({.vertices = {},
+                          .indices = {},
+                          .bounds = root_bounds,
+                          .cone = {},
+                          .refined = 2,
+                          .group = 3,
+                          .depth = 1});
+    h.groups.push_back({.simplified = low_bounds, .depth = 0, .clusters = {0}});
+    h.groups.push_back({.simplified = high_bounds, .depth = 0, .clusters = {1}});
+    h.groups.push_back({.simplified = mid_bounds, .depth = 0, .clusters = {2}});
+    h.groups.push_back({.simplified = root_bounds, .depth = 1, .clusters = {3, 4, 5}});
+
+    auto file =
+        std::make_shared<const std::vector<std::uint8_t>>(scene3d::write_cluster_pages(h, verts));
+    auto idx_res = scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file));
+    REQUIRE(idx_res.ok());
+    const scene3d::ClusterPageIndex& idx = idx_res.value();
+    const std::size_t root_bytes = idx.pages[3].decoded_bytes;
+    const std::size_t child_bytes = idx.pages[0].decoded_bytes;
+    REQUIRE(child_bytes == idx.pages[1].decoded_bytes);
+    REQUIRE(child_bytes == idx.pages[2].decoded_bytes);
+    REQUIRE(root_bytes >= child_bytes);
+    REQUIRE(root_bytes < 2U * child_bytes);
+
+    const std::size_t tight_pool = root_bytes + child_bytes;
+
+    {
+        std::atomic<bool> fail_group1{false};
+        auto reader = [file, &idx, &fail_group1](
+                          std::uint64_t offset,
+                          std::size_t bytes) -> slash::Result<std::vector<std::uint8_t>> {
+            if (fail_group1.load() && offset == idx.pages[1].offset &&
+                bytes == idx.pages[1].bytes) {
+                return slash::make_error(slash::ErrorCode::PlatformFailure, "forced async failure");
+            }
+            return scene3d::cluster_pages_in_memory(file)(offset, bytes);
+        };
+        scene3d::ClusterStreamPool pool(
+            {.pool_bytes = tight_pool, .max_page_loads = 4, .async_reads = false});
+        const auto s = pool.add_surface(reader).value();
+        std::vector<std::uint32_t> fb_load0{slash::render::kClusterFeedbackWanted | (10U << 2U), 0U,
+                                            0U, slash::render::kClusterFeedbackUsed};
+        pool.apply_feedback(s, fb_load0);
+        REQUIRE(pool.update().ok());
+        REQUIRE(pool.resident(s, 0));
+        CHECK(pool.stats().evictions == 0U);
+
+        fail_group1.store(true);
+        pool.set_settings({.pool_bytes = tight_pool, .max_page_loads = 4, .async_reads = true});
+        std::vector<std::uint32_t> fb_fail1{0U, slash::render::kClusterFeedbackWanted | (50U << 2U),
+                                            0U, slash::render::kClusterFeedbackUsed};
+        pool.apply_feedback(s, fb_fail1);
+        REQUIRE(pool.update().ok());
+        CHECK_FALSE(pool.wait_idle().ok());
+        CHECK(pool.resident(s, 0));
+        CHECK_FALSE(pool.resident(s, 1));
+        CHECK(pool.stats().evictions == 0U);
+        CHECK(pool.stats().in_flight_pages == 0U);
+        CHECK(pool.stats().pending_pages == 1U);
+    }
+
+    {
+        std::atomic<std::size_t> reads_started{0};
+        std::mutex mu;
+        std::condition_variable cv;
+        bool low_done = false;
+        auto ordered_reader = [file, &idx, &reads_started, &mu, &cv, &low_done](
+                                  std::uint64_t offset,
+                                  std::size_t bytes) -> slash::Result<std::vector<std::uint8_t>> {
+            const bool is_low = offset == idx.pages[0].offset && bytes == idx.pages[0].bytes;
+            const bool is_high = offset == idx.pages[1].offset && bytes == idx.pages[1].bytes;
+            const bool is_mid = offset == idx.pages[2].offset && bytes == idx.pages[2].bytes;
+            if (is_low || is_high || is_mid) {
+                reads_started.fetch_add(1U);
+            }
+            if (is_high) {
+                std::unique_lock<std::mutex> lock(mu);
+                cv.wait_for(lock, std::chrono::milliseconds(50), [&] { return low_done; });
+            }
+            auto res = scene3d::cluster_pages_in_memory(file)(offset, bytes);
+            if (is_low) {
+                const std::lock_guard<std::mutex> lock(mu);
+                low_done = true;
+                cv.notify_all();
+            }
+            return res;
+        };
+        scene3d::ClusterStreamPool pool(
+            {.pool_bytes = tight_pool, .max_page_loads = 4, .async_reads = true});
+        const auto s = pool.add_surface(ordered_reader).value();
+        std::vector<std::uint32_t> fb{slash::render::kClusterFeedbackWanted | (10U << 2U),
+                                      slash::render::kClusterFeedbackWanted | (100U << 2U),
+                                      slash::render::kClusterFeedbackWanted | (5U << 2U),
+                                      slash::render::kClusterFeedbackUsed};
+        pool.apply_feedback(s, fb);
+        REQUIRE(pool.update().ok());
+        CHECK(pool.stats().in_flight_pages == 2U);
+        REQUIRE(pool.wait_idle().ok());
+        CHECK(reads_started.load() == 2U);
+        CHECK(pool.resident(s, 1));
+        CHECK_FALSE(pool.resident(s, 0));
+        CHECK_FALSE(pool.resident(s, 2));
+        CHECK(pool.stats().in_flight_pages == 0U);
+        CHECK(pool.stats().pending_pages == 2U);
+    }
+}
+
+TEST_CASE("ClusterStreamPool apply_feedback matches CPU select on SoftwareDevice") {
+    const scene3d::ModelSurface sphere = big_ball();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(sphere);
+    auto file = std::make_shared<const std::vector<std::uint8_t>>(
+        scene3d::write_cluster_pages(hierarchy, sphere.vertices));
+
+    scene3d::ClusterStreamPool cpu_pool(
+        {.pool_bytes = 0, .max_page_loads = 8, .async_reads = false});
+    scene3d::ClusterStreamPool fb_pool(
+        {.pool_bytes = 0, .max_page_loads = 8, .async_reads = false});
+    const auto cpu_s = cpu_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+    const auto fb_s = fb_pool.add_surface(scene3d::cluster_pages_in_memory(file)).value();
+
+    const scene3d::ClusterView view = view_from(15.0F);
+    auto sw = slash::render::create_software_device();
+    auto target = sw->create_texture({.width = 64,
+                                      .height = 64,
+                                      .filter = slash::render::Filter::Nearest,
+                                      .render_target = true});
+    REQUIRE(target.ok());
+
+    slash::render::Scene3D scene;
+    scene.camera = slash::render::look_at({0, 0, 15}, {0, 0, 0}, {0, 1, 0});
+    scene.projection = slash::render::perspective(60.0F, 1.0F, 0.05F, 500.0F);
+    slash::render::Material3D mat;
+    const slash::render::Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    const slash::render::ClusterDrawView draw_view{
+        .camera = {view.camera.x, view.camera.y, view.camera.z},
+        .projection = view.projection,
+        .height = view.height,
+        .near = view.near,
+        .threshold = view.threshold,
+        .scale = view.scale,
+        .enable_culling = false,
+    };
+
+    const scene3d::ClusterHierarchy& h = *fb_pool.hierarchy(fb_s);
+    std::vector<slash::render::Vertex3D> init_verts;
+    std::vector<std::uint32_t> init_indices;
+    std::vector<slash::render::ClusterGroupDesc> groups;
+    std::vector<slash::render::ClusterDesc> clusters;
+    groups.reserve(h.groups.size());
+    for (std::size_t g = 0; g < h.groups.size(); ++g) {
+        const auto& grp = h.groups[g];
+        groups.push_back(
+            {.center = {grp.simplified.center.x, grp.simplified.center.y, grp.simplified.center.z},
+             .radius = grp.simplified.radius,
+             .error = grp.simplified.error,
+             .resident = fb_pool.resident(fb_s, g)});
+    }
+    clusters.reserve(h.clusters.size());
+    for (const auto& c : h.clusters) {
+        const auto first = static_cast<std::uint32_t>(init_indices.size());
+        const auto base = static_cast<std::uint32_t>(init_verts.size());
+        if (fb_pool.resident(fb_s, static_cast<std::size_t>(c.group))) {
+            init_verts.insert(init_verts.end(), c.vertices.begin(), c.vertices.end());
+            for (const std::uint32_t idx : c.indices) {
+                init_indices.push_back(base + idx);
+            }
+        }
+        clusters.push_back({.first_index = first,
+                            .index_count = static_cast<std::uint32_t>(init_indices.size() - first),
+                            .center = {c.bounds.center.x, c.bounds.center.y, c.bounds.center.z},
+                            .radius = c.bounds.radius,
+                            .cone_apex = {c.cone.apex.x, c.cone.apex.y, c.cone.apex.z},
+                            .cone_axis = {c.cone.axis.x, c.cone.axis.y, c.cone.axis.z},
+                            .cone_cutoff = c.cone.cutoff,
+                            .refined = c.refined,
+                            .group = c.group});
+    }
+    auto cm = sw->create_cluster_mesh(
+        {.vertices = init_verts, .indices = init_indices, .groups = groups, .clusters = clusters});
+    REQUIRE(cm.ok());
+
+    for (int step = 0; step < 3; ++step) {
+        (void)cpu_pool.select(cpu_s, view);
+        REQUIRE(cpu_pool.update().ok());
+
+        REQUIRE(sw->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        REQUIRE(sw->draw_cluster_mesh(cm.value(), identity, mat, draw_view, 1,
+                                      slash::render::ShadowCasting::Off)
+                    .ok());
+        REQUIRE(sw->end_frame().ok());
+        auto fb = sw->read_cluster_feedback(cm.value());
+        REQUIRE(fb.ok());
+        fb_pool.apply_feedback(fb_s, fb.value());
+        REQUIRE(fb_pool.update().ok());
+
+        std::vector<slash::render::Vertex3D> verts;
+        std::vector<std::uint32_t> indices;
+        std::vector<slash::render::ClusterIndexRange> ranges;
+        std::vector<std::uint8_t> res(h.groups.size(), 0U);
+        for (std::size_t g = 0; g < h.groups.size(); ++g) {
+            res[g] = fb_pool.resident(fb_s, g) ? 1U : 0U;
+        }
+        ranges.reserve(h.clusters.size());
+        for (const auto& c : h.clusters) {
+            const auto first = static_cast<std::uint32_t>(indices.size());
+            if (fb_pool.resident(fb_s, static_cast<std::size_t>(c.group))) {
+                const auto base = static_cast<std::uint32_t>(verts.size());
+                verts.insert(verts.end(), c.vertices.begin(), c.vertices.end());
+                for (const std::uint32_t idx : c.indices) {
+                    indices.push_back(base + idx);
+                }
+            }
+            ranges.push_back({.first_index = first,
+                              .index_count = static_cast<std::uint32_t>(indices.size() - first)});
+        }
+        REQUIRE(sw->update_cluster_mesh_pages(cm.value(), {.vertices = verts,
+                                                           .indices = indices,
+                                                           .cluster_ranges = ranges,
+                                                           .group_resident = res})
+                    .ok());
+    }
+
+    CHECK(fb_pool.stats().resident_pages > 0U);
+    CHECK(fb_pool.stats().resident_pages == cpu_pool.stats().resident_pages);
+    for (std::size_t g = 0; g < hierarchy.groups.size(); ++g) {
+        CHECK(fb_pool.resident(fb_s, g) == cpu_pool.resident(cpu_s, g));
+    }
+
+    sw->destroy_cluster_mesh(cm.value());
+    sw->destroy_texture(target.value());
+}
+
+TEST_CASE("global ClusterStreamPool budgets multiple virtualized surfaces and uses GPU feedback") {
+    namespace render = slash::render;
+    const scene3d::ModelSurface ground_a = bumpy_ground();
+    const scene3d::ModelSurface ground_b = bumpy_ground();
+    std::map<std::string, std::string, std::less<>> files{
+        {"a.gltf", surface_gltf(ground_a)},
+        {"b.gltf", surface_gltf(ground_b)},
+    };
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+
+    const auto non_bg_pixels = [](const render::Image& img) {
+        if (img.pixels.size() < 4U) {
+            return std::size_t{0};
+        }
+        const std::array<std::uint8_t, 4> bg{img.pixels[0], img.pixels[1], img.pixels[2],
+                                             img.pixels[3]};
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4U) {
+            for (std::size_t c = 0; c < 4U; ++c) {
+                if (std::abs(int{img.pixels[i + c]} - int{bg[c]}) > 4) {
+                    ++count;
+                    break;
+                }
+            }
+        }
+        return count;
+    };
+
+    const auto run_world = [&](render::RenderDevice& raw_device, bool async_reads,
+                               bool sync_override, int frames, bool wait_for_stable,
+                               PagingProbeDevice* out_probe,
+                               std::size_t* out_pages = nullptr) -> render::Image {
+        auto components = std::make_shared<slash::world::ComponentRegistry>();
+        slash::world::register_builtin_components(*components);
+        slash::world::World world(*components);
+        slash::canvas::install(world, assets);
+        slash::ui::Settings ui;
+        ui.viewport = {160.0F, 120.0F};
+        slash::ui::set_settings(world, ui);
+
+        const entt::entity camera = world.create("camera").value();
+        world.ecs().emplace<slash::world::Transform3D>(camera);
+        world.ecs().emplace<slash::world::Camera3D>(camera);
+        const entt::entity sun = world.create("sun").value();
+        world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+        world.ecs().emplace<slash::world::SunLight3D>(sun).light_energy = 2.0F;
+
+        const entt::entity model_a = world.create("a").value();
+        world.ecs().emplace<slash::world::Transform3D>(model_a).position = {-8.0F, -3.0F, -25.0F};
+        auto& inst_a = world.ecs().emplace<slash::world::Model3D>(model_a);
+        inst_a.mesh = "a.gltf";
+        inst_a.virtualized = true;
+
+        const entt::entity model_b = world.create("b").value();
+        world.ecs().emplace<slash::world::Transform3D>(model_b).position = {8.0F, -3.0F, -25.0F};
+        auto& inst_b = world.ecs().emplace<slash::world::Model3D>(model_b);
+        inst_b.mesh = "b.gltf";
+        inst_b.virtualized = true;
+
+        slash::canvas::Settings s = slash::canvas::settings(world);
+        s.cluster_streaming = {
+            .pool_bytes = 2U * 1024U * 1024U,
+            .max_page_loads = 2U,
+            .async_reads = async_reads,
+        };
+        slash::canvas::set_settings(world, s);
+
+        PagingProbeDevice local_probe(raw_device);
+        PagingProbeDevice& probe = out_probe != nullptr ? *out_probe : local_probe;
+        auto target =
+            probe.create_texture({.width = 160, .height = 120, .render_target = true}, {});
+        REQUIRE(target.ok());
+
+        render::Image last;
+        {
+            slash::canvas::CanvasRenderer renderer(probe, assets);
+            std::size_t prev_pages = 0;
+            int stable_frames = 0;
+            const int max_frames = wait_for_stable ? std::max(frames, 80) : frames;
+            for (int f = 0; f < max_frames; ++f) {
+                slash::canvas::FrameContents contents;
+                slash::canvas::CanvasOptions opts;
+                opts.target = target.value();
+                opts.width = 160.0F;
+                opts.height = 120.0F;
+                opts.pixel_width = 160;
+                opts.pixel_height = 120;
+                opts.clear = {0.05F, 0.06F, 0.08F, 1.0F};
+                opts.contents = &contents;
+                opts.sync_cluster_streaming = sync_override;
+                REQUIRE(renderer.draw(world, opts).ok());
+                CHECK(contents.problems.empty());
+                const std::size_t pages = renderer.cluster_pages();
+                if (f > 0 && pages > prev_pages && !async_reads) {
+                    CHECK(pages - prev_pages <= 2U);
+                }
+                if (wait_for_stable && f + 1 >= frames) {
+                    if (pages == prev_pages && renderer.cluster_pages_pending() == 0U) {
+                        if (++stable_frames >= 4) {
+                            prev_pages = pages;
+                            break;
+                        }
+                    } else if (pages == prev_pages) {
+                        if (++stable_frames >= 12) {
+                            prev_pages = pages;
+                            break;
+                        }
+                    } else {
+                        stable_frames = 0;
+                    }
+                }
+                prev_pages = pages;
+                auto img = probe.read_texture(target.value());
+                REQUIRE(img.ok());
+                last = std::move(img).value();
+            }
+            if (out_pages != nullptr) {
+                *out_pages = prev_pages;
+            }
+        }
+        CHECK(probe.live_cluster_meshes.empty());
+        probe.destroy_texture(target.value());
+        return last;
+    };
+
+    auto sw = render::create_software_device();
+    const render::Image sw_img_1 = run_world(*sw, true, true, 10, false, nullptr);
+    const render::Image sw_img_2 = run_world(*sw, true, true, 10, false, nullptr);
+    CHECK(sw_img_1.pixels == sw_img_2.pixels);
+    CHECK(non_bg_pixels(sw_img_1) > 0U);
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        PagingProbeDevice sync_probe(*device);
+        std::size_t sync_pages = 0;
+        const render::Image sync_img =
+            run_world(*device, false, true, 12, false, &sync_probe, &sync_pages);
+        if (device->gpu_cluster_culling()) {
+            CHECK(sync_probe.cluster_meshes_made == 2U);
+            CHECK(sync_probe.cluster_mesh_page_updates > 0U);
+            CHECK(sync_probe.max_cluster_vertices < ground_a.vertices.size());
+            CHECK(sync_probe.cluster_mesh_draws > 0U);
+            CHECK(sync_probe.cluster_feedback_reads > 0U);
+            CHECK(sync_probe.cluster_meshes_destroyed == sync_probe.cluster_meshes_made);
+            CHECK(sync_probe.live_meshes.empty());
+            CHECK(non_bg_pixels(sync_img) > 0U);
+
+            std::size_t async_pages = 0;
+            const render::Image async_img =
+                run_world(*device, true, false, 20, true, nullptr, &async_pages);
+            CHECK(non_bg_pixels(async_img) > 0U);
+            CHECK(async_pages > 0U);
+            const auto diff_share = [](const render::Image& a, const render::Image& b, int tol) {
+                REQUIRE(a.pixels.size() == b.pixels.size());
+                std::size_t diff = 0;
+                for (std::size_t i = 0; i < a.pixels.size(); i += 4U) {
+                    for (std::size_t c = 0; c < 4U; ++c) {
+                        if (std::abs(int{a.pixels[i + c]} - int{b.pixels[i + c]}) > tol) {
+                            ++diff;
+                            break;
+                        }
+                    }
+                }
+                return static_cast<double>(diff) / static_cast<double>(a.pixels.size() / 4U);
+            };
+            CHECK(diff_share(sync_img, async_img, 4) < 0.01);
+            CHECK(diff_share(sync_img, sw_img_1, 4) < 0.02);
+
+            auto components = std::make_shared<slash::world::ComponentRegistry>();
+            slash::world::register_builtin_components(*components);
+            slash::world::World world(*components);
+            slash::canvas::install(world, assets);
+            slash::ui::Settings ui;
+            ui.viewport = {160.0F, 120.0F};
+            slash::ui::set_settings(world, ui);
+
+            const entt::entity camera = world.create("camera").value();
+            world.ecs().emplace<slash::world::Transform3D>(camera);
+            world.ecs().emplace<slash::world::Camera3D>(camera);
+            const entt::entity sun = world.create("sun").value();
+            world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.6F, 0.3F, 0.0F};
+            world.ecs().emplace<slash::world::SunLight3D>(sun).light_energy = 2.0F;
+            const entt::entity model_a = world.create("a").value();
+            world.ecs().emplace<slash::world::Transform3D>(model_a).position = {0.0F, -3.0F,
+                                                                                -25.0F};
+            auto& inst_a = world.ecs().emplace<slash::world::Model3D>(model_a);
+            inst_a.mesh = "a.gltf";
+            inst_a.virtualized = true;
+
+            slash::canvas::Settings s = slash::canvas::settings(world);
+            s.cluster_streaming = {
+                .pool_bytes = 2U * 1024U * 1024U,
+                .max_page_loads = 2U,
+                .async_reads = false,
+            };
+            slash::canvas::set_settings(world, s);
+
+            PagingProbeDevice err_probe(*device);
+            auto target =
+                err_probe.create_texture({.width = 160, .height = 120, .render_target = true}, {});
+            REQUIRE(target.ok());
+            {
+                slash::canvas::CanvasRenderer renderer(err_probe, assets);
+                const auto draw_once = [&]() {
+                    slash::canvas::FrameContents contents;
+                    slash::canvas::CanvasOptions opts;
+                    opts.target = target.value();
+                    opts.width = 160.0F;
+                    opts.height = 120.0F;
+                    opts.pixel_width = 160;
+                    opts.pixel_height = 120;
+                    opts.clear = {0.05F, 0.06F, 0.08F, 1.0F};
+                    opts.contents = &contents;
+                    opts.sync_cluster_streaming = true;
+                    REQUIRE(renderer.draw(world, opts).ok());
+                    CHECK(contents.problems.empty());
+                    auto img = err_probe.read_texture(target.value());
+                    REQUIRE(img.ok());
+                    return std::move(img).value();
+                };
+                CHECK(non_bg_pixels(draw_once()) > 0U);
+                err_probe.fail_page_updates = true;
+                for (int f = 0; f < 4; ++f) {
+                    CHECK(non_bg_pixels(draw_once()) > 0U);
+                }
+                CHECK(err_probe.cluster_mesh_page_updates == 0U);
+                err_probe.fail_page_updates = false;
+                for (int f = 0; f < 4; ++f) {
+                    CHECK(non_bg_pixels(draw_once()) > 0U);
+                }
+                CHECK(err_probe.cluster_mesh_page_updates > 0U);
+            }
+            CHECK(err_probe.live_cluster_meshes.empty());
+            err_probe.destroy_texture(target.value());
+        }
+    }
 }
