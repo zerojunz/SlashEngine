@@ -3671,10 +3671,23 @@ public:
                     return depth.error();
                 }
             }
-        } else if (frame.scene && post_processes(frame.scene->post)) {
+        } else if (frame.scene &&
+                   (post_processes(frame.scene->post) || uses_effects(*frame.scene))) {
             if (auto ready = prepare_post(format, width, height); !ready) {
                 SDL_CancelGPUCommandBuffer(commands);
                 return ready.error();
+            }
+            if (uses_effects(*frame.scene)) {
+                if (auto depth = depth_target(scene_width, scene_height); !depth) {
+                    SDL_CancelGPUCommandBuffer(commands);
+                    return depth.error();
+                }
+                if (!effects_at(*frame.scene, EffectCallback::PostTonemap).empty()) {
+                    if (auto ready = prepare_forward_ldr(format, width, height); !ready) {
+                        SDL_CancelGPUCommandBuffer(commands);
+                        return ready.error();
+                    }
+                }
             }
         }
         if (frame.scene && sky_draws(*frame.scene)) {
@@ -4214,10 +4227,12 @@ public:
         const bool meshes = frame_.scene && shadow_plan_ && !mesh_draws_.empty();
         const bool forward = frame_.scene && frame_.scene->method == RenderMethod::ForwardPlus;
         const bool capture = frame_.scene && frame_.scene->capture;
+        const bool compat_effects = !forward && frame_.scene && uses_effects(*frame_.scene);
         const bool world =
             meshes || capture || (frame_.scene && sky_draws(*frame_.scene)) ||
             (forward && (uses_dof(frame_.scene->post) || uses_fsr2(*frame_.scene) ||
-                         uses_motion_blur(*frame_.scene) || uses_effects(*frame_.scene)));
+                         uses_motion_blur(*frame_.scene) || uses_effects(*frame_.scene))) ||
+            compat_effects;
         const bool post = !forward && frame_.scene && post_processes(frame_.scene->post);
         blur_motion_ = nullptr;
         Result<void> drawn;
@@ -4251,6 +4266,41 @@ public:
         }
         if (forward) {
             draw_forward_post(commands, *frame_.scene, !world);
+        } else if (compat_effects) {
+            if (!effects_at(*frame_.scene, EffectCallback::PostUpscale).empty()) {
+                draw_effects(commands, *frame_.scene, EffectCallback::PostUpscale);
+            }
+            const bool post_tonemap =
+                !effects_at(*frame_.scene, EffectCallback::PostTonemap).empty() &&
+                forward_targets_.ldr != nullptr;
+            SDL_GPUTexture* present_target = post_tonemap ? forward_targets_.ldr : frame_texture_;
+            if (post) {
+                draw_post(commands, frame_.scene->post, !world, present_target);
+            } else {
+                SDL_GPUBlitInfo blit{};
+                blit.source.texture = post_targets_.world;
+                blit.source.w = frame_width_;
+                blit.source.h = frame_height_;
+                blit.destination.texture = present_target;
+                blit.destination.w = frame_width_;
+                blit.destination.h = frame_height_;
+                blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+                blit.filter = SDL_GPU_FILTER_NEAREST;
+                SDL_BlitGPUTexture(commands, &blit);
+            }
+            if (post_tonemap) {
+                draw_effects(commands, *frame_.scene, EffectCallback::PostTonemap);
+                SDL_GPUBlitInfo blit{};
+                blit.source.texture = forward_targets_.ldr;
+                blit.source.w = frame_width_;
+                blit.source.h = frame_height_;
+                blit.destination.texture = frame_texture_;
+                blit.destination.w = frame_width_;
+                blit.destination.h = frame_height_;
+                blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+                blit.filter = SDL_GPU_FILTER_NEAREST;
+                SDL_BlitGPUTexture(commands, &blit);
+            }
         } else if (post) {
             draw_post(commands, frame_.scene->post, !world);
         }
@@ -8406,7 +8456,8 @@ private:
                     SDL_DrawGPUPrimitives(to, 3, 1, 0, 0);
                 }
             };
-            const bool forward_sky = scene.method == RenderMethod::ForwardPlus && sky_draws(scene);
+            const bool forward_sky =
+                (scene.method == RenderMethod::ForwardPlus || effect) && sky_draws(scene);
             if (!forward_sky) {
                 draw_sky_pass(pass);
             }
@@ -8819,14 +8870,15 @@ private:
         if (scene.method == RenderMethod::ForwardPlus) {
             return kHdrFormat;
         }
-        return post_processes(scene.post) ? kTextureFormat : frame;
+        return (post_processes(scene.post) || uses_effects(scene)) ? kTextureFormat : frame;
     }
 
     [[nodiscard]] SDL_GPUTexture* world_texture(const Scene3D& scene) const {
         if (scene.method == RenderMethod::ForwardPlus) {
             return uses_fsr2(scene) ? fsr2_textures_.color : forward_targets_.world;
         }
-        return post_processes(scene.post) ? post_targets_.world : frame_texture_;
+        return (post_processes(scene.post) || uses_effects(scene)) ? post_targets_.world
+                                                                   : frame_texture_;
     }
     [[nodiscard]] SDL_FColor world_clear(const Scene3D& scene) const {
         if (scene.method == RenderMethod::ForwardPlus) {
@@ -10010,7 +10062,8 @@ private:
                     .format = frame_format_};
         }
         if (point == EffectCallback::PostUpscale) {
-            return {.texture = forward_targets_.world,
+            return {.texture = scene.method == RenderMethod::ForwardPlus ? forward_targets_.world
+                                                                         : post_targets_.world,
                     .width = frame_width_,
                     .height = frame_height_,
                     .format = world_format(scene, frame_format_)};
@@ -13396,7 +13449,8 @@ private:
         post_targets_.height = 0;
     }
 
-    void draw_post(SDL_GPUCommandBuffer* commands, const PostProcess& post, bool clear) {
+    void draw_post(SDL_GPUCommandBuffer* commands, const PostProcess& post, bool clear,
+                   SDL_GPUTexture* destination = nullptr) {
         using detail::GraphPassKind;
         using detail::GraphResource;
         if (clear) {
@@ -13497,7 +13551,7 @@ private:
                        });
         bound.assign(graph.resource_count(), nullptr);
         bound.at(world) = post_targets_.world;
-        bound.at(frame) = frame_texture_;
+        bound.at(frame) = destination != nullptr ? destination : frame_texture_;
         run_graph(graph, bound, "post-processing");
     }
 

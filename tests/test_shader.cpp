@@ -852,6 +852,8 @@ void compute() {
     CHECK(shader.compositor_outputs == 2);
     CHECK(shader.spirv_vertex.empty());
     CHECK(shader.spirv_fragment.empty());
+    CHECK(shader.glsl_vertex.empty());
+    CHECK(shader.glsl_fragment.empty());
     CHECK(shader.cpu_fragment.empty());
     REQUIRE_FALSE(shader.spirv_compute.empty());
     CHECK(shader.spirv_compute.front() == 0x07230203U);
@@ -903,6 +905,68 @@ void compute() {
     CHECK(sw_dev->create_shader(shader).ok());
     if (auto gl_dev = slash::test::gl_device(); gl_dev != nullptr) {
         CHECK(gl_dev->create_shader(shader).ok());
+    }
+}
+
+TEST_CASE("fragment compositor shaders emit GLSL ES 300 with expected bindings and MRT") {
+    const render::ShaderSource single{.path = "shaders/frag_comp.hlsl",
+                                      .code =
+                                          R"(
+void fragment() {
+    float4 s = screen_texture(SCREEN_UV);
+    float d = depth_texture(SCREEN_UV);
+    float4 n = normal_roughness_texture(SCREEN_UV);
+    float4 p0 = texture(tex_a, SCREEN_UV);
+    float4 p1 = texture(tex_b, SCREEN_UV);
+    float4 p2 = texture(tex_c, SCREEN_UV);
+    float4 p3 = texture(tex_d, SCREEN_UV);
+    COLOR = s * 0.5 + float4(d, n.x, n.z, 1.0) * 0.25 + (p0 + p1 + p2 + p3) * 0.05;
+}
+)",
+                                      .type = render::ShaderType::Compositor,
+                                      .params = {{.name = "tex_a", .components = 0, .slot = 0},
+                                                 {.name = "tex_b", .components = 0, .slot = 1},
+                                                 {.name = "tex_c", .components = 0, .slot = 2},
+                                                 {.name = "tex_d", .components = 0, .slot = 3}}};
+    const render::CompiledShader out = compiled(single);
+    REQUIRE_FALSE(out.glsl_vertex.empty());
+    REQUIRE_FALSE(out.glsl_fragment.empty());
+    CHECK(out.glsl_vertex.starts_with("#version 300 es"));
+    CHECK(out.glsl_fragment.starts_with("#version 300 es"));
+    CHECK(out.glsl_fragment.find("precision highp float;") != std::string::npos);
+    CHECK(out.glsl_fragment.find("layout(std140) uniform Compositor") != std::string::npos);
+    for (const char* name :
+         {"screen", "depth", "normal_roughness", "tex0", "tex1", "tex2", "tex3"}) {
+        CAPTURE(name);
+        const std::string decl = std::string("uniform highp sampler2D ") + name + ";";
+        CHECK(out.glsl_fragment.find(decl) != std::string::npos);
+    }
+
+    const render::ShaderSource mrt{.path = "shaders/frag_mrt.hlsl",
+                                   .code =
+                                       R"(
+void fragment() {
+    COLOR = screen_texture(SCREEN_UV);
+    COLOR1 = float4(SCREEN_UV, 0.0, 1.0);
+    COLOR2 = float4(0.25, 0.5, 0.75, 1.0);
+}
+)",
+                                   .type = render::ShaderType::Compositor,
+                                   .params = {}};
+    const render::CompiledShader mrt_out = compiled(mrt);
+    CHECK(mrt_out.compositor_outputs == 3);
+    REQUIRE_FALSE(mrt_out.glsl_vertex.empty());
+    REQUIRE_FALSE(mrt_out.glsl_fragment.empty());
+    CHECK(mrt_out.glsl_fragment.find("layout(location = 0)") != std::string::npos);
+    CHECK(mrt_out.glsl_fragment.find("layout(location = 1)") != std::string::npos);
+    CHECK(mrt_out.glsl_fragment.find("layout(location = 2)") != std::string::npos);
+
+    render::CompiledShader missing_glsl = out;
+    missing_glsl.glsl_vertex.clear();
+    missing_glsl.glsl_fragment.clear();
+    if (auto gl_dev = slash::test::gl_device(); gl_dev != nullptr) {
+        CHECK(gl_dev->create_shader(out).ok());
+        CHECK_FALSE(gl_dev->create_shader(missing_glsl).ok());
     }
 }
 

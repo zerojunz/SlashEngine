@@ -4228,11 +4228,13 @@ In a compositor shader's `fragment()` or `compute()`:
   `Rgba16f` transients keep a storage-write usage bit in `FrameGraph` pooling so they never alias
   render-target-only transients; non-`Rgba16f` targets and `post_tonemap` stage through an
   `Rgba16f` storage transient followed by a fullscreen copy pass. OpenGL accepts compute
-  compositor shaders and skips drawing them.
+  compositor shaders and skips drawing them with a warning.
 
-- Effects draw only in the clustered renderer, as the compatibility renderer has none: the
-  OpenGL devices draw none, nor do reflection probes' captures or path-traced frames. A frame
-  draws up to 16.
+- Effects draw in both the clustered and compatibility renderers (including OpenGL 3.3 / OpenGL ES
+  3.0 / WebGL 2 for fragment effects, with neutral `(0, 0, 1, 1)` normals because compatibility has
+  no normal/roughness prepass; compute effects run in compatibility on software, Vulkan, Metal,
+  Direct3D 12, and WebGPU, and are skipped with a warning on OpenGL). Reflection probes' captures
+  and path-traced frames draw none. A frame draws up to 16.
 - Effects run through one per-frame `FrameGraph` across all seven callback points on the
   software, GPU (Vulkan, Metal, Direct3D 12) and WebGPU devices, aliasing non-overlapping
   transient textures and culling passes that write only unread transients. Passes that write

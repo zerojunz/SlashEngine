@@ -1239,6 +1239,9 @@ constexpr std::array<std::string_view, 14> kMeshSamplerNames{
     "ground_normal_1",  "ground_normal_2",  "ground_normal_3",   "directional_atlas",
     "positional_atlas", "radiance_map"};
 
+constexpr std::array<std::string_view, 7> kCompositorSamplerNames{
+    "screen", "depth", "normal_roughness", "tex0", "tex1", "tex2", "tex3"};
+
 std::string to_glsl(const std::vector<std::uint32_t>& spirv, bool vertex,
                     std::span<const std::string_view> varying_names = kCanvasVaryings,
                     std::span<const std::string_view> sampler_names = kSamplerNames,
@@ -1547,6 +1550,8 @@ Result<render::CompiledShader> compile_compositor(const render::ShaderSource& so
     try {
         out.msl_vertex = to_msl(out.spirv_vertex);
         out.msl_fragment = to_msl(out.spirv_fragment);
+        out.glsl_vertex = to_glsl(out.spirv_vertex, true, {}, kCompositorSamplerNames);
+        out.glsl_fragment = to_glsl(out.spirv_fragment, false, {}, kCompositorSamplerNames);
     } catch (const std::exception& error) {
         return make_error(ErrorCode::InvalidArgument,
                           source.path + ": SPIRV-Cross can't translate it: " + error.what());
