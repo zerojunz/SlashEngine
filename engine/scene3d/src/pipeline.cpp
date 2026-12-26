@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -15,9 +16,33 @@ namespace slash::scene3d {
 
 namespace {
 
+constexpr float kPipelineScaleEpsilon = 1e-6F;
+
 constexpr std::array<std::string_view, render::kEffectCallbacks> kCallbackNames{
     "pre_opaque",       "post_opaque",  "post_sky",    "pre_transparent",
     "post_transparent", "post_upscale", "post_tonemap"};
+
+constexpr std::array<std::string_view, 8> kMeshPassOnlyFields{
+    "layer_mask", "queue",       "clear_output",  "clear_color",
+    "depth_test", "depth_write", "depth_compare", "override_cull"};
+
+std::optional<render::CullMode> parse_cull_mode(std::string_view name) {
+    if (name == "back") {
+        return render::CullMode::Back;
+    }
+    if (name == "front") {
+        return render::CullMode::Front;
+    }
+    if (name == "disabled") {
+        return render::CullMode::Disabled;
+    }
+    return std::nullopt;
+}
+
+bool callback_has_depth(render::EffectCallback callback) {
+    return callback != render::EffectCallback::PostUpscale &&
+           callback != render::EffectCallback::PostTonemap;
+}
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -75,21 +100,30 @@ constexpr std::string_view kSchema = R"({
     "effects": {
       "type": "array",
       "maxItems": 16,
-      "description": "Compositor effects, drawn in this order within each point of the frame.",
+      "description": "Compositor effects and layer-filtered mesh passes, drawn in this order within each point of the frame.",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "material"],
+        "required": ["name"],
         "properties": {
           "name": {"type": "string", "minLength": 1, "description": "The effect's name, unique in the file."},
           "enabled": {"type": "boolean", "description": "Whether it draws. Default true."},
+          "kind": {"enum": ["screen", "mesh_pass"], "description": "Pass kind: screen runs a full-screen compositor shader; mesh_pass renders scene meshes matching layer_mask. Default screen."},
           "effect_callback_type": {"enum": ["pre_opaque", "post_opaque", "post_sky", "pre_transparent", "post_transparent", "post_upscale", "post_tonemap"], "description": "Where in the frame it draws: pre_opaque before the opaque meshes and sky, post_opaque after the opaque meshes and before the sky, post_sky after the sky, pre_transparent before the blended meshes, post_transparent after the blended meshes and before TAA, FSR2/FSR3 and post-processing, post_upscale at the clustered renderer's output size in linear HDR after temporal upscaling and before depth of field, motion blur, glow and tonemapping (with no depth or normals), post_tonemap at the clustered renderer's output size in LDR after tonemapping and before 2D canvas drawing and spatial upscaling (with no depth or normals). Default post_transparent."},
-          "material": {"type": "string", "pattern": "\\.material\\.json$", "description": "Project path of a material with \"shader_type\": \"compositor\"."},
+          "material": {"type": "string", "pattern": "\\.(standard_)?material\\.json$", "description": "Project path of a compositor .material.json for screen effects, or an optional spatial .material.json or .standard_material.json override for mesh_pass entries."},
           "material_params": {"type": "object", "description": "Values of the material's params by name, over its defaults."},
-          "inputs": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}, "description": "Maps material texture parameter names to declared pipeline texture names."},
-          "outputs": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "minLength": 1}, "description": "Output target names (\"screen\" or declared pipeline texture names). Defaults to [\"screen\"]."},
+          "inputs": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}, "description": "Maps material texture parameter names to declared pipeline texture names (screen effects only)."},
+          "outputs": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "minLength": 1}, "description": "Output target names (\"screen\" or declared pipeline texture names). Defaults to [\"screen\"]. Mesh passes accept at most 1 scene-space target."},
           "needs_normal_roughness": {"type": "boolean", "description": "Whether NORMAL_ROUGHNESS_TEXTURE reads the prepass's normals and roughness, which the frame then draws. Default false: it reads a normal facing the camera and a roughness of 1."},
-          "code": {"type": "string", "description": "The name of a C++ callback the game's code registers with scene3d::add_compositor_code, run each frame before the effect draws to change it."}
+          "code": {"type": "string", "description": "The name of a C++ callback the game's code registers with scene3d::add_compositor_code, run each frame before the effect draws to change it."},
+          "layer_mask": {"type": "integer", "minimum": 1, "maximum": 1048575, "description": "Render layer bitmask for mesh_pass entries. Default 1048575."},
+          "queue": {"enum": ["opaque", "transparent", "all"], "description": "Which draw queue a mesh_pass renders. Default opaque."},
+          "clear_output": {"type": "boolean", "description": "Whether a mesh_pass clears its output target to clear_color before drawing. Default false."},
+          "clear_color": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}, "description": "RGBA clear color for a mesh_pass when clear_output is true or on first write to a transient target. Default [0, 0, 0, 0]."},
+          "depth_test": {"type": "boolean", "description": "Whether a mesh_pass tests against the scene depth buffer. Default true."},
+          "depth_write": {"type": "boolean", "description": "Whether a mesh_pass writes to the scene depth buffer. Default true."},
+          "depth_compare": {"enum": ["never", "less", "less_equal", "equal", "greater_equal", "greater", "not_equal", "always"], "description": "Camera-distance depth comparison for a mesh_pass (mapped internally to reverse-Z). Default less."},
+          "override_cull": {"enum": ["back", "front", "disabled"], "description": "Optional face culling override for a mesh_pass."}
         }
       }
     }
@@ -230,15 +264,13 @@ std::vector<json::ValidationError> validate_pipeline(const json::Value& doc) {
                     {base + "/scale", "scale can't be combined with fixed width and height"});
             }
             TextureInfo info;
+            info.size_space = parse_size_space(text(item, "size_space"));
             if (has_w && has_h) {
                 info.fixed = true;
                 info.width = static_cast<std::uint32_t>(item.find("width")->as_int());
                 info.height = static_cast<std::uint32_t>(item.find("height")->as_int());
-            } else {
-                info.size_space = parse_size_space(text(item, "size_space"));
-                if (const json::Value* scale = item.find("scale"); scale != nullptr) {
-                    info.scale = static_cast<float>(scale->as_double());
-                }
+            } else if (const json::Value* scale = item.find("scale"); scale != nullptr) {
+                info.scale = static_cast<float>(scale->as_double());
             }
             info.history = flag(item, "history", false);
             if (!declared_textures.emplace(name, info).second) {
@@ -261,13 +293,86 @@ std::vector<json::ValidationError> validate_pipeline(const json::Value& doc) {
         if (!names.insert(name).second) {
             errors.push_back({base + "/name", "another effect is named \"" + name + "\""});
         }
-        if (!item.find("material")->as_string().ends_with(".material.json")) {
-            errors.push_back(
-                {base + "/material", "a compositor effect's material is a .material.json file"});
-        }
+        const bool is_mesh_pass = text(item, "kind") == "mesh_pass";
         if (const json::Value* point = item.find("effect_callback_type"); point != nullptr) {
             if (const auto named = effect_callback_named(point->as_string())) {
                 callbacks[i] = *named;
+            }
+        }
+        if (is_mesh_pass) {
+            if (const json::Value* mat = item.find("material"); mat != nullptr) {
+                const std::string& mat_path = mat->as_string();
+                if (!mat_path.ends_with(".material.json") &&
+                    !mat_path.ends_with(".standard_material.json")) {
+                    errors.push_back({base + "/material",
+                                      "a mesh pass's material must be a .material.json or "
+                                      ".standard_material.json file"});
+                }
+            }
+            if (!callback_has_depth(callbacks[i])) {
+                errors.push_back({base + "/effect_callback_type",
+                                  "a mesh pass requires a depth-bearing callback point"});
+            }
+            if (item.find("inputs") != nullptr) {
+                errors.push_back({base + "/inputs", "a mesh pass cannot declare inputs"});
+            }
+            if (flag(item, "needs_normal_roughness", false)) {
+                errors.push_back({base + "/needs_normal_roughness",
+                                  "a mesh pass cannot request normal/roughness"});
+            }
+            if (const json::Value* cc = item.find("clear_color"); cc != nullptr) {
+                for (std::size_t c = 0; c < cc->as_array().size(); ++c) {
+                    if (!std::isfinite(cc->as_array()[c].as_double())) {
+                        errors.push_back({base + "/clear_color/" + std::to_string(c),
+                                          "clear_color channels must be finite"});
+                    }
+                }
+            }
+            const bool depth_test = flag(item, "depth_test", true);
+            const bool depth_write = flag(item, "depth_write", true);
+            if (const json::Value* outputs = item.find("outputs"); outputs != nullptr) {
+                const json::Array& out_list = outputs->as_array();
+                if (out_list.size() != 1) {
+                    errors.push_back(
+                        {base + "/outputs", "a mesh pass must specify exactly 1 output target"});
+                } else {
+                    const std::string& target = out_list[0].as_string();
+                    const std::string out_path = base + "/outputs/0";
+                    if (target != "screen") {
+                        const auto found = declared_textures.find(target);
+                        if (found == declared_textures.end()) {
+                            errors.push_back(
+                                {out_path, "unknown pipeline texture \"" + target + "\""});
+                        } else {
+                            if (found->second.size_space != render::CompositorSizeSpace::Scene) {
+                                errors.push_back({out_path, "a mesh pass output \"" + target +
+                                                                "\" must use scene size_space"});
+                            }
+                            if ((depth_test || depth_write) &&
+                                (found->second.fixed ||
+                                 std::abs(found->second.scale - 1.0F) > kPipelineScaleEpsilon)) {
+                                errors.push_back(
+                                    {out_path, "a mesh pass output \"" + target +
+                                                   "\" must match full scene resolution when "
+                                                   "depth_test or depth_write is enabled"});
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        const json::Value* mat = item.find("material");
+        if (mat == nullptr) {
+            errors.push_back({base + "/material", "a screen effect requires a material"});
+        } else if (!mat->as_string().ends_with(".material.json")) {
+            errors.push_back(
+                {base + "/material", "a compositor effect's material is a .material.json file"});
+        }
+        for (const std::string_view field : kMeshPassOnlyFields) {
+            if (item.find(field) != nullptr) {
+                errors.push_back({base + "/" + std::string(field),
+                                  "\"" + std::string(field) + "\" is only valid on mesh_pass"});
             }
         }
         if (const json::Value* inputs = item.find("inputs"); inputs != nullptr) {
@@ -394,6 +499,9 @@ Result<PipelineFile> parse_pipeline(const json::Value& doc) {
             PipelineEffect effect;
             effect.name = text(item, "name");
             effect.enabled = flag(item, "enabled", true);
+            if (text(item, "kind") == "mesh_pass") {
+                effect.kind = PipelineEffectKind::MeshPass;
+            }
             if (const json::Value* point = item.find("effect_callback_type"); point != nullptr) {
                 if (const auto named = effect_callback_named(point->as_string())) {
                     effect.callback = *named;
@@ -417,6 +525,32 @@ Result<PipelineFile> parse_pipeline(const json::Value& doc) {
             }
             effect.needs_normal_roughness = flag(item, "needs_normal_roughness", false);
             effect.code = text(item, "code");
+            if (const json::Value* mask = item.find("layer_mask"); mask != nullptr) {
+                effect.layer_mask = static_cast<std::uint32_t>(mask->as_int());
+            }
+            if (const json::Value* queue = item.find("queue"); queue != nullptr) {
+                if (const auto parsed = render::parse_mesh_pass_queue(queue->as_string())) {
+                    effect.queue = *parsed;
+                }
+            }
+            effect.clear_output = flag(item, "clear_output", false);
+            if (const json::Value* cc = item.find("clear_color"); cc != nullptr) {
+                const json::Array& arr = cc->as_array();
+                effect.clear_color = {.r = static_cast<float>(arr[0].as_double()),
+                                      .g = static_cast<float>(arr[1].as_double()),
+                                      .b = static_cast<float>(arr[2].as_double()),
+                                      .a = static_cast<float>(arr[3].as_double())};
+            }
+            effect.depth_test = flag(item, "depth_test", true);
+            effect.depth_write = flag(item, "depth_write", true);
+            if (const json::Value* cmp = item.find("depth_compare"); cmp != nullptr) {
+                if (const auto parsed = render::parse_depth_compare(cmp->as_string())) {
+                    effect.depth_compare = *parsed;
+                }
+            }
+            if (const json::Value* cull = item.find("override_cull"); cull != nullptr) {
+                effect.override_cull = parse_cull_mode(cull->as_string());
+            }
             out.effects.push_back(std::move(effect));
         }
     }

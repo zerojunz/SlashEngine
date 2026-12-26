@@ -1235,7 +1235,13 @@ public:
                                    ? found->second->compositor_outputs
                                    : std::uint8_t{0};
                     },
-                    [&](TextureId id) { return usable(id); });
+                    [&](TextureId id) { return usable(id); },
+                    [&](ShaderId id) {
+                        const auto found = shaders_.find(id);
+                        return found != shaders_.end() &&
+                               found->second->type == ShaderType::Spatial;
+                    },
+                    frame.target);
                 !checked) {
                 return checked.error();
             }
@@ -1517,7 +1523,7 @@ public:
                         }
                     }
                 }
-                const std::vector<float> cleared(std::size_t{size[0]} * size[1], 0.0F);
+                std::vector<float> cleared(std::size_t{size[0]} * size[1], 0.0F);
                 run_effects(scene, {.bytes = nullptr, .hdr = &world}, EffectCallback::PreOpaque,
                             cleared, {});
                 run_effects(scene, {.bytes = nullptr, .hdr = &world}, EffectCallback::PostOpaque,
@@ -2515,6 +2521,9 @@ private:
         CullMode cull = CullMode::Back;
         const MeshShader* game = nullptr;
         bool equal = false;
+        bool depth_test = true;
+        bool depth_write = true;
+        DepthCompare depth_compare = DepthCompare::Less;
         float hash_scale = 0.0F;
         std::span<DepthTie> ties{}; // NOLINT(readability-redundant-member-init)
         DepthTie draw_tie{};        // NOLINT(readability-redundant-member-init)
@@ -2782,6 +2791,7 @@ private:
         std::vector<EffectCallback> pass_callbacks;
         std::vector<std::array<std::uint32_t, 2>> texture_sizes;
         std::vector<std::vector<std::array<float, 4>>> transient_slots;
+        std::vector<bool> transient_written;
         std::vector<std::int32_t> texture_slots;
         std::vector<CompositorHistoryEntry*> history_entries;
         const Scene3D* active_scene = nullptr;
@@ -2790,8 +2800,13 @@ private:
         std::uint32_t active_width = 0;
         std::uint32_t active_height = 0;
         std::span<const float> active_depth;
+        std::span<float> active_depth_mut;
         std::span<const std::array<float, 4>> active_normals;
         bool active_has_depth = false;
+        const detail::MeshCameraUniforms* active_camera = nullptr;
+        const detail::MeshSceneUniforms* active_lights = nullptr;
+        const detail::MeshMaps* active_maps = nullptr;
+        std::vector<ClipVertex>* active_corners = nullptr;
     };
 
     CompositorHistoryEntry& compositor_history_entry(CompositorHistory& history,
@@ -2865,44 +2880,75 @@ private:
             }
         }
 
-        for (std::size_t cb = 0; cb < kEffectCallbacks; ++cb) {
-            const auto point = static_cast<EffectCallback>(cb);
-            for (std::size_t idx = 0; idx < scene.effects.size(); ++idx) {
-                const CompositorEffect3D& effect = scene.effects[idx];
-                if (effect.callback != point) {
-                    continue;
-                }
+        std::vector<bool> planned_written(tex_count, false);
+        for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
+            if (step.kind == detail::EffectStep::Kind::MeshPass) {
+                const std::size_t idx = step.index;
+                const MeshPass3D& mesh_pass = scene.mesh_passes[idx];
                 detail::GraphPassDesc pass;
-                pass.name = "compositor_" + std::to_string(idx);
+                pass.name = "mesh_pass_" + std::to_string(idx);
                 pass.kind = detail::GraphPassKind::Cpu;
-                pass.reads.push_back(screen_res);
-                for (const std::int32_t named : effect.named_textures) {
-                    if (named >= 0) {
-                        const detail::GraphResource res =
-                            tex_resources.at(static_cast<std::size_t>(named));
-                        if (std::ranges::find(pass.reads, res) == pass.reads.end()) {
-                            pass.reads.push_back(res);
-                        }
+                pass.side_effects = mesh_pass.depth_write;
+                if (mesh_pass.output == kCompositorOutputScreen) {
+                    if (!mesh_pass.clear_output) {
+                        pass.reads.push_back(screen_res);
                     }
-                }
-                for (std::uint32_t o = 0; o < effect.output_count; ++o) {
-                    const std::int32_t target = effect.outputs.at(o);
-                    const detail::GraphResource res =
-                        target == kCompositorOutputScreen
-                            ? screen_res
-                            : tex_resources.at(static_cast<std::size_t>(target));
-                    if (std::ranges::find(pass.writes, res) == pass.writes.end()) {
-                        pass.writes.push_back(res);
+                    pass.writes.push_back(screen_res);
+                } else {
+                    const auto tex_idx = static_cast<std::size_t>(mesh_pass.output);
+                    const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                    const detail::GraphResource res = tex_resources.at(tex_idx);
+                    if (!mesh_pass.clear_output && (desc.history || planned_written[tex_idx])) {
+                        pass.reads.push_back(res);
                     }
+                    pass.writes.push_back(res);
+                    planned_written[tex_idx] = true;
                 }
                 const std::uint32_t pass_id = frame->graph.add_pass(
                     std::move(pass),
-                    [this, idx](const detail::GraphContext&) { run_effect_pass(idx); });
+                    [this, idx](const detail::GraphContext&) { run_mesh_pass(idx); });
                 if (frame->pass_callbacks.size() <= pass_id) {
                     frame->pass_callbacks.resize(static_cast<std::size_t>(pass_id) + 1);
                 }
-                frame->pass_callbacks[pass_id] = point;
+                frame->pass_callbacks[pass_id] = step.callback;
+                continue;
             }
+            const std::size_t idx = step.index;
+            const CompositorEffect3D& effect = scene.effects[idx];
+            detail::GraphPassDesc pass;
+            pass.name = "compositor_" + std::to_string(idx);
+            pass.kind = detail::GraphPassKind::Cpu;
+            pass.reads.push_back(screen_res);
+            for (const std::int32_t named : effect.named_textures) {
+                if (named >= 0) {
+                    const detail::GraphResource res =
+                        tex_resources.at(static_cast<std::size_t>(named));
+                    if (std::ranges::find(pass.reads, res) == pass.reads.end()) {
+                        pass.reads.push_back(res);
+                    }
+                }
+            }
+            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                const std::int32_t target = effect.outputs.at(o);
+                const detail::GraphResource res =
+                    target == kCompositorOutputScreen
+                        ? screen_res
+                        : tex_resources.at(static_cast<std::size_t>(target));
+                if (std::ranges::find(pass.writes, res) == pass.writes.end()) {
+                    pass.writes.push_back(res);
+                }
+                if (target >= 0) {
+                    planned_written[static_cast<std::size_t>(target)] = true;
+                }
+            }
+            const std::uint32_t pass_id =
+                frame->graph.add_pass(std::move(pass), [this, idx](const detail::GraphContext&) {
+                    run_effect_pass(idx);
+                });
+            if (frame->pass_callbacks.size() <= pass_id) {
+                frame->pass_callbacks.resize(static_cast<std::size_t>(pass_id) + 1);
+            }
+            frame->pass_callbacks[pass_id] = step.callback;
         }
 
         auto compiled = frame->graph.compile();
@@ -2912,6 +2958,7 @@ private:
         frame->compiled = std::move(compiled).value();
         graph_report_.add(frame->graph.report(frame->compiled));
         frame->transient_slots.resize(frame->compiled.allocations.size());
+        frame->transient_written.assign(tex_count, false);
         for (std::size_t s = 0; s < frame->compiled.allocations.size(); ++s) {
             const std::uint64_t key = frame->compiled.allocations[s].key;
             const auto w = static_cast<std::uint32_t>(key >> 32U);
@@ -3064,9 +3111,13 @@ private:
                 continue;
             }
             const auto tex_idx = static_cast<std::size_t>(out_target);
-            const CompositorTextureFormat fmt = scene.effect_textures.at(tex_idx).format;
+            const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+            const CompositorTextureFormat fmt = desc.format;
             for (std::array<float, 4>& pixel : out_spans.at(o)) {
                 pixel = detail::quantize_compositor_texel(pixel, fmt);
+            }
+            if (!desc.history) {
+                fx.transient_written[tex_idx] = true;
             }
         }
         for (CompositorHistoryEntry* entry : flip_history) {
@@ -3090,8 +3141,188 @@ private:
         }
     }
 
+    void run_mesh_pass(std::size_t pass_index) {
+        if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
+            effects_frame_->active_hdr == nullptr) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const Scene3D& scene = *fx.active_scene;
+        const MeshPass3D& pass = scene.mesh_passes.at(pass_index);
+        std::uint32_t target_w = fx.active_width;
+        std::uint32_t target_h = fx.active_height;
+        detail::HdrImage named_hdr;
+        std::vector<std::array<float, 4>>* dst_buf = nullptr;
+        CompositorHistoryEntry* flip_entry = nullptr;
+        const CompositorTextureDesc* target_desc = nullptr;
+        std::size_t target_tex_idx = 0;
+        WorldTarget out_target = *fx.active_hdr;
+        if (pass.output == kCompositorOutputScreen) {
+            if (pass.clear_output) {
+                const Float4 clear{pass.clear_color.r, pass.clear_color.g, pass.clear_color.b,
+                                   pass.clear_color.a};
+                const std::size_t count = std::size_t{target_w} * target_h;
+                for (std::size_t at = 0; at < count; ++at) {
+                    fx.active_hdr->store(at, clear);
+                }
+            }
+        } else {
+            target_tex_idx = static_cast<std::size_t>(pass.output);
+            target_desc = &scene.effect_textures.at(target_tex_idx);
+            const auto size = fx.texture_sizes.at(target_tex_idx);
+            target_w = size[0];
+            target_h = size[1];
+            const std::size_t pixels = std::size_t{target_w} * target_h;
+            named_hdr.width = target_w;
+            named_hdr.height = target_h;
+            named_hdr.pixels.assign(pixels * 4, 0.0F);
+            bool clear_now = pass.clear_output;
+            const std::vector<std::array<float, 4>>* src_buf = nullptr;
+            if (target_desc->history) {
+                CompositorHistoryEntry* entry = fx.history_entries.at(target_tex_idx);
+                if (entry == nullptr) {
+                    return;
+                }
+                const auto back = static_cast<std::uint8_t>(1U - entry->front);
+                dst_buf = &entry->buffers.at(back);
+                flip_entry = entry;
+                if (!clear_now) {
+                    src_buf = &entry->buffers.at(entry->front);
+                }
+            } else {
+                const std::int32_t alloc = fx.texture_slots.at(target_tex_idx);
+                if (alloc < 0) {
+                    return;
+                }
+                dst_buf = &fx.transient_slots.at(static_cast<std::size_t>(alloc));
+                if (!fx.transient_written[target_tex_idx]) {
+                    clear_now = true;
+                } else if (!clear_now) {
+                    src_buf = dst_buf;
+                }
+            }
+            if (clear_now) {
+                const std::array<float, 4> clear =
+                    detail::quantize_compositor_texel({pass.clear_color.r, pass.clear_color.g,
+                                                       pass.clear_color.b, pass.clear_color.a},
+                                                      target_desc->format);
+                for (std::size_t at = 0; at < pixels; ++at) {
+                    for (std::size_t c = 0; c < 4; ++c) {
+                        named_hdr.pixels[(at * 4) + c] = clear.at(c);
+                    }
+                }
+            } else if (src_buf != nullptr) {
+                for (std::size_t at = 0; at < pixels && at < src_buf->size(); ++at) {
+                    const std::array<float, 4>& px = (*src_buf)[at];
+                    for (std::size_t c = 0; c < 4; ++c) {
+                        named_hdr.pixels[(at * 4) + c] = px.at(c);
+                    }
+                }
+            }
+            out_target = {.bytes = nullptr, .hdr = &named_hdr};
+        }
+        if (fx.active_camera != nullptr && fx.active_lights != nullptr &&
+            fx.active_maps != nullptr && fx.active_corners != nullptr && !mesh_draws_.empty()) {
+            const Mat4 seen_from = multiply(scene.projection, scene.camera);
+            std::vector<detail::MeshDraw> matching;
+            matching.reserve(mesh_draws_.size());
+            for (const detail::MeshDraw& draw : mesh_draws_) {
+                if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                    (draw.layers & pass.layer_mask) == 0) {
+                    continue;
+                }
+                const bool source_blended = draw.material.transparency == Transparency::Alpha;
+                if ((pass.queue == MeshPassQueue::Opaque && source_blended) ||
+                    (pass.queue == MeshPassQueue::Transparent && !source_blended)) {
+                    continue;
+                }
+                detail::MeshDraw effective = draw;
+                if (pass.override_material.has_value()) {
+                    effective.material = *pass.override_material;
+                }
+                if (pass.override_cull.has_value()) {
+                    effective.material.cull = *pass.override_cull;
+                }
+                const detail::Bounds& bounds = find_mesh(effective.mesh).bounds;
+                if (effective.material.shader == ShaderId::None &&
+                    !detail::box_in_view(multiply(seen_from, effective.transform), bounds.low,
+                                         bounds.high)) {
+                    continue;
+                }
+                matching.push_back(effective);
+            }
+            const std::vector<std::size_t> draw_order = detail::mesh_draw_order(
+                std::span<const detail::MeshDraw>(matching), scene,
+                [&](std::size_t at) { return find_mesh(matching[at].mesh).bounds; });
+            const bool uses_depth = pass.depth_test || pass.depth_write;
+            const std::span<float> depth_span =
+                uses_depth ? fx.active_depth_mut : std::span<float>{};
+            const bool size_mismatch =
+                out_target.width() != fx.active_width || out_target.height() != fx.active_height;
+            detail::MeshMaps pass_maps = *fx.active_maps;
+            if (size_mismatch) {
+                pass_maps.ao = {};
+                pass_maps.ssr = {};
+                pass_maps.ray_shadows = {};
+                pass_maps.gi = {};
+                pass_maps.sdfgi = {};
+                pass_maps.restir = {};
+                pass_maps.ao_width = 0;
+            }
+            const auto shade_pass_color = [&](const MeshShader& shader,
+                                              const MeshFragment& fragment, std::size_t at) {
+                const Material3D& material = *shader.material;
+                const bool blended = material.transparency == Transparency::Alpha;
+                const auto px = static_cast<std::uint32_t>(at % out_target.width());
+                const auto py = static_cast<std::uint32_t>(at / out_target.width());
+                std::array<std::uint32_t, 2> sample_at{px, py};
+                if (size_mismatch && fx.active_width > 0U && fx.active_height > 0U) {
+                    sample_at[0] =
+                        std::min(static_cast<std::uint32_t>(((static_cast<float>(px) + 0.5F) *
+                                                             static_cast<float>(fx.active_width)) /
+                                                            static_cast<float>(out_target.width())),
+                                 fx.active_width - 1U);
+                    sample_at[1] = std::min(
+                        static_cast<std::uint32_t>(((static_cast<float>(py) + 0.5F) *
+                                                    static_cast<float>(fx.active_height)) /
+                                                   static_cast<float>(out_target.height())),
+                        fx.active_height - 1U);
+                }
+                const auto color = shade_mesh_pixel(shader, fragment, sample_at);
+                if (!color) {
+                    return false;
+                }
+                write_mesh_pixel(material, blended, *color, out_target, at);
+                return true;
+            };
+            for (const std::size_t index : draw_order) {
+                draw_mesh(matching[index], *fx.active_camera, *fx.active_lights, pass_maps,
+                          depth_span, out_target, shade_pass_color, *fx.active_corners, false, {},
+                          {}, pass.depth_test, pass.depth_write, pass.depth_compare);
+            }
+        }
+        if (target_desc != nullptr && dst_buf != nullptr) {
+            const std::size_t pixels = std::size_t{target_w} * target_h;
+            for (std::size_t at = 0; at < pixels; ++at) {
+                (*dst_buf)[at] = detail::quantize_compositor_texel(
+                    {named_hdr.pixels[at * 4], named_hdr.pixels[(at * 4) + 1],
+                     named_hdr.pixels[(at * 4) + 2], named_hdr.pixels[(at * 4) + 3]},
+                    target_desc->format);
+            }
+            if (flip_entry != nullptr) {
+                flip_entry->front = static_cast<std::uint8_t>(1U - flip_entry->front);
+            } else {
+                fx.transient_written[target_tex_idx] = true;
+            }
+        }
+    }
+
     void run_effects(const Scene3D& scene, const WorldTarget& target, EffectCallback point,
-                     std::span<const float> depth, std::span<const float> normals) {
+                     std::span<float> depth, std::span<const float> normals,
+                     const detail::MeshCameraUniforms* camera = nullptr,
+                     const detail::MeshSceneUniforms* lights = nullptr,
+                     const detail::MeshMaps* maps = nullptr,
+                     std::vector<ClipVertex>* corners = nullptr) {
         if (!effects_frame_ || target.hdr == nullptr) {
             return;
         }
@@ -3111,14 +3342,24 @@ private:
         effects_frame_->active_width = target.width();
         effects_frame_->active_height = target.height();
         effects_frame_->active_depth = depth;
+        effects_frame_->active_depth_mut = depth;
         effects_frame_->active_normals = normal_roughness;
         effects_frame_->active_has_depth = detail::effect_point_has_depth(point);
+        effects_frame_->active_camera = camera;
+        effects_frame_->active_lights = lights;
+        effects_frame_->active_maps = maps;
+        effects_frame_->active_corners = corners;
         effects_frame_->graph.execute_if(effects_frame_->compiled, [&](std::uint32_t pass) {
             return pass < effects_frame_->pass_callbacks.size() &&
                    effects_frame_->pass_callbacks[pass] == point;
         });
         effects_frame_->active_scene = nullptr;
         effects_frame_->active_hdr = nullptr;
+        effects_frame_->active_depth_mut = {};
+        effects_frame_->active_camera = nullptr;
+        effects_frame_->active_lights = nullptr;
+        effects_frame_->active_maps = nullptr;
+        effects_frame_->active_corners = nullptr;
     }
 
     void run_tonemap_effects(const Scene3D& scene, Image& target) {
@@ -3204,8 +3445,10 @@ private:
             ssr ? detail::ray_reflection(scene) : std::nullopt;
         const bool uses_rays = !traced.empty() || gi.has_value() || sdfgi || many.has_value() ||
                                occlusion.has_value() || reflection.has_value();
-        const auto is_ordinary_hzb_eligible = [](const detail::MeshDraw& draw) {
-            return draw.material.shader == ShaderId::None &&
+        const auto is_ordinary_hzb_eligible = [&](const detail::MeshDraw& draw) {
+            return (draw.layers & scene.camera_layer_mask) != 0U &&
+                   !detail::draw_in_mesh_pass(scene, draw.layers, draw.material.transparency) &&
+                   draw.material.shader == ShaderId::None &&
                    draw.material.transparency != Transparency::Alpha &&
                    draw.shadows != ShadowCasting::DoubleSided &&
                    draw.shadows != ShadowCasting::ShadowsOnly;
@@ -3241,12 +3484,19 @@ private:
             }
             const SoftwareClusterMesh& data = *found;
             ClusterDrawView effective = job.view;
+            const detail::MeshPassClusterProtection protection =
+                detail::mesh_pass_cluster_protection(scene, job.layers, job.material.transparency);
+            const bool block_hzb = protection.block_hzb;
+            const bool keep_all_faces = protection.keep_all_faces;
+            const bool keep_all_clusters = protection.keep_all_clusters;
             if (job.shadows == ShadowCasting::ShadowsOnly ||
                 job.shadows == ShadowCasting::DoubleSided ||
-                job.material.shader != ShaderId::None) {
+                job.material.shader != ShaderId::None || keep_all_clusters) {
                 effective.enable_culling = false;
                 effective.cull_back_faces = false;
                 effective.plane_count = 0;
+            } else if (keep_all_faces) {
+                effective.cull_back_faces = false;
             }
             const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
             const auto capacity = static_cast<std::uint32_t>(data.indices.size());
@@ -3256,7 +3506,9 @@ private:
             detail::ClusterCullUniforms uniforms = detail::make_cluster_cull_uniforms(
                 data.group_count, data.cluster_count, capacity, 0U, vis_base, 0U, want_cut,
                 max_extent, effective);
-            const bool hzb_eligible = hzb_hist != nullptr && effective.enable_culling &&
+            const bool hzb_eligible = hzb_hist != nullptr && !block_hzb &&
+                                      effective.enable_culling &&
+                                      (job.layers & scene.camera_layer_mask) != 0 &&
                                       job.material.transparency != Transparency::Alpha &&
                                       job.material.shader == ShaderId::None &&
                                       job.shadows != ShadowCasting::DoubleSided &&
@@ -3455,6 +3707,7 @@ private:
                 const detail::MeshDraw& draw = mesh_draws_[index];
                 const bool blended = draw.material.transparency == Transparency::Alpha;
                 if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                    (draw.layers & scene.camera_layer_mask) == 0 ||
                     (blended ? !transparent : !opaque)) {
                     continue;
                 }
@@ -3491,6 +3744,7 @@ private:
             for (const std::size_t index : order) {
                 const detail::MeshDraw& draw = mesh_draws_[index];
                 if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                    (draw.layers & scene.camera_layer_mask) == 0 ||
                     !detail::draws_subsurface(draw.material)) {
                     continue;
                 }
@@ -3529,6 +3783,7 @@ private:
             for (const std::size_t index : order) {
                 const detail::MeshDraw& draw = mesh_draws_[index];
                 if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                    (draw.layers & scene.camera_layer_mask) == 0 ||
                     !detail::draws_mesh_blend(draw.material)) {
                     continue;
                 }
@@ -3637,7 +3892,7 @@ private:
                 }
             }
             for (SoftwareClusterJob& job : cluster_jobs_) {
-                if (job.clusters_pending == 0U) {
+                if (job.clusters_pending == 0U || (job.layers & scene.camera_layer_mask) == 0) {
                     continue;
                 }
                 const SoftwareClusterMesh* found = find_cluster_mesh(job.mesh);
@@ -3818,8 +4073,9 @@ private:
                 }
             }
         };
-        const auto effects_at = [&](EffectCallback point, std::span<const float> buffer) {
-            run_effects(scene, target, point, buffer, normals.values);
+        const auto effects_at = [&](EffectCallback point, std::span<float> buffer) {
+            run_effects(scene, target, point, buffer, normals.values, &camera, lights.get(), &maps,
+                        &corners);
         };
         const auto draw_color = [&](std::span<float> buffer, bool with_effects, bool update_hzb) {
             const bool subsurface = target.hdr != nullptr && detail::uses_subsurface(scene);
@@ -3847,6 +4103,9 @@ private:
             if (need_hzb_split) {
                 const std::vector<std::size_t> pass2_draws = run_hzb_pass2(buffer);
                 for (const std::size_t index : pass2_draws) {
+                    if ((mesh_draws_[index].layers & scene.camera_layer_mask) == 0) {
+                        continue;
+                    }
                     const DepthTie tie = !color_ties.empty() ? make_depth_tie(index) : DepthTie{};
                     draw_mesh(mesh_draws_[index], camera, *lights, maps, buffer, target,
                               shade_color, corners, false, color_ties, tie);
@@ -3939,6 +4198,9 @@ private:
             draw_all(prepass_depth, true, shade_prepass, prepass_ties);
             const std::vector<std::size_t> pass2_draws = run_hzb_pass2(prepass_depth);
             for (const std::size_t index : pass2_draws) {
+                if ((mesh_draws_[index].layers & scene.camera_layer_mask) == 0) {
+                    continue;
+                }
                 const DepthTie tie = !prepass_ties.empty() ? make_depth_tie(index) : DepthTie{};
                 draw_mesh(mesh_draws_[index], camera, *lights, maps, prepass_depth, target,
                           shade_prepass, corners, false, prepass_ties, tie);
@@ -4663,7 +4925,8 @@ private:
                    const detail::MeshSceneUniforms& lights, const detail::MeshMaps& maps,
                    std::span<float> buffer, const WorldTarget& target, const Shade& shade,
                    std::vector<ClipVertex>& corners, bool equal = false,
-                   std::span<DepthTie> ties = {}, DepthTie draw_tie = {}) {
+                   std::span<DepthTie> ties = {}, DepthTie draw_tie = {}, bool depth_test = true,
+                   bool depth_write = true, DepthCompare depth_compare = DepthCompare::Less) {
         const Material3D& material = draw.material;
         const SoftwareMesh& mesh = find_mesh(draw.mesh);
         MeshShader shader{.material = &material,
@@ -4725,6 +4988,9 @@ private:
                           .cull = material.cull,
                           .game = shader.game != nullptr ? &shader : nullptr,
                           .equal = equal,
+                          .depth_test = depth_test,
+                          .depth_write = depth_write,
+                          .depth_compare = depth_compare,
                           .hash_scale = hash_scale(shader.surface),
                           .ties = ties,
                           .draw_tie = draw_tie};
@@ -4979,18 +5245,24 @@ private:
                     static_cast<float>((dvw_dy - (v * diw_dy)) * inv_total)};
         };
         const auto depth_wins = [&](std::size_t at, float z) {
-            if (z > raster.depth[at]) {
+            if (!raster.depth_test) {
                 return true;
             }
-            if (z == raster.depth[at]) {
-                if (raster.equal) {
+            if (raster.depth_compare == DepthCompare::Less) {
+                if (z > raster.depth[at]) {
                     return true;
                 }
-                if (!raster.ties.empty() && raster.draw_tie.valid && raster.ties[at].valid) {
-                    return depth_tie_before(raster.draw_tie, raster.ties[at]);
+                if (z == raster.depth[at]) {
+                    if (raster.equal) {
+                        return true;
+                    }
+                    if (!raster.ties.empty() && raster.draw_tie.valid && raster.ties[at].valid) {
+                        return depth_tie_before(raster.draw_tie, raster.ties[at]);
+                    }
                 }
+                return false;
             }
-            return false;
+            return detail::depth_compare_passes(z, raster.depth[at], raster.depth_compare);
         };
         MeshFragment fragment{.corners = {a.source, b.source, c.source}, .front = front};
         if (raster.game != nullptr) {
@@ -5038,7 +5310,7 @@ private:
                             (static_cast<std::size_t>(qy + static_cast<std::int64_t>(lane >> 1U)) *
                              raster.stride) +
                             static_cast<std::size_t>(qx + static_cast<std::int64_t>(lane & 1U));
-                        if (shade(quad.at(lane), at)) {
+                        if (shade(quad.at(lane), at) && raster.depth_write) {
                             raster.depth[at] = depths.at(lane);
                             if (!raster.ties.empty() && raster.draw_tie.valid) {
                                 raster.ties[at] = raster.draw_tie;
@@ -5076,7 +5348,7 @@ private:
                     fragment.alpha_hash =
                         hash_threshold(a, b, c, area, px, py, fragment, raster.hash_scale);
                 }
-                if (shade(fragment, at)) {
+                if (shade(fragment, at) && raster.depth_write) {
                     raster.depth[at] = z;
                     if (!raster.ties.empty() && raster.draw_tie.valid) {
                         raster.ties[at] = raster.draw_tie;

@@ -3821,3 +3821,247 @@ TEST_CASE(
     CHECK(out[flags_at + 1U] == 1U);
     CHECK(out[pass2_at + 1U] == 0U);
 }
+
+TEST_CASE("every device isolates camera_layer_mask and runs layer-filtered mesh passes") {
+    const std::vector<Vertex3D> quad_verts = square();
+    const auto make_unlit = [](float r, float g, float b) {
+        render::Material3D mat;
+        mat.albedo = {r, g, b, 1.0F};
+        mat.unshaded = true;
+        mat.cull = render::CullMode::Disabled;
+        return mat;
+    };
+    const auto pixel_rgb = [](const Image& img, std::uint32_t x, std::uint32_t y) {
+        const std::size_t at = ((static_cast<std::size_t>(y) * img.width) + x) * 4;
+        return std::array<std::uint8_t, 3>{img.pixels.at(at), img.pixels.at(at + 1),
+                                           img.pixels.at(at + 2)};
+    };
+    const auto base_scene = []() {
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.camera = render::look_at({0.0F, 0.0F, 3.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+        return scene;
+    };
+    const auto placed = [](float x, float y, float z, float scale = 2.0F) {
+        return Mat4{scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, 1, 0, x, y, z, 1};
+    };
+
+    SUBCASE("camera_layer_mask isolates excluded layers on every backend including OpenGL") {
+        for (auto& device : slash::test::drawing_devices()) {
+            CAPTURE(render::backend_name(device->backend()));
+            auto target =
+                device->create_texture({.width = 32, .height = 32, .render_target = true});
+            auto mesh = device->create_mesh(quad_verts, kSquareIndices);
+            REQUIRE(target.ok());
+            REQUIRE(mesh.ok());
+            render::Scene3D scene = base_scene();
+            scene.camera_layer_mask = 1U;
+            REQUIRE(
+                device
+                    ->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            CHECK(device->draw_mesh(mesh.value(), placed(0, 0, 0, 4.0F), make_unlit(0, 1, 0), 1U)
+                      .ok());
+            CHECK(device->draw_mesh(mesh.value(), placed(0, 0, 1.0F, 2.0F), make_unlit(1, 0, 0), 2U)
+                      .ok());
+            REQUIRE(device->end_frame().ok());
+            auto image = device->read_texture(target.value());
+            REQUIRE(image.ok());
+            const auto center = pixel_rgb(image.value(), 16, 16);
+            CHECK(center[0] < 20);
+            CHECK(center[1] > 200);
+            device->destroy_mesh(mesh.value());
+            device->destroy_texture(target.value());
+        }
+    }
+
+    const auto sw = render::create_software_device();
+    for (auto& device : slash::test::hardware_devices()) {
+        if (device->backend() == render::Backend::OpenGl ||
+            device->backend() == render::Backend::OpenGlEs) {
+            continue;
+        }
+        CAPTURE(render::backend_name(device->backend()));
+
+        SUBCASE("layer-filtered PostOpaque mesh pass and >64-draw uv1 override match software") {
+            std::vector<std::uint8_t> split_tex(4 * 4 * 4, 0);
+            for (std::size_t y = 0; y < 4; ++y) {
+                for (std::size_t x = 0; x < 4; ++x) {
+                    const std::size_t at = ((y * 4) + x) * 4;
+                    split_tex.at(at) = x < 2 ? 255 : 0;
+                    split_tex.at(at + 1) = x >= 2 ? 255 : 0;
+                    split_tex.at(at + 3) = 255;
+                }
+            }
+            const auto run = [&](RenderDevice& dev) {
+                auto target =
+                    dev.create_texture({.width = 32, .height = 32, .render_target = true});
+                auto mesh = dev.create_mesh(quad_verts, kSquareIndices);
+                auto tex = dev.create_texture(
+                    {.width = 4, .height = 4, .filter = render::Filter::Nearest}, split_tex);
+                REQUIRE(target.ok());
+                REQUIRE(mesh.ok());
+                REQUIRE(tex.ok());
+                render::Material3D over = make_unlit(1.0F, 1.0F, 1.0F);
+                over.albedo_texture = {.texture = tex.value(), .repeat = false};
+                over.uv1_scale = {0.5F, 1.0F};
+                over.uv1_offset = {0.5F, 0.0F};
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .order = 0,
+                                             .layer_mask = 2U,
+                                             .output = render::kCompositorOutputScreen,
+                                             .depth_test = true,
+                                             .depth_write = false,
+                                             .depth_compare = render::DepthCompare::Greater,
+                                             .override_material = over});
+                REQUIRE(dev.begin_frame(
+                               {.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                            .ok());
+                for (int i = 0; i < 64; ++i) {
+                    CHECK(
+                        dev.draw_mesh(mesh.value(), placed(0, 0, 0, 4.0F), make_unlit(0, 0, 1), 1U)
+                            .ok());
+                }
+                for (int i = 0; i < 6; ++i) {
+                    CHECK(dev.draw_mesh(mesh.value(), placed(0, 0, -1.0F, 2.0F),
+                                        make_unlit(1, 0, 0), 2U)
+                              .ok());
+                }
+                REQUIRE(dev.end_frame().ok());
+                auto image = dev.read_texture(target.value());
+                REQUIRE(image.ok());
+                dev.destroy_texture(tex.value());
+                dev.destroy_mesh(mesh.value());
+                dev.destroy_texture(target.value());
+                return image.value();
+            };
+            const Image expected = run(*sw);
+            const Image actual = run(*device);
+            CHECK(differing(expected, actual) <= 16);
+            const auto center = pixel_rgb(actual, 16, 16);
+            CHECK(center[0] < 30);
+            CHECK(center[1] > 180);
+            CHECK(center[2] < 30);
+        }
+
+        SUBCASE("depth_test false with depth_write true overwrites depth unconditionally") {
+            const auto run = [&](RenderDevice& dev) {
+                auto target =
+                    dev.create_texture({.width = 32, .height = 32, .render_target = true});
+                auto mesh = dev.create_mesh(quad_verts, kSquareIndices);
+                REQUIRE(target.ok());
+                REQUIRE(mesh.ok());
+                render::Scene3D scene = base_scene();
+                scene.camera_layer_mask = 1U;
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .order = 0,
+                                             .layer_mask = 2U,
+                                             .output = render::kCompositorOutputScreen,
+                                             .depth_test = false,
+                                             .depth_write = true});
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                             .order = 1,
+                                             .layer_mask = 4U,
+                                             .output = render::kCompositorOutputScreen,
+                                             .depth_test = true,
+                                             .depth_write = false,
+                                             .depth_compare = render::DepthCompare::Less});
+                REQUIRE(dev.begin_frame(
+                               {.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                            .ok());
+                CHECK(dev.draw_mesh(mesh.value(), placed(0, 0, 0.8F, 4.0F), make_unlit(0, 0, 1), 1U)
+                          .ok());
+                CHECK(dev.draw_mesh(mesh.value(), placed(0, 0, 0.2F, 4.0F), make_unlit(1, 0, 0), 2U)
+                          .ok());
+                CHECK(dev.draw_mesh(mesh.value(), placed(0, 0, 0.5F, 4.0F), make_unlit(0, 1, 0), 4U)
+                          .ok());
+                REQUIRE(dev.end_frame().ok());
+                auto image = dev.read_texture(target.value());
+                REQUIRE(image.ok());
+                dev.destroy_mesh(mesh.value());
+                dev.destroy_texture(target.value());
+                return image.value();
+            };
+            const Image expected = run(*sw);
+            const Image actual = run(*device);
+            CHECK(differing(expected, actual) <= 16);
+            const auto center = pixel_rgb(actual, 16, 16);
+            CHECK(center[0] < 30);
+            CHECK(center[1] > 200);
+        }
+
+        SUBCASE("named mismatched lit clustered targets and history target execute cleanly") {
+            auto target =
+                device->create_texture({.width = 32, .height = 32, .render_target = true});
+            auto mesh = device->create_mesh(quad_verts, kSquareIndices);
+            REQUIRE(target.ok());
+            REQUIRE(mesh.ok());
+            render::Scene3D scene = base_scene();
+            scene.camera_layer_mask = 1U;
+            scene.ambient = {0.05F, 0.05F, 0.05F};
+            render::Light3D point;
+            point.type = render::LightType::Omni;
+            point.position = {-0.75F, 0.65F, 1.0F};
+            point.color = {1.0F, 0.35F, 0.2F};
+            point.energy = 6.0F;
+            point.range = 4.0F;
+            render::Light3D spot;
+            spot.type = render::LightType::Spot;
+            spot.position = {0.75F, -0.65F, 1.2F};
+            spot.direction = {0.0F, 0.0F, -1.0F};
+            spot.color = {0.2F, 0.6F, 1.0F};
+            spot.energy = 8.0F;
+            spot.range = 5.0F;
+            spot.spot_angle = 45.0F;
+            scene.lights = {point, spot};
+            scene.effect_textures.push_back({.name = "half_lit",
+                                             .format = render::CompositorTextureFormat::Rgba16f,
+                                             .scale = 0.5F,
+                                             .history = true});
+            scene.effect_textures.push_back({.name = "large_lit",
+                                             .format = render::CompositorTextureFormat::Rgba16f,
+                                             .width = 64,
+                                             .height = 64,
+                                             .history = true});
+            scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                         .order = 0,
+                                         .layer_mask = 2U,
+                                         .output = 0,
+                                         .clear_output = true,
+                                         .depth_test = false,
+                                         .depth_write = false});
+            scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                         .order = 1,
+                                         .layer_mask = 2U,
+                                         .output = 1,
+                                         .clear_output = true,
+                                         .depth_test = false,
+                                         .depth_write = false});
+            render::Material3D lit_mat;
+            lit_mat.albedo = {0.9F, 0.9F, 0.9F, 1.0F};
+            lit_mat.roughness = 0.8F;
+            lit_mat.cull = render::CullMode::Disabled;
+            for (int frame = 0; frame < 2; ++frame) {
+                scene.mesh_passes[0].clear_output = frame == 0;
+                scene.mesh_passes[1].clear_output = frame == 0;
+                REQUIRE(device
+                            ->begin_frame(
+                                {.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                            .ok());
+                CHECK(
+                    device->draw_mesh(mesh.value(), placed(0, 0, -1, 4.0F), make_unlit(0, 1, 0), 1U)
+                        .ok());
+                CHECK(device->draw_mesh(mesh.value(), placed(0, 0, 0, 2.0F), lit_mat, 2U).ok());
+                REQUIRE(device->end_frame().ok());
+            }
+            auto image = device->read_texture(target.value());
+            REQUIRE(image.ok());
+            CHECK(pixel_rgb(image.value(), 16, 16)[1] > 200);
+            device->destroy_mesh(mesh.value());
+            device->destroy_texture(target.value());
+        }
+    }
+}

@@ -11,7 +11,44 @@
 #include <span>
 #include <string>
 
-namespace slash::render::detail {
+namespace slash::render {
+
+namespace {
+
+constexpr std::array<std::string_view, 8> kDepthCompareNames{
+    "never", "less", "less_equal", "equal", "greater_equal", "greater", "not_equal", "always"};
+
+constexpr std::array<std::string_view, 3> kMeshPassQueueNames{"opaque", "transparent", "all"};
+
+}
+
+std::string_view depth_compare_name(DepthCompare compare) {
+    return kDepthCompareNames.at(static_cast<std::size_t>(compare));
+}
+
+std::optional<DepthCompare> parse_depth_compare(std::string_view name) {
+    for (std::size_t i = 0; i < kDepthCompareNames.size(); ++i) {
+        if (kDepthCompareNames.at(i) == name) {
+            return static_cast<DepthCompare>(i);
+        }
+    }
+    return std::nullopt;
+}
+
+std::string_view mesh_pass_queue_name(MeshPassQueue queue) {
+    return kMeshPassQueueNames.at(static_cast<std::size_t>(queue));
+}
+
+std::optional<MeshPassQueue> parse_mesh_pass_queue(std::string_view name) {
+    for (std::size_t i = 0; i < kMeshPassQueueNames.size(); ++i) {
+        if (kMeshPassQueueNames.at(i) == name) {
+            return static_cast<MeshPassQueue>(i);
+        }
+    }
+    return std::nullopt;
+}
+
+namespace detail {
 
 namespace {
 
@@ -44,7 +81,37 @@ OutputExtent output_extent(const Scene3D& scene, const CompositorEffect3D& effec
 
 bool uses_effects(const Scene3D& scene) {
     return scene.method == RenderMethod::ForwardPlus && !scene.capture && !scene.path_trace &&
-           !scene.effects.empty();
+           (!scene.effects.empty() || !scene.mesh_passes.empty());
+}
+
+std::vector<EffectStep> ordered_effect_steps(const Scene3D& scene) {
+    std::vector<EffectStep> steps;
+    steps.reserve(scene.mesh_passes.size() + scene.effects.size());
+    for (std::size_t i = 0; i < scene.mesh_passes.size(); ++i) {
+        steps.push_back({.kind = EffectStep::Kind::MeshPass,
+                         .callback = scene.mesh_passes[i].callback,
+                         .order = scene.mesh_passes[i].order,
+                         .index = i});
+    }
+    for (std::size_t i = 0; i < scene.effects.size(); ++i) {
+        steps.push_back({.kind = EffectStep::Kind::ScreenEffect,
+                         .callback = scene.effects[i].callback,
+                         .order = scene.effects[i].order,
+                         .index = i});
+    }
+    std::ranges::stable_sort(steps, [](const EffectStep& a, const EffectStep& b) {
+        if (a.callback != b.callback) {
+            return static_cast<std::uint8_t>(a.callback) < static_cast<std::uint8_t>(b.callback);
+        }
+        if (a.order != b.order) {
+            return a.order < b.order;
+        }
+        if (a.kind != b.kind) {
+            return a.kind == EffectStep::Kind::MeshPass;
+        }
+        return a.index < b.index;
+    });
+    return steps;
 }
 
 std::vector<const CompositorEffect3D*> effects_at(const Scene3D& scene, EffectCallback point) {
@@ -60,6 +127,17 @@ std::vector<const CompositorEffect3D*> effects_at(const Scene3D& scene, EffectCa
     return out;
 }
 
+bool has_effect_step(const Scene3D& scene, EffectCallback point) {
+    if (!uses_effects(scene)) {
+        return false;
+    }
+    return std::ranges::any_of(
+               scene.effects,
+               [point](const CompositorEffect3D& effect) { return effect.callback == point; }) ||
+           std::ranges::any_of(scene.mesh_passes,
+                               [point](const MeshPass3D& pass) { return pass.callback == point; });
+}
+
 bool effect_point_has_depth(EffectCallback point) {
     return point != EffectCallback::PostUpscale && point != EffectCallback::PostTonemap;
 }
@@ -69,6 +147,60 @@ bool effects_need_normals(const Scene3D& scene) {
            std::ranges::any_of(scene.effects, [](const CompositorEffect3D& effect) {
                return effect.normal_roughness && effect_point_has_depth(effect.callback);
            });
+}
+
+MeshPassClusterProtection mesh_pass_cluster_protection(const Scene3D& scene, std::uint32_t layers,
+                                                       Transparency transparency) {
+    MeshPassClusterProtection out;
+    if (!uses_effects(scene)) {
+        return out;
+    }
+    const bool source_blended = transparency == Transparency::Alpha;
+    for (const MeshPass3D& mp : scene.mesh_passes) {
+        if ((layers & mp.layer_mask) == 0) {
+            continue;
+        }
+        if ((mp.queue == MeshPassQueue::Opaque && source_blended) ||
+            (mp.queue == MeshPassQueue::Transparent && !source_blended)) {
+            continue;
+        }
+        if (mp.callback == EffectCallback::PreOpaque || !mp.depth_test ||
+            (mp.depth_compare != DepthCompare::Less &&
+             mp.depth_compare != DepthCompare::LessEqual &&
+             mp.depth_compare != DepthCompare::Never)) {
+            out.block_hzb = true;
+        }
+        if (mp.override_cull.has_value()) {
+            if (*mp.override_cull != CullMode::Back) {
+                out.keep_all_faces = true;
+            }
+        } else if (mp.override_material.has_value() &&
+                   mp.override_material->cull != CullMode::Back) {
+            out.keep_all_faces = true;
+        }
+        if (mp.override_material.has_value() && mp.override_material->shader != ShaderId::None) {
+            out.keep_all_clusters = true;
+        }
+    }
+    return out;
+}
+
+bool draw_in_mesh_pass(const Scene3D& scene, std::uint32_t layers, Transparency transparency) {
+    if (!uses_effects(scene)) {
+        return false;
+    }
+    const bool source_blended = transparency == Transparency::Alpha;
+    for (const MeshPass3D& mp : scene.mesh_passes) {
+        if ((layers & mp.layer_mask) == 0) {
+            continue;
+        }
+        if ((mp.queue == MeshPassQueue::Opaque && source_blended) ||
+            (mp.queue == MeshPassQueue::Transparent && !source_blended)) {
+            continue;
+        }
+        return true;
+    }
+    return false;
 }
 
 std::array<std::uint32_t, 2> compositor_texture_size(const CompositorTextureDesc& desc,
@@ -183,11 +315,18 @@ std::array<float, 4> sample_compositor_buffer(std::span<const std::array<float, 
 
 Result<void> check_effects(const Scene3D& scene,
                            const std::function<std::uint8_t(ShaderId)>& shader_outputs,
-                           const std::function<bool(TextureId)>& has_texture) {
+                           const std::function<bool(TextureId)>& has_texture,
+                           const std::function<bool(ShaderId)>& is_spatial_shader,
+                           TextureId frame_target) {
     if (scene.effects.size() > kMaxCompositorEffects) {
         return make_error(ErrorCode::InvalidArgument,
                           "a scene takes up to " + std::to_string(kMaxCompositorEffects) +
                               " compositor effects, not " + std::to_string(scene.effects.size()));
+    }
+    if (scene.mesh_passes.size() > kMaxMeshPasses) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a scene takes up to " + std::to_string(kMaxMeshPasses) +
+                              " mesh passes, not " + std::to_string(scene.mesh_passes.size()));
     }
     if (scene.effect_textures.size() > kMaxCompositorTextures) {
         return make_error(ErrorCode::InvalidArgument,
@@ -297,43 +436,94 @@ Result<void> check_effects(const Scene3D& scene,
             }
         }
     }
+    for (std::size_t i = 0; i < scene.mesh_passes.size(); ++i) {
+        const MeshPass3D& pass = scene.mesh_passes[i];
+        const std::string label = "mesh pass " + std::to_string(i);
+        if (!effect_point_has_depth(pass.callback)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              label + " requires a depth-bearing callback point");
+        }
+        if (pass.layer_mask == 0 || (pass.layer_mask & ~kRenderLayers) != 0) {
+            return make_error(ErrorCode::InvalidArgument,
+                              label + " layer_mask must be in 1.." + std::to_string(kRenderLayers));
+        }
+        if (pass.output != kCompositorOutputScreen) {
+            if (pass.output < 0 ||
+                static_cast<std::size_t>(pass.output) >= scene.effect_textures.size()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  label + " output names an invalid target " +
+                                      std::to_string(pass.output));
+            }
+            const CompositorTextureDesc& desc =
+                scene.effect_textures.at(static_cast<std::size_t>(pass.output));
+            if (desc.size_space != CompositorSizeSpace::Scene) {
+                return make_error(ErrorCode::InvalidArgument, label + " output \"" + desc.name +
+                                                                  "\" must use scene size_space");
+            }
+            if ((pass.depth_test || pass.depth_write) &&
+                (desc.width != 0 || desc.height != 0 ||
+                 std::abs(desc.scale - 1.0F) > kCompositorScaleEpsilon)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  label + " output \"" + desc.name +
+                                      "\" must match full scene resolution when depth_test or "
+                                      "depth_write is enabled");
+            }
+        }
+        if (!std::isfinite(pass.clear_color.r) || !std::isfinite(pass.clear_color.g) ||
+            !std::isfinite(pass.clear_color.b) || !std::isfinite(pass.clear_color.a)) {
+            return make_error(ErrorCode::InvalidArgument, label + "'s clear_color must be finite");
+        }
+        if (pass.override_material.has_value()) {
+            if (auto checked =
+                    check_material_3d(*pass.override_material, frame_target, has_texture);
+                !checked) {
+                return checked;
+            }
+            if (pass.override_material->shader != ShaderId::None &&
+                (!is_spatial_shader || !is_spatial_shader(pass.override_material->shader))) {
+                return not_spatial_shader(pass.override_material->shader);
+            }
+        }
+    }
     std::vector<bool> written(scene.effect_textures.size(), false);
-    for (std::size_t cb = 0; cb < kEffectCallbacks; ++cb) {
-        const auto point = static_cast<EffectCallback>(cb);
-        for (std::size_t i = 0; i < scene.effects.size(); ++i) {
-            const CompositorEffect3D& effect = scene.effects[i];
-            if (effect.callback != point) {
+    for (const EffectStep& step : ordered_effect_steps(scene)) {
+        if (step.kind == EffectStep::Kind::MeshPass) {
+            const std::int32_t target = scene.mesh_passes[step.index].output;
+            if (target >= 0) {
+                written[static_cast<std::size_t>(target)] = true;
+            }
+            continue;
+        }
+        const std::size_t i = step.index;
+        const CompositorEffect3D& effect = scene.effects[i];
+        for (const std::int32_t named : effect.named_textures) {
+            if (named < 0) {
                 continue;
             }
-            for (const std::int32_t named : effect.named_textures) {
-                if (named < 0) {
-                    continue;
-                }
-                const auto index = static_cast<std::size_t>(named);
-                const CompositorTextureDesc& desc = scene.effect_textures[index];
-                if (desc.history) {
-                    continue;
-                }
-                for (std::uint32_t o = 0; o < effect.output_count; ++o) {
-                    if (effect.outputs.at(o) == named) {
-                        return make_error(ErrorCode::InvalidArgument,
-                                          "compositor effect " + std::to_string(i) +
-                                              " reads and writes non-history texture \"" +
-                                              desc.name + "\"");
-                    }
-                }
-                if (!written[index]) {
-                    return make_error(ErrorCode::InvalidArgument,
-                                      "compositor effect " + std::to_string(i) +
-                                          " reads non-history texture \"" + desc.name +
-                                          "\" before any effect writes it");
-                }
+            const auto index = static_cast<std::size_t>(named);
+            const CompositorTextureDesc& desc = scene.effect_textures[index];
+            if (desc.history) {
+                continue;
             }
             for (std::uint32_t o = 0; o < effect.output_count; ++o) {
-                const std::int32_t target = effect.outputs.at(o);
-                if (target >= 0) {
-                    written[static_cast<std::size_t>(target)] = true;
+                if (effect.outputs.at(o) == named) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "compositor effect " + std::to_string(i) +
+                                          " reads and writes non-history texture \"" + desc.name +
+                                          "\"");
                 }
+            }
+            if (!written[index]) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "compositor effect " + std::to_string(i) +
+                                      " reads non-history texture \"" + desc.name +
+                                      "\" before any effect writes it");
+            }
+        }
+        for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+            const std::int32_t target = effect.outputs.at(o);
+            if (target >= 0) {
+                written[static_cast<std::size_t>(target)] = true;
             }
         }
     }
@@ -456,4 +646,5 @@ void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
     }
 }
 
+}
 }
