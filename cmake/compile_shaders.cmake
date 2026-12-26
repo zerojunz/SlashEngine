@@ -84,7 +84,7 @@ if(NOT EXISTS "${GLSLANG}" OR NOT EXISTS "${SPIRV_CROSS}")
     message(FATAL_ERROR "compiling shaders needs glslangValidator and spirv-cross: install "
                         "glslang-tools and spirv-cross (apt) or glslang and spirv-cross (brew)")
 endif()
-if(NOT EXISTS "${TINT}")
+if(NOT GLSL_ONLY AND NOT EXISTS "${TINT}")
     message(FATAL_ERROR "compiling shaders needs Tint's tint tool for WGSL: build Dawn's "
                         "(github.com/google/dawn) with TINT_BUILD_CMD_TOOLS and pass "
                         "-DSLASH_TINT=<path to tint> to CMake")
@@ -207,8 +207,12 @@ foreach(stage IN LISTS stages)
         set(glsl_spirv "${WORKDIR}/${base}.${stage}.glsl.spv")
         run(glslang "${GLSLANG}" -D -V -S ${stage} -e ${entry} --auto-sampled-textures
             -DSLASH_GLSL "${standalone}" -o "${glsl_spirv}")
+        set(glsl_base_instance "")
+        if(GLSL_ONLY)
+            set(glsl_base_instance --no-support-nonzero-baseinstance)
+        endif()
         run(spirv-cross "${SPIRV_CROSS}" --es --version 300 --stage ${stage} --entry ${entry}
-            ${renames} ${fixup} "${glsl_spirv}" --output "${glsl}")
+            ${glsl_base_instance} ${renames} ${fixup} "${glsl_spirv}" --output "${glsl}")
     endif()
     set(glsl_code "")
     if(NOT STORAGE_BUFFERS AND NOT NO_GLSL)

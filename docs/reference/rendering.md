@@ -218,7 +218,22 @@ take the surface as alpha (`traced_surface`). A change to one goes in both;
 fades a hair card. The OpenGL devices draw other meshes and shadows with `mesh_plain.hlsl` and
 `shadow_plain.hlsl` (GLSL only, `NO_ALPHA_HASH`), linking the hashed programs at the first draw
 that uses alpha hash (`alpha_hashed` in `src/gl_device.cpp`), since Apple's software OpenGL
-renderer takes minutes compiling the mesh shader with it.
+renderer takes minutes compiling the mesh shader with it. For contiguous compatible runs of two
+or more non-custom draws (up to 64 instances per 14,336-byte `std140` uniform block, reusing
+`Instance` binding slot 5), `src/gl_device.cpp` submits indexed instanced draws via
+`glDrawElementsInstanced` using GL-only vertex variants (`mesh_plain_gl_instanced.hlsl`,
+`mesh_gl_instanced.hlsl`, `shadow_plain_gl_instanced.hlsl`, `shadow_gl_instanced.hlsl`, generated
+with `--no-support-nonzero-baseinstance` and no Tint requirement for `GLSL_ONLY`), planning runs in
+`src/gl_instancing.hpp` without reordering across barriers, transparent draws, or callbacks. Each
+run packs only `count * 224` bytes aligned to `GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT` with a single
+trailing tail resize so short runs bind the full declared block without per-batch padding. Normal
+camera passes, compositor-split camera phases, layer-filtered `mesh_passes` (including overrides),
+and shadow passes (using each light's caster set and effective `shadow_cull`) share the path;
+singletons, custom spatial shaders, and lazy instanced link failures stay on the scalar path, and
+`Stats::draws` / `Stats::triangles` retain their logical meanings. On live OpenGL 4.1 tests
+(`tests/test_gl_instancing.cpp`), 6 ordinary draws collapse to 1 instanced draw, an 8-instance
+MultiMesh to 1, 4 mixed-LOD draws (2 per LOD) to 2, 67 identical draws to 2 (`[64, 3]` split), and
+4 layer-filtered `mesh_pass` override draws to 1.
 
 Subsurface scattering is a screen-space blur in the clustered renderer
 (`Material3D::subsurface`, from `Surface3D`'s `subsurface_*` fields; project.json's

@@ -162,6 +162,9 @@ constexpr WGPUTextureFormat kDepthFormat = WGPUTextureFormat_Depth32Float;
 constexpr WGPUTextureFormat kNormalFormat = WGPUTextureFormat_RGBA8Unorm;
 constexpr WGPUTextureFormat kVelocityFormat = WGPUTextureFormat_RG16Float;
 constexpr WGPUTextureFormat kVisBufferFormat = WGPUTextureFormat_RG32Uint;
+#ifdef SLASH_RENDER_TEST_HOOKS
+thread_local bool force_async_visibility = false;
+#endif
 constexpr std::uint32_t kMaxShadowAtlas = 8192;
 constexpr WGPUBufferUsage kMeshVertexUsage =
     WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Storage;
@@ -538,6 +541,11 @@ public:
     WebGpuDevice& operator=(WebGpuDevice&&) = delete;
 
     ~WebGpuDevice() override {
+        if (can_wait_) {
+            while (!pending_cluster_feedback_.empty()) {
+                harvest_oldest_cluster_feedback();
+            }
+        }
         if (frame_texture_ != nullptr) {
             wgpuTextureViewRelease(frame_view_);
             wgpuTextureRelease(frame_texture_);
@@ -962,12 +970,11 @@ public:
         }
         if (can_wait_) {
             for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
-                WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-                callback.mode = WGPUCallbackMode_AllowSpontaneous;
-                callback.callback = [](WGPUPopErrorScopeStatus /*status*/, WGPUErrorType /*type*/,
-                                       WGPUStringView /*text*/, void* /*userdata1*/,
-                                       void* /*userdata2*/) {};
-                wgpuDevicePopErrorScope(device_, callback);
+                const ScopeResult popped = pop_error_scope_sync();
+                if (popped.type != WGPUErrorType_NoError) {
+                    log::warn("WebGPU reported an error during teardown",
+                              {{"error", popped.message}});
+                }
             }
         }
         wgpuQueueRelease(queue_);
@@ -5047,32 +5054,44 @@ private:
         }
     }
 
+    struct ScopeResult {
+        WGPUErrorType type = WGPUErrorType_Unknown;
+        std::string message;
+    };
+
+    ScopeResult pop_error_scope_sync() {
+        auto result = std::make_shared<ScopeResult>();
+        WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+        callback.mode = WGPUCallbackMode_WaitAnyOnly;
+        callback.userdata1 = new std::shared_ptr<ScopeResult>(result);
+        callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                               WGPUStringView text, void* userdata, void* /*unused*/) {
+            const std::unique_ptr<std::shared_ptr<ScopeResult>> holder(
+                static_cast<std::shared_ptr<ScopeResult>*>(userdata));
+            auto& out = **holder;
+            out.type = status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
+            out.message = view_string(text);
+        };
+        WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
+        wait.future = wgpuDevicePopErrorScope(device_, callback);
+        if (wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX) != WGPUWaitStatus_Success) {
+            return {.type = WGPUErrorType_Unknown,
+                    .message = "waiting for WebGPU error scope failed"};
+        }
+        return std::move(*result);
+    }
+
     Result<void> scoped_errors() {
         std::string message;
         for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
-            struct Popped {
-                WGPUErrorType type = WGPUErrorType_Unknown;
-                std::string message;
-            } popped;
-            WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-            callback.mode = WGPUCallbackMode_WaitAnyOnly;
-            callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
-                                   WGPUStringView text, void* userdata, void* /*unused*/) {
-                auto* out = static_cast<Popped*>(userdata);
-                out->type =
-                    status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
-                out->message = view_string(text);
-            };
-            callback.userdata1 = &popped;
-            WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
-            wait.future = wgpuDevicePopErrorScope(device_, callback);
-            if (wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX) != WGPUWaitStatus_Success) {
-                popped.message = "waiting for the device's errors failed";
-            } else if (popped.type == WGPUErrorType_NoError) {
+            const ScopeResult popped = pop_error_scope_sync();
+            if (popped.type == WGPUErrorType_NoError) {
                 continue;
             }
-            log::error("WebGPU reported an error", {{"error", popped.message}});
-            message += (message.empty() ? "" : "; ") + popped.message;
+            const std::string text =
+                popped.message.empty() ? "unknown WebGPU error" : popped.message;
+            log::error("WebGPU reported an error", {{"error", text}});
+            message += (message.empty() ? "" : "; ") + text;
         }
         push_error_scopes();
         if (auto reported = reported_errors(); !reported) {
@@ -5129,36 +5148,13 @@ private:
         wgpuDevicePushErrorScope(device_, WGPUErrorFilter_Validation);
         wgpuDevicePushErrorScope(device_, WGPUErrorFilter_OutOfMemory);
         WGPUBuffer buffer = create_buffer(usage, size);
-        const auto pop_one = [&]() {
-            struct Popped {
-                WGPUErrorType type = WGPUErrorType_Unknown;
-                std::string message;
-            } popped;
-            WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-            callback.mode = WGPUCallbackMode_WaitAnyOnly;
-            callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
-                                   WGPUStringView text, void* userdata, void* /*unused*/) {
-                auto* out = static_cast<Popped*>(userdata);
-                out->type =
-                    status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
-                out->message = view_string(text);
-            };
-            callback.userdata1 = &popped;
-            WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
-            wait.future = wgpuDevicePopErrorScope(device_, callback);
-            if (wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX) != WGPUWaitStatus_Success) {
-                return std::pair{false, std::string("waiting for WebGPU buffer validation failed")};
-            }
-            if (popped.type != WGPUErrorType_NoError) {
-                return std::pair{false, popped.message};
-            }
-            return std::pair{true, std::string{}};
-        };
-        const auto oom = pop_one();
-        const auto validation = pop_one();
-        if (buffer == nullptr || !oom.first || !validation.first) {
+        const ScopeResult oom = pop_error_scope_sync();
+        const ScopeResult validation = pop_error_scope_sync();
+        if (buffer == nullptr || oom.type != WGPUErrorType_NoError ||
+            validation.type != WGPUErrorType_NoError) {
             destroy_raw_buffer(buffer);
-            std::string msg = validation.first ? oom.second : validation.second;
+            std::string msg =
+                validation.type == WGPUErrorType_NoError ? oom.message : validation.message;
             if (msg.empty()) {
                 msg = std::string("allocating ") + std::string(label) + " failed";
             }
@@ -5205,28 +5201,31 @@ private:
             bool done = false;
             WGPUMapAsyncStatus status = WGPUMapAsyncStatus_Error;
             std::string message;
-        } mapping;
+        };
+        auto mapping = std::make_shared<Mapping>();
         WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
         callback.mode = WGPUCallbackMode_WaitAnyOnly;
         callback.callback = [](WGPUMapAsyncStatus status, WGPUStringView message, void* userdata,
                                void* /*unused*/) {
-            auto* result = static_cast<Mapping*>(userdata);
-            result->done = true;
-            result->status = status;
-            result->message = view_string(message);
+            const std::unique_ptr<std::shared_ptr<Mapping>> holder(
+                static_cast<std::shared_ptr<Mapping>*>(userdata));
+            auto& result = **holder;
+            result.done = true;
+            result.status = status;
+            result.message = view_string(message);
         };
-        callback.userdata1 = &mapping;
+        callback.userdata1 = new std::shared_ptr<Mapping>(mapping);
         WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
         wait.future = wgpuBufferMapAsync(buffer, WGPUMapMode_Read, 0, out.size(), callback);
         const WGPUWaitStatus waited = wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX);
         if (auto errors = scoped_errors(); !errors) {
             return errors;
         }
-        if (waited != WGPUWaitStatus_Success || !mapping.done ||
-            mapping.status != WGPUMapAsyncStatus_Success) {
+        if (waited != WGPUWaitStatus_Success || !mapping->done ||
+            mapping->status != WGPUMapAsyncStatus_Success) {
             return make_error(ErrorCode::PlatformFailure,
                               "waiting for the GPU failed" +
-                                  (mapping.message.empty() ? "" : ": " + mapping.message));
+                                  (mapping->message.empty() ? "" : ": " + mapping->message));
         }
         const WGPUStatus read = wgpuBufferReadMappedRange(buffer, 0, out.data(), out.size());
         wgpuBufferUnmap(buffer);
@@ -5842,10 +5841,13 @@ private:
         pipeline_layouts_.at(kCopyLayout) = pipeline_layout({copy_textures_layout_});
     }
 
-    WGPUShaderModule create_module(std::string_view wgsl) {
+    WGPUShaderModule create_module(std::string_view wgsl, std::string_view label = {}) {
         WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
         source.code = text_view(wgsl);
         WGPUShaderModuleDescriptor info = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+        if (!label.empty()) {
+            info.label = text_view(label);
+        }
         info.nextInChain = &source.chain;
         return wgpuDeviceCreateShaderModule(device_, &info);
     }
@@ -10473,24 +10475,8 @@ private:
             info.compute.entryPoint = text_view("cs_main");
             created = wgpuDeviceCreateComputePipeline(device_, &info);
         }
-        struct Popped {
-            WGPUErrorType type = WGPUErrorType_Unknown;
-            std::string message;
-        } popped;
-        WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-        callback.mode = WGPUCallbackMode_WaitAnyOnly;
-        callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
-                               WGPUStringView text, void* userdata, void* /*unused*/) {
-            auto* out = static_cast<Popped*>(userdata);
-            out->type = status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
-            out->message = view_string(text);
-        };
-        callback.userdata1 = &popped;
-        WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
-        wait.future = wgpuDevicePopErrorScope(device_, callback);
-        const WGPUWaitStatus waited = wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX);
-        if (mod != nullptr && created != nullptr && waited == WGPUWaitStatus_Success &&
-            popped.type == WGPUErrorType_NoError) {
+        const ScopeResult popped = pop_error_scope_sync();
+        if (mod != nullptr && created != nullptr && popped.type == WGPUErrorType_NoError) {
             pipeline = created;
             wgpuShaderModuleRelease(mod);
         } else {
@@ -11131,12 +11117,6 @@ private:
         std::size_t index = 0;
     };
 
-    void push_vis_error_scopes() {
-        for (const WGPUErrorFilter filter : kErrorFilters) {
-            wgpuDevicePushErrorScope(device_, filter);
-        }
-    }
-
     void pop_vis_error_scopes_noop(std::size_t count = kErrorFilters.size()) {
         for (std::size_t i = 0; i < count; ++i) {
             WGPUPopErrorScopeCallbackInfo noop = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
@@ -11151,29 +11131,8 @@ private:
         bool ok = true;
         std::string message;
         for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
-            struct Popped {
-                WGPUErrorType type = WGPUErrorType_Unknown;
-                std::string message;
-            } popped;
-            WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-            callback.mode = WGPUCallbackMode_WaitAnyOnly;
-            callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
-                                   WGPUStringView text, void* userdata, void* /*unused*/) {
-                auto* out = static_cast<Popped*>(userdata);
-                out->type =
-                    status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
-                out->message = view_string(text);
-            };
-            callback.userdata1 = &popped;
-            WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
-            wait.future = wgpuDevicePopErrorScope(device_, callback);
-            const WGPUWaitStatus waited = wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX);
-            if (waited != WGPUWaitStatus_Success) {
-                ok = false;
-                if (message.empty()) {
-                    message = "waiting for " + std::string(label) + " error scope failed";
-                }
-            } else if (popped.type != WGPUErrorType_NoError) {
+            const ScopeResult popped = pop_error_scope_sync();
+            if (popped.type != WGPUErrorType_NoError) {
                 ok = false;
                 const std::string text =
                     popped.message.empty() ? std::string(label) + " failed" : popped.message;
@@ -11529,8 +11488,8 @@ private:
         if (slot != nullptr) {
             return slot;
         }
-        push_vis_error_scopes();
-        WGPUShaderModule mod = create_module(wgsl);
+        push_error_scopes();
+        WGPUShaderModule mod = create_module(wgsl, label);
         const VisErrorResult checked = pop_vis_error_scopes_sync(label);
         if (mod == nullptr || !checked.ok) {
             if (mod != nullptr) {
@@ -11544,12 +11503,20 @@ private:
         return slot;
     }
 
+    [[nodiscard]] bool wait_for_visibility() const {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        return can_wait_ && !force_async_visibility;
+#else
+        return can_wait_;
+#endif
+    }
+
     VisSetupState ensure_vis_buffer(std::uint32_t width, std::uint32_t height) {
         if (vis_buffer_.texture != nullptr && vis_buffer_.view != nullptr &&
             vis_buffer_width_ == width && vis_buffer_height_ == height) {
             return VisSetupState::Ready;
         }
-        if (!can_wait_ && pending_vis_buffer_) {
+        if (!wait_for_visibility() && pending_vis_buffer_) {
             if (!pending_vis_buffer_->cancelled && !pending_vis_buffer_->failed &&
                 pending_vis_buffer_->width == width && pending_vis_buffer_->height == height) {
                 return VisSetupState::Pending;
@@ -11561,13 +11528,13 @@ private:
         info.size = {.width = width, .height = height, .depthOrArrayLayers = 1};
         info.format = kVisBufferFormat;
         info.mipLevelCount = 1;
-        if (!can_wait_) {
+        if (!wait_for_visibility()) {
             auto req = std::make_shared<AsyncVisBuffer>();
             req->owner = this;
             req->width = width;
             req->height = height;
             req->check_inline = true;
-            push_vis_error_scopes();
+            push_error_scopes();
             req->texture = wgpuDeviceCreateTexture(device_, &info);
             req->view =
                 req->texture != nullptr ? wgpuTextureCreateView(req->texture, nullptr) : nullptr;
@@ -11603,7 +11570,7 @@ private:
             pending_vis_buffer_ = req;
             return VisSetupState::Pending;
         }
-        push_vis_error_scopes();
+        push_error_scopes();
         WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
         WGPUTextureView view =
             texture != nullptr ? wgpuTextureCreateView(texture, nullptr) : nullptr;
@@ -11637,9 +11604,10 @@ private:
         req->pipeline_count = is_write ? 3 : 1;
         req->stage = std::string(label);
         req->check_inline = true;
-        push_vis_error_scopes();
-        req->vs = create_module(vs_wgsl);
-        req->fs = req->vs != nullptr ? create_module(fs_wgsl) : nullptr;
+        push_error_scopes();
+        req->vs =
+            create_module(vs_wgsl, is_write ? "visibility write vertex" : "visibility vertex");
+        req->fs = req->vs != nullptr ? create_module(fs_wgsl, label) : nullptr;
         if (req->vs == nullptr || req->fs == nullptr) {
             pop_vis_error_scopes_noop();
             release_async_vis_pipeline_handles(*req);
@@ -11677,6 +11645,7 @@ private:
         req->pipelines_remaining = static_cast<int>(req->pipeline_count);
         for (std::size_t idx = 0; idx < req->pipeline_count; ++idx) {
             WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+            info.label = text_view(label);
             info.layout = layout;
             info.vertex.module = req->vs;
             info.vertex.entryPoint = text_view("vs_main");
@@ -11726,7 +11695,7 @@ private:
         }
         WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
         color.format = kVisBufferFormat;
-        if (!can_wait_) {
+        if (!wait_for_visibility()) {
             return start_vis_pipeline_async(
                 VisPipelineKind::Write, WGPUTextureFormat_Undefined,
                 pipeline_layouts_.at(kVisWriteLayout), shaders::kVisWriteVertexWgsl,
@@ -11752,10 +11721,11 @@ private:
         depth.depthWriteEnabled = WGPUOptionalBool_True;
         depth.depthCompare = WGPUCompareFunction_Greater;
         std::array<WGPURenderPipeline, 3> made{};
-        push_vis_error_scopes();
+        push_error_scopes();
         bool all_non_null = true;
         for (const CullMode cull : {CullMode::Back, CullMode::Front, CullMode::Disabled}) {
             WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+            info.label = text_view("visibility write pipeline");
             info.layout = pipeline_layouts_.at(kVisWriteLayout);
             info.vertex.module = vs;
             info.vertex.entryPoint = text_view("vs_main");
@@ -11805,13 +11775,14 @@ private:
         fragment.targetCount = colors.size();
         fragment.targets = colors.data();
         WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        info.label = text_view(label);
         info.layout = layout;
         info.vertex.module = vs;
         info.vertex.entryPoint = text_view("vs_main");
         info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
         info.primitive.cullMode = WGPUCullMode_None;
         info.fragment = &fragment;
-        push_vis_error_scopes();
+        push_error_scopes();
         WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
         const VisErrorResult checked = pop_vis_error_scopes_sync(label);
         if (pipeline == nullptr || !checked.ok) {
@@ -11850,7 +11821,7 @@ private:
                                            : joined(shaders::kVisResolveFragmentWgsl);
         const char* label =
             motion ? "visibility resolve motion pipeline" : "visibility resolve pipeline";
-        if (!can_wait_) {
+        if (!wait_for_visibility()) {
             return start_vis_pipeline_async(
                 motion ? VisPipelineKind::ResolveMotion : VisPipelineKind::Resolve,
                 WGPUTextureFormat_Undefined, pipeline_layouts_.at(kVisResolveLayout),
@@ -11874,7 +11845,7 @@ private:
         WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
         color.format = format;
         const std::string fs_wgsl = joined(shaders::kVisMaterialFragmentWgsl);
-        if (!can_wait_) {
+        if (!wait_for_visibility()) {
             return start_vis_pipeline_async(VisPipelineKind::Material, format,
                                             pipeline_layouts_.at(kVisMaterialLayout),
                                             joined(shaders::kVisResolveVertexWgsl), fs_wgsl,
@@ -11898,7 +11869,7 @@ private:
         WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
         color.format = kMeshBlendSlotFormat;
         const std::string fs_wgsl = joined(shaders::kVisMeshBlendFragmentWgsl);
-        if (!can_wait_) {
+        if (!wait_for_visibility()) {
             return start_vis_pipeline_async(VisPipelineKind::MeshBlend, WGPUTextureFormat_Undefined,
                                             pipeline_layouts_.at(kVisMeshBlendLayout),
                                             joined(shaders::kVisResolveVertexWgsl), fs_wgsl,
@@ -15739,6 +15710,12 @@ private:
 };
 
 }
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+void set_webgpu_async_visibility_for_test(bool forced) noexcept {
+    force_async_visibility = forced;
+}
+#endif
 
 bool webgpu_available() {
     return slash_webgpu_ready() != 0;
