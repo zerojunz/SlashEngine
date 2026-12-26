@@ -476,9 +476,10 @@ public:
     slash::Result<slash::render::MeshId>
     create_mesh(std::span<const slash::render::Vertex3D> vertices,
                 std::span<const std::uint32_t> indices,
-                std::span<const std::span<const std::uint32_t>> lods) override {
+                std::span<const std::span<const std::uint32_t>> lods,
+                std::span<const float> lod_distances) override {
         ++meshes_made;
-        return inner_->create_mesh(vertices, indices, lods);
+        return inner_->create_mesh(vertices, indices, lods, lod_distances);
     }
     slash::Result<void> update_mesh(slash::render::MeshId mesh,
                                     std::span<const slash::render::Vertex3D> vertices) override {
@@ -501,8 +502,9 @@ public:
                                   const slash::render::Material3D& material, std::uint32_t layers,
                                   slash::render::ShadowCasting shadows,
                                   const std::optional<slash::render::Mat4>& previous,
-                                  std::uint32_t lod) override {
-        return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+                                  std::uint32_t lod, float lod_bias) override {
+        return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod,
+                                 lod_bias);
     }
     slash::Result<void> end_frame() override { return inner_->end_frame(); }
     slash::Result<slash::render::Image> read_texture(Id texture) override {
@@ -3501,8 +3503,9 @@ TEST_CASE("failed main-view index update preserves cached GPU view for probe ret
         [[nodiscard]] slash::Result<render::MeshId>
         create_mesh(std::span<const render::Vertex3D> vertices,
                     std::span<const std::uint32_t> indices,
-                    std::span<const std::span<const std::uint32_t>> lods = {}) override {
-            auto created = inner_.create_mesh(vertices, indices, lods);
+                    std::span<const std::span<const std::uint32_t>> lods = {},
+                    std::span<const float> lod_distances = {}) override {
+            auto created = inner_.create_mesh(vertices, indices, lods, lod_distances);
             if (created) {
                 mesh_triangles_[created.value()] = indices.size() / 3U;
             }
@@ -3564,13 +3567,14 @@ TEST_CASE("failed main-view index update preserves cached GPU view for probe ret
         draw_mesh(render::MeshId mesh, const render::Mat4& transform,
                   const render::Material3D& material, std::uint32_t layers = 1,
                   render::ShadowCasting shadows = render::ShadowCasting::On,
-                  const std::optional<render::Mat4>& previous = std::nullopt,
-                  std::uint32_t lod = 0) override {
+                  const std::optional<render::Mat4>& previous = std::nullopt, std::uint32_t lod = 0,
+                  float lod_bias = 1.0F) override {
             if (in_probe_face0_) {
                 const auto it = mesh_triangles_.find(mesh);
                 probe_face0_triangles.push_back(it == mesh_triangles_.end() ? 0U : it->second);
             }
-            return inner_.draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+            return inner_.draw_mesh(mesh, transform, material, layers, shadows, previous, lod,
+                                    lod_bias);
         }
         [[nodiscard]] slash::Result<void> end_frame() override {
             in_probe_face0_ = false;
@@ -4290,11 +4294,12 @@ public:
     slash::Result<slash::render::MeshId>
     create_mesh(std::span<const slash::render::Vertex3D> vertices,
                 std::span<const std::uint32_t> indices,
-                std::span<const std::span<const std::uint32_t>> lods) override {
+                std::span<const std::span<const std::uint32_t>> lods,
+                std::span<const float> lod_distances) override {
         if (fail_creates) {
             return slash::make_error(slash::ErrorCode::InvalidArgument, "injected create failure");
         }
-        auto made = inner_.create_mesh(vertices, indices, lods);
+        auto made = inner_.create_mesh(vertices, indices, lods, lod_distances);
         if (made) {
             ++meshes_made;
             vertices_uploaded += vertices.size();
@@ -4374,7 +4379,7 @@ public:
                                   const slash::render::Material3D& material, std::uint32_t layers,
                                   slash::render::ShadowCasting shadows,
                                   const std::optional<slash::render::Mat4>& previous,
-                                  std::uint32_t lod) override {
+                                  std::uint32_t lod, float lod_bias) override {
         if (mesh == slash::render::MeshId::None) {
             saw_none_mesh_draw = true;
         } else if (destroyed_ids.contains(mesh)) {
@@ -4383,7 +4388,8 @@ public:
         if (shadows != slash::render::ShadowCasting::ShadowsOnly) {
             last_drawn_mesh = mesh;
         }
-        return inner_.draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+        return inner_.draw_mesh(mesh, transform, material, layers, shadows, previous, lod,
+                                lod_bias);
     }
     slash::Result<void> end_frame() override { return inner_.end_frame(); }
     slash::Result<slash::render::Image> read_texture(slash::render::TextureId texture) override {

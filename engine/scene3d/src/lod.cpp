@@ -221,16 +221,22 @@ void generate_lods(ModelSurface& surface, std::span<const world::Affine3D> bones
         }
         surface.lods.push_back({.distance = std::max(current_error * scale, kCmpEpsilon2),
                                 .indices = std::move(new_indices)});
+        if (surface.lods.size() >= render::kMaxMeshLods - 1U) {
+            break;
+        }
     }
     std::ranges::stable_sort(surface.lods, {}, &SurfaceLod::distance);
 }
 
 std::uint32_t pick_lod(std::span<const SurfaceLod> lods, float model_scale, float distance,
                        float threshold) {
+    if (!(threshold > 0.0F) || !std::isfinite(threshold) || !std::isfinite(distance) ||
+        !std::isfinite(model_scale) || model_scale < 0.0F) {
+        return 0;
+    }
     std::uint32_t current = 0;
     for (std::size_t i = 0; i < lods.size(); ++i) {
-        const float screen_size = lods[i].distance * model_scale / distance;
-        if (screen_size > threshold) {
+        if (lods[i].distance * model_scale > threshold * distance) {
             break;
         }
         current = static_cast<std::uint32_t>(i + 1);

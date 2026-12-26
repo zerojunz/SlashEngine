@@ -134,10 +134,21 @@ private:
 };
 
 std::vector<std::span<const std::uint32_t>> lod_spans(const std::vector<SurfaceLod>& lods) {
+    const std::size_t count = std::min<std::size_t>(lods.size(), render::kMaxMeshLods - 1U);
     std::vector<std::span<const std::uint32_t>> out;
-    out.reserve(lods.size());
-    for (const SurfaceLod& lod : lods) {
-        out.emplace_back(lod.indices);
+    out.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        out.emplace_back(lods[i].indices);
+    }
+    return out;
+}
+
+std::vector<float> lod_distances(const std::vector<SurfaceLod>& lods) {
+    const std::size_t count = std::min<std::size_t>(lods.size(), render::kMaxMeshLods - 1U);
+    std::vector<float> out;
+    out.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        out.push_back(lods[i].distance);
     }
     return out;
 }
@@ -2092,7 +2103,8 @@ const render::LightmapShading* Renderer::lit_surface(entt::entity entity, std::u
             generate_lods(unwrapped);
         }
         auto created =
-            fits ? device_->create_mesh(lit_vertices, lit_indices, lod_spans(unwrapped.lods))
+            fits ? device_->create_mesh(lit_vertices, lit_indices, lod_spans(unwrapped.lods),
+                                        lod_distances(unwrapped.lods))
                  : Result<render::MeshId>(
                        make_error(ErrorCode::InvalidArgument,
                                   "its lightmap's unwrap doesn't fit its mesh: bake it again"));
@@ -2177,7 +2189,7 @@ Result<render::MeshId> Renderer::kept_mesh(const std::string& key,
                                            const std::vector<SurfaceLod>& lods) {
     Shared& shared = shared_[key];
     if (shared.id == render::MeshId::None) {
-        auto made = device_->create_mesh(vertices, indices, lod_spans(lods));
+        auto made = device_->create_mesh(vertices, indices, lod_spans(lods), lod_distances(lods));
         if (!made) {
             shared_.erase(key);
             return made.error();
@@ -2389,8 +2401,8 @@ Result<render::MeshId> Renderer::skinned_mesh(const std::string& key, const Mode
         }
     }
     if (skinned.id == render::MeshId::None) {
-        auto made =
-            device_->create_mesh(skinned_vertices_, surface.indices, lod_spans(surface.lods));
+        auto made = device_->create_mesh(skinned_vertices_, surface.indices,
+                                         lod_spans(surface.lods), lod_distances(surface.lods));
         if (!made) {
             skinned_.erase(key);
             return made.error();
@@ -2451,8 +2463,8 @@ Result<render::MeshId> Renderer::skin_on_device(const std::string& key, Skinned&
                                                 const std::vector<world::Affine3D>& joints,
                                                 const std::vector<float>& shape_weights) {
     if (skinned.id == render::MeshId::None) {
-        auto made =
-            device_->create_mesh(surface.vertices, surface.indices, lod_spans(surface.lods));
+        auto made = device_->create_mesh(surface.vertices, surface.indices, lod_spans(surface.lods),
+                                         lod_distances(surface.lods));
         if (!made) {
             device_->destroy_skin(skinned.skin);
             skinned_.erase(key);
@@ -5483,6 +5495,7 @@ std::optional<Frame3D> Renderer::prepare(
     const bool active_path_traced = !ray_tracing_off && path_traced;
     const bool active_fsr2 = !scaling_off && fsr2.has_value();
     frame.scene.use_taa = taa_on;
+    frame.scene.mesh_lod_threshold = active_path_traced ? 0.0F : mesh_lod_threshold;
     frame.scene.frame_generation = !scaling_off && frame_generation_;
     frame.scene.frame_generator = scaling_off ? std::string{} : frame_generator_;
     frame.scene.ray_tracing = active_ray_tracing;
@@ -5826,8 +5839,9 @@ std::optional<Frame3D> Renderer::prepare(
     cull_occluded(world, tree, view, lens, width, height, occlusion);
     const bool cull_clusters =
         cluster_culling_ && allow_gpu_clusters && lens.projection != "orthogonal";
-    pick_lods(camera_global.origin, view.projection, lens.projection == "orthogonal", width,
-              mesh_lod_threshold, true, cull_clusters ? &view : nullptr, allow_gpu_clusters);
+    pick_lods(camera_global.origin, frame.scene.camera, view.projection, width,
+              frame.scene.mesh_lod_threshold, mesh_lod_threshold, true,
+              cull_clusters ? &view : nullptr, allow_gpu_clusters);
     sync_persistent_draws(true, true);
     return frame;
 }
@@ -6176,6 +6190,7 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
             scene.ssr.enabled = false;
             scene.reflections = {};
             scene.post = {};
+            scene.mesh_lod_threshold = p.mesh_lod_threshold;
             for (render::Light3D& light : scene.lights) {
                 light.shadow = light.shadow && p.enable_shadows;
             }
@@ -6196,8 +6211,6 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
             const std::array<float, 16> probe_projection =
                 render::probe_face_projection(size, offset, p.max_distance, 0);
             const Vec3 probe_origin = f.place.apply(p.origin_offset);
-            pick_lods(probe_origin, probe_projection, false,
-                      static_cast<float>(settings.reflection_size), p.mesh_lod_threshold, false);
             for (const Draw& draw : draws_) {
                 if ((draw.layers & p.layer_filter) == 0 || draw.cut.empty()) {
                     continue;
@@ -6362,24 +6375,32 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                     }
                     if (draw.cut.empty() && draw.persistent != render::MeshInstanceId::None) {
                         render::MeshInstanceDraw probe_draw{.ignore_previous = true};
-                        probe_draw.lod = draw.lod;
                         if (const auto pit = persistent_draws_.find(draw.key);
                             pit != persistent_draws_.end() && pit->second.shadows != draw.shadows) {
                             probe_draw.shadows = draw.shadows;
                         }
                         drawn = device_->draw_mesh_instance(draw.persistent, probe_draw);
                     } else if (draw.multi) {
+                        const std::uint32_t requested_lod =
+                            (draw.cut.empty() && draw.lods != nullptr && !draw.lods->empty())
+                                ? render::kAutoLod
+                                : 0U;
                         for (const render::Mat4& m : draw.transforms) {
                             drawn = device_->draw_mesh(draw.mesh, m, draw.material, draw.layers,
-                                                       draw.shadows, std::nullopt, draw.lod);
+                                                       draw.shadows, std::nullopt, requested_lod,
+                                                       draw.lod_bias);
                             if (!drawn) {
                                 break;
                             }
                         }
                     } else {
-                        drawn =
-                            device_->draw_mesh(draw.mesh, draw.transform, draw.material,
-                                               draw.layers, draw.shadows, std::nullopt, draw.lod);
+                        const std::uint32_t requested_lod =
+                            (draw.cut.empty() && draw.lods != nullptr && !draw.lods->empty())
+                                ? render::kAutoLod
+                                : 0U;
+                        drawn = device_->draw_mesh(draw.mesh, draw.transform, draw.material,
+                                                   draw.layers, draw.shadows, std::nullopt,
+                                                   requested_lod, draw.lod_bias);
                     }
                     if (!drawn) {
                         (void)device_->end_frame();
@@ -6411,80 +6432,60 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
     return {};
 }
 
-void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16>& projection,
-                         bool orthogonal, float width, float threshold_pixels, bool cut,
+void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16>& camera,
+                         const std::array<float, 16>& projection, float width,
+                         float threshold_pixels, float cluster_threshold_pixels, bool cut,
                          const CameraView* culled, bool allow_gpu_clusters) {
-    const float threshold = width > 0.0F ? threshold_pixels / width : 0.0F;
-    const float multiplier = 2.0F / projection[0];
+    const render::LodView lod_view =
+        render::make_lod_view(camera, projection, width, threshold_pixels);
     lods_drawn_ = 0;
     if (cut) {
         clusters_drawn_ = 0;
         cluster_triangles_drawn_ = 0;
         clusters_culled_ = 0;
     }
+    std::array<float, render::kMaxMeshLods> dist_scratch{};
     for (Draw& draw : draws_) {
         draw.lod = 0;
         if (!draw.cut.empty()) {
             if (cut) {
                 cut_clusters(draw, camera_position,
-                             orthogonal ? 1.0F : projection[0] * 0.5F * width,
-                             orthogonal ? 0.0F : threshold_pixels, culled, allow_gpu_clusters);
+                             lod_view.orthogonal ? 1.0F : projection[0] * 0.5F * width,
+                             lod_view.orthogonal ? 0.0F : cluster_threshold_pixels, culled,
+                             allow_gpu_clusters);
             }
             continue;
         }
-        if (threshold <= 0.0F || draw.lods == nullptr || draw.lods->empty()) {
+        if (lod_view.lod_scale <= 0.0F || draw.lods == nullptr || draw.lods->empty()) {
             continue;
         }
+        const std::size_t dist_count =
+            std::min<std::size_t>(draw.lods->size(), render::kMaxMeshLods - 1U);
+        for (std::size_t i = 0; i < dist_count; ++i) {
+            dist_scratch.at(i) = (*draw.lods)[i].distance;
+        }
+        const std::span<const float> distances(dist_scratch.data(), dist_count);
+        const std::array<float, 3> low{static_cast<float>(draw.box.min.x),
+                                       static_cast<float>(draw.box.min.y),
+                                       static_cast<float>(draw.box.min.z)};
+        const std::array<float, 3> high{static_cast<float>(draw.box.max.x),
+                                        static_cast<float>(draw.box.max.y),
+                                        static_cast<float>(draw.box.max.z)};
+        const auto lod_count = static_cast<std::uint32_t>(dist_count + 1U);
         if (draw.multi) {
-            float best_distance = std::numeric_limits<float>::infinity();
-            float best_scale = 0.0F;
             for (const render::Mat4& m : draw.transforms) {
-                float distance = 1.0F;
-                if (!orthogonal) {
-                    const Bounds box = placed_bounds(draw.box, m);
-                    const Vec3 d{std::max<real_t>({0.0F, box.min.x - camera_position.x,
-                                                   camera_position.x - box.max.x}),
-                                 std::max<real_t>({0.0F, box.min.y - camera_position.y,
-                                                   camera_position.y - box.max.y}),
-                                 std::max<real_t>({0.0F, box.min.z - camera_position.z,
-                                                   camera_position.z - box.max.z})};
-                    distance = std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z));
+                const std::uint32_t picked = render::pick_mesh_lod(
+                    lod_view, m, low, high, distances, draw.lod_bias, render::kAutoLod, lod_count);
+                if (picked > 0U) {
+                    ++lods_drawn_;
                 }
-                const float scale =
-                    std::max({std::sqrt((m[0] * m[0]) + (m[1] * m[1]) + (m[2] * m[2])),
-                              std::sqrt((m[4] * m[4]) + (m[5] * m[5]) + (m[6] * m[6])),
-                              std::sqrt((m[8] * m[8]) + (m[9] * m[9]) + (m[10] * m[10]))});
-                best_distance = std::min(best_distance, distance);
-                best_scale = std::max(best_scale, scale);
-            }
-            if (std::isfinite(best_distance)) {
-                draw.lod = pick_lod(*draw.lods, best_scale * draw.lod_bias,
-                                    best_distance * multiplier, threshold);
-            }
-            if (draw.lod > 0) {
-                lods_drawn_ += draw.transforms.size();
             }
             continue;
         }
-        float distance = 1.0F;
-        if (!orthogonal) {
-            const Bounds box = placed_bounds(draw.box, draw.transform);
-            const Vec3 d{std::max<real_t>(
-                             {0.0F, box.min.x - camera_position.x, camera_position.x - box.max.x}),
-                         std::max<real_t>(
-                             {0.0F, box.min.y - camera_position.y, camera_position.y - box.max.y}),
-                         std::max<real_t>(
-                             {0.0F, box.min.z - camera_position.z, camera_position.z - box.max.z})};
-            distance = std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z));
-        }
-        const std::array<float, 16>& m = draw.transform;
-        const float model_scale =
-            std::max({std::sqrt((m[0] * m[0]) + (m[1] * m[1]) + (m[2] * m[2])),
-                      std::sqrt((m[4] * m[4]) + (m[5] * m[5]) + (m[6] * m[6])),
-                      std::sqrt((m[8] * m[8]) + (m[9] * m[9]) + (m[10] * m[10]))});
-        draw.lod =
-            pick_lod(*draw.lods, model_scale * draw.lod_bias, distance * multiplier, threshold);
-        if (draw.lod > 0) {
+        const std::uint32_t picked =
+            render::pick_mesh_lod(lod_view, draw.transform, low, high, distances, draw.lod_bias,
+                                  render::kAutoLod, lod_count);
+        if (picked > 0U) {
             ++lods_drawn_;
         }
     }
@@ -7215,10 +7216,7 @@ void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
         (sync_final_state || entry.instance_id == render::MeshInstanceId::None) ? draw.shadows
                                                                                 : entry.shadows;
     const std::uint32_t target_lod =
-        (sync_final_state || entry.instance_id == render::MeshInstanceId::None ||
-         entry.mesh != draw.mesh)
-            ? draw.lod
-            : entry.lod;
+        (draw.cut.empty() && draw.lods != nullptr && !draw.lods->empty()) ? render::kAutoLod : 0U;
     if (entry.instance_id != render::MeshInstanceId::None && entry.multi != draw.multi) {
         device_->destroy_mesh_instance(entry.instance_id);
         entry.instance_id = render::MeshInstanceId::None;
@@ -7231,7 +7229,7 @@ void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
             entry.had_previous != has_prev ||
             (has_prev && entry.previous_transforms != draw.previous_transforms) ||
             entry.layers != draw.layers || entry.shadows != target_shadows ||
-            entry.lod != target_lod;
+            entry.lod != target_lod || entry.lod_bias != draw.lod_bias;
         if (inst_changed) {
             const render::MultiMeshInstanceDesc desc{
                 .mesh = draw.mesh,
@@ -7241,6 +7239,7 @@ void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
                 .layers = draw.layers,
                 .shadows = target_shadows,
                 .lod = target_lod,
+                .lod_bias = draw.lod_bias,
             };
             if (entry.instance_id == render::MeshInstanceId::None) {
                 auto made = device_->create_mesh_instances(desc);
@@ -7271,6 +7270,7 @@ void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
             entry.layers = draw.layers;
             entry.shadows = target_shadows;
             entry.lod = target_lod;
+            entry.lod_bias = draw.lod_bias;
         }
     } else {
         const bool has_prev = draw.previous.has_value();
@@ -7279,7 +7279,7 @@ void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
             entry.mesh != draw.mesh || entry.transform != draw.transform ||
             entry.had_previous != has_prev || (has_prev && entry.previous != draw.previous) ||
             entry.layers != draw.layers || entry.shadows != target_shadows ||
-            entry.lod != target_lod;
+            entry.lod != target_lod || entry.lod_bias != draw.lod_bias;
         if (inst_changed) {
             const render::MeshInstanceDesc desc{
                 .mesh = draw.mesh,
@@ -7289,6 +7289,7 @@ void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
                 .layers = draw.layers,
                 .shadows = target_shadows,
                 .lod = target_lod,
+                .lod_bias = draw.lod_bias,
             };
             if (entry.instance_id == render::MeshInstanceId::None) {
                 auto made = device_->create_mesh_instance(desc);
@@ -7319,6 +7320,7 @@ void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
             entry.layers = draw.layers;
             entry.shadows = target_shadows;
             entry.lod = target_lod;
+            entry.lod_bias = draw.lod_bias;
         }
     }
     draw.persistent = entry.instance_id;
@@ -7330,7 +7332,8 @@ void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
                 entry.shadow_mesh != draw.shadow_mesh || entry.shadow_transform != draw.transform ||
                 entry.shadow_had_previous != has_prev ||
                 (has_prev && entry.shadow_previous != draw.previous) ||
-                entry.shadow_layers != draw.layers || entry.shadow_lod != draw.lod;
+                entry.shadow_layers != draw.layers || entry.shadow_lod != target_lod ||
+                entry.shadow_lod_bias != draw.lod_bias;
             if (shadow_changed) {
                 const render::MeshInstanceDesc desc{
                     .mesh = draw.shadow_mesh,
@@ -7339,7 +7342,8 @@ void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
                     .previous = draw.previous,
                     .layers = draw.layers,
                     .shadows = render::ShadowCasting::ShadowsOnly,
-                    .lod = draw.lod,
+                    .lod = target_lod,
+                    .lod_bias = draw.lod_bias,
                 };
                 if (entry.shadow_instance_id == render::MeshInstanceId::None) {
                     auto made = device_->create_mesh_instance(desc);
@@ -7357,7 +7361,8 @@ void Renderer::sync_persistent_draw(Draw& draw, bool sync_final_state) {
                 entry.shadow_previous = draw.previous;
                 entry.shadow_had_previous = has_prev;
                 entry.shadow_layers = draw.layers;
-                entry.shadow_lod = draw.lod;
+                entry.shadow_lod = target_lod;
+                entry.shadow_lod_bias = draw.lod_bias;
             }
             draw.shadow_persistent = entry.shadow_instance_id;
         } else {
@@ -7456,6 +7461,9 @@ Result<void> Renderer::draw() {
             }
             continue;
         }
+        const std::uint32_t requested_lod =
+            (draw.cut.empty() && draw.lods != nullptr && !draw.lods->empty()) ? render::kAutoLod
+                                                                              : 0U;
         if (draw.persistent != render::MeshInstanceId::None) {
             if (auto drawn = device_->draw_mesh_instance(draw.persistent); !drawn) {
                 return drawn;
@@ -7467,7 +7475,7 @@ Result<void> Renderer::draw() {
             } else if (draw.shadow_mesh != render::MeshId::None) {
                 if (auto drawn = device_->draw_mesh(draw.shadow_mesh, draw.transform, draw.material,
                                                     draw.layers, render::ShadowCasting::ShadowsOnly,
-                                                    draw.previous, draw.lod);
+                                                    draw.previous, requested_lod, draw.lod_bias);
                     !drawn) {
                     return drawn;
                 }
@@ -7481,21 +7489,22 @@ Result<void> Renderer::draw() {
                         ? std::optional<render::Mat4>{draw.previous_transforms[i]}
                         : std::nullopt;
                 if (auto drawn = device_->draw_mesh(draw.mesh, draw.transforms[i], draw.material,
-                                                    draw.layers, draw.shadows, previous, draw.lod);
+                                                    draw.layers, draw.shadows, previous,
+                                                    requested_lod, draw.lod_bias);
                     !drawn) {
                     return drawn;
                 }
             }
-        } else if (auto drawn =
-                       device_->draw_mesh(draw.mesh, draw.transform, draw.material, draw.layers,
-                                          draw.shadows, draw.previous, draw.lod);
+        } else if (auto drawn = device_->draw_mesh(draw.mesh, draw.transform, draw.material,
+                                                   draw.layers, draw.shadows, draw.previous,
+                                                   requested_lod, draw.lod_bias);
                    !drawn) {
             return drawn;
         }
         if (draw.shadow_mesh != render::MeshId::None) {
-            if (auto drawn =
-                    device_->draw_mesh(draw.shadow_mesh, draw.transform, draw.material, draw.layers,
-                                       render::ShadowCasting::ShadowsOnly, draw.previous, draw.lod);
+            if (auto drawn = device_->draw_mesh(draw.shadow_mesh, draw.transform, draw.material,
+                                                draw.layers, render::ShadowCasting::ShadowsOnly,
+                                                draw.previous, requested_lod, draw.lod_bias);
                 !drawn) {
                 return drawn;
             }
