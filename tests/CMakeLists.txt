@@ -269,6 +269,7 @@ add_executable(slash_tests
     test_spatial_shader.cpp
     test_shadow.cpp
     test_sky.cpp
+    test_small_triangles.cpp
     test_ssao.cpp
     test_ssr.cpp
     test_mesh_blend.cpp
