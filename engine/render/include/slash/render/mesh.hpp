@@ -67,6 +67,21 @@ struct ClusterGroupDesc {
     std::array<float, 3> center{};
     float radius = 0.0F;
     float error = 0.0F;
+    bool resident = true;
+};
+
+struct ClusterIndexRange {
+    std::uint32_t first_index = 0;
+    std::uint32_t index_count = 0;
+};
+
+struct ClusterMeshPageUpdate {
+    // NOLINTBEGIN(readability-redundant-member-init)
+    std::span<const Vertex3D> vertices{};
+    std::span<const std::uint32_t> indices{};
+    std::span<const ClusterIndexRange> cluster_ranges{};
+    std::span<const std::uint8_t> group_resident{};
+    // NOLINTEND(readability-redundant-member-init)
 };
 
 struct ClusterDesc {
@@ -1022,6 +1037,7 @@ struct Scene3D {
     MeshBlendSettings mesh_blend;
     bool voxel_gi_high_quality = false;
     bool use_taa = false;
+    bool sync_cluster_feedback = true;
     float mesh_lod_threshold = 0.0F;
     std::uint64_t hzb_origin_revision = 0;
     std::optional<Fsr2Scaling> fsr2{}; // NOLINT(readability-redundant-member-init)

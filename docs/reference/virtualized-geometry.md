@@ -65,11 +65,13 @@ their [LODs](scene-format.md#mesh-lods):
 - Each frame on Vulkan, Metal, Direct3D 12, and WebGPU (`RenderDevice::gpu_cluster_culling()`),
   non-streaming virtualized surfaces without CPU occlusion, ray tracing, or SDFGI upload their
   immutable vertices, groups, clusters, and source indices once via
-  `RenderDevice::create_cluster_mesh` and call `RenderDevice::draw_cluster_mesh` every frame. The
-  `cluster_cull.hlsl` compute shader evaluates the fixed-point projected-error cut, frustum planes,
-  backface cone, and two-pass reverse-Z Hierarchical Z-Buffer (HZB) occlusion against a flat
-  farthest-depth (`min`) pyramid built by `hzb.hlsl` (`mode = 0` copy from opaque depth, `mode = 1`
-  conservative odd-dimension reduction across all mip levels). Pass 1 tests frustum- and
+  `RenderDevice::create_cluster_mesh` and call `RenderDevice::draw_cluster_mesh` every frame. On
+  Vulkan, Metal, and WebGPU, the `cluster_cull.hlsl` compute shader evaluates the fixed-point
+  projected-error cut, frustum planes, backface cone, and two-pass reverse-Z Hierarchical Z-Buffer
+  (HZB) occlusion against a flat farthest-depth (`min`) pyramid built by `hzb.hlsl` (`mode = 0` copy
+  from opaque depth, `mode = 1` conservative odd-dimension reduction across all mip levels); Direct3D
+  12 evaluates the bit-exact CPU twin (`detail::cull_clusters`) and uploads indirect arguments and
+  compacted indices before issuing indirect draws. Pass 1 tests frustum- and
   cone-visible opaque cluster bounds against the previous frame's per-target pyramid using
   `prev_jittered_vp * previous` and flags occluded candidates in scratch; after Pass 1 opaque depth
   is rendered, `curr_hzb` is built and Pass 2 (`mode = 2`) re-tests only flagged candidates using
@@ -90,11 +92,20 @@ their [LODs](scene-format.md#mesh-lods):
   `cluster_cull_pipeline_`, `hzb_pipeline_`, and HZB pyramid buffer pairs initialize asynchronously
   inside error scopes and fall back cleanly (CPU twin until `cluster_cull_pipeline_` is ready,
   single-pass `mode = 0` until both `hzb_pipeline_` and both pyramid buffers pass validation and
-  OOM checks). Direct `RenderDevice::draw_cluster_mesh` calls on `SoftwareDevice` run the CPU
-  two-pass HZB twin, whereas `scene3d` software scenes and `frame.capture` select clusters on the
-  CPU and submit ordinary meshes. OpenGL keeps the CPU cut path, and streaming (which still
-  selects on the CPU using floating-point projected error), CPU occlusion culling, ray-traced
-  frames, path-traced frames, and SDFGI fall back to the CPU cut path. Direct
+  OOM checks). Streaming surfaces on Vulkan, Metal, Direct3D 12, and WebGPU upload only their
+  currently resident pages into a paged `ClusterMesh` (updated via
+  `RenderDevice::update_cluster_mesh_pages` when `ClusterStreamPool::residency_revision` changes),
+  emit zero-atomic deterministic per-group feedback (`kClusterFeedbackUsed`,
+  `kClusterFeedbackWanted`, and 30-bit priority) from `cluster_cull.hlsl`, read it back via
+  `RenderDevice::read_cluster_feedback` after `end_frame()` (synchronously when headless or
+  `Scene3D::sync_cluster_feedback` is `true`, and via non-blocking fence/MapAsync rings when
+  interactive `async_reads` is `true`), and feed it into the renderer's global
+  `ClusterStreamPool`. Probe captures (`scene.capture`) skip feedback updates on every backend so
+  camera feedback is never overwritten. Direct `RenderDevice::draw_cluster_mesh` calls on
+  `SoftwareDevice` run the CPU two-pass HZB and feedback twin, whereas `scene3d` software scenes,
+  `frame.capture`, OpenGL, CPU occlusion culling, custom shaders, double-sided or shadow-only
+  draws, ray-traced frames, path-traced frames, and SDFGI fall back seamlessly to the CPU cut path
+  using the same global `ClusterStreamPool`. Direct
   `RenderDevice::draw_cluster_mesh` calls on `GpuDevice` and `WebGpuDevice` reject frames with
   SDFGI, ray-traced effects, or path tracing enabled (`ErrorCode::InvalidArgument`) before
   recording any job.
@@ -175,10 +186,13 @@ culling off to compare frames.
 
 ## Streaming
 
-As Nanite streams its pages, a virtualized surface can keep only some of its clusters' triangles
-loaded. Project.json's [`rendering.virtual_geometry`](project-format.md#virtualized-geometry-streaming)
-turns it on with `streaming_pool_kb`, the kilobytes each surface may keep, and
-`max_page_loads_per_frame`, how many pages it loads at most in a frame.
+As Nanite streams its pages, virtualized surfaces can keep only some of their clusters' triangles
+loaded inside one renderer-owned global pool (`ClusterStreamPool`). Project.json's
+[`rendering.virtual_geometry`](project-format.md#virtualized-geometry-streaming) turns it on with
+`streaming_pool_kb`, the kilobytes all streaming surfaces share, `max_page_loads_per_frame`, how
+many pages load at most in a frame globally, and optional `async_reads` (default `false`), which
+reads and decodes pages and reads back GPU feedback asynchronously during interactive frames while
+headless `frame.capture` forces synchronous deterministic reads.
 
 - **Page files.** The hierarchy is written as a page file: a 16-byte header (`SLCP`, the
   version, the index's size and the group count), an index of every cluster's and group's
@@ -195,7 +209,7 @@ turns it on with `streaming_pool_kb`, the kilobytes each surface may keep, and
 - **Vertex paging.** When streaming is enabled in `scene3d::Renderer`, eligible undeformed,
   non-lightmapped virtualized surfaces skip the eager full-surface device mesh upload (`kept_mesh`),
   encode v2 pages, and drop the full-surface CPU vertex array in `Clustered::vertices` once
-  `ClusterStreamer::open` succeeds (if an ordinary or non-streaming instance shares the same model,
+  `ClusterStreamPool::add_surface` succeeds (if an ordinary or non-streaming instance shares the same model,
   `shared_` is retained while needed and released once unused; `CanvasRenderer` and the asset cache
   can still retain the loaded source model asset while referenced). On cut changes, only the
   resident cut's vertices and rebased local indices are assembled via `cluster_geometry` (which
@@ -215,8 +229,9 @@ turns it on with `streaming_pool_kb`, the kilobytes each surface may keep, and
   is loaded. What isn't loaded is then closed toward the fine end, errors stay monotone, and the
   cut still covers the surface once with no cracks. The coarsest groups load first and stay.
 - **Requests.** The groups the view's full cut needs and lacks are asked for, the most visible
-  (largest projected error) first. After the frame's cuts, each surface loads up to
-  `max_page_loads_per_frame` of them, coarser groups first; the next frame's cut draws them.
+  (largest projected error) first. After the frame's cuts (after `end_frame()` via `after_frame()`
+  on GPU-feedback frames), the global pool loads up to `max_page_loads_per_frame` of them across
+  all streaming surfaces, coarser groups first; the next frame's cut draws them.
 - **The pool.** A page that doesn't fit drops the page no cut used for longest, the finest first
   among those, freeing both its vertex and index buffers. Pool accounting tracks decoded resident
   bytes (`stats().resident_bytes`) alongside compressed bytes (`stats().compressed_bytes`).
@@ -229,9 +244,9 @@ turns it on with `streaming_pool_kb`, the kilobytes each surface may keep, and
   capture loads more, as frames of a game do.
 
 In C++, `slash/scene3d/cluster_streaming.hpp` has `write_cluster_pages`,
-`read_cluster_page_index` (which checks every link and page size) and `ClusterStreamer`, whose
-`select` cuts a view from what is loaded and whose `update` loads what was asked for.
-`examples/cluster-streaming` draws a moon as it streams in.
+`read_cluster_page_index` (which checks every link and page size), `ClusterStreamPool` (shared
+global budgeting, `apply_feedback`, CPU `select` fallback, and optional worker-thread
+`async_reads`), and `ClusterStreamer`. `examples/cluster-streaming` draws a moon as it streams in.
 
 In C++, `slash/scene3d/virtual_geometry.hpp` has the parts:
 

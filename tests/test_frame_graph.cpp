@@ -233,6 +233,35 @@ TEST_CASE("execute_if runs selected passes in order and balances compute group c
     CHECK(events == std::vector<std::string>{"begin:0", "c1", "end:0", "out"});
 }
 
+TEST_CASE("storage bit in GraphShape key isolates compute transients from render-only ones") {
+    constexpr std::uint64_t kFormat = 40U;
+    constexpr std::uint64_t kW = 64U;
+    constexpr std::uint64_t kH = 32U;
+    const GraphShape render_only{.key = (kFormat << 48U) | (kW << 24U) | kH, .bytes = kW * kH * 8U};
+    const GraphShape storage_rw{.key = (std::uint64_t{1U} << 56U) | (kFormat << 48U) | (kW << 24U) |
+                                       kH,
+                                .bytes = kW * kH * 8U};
+    CHECK(render_only != storage_rw);
+
+    FrameGraph graph;
+    const auto screen = graph.import("screen");
+    const auto r0 = graph.transient("r0", render_only);
+    const auto s0 = graph.transient("s0", storage_rw);
+    const auto s1 = graph.transient("s1", storage_rw);
+    graph.add_pass({.name = "p0", .kind = GraphPassKind::Render, .reads = {}, .writes = {r0}});
+    graph.add_pass({.name = "p1", .kind = GraphPassKind::Compute, .reads = {r0}, .writes = {s0}});
+    graph.add_pass(
+        {.name = "p2", .kind = GraphPassKind::Render, .reads = {s0}, .writes = {screen}});
+    graph.add_pass({.name = "p3", .kind = GraphPassKind::Compute, .reads = {}, .writes = {s1}});
+    graph.add_pass(
+        {.name = "p4", .kind = GraphPassKind::Render, .reads = {s1}, .writes = {screen}});
+    const auto compiled = graph.compile();
+    REQUIRE(compiled.ok());
+    CHECK(compiled.value().slots[r0] != compiled.value().slots[s0]);
+    CHECK(compiled.value().slots[s0] == compiled.value().slots[s1]);
+    CHECK(compiled.value().allocations.size() == 2);
+}
+
 TEST_CASE("execute_if aliases transient resources across distinct phase callbacks") {
     FrameGraph graph;
     const auto screen = graph.import("screen");

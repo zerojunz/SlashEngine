@@ -5,6 +5,7 @@
 #include "cluster_cull.hpp"
 #include "cluster_cull_shaders.hpp"
 #include "compositor.hpp"
+#include "compositor_copy_shaders.hpp"
 #include "decal.hpp"
 #include "forward_post.hpp"
 #include "forward_post_shaders.hpp"
@@ -813,8 +814,9 @@ public:
             SDL_ReleaseGPUBuffer(device_, skin_poses_buffer_.buffer);
             SDL_ReleaseGPUTransferBuffer(device_, skin_poses_buffer_.transfer);
         }
-        for (StorageBuffer* storage : {&cull_frame_data_, &cull_outputs_, &scene_cull_records_,
-                                       &scene_instances_, &cluster_scratch_, &cluster_indices_}) {
+        for (StorageBuffer* storage :
+             {&cull_frame_data_, &cull_outputs_, &scene_cull_records_, &scene_instances_,
+              &cluster_scratch_, &cluster_args_, &cluster_indices_}) {
             if (storage->buffer != nullptr) {
                 SDL_ReleaseGPUBuffer(device_, storage->buffer);
             }
@@ -837,6 +839,7 @@ public:
         for (auto& [id, cluster_mesh] : cluster_meshes_) {
             release_cluster_mesh(cluster_mesh);
         }
+        release_cluster_feedback_resources();
         for (SDL_GPUComputePipeline* pipeline :
              {sdfgi_pipeline_, sdfgi_voxelize_pipeline_, skin_pipeline_, cull_pipeline_,
               cluster_cull_pipeline_, hzb_pipeline_, graph_pipeline_, grains_pipeline_}) {
@@ -952,6 +955,14 @@ public:
             }
         }
         for (const auto& [format, pipeline] : yuv_mip_pipelines_) {
+            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+        }
+        for (SDL_GPUShader* shader : compositor_copy_shaders_) {
+            if (shader != nullptr) {
+                SDL_ReleaseGPUShader(device_, shader);
+            }
+        }
+        for (const auto& [format, pipeline] : compositor_copy_pipelines_) {
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
         for (const YuvMipScratch& scratch : yuv_mip_scratch_) {
@@ -1552,6 +1563,33 @@ public:
                               .fragment_msl = shader.msl_fragment,
                               .hlsl = shader.hlsl};
         if (shader.type == ShaderType::Compositor) {
+            if (shader.compositor_compute) {
+                SDL_GPUComputePipelineCreateInfo info{};
+                info.entrypoint = "cs_main";
+                info.num_samplers = cpu_compositor::kFirstParamBinding + kCompositorTextures;
+                info.num_readonly_storage_textures = 0;
+                info.num_readonly_storage_buffers = 0;
+                info.num_readwrite_storage_textures = shader.compositor_outputs;
+                info.num_readwrite_storage_buffers = 0;
+                info.num_uniform_buffers = 1;
+                info.threadcount_x = 8;
+                info.threadcount_y = 8;
+                info.threadcount_z = 1;
+                const std::array<const char*, 1> msl{shader.msl_compute.c_str()};
+                auto pipeline = create_compute_pipeline(info, spirv_bytes(shader.spirv_compute),
+                                                        msl, shader.hlsl, "compositor compute");
+                if (!pipeline) {
+                    return pipeline.error();
+                }
+                const auto id = static_cast<ShaderId>(next_shader_++);
+                GameShader made;
+                made.type = ShaderType::Compositor;
+                made.compute_pipeline = pipeline.value();
+                made.compositor_outputs = shader.compositor_outputs;
+                made.compositor_compute = true;
+                game_shaders_[id] = std::move(made);
+                return id;
+            }
             auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
             if (!vertex) {
                 return vertex.error();
@@ -2666,8 +2704,15 @@ public:
         mesh.cluster_count = static_cast<std::uint32_t>(desc.clusters.size());
         mesh.total_cluster_indices = static_cast<std::uint32_t>(total_indices);
         mesh.bounds = detail::resolve_cluster_mesh_bounds(desc);
+        const std::array<float, 3> zero{};
+        mesh.has_base_bounds = !desc.vertices.empty() || desc.low != zero || desc.high != zero;
+        mesh.base_bounds = mesh.bounds;
         mesh.max_extent = detail::cluster_mesh_max_extent(desc);
-        auto vb = make_graph_buffer(std::as_bytes(desc.vertices), SDL_GPU_BUFFERUSAGE_VERTEX,
+        mesh.feedback.assign(mesh.group_count, 0U);
+        const Vertex3D dummy_vertex{};
+        const std::span<const Vertex3D> upload_vertices =
+            desc.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : desc.vertices;
+        auto vb = make_graph_buffer(std::as_bytes(upload_vertices), SDL_GPU_BUFFERUSAGE_VERTEX,
                                     "a cluster mesh's vertices");
         if (!vb) {
             return vb.error();
@@ -2689,8 +2734,12 @@ public:
             return cb.error();
         }
         mesh.clusters_buf = cb.value();
+        const std::uint32_t dummy_index = 0U;
+        const std::span<const std::uint32_t> upload_indices =
+            src_indices.empty() ? std::span<const std::uint32_t>(&dummy_index, 1)
+                                : std::span<const std::uint32_t>(src_indices);
         auto ib =
-            make_graph_buffer(std::as_bytes(std::span<const std::uint32_t>(src_indices)),
+            make_graph_buffer(std::as_bytes(upload_indices),
                               SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, "a cluster mesh's indices");
         if (!ib) {
             release_cluster_mesh(mesh);
@@ -2705,6 +2754,127 @@ public:
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_.emplace(id, std::move(mesh));
         return id;
+    }
+
+    Result<void> update_cluster_mesh_pages(ClusterMeshId mesh,
+                                           const ClusterMeshPageUpdate& update) override {
+        if (in_frame_) {
+            return frame_in_progress("update_cluster_mesh_pages");
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        GpuClusterMesh& data = it->second;
+        if (!data.fallback) {
+            return make_error(ErrorCode::PlatformFailure, "cluster mesh metadata is missing");
+        }
+        if (auto checked = detail::validate_cluster_mesh_page_update(
+                data.group_count, data.cluster_count, data.fallback->clusters, update);
+            !checked) {
+            return checked;
+        }
+        std::uint64_t total_indices = 0;
+        for (const ClusterIndexRange& range : update.cluster_ranges) {
+            total_indices += range.index_count;
+        }
+        if (total_indices > std::numeric_limits<std::uint32_t>::max()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a cluster mesh's aggregate index count exceeds 32-bit indexing");
+        }
+        std::vector<std::uint32_t> next_groups = data.fallback->groups;
+        std::vector<std::uint32_t> next_clusters = data.fallback->clusters;
+        std::vector<std::uint32_t> next_src_indices(update.indices.begin(), update.indices.end());
+        detail::apply_cluster_mesh_page_update(next_groups, next_clusters, update);
+
+        const Vertex3D dummy_vertex{};
+        const std::span<const Vertex3D> upload_vertices =
+            update.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : update.vertices;
+        const std::uint32_t dummy_index = 0U;
+        const std::span<const std::uint32_t> upload_indices =
+            next_src_indices.empty() ? std::span<const std::uint32_t>(&dummy_index, 1)
+                                     : std::span<const std::uint32_t>(next_src_indices);
+
+        SDL_GPUBuffer* next_vb = nullptr;
+        SDL_GPUBuffer* next_gb = nullptr;
+        SDL_GPUBuffer* next_cb = nullptr;
+        SDL_GPUBuffer* next_ib = nullptr;
+        const auto release_next = [&] {
+            for (SDL_GPUBuffer* buffer : {next_vb, next_gb, next_cb, next_ib}) {
+                if (buffer != nullptr) {
+                    SDL_ReleaseGPUBuffer(device_, buffer);
+                }
+            }
+        };
+        auto vb = make_graph_buffer(std::as_bytes(upload_vertices), SDL_GPU_BUFFERUSAGE_VERTEX,
+                                    "a cluster mesh's vertices");
+        if (!vb) {
+            return vb.error();
+        }
+        next_vb = vb.value();
+        auto gb =
+            make_graph_buffer(std::as_bytes(std::span<const std::uint32_t>(next_groups)),
+                              SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, "a cluster mesh's groups");
+        if (!gb) {
+            release_next();
+            return gb.error();
+        }
+        next_gb = gb.value();
+        auto cb = make_graph_buffer(std::as_bytes(std::span<const std::uint32_t>(next_clusters)),
+                                    SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
+                                    "a cluster mesh's clusters");
+        if (!cb) {
+            release_next();
+            return cb.error();
+        }
+        next_cb = cb.value();
+        auto ib =
+            make_graph_buffer(std::as_bytes(upload_indices),
+                              SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, "a cluster mesh's indices");
+        if (!ib) {
+            release_next();
+            return ib.error();
+        }
+        next_ib = ib.value();
+
+        release_cluster_mesh(data);
+        data.vertices = next_vb;
+        data.groups_buf = next_gb;
+        data.clusters_buf = next_cb;
+        data.source_indices_buf = next_ib;
+        data.vertex_count = update.vertices.size();
+        data.total_cluster_indices = static_cast<std::uint32_t>(total_indices);
+        data.fallback->groups = std::move(next_groups);
+        data.fallback->clusters = std::move(next_clusters);
+        data.fallback->source_indices = std::move(next_src_indices);
+        data.feedback.assign(data.group_count, 0U);
+        data.last_feedback_serial = ++feedback_serial_;
+        ++data.page_revision;
+        if (update.vertices.empty()) {
+            data.bounds = data.base_bounds;
+        } else {
+            Bounds bounds = detail::mesh_bounds(update.vertices);
+            if (data.has_base_bounds) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    bounds.low.at(i) = std::min(bounds.low.at(i), data.base_bounds.low.at(i));
+                    bounds.high.at(i) = std::max(bounds.high.at(i), data.base_bounds.high.at(i));
+                }
+            }
+            data.bounds = bounds;
+        }
+        return {};
+    }
+
+    Result<std::vector<std::uint32_t>> read_cluster_feedback(ClusterMeshId mesh) override {
+        if (in_frame_) {
+            return frame_in_progress("read_cluster_feedback");
+        }
+        harvest_cluster_feedback(false);
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        return it->second.feedback;
     }
 
     void destroy_cluster_mesh(ClusterMeshId mesh) override {
@@ -2944,7 +3114,9 @@ public:
             }
             return sdl_error("making room for " + std::string(what) + " failed");
         }
-        std::memcpy(mapped, bytes.data(), size);
+        if (size > 0U) {
+            std::memcpy(mapped, bytes.data(), size);
+        }
         SDL_UnmapGPUTransferBuffer(device_, transfer.get());
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {
@@ -3976,10 +4148,14 @@ public:
         const std::uint32_t vis2_index_base = 0U;
         const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
         ClusterCullJob job{
+            .mesh = mesh,
+            .page_revision = data.page_revision,
+            .group_count = data.group_count,
             .groups_buf = data.groups_buf,
             .clusters_buf = data.clusters_buf,
             .source_indices_buf = data.source_indices_buf,
             .fallback = data.fallback,
+            .cpu_feedback = {},
             .uniforms = detail::make_cluster_cull_uniforms(
                 data.group_count, data.cluster_count, data.total_cluster_indices, cut_index_base,
                 vis_index_base, scratch_base, want_cut, max_extent, effective),
@@ -4149,14 +4325,153 @@ public:
             }
         }
         SDL_EndGPURenderPass(pass);
+        const bool record_feedback =
+            frame_.scene && !frame_.scene->capture && cluster_cull_ready_ && !cluster_jobs_.empty();
+        PendingClusterFeedback queued_feedback;
+        const bool sync_feedback = !frame_.scene || frame_.scene->sync_cluster_feedback;
+        if (record_feedback) {
+            if (cluster_cull_pipeline_ == nullptr) {
+                harvest_cluster_feedback(false);
+                const std::uint64_t serial = ++feedback_serial_;
+                std::unordered_map<ClusterMeshId, bool> reset;
+                for (const ClusterCullJob& job : cluster_jobs_) {
+                    const auto live_it = cluster_meshes_.find(job.mesh);
+                    if (live_it == cluster_meshes_.end() ||
+                        live_it->second.page_revision != job.page_revision) {
+                        continue;
+                    }
+                    std::vector<std::uint32_t>& dst = live_it->second.feedback;
+                    const auto [reset_it, first_for_mesh] = reset.try_emplace(job.mesh, false);
+                    if (first_for_mesh) {
+                        if (serial <= live_it->second.last_feedback_serial) {
+                            continue;
+                        }
+                        reset_it->second = true;
+                        dst.assign(live_it->second.group_count, 0U);
+                        live_it->second.last_feedback_serial = serial;
+                    } else if (!reset_it->second) {
+                        continue;
+                    }
+                    const std::size_t n = std::min(dst.size(), job.cpu_feedback.size());
+                    for (std::size_t g = 0; g < n; ++g) {
+                        dst[g] = merge_cluster_feedback(dst[g], job.cpu_feedback[g]);
+                    }
+                }
+            } else if (cluster_scratch_.buffer != nullptr) {
+                harvest_cluster_feedback(false);
+                if (!sync_feedback &&
+                    pending_cluster_feedback_.size() >= kMaxPendingClusterFeedback) {
+                    harvest_oldest_cluster_feedback();
+                }
+                const std::uint64_t serial = ++feedback_serial_;
+                std::uint32_t total_words = 0;
+                std::vector<ClusterFeedbackEntry> entries;
+                entries.reserve(cluster_jobs_.size());
+                for (const ClusterCullJob& job : cluster_jobs_) {
+                    if (job.mesh == ClusterMeshId::None || job.group_count == 0U) {
+                        continue;
+                    }
+                    const std::uint32_t src_word =
+                        detail::cluster_group_feedback_at(job.scratch_base, job.group_count);
+                    if (static_cast<std::uint64_t>(src_word) + job.group_count >
+                        cluster_scratch_words_) {
+                        continue;
+                    }
+                    entries.push_back({.mesh = job.mesh,
+                                       .page_revision = job.page_revision,
+                                       .submission_serial = serial,
+                                       .dst_offset = total_words,
+                                       .group_count = job.group_count,
+                                       .src_word = src_word});
+                    total_words += job.group_count;
+                }
+                if (total_words > 0U) {
+                    const auto total_bytes =
+                        static_cast<std::uint32_t>(total_words * sizeof(std::uint32_t));
+                    SDL_GPUTransferBuffer* transfer =
+                        acquire_cluster_feedback_transfer(total_bytes);
+                    if (transfer != nullptr) {
+                        queued_feedback.transfer = transfer;
+                        queued_feedback.capacity = std::max(total_bytes, queued_feedback_cap_);
+                        queued_feedback.entries = std::move(entries);
+                    }
+                }
+            }
+        }
         count_generated_frame();
         const bool shown = frame_.target == TextureId::None;
         if (shown) {
             presenting(false);
         }
-        const bool submitted = submit_frame_commands(commands);
+        SDL_GPUFence* frame_fence = nullptr;
+        bool submitted = false;
+        if (queued_feedback.transfer != nullptr && sync_feedback) {
+            frame_read_scene_buffers_ = false;
+            prune_scene_read_fences();
+            frame_fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+            submitted = frame_fence != nullptr;
+        } else {
+            submitted = submit_frame_commands(commands);
+        }
         if (shown) {
             presenting(true);
+        }
+        if (queued_feedback.transfer != nullptr) {
+            if (!submitted) {
+                log::warn("submitting cluster frame command buffer failed",
+                          {{"error", SDL_GetError()}});
+                recycle_cluster_feedback_transfer(queued_feedback.transfer,
+                                                  queued_feedback.capacity);
+            } else {
+                bool frame_ok = true;
+                if (frame_fence != nullptr) {
+                    frame_ok = SDL_WaitForGPUFences(device_, true, &frame_fence, 1);
+                    if (!frame_ok) {
+                        log::warn("waiting for cluster frame fence failed",
+                                  {{"error", SDL_GetError()}});
+                    }
+                    SDL_ReleaseGPUFence(device_, frame_fence);
+                    frame_fence = nullptr;
+                }
+                SDL_GPUCommandBuffer* dl_commands =
+                    frame_ok ? SDL_AcquireGPUCommandBuffer(device_) : nullptr;
+                SDL_GPUFence* fence = nullptr;
+                if (dl_commands != nullptr) {
+                    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(dl_commands);
+                    for (const ClusterFeedbackEntry& entry : queued_feedback.entries) {
+                        const SDL_GPUBufferRegion src{
+                            .buffer = cluster_scratch_.buffer,
+                            .offset =
+                                static_cast<std::uint32_t>(entry.src_word * sizeof(std::uint32_t)),
+                            .size = static_cast<std::uint32_t>(entry.group_count *
+                                                               sizeof(std::uint32_t))};
+                        const SDL_GPUTransferBufferLocation dst{
+                            .transfer_buffer = queued_feedback.transfer,
+                            .offset = static_cast<std::uint32_t>(entry.dst_offset *
+                                                                 sizeof(std::uint32_t))};
+                        SDL_DownloadFromGPUBuffer(copy, &src, &dst);
+                    }
+                    SDL_EndGPUCopyPass(copy);
+                    fence = SDL_SubmitGPUCommandBufferAndAcquireFence(dl_commands);
+                    if (fence == nullptr) {
+                        log::warn("submitting cluster feedback download failed",
+                                  {{"error", SDL_GetError()}});
+                    }
+                } else if (frame_ok) {
+                    log::warn("acquiring cluster feedback command buffer failed",
+                              {{"error", SDL_GetError()}});
+                }
+                if (fence == nullptr) {
+                    recycle_cluster_feedback_transfer(queued_feedback.transfer,
+                                                      queued_feedback.capacity);
+                } else if (sync_feedback) {
+                    queued_feedback.fence = fence;
+                    finish_cluster_feedback_slot(queued_feedback, true);
+                } else {
+                    queued_feedback.fence = fence;
+                    pending_cluster_feedback_.push_back(std::move(queued_feedback));
+                }
+            }
         }
         ++stats_.frames;
         finish_frame();
@@ -4636,9 +4951,38 @@ private:
         std::uint32_t cluster_count = 0;
         std::uint32_t total_cluster_indices = 0;
         Bounds bounds;
+        Bounds base_bounds;
+        bool has_base_bounds = false;
         double max_extent = 0.0;
+        std::uint64_t page_revision = 0;
+        std::uint64_t last_feedback_serial = 0;
+        std::vector<std::uint32_t> feedback;
         std::shared_ptr<ClusterFallback> fallback;
     };
+
+    struct ClusterFeedbackEntry {
+        ClusterMeshId mesh = ClusterMeshId::None;
+        std::uint64_t page_revision = 0;
+        std::uint64_t submission_serial = 0;
+        std::uint32_t dst_offset = 0;
+        std::uint32_t group_count = 0;
+        std::uint32_t src_word = 0;
+    };
+
+    struct FeedbackTransfer {
+        SDL_GPUTransferBuffer* buffer = nullptr;
+        std::uint32_t capacity = 0;
+    };
+
+    struct PendingClusterFeedback {
+        SDL_GPUTransferBuffer* transfer = nullptr;
+        std::uint32_t capacity = 0;
+        SDL_GPUFence* fence = nullptr;
+        std::vector<ClusterFeedbackEntry> entries;
+    };
+
+    static constexpr std::size_t kMaxPendingClusterFeedback = 3;
+    static constexpr std::size_t kMaxFreeClusterFeedback = 4;
 
     struct HzbHistory {
         std::array<SDL_GPUBuffer*, 2> buffers{};
@@ -4654,10 +4998,14 @@ private:
     };
 
     struct ClusterCullJob {
+        ClusterMeshId mesh = ClusterMeshId::None;
+        std::uint64_t page_revision = 0;
+        std::uint32_t group_count = 0;
         SDL_GPUBuffer* groups_buf = nullptr;
         SDL_GPUBuffer* clusters_buf = nullptr;
         SDL_GPUBuffer* source_indices_buf = nullptr;
         std::shared_ptr<ClusterFallback> fallback;
+        std::vector<std::uint32_t> cpu_feedback;
         detail::ClusterCullUniforms uniforms{};
         Mat4 transform{};
         Mat4 previous{};
@@ -4685,6 +5033,137 @@ private:
         mesh.groups_buf = nullptr;
         mesh.clusters_buf = nullptr;
         mesh.source_indices_buf = nullptr;
+    }
+
+    SDL_GPUTransferBuffer* acquire_cluster_feedback_transfer(std::uint32_t bytes) {
+        for (auto it = free_cluster_feedback_.begin(); it != free_cluster_feedback_.end(); ++it) {
+            if (it->capacity >= bytes) {
+                SDL_GPUTransferBuffer* buffer = it->buffer;
+                queued_feedback_cap_ = it->capacity;
+                free_cluster_feedback_.erase(it);
+                return buffer;
+            }
+        }
+        const std::uint32_t alloc_bytes = std::max<std::uint32_t>(bytes, 256U);
+        SDL_GPUTransferBufferCreateInfo info{};
+        info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+        info.size = alloc_bytes;
+        SDL_GPUTransferBuffer* buffer = SDL_CreateGPUTransferBuffer(device_, &info);
+        queued_feedback_cap_ = buffer != nullptr ? alloc_bytes : 0U;
+        return buffer;
+    }
+
+    void recycle_cluster_feedback_transfer(SDL_GPUTransferBuffer* buffer, std::uint32_t capacity) {
+        if (buffer == nullptr) {
+            return;
+        }
+        if (free_cluster_feedback_.size() < kMaxFreeClusterFeedback) {
+            free_cluster_feedback_.push_back({.buffer = buffer, .capacity = capacity});
+            return;
+        }
+        const auto smallest =
+            std::ranges::min_element(free_cluster_feedback_, {}, &FeedbackTransfer::capacity);
+        if (smallest != free_cluster_feedback_.end() && capacity > smallest->capacity) {
+            SDL_ReleaseGPUTransferBuffer(device_, smallest->buffer);
+            *smallest = {.buffer = buffer, .capacity = capacity};
+        } else {
+            SDL_ReleaseGPUTransferBuffer(device_, buffer);
+        }
+    }
+
+    void finish_cluster_feedback_slot(PendingClusterFeedback& slot, bool wait) {
+        bool ready = true;
+        if (slot.fence != nullptr) {
+            if (wait) {
+                ready = SDL_WaitForGPUFences(device_, true, &slot.fence, 1);
+                if (!ready) {
+                    log::warn("waiting for cluster feedback fence failed",
+                              {{"error", SDL_GetError()}});
+                }
+            }
+            SDL_ReleaseGPUFence(device_, slot.fence);
+            slot.fence = nullptr;
+        }
+        if (slot.transfer != nullptr) {
+            const auto* mapped = ready ? static_cast<const std::uint32_t*>(SDL_MapGPUTransferBuffer(
+                                             device_, slot.transfer, false))
+                                       : nullptr;
+            if (ready && mapped == nullptr) {
+                log::warn("mapping cluster feedback transfer buffer failed",
+                          {{"error", SDL_GetError()}});
+            }
+            if (mapped != nullptr) {
+                std::unordered_map<ClusterMeshId, bool> reset;
+                for (const ClusterFeedbackEntry& entry : slot.entries) {
+                    const auto live_it = cluster_meshes_.find(entry.mesh);
+                    if (live_it == cluster_meshes_.end() ||
+                        live_it->second.page_revision != entry.page_revision) {
+                        continue;
+                    }
+                    std::vector<std::uint32_t>& dst = live_it->second.feedback;
+                    const auto [reset_it, first_for_mesh] = reset.try_emplace(entry.mesh, false);
+                    if (first_for_mesh) {
+                        if (entry.submission_serial <= live_it->second.last_feedback_serial) {
+                            continue;
+                        }
+                        reset_it->second = true;
+                        dst.assign(live_it->second.group_count, 0U);
+                        live_it->second.last_feedback_serial = entry.submission_serial;
+                    } else if (!reset_it->second) {
+                        continue;
+                    }
+                    const std::size_t n = std::min<std::size_t>(dst.size(), entry.group_count);
+                    const std::uint32_t* src = mapped + entry.dst_offset;
+                    for (std::size_t g = 0; g < n; ++g) {
+                        dst[g] = merge_cluster_feedback(dst[g], src[g]);
+                    }
+                }
+                SDL_UnmapGPUTransferBuffer(device_, slot.transfer);
+            }
+            recycle_cluster_feedback_transfer(slot.transfer, slot.capacity);
+            slot.transfer = nullptr;
+            slot.capacity = 0;
+        }
+        slot.entries.clear();
+    }
+
+    void harvest_cluster_feedback(bool wait_all) {
+        for (auto it = pending_cluster_feedback_.begin(); it != pending_cluster_feedback_.end();) {
+            if (wait_all || it->fence == nullptr || SDL_QueryGPUFence(device_, it->fence)) {
+                finish_cluster_feedback_slot(*it, wait_all);
+                it = pending_cluster_feedback_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void harvest_oldest_cluster_feedback() {
+        if (pending_cluster_feedback_.empty()) {
+            return;
+        }
+        finish_cluster_feedback_slot(pending_cluster_feedback_.front(), true);
+        pending_cluster_feedback_.erase(pending_cluster_feedback_.begin());
+    }
+
+    void release_cluster_feedback_resources() {
+        for (PendingClusterFeedback& slot : pending_cluster_feedback_) {
+            if (slot.fence != nullptr) {
+                SDL_ReleaseGPUFence(device_, slot.fence);
+                slot.fence = nullptr;
+            }
+            if (slot.transfer != nullptr) {
+                SDL_ReleaseGPUTransferBuffer(device_, slot.transfer);
+                slot.transfer = nullptr;
+            }
+        }
+        pending_cluster_feedback_.clear();
+        for (const FeedbackTransfer& free : free_cluster_feedback_) {
+            if (free.buffer != nullptr) {
+                SDL_ReleaseGPUTransferBuffer(device_, free.buffer);
+            }
+        }
+        free_cluster_feedback_.clear();
     }
 
     struct MeshBatch {
@@ -4790,9 +5269,11 @@ private:
         SDL_GPUShader* motion_vertex = nullptr;
         SDL_GPUShader* shadow_vertex = nullptr;
         SDL_GPUShader* shadow = nullptr;
+        SDL_GPUComputePipeline* compute_pipeline = nullptr;
         std::vector<std::pair<EffectPipelineKey, SDL_GPUGraphicsPipeline*>> effect_pipelines;
         std::string hash{}; // NOLINT(readability-redundant-member-init): shader_hash, in keys
         std::uint8_t compositor_outputs = 1;
+        bool compositor_compute = false;
         bool retired = false;
     };
 
@@ -4892,6 +5373,9 @@ private:
             if (shader != nullptr) {
                 SDL_ReleaseGPUShader(device_, shader);
             }
+        }
+        if (game.compute_pipeline != nullptr) {
+            SDL_ReleaseGPUComputePipeline(device_, game.compute_pipeline);
         }
     }
 
@@ -5161,7 +5645,8 @@ private:
             info.code = reinterpret_cast<const std::uint8_t*>(msl.data());
             info.code_size = msl.size();
         } else if ((formats & SDL_GPU_SHADERFORMAT_DXBC) != 0) {
-            auto bytecode = compile_hlsl(hlsl, "cs_main", "cs_5_1");
+            const char* entry = info.entrypoint != nullptr ? info.entrypoint : "cs_main";
+            auto bytecode = compile_hlsl(hlsl, entry, "cs_5_1");
             if (!bytecode) {
                 return bytecode.error();
             }
@@ -6396,7 +6881,7 @@ private:
                         }
                         if (clustered_draw) {
                             SDL_DrawGPUIndexedPrimitivesIndirect(
-                                render, cluster_scratch_.buffer,
+                                render, cluster_args_.buffer,
                                 cluster_jobs_[batch.cluster_job].cut_args_byte_offset, 1);
                         } else {
                             SDL_DrawGPUIndexedPrimitives(render, batch.range.count, 1,
@@ -6564,13 +7049,17 @@ private:
             return {};
         }
         constexpr SDL_GPUBufferUsageFlags kScratchUsage =
-            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_INDIRECT;
+            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+        constexpr SDL_GPUBufferUsageFlags kArgsUsage = SDL_GPU_BUFFERUSAGE_INDIRECT;
         constexpr SDL_GPUBufferUsageFlags kStageUsage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
         constexpr SDL_GPUBufferUsageFlags kIndexUsage = SDL_GPU_BUFFERUSAGE_INDEX;
         const auto scratch_bytes =
             static_cast<std::uint32_t>(cluster_scratch_words_ * sizeof(std::uint32_t));
         const auto index_bytes = static_cast<std::uint32_t>(
             std::max<std::uint32_t>(cluster_out_indices_, 1U) * sizeof(std::uint32_t));
+        if (backend_ == Backend::D3D12) {
+            cluster_cull_pipeline_failed_ = true;
+        }
         if (cluster_cull_pipeline_ == nullptr && !cluster_cull_pipeline_failed_) {
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
@@ -6611,6 +7100,7 @@ private:
                 const detail::ClusterCullOutput result =
                     detail::cull_clusters(job.fallback->groups, job.fallback->clusters,
                                           job.fallback->source_indices, local_u);
+                job.cpu_feedback = result.group_feedback;
                 stats_.clusters_drawn += result.clusters_drawn;
                 stats_.clusters_culled += result.clusters_culled;
                 stats_.triangles += result.vis_args[0] / 3U;
@@ -6638,8 +7128,8 @@ private:
                 }
             }
             SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
-            Result<void> uploaded = upload_storage(
-                copy, cluster_scratch_, std::as_bytes(std::span(scratch)), kScratchUsage);
+            Result<void> uploaded =
+                upload_storage(copy, cluster_args_, std::as_bytes(std::span(scratch)), kArgsUsage);
             if (uploaded) {
                 uploaded = upload_storage(copy, cluster_indices_,
                                           std::as_bytes(std::span(out_indices)), kIndexUsage);
@@ -6655,6 +7145,11 @@ private:
         }
         if (auto room = reserve_storage(cluster_scratch_, scratch_bytes, kScratchUsage); !room) {
             log::error("allocating cluster scratch buffer failed",
+                       {{"error", room.error().message}});
+            return room;
+        }
+        if (auto room = reserve_storage(cluster_args_, scratch_bytes, kArgsUsage); !room) {
+            log::error("allocating cluster indirect args buffer failed",
                        {{"error", room.error().message}});
             return room;
         }
@@ -6743,15 +7238,20 @@ private:
                 SDL_EndGPUComputePass(pass);
             }
         }
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+        if (scratch_bytes > 0U) {
+            const SDL_GPUBufferLocation src{.buffer = cluster_scratch_.buffer, .offset = 0};
+            const SDL_GPUBufferLocation dst{.buffer = cluster_args_.buffer, .offset = 0};
+            SDL_CopyGPUBufferToBuffer(copy, &src, &dst, scratch_bytes, true);
+        }
         if (cluster_out_indices_ > 0U) {
-            SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
             const SDL_GPUBufferLocation src{.buffer = cluster_indices_stage_, .offset = 0};
             const SDL_GPUBufferLocation dst{.buffer = cluster_indices_.buffer, .offset = 0};
             SDL_CopyGPUBufferToBuffer(
                 copy, &src, &dst,
                 static_cast<std::uint32_t>(cluster_out_indices_ * sizeof(std::uint32_t)), true);
-            SDL_EndGPUCopyPass(copy);
         }
+        SDL_EndGPUCopyPass(copy);
         cluster_cull_ready_ = true;
         return {};
     }
@@ -6824,7 +7324,19 @@ private:
         }
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
         for (const ClusterCullJob& job : cluster_jobs_) {
-            if (!job.hzb_pass2_ran || job.out_index_capacity == 0U) {
+            if (!job.hzb_pass2_ran) {
+                continue;
+            }
+            const SDL_GPUBufferLocation args_src{.buffer = cluster_scratch_.buffer,
+                                                 .offset = job.vis_args_byte_offset};
+            const SDL_GPUBufferLocation args_dst{.buffer = cluster_args_.buffer,
+                                                 .offset = job.vis_args_byte_offset};
+            SDL_CopyGPUBufferToBuffer(
+                copy, &args_src, &args_dst,
+                static_cast<std::uint32_t>(std::size_t{2} * detail::kClusterArgsWords *
+                                           sizeof(std::uint32_t)),
+                false);
+            if (job.out_index_capacity == 0U) {
                 continue;
             }
             const auto byte_offset =
@@ -7839,7 +8351,7 @@ private:
                                                      static_cast<std::uint32_t>(sizeof(base)));
                     }
                     const ClusterCullJob& job = cluster_jobs_[batch.cluster_job];
-                    SDL_DrawGPUIndexedPrimitivesIndirect(pass, cluster_scratch_.buffer,
+                    SDL_DrawGPUIndexedPrimitivesIndirect(pass, cluster_args_.buffer,
                                                          job.vis_args_byte_offset, 1);
                 } else {
                     for (std::uint32_t l = 0; l < run.lod_count; ++l) {
@@ -8522,7 +9034,9 @@ private:
             SDL_GPUTextureCreateInfo info{};
             info.type = SDL_GPU_TEXTURETYPE_2D;
             info.format = texture_format;
-            info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+            info.usage =
+                SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+                (texture_format == kHdrFormat ? SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE : 0U);
             info.width = w;
             info.height = h;
             info.layer_count_or_depth = 1;
@@ -9466,6 +9980,7 @@ private:
         std::vector<bool> transient_written;
         std::vector<std::int32_t> texture_slots;
         std::vector<std::int32_t> screen_copy_slots;
+        std::vector<std::array<std::int32_t, kMaxCompositorOutputs>> staging_slots;
         std::vector<CompositorHistoryEntry*> history_entries;
         SDL_GPUCommandBuffer* active_commands = nullptr;
         const Scene3D* active_scene = nullptr;
@@ -9473,6 +9988,32 @@ private:
         bool active_normals = false;
         bool prepared = false;
     };
+
+    bool is_compositor_compute(ShaderId shader) const {
+        const auto it = game_shaders_.find(shader);
+        return it != game_shaders_.end() && it->second.compositor_compute;
+    }
+
+    Result<SDL_GPUGraphicsPipeline*> compositor_copy_pipeline(SDL_GPUTextureFormat format) {
+        if (compositor_copy_shaders_[0] == nullptr) {
+            const ShaderCode code{.vertex_spirv = shaders::kCompositorCopyVertexSpirv,
+                                  .fragment_spirv = shaders::kCompositorCopyFragmentSpirv,
+                                  .vertex_msl = shaders::kCompositorCopyVertexMsl,
+                                  .fragment_msl = shaders::kCompositorCopyFragmentMsl,
+                                  .hlsl = shaders::kCompositorCopyHlsl};
+            auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
+            if (!vertex) {
+                return vertex.error();
+            }
+            auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 1, 0);
+            if (!fragment) {
+                SDL_ReleaseGPUShader(device_, vertex.value());
+                return fragment.error();
+            }
+            compositor_copy_shaders_ = {vertex.value(), fragment.value()};
+        }
+        return fullscreen_pipeline(compositor_copy_pipelines_, compositor_copy_shaders_, format);
+    }
 
     static SDL_GPUTextureFormat compositor_gpu_format(CompositorTextureFormat format) {
         switch (format) {
@@ -9534,7 +10075,10 @@ private:
             SDL_GPUTextureCreateInfo info{};
             info.type = SDL_GPU_TEXTURETYPE_2D;
             info.format = gpu_format;
-            info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+            info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+                         (desc.format == CompositorTextureFormat::Rgba16f
+                              ? SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE
+                              : 0U);
             info.width = width;
             info.height = height;
             info.layer_count_or_depth = 1;
@@ -9623,6 +10167,7 @@ private:
         fx->texture_formats.resize(tex_count);
         fx->texture_slots.assign(tex_count, -1);
         fx->screen_copy_slots.assign(scene.effects.size(), -1);
+        fx->staging_slots.assign(scene.effects.size(), {-1, -1, -1, -1});
         fx->history_entries.assign(tex_count, nullptr);
 
         const GraphResource scene_screen = fx->graph.import("effect scene");
@@ -9661,6 +10206,27 @@ private:
             forget_compositor_history(frame_.target);
         }
 
+        std::vector<bool> transient_storage(tex_count, false);
+        for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
+            if (step.kind == detail::EffectStep::Kind::MeshPass) {
+                continue;
+            }
+            const CompositorEffect3D& effect = scene.effects[step.index];
+            if (!is_compositor_compute(effect.shader)) {
+                continue;
+            }
+            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                const std::int32_t out_target = effect.outputs.at(o);
+                if (out_target >= 0) {
+                    const auto tex_idx = static_cast<std::size_t>(out_target);
+                    const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                    if (!desc.history && desc.format == CompositorTextureFormat::Rgba16f) {
+                        transient_storage[tex_idx] = true;
+                    }
+                }
+            }
+        }
+
         std::vector<GraphResource> tex_resources(tex_count);
         for (std::size_t i = 0; i < tex_count; ++i) {
             const CompositorTextureDesc& desc = scene.effect_textures[i];
@@ -9694,12 +10260,14 @@ private:
             } else {
                 const detail::GraphShape shape =
                     color_shape(gpu_format, {.width = size[0], .height = size[1]},
-                                detail::compositor_format_bytes(desc.format));
+                                detail::compositor_format_bytes(desc.format), transient_storage[i]);
                 tex_resources[i] = fx->graph.transient(desc.name, shape);
             }
         }
 
         std::vector<std::int32_t> screen_copy_resources(scene.effects.size(), -1);
+        std::vector<std::array<std::int32_t, kMaxCompositorOutputs>> staging_resources(
+            scene.effects.size(), {-1, -1, -1, -1});
         std::vector<bool> planned_written(tex_count, false);
         for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
             const EffectCallback point = step.callback;
@@ -9739,6 +10307,7 @@ private:
             }
             const std::size_t idx = step.index;
             const CompositorEffect3D& effect = scene.effects[idx];
+            const bool compute = is_compositor_compute(effect.shader);
             bool writes_screen = false;
             for (std::uint32_t o = 0; o < effect.output_count; ++o) {
                 if (effect.outputs.at(o) == kCompositorOutputScreen) {
@@ -9748,7 +10317,7 @@ private:
             }
             detail::GraphPassDesc pass;
             pass.name = "compositor_" + std::to_string(idx);
-            pass.kind = GraphPassKind::Render;
+            pass.kind = compute ? GraphPassKind::Compute : GraphPassKind::Render;
             if (writes_screen) {
                 const detail::GraphShape shape =
                     color_shape(screen.format, {.width = screen.width, .height = screen.height},
@@ -9779,14 +10348,36 @@ private:
                     }
                 }
             }
+            std::vector<std::tuple<std::uint32_t, GraphResource, GraphResource>> staged_copies;
             for (std::uint32_t o = 0; o < effect.output_count; ++o) {
                 const std::int32_t out_target = effect.outputs.at(o);
-                const GraphResource res =
+                const GraphResource target_res =
                     out_target == kCompositorOutputScreen
                         ? screen_res
                         : tex_resources.at(static_cast<std::size_t>(out_target));
-                if (std::ranges::find(pass.writes, res) == pass.writes.end()) {
-                    pass.writes.push_back(res);
+                const bool target_has_storage =
+                    out_target == kCompositorOutputScreen
+                        ? (point != EffectCallback::PostTonemap && screen.format == kHdrFormat)
+                        : (scene.effect_textures.at(static_cast<std::size_t>(out_target)).format ==
+                           CompositorTextureFormat::Rgba16f);
+                if (compute && !target_has_storage) {
+                    const std::uint32_t stage_w =
+                        out_target == kCompositorOutputScreen
+                            ? screen.width
+                            : fx->texture_sizes.at(static_cast<std::size_t>(out_target))[0];
+                    const std::uint32_t stage_h =
+                        out_target == kCompositorOutputScreen
+                            ? screen.height
+                            : fx->texture_sizes.at(static_cast<std::size_t>(out_target))[1];
+                    const detail::GraphShape stage_shape = color_shape(
+                        kHdrFormat, {.width = stage_w, .height = stage_h}, 8, /*storage*/ true);
+                    const GraphResource stage_res =
+                        fx->graph.transient("compositor stage", stage_shape);
+                    staging_resources[idx].at(o) = static_cast<std::int32_t>(stage_res);
+                    pass.writes.push_back(stage_res);
+                    staged_copies.emplace_back(o, stage_res, target_res);
+                } else if (std::ranges::find(pass.writes, target_res) == pass.writes.end()) {
+                    pass.writes.push_back(target_res);
                 }
                 if (out_target >= 0) {
                     planned_written[static_cast<std::size_t>(out_target)] = true;
@@ -9800,6 +10391,20 @@ private:
                 fx->pass_callbacks.resize(static_cast<std::size_t>(render_pass) + 1);
             }
             fx->pass_callbacks[render_pass] = point;
+            for (const auto& [o, stage_res, target_res] : staged_copies) {
+                const std::uint32_t blit_pass =
+                    fx->graph.add_pass({.name = "compositor stage copy",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = {stage_res},
+                                        .writes = {target_res}},
+                                       [this, idx, o, stage_res](const detail::GraphContext& ctx) {
+                                           run_effect_stage_copy(idx, o, ctx.slot(stage_res));
+                                       });
+                if (fx->pass_callbacks.size() <= blit_pass) {
+                    fx->pass_callbacks.resize(static_cast<std::size_t>(blit_pass) + 1);
+                }
+                fx->pass_callbacks[blit_pass] = point;
+            }
         }
 
         Result<detail::CompiledGraph> compiled = fx->graph.compile();
@@ -9836,6 +10441,15 @@ private:
                     fx->compiled.slots[static_cast<std::size_t>(screen_copy_resources[idx])];
                 if (slot < fx->transient_handles.size()) {
                     fx->screen_copy_slots[idx] = static_cast<std::int32_t>(slot);
+                }
+            }
+            for (std::uint32_t o = 0; o < kMaxCompositorOutputs; ++o) {
+                if (staging_resources[idx].at(o) >= 0) {
+                    const std::uint32_t slot =
+                        fx->compiled.slots[static_cast<std::size_t>(staging_resources[idx].at(o))];
+                    if (slot < fx->transient_handles.size()) {
+                        fx->staging_slots[idx].at(o) = static_cast<std::int32_t>(slot);
+                    }
                 }
             }
         }
@@ -10036,7 +10650,7 @@ private:
                                                          static_cast<std::uint32_t>(sizeof(base)));
                         }
                         const ClusterCullJob& job = cluster_jobs_[entry.cluster_job];
-                        SDL_DrawGPUIndexedPrimitivesIndirect(render, cluster_scratch_.buffer,
+                        SDL_DrawGPUIndexedPrimitivesIndirect(render, cluster_args_.buffer,
                                                              job.vis_args_byte_offset, 1);
                     } else {
                         for (std::uint32_t l = 0; l < run.lod_count; ++l) {
@@ -10088,6 +10702,72 @@ private:
         SDL_EndGPUCopyPass(copy);
     }
 
+    void run_effect_stage_copy(std::size_t effect_index, std::uint32_t output_index,
+                               std::uint32_t stage_slot) {
+        if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
+            effects_frame_->active_commands == nullptr) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const Scene3D& scene = *fx.active_scene;
+        const CompositorEffect3D& effect = scene.effects.at(effect_index);
+        if (stage_slot >= fx.transient_handles.size()) {
+            return;
+        }
+        const EffectScreenInfo screen = effect_screen_for(scene, fx.active_point);
+        const std::int32_t out_target = effect.outputs.at(output_index);
+        SDL_GPUTexture* dest = nullptr;
+        SDL_GPUTextureFormat dest_format = kHdrFormat;
+        CompositorHistoryEntry* flip_entry = nullptr;
+        if (out_target == kCompositorOutputScreen) {
+            dest = screen.texture;
+            dest_format = screen.format;
+        } else {
+            const auto tex_idx = static_cast<std::size_t>(out_target);
+            const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+            if (desc.history) {
+                CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
+                if (entry == nullptr) {
+                    return;
+                }
+                dest = entry->textures.at(static_cast<std::uint8_t>(1U - entry->front));
+                flip_entry = entry;
+            } else {
+                const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+                if (alloc < 0 || static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
+                    return;
+                }
+                dest = fx.transient_handles.at(static_cast<std::size_t>(alloc));
+                fx.transient_written[tex_idx] = true;
+            }
+            dest_format = fx.texture_formats.at(tex_idx);
+        }
+        if (dest == nullptr) {
+            return;
+        }
+        auto pipeline = compositor_copy_pipeline(dest_format);
+        if (!pipeline) {
+            log::warn("a compositor stage copy pipeline couldn't be made",
+                      {{"error", pipeline.error().message}});
+            return;
+        }
+        SDL_GPUColorTargetInfo color{};
+        color.texture = dest;
+        color.load_op = SDL_GPU_LOADOP_DONT_CARE;
+        color.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_GPURenderPass* render = SDL_BeginGPURenderPass(fx.active_commands, &color, 1, nullptr);
+        SDL_BindGPUGraphicsPipeline(render, pipeline.value());
+        const SDL_GPUTextureSamplerBinding source{
+            .texture = fx.transient_handles.at(stage_slot),
+            .sampler = sampler_for({.filter = Filter::Nearest, .repeat = false})};
+        SDL_BindGPUFragmentSamplers(render, 0, &source, 1);
+        SDL_DrawGPUPrimitives(render, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(render);
+        if (flip_entry != nullptr) {
+            flip_entry->front = static_cast<std::uint8_t>(1U - flip_entry->front);
+        }
+    }
+
     void run_effect_pass(std::size_t effect_index) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
             effects_frame_->active_commands == nullptr) {
@@ -10106,6 +10786,110 @@ private:
             const auto size = fx.texture_sizes.at(static_cast<std::size_t>(effect.outputs[0]));
             target_w = size[0];
             target_h = size[1];
+        }
+        const bool has_depth = detail::effect_point_has_depth(fx.active_point);
+        const std::int32_t copy_slot = fx.screen_copy_slots.at(effect_index);
+        SDL_GPUTexture* screen_input =
+            (copy_slot >= 0 && static_cast<std::size_t>(copy_slot) < fx.transient_handles.size())
+                ? fx.transient_handles.at(static_cast<std::size_t>(copy_slot))
+                : screen.texture;
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
+        SDL_GPUSampler* linear = sampler_for({.filter = Filter::Linear, .repeat = false});
+        const CompositorUniforms uniforms = compositor_uniforms(
+            scene, effect, screen.width, screen.height,
+            fx.active_normals && effect.normal_roughness, has_depth, target_w, target_h);
+        std::array<SDL_GPUTextureSamplerBinding,
+                   cpu_compositor::kFirstParamBinding + kCompositorTextures>
+            bindings{};
+        bindings.at(cpu_compositor::kScreenBinding) = {.texture = screen_input, .sampler = nearest};
+        bindings.at(cpu_compositor::kDepthBinding) = {.texture = depth_, .sampler = nearest};
+        bindings.at(cpu_compositor::kNormalBinding) = {
+            .texture = fx.active_normals ? prepass_.normals : white_, .sampler = nearest};
+        for (std::uint32_t slot = 0; slot < kCompositorTextures; ++slot) {
+            const std::int32_t named = effect.named_textures.at(slot);
+            if (named >= 0) {
+                const auto tex_idx = static_cast<std::size_t>(named);
+                const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                SDL_GPUTexture* tex = white_;
+                if (desc.history) {
+                    CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
+                    if (entry != nullptr) {
+                        tex = entry->textures.at(entry->front);
+                    }
+                } else {
+                    const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+                    if (alloc >= 0 &&
+                        static_cast<std::size_t>(alloc) < fx.transient_handles.size()) {
+                        tex = fx.transient_handles.at(static_cast<std::size_t>(alloc));
+                    }
+                }
+                bindings.at(cpu_compositor::kFirstParamBinding + slot) = {
+                    .texture = tex,
+                    .sampler = desc.filter == CompositorFilter::Nearest ? nearest : linear};
+            } else {
+                bindings.at(cpu_compositor::kFirstParamBinding + slot) =
+                    binding(effect.textures.at(slot), false);
+            }
+        }
+        const auto shader_it = game_shaders_.find(effect.shader);
+        if (shader_it != game_shaders_.end() && shader_it->second.compositor_compute) {
+            if (shader_it->second.compute_pipeline == nullptr) {
+                return;
+            }
+            std::array<SDL_GPUStorageTextureReadWriteBinding, kMaxCompositorOutputs> rw_bindings{};
+            std::vector<CompositorHistoryEntry*> flip_history;
+            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                const std::int32_t stage_slot = fx.staging_slots.at(effect_index).at(o);
+                SDL_GPUTexture* target = nullptr;
+                if (stage_slot >= 0 &&
+                    static_cast<std::size_t>(stage_slot) < fx.transient_handles.size()) {
+                    target = fx.transient_handles.at(static_cast<std::size_t>(stage_slot));
+                } else {
+                    const std::int32_t out_target = effect.outputs.at(o);
+                    if (out_target == kCompositorOutputScreen) {
+                        target = screen.texture;
+                    } else {
+                        const auto tex_idx = static_cast<std::size_t>(out_target);
+                        const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                        if (desc.history) {
+                            CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
+                            if (entry == nullptr) {
+                                return;
+                            }
+                            const auto back = static_cast<std::uint8_t>(1U - entry->front);
+                            target = entry->textures.at(back);
+                            flip_history.push_back(entry);
+                        } else {
+                            const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+                            if (alloc < 0 ||
+                                static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
+                                return;
+                            }
+                            target = fx.transient_handles.at(static_cast<std::size_t>(alloc));
+                            fx.transient_written[tex_idx] = true;
+                        }
+                    }
+                }
+                SDL_GPUStorageTextureReadWriteBinding rw{};
+                rw.texture = target;
+                rw.mip_level = 0;
+                rw.layer = 0;
+                rw.cycle = false;
+                rw_bindings.at(o) = rw;
+            }
+            SDL_GPUComputePass* compute = SDL_BeginGPUComputePass(
+                fx.active_commands, rw_bindings.data(), effect.output_count, nullptr, 0);
+            SDL_BindGPUComputePipeline(compute, shader_it->second.compute_pipeline);
+            SDL_PushGPUComputeUniformData(fx.active_commands, 0, &uniforms,
+                                          static_cast<std::uint32_t>(sizeof(uniforms)));
+            SDL_BindGPUComputeSamplers(compute, 0, bindings.data(),
+                                       static_cast<std::uint32_t>(bindings.size()));
+            SDL_DispatchGPUCompute(compute, (target_w + 7U) / 8U, (target_h + 7U) / 8U, 1U);
+            SDL_EndGPUComputePass(compute);
+            for (CompositorHistoryEntry* entry : flip_history) {
+                entry->front = static_cast<std::uint8_t>(1U - entry->front);
+            }
+            return;
         }
         EffectPipelineKey key{.output_count = effect.output_count};
         std::array<SDL_GPUColorTargetInfo, kMaxCompositorOutputs> colors{};
@@ -10149,55 +10933,11 @@ private:
                       {{"error", pipeline.error().message}});
             return;
         }
-        const bool has_depth = detail::effect_point_has_depth(fx.active_point);
-        const std::int32_t copy_slot = fx.screen_copy_slots.at(effect_index);
-        SDL_GPUTexture* screen_input =
-            (copy_slot >= 0 && static_cast<std::size_t>(copy_slot) < fx.transient_handles.size())
-                ? fx.transient_handles.at(static_cast<std::size_t>(copy_slot))
-                : screen.texture;
-        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
-        SDL_GPUSampler* linear = sampler_for({.filter = Filter::Linear, .repeat = false});
         SDL_GPURenderPass* render =
             SDL_BeginGPURenderPass(fx.active_commands, colors.data(), effect.output_count, nullptr);
         SDL_BindGPUGraphicsPipeline(render, pipeline.value());
-        const CompositorUniforms uniforms = compositor_uniforms(
-            scene, effect, screen.width, screen.height,
-            fx.active_normals && effect.normal_roughness, has_depth, target_w, target_h);
         SDL_PushGPUFragmentUniformData(fx.active_commands, 0, &uniforms,
                                        static_cast<std::uint32_t>(sizeof(uniforms)));
-        std::array<SDL_GPUTextureSamplerBinding,
-                   cpu_compositor::kFirstParamBinding + kCompositorTextures>
-            bindings{};
-        bindings.at(cpu_compositor::kScreenBinding) = {.texture = screen_input, .sampler = nearest};
-        bindings.at(cpu_compositor::kDepthBinding) = {.texture = depth_, .sampler = nearest};
-        bindings.at(cpu_compositor::kNormalBinding) = {
-            .texture = fx.active_normals ? prepass_.normals : white_, .sampler = nearest};
-        for (std::uint32_t slot = 0; slot < kCompositorTextures; ++slot) {
-            const std::int32_t named = effect.named_textures.at(slot);
-            if (named >= 0) {
-                const auto tex_idx = static_cast<std::size_t>(named);
-                const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
-                SDL_GPUTexture* tex = white_;
-                if (desc.history) {
-                    CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
-                    if (entry != nullptr) {
-                        tex = entry->textures.at(entry->front);
-                    }
-                } else {
-                    const std::int32_t alloc = fx.texture_slots.at(tex_idx);
-                    if (alloc >= 0 &&
-                        static_cast<std::size_t>(alloc) < fx.transient_handles.size()) {
-                        tex = fx.transient_handles.at(static_cast<std::size_t>(alloc));
-                    }
-                }
-                bindings.at(cpu_compositor::kFirstParamBinding + slot) = {
-                    .texture = tex,
-                    .sampler = desc.filter == CompositorFilter::Nearest ? nearest : linear};
-            } else {
-                bindings.at(cpu_compositor::kFirstParamBinding + slot) =
-                    binding(effect.textures.at(slot), false);
-            }
-        }
         SDL_BindGPUFragmentSamplers(render, 0, bindings.data(),
                                     static_cast<std::uint32_t>(bindings.size()));
         SDL_DrawGPUPrimitives(render, 3, 1, 0, 0);
@@ -10644,7 +11384,6 @@ private:
         if (t.color == nullptr || t.sizes != sizes || t.fsr3 != fsr3 || t.external != external) {
             release_fsr2_textures();
             std::vector<Made> made{
-                {render_width, render_height, kHdrFormat, &t.color},
                 {render_width, render_height, kVelocityFormat, &t.velocity},
             };
             if (fsr3) {
@@ -10680,6 +11419,13 @@ private:
                         {render_width, render_height, kFsr2DepthClipTargets[1], &t.reactive},
                         {width, height, kFsr2LockTargets[0], &t.new_locks},
                     });
+            }
+            if (auto created = texture(render_width, render_height, kHdrFormat, t.color,
+                                       SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+                                           SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE);
+                !created) {
+                release_fsr2_textures();
+                return created;
             }
             for (const auto& [w, h, format, slot] : made) {
                 if (auto created = texture(w, h, format, *slot); !created) {
@@ -12216,8 +12962,9 @@ private:
     }
 
     static detail::GraphShape color_shape(SDL_GPUTextureFormat format, PostSize size,
-                                          std::uint64_t texel_bytes) {
-        return {.key = (static_cast<std::uint64_t>(format) << 48U) |
+                                          std::uint64_t texel_bytes, bool storage = false) {
+        return {.key = (static_cast<std::uint64_t>(storage ? 1U : 0U) << 56U) |
+                       (static_cast<std::uint64_t>(format) << 48U) |
                        (static_cast<std::uint64_t>(size.width) << 24U) | size.height,
                 .bytes = std::uint64_t{size.width} * size.height * texel_bytes};
     }
@@ -12253,9 +13000,11 @@ private:
 
     Result<SDL_GPUTexture*> make_graph_texture(const detail::GraphShape& shape) {
         SDL_GPUTextureCreateInfo info{};
+        const bool storage = (shape.key >> 56U) != 0U;
         info.type = SDL_GPU_TEXTURETYPE_2D;
-        info.format = static_cast<SDL_GPUTextureFormat>(shape.key >> 48U);
-        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        info.format = static_cast<SDL_GPUTextureFormat>((shape.key >> 48U) & 0xFFU);
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+                     (storage ? SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE : 0U);
         info.width = static_cast<std::uint32_t>((shape.key >> 24U) & 0xFFFFFFU);
         info.height = static_cast<std::uint32_t>(shape.key & 0xFFFFFFU);
         info.layer_count_or_depth = 1;
@@ -13571,6 +14320,7 @@ private:
         radiance_draws_ = false;
         particle_vertices_ = 0;
         clear_particle_jobs();
+        harvest_cluster_feedback(false);
         release_pending();
         for (const ShaderId shader : std::exchange(retired_shaders_, {})) {
             destroy_shader(shader);
@@ -13746,6 +14496,9 @@ private:
     std::array<YuvPlane, 3> yuv_planes_{};
     std::array<SDL_GPUShader*, 2> yuv_mip_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> yuv_mip_pipelines_;
+    std::array<SDL_GPUShader*, 2> compositor_copy_shaders_{};
+    std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>>
+        compositor_copy_pipelines_;
     YuvMipScratch yuv_mip_base_{};
     std::array<YuvMipScratch, 2> yuv_mip_scratch_{};
     bool yuv_mip_rgba32f_ = false;
@@ -14093,7 +14846,12 @@ private:
     SDL_GPUComputePipeline* hzb_pipeline_ = nullptr;
     std::vector<std::pair<TextureId, HzbHistory>> hzb_histories_;
     StorageBuffer cluster_scratch_;
+    StorageBuffer cluster_args_;
     StorageBuffer cluster_indices_;
+    std::vector<PendingClusterFeedback> pending_cluster_feedback_;
+    std::vector<FeedbackTransfer> free_cluster_feedback_;
+    std::uint32_t queued_feedback_cap_ = 0;
+    std::uint64_t feedback_serial_ = 0;
     SDL_GPUBuffer* cluster_indices_stage_ = nullptr;
     SDL_GPUBuffer* cluster_hzb_dummy_ = nullptr;
     std::uint32_t cluster_indices_stage_capacity_ = 0;
@@ -14213,6 +14971,22 @@ SdlVulkanXrHooks sdl_xr_hooks(const XrDeviceHooks& hooks) {
 }
 
 SDL_GPUDevice* create_sdl_device(const DeviceOptions& options) {
+    if (options.debug) {
+        SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_INFO);
+        SDL_SetLogOutputFunction(
+            [](void*, int category, SDL_LogPriority priority, const char* message) {
+                if (category == SDL_LOG_CATEGORY_GPU && message != nullptr) {
+                    if (priority >= SDL_LOG_PRIORITY_ERROR) {
+                        log::error("SDL GPU debug", {{"message", message}});
+                    } else if (priority >= SDL_LOG_PRIORITY_WARN) {
+                        log::warn("SDL GPU debug", {{"message", message}});
+                    } else {
+                        log::info("SDL GPU debug", {{"message", message}});
+                    }
+                }
+            },
+            nullptr);
+    }
     const VulkanRayOptions rays;
     const SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);

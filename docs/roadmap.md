@@ -1086,10 +1086,13 @@ launch rows and the after-launch features above.
   `cluster_cull.hlsl`) run in compute shaders with indirect draws on Vulkan, Metal, Direct3D 12 and
   WebGPU, with a CPU twin for direct `SoftwareDevice::draw_cluster_mesh` calls while software
   `scene3d` draws, `frame.capture`, and OpenGL use the CPU cut path, and pages compressed with
-  meshoptimizer (`SLCP` v2, paging per-cluster local vertices and indices) streamed within a pool as
-  cuts need them ([virtualized-geometry.md](reference/virtualized-geometry.md)); what remains:
-  GPU-feedback streaming, a visibility buffer with a material pass, a software rasterizer for small
-  triangles, and per-light cuts and virtual shadow maps
+  meshoptimizer (`SLCP` v2, paging per-cluster local vertices and indices) streamed within a shared
+  global `ClusterStreamPool` driven by zero-atomic GPU feedback (`read_cluster_feedback` and paged
+  `update_cluster_mesh_pages`, synchronous for headless captures and optional non-blocking
+  `async_reads` interactively) as cuts need them
+  ([virtualized-geometry.md](reference/virtualized-geometry.md)); what remains: a visibility buffer
+  with a material pass, a software rasterizer for small triangles, and per-light cuts and virtual
+  shadow maps
 - Fully dynamic global illumination at Lumen quality, after probe GI ships. Spike: field lighting
   on the CPU (cascades of distance fields that follow the camera, lit cells and
   probes with spherical harmonics history), behind `Environment3D.field_lighting_enabled` on the
@@ -1148,8 +1151,12 @@ launch rows and the after-launch features above.
   Unity RenderObjects style: `layer_mask`, `queue`, `depth_test`/`depth_write`/camera-distance
   `depth_compare`, `override_cull`, `.standard_material.json`/spatial `.material.json` overrides,
   named/history outputs, pass-0 GPU culling reuse, and interleaved execution with screen effects
-  across software, Metal, Vulkan, Direct3D 12 and WebGPU), and C++ callbacks by name; built-in
-  passes keep their order). What remains: compute effects; effects in the
+  across software, Metal, Vulkan, Direct3D 12 and WebGPU), compute compositor effects (`void compute()`
+  with `[numthreads(8, 8, 1)]` one-writer-per-texel storage writes, `PIXEL`/`TARGET_SIZE` built-ins,
+  `COLOR`..`COLOR3` outputs, `ShaderVm` `GLCompute` CPU parity, storage-usage isolation in
+  `GraphShape::key`, `Rgba16f` staging blit for non-`Rgba16f` / `post_tonemap` targets, WebGPU
+  compute-group encoder merging, and clean skip on OpenGL), and C++ callbacks by name; built-in
+  passes keep their order). What remains: effects in the
   compatibility renderer and on OpenGL, fragment effects only, since those have no compute (the
   owner, 2026-12-17); and free reordering of built-in passes through one frame graph for the whole
   frame, refusing orders that break a dependency (the owner, 2026-12-17)

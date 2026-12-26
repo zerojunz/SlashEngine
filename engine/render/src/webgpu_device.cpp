@@ -712,6 +712,7 @@ public:
         for (auto& [id, mesh] : cluster_meshes_) {
             release_cluster_mesh(mesh);
         }
+        release_cluster_feedback_resources();
         cancel_buffer_watches();
         for (StorageBuffer* storage :
              {&cull_frame_data_, &cull_outputs_, &scene_cull_records_, &scene_instances_,
@@ -906,9 +907,21 @@ public:
                                            grains_uniforms_layout_,
                                            compositor_textures_layout_,
                                            compositor_uniforms_layout_,
+                                           compositor_compute_textures_layout_,
+                                           compositor_compute_uniforms_layout_,
                                            copy_textures_layout_}) {
             if (layout != nullptr) {
                 wgpuBindGroupLayoutRelease(layout);
+            }
+        }
+        for (WGPUBindGroupLayout layout : compositor_compute_output_layouts_) {
+            if (layout != nullptr) {
+                wgpuBindGroupLayoutRelease(layout);
+            }
+        }
+        for (WGPUPipelineLayout layout : compositor_compute_pipeline_layouts_) {
+            if (layout != nullptr) {
+                wgpuPipelineLayoutRelease(layout);
             }
         }
         for (WGPUBindGroupLayout layout : fsr2_textures_layouts_) {
@@ -1426,6 +1439,27 @@ public:
     Result<ShaderId> create_shader(const CompiledShader& shader) override {
         if (auto checked = check_compiled_shader(shader, Backend::WebGpu); !checked) {
             return checked.error();
+        }
+        if (shader.type == ShaderType::Compositor && shader.compositor_compute) {
+            GameShader made{.type = shader.type,
+                            .compositor_outputs = shader.compositor_outputs,
+                            .compositor_compute = true};
+            made.compute = create_module(shader.wgsl_compute);
+            WGPUComputePipelineDescriptor info = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+            info.layout = compositor_compute_pipeline_layouts_.at(
+                static_cast<std::size_t>(shader.compositor_outputs - 1U));
+            info.compute.module = made.compute;
+            info.compute.entryPoint = text_view("cs_main");
+            made.compute_pipeline = wgpuDeviceCreateComputePipeline(device_, &info);
+            if (can_wait_) {
+                if (auto errors = scoped_errors(); !errors) {
+                    release_game_shader(made);
+                    return errors.error();
+                }
+            }
+            const auto id = static_cast<ShaderId>(next_shader_++);
+            game_shaders_[id] = made;
+            return id;
         }
         const bool spatial = shader.type == ShaderType::Spatial;
         GameShader made{.type = shader.type, .compositor_outputs = shader.compositor_outputs};
@@ -2382,13 +2416,19 @@ public:
             std::min(max_storage_binding_, max_buffer_), std::numeric_limits<std::size_t>::max());
         const std::uint64_t max_vertex =
             std::min<std::uint64_t>(max_buffer_, std::numeric_limits<std::size_t>::max());
-        const std::uint64_t vertex_bytes = desc.vertices.size_bytes();
+        const Vertex3D dummy_vertex{};
+        const std::span<const Vertex3D> upload_vertices =
+            desc.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : desc.vertices;
+        const std::uint32_t dummy_index = 0U;
+        const std::span<const std::uint32_t> upload_indices =
+            src_indices.empty() ? std::span<const std::uint32_t>(&dummy_index, 1)
+                                : std::span<const std::uint32_t>(src_indices);
+        const std::uint64_t vertex_bytes = upload_vertices.size_bytes();
         const std::uint64_t groups_bytes =
             static_cast<std::uint64_t>(groups.size()) * sizeof(std::uint32_t);
         const std::uint64_t clusters_bytes =
             static_cast<std::uint64_t>(clusters.size()) * sizeof(std::uint32_t);
-        const std::uint64_t src_indices_bytes =
-            static_cast<std::uint64_t>(src_indices.size()) * sizeof(std::uint32_t);
+        const std::uint64_t src_indices_bytes = upload_indices.size_bytes();
         if (vertex_bytes > max_vertex || groups_bytes > limit || clusters_bytes > limit ||
             src_indices_bytes > limit) {
             return make_error(ErrorCode::InvalidArgument,
@@ -2403,7 +2443,12 @@ public:
         mesh.clusters_bytes = clusters_bytes;
         mesh.src_indices_bytes = src_indices_bytes;
         mesh.bounds = detail::resolve_cluster_mesh_bounds(desc);
+        const std::array<float, 3> zero_bounds{};
+        mesh.has_base_bounds =
+            !desc.vertices.empty() || desc.low != zero_bounds || desc.high != zero_bounds;
+        mesh.base_bounds = mesh.bounds;
         mesh.max_extent = detail::cluster_mesh_max_extent(desc);
+        mesh.feedback.assign(mesh.group_count, 0U);
         mesh.vertices =
             create_buffer(WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst, vertex_bytes);
         mesh.groups_buf =
@@ -2417,13 +2462,13 @@ public:
             release_cluster_mesh(mesh);
             return make_error(ErrorCode::PlatformFailure, "making room for a cluster mesh failed");
         }
-        wgpuQueueWriteBuffer(queue_, mesh.vertices, 0, desc.vertices.data(),
+        wgpuQueueWriteBuffer(queue_, mesh.vertices, 0, upload_vertices.data(),
                              static_cast<std::size_t>(vertex_bytes));
         wgpuQueueWriteBuffer(queue_, mesh.groups_buf, 0, groups.data(),
                              static_cast<std::size_t>(groups_bytes));
         wgpuQueueWriteBuffer(queue_, mesh.clusters_buf, 0, clusters.data(),
                              static_cast<std::size_t>(clusters_bytes));
-        wgpuQueueWriteBuffer(queue_, mesh.source_indices_buf, 0, src_indices.data(),
+        wgpuQueueWriteBuffer(queue_, mesh.source_indices_buf, 0, upload_indices.data(),
                              static_cast<std::size_t>(src_indices_bytes));
         if (cluster_hzb_dummy_ == nullptr) {
             const float zero = 0.0F;
@@ -2449,6 +2494,175 @@ public:
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_.emplace(id, std::move(mesh));
         return id;
+    }
+
+    Result<void> update_cluster_mesh_pages(ClusterMeshId mesh,
+                                           const ClusterMeshPageUpdate& update) override {
+        if (in_frame_) {
+            return frame_in_progress("update_cluster_mesh_pages");
+        }
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        WebGpuClusterMesh& data = it->second;
+        if (!data.fallback) {
+            return make_error(ErrorCode::PlatformFailure, "cluster mesh metadata is missing");
+        }
+        if (auto checked = detail::validate_cluster_mesh_page_update(
+                data.group_count, data.cluster_count, data.fallback->clusters, update);
+            !checked) {
+            return checked;
+        }
+        std::uint64_t total_indices = 0;
+        for (const ClusterIndexRange& range : update.cluster_ranges) {
+            total_indices += range.index_count;
+        }
+        if (total_indices > std::numeric_limits<std::uint32_t>::max()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a cluster mesh's aggregate index count exceeds 32-bit indexing");
+        }
+        std::vector<std::uint32_t> next_groups = data.fallback->groups;
+        std::vector<std::uint32_t> next_clusters = data.fallback->clusters;
+        std::vector<std::uint32_t> next_src_indices(update.indices.begin(), update.indices.end());
+        detail::apply_cluster_mesh_page_update(next_groups, next_clusters, update);
+
+        const std::uint64_t limit = std::min<std::uint64_t>(
+            std::min(max_storage_binding_, max_buffer_), std::numeric_limits<std::size_t>::max());
+        const std::uint64_t max_vertex =
+            std::min<std::uint64_t>(max_buffer_, std::numeric_limits<std::size_t>::max());
+        const Vertex3D dummy_vertex{};
+        const std::span<const Vertex3D> upload_vertices =
+            update.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : update.vertices;
+        const std::uint32_t dummy_index = 0U;
+        const std::span<const std::uint32_t> upload_indices =
+            next_src_indices.empty() ? std::span<const std::uint32_t>(&dummy_index, 1)
+                                     : std::span<const std::uint32_t>(next_src_indices);
+        const std::uint64_t vertex_bytes = upload_vertices.size_bytes();
+        const std::uint64_t groups_bytes =
+            static_cast<std::uint64_t>(next_groups.size()) * sizeof(std::uint32_t);
+        const std::uint64_t clusters_bytes =
+            static_cast<std::uint64_t>(next_clusters.size()) * sizeof(std::uint32_t);
+        const std::uint64_t src_indices_bytes = upload_indices.size_bytes();
+        if (vertex_bytes > max_vertex || groups_bytes > limit || clusters_bytes > limit ||
+            src_indices_bytes > limit) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a cluster mesh page update exceeds WebGPU buffer binding limits");
+        }
+        if (cluster_hzb_dummy_ == nullptr) {
+            auto dummy = create_validated_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                                 sizeof(float), "a cluster HZB placeholder");
+            if (!dummy) {
+                return dummy.error();
+            }
+            const float zero = 0.0F;
+            cluster_hzb_dummy_ = dummy.value();
+            wgpuQueueWriteBuffer(queue_, cluster_hzb_dummy_, 0, &zero, sizeof(float));
+        }
+
+        WGPUBuffer next_vb = nullptr;
+        WGPUBuffer next_gb = nullptr;
+        WGPUBuffer next_cb = nullptr;
+        WGPUBuffer next_ib = nullptr;
+        WGPUBindGroup next_group = nullptr;
+        const auto release_next = [&] {
+            if (next_group != nullptr) {
+                wgpuBindGroupRelease(next_group);
+                next_group = nullptr;
+            }
+            destroy_buffer(next_vb);
+            destroy_buffer(next_gb);
+            destroy_buffer(next_cb);
+            destroy_buffer(next_ib);
+        };
+        auto vb = create_validated_buffer(WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst,
+                                          vertex_bytes, "cluster mesh vertices");
+        if (!vb) {
+            return vb.error();
+        }
+        next_vb = vb.value();
+        auto gb = create_validated_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                          groups_bytes, "cluster mesh groups");
+        if (!gb) {
+            release_next();
+            return gb.error();
+        }
+        next_gb = gb.value();
+        auto cb = create_validated_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                          clusters_bytes, "cluster mesh clusters");
+        if (!cb) {
+            release_next();
+            return cb.error();
+        }
+        next_cb = cb.value();
+        auto ib = create_validated_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                          src_indices_bytes, "cluster mesh indices");
+        if (!ib) {
+            release_next();
+            return ib.error();
+        }
+        next_ib = ib.value();
+        const std::array entries{buffer_entry(0, next_gb, groups_bytes),
+                                 buffer_entry(1, next_cb, clusters_bytes),
+                                 buffer_entry(2, next_ib, src_indices_bytes),
+                                 buffer_entry(3, cluster_hzb_dummy_, sizeof(float))};
+        next_group = bind_group(cluster_cull_inputs_layout_, entries);
+        if (next_group == nullptr) {
+            release_next();
+            return make_error(ErrorCode::PlatformFailure,
+                              "creating cluster mesh input bindings failed");
+        }
+        wgpuQueueWriteBuffer(queue_, next_vb, 0, upload_vertices.data(),
+                             static_cast<std::size_t>(vertex_bytes));
+        wgpuQueueWriteBuffer(queue_, next_gb, 0, next_groups.data(),
+                             static_cast<std::size_t>(groups_bytes));
+        wgpuQueueWriteBuffer(queue_, next_cb, 0, next_clusters.data(),
+                             static_cast<std::size_t>(clusters_bytes));
+        wgpuQueueWriteBuffer(queue_, next_ib, 0, upload_indices.data(),
+                             static_cast<std::size_t>(src_indices_bytes));
+
+        release_cluster_mesh(data);
+        data.vertices = next_vb;
+        data.groups_buf = next_gb;
+        data.clusters_buf = next_cb;
+        data.source_indices_buf = next_ib;
+        data.input_group = next_group;
+        data.groups_bytes = groups_bytes;
+        data.clusters_bytes = clusters_bytes;
+        data.src_indices_bytes = src_indices_bytes;
+        data.vertex_count = update.vertices.size();
+        data.total_cluster_indices = static_cast<std::uint32_t>(total_indices);
+        data.fallback->groups = std::move(next_groups);
+        data.fallback->clusters = std::move(next_clusters);
+        data.fallback->source_indices = std::move(next_src_indices);
+        data.feedback.assign(data.group_count, 0U);
+        data.last_feedback_serial = ++feedback_serial_;
+        ++data.page_revision;
+        if (update.vertices.empty()) {
+            data.bounds = data.base_bounds;
+        } else {
+            Bounds bounds = detail::mesh_bounds(update.vertices);
+            if (data.has_base_bounds) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    bounds.low.at(i) = std::min(bounds.low.at(i), data.base_bounds.low.at(i));
+                    bounds.high.at(i) = std::max(bounds.high.at(i), data.base_bounds.high.at(i));
+                }
+            }
+            data.bounds = bounds;
+        }
+        return {};
+    }
+
+    Result<std::vector<std::uint32_t>> read_cluster_feedback(ClusterMeshId mesh) override {
+        if (in_frame_) {
+            return frame_in_progress("read_cluster_feedback");
+        }
+        harvest_cluster_feedback();
+        const auto it = cluster_meshes_.find(mesh);
+        if (it == cluster_meshes_.end()) {
+            return detail::unknown_cluster_mesh(mesh);
+        }
+        return it->second.feedback;
     }
 
     void destroy_cluster_mesh(ClusterMeshId mesh) override {
@@ -3352,6 +3566,9 @@ public:
         const std::uint32_t vis2_index_base = 0U;
         const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
         ClusterCullJob job{
+            .mesh = mesh,
+            .page_revision = data.page_revision,
+            .group_count = data.group_count,
             .input_group = data.input_group,
             .groups_buf = data.groups_buf,
             .clusters_buf = data.clusters_buf,
@@ -3360,6 +3577,7 @@ public:
             .clusters_bytes = data.clusters_bytes,
             .src_indices_bytes = data.src_indices_bytes,
             .fallback = data.fallback,
+            .cpu_feedback = {},
             .uniforms = detail::make_cluster_cull_uniforms(
                 data.group_count, data.cluster_count, data.total_cluster_indices, cut_index_base,
                 vis_index_base, scratch_base, want_cut, max_extent, effective),
@@ -3810,8 +4028,135 @@ public:
         }
         wgpuRenderPassEncoderEnd(pass);
         wgpuRenderPassEncoderRelease(pass);
+        const bool record_feedback =
+            frame_.scene && !frame_.scene->capture && cluster_cull_ready_ && !cluster_jobs_.empty();
+        const bool sync_feedback = !frame_.scene || frame_.scene->sync_cluster_feedback;
+        WGPUBuffer feedback_staging = nullptr;
+        std::vector<ClusterFeedbackEntry> feedback_entries;
+        std::uint64_t feedback_total_bytes = 0;
+        if (record_feedback) {
+            if (cluster_cull_pipeline_ == nullptr) {
+                harvest_cluster_feedback();
+                const std::uint64_t serial = ++feedback_serial_;
+                std::unordered_map<ClusterMeshId, bool> reset;
+                for (const ClusterCullJob& job : cluster_jobs_) {
+                    const auto live_it = cluster_meshes_.find(job.mesh);
+                    if (live_it == cluster_meshes_.end() ||
+                        live_it->second.page_revision != job.page_revision) {
+                        continue;
+                    }
+                    std::vector<std::uint32_t>& dst = live_it->second.feedback;
+                    const auto [reset_it, first_for_mesh] = reset.try_emplace(job.mesh, false);
+                    if (first_for_mesh) {
+                        if (serial <= live_it->second.last_feedback_serial) {
+                            continue;
+                        }
+                        reset_it->second = true;
+                        dst.assign(live_it->second.group_count, 0U);
+                        live_it->second.last_feedback_serial = serial;
+                    } else if (!reset_it->second) {
+                        continue;
+                    }
+                    const std::size_t n = std::min(dst.size(), job.cpu_feedback.size());
+                    for (std::size_t g = 0; g < n; ++g) {
+                        dst[g] = merge_cluster_feedback(dst[g], job.cpu_feedback[g]);
+                    }
+                }
+            } else if (cluster_scratch_.buffer != nullptr) {
+                harvest_cluster_feedback();
+                const bool will_wait_sync = sync_feedback && can_wait_;
+                if (!will_wait_sync &&
+                    pending_cluster_feedback_.size() >= kMaxPendingClusterFeedback && can_wait_) {
+                    harvest_oldest_cluster_feedback();
+                }
+                const bool can_enqueue =
+                    will_wait_sync || pending_cluster_feedback_.size() < kMaxPendingClusterFeedback;
+                if (can_enqueue) {
+                    const std::uint64_t serial = ++feedback_serial_;
+                    std::uint32_t total_words = 0;
+                    feedback_entries.reserve(cluster_jobs_.size());
+                    for (const ClusterCullJob& job : cluster_jobs_) {
+                        if (job.mesh == ClusterMeshId::None || job.group_count == 0U) {
+                            continue;
+                        }
+                        const std::uint32_t src_word =
+                            detail::cluster_group_feedback_at(job.scratch_base, job.group_count);
+                        if (static_cast<std::uint64_t>(src_word) + job.group_count >
+                            cluster_scratch_words_) {
+                            continue;
+                        }
+                        feedback_entries.push_back({.mesh = job.mesh,
+                                                    .page_revision = job.page_revision,
+                                                    .submission_serial = serial,
+                                                    .dst_offset = total_words,
+                                                    .group_count = job.group_count,
+                                                    .src_word = src_word});
+                        total_words += job.group_count;
+                    }
+                    if (total_words > 0U) {
+                        feedback_total_bytes = std::uint64_t{total_words} * sizeof(std::uint32_t);
+                        auto staging = create_validated_buffer(
+                            WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, feedback_total_bytes,
+                            "cluster feedback staging buffer");
+                        if (staging) {
+                            feedback_staging = staging.value();
+                            for (const ClusterFeedbackEntry& entry : feedback_entries) {
+                                wgpuCommandEncoderCopyBufferToBuffer(
+                                    encoder, cluster_scratch_.buffer,
+                                    std::uint64_t{entry.src_word} * sizeof(std::uint32_t),
+                                    feedback_staging,
+                                    std::uint64_t{entry.dst_offset} * sizeof(std::uint32_t),
+                                    std::uint64_t{entry.group_count} * sizeof(std::uint32_t));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         count_generated_frame();
         submit(encoder);
+        if (feedback_staging != nullptr) {
+            if (sync_feedback && can_wait_) {
+                std::vector<std::uint32_t> words(
+                    static_cast<std::size_t>(feedback_total_bytes / sizeof(std::uint32_t)), 0U);
+                if (auto mapped =
+                        map_and_read(feedback_staging, std::as_writable_bytes(std::span(words)));
+                    mapped) {
+                    apply_cluster_feedback_entries(feedback_entries, words);
+                }
+                destroy_buffer(feedback_staging);
+            } else {
+                auto slot = std::make_shared<PendingClusterFeedback>();
+                slot->buffer = feedback_staging;
+                slot->byte_size = static_cast<std::size_t>(feedback_total_bytes);
+                slot->words.resize(slot->byte_size / sizeof(std::uint32_t), 0U);
+                slot->entries = std::move(feedback_entries);
+                WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+                callback.mode =
+                    can_wait_ ? WGPUCallbackMode_WaitAnyOnly : WGPUCallbackMode_AllowSpontaneous;
+                callback.callback = [](WGPUMapAsyncStatus status, WGPUStringView /*message*/,
+                                       void* userdata, void* /*unused*/) {
+                    std::unique_ptr<std::shared_ptr<PendingClusterFeedback>> holder(
+                        static_cast<std::shared_ptr<PendingClusterFeedback>*>(userdata));
+                    PendingClusterFeedback& pending = **holder;
+                    if (!pending.alive) {
+                        return;
+                    }
+                    if (status == WGPUMapAsyncStatus_Success && pending.buffer != nullptr) {
+                        if (wgpuBufferReadMappedRange(pending.buffer, 0, pending.words.data(),
+                                                      pending.byte_size) == WGPUStatus_Success) {
+                            pending.ok = true;
+                        }
+                        wgpuBufferUnmap(pending.buffer);
+                    }
+                    pending.done = true;
+                };
+                callback.userdata1 = new std::shared_ptr<PendingClusterFeedback>(slot);
+                slot->future = wgpuBufferMapAsync(feedback_staging, WGPUMapMode_Read, 0,
+                                                  slot->byte_size, callback);
+                pending_cluster_feedback_.push_back(std::move(slot));
+            }
+        }
         ++stats_.frames;
         finish_frame();
         return {};
@@ -4036,8 +4381,35 @@ private:
         std::uint32_t cluster_count = 0;
         std::uint32_t total_cluster_indices = 0;
         Bounds bounds;
+        Bounds base_bounds;
+        bool has_base_bounds = false;
         double max_extent = 0.0;
+        std::uint64_t page_revision = 0;
+        std::uint64_t last_feedback_serial = 0;
+        std::vector<std::uint32_t> feedback;
         std::shared_ptr<ClusterFallback> fallback;
+    };
+
+    struct ClusterFeedbackEntry {
+        ClusterMeshId mesh = ClusterMeshId::None;
+        std::uint64_t page_revision = 0;
+        std::uint64_t submission_serial = 0;
+        std::uint32_t dst_offset = 0;
+        std::uint32_t group_count = 0;
+        std::uint32_t src_word = 0;
+    };
+
+    static constexpr std::size_t kMaxPendingClusterFeedback = 3;
+
+    struct PendingClusterFeedback {
+        bool alive = true;
+        bool done = false;
+        bool ok = false;
+        WGPUBuffer buffer = nullptr;
+        std::size_t byte_size = 0;
+        WGPUFuture future = WGPU_FUTURE_INIT;
+        std::vector<std::uint32_t> words;
+        std::vector<ClusterFeedbackEntry> entries;
     };
 
     static bool scene_uses_ray_tracing(const Scene3D& scene) noexcept {
@@ -4048,6 +4420,9 @@ private:
     struct HzbHistory;
 
     struct ClusterCullJob {
+        ClusterMeshId mesh = ClusterMeshId::None;
+        std::uint64_t page_revision = 0;
+        std::uint32_t group_count = 0;
         WGPUBindGroup input_group = nullptr;
         WGPUBuffer groups_buf = nullptr;
         WGPUBuffer clusters_buf = nullptr;
@@ -4056,6 +4431,7 @@ private:
         std::uint64_t clusters_bytes = 0;
         std::uint64_t src_indices_bytes = 0;
         std::shared_ptr<ClusterFallback> fallback;
+        std::vector<std::uint32_t> cpu_feedback;
         detail::ClusterCullUniforms uniforms{};
         Mat4 transform{};
         Mat4 previous{};
@@ -4091,6 +4467,83 @@ private:
         destroy_buffer(mesh.groups_buf);
         destroy_buffer(mesh.clusters_buf);
         destroy_buffer(mesh.source_indices_buf);
+    }
+
+    void apply_cluster_feedback_entries(std::span<const ClusterFeedbackEntry> entries,
+                                        std::span<const std::uint32_t> words) {
+        std::unordered_map<ClusterMeshId, bool> reset;
+        for (const ClusterFeedbackEntry& entry : entries) {
+            const auto live_it = cluster_meshes_.find(entry.mesh);
+            if (live_it == cluster_meshes_.end() ||
+                live_it->second.page_revision != entry.page_revision) {
+                continue;
+            }
+            if (static_cast<std::size_t>(entry.dst_offset) + entry.group_count > words.size()) {
+                continue;
+            }
+            std::vector<std::uint32_t>& dst = live_it->second.feedback;
+            const auto [reset_it, first_for_mesh] = reset.try_emplace(entry.mesh, false);
+            if (first_for_mesh) {
+                if (entry.submission_serial <= live_it->second.last_feedback_serial) {
+                    continue;
+                }
+                reset_it->second = true;
+                dst.assign(live_it->second.group_count, 0U);
+                live_it->second.last_feedback_serial = entry.submission_serial;
+            } else if (!reset_it->second) {
+                continue;
+            }
+            const std::size_t n = std::min<std::size_t>(dst.size(), entry.group_count);
+            for (std::size_t g = 0; g < n; ++g) {
+                dst[g] = merge_cluster_feedback(dst[g], words[entry.dst_offset + g]);
+            }
+        }
+    }
+
+    void harvest_cluster_feedback() {
+        for (auto it = pending_cluster_feedback_.begin(); it != pending_cluster_feedback_.end();) {
+            PendingClusterFeedback& slot = **it;
+            if (!slot.done && can_wait_) {
+                WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
+                wait.future = slot.future;
+                (void)wgpuInstanceWaitAny(instance_, 1, &wait, 0);
+            }
+            if (!slot.done) {
+                ++it;
+                continue;
+            }
+            if (slot.ok) {
+                apply_cluster_feedback_entries(slot.entries, slot.words);
+            }
+            destroy_buffer(slot.buffer);
+            it = pending_cluster_feedback_.erase(it);
+        }
+    }
+
+    void harvest_oldest_cluster_feedback() {
+        if (pending_cluster_feedback_.empty()) {
+            return;
+        }
+        PendingClusterFeedback& slot = **pending_cluster_feedback_.begin();
+        if (!slot.done && can_wait_) {
+            WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
+            wait.future = slot.future;
+            (void)wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX);
+        }
+        slot.alive = false;
+        if (slot.done && slot.ok) {
+            apply_cluster_feedback_entries(slot.entries, slot.words);
+        }
+        destroy_buffer(slot.buffer);
+        pending_cluster_feedback_.erase(pending_cluster_feedback_.begin());
+    }
+
+    void release_cluster_feedback_resources() {
+        for (const std::shared_ptr<PendingClusterFeedback>& slot : pending_cluster_feedback_) {
+            slot->alive = false;
+            destroy_buffer(slot->buffer);
+        }
+        pending_cluster_feedback_.clear();
     }
 
     struct MeshBatch {
@@ -4367,7 +4820,10 @@ private:
         WGPUShaderModule motion_vertex = nullptr;
         WGPUShaderModule shadow_vertex = nullptr;
         WGPUShaderModule shadow = nullptr;
+        WGPUShaderModule compute = nullptr;
+        WGPUComputePipeline compute_pipeline = nullptr;
         std::uint8_t compositor_outputs = 1;
+        bool compositor_compute = false;
         bool retired = false;
     };
 
@@ -4948,6 +5404,27 @@ private:
         const std::array compositor_entries{
             uniform_entry(0, WGPUShaderStage_Fragment, sizeof(CompositorUniforms))};
         compositor_uniforms_layout_ = layout(compositor_entries);
+        auto compositor_compute_textures = compositor_textures;
+        for (WGPUBindGroupLayoutEntry& entry : compositor_compute_textures) {
+            entry.visibility = WGPUShaderStage_Compute;
+        }
+        compositor_compute_textures_layout_ = layout(compositor_compute_textures);
+        for (std::size_t count = 1; count <= kMaxCompositorOutputs; ++count) {
+            std::array<WGPUBindGroupLayoutEntry, kMaxCompositorOutputs> outputs{};
+            for (std::size_t o = 0; o < count; ++o) {
+                outputs.at(o) = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+                outputs.at(o).binding = static_cast<std::uint32_t>(o);
+                outputs.at(o).visibility = WGPUShaderStage_Compute;
+                outputs.at(o).storageTexture.access = WGPUStorageTextureAccess_WriteOnly;
+                outputs.at(o).storageTexture.format = WGPUTextureFormat_RGBA16Float;
+                outputs.at(o).storageTexture.viewDimension = WGPUTextureViewDimension_2D;
+            }
+            compositor_compute_output_layouts_.at(count - 1) =
+                layout(std::span<const WGPUBindGroupLayoutEntry>(outputs.data(), count));
+        }
+        const std::array compositor_compute_entries{
+            uniform_entry(0, WGPUShaderStage_Compute, sizeof(CompositorUniforms))};
+        compositor_compute_uniforms_layout_ = layout(compositor_compute_entries);
         WGPUBindGroupLayoutEntry copy_entry = texture_entry(0);
         copy_entry.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
         copy_textures_layout_ = layout(std::span(&copy_entry, 1));
@@ -5245,6 +5722,11 @@ private:
         pipeline_layouts_.at(kCompositorLayout) =
             pipeline_layout({empty_layout_, empty_layout_, compositor_textures_layout_,
                              compositor_uniforms_layout_});
+        for (std::size_t i = 0; i < kMaxCompositorOutputs; ++i) {
+            compositor_compute_pipeline_layouts_.at(i) = pipeline_layout(
+                {compositor_compute_textures_layout_, compositor_compute_output_layouts_.at(i),
+                 compositor_compute_uniforms_layout_});
+        }
         pipeline_layouts_.at(kCopyLayout) = pipeline_layout({copy_textures_layout_});
     }
 
@@ -5259,10 +5741,13 @@ private:
     static void release_game_shader(const GameShader& shader) {
         for (WGPUShaderModule module :
              {shader.vertex, shader.fragment, shader.clustered, shader.normal, shader.motion,
-              shader.motion_vertex, shader.shadow_vertex, shader.shadow}) {
+              shader.motion_vertex, shader.shadow_vertex, shader.shadow, shader.compute}) {
             if (module != nullptr) {
                 wgpuShaderModuleRelease(module);
             }
+        }
+        if (shader.compute_pipeline != nullptr) {
+            wgpuComputePipelineRelease(shader.compute_pipeline);
         }
     }
 
@@ -5587,6 +6072,8 @@ private:
         grains_uniforms_group_ = bind_group(grains_uniforms_layout_, grains);
         const std::array compositor{buffer_entry(0, uniform_buffer_, sizeof(CompositorUniforms))};
         compositor_uniforms_group_ = bind_group(compositor_uniforms_layout_, compositor);
+        compositor_compute_uniforms_group_ =
+            bind_group(compositor_compute_uniforms_layout_, compositor);
     }
 
     void release_uniform_groups() {
@@ -5629,7 +6116,8 @@ private:
                                      &hzb_uniforms_group_,
                                      &graph_uniforms_group_,
                                      &grains_uniforms_group_,
-                                     &compositor_uniforms_group_}) {
+                                     &compositor_uniforms_group_,
+                                     &compositor_compute_uniforms_group_}) {
             if (*group != nullptr) {
                 wgpuBindGroupRelease(*group);
                 *group = nullptr;
@@ -7282,8 +7770,10 @@ private:
         std::vector<bool> transient_written;
         std::vector<std::int32_t> texture_slots;
         std::vector<std::int32_t> screen_copy_slots;
+        std::vector<std::array<std::int32_t, kMaxCompositorOutputs>> staging_slots;
         std::vector<CompositorHistoryEntry*> history_entries;
         WGPUCommandEncoder active_encoder = nullptr;
+        WGPUComputePassEncoder active_compute_pass = nullptr;
         const Scene3D* active_scene = nullptr;
         const MeshUniforms* active_mesh_uniforms = nullptr;
         bool active_ssao = false;
@@ -7292,6 +7782,11 @@ private:
         bool active_normals = false;
         bool prepared = false;
     };
+
+    bool is_compositor_compute(ShaderId shader) const {
+        const auto it = game_shaders_.find(shader);
+        return it != game_shaders_.end() && it->second.compositor_compute;
+    }
 
     static WGPUTextureFormat compositor_gpu_format(CompositorTextureFormat format) {
         switch (format) {
@@ -7347,8 +7842,11 @@ private:
                 release_pass_texture(texture);
             }
             WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
-            info.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
-                         WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
+            info.usage =
+                WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
+                WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
+                (desc.format == CompositorTextureFormat::Rgba16f ? WGPUTextureUsage_StorageBinding
+                                                                 : WGPUTextureUsage_None);
             info.size = {.width = width, .height = height, .depthOrArrayLayers = 1};
             info.format = compositor_gpu_format(desc.format);
             for (GpuTexture& slice : found->textures) {
@@ -7408,6 +7906,7 @@ private:
         fx->texture_formats.resize(tex_count);
         fx->texture_slots.assign(tex_count, -1);
         fx->screen_copy_slots.assign(scene.effects.size(), -1);
+        fx->staging_slots.assign(scene.effects.size(), {-1, -1, -1, -1});
         fx->history_entries.assign(tex_count, nullptr);
 
         const GraphResource scene_screen = fx->graph.import("effect scene");
@@ -7444,6 +7943,27 @@ private:
             forget_compositor_history(frame_.target);
         }
 
+        std::vector<bool> transient_storage(tex_count, false);
+        for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
+            if (step.kind == detail::EffectStep::Kind::MeshPass) {
+                continue;
+            }
+            const CompositorEffect3D& effect = scene.effects[step.index];
+            if (!is_compositor_compute(effect.shader)) {
+                continue;
+            }
+            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                const std::int32_t out_target = effect.outputs.at(o);
+                if (out_target >= 0) {
+                    const auto tex_idx = static_cast<std::size_t>(out_target);
+                    const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                    if (!desc.history && desc.format == CompositorTextureFormat::Rgba16f) {
+                        transient_storage[tex_idx] = true;
+                    }
+                }
+            }
+        }
+
         std::vector<GraphResource> tex_resources(tex_count);
         for (std::size_t i = 0; i < tex_count; ++i) {
             const CompositorTextureDesc& desc = scene.effect_textures[i];
@@ -7466,12 +7986,14 @@ private:
             } else {
                 const detail::GraphShape shape =
                     color_shape(gpu_format, {.width = size[0], .height = size[1]},
-                                detail::compositor_format_bytes(desc.format));
+                                detail::compositor_format_bytes(desc.format), transient_storage[i]);
                 tex_resources[i] = fx->graph.transient(desc.name, shape);
             }
         }
 
         std::vector<std::int32_t> screen_copy_resources(scene.effects.size(), -1);
+        std::vector<std::array<std::int32_t, kMaxCompositorOutputs>> staging_resources(
+            scene.effects.size(), {-1, -1, -1, -1});
         std::vector<bool> planned_written(tex_count, false);
         for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
             const EffectCallback point = step.callback;
@@ -7511,6 +8033,7 @@ private:
             }
             const std::size_t idx = step.index;
             const CompositorEffect3D& effect = scene.effects[idx];
+            const bool compute = is_compositor_compute(effect.shader);
             bool writes_screen = false;
             for (std::uint32_t o = 0; o < effect.output_count; ++o) {
                 if (effect.outputs.at(o) == kCompositorOutputScreen) {
@@ -7520,7 +8043,7 @@ private:
             }
             detail::GraphPassDesc pass;
             pass.name = "compositor_" + std::to_string(idx);
-            pass.kind = GraphPassKind::Render;
+            pass.kind = compute ? GraphPassKind::Compute : GraphPassKind::Render;
             if (writes_screen) {
                 const std::uint64_t texel_bytes = screen.format == kHdrFormat ? 8 : 4;
                 const detail::GraphShape shape = color_shape(
@@ -7551,14 +8074,36 @@ private:
                     }
                 }
             }
+            std::vector<std::tuple<std::uint32_t, GraphResource, GraphResource>> staged_copies;
             for (std::uint32_t o = 0; o < effect.output_count; ++o) {
                 const std::int32_t out_target = effect.outputs.at(o);
-                const GraphResource res =
+                const GraphResource target_res =
                     out_target == kCompositorOutputScreen
                         ? screen_res
                         : tex_resources.at(static_cast<std::size_t>(out_target));
-                if (std::ranges::find(pass.writes, res) == pass.writes.end()) {
-                    pass.writes.push_back(res);
+                const bool target_has_storage =
+                    out_target == kCompositorOutputScreen
+                        ? (point != EffectCallback::PostTonemap && screen.format == kHdrFormat)
+                        : (scene.effect_textures.at(static_cast<std::size_t>(out_target)).format ==
+                           CompositorTextureFormat::Rgba16f);
+                if (compute && !target_has_storage) {
+                    const std::uint32_t stage_w =
+                        out_target == kCompositorOutputScreen
+                            ? screen.width
+                            : fx->texture_sizes.at(static_cast<std::size_t>(out_target))[0];
+                    const std::uint32_t stage_h =
+                        out_target == kCompositorOutputScreen
+                            ? screen.height
+                            : fx->texture_sizes.at(static_cast<std::size_t>(out_target))[1];
+                    const detail::GraphShape stage_shape = color_shape(
+                        kHdrFormat, {.width = stage_w, .height = stage_h}, 8, /*storage*/ true);
+                    const GraphResource stage_res =
+                        fx->graph.transient("compositor stage", stage_shape);
+                    staging_resources[idx].at(o) = static_cast<std::int32_t>(stage_res);
+                    pass.writes.push_back(stage_res);
+                    staged_copies.emplace_back(o, stage_res, target_res);
+                } else if (std::ranges::find(pass.writes, target_res) == pass.writes.end()) {
+                    pass.writes.push_back(target_res);
                 }
                 if (out_target >= 0) {
                     planned_written[static_cast<std::size_t>(out_target)] = true;
@@ -7572,6 +8117,20 @@ private:
                 fx->pass_callbacks.resize(static_cast<std::size_t>(render_pass) + 1);
             }
             fx->pass_callbacks[render_pass] = point;
+            for (const auto& [o, stage_res, target_res] : staged_copies) {
+                const std::uint32_t blit_pass =
+                    fx->graph.add_pass({.name = "compositor stage copy",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = {stage_res},
+                                        .writes = {target_res}},
+                                       [this, idx, o, stage_res](const detail::GraphContext& ctx) {
+                                           run_effect_stage_copy(idx, o, ctx.slot(stage_res));
+                                       });
+                if (fx->pass_callbacks.size() <= blit_pass) {
+                    fx->pass_callbacks.resize(static_cast<std::size_t>(blit_pass) + 1);
+                }
+                fx->pass_callbacks[blit_pass] = point;
+            }
         }
 
         Result<detail::CompiledGraph> compiled = fx->graph.compile();
@@ -7585,12 +8144,14 @@ private:
             compiled.value(),
             [this](const detail::GraphShape& shape) -> Result<GpuTexture> {
                 WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
+                const bool storage = (shape.key >> 56U) != 0U;
                 info.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
-                             WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
+                             WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
+                             (storage ? WGPUTextureUsage_StorageBinding : WGPUTextureUsage_None);
                 info.size = {.width = static_cast<std::uint32_t>((shape.key >> 24U) & 0xFFFFFFU),
                              .height = static_cast<std::uint32_t>(shape.key & 0xFFFFFFU),
                              .depthOrArrayLayers = 1};
-                info.format = static_cast<WGPUTextureFormat>(shape.key >> 48U);
+                info.format = static_cast<WGPUTextureFormat>((shape.key >> 48U) & 0xFFU);
                 WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
                 return GpuTexture{.texture = texture,
                                   .view = wgpuTextureCreateView(texture, nullptr),
@@ -7620,6 +8181,15 @@ private:
                     fx->compiled.slots[static_cast<std::size_t>(screen_copy_resources[idx])];
                 if (slot < fx->transient_handles.size()) {
                     fx->screen_copy_slots[idx] = static_cast<std::int32_t>(slot);
+                }
+            }
+            for (std::uint32_t o = 0; o < kMaxCompositorOutputs; ++o) {
+                if (staging_resources[idx].at(o) >= 0) {
+                    const std::uint32_t slot =
+                        fx->compiled.slots[static_cast<std::size_t>(staging_resources[idx].at(o))];
+                    if (slot < fx->transient_handles.size()) {
+                        fx->staging_slots[idx].at(o) = static_cast<std::int32_t>(slot);
+                    }
                 }
             }
         }
@@ -7832,6 +8402,56 @@ private:
         wgpuCommandEncoderCopyTextureToTexture(fx.active_encoder, &from, &to, &extent);
     }
 
+    void run_effect_stage_copy(std::size_t effect_index, std::uint32_t output_index,
+                               std::uint32_t stage_slot) {
+        if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
+            effects_frame_->active_encoder == nullptr) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const Scene3D& scene = *fx.active_scene;
+        const CompositorEffect3D& effect = scene.effects.at(effect_index);
+        if (stage_slot >= fx.transient_handles.size()) {
+            return;
+        }
+        const EffectScreenInfo screen = effect_screen_for(scene, fx.active_point);
+        const std::int32_t out_target = effect.outputs.at(output_index);
+        WGPUTextureView dest_view = nullptr;
+        WGPUTextureFormat dest_format = kHdrFormat;
+        CompositorHistoryEntry* flip_entry = nullptr;
+        if (out_target == kCompositorOutputScreen) {
+            dest_view = screen.view;
+            dest_format = screen.format;
+        } else {
+            const auto tex_idx = static_cast<std::size_t>(out_target);
+            const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+            if (desc.history) {
+                CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
+                if (entry == nullptr) {
+                    return;
+                }
+                dest_view = entry->textures.at(static_cast<std::uint8_t>(1U - entry->front)).view;
+                flip_entry = entry;
+            } else {
+                const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+                if (alloc < 0 || static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
+                    return;
+                }
+                dest_view = fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
+                fx.transient_written[tex_idx] = true;
+            }
+            dest_format = fx.texture_formats.at(tex_idx);
+        }
+        if (dest_view == nullptr) {
+            return;
+        }
+        encode_copy(fx.active_encoder, fx.transient_handles.at(stage_slot).view, dest_view,
+                    dest_format);
+        if (flip_entry != nullptr) {
+            flip_entry->front = static_cast<std::uint8_t>(1U - flip_entry->front);
+        }
+    }
+
     void run_effect_pass(std::size_t effect_index) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
             effects_frame_->active_encoder == nullptr) {
@@ -7842,47 +8462,6 @@ private:
         const CompositorEffect3D& effect = scene.effects.at(effect_index);
         const EffectScreenInfo screen = effect_screen_for(scene, fx.active_point);
         if (screen.view == nullptr) {
-            return;
-        }
-        EffectPipelineKey key{.output_count = effect.output_count};
-        std::array<WGPURenderPassColorAttachment, kMaxCompositorOutputs> colors{};
-        std::vector<CompositorHistoryEntry*> flip_history;
-        for (std::uint32_t o = 0; o < effect.output_count; ++o) {
-            const std::int32_t out_target = effect.outputs.at(o);
-            WGPURenderPassColorAttachment& color = colors.at(o);
-            color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-            color.storeOp = WGPUStoreOp_Store;
-            if (out_target == kCompositorOutputScreen) {
-                color.view = screen.view;
-                color.loadOp = WGPULoadOp_Load;
-                key.formats.at(o) = screen.format;
-            } else {
-                const auto tex_idx = static_cast<std::size_t>(out_target);
-                const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
-                if (desc.history) {
-                    CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
-                    if (entry == nullptr) {
-                        return;
-                    }
-                    const auto back = static_cast<std::uint8_t>(1U - entry->front);
-                    color.view = entry->textures.at(back).view;
-                    flip_history.push_back(entry);
-                } else {
-                    const std::int32_t alloc = fx.texture_slots.at(tex_idx);
-                    if (alloc < 0 ||
-                        static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
-                        return;
-                    }
-                    color.view = fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
-                    fx.transient_written[tex_idx] = true;
-                }
-                color.loadOp = WGPULoadOp_Clear;
-                color.clearValue = {.r = 0.0, .g = 0.0, .b = 0.0, .a = 0.0};
-                key.formats.at(o) = fx.texture_formats.at(tex_idx);
-            }
-        }
-        WGPURenderPipeline pipeline = effect_pipeline(effect.shader, key);
-        if (pipeline == nullptr) {
             return;
         }
         const std::int32_t copy_slot = fx.screen_copy_slots.at(effect_index);
@@ -7936,6 +8515,126 @@ private:
             sampled.binding = kSamplerBinding + slot;
             sampled.sampler = sampler;
         }
+        const auto shader_it = game_shaders_.find(effect.shader);
+        if (shader_it != game_shaders_.end() && shader_it->second.compositor_compute) {
+            if (shader_it->second.compute_pipeline == nullptr) {
+                return;
+            }
+            std::uint32_t target_w = screen.width;
+            std::uint32_t target_h = screen.height;
+            if (effect.outputs[0] >= 0) {
+                const auto size = fx.texture_sizes.at(static_cast<std::size_t>(effect.outputs[0]));
+                target_w = size[0];
+                target_h = size[1];
+            }
+            std::array<WGPUBindGroupEntry, kMaxCompositorOutputs> output_entries{};
+            std::vector<CompositorHistoryEntry*> flip_history;
+            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                WGPUTextureView target_view = nullptr;
+                const std::int32_t stage_slot = fx.staging_slots.at(effect_index).at(o);
+                if (stage_slot >= 0 &&
+                    static_cast<std::size_t>(stage_slot) < fx.transient_handles.size()) {
+                    target_view =
+                        fx.transient_handles.at(static_cast<std::size_t>(stage_slot)).view;
+                } else {
+                    const std::int32_t out_target = effect.outputs.at(o);
+                    if (out_target == kCompositorOutputScreen) {
+                        target_view = screen.view;
+                    } else {
+                        const auto tex_idx = static_cast<std::size_t>(out_target);
+                        const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                        if (desc.history) {
+                            CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
+                            if (entry == nullptr) {
+                                return;
+                            }
+                            const auto back = static_cast<std::uint8_t>(1U - entry->front);
+                            target_view = entry->textures.at(back).view;
+                            flip_history.push_back(entry);
+                        } else {
+                            const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+                            if (alloc < 0 ||
+                                static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
+                                return;
+                            }
+                            target_view =
+                                fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
+                            fx.transient_written[tex_idx] = true;
+                        }
+                    }
+                }
+                output_entries.at(o) = WGPU_BIND_GROUP_ENTRY_INIT;
+                output_entries.at(o).binding = o;
+                output_entries.at(o).textureView = target_view;
+            }
+            WGPUBindGroup tex_group = bind_group(compositor_compute_textures_layout_, entries);
+            WGPUBindGroup out_group = bind_group(
+                compositor_compute_output_layouts_.at(
+                    static_cast<std::size_t>(effect.output_count - 1U)),
+                std::span<const WGPUBindGroupEntry>(output_entries.data(), effect.output_count));
+            const bool owns_pass = fx.active_compute_pass == nullptr;
+            WGPUComputePassEncoder compute =
+                owns_pass ? wgpuCommandEncoderBeginComputePass(fx.active_encoder, nullptr)
+                          : fx.active_compute_pass;
+            wgpuComputePassEncoderSetPipeline(compute, shader_it->second.compute_pipeline);
+            wgpuComputePassEncoderSetBindGroup(compute, 0, tex_group, 0, nullptr);
+            wgpuComputePassEncoderSetBindGroup(compute, 1, out_group, 0, nullptr);
+            wgpuComputePassEncoderSetBindGroup(compute, 2, compositor_compute_uniforms_group_, 1,
+                                               &effect_uniforms_at_.at(effect_index));
+            wgpuComputePassEncoderDispatchWorkgroups(compute, (target_w + 7U) / 8U,
+                                                     (target_h + 7U) / 8U, 1U);
+            if (owns_pass) {
+                wgpuComputePassEncoderEnd(compute);
+                wgpuComputePassEncoderRelease(compute);
+            }
+            wgpuBindGroupRelease(out_group);
+            wgpuBindGroupRelease(tex_group);
+            for (CompositorHistoryEntry* entry : flip_history) {
+                entry->front = static_cast<std::uint8_t>(1U - entry->front);
+            }
+            return;
+        }
+        EffectPipelineKey key{.output_count = effect.output_count};
+        std::array<WGPURenderPassColorAttachment, kMaxCompositorOutputs> colors{};
+        std::vector<CompositorHistoryEntry*> flip_history;
+        for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+            const std::int32_t out_target = effect.outputs.at(o);
+            WGPURenderPassColorAttachment& color = colors.at(o);
+            color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            color.storeOp = WGPUStoreOp_Store;
+            if (out_target == kCompositorOutputScreen) {
+                color.view = screen.view;
+                color.loadOp = WGPULoadOp_Load;
+                key.formats.at(o) = screen.format;
+            } else {
+                const auto tex_idx = static_cast<std::size_t>(out_target);
+                const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                if (desc.history) {
+                    CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
+                    if (entry == nullptr) {
+                        return;
+                    }
+                    const auto back = static_cast<std::uint8_t>(1U - entry->front);
+                    color.view = entry->textures.at(back).view;
+                    flip_history.push_back(entry);
+                } else {
+                    const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+                    if (alloc < 0 ||
+                        static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
+                        return;
+                    }
+                    color.view = fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
+                    fx.transient_written[tex_idx] = true;
+                }
+                color.loadOp = WGPULoadOp_Clear;
+                color.clearValue = {.r = 0.0, .g = 0.0, .b = 0.0, .a = 0.0};
+                key.formats.at(o) = fx.texture_formats.at(tex_idx);
+            }
+        }
+        WGPURenderPipeline pipeline = effect_pipeline(effect.shader, key);
+        if (pipeline == nullptr) {
+            return;
+        }
         WGPUBindGroup group = bind_group(compositor_textures_layout_, entries);
         WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         descriptor.colorAttachmentCount = effect.output_count;
@@ -7978,9 +8677,23 @@ private:
         fx.active_point = point;
         fx.active_normals = has_depth && prepass_.normals.texture != nullptr &&
                             !mesh_draws_.empty() && detail::effects_need_normals(scene);
-        fx.graph.execute_if(fx.compiled, [&](std::uint32_t pass) {
-            return pass < fx.pass_callbacks.size() && fx.pass_callbacks[pass] == point;
-        });
+        fx.graph.execute_if(
+            fx.compiled,
+            [&](std::uint32_t pass) {
+                return pass < fx.pass_callbacks.size() && fx.pass_callbacks[pass] == point;
+            },
+            [&](std::uint32_t /*group*/) {
+                if (fx.active_compute_pass == nullptr) {
+                    fx.active_compute_pass = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
+                }
+            },
+            [&](std::uint32_t /*group*/) {
+                if (fx.active_compute_pass != nullptr) {
+                    wgpuComputePassEncoderEnd(fx.active_compute_pass);
+                    wgpuComputePassEncoderRelease(fx.active_compute_pass);
+                    fx.active_compute_pass = nullptr;
+                }
+            });
         fx.active_encoder = nullptr;
         fx.active_scene = nullptr;
         fx.active_mesh_uniforms = nullptr;
@@ -9775,7 +10488,7 @@ private:
         };
         check_room(reserve_storage(cluster_scratch_, scratch_bytes,
                                    WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect |
-                                       WGPUBufferUsage_CopyDst,
+                                       WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc,
                                    "WebGPU cluster scratch buffer"));
         check_room(reserve_storage(cluster_indices_, index_bytes,
                                    WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst,
@@ -9903,6 +10616,7 @@ private:
                 const detail::ClusterCullOutput result =
                     detail::cull_clusters(job.fallback->groups, job.fallback->clusters,
                                           job.fallback->source_indices, local_u);
+                job.cpu_feedback = result.group_feedback;
                 stats_.clusters_drawn += result.clusters_drawn;
                 stats_.clusters_culled += result.clusters_culled;
                 stats_.triangles += result.vis_args[0] / 3U;
@@ -10717,8 +11431,8 @@ private:
         Fsr2Textures& t = fsr2_textures_;
         if (t.color.texture == nullptr || t.sizes != sizes || t.fsr3 != fsr3) {
             release_fsr2_textures();
-            t.color =
-                pass_texture(render_width, render_height, kHdrFormat, WGPUTextureUsage_CopySrc);
+            t.color = pass_texture(render_width, render_height, kHdrFormat,
+                                   WGPUTextureUsage_CopySrc | WGPUTextureUsage_StorageBinding);
             t.velocity = pass_texture(render_width, render_height, kVelocityFormat);
             if (fsr3) {
                 const auto [half_width, half_height] = fsr3_half_size(render_width, render_height);
@@ -12109,7 +12823,8 @@ private:
             forward_targets_.height != height) {
             release_forward_targets();
             forward_targets_.world = made(width, height, kHdrFormat,
-                                          WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst);
+                                          WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
+                                              WGPUTextureUsage_StorageBinding);
             forward_targets_.width = width;
             forward_targets_.height = height;
         }
@@ -12256,8 +12971,9 @@ private:
     }
 
     static detail::GraphShape color_shape(WGPUTextureFormat format, PostSize size,
-                                          std::uint64_t texel_bytes) {
-        return {.key = (static_cast<std::uint64_t>(format) << 48U) |
+                                          std::uint64_t texel_bytes, bool storage = false) {
+        return {.key = (static_cast<std::uint64_t>(storage ? 1U : 0U) << 56U) |
+                       (static_cast<std::uint64_t>(format) << 48U) |
                        (static_cast<std::uint64_t>(size.width) << 24U) | size.height,
                 .bytes = std::uint64_t{size.width} * size.height * texel_bytes};
     }
@@ -12274,12 +12990,14 @@ private:
             compiled.value(),
             [this](const detail::GraphShape& shape) -> Result<GpuTexture> {
                 WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
+                const bool storage = (shape.key >> 56U) != 0U;
                 info.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
-                             WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
+                             WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
+                             (storage ? WGPUTextureUsage_StorageBinding : WGPUTextureUsage_None);
                 info.size = {.width = static_cast<std::uint32_t>((shape.key >> 24U) & 0xFFFFFFU),
                              .height = static_cast<std::uint32_t>(shape.key & 0xFFFFFFU),
                              .depthOrArrayLayers = 1};
-                info.format = static_cast<WGPUTextureFormat>(shape.key >> 48U);
+                info.format = static_cast<WGPUTextureFormat>((shape.key >> 48U) & 0xFFU);
                 WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
                 return GpuTexture{.texture = texture,
                                   .view = wgpuTextureCreateView(texture, nullptr),
@@ -12940,6 +13658,7 @@ private:
         particle_vertices_ = 0;
         clear_particle_jobs();
         in_frame_ = false;
+        harvest_cluster_feedback();
         release_pending();
         for (const ShaderId shader : std::exchange(retired_shaders_, {})) {
             release_shader(shader);
@@ -13351,6 +14070,10 @@ private:
     WGPUBindGroupLayout hzb_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout compositor_textures_layout_ = nullptr;
     WGPUBindGroupLayout compositor_uniforms_layout_ = nullptr;
+    WGPUBindGroupLayout compositor_compute_textures_layout_ = nullptr;
+    std::array<WGPUBindGroupLayout, kMaxCompositorOutputs> compositor_compute_output_layouts_{};
+    WGPUBindGroupLayout compositor_compute_uniforms_layout_ = nullptr;
+    std::array<WGPUPipelineLayout, kMaxCompositorOutputs> compositor_compute_pipeline_layouts_{};
     WGPUBindGroupLayout copy_textures_layout_ = nullptr;
     std::array<WGPUPipelineLayout, kCopyLayout + 1> pipeline_layouts_{};
     mutable std::map<SamplerKey, WGPUSampler> samplers_;
@@ -13404,6 +14127,7 @@ private:
     WGPUBindGroup cull_uniforms_group_ = nullptr;
     WGPUBindGroup cluster_cull_uniforms_group_ = nullptr;
     WGPUBindGroup compositor_uniforms_group_ = nullptr;
+    WGPUBindGroup compositor_compute_uniforms_group_ = nullptr;
     std::unordered_map<ParticlesId, ParticleSystem> particle_systems_;
     std::uint32_t next_particles_ = 1;
     std::vector<WGPUBuffer> pending_buffers_;
@@ -13697,6 +14421,8 @@ private:
     StorageBuffer cluster_scratch_;
     StorageBuffer cluster_indices_;
     StorageBuffer cluster_indices_stage_;
+    std::vector<std::shared_ptr<PendingClusterFeedback>> pending_cluster_feedback_;
+    std::uint64_t feedback_serial_ = 0;
     WGPUBuffer cluster_hzb_dummy_ = nullptr;
     WGPUBindGroup mesh_instances_group_ = nullptr;
     WGPUBuffer mesh_instances_group_instances_ = nullptr;

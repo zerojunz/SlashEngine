@@ -558,62 +558,67 @@ CompositorUniforms compositor_uniforms(const Scene3D& scene, const CompositorEff
     return out;
 }
 
-void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
-                    const CompositorScreen& screen, const CompositorParamSampler& params,
-                    std::uint32_t target_width, std::uint32_t target_height,
-                    std::span<const std::span<std::array<float, 4>>> outputs) {
+namespace {
+
+ShaderVm::Textures compositor_textures(const CompositorUniforms& uniforms,
+                                       const CompositorScreen& screen,
+                                       const CompositorParamSampler& params) {
     using cpu_compositor::kDepthBinding;
     using cpu_compositor::kFirstParamBinding;
     using cpu_compositor::kNormalBinding;
     using cpu_compositor::kScreenBinding;
     const auto sw = static_cast<std::int32_t>(screen.width);
     const auto sh = static_cast<std::int32_t>(screen.height);
-    const auto tw = static_cast<std::int32_t>(target_width);
-    const auto th = static_cast<std::int32_t>(target_height);
-    const auto inside_screen = [&](std::int32_t x, std::int32_t y) {
-        return x >= 0 && y >= 0 && x < sw && y < sh;
-    };
-    const auto inside_target = [&](std::int32_t x, std::int32_t y) {
-        return x >= 0 && y >= 0 && x < tw && y < th;
-    };
-    const auto at_screen = [&](std::int32_t x, std::int32_t y) {
-        return (static_cast<std::size_t>(y) * screen.width) + static_cast<std::size_t>(x);
-    };
-    const auto at_target = [&](std::int32_t x, std::int32_t y) {
-        return (static_cast<std::size_t>(y) * target_width) + static_cast<std::size_t>(x);
-    };
     ShaderVm::Textures textures;
-    textures.fetch = [&](std::uint32_t binding, std::int32_t x,
-                         std::int32_t y) -> ShaderVm::Float4 {
-        if (!inside_screen(x, y)) {
+    textures.fetch = [sw, sh, &uniforms, &screen](std::uint32_t binding, std::int32_t x,
+                                                  std::int32_t y) -> ShaderVm::Float4 {
+        if (x < 0 || y < 0 || x >= sw || y >= sh) {
             return {0.0F, 0.0F, 0.0F, 0.0F};
         }
+        const std::size_t at =
+            (static_cast<std::size_t>(y) * screen.width) + static_cast<std::size_t>(x);
         if (binding == kScreenBinding) {
-            return screen.color[at_screen(x, y)];
+            return screen.color[at];
         }
         if (binding == kDepthBinding) {
-            return {uniforms.options[1] == 0U || screen.depth.empty()
-                        ? 0.0F
-                        : screen.depth[at_screen(x, y)],
+            return {uniforms.options[1] == 0U || screen.depth.empty() ? 0.0F : screen.depth[at],
                     0.0F, 0.0F, 1.0F};
         }
         if (binding == kNormalBinding && !screen.normal_roughness.empty()) {
-            return screen.normal_roughness[at_screen(x, y)];
+            return screen.normal_roughness[at];
         }
         return {0.0F, 0.0F, 0.0F, 0.0F};
     };
-    textures.sample = [&](std::uint32_t binding, float u, float v) -> ShaderVm::Float4 {
+    textures.sample = [&params](std::uint32_t binding, float u, float v) -> ShaderVm::Float4 {
         if (binding >= kFirstParamBinding && params) {
             return params(binding - kFirstParamBinding, u, v);
         }
         return {0.0F, 0.0F, 0.0F, 0.0F};
     };
-    textures.size = [&](std::uint32_t binding) -> std::array<std::uint32_t, 2> {
+    textures.size = [&screen](std::uint32_t binding) -> std::array<std::uint32_t, 2> {
         if (binding < kFirstParamBinding) {
             return {screen.width, screen.height};
         }
         return {1U, 1U};
     };
+    return textures;
+}
+
+}
+
+void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
+                    const CompositorScreen& screen, const CompositorParamSampler& params,
+                    std::uint32_t target_width, std::uint32_t target_height,
+                    std::span<const std::span<std::array<float, 4>>> outputs) {
+    const auto tw = static_cast<std::int32_t>(target_width);
+    const auto th = static_cast<std::int32_t>(target_height);
+    const auto inside_target = [&](std::int32_t x, std::int32_t y) {
+        return x >= 0 && y >= 0 && x < tw && y < th;
+    };
+    const auto at_target = [&](std::int32_t x, std::int32_t y) {
+        return (static_cast<std::size_t>(y) * target_width) + static_cast<std::size_t>(x);
+    };
+    const ShaderVm::Textures textures = compositor_textures(uniforms, screen, params);
     const std::array<std::span<const std::byte>, 1> buffers{std::as_bytes(std::span(&uniforms, 1))};
     for (std::int32_t y = 0; y < th; y += 2) {
         for (std::int32_t x = 0; x < tw; x += 2) {
@@ -638,6 +643,40 @@ void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
                     outputs[o][dst] = lanes.outputs.at(lane).at(o);
                 }
             }
+        }
+    }
+}
+
+void run_compositor_compute(ShaderVm& compute, const CompositorUniforms& uniforms,
+                            const CompositorScreen& screen, const CompositorParamSampler& params,
+                            std::uint32_t target_width, std::uint32_t target_height,
+                            std::span<const std::span<std::array<float, 4>>> outputs) {
+    const auto tw = static_cast<std::int32_t>(target_width);
+    const auto th = static_cast<std::int32_t>(target_height);
+    ShaderVm::Textures textures = compositor_textures(uniforms, screen, params);
+    textures.storage_size = [target_width,
+                             target_height](std::uint32_t) -> std::array<std::uint32_t, 2> {
+        return {target_width, target_height};
+    };
+    textures.store = [tw, th, target_width, outputs](std::uint32_t binding, std::int32_t x,
+                                                     std::int32_t y,
+                                                     const ShaderVm::Float4& value) {
+        if (binding < outputs.size() && x >= 0 && y >= 0 && x < tw && y < th) {
+            outputs[binding][(static_cast<std::size_t>(y) * target_width) +
+                             static_cast<std::size_t>(x)] = value;
+        }
+    };
+    const std::array<std::span<const std::byte>, 1> buffers{std::as_bytes(std::span(&uniforms, 1))};
+    for (std::uint32_t y = 0; y < target_height; ++y) {
+        for (std::uint32_t x = 0; x < target_width;
+             x += static_cast<std::uint32_t>(ShaderVm::kLanes)) {
+            const std::uint32_t active = std::min<std::uint32_t>(
+                static_cast<std::uint32_t>(ShaderVm::kLanes), target_width - x);
+            std::array<std::array<std::uint32_t, 3>, ShaderVm::kLanes> ids{};
+            for (std::uint32_t lane = 0; lane < active; ++lane) {
+                ids.at(lane) = {x + lane, y, 0U};
+            }
+            compute.run_compute(ids, active, buffers, textures);
         }
     }
 }

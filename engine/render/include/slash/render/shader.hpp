@@ -35,15 +35,19 @@ struct CompiledShader {
     ShaderType type = ShaderType::Canvas;
     std::vector<std::uint32_t> spirv_vertex;
     std::vector<std::uint32_t> spirv_fragment;
+    std::vector<std::uint32_t> spirv_compute;
     std::string msl_vertex;
     std::string msl_fragment;
+    std::string msl_compute;
     std::string glsl_vertex;
     std::string glsl_fragment;
     std::string wgsl_vertex;
     std::string wgsl_fragment;
+    std::string wgsl_compute;
     std::string hlsl;
     std::vector<std::uint32_t> cpu_vertex;
     std::vector<std::uint32_t> cpu_fragment;
+    std::vector<std::uint32_t> cpu_compute;
     bool normal_map_used = false;
     bool specular_used = false;
     ShaderStage clustered;
@@ -60,6 +64,7 @@ struct CompiledShader {
     ShaderStage shadow_vertex;
     ShaderStage shadow;
     std::uint8_t compositor_outputs = 1;
+    bool compositor_compute = false;
 
     bool operator==(const CompiledShader&) const = default;
 };
@@ -176,6 +181,10 @@ public:
         std::function<Float4(std::uint32_t binding, float u, float v)> sample;
         std::function<Float4(std::uint32_t binding, std::int32_t x, std::int32_t y)> fetch;
         std::function<std::array<std::uint32_t, 2>(std::uint32_t binding)> size;
+        std::function<std::array<std::uint32_t, 2>(std::uint32_t binding)> storage_size;
+        std::function<void(std::uint32_t binding, std::int32_t x, std::int32_t y,
+                           const Float4& value)>
+            store;
     };
 
     struct Lanes {
@@ -190,6 +199,10 @@ public:
 
     void run(Lanes& lanes, std::span<const std::span<const std::byte>> uniforms,
              const Textures& textures);
+
+    void run_compute(const std::array<std::array<std::uint32_t, 3>, kLanes>& ids,
+                     std::uint32_t count, std::span<const std::span<const std::byte>> uniforms,
+                     const Textures& textures);
 
     ShaderVm();
     ShaderVm(const ShaderVm& other);

@@ -149,4 +149,9 @@ void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
                     std::uint32_t target_width, std::uint32_t target_height,
                     std::span<const std::span<std::array<float, 4>>> outputs);
 
+void run_compositor_compute(ShaderVm& compute, const CompositorUniforms& uniforms,
+                            const CompositorScreen& screen, const CompositorParamSampler& params,
+                            std::uint32_t target_width, std::uint32_t target_height,
+                            std::span<const std::span<std::array<float, 4>>> outputs);
+
 }

@@ -31,6 +31,10 @@ crate's left edge, one in the sky's top left corner and one in the middle of the
   the environment's, grades the same frame deep blue after tonemapping (`post_tonemap`) with no
   outline (the edge is the crate's, darkened) and a vignette strong enough to turn the corner black,
   through the grade material with other `material_params`.
+- Naming [compute.pipeline.json](compute.pipeline.json) on the camera runs a compute compositor
+  effect ([fx/compute_grade.material.json](fx/compute_grade.material.json),
+  [shaders/compute_grade.hlsl](shaders/compute_grade.hlsl)) using `void compute()` after the opaque
+  meshes (`post_opaque`), tinting the frame green-gold with a vignette.
 
 - A compositor shader reads `SCREEN_TEXTURE` through `screen_texture()`, the depth through
   `depth_texture()` and, for an effect with `needs_normal_roughness`, the prepass's normals and

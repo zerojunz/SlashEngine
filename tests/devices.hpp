@@ -12,7 +12,8 @@
 namespace slash::test {
 
 inline std::unique_ptr<render::RenderDevice> gpu_device() {
-    auto device = render::create_device({.window = nullptr, .driver = "auto", .debug = false});
+    const bool debug = !platform::environment_variable("SLASH_GPU_DEBUG").empty();
+    auto device = render::create_device({.window = nullptr, .driver = "auto", .debug = debug});
     if (!device) {
         if (!platform::environment_variable("SLASH_EXPECT_GPU").empty()) {
             FAIL("SLASH_EXPECT_GPU is set, but no GPU device works: " << device.error().message);
