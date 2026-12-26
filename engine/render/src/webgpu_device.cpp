@@ -3247,8 +3247,15 @@ public:
                                     !uses_taa(*frame.scene) && !uses_fsr2(*frame.scene) &&
                                         !generated);
             }
-        } else if (frame.scene && post_processes(frame.scene->post)) {
+        } else if (frame.scene &&
+                   (post_processes(frame.scene->post) || detail::uses_effects(*frame.scene))) {
             prepare_post(width, height);
+            if (detail::uses_effects(*frame.scene)) {
+                make_depth_target(scene_width_, scene_height_);
+                if (!detail::effects_at(*frame.scene, EffectCallback::PostTonemap).empty()) {
+                    prepare_forward_ldr(format, width, height);
+                }
+            }
         }
         return true;
     }
@@ -3709,12 +3716,16 @@ public:
             sky_uniforms_at = uniforms_.add(uniforms);
             make_depth_target(scene_width_, scene_height_);
         }
+        const bool post_tonemap_compat =
+            !forward && frame_.scene && !capture && detail::uses_effects(*frame_.scene) &&
+            !detail::effects_at(*frame_.scene, EffectCallback::PostTonemap).empty() &&
+            forward_targets_.ldr.view != nullptr;
         std::vector<PostDraw> post_draws;
         if (capture) {
         } else if (forward) {
             post_draws = forward_draws_for(*frame_.scene);
         } else if (post) {
-            post_draws = post_draws_for(frame_.scene->post);
+            post_draws = post_draws_for(frame_.scene->post, post_tonemap_compat);
         }
         const RadianceOffsets radiance_offsets =
             radiance_draws_ ? add_radiance_uniforms(*frame_.scene) : RadianceOffsets{};
@@ -3773,7 +3784,7 @@ public:
                 uniforms_.add(
                     subsurface_uniforms(*frame_.scene, scene_width_, scene_height_, true))};
         }
-        const bool effects = forward && detail::uses_effects(*frame_.scene);
+        const bool effects = frame_.scene && !capture && detail::uses_effects(*frame_.scene);
         if (mesh_draws_.empty() && (!frame_.scene || !frame_.scene->capture)) {
             forget_hzb_history(frame_.target);
         }
@@ -3981,23 +3992,27 @@ public:
             history->camera = seen;
             history->primed = true;
         }
-        if (forward && effects &&
-            !detail::effects_at(*frame_.scene, EffectCallback::PostUpscale).empty()) {
+        if (effects && !detail::effects_at(*frame_.scene, EffectCallback::PostUpscale).empty()) {
             encode_effects(encoder, EffectCallback::PostUpscale);
         }
+        const bool post_tonemap =
+            effects && !detail::effects_at(*frame_.scene, EffectCallback::PostTonemap).empty() &&
+            forward_targets_.ldr.view != nullptr;
         if (forward || post) {
             encode_post(encoder, post_draws);
+        } else if (effects) {
+            encode_copy(encoder, post_targets_.world.view,
+                        post_tonemap ? forward_targets_.ldr.view : frame_view_, frame_format_);
         }
-        if (forward && effects &&
-            !detail::effects_at(*frame_.scene, EffectCallback::PostTonemap).empty() &&
-            forward_targets_.ldr.view != nullptr) {
+        if (post_tonemap) {
             encode_effects(encoder, EffectCallback::PostTonemap);
             encode_copy(encoder, forward_targets_.ldr.view, frame_view_, frame_format_);
         }
         WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view = frame_view_;
-        color.loadOp =
-            mesh_draws_.empty() && !sky && !post && !forward ? WGPULoadOp_Clear : WGPULoadOp_Load;
+        color.loadOp = mesh_draws_.empty() && !sky && !post && !forward && !effects
+                           ? WGPULoadOp_Clear
+                           : WGPULoadOp_Load;
         color.storeOp = WGPUStoreOp_Store;
         color.clearValue = {
             .r = frame_.clear.r, .g = frame_.clear.g, .b = frame_.clear.b, .a = frame_.clear.a};
@@ -7701,7 +7716,7 @@ private:
             }
         };
         const bool forward_sky =
-            sky.has_value() && frame_.scene->method == RenderMethod::ForwardPlus;
+            sky.has_value() && (frame_.scene->method == RenderMethod::ForwardPlus || effects);
         WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
         if (!forward_sky) {
             draw_sky_pass(pass);
@@ -7992,14 +8007,19 @@ private:
                     .format = frame_format_};
         }
         if (point == EffectCallback::PostUpscale) {
-            return {.texture = forward_targets_.world.texture,
-                    .view = forward_targets_.world.view,
+            return {.texture = scene.method == RenderMethod::ForwardPlus
+                                   ? forward_targets_.world.texture
+                                   : post_targets_.world.texture,
+                    .view = scene.method == RenderMethod::ForwardPlus ? forward_targets_.world.view
+                                                                      : post_targets_.world.view,
                     .width = frame_width_,
                     .height = frame_height_,
                     .format = world_format(scene, frame_format_)};
         }
-        return {.texture = uses_fsr2(scene) ? fsr2_textures_.color.texture
-                                            : forward_targets_.world.texture,
+        return {.texture = scene.method == RenderMethod::ForwardPlus
+                               ? (uses_fsr2(scene) ? fsr2_textures_.color.texture
+                                                   : forward_targets_.world.texture)
+                               : post_targets_.world.texture,
                 .view = world_view(scene),
                 .width = scene_width_,
                 .height = scene_height_,
@@ -13291,7 +13311,7 @@ private:
         if (scene.method == RenderMethod::ForwardPlus) {
             return kHdrFormat;
         }
-        return post_processes(scene.post) ? kTextureFormat : frame;
+        return (post_processes(scene.post) || detail::uses_effects(scene)) ? kTextureFormat : frame;
     }
 
     [[nodiscard]] WGPUTextureView world_view(const Scene3D& scene) const {
@@ -13301,7 +13321,9 @@ private:
         if (scene.method == RenderMethod::ForwardPlus) {
             return uses_fsr2(scene) ? fsr2_textures_.color.view : forward_targets_.world.view;
         }
-        return post_processes(scene.post) ? post_targets_.world.view : frame_view_;
+        return (post_processes(scene.post) || detail::uses_effects(scene))
+                   ? post_targets_.world.view
+                   : frame_view_;
     }
     [[nodiscard]] WGPUColor world_clear(const Scene3D& scene) const {
         if (scene.method == RenderMethod::ForwardPlus) {
@@ -13825,7 +13847,7 @@ private:
         return pipeline;
     }
 
-    std::vector<PostDraw> post_draws_for(const PostProcess& post) {
+    std::vector<PostDraw> post_draws_for(const PostProcess& post, bool to_ldr = false) {
         using detail::GraphPassKind;
         using detail::GraphResource;
         std::vector<PostDraw> draws;
@@ -13889,19 +13911,20 @@ private:
         if (post.glow) {
             reads.push_back(glowed);
         }
+        WGPUTextureView destination = to_ldr ? forward_targets_.ldr.view : frame_view_;
         graph.add_pass({.name = "post",
                         .kind = GraphPassKind::Render,
                         .reads = std::move(reads),
                         .writes = {frame}},
                        [&](const detail::GraphContext&) {
-                           add(frame_view_, frame_format_,
+                           add(destination, frame_format_,
                                post_uniforms(post, PostPass::Post, frame_width_, frame_height_,
                                              lut_desc.width, lut_desc.height),
                                {bound.at(world), post.glow ? bound.at(glowed) : white_.view, lut});
                        });
         bound.assign(graph.resource_count(), nullptr);
         bound.at(world) = post_targets_.world.view;
-        bound.at(frame) = frame_view_;
+        bound.at(frame) = destination;
         run_graph(graph, bound, "post-processing");
         return draws;
     }
@@ -13919,9 +13942,10 @@ private:
             return wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
         };
         if (mesh_draws_.empty() && !sky_draws(*frame_.scene) &&
+            !detail::uses_effects(*frame_.scene) &&
             !(frame_.scene->method == RenderMethod::ForwardPlus &&
-              (detail::uses_effects(*frame_.scene) || detail::uses_dof(frame_.scene->post) ||
-               detail::uses_fsr2(*frame_.scene) || detail::uses_motion_blur(*frame_.scene)))) {
+              (detail::uses_dof(frame_.scene->post) || detail::uses_fsr2(*frame_.scene) ||
+               detail::uses_motion_blur(*frame_.scene)))) {
             WGPURenderPassEncoder pass = begin(world_view(*frame_.scene), WGPULoadOp_Clear);
             wgpuRenderPassEncoderEnd(pass);
             wgpuRenderPassEncoderRelease(pass);

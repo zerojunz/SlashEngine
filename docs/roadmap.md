@@ -1155,11 +1155,13 @@ launch rows and the after-launch features above.
   with `[numthreads(8, 8, 1)]` one-writer-per-texel storage writes, `PIXEL`/`TARGET_SIZE` built-ins,
   `COLOR`..`COLOR3` outputs, `ShaderVm` `GLCompute` CPU parity, storage-usage isolation in
   `GraphShape::key`, `Rgba16f` staging blit for non-`Rgba16f` / `post_tonemap` targets, WebGPU
-  compute-group encoder merging, and clean skip on OpenGL), and C++ callbacks by name; built-in
-  passes keep their order). What remains: effects in the
-  compatibility renderer and on OpenGL, fragment effects only, since those have no compute (the
-  owner, 2026-12-17); and free reordering of built-in passes through one frame graph for the whole
-  frame, refusing orders that break a dependency (the owner, 2026-12-17)
+  compute-group encoder merging, and clean skip on OpenGL), compatibility and OpenGL fragment
+  compositor effects (all seven callback points, deferred sky, named/sized MRT textures, history
+  ping-pong, layer-filtered `mesh_passes`, neutral `(0, 0, 1, 1)` normals, feedback-loop-safe
+  color-only FBOs with a 2D `GL_DEPTH_COMPONENT32F` depth texture, and compute skip with warning on
+  OpenGL), and C++ callbacks by name; built-in
+  passes keep their order). What remains: free reordering of built-in passes through one frame
+  graph for the whole frame, refusing orders that break a dependency (the owner, 2026-12-17)
 - Digital humans in the style of MetaHuman. Research note:
   [digital-humans.md](reference/digital-humans.md). Its parts are done (blend shapes, hair and eye
   shading, subsurface scattering and transmittance, face capture and alpha hash), and the

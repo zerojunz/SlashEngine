@@ -242,7 +242,8 @@ render::Image draw(render::RenderDevice& device, const render::Scene3D& scene, b
     return image.value();
 }
 
-std::pair<int, std::string> differences(const render::Image& got, const render::Image& want) {
+std::pair<int, std::string> differences(const render::Image& got, const render::Image& want,
+                                        int tolerance = 2) {
     REQUIRE(got.width == want.width);
     REQUIRE(got.height == want.height);
     int count = 0;
@@ -251,7 +252,7 @@ std::pair<int, std::string> differences(const render::Image& got, const render::
         for (std::uint32_t x = 0; x < got.width; ++x) {
             const std::size_t at = ((std::size_t{y} * got.width) + x) * 4;
             for (std::size_t c = 0; c < 4; ++c) {
-                if (std::abs(int{got.pixels[at + c]} - int{want.pixels[at + c]}) > 2) {
+                if (std::abs(int{got.pixels[at + c]} - int{want.pixels[at + c]}) > tolerance) {
                     if (count == 0) {
                         first = "(" + std::to_string(x) + ", " + std::to_string(y) + ")";
                     }
@@ -318,10 +319,19 @@ TEST_CASE("compositor effects change the frame at their points on the software d
     render::Scene3D compatibility = lit_scene(render::RenderMethod::Compatibility);
     const render::Image compatible = draw(*software, compatibility);
     compatibility.effects = tinted.effects;
-    CHECK(differences(draw(*software, compatibility), compatible).first == 0);
+    compatibility.effects[0].callback = EffectCallback::PreOpaque;
+    const render::Image compat_sky_only = draw(*software, compatibility);
+    CHECK(pixel(compat_sky_only, 2, 2) != pixel(compatible, 2, 2));
+    CHECK(pixel(compat_sky_only, 30, 28) == pixel(compatible, 30, 28));
+    compatibility.effects[0].callback = EffectCallback::PostTransparent;
+    const render::Image compat_over_all = draw(*software, compatibility);
+    CHECK(pixel(compat_over_all, 30, 28) != pixel(compatible, 30, 28));
     tinted.effects[0].callback = EffectCallback::PostOpaque;
     CHECK(pixel(draw(*software, tinted, false), 30, 30) !=
           pixel(draw(*software, lit_scene(render::RenderMethod::ForwardPlus), false), 30, 30));
+    compatibility.effects[0].callback = EffectCallback::PostOpaque;
+    CHECK(pixel(draw(*software, compatibility, false), 30, 30) !=
+          pixel(draw(*software, lit_scene(render::RenderMethod::Compatibility), false), 30, 30));
 }
 
 TEST_CASE("a device refuses effects whose shader or textures it doesn't have") {
@@ -347,10 +357,15 @@ TEST_CASE("a device refuses effects whose shader or textures it doesn't have") {
 TEST_CASE("every device draws compositor effects as the software device does") {
     const auto software = render::create_software_device();
     std::vector<render::Image> expected;
+    std::vector<render::Image> compat_expected;
     {
         const DeviceEffects effects(*software);
-        for (const auto& [name, scene] : scenes(effects)) {
+        const auto list = scenes(effects);
+        for (const auto& [name, scene] : list) {
             expected.push_back(draw(*software, scene));
+            render::Scene3D compat = scene;
+            compat.method = render::RenderMethod::Compatibility;
+            compat_expected.push_back(draw(*software, compat));
         }
         CHECK(
             differences(expected[0], draw(*software, lit_scene(render::RenderMethod::ForwardPlus)))
@@ -364,7 +379,7 @@ TEST_CASE("every device draws compositor effects as the software device does") {
         const auto list = scenes(effects);
         for (std::size_t i = 0; i < list.size(); ++i) {
             CAPTURE(list.at(i).first);
-            const render::Image& want = opengl ? expected.back() : expected.at(i);
+            const render::Image& want = opengl ? compat_expected.at(i) : expected.at(i);
             const render::Image image = draw(*device, list.at(i).second);
             const auto [count, first] = differences(image, want);
             CAPTURE(first);
@@ -4530,8 +4545,9 @@ TEST_CASE("scene3d renderer integrates pipeline mesh passes, overrides, code, an
     const auto frame_compat = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, {},
                                                {}, {}, render::RenderMethod::Compatibility);
     REQUIRE(frame_compat.has_value());
-    CHECK(code_calls == 0);
-    CHECK(frame_compat->scene.mesh_passes.empty());
+    CHECK(code_calls == 1);
+    REQUIRE(frame_compat->scene.mesh_passes.size() == 1);
+    CHECK(frame_compat->scene.mesh_passes[0].layer_mask == 4U);
     CHECK(frame_compat->scene.camera_layer_mask == 1U);
 
     scene3d::add_compositor_code("rg_sp04_toggle", {});
@@ -6032,5 +6048,637 @@ TEST_CASE("compute compositor matches SoftwareDevice across all GPU backends") {
             CAPTURE(first);
             CHECK(count <= 24);
         }
+    }
+}
+
+TEST_CASE("compatibility compositor effects match SoftwareDevice across features") {
+    const render::CompiledShader tint_fs =
+        compiled({.path = "shaders/compat_tint.hlsl",
+                  .code = R"(
+void fragment() {
+    float4 base = screen_texture(SCREEN_UV);
+    COLOR = float4(base.rgb * gain.rgb + add.rgb, 1.0);
+}
+)",
+                  .type = render::ShaderType::Compositor,
+                  .params = {{.name = "gain", .components = 4, .slot = 0},
+                             {.name = "add", .components = 4, .slot = 1}}});
+    const render::CompiledShader depth_fs = compiled({.path = "shaders/compat_depth.hlsl",
+                                                      .code = R"(
+void fragment() {
+    float d = depth_texture(SCREEN_UV);
+    COLOR = float4(d * 4.0, d > 0.0 ? 1.0 : 0.0, 0.2, 1.0);
+}
+)",
+                                                      .type = render::ShaderType::Compositor,
+                                                      .params = {}});
+    const render::CompiledShader normal_fs = compiled({.path = "shaders/compat_normal.hlsl",
+                                                       .code = R"(
+void fragment() {
+    float4 n = normal_roughness_texture(SCREEN_UV);
+    COLOR = float4(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z, n.w);
+}
+)",
+                                                       .type = render::ShaderType::Compositor,
+                                                       .params = {}});
+    const render::CompiledShader mrt_fs = compiled({.path = "shaders/compat_mrt.hlsl",
+                                                    .code = R"(
+void fragment() {
+    float4 s = screen_texture(SCREEN_UV);
+    COLOR = float4(s.r, 0.1, 0.2, 1.0);
+    COLOR1 = float4(0.3, s.g, 0.7, 1.0);
+}
+)",
+                                                    .type = render::ShaderType::Compositor,
+                                                    .params = {}});
+    const render::CompiledShader mix_fs =
+        compiled({.path = "shaders/compat_mix.hlsl",
+                  .code = R"(
+void fragment() {
+    float4 a = texture(src_a, SCREEN_UV);
+    float4 b = texture(src_b, SCREEN_UV);
+    COLOR = float4(a.r, b.g, b.b, 1.0);
+}
+)",
+                  .type = render::ShaderType::Compositor,
+                  .params = {{.name = "src_a", .components = 0, .slot = 0},
+                             {.name = "src_b", .components = 0, .slot = 1}}});
+    const render::CompiledShader hist_fs =
+        compiled({.path = "shaders/compat_hist.hlsl",
+                  .code = R"(
+void fragment() {
+    float4 prev = texture(prev_tex, SCREEN_UV);
+    float4 cur = float4(step_color.rgb, 1.0);
+    COLOR = float4(prev.rgb + cur.rgb, 1.0);
+    COLOR1 = COLOR;
+}
+)",
+                  .type = render::ShaderType::Compositor,
+                  .params = {{.name = "step_color", .components = 4, .slot = 0},
+                             {.name = "prev_tex", .components = 0, .slot = 0}}});
+    const render::CompiledShader grade_cs =
+        compiled({.path = "shaders/compat_grade_cs.hlsl",
+                  .code = R"(
+void compute() {
+    float4 s = screen_texture(SCREEN_UV);
+    COLOR = float4(s.rgb * gain.rgb + float3(0.05, 0.0, 0.1), 1.0);
+}
+)",
+                  .type = render::ShaderType::Compositor,
+                  .params = {{.name = "gain", .components = 4, .slot = 0}}});
+    const render::CompiledShader discard_fs = compiled({.path = "shaders/compat_discard.hlsl",
+                                                        .code = R"(
+void fragment() {
+    if (SCREEN_UV.x < 0.5) {
+        discard;
+    }
+    COLOR = float4(0.1, 0.8, 0.3, 1.0);
+}
+)",
+                                                        .type = render::ShaderType::Compositor,
+                                                        .params = {}});
+
+    const auto make_scene = []() {
+        render::Scene3D scene = lit_scene(render::RenderMethod::Compatibility);
+        scene.sky.kind = render::SkyKind::Color;
+        scene.sky.color = {0.1F, 0.25F, 0.7F};
+        return scene;
+    };
+
+    const auto run_suite = [&](render::RenderDevice& device) {
+        const auto s_tint = device.create_shader(tint_fs);
+        const auto s_depth = device.create_shader(depth_fs);
+        const auto s_normal = device.create_shader(normal_fs);
+        const auto s_mrt = device.create_shader(mrt_fs);
+        const auto s_mix = device.create_shader(mix_fs);
+        const auto s_hist = device.create_shader(hist_fs);
+        const auto s_cs = device.create_shader(grade_cs);
+        const auto s_discard = device.create_shader(discard_fs);
+        REQUIRE(s_tint.ok());
+        REQUIRE(s_depth.ok());
+        REQUIRE(s_normal.ok());
+        REQUIRE(s_mrt.ok());
+        REQUIRE(s_mix.ok());
+        REQUIRE(s_hist.ok());
+        REQUIRE(s_cs.ok());
+        REQUIRE(s_discard.ok());
+
+        const auto mesh =
+            device.create_mesh(quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 1.0F), {});
+        REQUIRE(mesh.ok());
+        const auto target =
+            device.create_texture({.width = 64, .height = 64, .render_target = true});
+        REQUIRE(target.ok());
+
+        const auto moved = [](float x, float y, float z) {
+            return render::Mat4{1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F,
+                                0.0F, 0.0F, 1.0F, 0.0F, x,    y,    z,    1.0F};
+        };
+        const auto render_one = [&](const render::Scene3D& scene, bool with_mesh = true,
+                                    bool with_layer2 = false) {
+            auto begun = device.begin_frame(
+                {.target = target.value(), .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene});
+            const std::string err = begun.ok() ? std::string{} : begun.error().message;
+            INFO(err);
+            REQUIRE(begun.ok());
+            if (with_mesh) {
+                render::Material3D mat;
+                mat.albedo = {0.9F, 0.2F, 0.1F, 1.0F};
+                mat.unshaded = true;
+                REQUIRE(device.draw_mesh(mesh.value(), moved(0.0F, 0.0F, 0.0F), mat, 1U).ok());
+            }
+            if (with_layer2) {
+                render::Material3D mat2;
+                mat2.albedo = {0.1F, 0.9F, 0.2F, 1.0F};
+                mat2.unshaded = true;
+                REQUIRE(device.draw_mesh(mesh.value(), moved(0.35F, 0.0F, 0.2F), mat2, 2U).ok());
+            }
+            REQUIRE(device.end_frame().ok());
+            auto out = device.read_texture(target.value());
+            REQUIRE(out.ok());
+            return out.value();
+        };
+
+        std::vector<std::pair<std::string, render::Image>> out;
+        out.emplace_back("plain compat", render_one(make_scene()));
+
+        for (const EffectCallback point :
+             {EffectCallback::PreOpaque, EffectCallback::PostOpaque, EffectCallback::PostSky,
+              EffectCallback::PreTransparent, EffectCallback::PostTransparent,
+              EffectCallback::PostUpscale, EffectCallback::PostTonemap}) {
+            render::Scene3D s = make_scene();
+            render::CompositorEffect3D fx;
+            fx.shader = s_tint.value();
+            fx.callback = point;
+            fx.constants[0] = {0.5F, 1.0F, 0.5F, 1.0F};
+            fx.constants[1] = {0.2F, 0.1F, 0.0F, 0.0F};
+            s.effects = {fx};
+            out.emplace_back("callback_" + std::to_string(static_cast<int>(point)), render_one(s));
+        }
+
+        {
+            render::Scene3D s = make_scene();
+            render::CompositorEffect3D fx;
+            fx.shader = s_depth.value();
+            fx.callback = EffectCallback::PostTransparent;
+            s.effects = {fx};
+            out.emplace_back("compat depth", render_one(s));
+        }
+        {
+            render::Scene3D s = make_scene();
+            render::CompositorEffect3D fx;
+            fx.shader = s_normal.value();
+            fx.callback = EffectCallback::PostTransparent;
+            fx.normal_roughness = true;
+            s.effects = {fx};
+            out.emplace_back("compat neutral normal", render_one(s));
+        }
+        {
+            render::Scene3D s = make_scene();
+            s.effect_textures = {{.name = "a",
+                                  .format = render::CompositorTextureFormat::Rgba8,
+                                  .size_space = render::CompositorSizeSpace::Scene,
+                                  .filter = render::CompositorFilter::Nearest,
+                                  .scale = 1.0F},
+                                 {.name = "b",
+                                  .format = render::CompositorTextureFormat::Rgba16f,
+                                  .size_space = render::CompositorSizeSpace::Scene,
+                                  .filter = render::CompositorFilter::Linear,
+                                  .scale = 1.0F},
+                                 {.name = "small",
+                                  .format = render::CompositorTextureFormat::Rgba8,
+                                  .size_space = render::CompositorSizeSpace::Scene,
+                                  .filter = render::CompositorFilter::Nearest,
+                                  .width = 16,
+                                  .height = 16}};
+            render::CompositorEffect3D split;
+            split.shader = s_mrt.value();
+            split.callback = EffectCallback::PostOpaque;
+            split.output_count = 2;
+            split.outputs = {0, 1, render::kCompositorOutputNone, render::kCompositorOutputNone};
+            render::CompositorEffect3D shrink;
+            shrink.shader = s_tint.value();
+            shrink.callback = EffectCallback::PostOpaque;
+            shrink.order = 1;
+            shrink.constants[0] = {1.0F, 1.0F, 1.0F, 1.0F};
+            shrink.outputs = {2, render::kCompositorOutputNone, render::kCompositorOutputNone,
+                              render::kCompositorOutputNone};
+            render::CompositorEffect3D join;
+            join.shader = s_mix.value();
+            join.callback = EffectCallback::PostTransparent;
+            join.named_textures = {0, 2, -1, -1};
+            s.effects = {split, shrink, join};
+            out.emplace_back("compat named mrt", render_one(s));
+        }
+        {
+            render::Scene3D s = make_scene();
+            s.effect_textures = {{.name = "hist",
+                                  .format = render::CompositorTextureFormat::Rgba16f,
+                                  .size_space = render::CompositorSizeSpace::Scene,
+                                  .filter = render::CompositorFilter::Nearest,
+                                  .scale = 1.0F,
+                                  .history = true}};
+            render::CompositorEffect3D fx;
+            fx.shader = s_hist.value();
+            fx.callback = EffectCallback::PostTransparent;
+            fx.constants[0] = {0.25F, 0.0F, 0.0F, 1.0F};
+            fx.named_textures = {0, -1, -1, -1};
+            fx.output_count = 2;
+            fx.outputs = {render::kCompositorOutputScreen, 0, render::kCompositorOutputNone,
+                          render::kCompositorOutputNone};
+            s.effects = {fx};
+            out.emplace_back("compat history f1", render_one(s));
+            out.emplace_back("compat history f2", render_one(s));
+        }
+        {
+            render::Scene3D s = make_scene();
+            render::CompositorEffect3D fx;
+            fx.shader = s_cs.value();
+            fx.callback = EffectCallback::PostTransparent;
+            fx.constants[0] = {0.5F, 0.8F, 1.0F, 1.0F};
+            s.effects = {fx};
+            out.emplace_back("compat compute", render_one(s));
+        }
+        {
+            render::Scene3D s = make_scene();
+            s.camera_layer_mask = 1U;
+            render::MeshPass3D mp;
+            mp.callback = EffectCallback::PostOpaque;
+            mp.layer_mask = 2U;
+            mp.queue = render::MeshPassQueue::Opaque;
+            mp.depth_test = false;
+            mp.depth_write = false;
+            mp.output = render::kCompositorOutputScreen;
+            s.mesh_passes = {mp};
+            out.emplace_back("compat mesh pass", render_one(s, true, true));
+        }
+        {
+            render::Scene3D s = make_scene();
+            s.effect_textures = {{.name = "mp_depth",
+                                  .format = render::CompositorTextureFormat::Rgba8,
+                                  .size_space = render::CompositorSizeSpace::Scene,
+                                  .filter = render::CompositorFilter::Nearest,
+                                  .scale = 1.0F}};
+            render::MeshPass3D mp;
+            mp.callback = EffectCallback::PostOpaque;
+            mp.layer_mask = 1U;
+            mp.queue = render::MeshPassQueue::Opaque;
+            mp.depth_test = true;
+            mp.depth_write = false;
+            mp.depth_compare = render::DepthCompare::LessEqual;
+            mp.output = 0;
+            mp.clear_output = true;
+            mp.clear_color = {.r = 0.05F, .g = 0.1F, .b = 0.15F, .a = 1.0F};
+            s.mesh_passes = {mp};
+            render::CompositorEffect3D show;
+            show.shader = s_mix.value();
+            show.callback = EffectCallback::PostTransparent;
+            show.named_textures = {0, 0, -1, -1};
+            s.effects = {show};
+            out.emplace_back("compat mesh pass named depth_test", render_one(s, true, false));
+        }
+        {
+            render::Scene3D s = make_scene();
+            render::CompositorEffect3D fx;
+            fx.shader = s_tint.value();
+            fx.callback = EffectCallback::PostOpaque;
+            fx.constants[0] = {0.5F, 1.0F, 0.5F, 1.0F};
+            fx.constants[1] = {0.2F, 0.0F, 0.1F, 0.0F};
+            s.effects = {fx};
+            out.emplace_back("compat no mesh sky effect", render_one(s, false, false));
+        }
+        {
+            render::Scene3D s = make_scene();
+            render::CompositorEffect3D fx;
+            fx.shader = s_discard.value();
+            fx.callback = EffectCallback::PostTransparent;
+            s.effects = {fx};
+            out.emplace_back("compat discard on screen", render_one(s));
+        }
+        {
+            render::Scene3D s = make_scene();
+            s.effect_textures = {{.name = "rg16",
+                                  .format = render::CompositorTextureFormat::Rg16f,
+                                  .size_space = render::CompositorSizeSpace::Scene,
+                                  .filter = render::CompositorFilter::Nearest,
+                                  .scale = 1.0F},
+                                 {.name = "r16",
+                                  .format = render::CompositorTextureFormat::R16f,
+                                  .size_space = render::CompositorSizeSpace::Scene,
+                                  .filter = render::CompositorFilter::Nearest,
+                                  .scale = 1.0F},
+                                 {.name = "r8",
+                                  .format = render::CompositorTextureFormat::R8,
+                                  .size_space = render::CompositorSizeSpace::Scene,
+                                  .filter = render::CompositorFilter::Nearest,
+                                  .scale = 1.0F}};
+            render::CompositorEffect3D write_rg;
+            write_rg.shader = s_mrt.value();
+            write_rg.callback = EffectCallback::PostOpaque;
+            write_rg.output_count = 2;
+            write_rg.outputs = {0, 1, render::kCompositorOutputNone, render::kCompositorOutputNone};
+            render::CompositorEffect3D write_r8;
+            write_r8.shader = s_tint.value();
+            write_r8.callback = EffectCallback::PostOpaque;
+            write_r8.order = 1;
+            write_r8.constants[0] = {1.0F, 0.0F, 0.0F, 1.0F};
+            write_r8.outputs = {2, render::kCompositorOutputNone, render::kCompositorOutputNone,
+                                render::kCompositorOutputNone};
+            render::CompositorEffect3D show;
+            show.shader = s_mix.value();
+            show.callback = EffectCallback::PostTransparent;
+            show.named_textures = {0, 2, -1, -1};
+            s.effects = {write_rg, write_r8, show};
+            out.emplace_back("compat rg16f r16f r8 formats", render_one(s));
+        }
+        {
+            render::Scene3D s = make_scene();
+            s.post.adjustments = true;
+            s.post.brightness = 1.2F;
+            render::CompositorEffect3D fx;
+            fx.shader = s_tint.value();
+            fx.callback = EffectCallback::PostTonemap;
+            fx.constants[0] = {0.8F, 1.0F, 0.9F, 1.0F};
+            fx.constants[1] = {0.0F, 0.05F, 0.1F, 0.0F};
+            s.effects = {fx};
+            out.emplace_back("compat post plus post_tonemap", render_one(s));
+        }
+
+        for (const render::ShaderId id :
+             {s_tint.value(), s_depth.value(), s_normal.value(), s_mrt.value(), s_mix.value(),
+              s_hist.value(), s_cs.value(), s_discard.value()}) {
+            device.destroy_shader(id);
+        }
+        device.destroy_mesh(mesh.value());
+        device.destroy_texture(target.value());
+        return out;
+    };
+
+    const auto software = render::create_software_device();
+    const auto sw = run_suite(*software);
+    CHECK(pixel(sw[9].second, 10, 10) == std::array<int, 3>{128, 128, 255});
+    CHECK(pixel(sw[9].second, 30, 30) == std::array<int, 3>{128, 128, 255});
+    const std::size_t n_at = ((std::size_t{10} * sw[9].second.width) + 10) * 4 + 3;
+    CHECK(sw[9].second.pixels[n_at] == 255);
+    CHECK(pixel(sw[11].second, 10, 10)[0] == 64);
+    CHECK(pixel(sw[12].second, 10, 10)[0] == 128);
+    CHECK(pixel(sw[11].second, 10, 10)[0] < pixel(sw[12].second, 10, 10)[0]);
+    CHECK(pixel(sw[2].second, 2, 2) == pixel(sw[0].second, 2, 2));
+    CHECK(pixel(sw[3].second, 2, 2) != pixel(sw[0].second, 2, 2));
+    CHECK(pixel(sw[5].second, 30, 30) != pixel(sw[0].second, 30, 30));
+    CHECK(differences(sw[14].second, sw[0].second).first > 0);
+    CHECK(differences(sw[15].second, sw[0].second).first > 0);
+    CHECK(differences(sw[16].second, sw[0].second).first > 0);
+    CHECK(differences(sw[17].second, sw[0].second).first > 0);
+
+    for (auto& device : slash::test::hardware_devices()) {
+        const bool opengl = device->backend() == render::Backend::OpenGl ||
+                            device->backend() == render::Backend::OpenGlEs;
+        CAPTURE(render::backend_name(device->backend()));
+        const auto hw = run_suite(*device);
+        REQUIRE(hw.size() == sw.size());
+        for (std::size_t i = 0; i < sw.size(); ++i) {
+            CAPTURE(sw[i].first);
+            const render::Image& want =
+                (opengl && sw[i].first == "compat compute") ? sw[0].second : sw[i].second;
+            const auto [count, first] = differences(hw[i].second, want);
+            CAPTURE(first);
+            CHECK(count <= 24);
+        }
+    }
+}
+
+TEST_CASE("compatibility shadowed effects, AlphaHash override, and cluster mesh pass match "
+          "SoftwareDevice") {
+    const render::CompiledShader tint_fs =
+        compiled({.path = "shaders/compat_shadow_tint.hlsl",
+                  .code = R"(
+void fragment() {
+    float4 base = screen_texture(SCREEN_UV);
+    COLOR = float4(base.rgb * gain.rgb + add.rgb, 1.0);
+}
+)",
+                  .type = render::ShaderType::Compositor,
+                  .params = {{.name = "gain", .components = 4, .slot = 0},
+                             {.name = "add", .components = 4, .slot = 1}}});
+    const render::CompiledShader disp_spatial =
+        compiled({.path = "shaders/compat_cluster_override.hlsl",
+                  .code = R"(
+void vertex() {
+    VERTEX.z += 0.1;
+}
+void fragment() {
+    ALBEDO = float3(0.95, 0.2, 0.15);
+}
+)",
+                  .type = render::ShaderType::Spatial,
+                  .params = {}});
+
+    const auto make_shadow_image = [&](render::RenderDevice& device, bool shadows) {
+        const auto s_tint = device.create_shader(tint_fs);
+        REQUIRE(s_tint.ok());
+        const auto floor_mesh =
+            device.create_mesh(quad({0, 0, 0}, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 5.0F), {});
+        const auto box_mesh = device.create_mesh(cube(), {});
+        const auto target =
+            device.create_texture({.width = 64, .height = 64, .render_target = true});
+        REQUIRE(floor_mesh.ok());
+        REQUIRE(box_mesh.ok());
+        REQUIRE(target.ok());
+
+        render::Scene3D scene = lit_scene(render::RenderMethod::Compatibility);
+        scene.lights[0].shadow = shadows;
+        scene.sky.kind = render::SkyKind::Color;
+        scene.sky.color = {0.1F, 0.2F, 0.4F};
+        render::CompositorEffect3D fx;
+        fx.shader = s_tint.value();
+        fx.callback = EffectCallback::PostTransparent;
+        fx.constants[0] = {0.9F, 1.0F, 0.95F, 1.0F};
+        fx.constants[1] = {0.0F, 0.0F, 0.02F, 0.0F};
+        scene.effects = {fx};
+
+        REQUIRE(
+            device
+                .begin_frame(
+                    {.target = target.value(), .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                .ok());
+        render::Material3D floor_mat;
+        floor_mat.albedo = {0.85F, 0.85F, 0.85F, 1.0F};
+        render::Material3D box_mat;
+        box_mat.albedo = {0.9F, 0.3F, 0.2F, 1.0F};
+        REQUIRE(device.draw_mesh(floor_mesh.value(), placed(0, 0, 0, 0), floor_mat, 1U).ok());
+        REQUIRE(device.draw_mesh(box_mesh.value(), placed(0, 0.0F, 0.5F, 0.0F), box_mat, 1U).ok());
+        REQUIRE(device.end_frame().ok());
+        auto out = device.read_texture(target.value());
+        REQUIRE(out.ok());
+
+        device.destroy_texture(target.value());
+        device.destroy_mesh(box_mesh.value());
+        device.destroy_mesh(floor_mesh.value());
+        device.destroy_shader(s_tint.value());
+        return out.value();
+    };
+
+    const auto make_alpha_hash_override = [&](render::RenderDevice& device) {
+        const auto mesh =
+            device.create_mesh(quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 2.0F), {});
+        const auto target =
+            device.create_texture({.width = 32, .height = 32, .render_target = true});
+        REQUIRE(mesh.ok());
+        REQUIRE(target.ok());
+
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::Compatibility;
+        scene.camera = render::look_at({0.0F, 0.0F, 2.5F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+        scene.camera_layer_mask = 1U;
+        render::Material3D override_mat;
+        override_mat.albedo = {0.1F, 0.9F, 0.2F, 1.0F};
+        override_mat.unshaded = true;
+        override_mat.transparency = render::Transparency::AlphaHash;
+        override_mat.alpha_hash_scale = 1.0F;
+        scene.mesh_passes.push_back({.callback = EffectCallback::PostOpaque,
+                                     .layer_mask = 2U,
+                                     .queue = render::MeshPassQueue::Opaque,
+                                     .output = render::kCompositorOutputScreen,
+                                     .depth_test = false,
+                                     .depth_write = false,
+                                     .override_material = override_mat});
+
+        REQUIRE(
+            device
+                .begin_frame(
+                    {.target = target.value(), .clear = {0.05F, 0.05F, 0.1F, 1.0F}, .scene = scene})
+                .ok());
+        render::Material3D opaque_mat;
+        opaque_mat.albedo = {0.8F, 0.1F, 0.1F, 1.0F};
+        opaque_mat.unshaded = true;
+        REQUIRE(device.draw_mesh(mesh.value(), placed(0, 0, 0, 0), opaque_mat, 2U).ok());
+        REQUIRE(device.end_frame().ok());
+        auto out = device.read_texture(target.value());
+        REQUIRE(out.ok());
+
+        device.destroy_texture(target.value());
+        device.destroy_mesh(mesh.value());
+        return out.value();
+    };
+
+    const auto make_cluster_override = [&](render::RenderDevice& device, bool spatial_override) {
+        const auto back_quad = quad({0, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, 0, -1}, 2.0F);
+        const std::vector<std::uint32_t> indices{0, 1, 2, 3, 4, 5};
+        const render::ClusterGroupDesc group{
+            .center = {0, 0, 0}, .radius = 2.0F, .error = std::numeric_limits<float>::max()};
+        const render::ClusterDesc cluster{.first_index = 0,
+                                          .index_count = 6,
+                                          .center = {0, 0, 0},
+                                          .radius = 2.0F,
+                                          .cone_apex = {0, 0, 0},
+                                          .cone_axis = {0, 0, -1},
+                                          .cone_cutoff = 0.25F,
+                                          .refined = -1,
+                                          .group = 0};
+        const auto cmesh = device.create_cluster_mesh({.vertices = back_quad,
+                                                       .indices = indices,
+                                                       .groups = std::span(&group, 1),
+                                                       .clusters = std::span(&cluster, 1),
+                                                       .low = {-1, -1, -0.1F},
+                                                       .high = {1, 1, 0.1F}});
+        const auto target =
+            device.create_texture({.width = 32, .height = 32, .render_target = true});
+        REQUIRE(cmesh.ok());
+        REQUIRE(target.ok());
+
+        render::ShaderId sh = render::ShaderId::None;
+        if (spatial_override) {
+            const auto made = device.create_shader(disp_spatial);
+            REQUIRE(made.ok());
+            sh = made.value();
+        }
+
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::Compatibility;
+        scene.camera = render::look_at({0.0F, 0.0F, 2.5F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+        scene.camera_layer_mask = 1U;
+        render::MeshPass3D mp;
+        mp.callback = EffectCallback::PostOpaque;
+        mp.layer_mask = 2U;
+        mp.queue = render::MeshPassQueue::Opaque;
+        mp.depth_test = false;
+        mp.depth_write = false;
+        mp.output = render::kCompositorOutputScreen;
+        mp.override_cull = render::CullMode::Front;
+        if (spatial_override) {
+            render::Material3D override_mat;
+            override_mat.shader = sh;
+            override_mat.unshaded = true;
+            override_mat.cull = render::CullMode::Front;
+            mp.override_material = override_mat;
+        }
+        scene.mesh_passes = {mp};
+
+        render::ClusterDrawView cull_view;
+        cull_view.camera = {0.0F, 0.0F, 2.5F};
+        cull_view.projection = 16.0F;
+        cull_view.height = 2.0F;
+        cull_view.near = 0.1F;
+        cull_view.scale = 1.0F;
+        cull_view.enable_culling = true;
+        cull_view.cull_back_faces = true;
+
+        REQUIRE(
+            device
+                .begin_frame(
+                    {.target = target.value(), .clear = {0.05F, 0.05F, 0.1F, 1.0F}, .scene = scene})
+                .ok());
+        render::Material3D mat;
+        mat.albedo = {0.1F, 0.3F, 0.9F, 1.0F};
+        mat.unshaded = true;
+        REQUIRE(
+            device.draw_cluster_mesh(cmesh.value(), placed(0, 0, 0, 0), mat, cull_view, 2U).ok());
+        REQUIRE(device.end_frame().ok());
+        auto out = device.read_texture(target.value());
+        REQUIRE(out.ok());
+
+        if (sh != render::ShaderId::None) {
+            device.destroy_shader(sh);
+        }
+        device.destroy_texture(target.value());
+        device.destroy_cluster_mesh(cmesh.value());
+        return out.value();
+    };
+
+    const auto software = render::create_software_device();
+    const render::Image sw_shadowed = make_shadow_image(*software, true);
+    const render::Image sw_unshadowed = make_shadow_image(*software, false);
+    CHECK(differences(sw_shadowed, sw_unshadowed).first > 20);
+    const render::Image sw_alpha_hash = make_alpha_hash_override(*software);
+    CHECK(pixel(sw_alpha_hash, 16, 16)[1] > 180);
+    const render::Image sw_cluster_front = make_cluster_override(*software, false);
+    CHECK(pixel(sw_cluster_front, 16, 16)[2] > 180);
+    const render::Image sw_cluster_spatial = make_cluster_override(*software, true);
+    CHECK(pixel(sw_cluster_spatial, 16, 16)[0] > 180);
+
+    for (auto& device : slash::test::hardware_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const auto [s_diff, s_first] =
+            differences(make_shadow_image(*device, true), sw_shadowed, 3);
+        CAPTURE(s_first);
+        CHECK(s_diff <= 40);
+
+        const auto [h_diff, h_first] =
+            differences(make_alpha_hash_override(*device), sw_alpha_hash);
+        CAPTURE(h_first);
+        CHECK(h_diff <= 24);
+
+        const auto [cf_diff, cf_first] =
+            differences(make_cluster_override(*device, false), sw_cluster_front);
+        CAPTURE(cf_first);
+        CHECK(cf_diff <= 24);
+
+        const auto [cs_diff, cs_first] =
+            differences(make_cluster_override(*device, true), sw_cluster_spatial);
+        CAPTURE(cs_first);
+        CHECK(cs_diff <= 24);
     }
 }

@@ -1522,11 +1522,11 @@ Renderer::load_pipeline(const world::World& world, entt::entity camera, bool rec
 
 Renderer::EffectLayers Renderer::add_effects(const world::World& world, entt::entity camera,
                                              const std::shared_ptr<const PipelineFile>& file,
-                                             render::RenderMethod method, Frame3D& frame) {
+                                             render::RenderMethod /*method*/, Frame3D& frame) {
     EffectLayers result;
     frame.scene.effects.clear();
     frame.scene.mesh_passes.clear();
-    if (file == nullptr || method != render::RenderMethod::ForwardPlus) {
+    if (file == nullptr) {
         return result;
     }
     constexpr float kScaleEpsilon = 1e-6F;

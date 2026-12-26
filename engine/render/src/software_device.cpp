@@ -1620,6 +1620,36 @@ public:
             }
             forward_post(scene.post, world, target);
             run_tonemap_effects(scene, target);
+        } else if (frame_.scene && detail::uses_effects(*frame_.scene)) {
+            const Scene3D& scene = *frame_.scene;
+            prepare_effects(scene, frame_.target, target.width, target.height, target.width,
+                            target.height);
+            Image world = target;
+            const std::array<float, 2> sky_jitter{};
+            if (!mesh_draws_.empty() || !cluster_jobs_.empty()) {
+                (void)draw_meshes(scene, {.bytes = &world, .hdr = nullptr}, nullptr, &sky_jitter);
+            } else {
+                forget(hzb_histories_, frame_.target);
+                std::vector<float> cleared(std::size_t{target.width} * target.height, 0.0F);
+                run_effects(scene, {.bytes = &world, .hdr = nullptr}, EffectCallback::PreOpaque,
+                            cleared, {});
+                run_effects(scene, {.bytes = &world, .hdr = nullptr}, EffectCallback::PostOpaque,
+                            cleared, {});
+                draw_sky(scene, {.bytes = &world, .hdr = nullptr}, sky_jitter);
+                for (const EffectCallback point :
+                     {EffectCallback::PostSky, EffectCallback::PreTransparent,
+                      EffectCallback::PostTransparent}) {
+                    run_effects(scene, {.bytes = &world, .hdr = nullptr}, point, cleared, {});
+                }
+            }
+            run_effects(scene, {.bytes = &world, .hdr = nullptr}, EffectCallback::PostUpscale, {},
+                        {});
+            if (detail::post_processes(scene.post)) {
+                post_process(scene.post, world, target);
+            } else {
+                target = std::move(world);
+            }
+            run_tonemap_effects(scene, target);
         } else if (frame_.scene && detail::post_processes(frame_.scene->post)) {
             forget(compositor_histories_, frame_.target);
             Image world = target;
@@ -3217,7 +3247,7 @@ private:
 
     void run_mesh_pass(std::size_t pass_index) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
-            effects_frame_->active_hdr == nullptr) {
+            (effects_frame_->active_hdr == nullptr && effects_frame_->active_ldr == nullptr)) {
             return;
         }
         EffectsFrame& fx = *effects_frame_;
@@ -3230,14 +3260,16 @@ private:
         CompositorHistoryEntry* flip_entry = nullptr;
         const CompositorTextureDesc* target_desc = nullptr;
         std::size_t target_tex_idx = 0;
-        WorldTarget out_target = *fx.active_hdr;
+        WorldTarget out_target = fx.active_hdr != nullptr
+                                     ? *fx.active_hdr
+                                     : WorldTarget{.bytes = fx.active_ldr, .hdr = nullptr};
         if (pass.output == kCompositorOutputScreen) {
             if (pass.clear_output) {
                 const Float4 clear{pass.clear_color.r, pass.clear_color.g, pass.clear_color.b,
                                    pass.clear_color.a};
                 const std::size_t count = std::size_t{target_w} * target_h;
                 for (std::size_t at = 0; at < count; ++at) {
-                    fx.active_hdr->store(at, clear);
+                    out_target.store(at, clear);
                 }
             }
         } else {
@@ -3397,7 +3429,7 @@ private:
                      const detail::MeshSceneUniforms* lights = nullptr,
                      const detail::MeshMaps* maps = nullptr,
                      std::vector<ClipVertex>* corners = nullptr) {
-        if (!effects_frame_ || target.hdr == nullptr) {
+        if (!effects_frame_ || (target.hdr == nullptr && target.bytes == nullptr)) {
             return;
         }
         const std::size_t pixels = std::size_t{target.width()} * target.height();
@@ -3411,8 +3443,8 @@ private:
             }
         }
         effects_frame_->active_scene = &scene;
-        effects_frame_->active_hdr = &target;
-        effects_frame_->active_ldr = nullptr;
+        effects_frame_->active_hdr = target.hdr != nullptr ? &target : nullptr;
+        effects_frame_->active_ldr = target.hdr == nullptr ? target.bytes : nullptr;
         effects_frame_->active_width = target.width();
         effects_frame_->active_height = target.height();
         effects_frame_->active_depth = depth;
@@ -3429,6 +3461,7 @@ private:
         });
         effects_frame_->active_scene = nullptr;
         effects_frame_->active_hdr = nullptr;
+        effects_frame_->active_ldr = nullptr;
         effects_frame_->active_depth_mut = {};
         effects_frame_->active_camera = nullptr;
         effects_frame_->active_lights = nullptr;
@@ -4228,7 +4261,7 @@ private:
             }
         };
         const bool splats = target.hdr != nullptr && !scene.splats.clouds.empty();
-        const bool effects = target.hdr != nullptr && detail::uses_effects(scene);
+        const bool effects = detail::uses_effects(scene);
         detail::SsaoImage normals{
             .width = target.width(), .height = target.height(), .channels = 4, .values = {}};
         bool pass2_done = false;
