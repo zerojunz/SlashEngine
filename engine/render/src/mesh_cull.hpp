@@ -31,6 +31,13 @@ inline constexpr std::uint32_t kCullDrawLodMask = 0x7FFFFFFFU;
 inline constexpr std::uint32_t kInstanceFloat4s = 14;
 inline constexpr float kCullMargin = 1.0F / 64.0F;
 
+[[nodiscard]] bool ordinary_hzb_eligible(const Scene3D& scene, const MeshDraw& draw,
+                                         bool clustered);
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+inline thread_local bool reject_next_mesh_cull = false;
+#endif
+
 struct CullUniforms {
     std::array<std::uint32_t, 4> counts{};
     std::array<std::uint32_t, 4> offsets{};

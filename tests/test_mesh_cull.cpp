@@ -522,6 +522,79 @@ TEST_CASE("a culling dispatch runs a thread a draw, 64 to a group") {
     CHECK_FALSE(cull_dispatch_fits(1, 1, 1, 1, 1, (std::size_t{UINT32_MAX} / 4U) + 1U));
 }
 
+TEST_CASE("ordinary HZB eligibility excludes transparent, special shadow and custom draws") {
+    render::Scene3D scene;
+    render::detail::MeshDraw mesh;
+    const auto eligible = [&] { return render::detail::ordinary_hzb_eligible(scene, mesh, false); };
+    CHECK(eligible());
+    CHECK_FALSE(render::detail::ordinary_hzb_eligible(scene, mesh, true));
+    mesh.material.transparency = render::Transparency::Alpha;
+    CHECK_FALSE(eligible());
+    mesh.material.transparency = render::Transparency::AlphaScissor;
+    CHECK(eligible());
+    mesh.material.transparency = render::Transparency::Disabled;
+    for (const auto shadow :
+         {render::ShadowCasting::DoubleSided, render::ShadowCasting::ShadowsOnly}) {
+        mesh.shadows = shadow;
+        CHECK_FALSE(eligible());
+    }
+    mesh.shadows = render::ShadowCasting::Off;
+    CHECK(eligible());
+    mesh.material.shader = static_cast<render::ShaderId>(1U);
+    CHECK_FALSE(eligible());
+    mesh.material.shader = render::ShaderId::None;
+    scene.camera_layer_mask = 2;
+    CHECK_FALSE(eligible());
+    scene.camera_layer_mask = 1;
+    scene.mesh_passes.emplace_back();
+    CHECK_FALSE(eligible());
+    scene.mesh_passes.front().layer_mask = 2;
+    CHECK(eligible());
+}
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+TEST_CASE("a failed mesh culling setup aborts the frame and retries with fresh draw commands") {
+    auto device = slash::test::gpu_device();
+    if (!device) {
+        return;
+    }
+    const auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+    REQUIRE(target.ok());
+    const auto mesh = device->create_mesh(square(), kSquareIndices);
+    REQUIRE(mesh.ok());
+    render::Scene3D scene;
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+    const auto frame = [&](bool reject) {
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        REQUIRE(device
+                    ->draw_mesh(mesh.value(), translation(0, 0, -3),
+                                {.albedo = {0.9F, 0.4F, 0.2F, 1},
+                                 .unshaded = true,
+                                 .cull = render::CullMode::Disabled})
+                    .ok());
+        render::detail::reject_next_mesh_cull = reject;
+        auto ended = device->end_frame();
+        render::detail::reject_next_mesh_cull = false;
+        return ended;
+    };
+    const auto failed = frame(true);
+    REQUIRE_FALSE(failed.ok());
+    CHECK(failed.error().message == "rejected mesh culling setup");
+    REQUIRE(frame(false).ok());
+    const auto retry = device->read_texture(target.value());
+    REQUIRE_MESSAGE(retry.ok(), (retry.ok() ? "" : retry.error().message));
+    CHECK(lit(retry.value()) > 100);
+    REQUIRE(frame(false).ok());
+    const auto warm = device->read_texture(target.value());
+    REQUIRE(warm.ok());
+    CHECK(warm.value().pixels == retry.value().pixels);
+    device->destroy_mesh(mesh.value());
+    device->destroy_texture(target.value());
+}
+#endif
+
 TEST_CASE("every device draws the meshes culling leaves as the software device does") {
     const std::vector<Vertex3D> vertices = square();
     const std::vector<Float3> places{{0.0F, 0.0F, 0.0F}, {-2.4F, 0.3F, 0.0F}, {0.6F, 2.4F, -0.5F},

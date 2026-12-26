@@ -1,5 +1,7 @@
 #include "mesh_cull.hpp"
 
+#include "compositor.hpp"
+
 #include "slash/core/bits.hpp"
 
 #include <algorithm>
@@ -333,6 +335,14 @@ void push_cull_lod_entry(std::vector<std::uint32_t>& words, IndexRange range, fl
     words.push_back(range.first);
     words.push_back(range.count);
     words.push_back(word_of(distance));
+}
+
+bool ordinary_hzb_eligible(const Scene3D& scene, const MeshDraw& draw, bool clustered) {
+    return !clustered && (draw.layers & scene.camera_layer_mask) != 0U &&
+           !draw_in_mesh_pass(scene, draw.layers, draw.material.transparency) &&
+           draw.material.shader == ShaderId::None &&
+           draw.material.transparency != Transparency::Alpha &&
+           draw.shadows != ShadowCasting::DoubleSided && draw.shadows != ShadowCasting::ShadowsOnly;
 }
 
 bool box_in_view(const Mat4& clip, const Float3& low, const Float3& high, bool shadow) {

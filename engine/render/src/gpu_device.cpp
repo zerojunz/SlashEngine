@@ -7326,16 +7326,6 @@ private:
         bool ran = false;
     };
 
-    [[nodiscard]] static bool is_ordinary_hzb_eligible(const Scene3D& scene, const MeshDraw& draw,
-                                                       const MeshBatch& batch) {
-        return (draw.layers & scene.camera_layer_mask) != 0U &&
-               !detail::draw_in_mesh_pass(scene, draw.layers, draw.material.transparency) &&
-               draw.material.shader == ShaderId::None && batch.cluster_job == kNoClusterJob &&
-               draw.material.transparency != Transparency::Alpha &&
-               draw.shadows != ShadowCasting::DoubleSided &&
-               draw.shadows != ShadowCasting::ShadowsOnly;
-    }
-
     void run_cluster_cull_pass2(SDL_GPUCommandBuffer* commands, HzbHistory& hzb,
                                 const Mat4& curr_vp) {
         if (cluster_cull_pipeline_ == nullptr || !cluster_cull_ready_) {
@@ -7480,6 +7470,11 @@ private:
                              bool any_ordinary_hzb_eligible, std::uint32_t& total_args_out,
                              MeshCullPass2State& pass2_out,
                              std::span<const MeshPassOverrideInstance> override_instances = {}) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (std::exchange(detail::reject_next_mesh_cull, false)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected mesh culling setup");
+        }
+#endif
         total_args_out = 0;
         pass2_out = {};
         const std::uint64_t total_draws = mesh_draws_.size() + override_instances.size();
@@ -7543,7 +7538,8 @@ private:
                 push_cull_lod_entry(lod_entry_words, batch.range, 0.0F);
                 ++lod_entry_count;
             }
-            if (hzb != nullptr && is_ordinary_hzb_eligible(scene, draw, batch)) {
+            if (hzb != nullptr &&
+                detail::ordinary_hzb_eligible(scene, draw, batch.cluster_job != kNoClusterJob)) {
                 meta[1] |= kCullDrawHzbEligibleBit;
             }
             draw_lod_meta.push_back(meta);
@@ -7749,18 +7745,6 @@ private:
             !room) {
             return room;
         }
-        if (cluster_hzb_dummy_ == nullptr) {
-            const float zero = 0.0F;
-            auto dummy = make_graph_buffer(std::as_bytes(std::span<const float>(&zero, 1)),
-                                           SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
-                                           "cluster HZB placeholder");
-            if (!dummy) {
-                log::error("allocating cluster HZB placeholder failed",
-                           {{"error", dummy.error().message}});
-                return dummy.error();
-            }
-            cluster_hzb_dummy_ = dummy.value();
-        }
         const bool use_prev_hzb = hzb != nullptr && hzb->primed && any_ordinary_hzb_eligible &&
                                   hzb->buffers[hzb->last] != nullptr;
         if (use_prev_hzb) {
@@ -7775,7 +7759,8 @@ private:
                          .lod_scale = lod_view.lod_scale,
                          .ran = true};
         }
-        SDL_GPUBuffer* hzb_binding = use_prev_hzb ? hzb->buffers.at(hzb->last) : cluster_hzb_dummy_;
+        SDL_GPUBuffer* hzb_binding =
+            use_prev_hzb ? hzb->buffers.at(hzb->last) : cull_frame_data_.buffer;
         frame_read_scene_buffers_ = true;
         for (std::uint32_t step = 0; step < 2; ++step) {
             const std::uint32_t groups_x = step == 0 ? cull_groups(draws) : cull_groups(run_count);
@@ -7928,7 +7913,8 @@ private:
             cluster_jobs_, [](const ClusterCullJob& job) { return job.hzb_eligible; });
         bool any_ordinary_hzb_eligible = false;
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
-            if (is_ordinary_hzb_eligible(scene, mesh_draws_[i], mesh_batches_[i])) {
+            if (detail::ordinary_hzb_eligible(scene, mesh_draws_[i],
+                                              mesh_batches_[i].cluster_job != kNoClusterJob)) {
                 any_ordinary_hzb_eligible = true;
                 break;
             }
@@ -8237,16 +8223,9 @@ private:
                                         camera_run_count, hzb, any_ordinary_hzb_eligible,
                                         total_args, ordinary_cull_pass2, override_instances);
                         !made) {
-                        log::error("drawing the frame's meshes failed",
-                                   {{"error", made.error().message}});
-                        all_runs.clear();
-                        camera_run_count = 0;
-                        active_mesh_passes_.plans.clear();
-                        total_args = 0;
-                        ordinary_cull_pass2 = {};
-                    } else {
-                        cull_ready = true;
+                        return made;
                     }
+                    cull_ready = true;
                 }
             }
             if (auto culled = run_cluster_cull(commands, hzb); !culled) {

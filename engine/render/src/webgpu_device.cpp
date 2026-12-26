@@ -3879,7 +3879,11 @@ public:
         WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
         encode_particle_jobs(encoder, job_uniforms);
         if (!mesh_draws_.empty()) {
-            encode_cull(encoder, mesh_uniforms);
+            if (auto culled = encode_cull(encoder, mesh_uniforms); !culled) {
+                wgpuCommandEncoderRelease(encoder);
+                finish_frame();
+                return culled;
+            }
             encode_cluster_cull(encoder, mesh_uniforms);
         }
         if (!mesh_draws_.empty()) {
@@ -4762,7 +4766,6 @@ private:
         std::vector<std::uint32_t> bases;
         std::array<std::uint32_t, 2> cull{};
         std::array<std::uint32_t, 2> cull_pass2{};
-        std::uint32_t cull_draws = 0;
         std::vector<std::array<std::uint32_t, 4>> cluster_cull;
         std::vector<std::array<std::uint32_t, 3>> cluster_cull_pass2;
         std::array<std::uint32_t, detail::kHzbMaxLevels> hzb_uniforms{};
@@ -7222,7 +7225,8 @@ private:
             cluster_jobs_, [](const ClusterCullJob& job) { return job.hzb_eligible; });
         bool any_ordinary_hzb_eligible = false;
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
-            if (is_ordinary_hzb_eligible(scene, mesh_draws_[i], mesh_batches_[i])) {
+            if (detail::ordinary_hzb_eligible(scene, mesh_draws_[i],
+                                              mesh_batches_[i].cluster_job != kNoClusterJob)) {
                 any_ordinary_hzb_eligible = true;
                 break;
             }
@@ -9565,18 +9569,13 @@ private:
                surfaces[a].options[1] == surfaces[b].options[1];
     }
 
-    [[nodiscard]] static bool is_ordinary_hzb_eligible(const Scene3D& scene, const MeshDraw& draw,
-                                                       const MeshBatch& batch) {
-        return (draw.layers & scene.camera_layer_mask) != 0U &&
-               !detail::draw_in_mesh_pass(scene, draw.layers, draw.material.transparency) &&
-               draw.material.shader == ShaderId::None && batch.cluster_job == kNoClusterJob &&
-               draw.material.transparency != Transparency::Alpha &&
-               draw.shadows != ShadowCasting::DoubleSided &&
-               draw.shadows != ShadowCasting::ShadowsOnly;
-    }
-
     Result<bool> prepare_cull(MeshUniforms& at, const Mat4& view_projection,
                               const Mat4& drawn_view_projection, bool any_ordinary_hzb_eligible) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (std::exchange(detail::reject_next_mesh_cull, false)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected mesh culling setup");
+        }
+#endif
         const Scene3D& scene = *frame_.scene;
         std::vector<std::size_t> camera_indices;
         std::vector<MeshDraw> camera_draws;
@@ -9894,7 +9893,8 @@ private:
                 push_cull_lod_entry(lod_entry_words, batch.range, 0.0F);
                 ++lod_entry_count;
             }
-            if (at.hzb_active && is_ordinary_hzb_eligible(scene, draw, batch)) {
+            if (at.hzb_active &&
+                detail::ordinary_hzb_eligible(scene, draw, batch.cluster_job != kNoClusterJob)) {
                 meta[1] |= kCullDrawHzbEligibleBit;
             }
             draw_lod_meta.push_back(meta);
@@ -10062,7 +10062,6 @@ private:
                     .base = {list + run.list_offset + (l * run.count), 0, 0, 0}}));
             }
         }
-        at.cull_draws = draws;
         const bool use_prev_hzb = at.hzb != nullptr && at.hzb_active && any_ordinary_hzb_eligible &&
                                   at.hzb->primed &&
                                   at.hzb->buffers.at(at.hzb->last).buffer != nullptr;
@@ -10764,7 +10763,10 @@ private:
         }
     }
 
-    void encode_cull(WGPUCommandEncoder encoder, const MeshUniforms& at) {
+    Result<void> encode_cull(WGPUCommandEncoder encoder, const MeshUniforms& at) {
+        if (at.runs.empty()) {
+            return {};
+        }
         if (cull_pipeline_ == nullptr) {
             WGPUComputePipelineDescriptor info = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
             info.layout = pipeline_layouts_.at(kCullLayout);
@@ -10772,18 +10774,10 @@ private:
             info.compute.entryPoint = text_view("cs_main");
             cull_pipeline_ = wgpuDeviceCreateComputePipeline(device_, &info);
         }
-        if (cluster_hzb_dummy_ == nullptr) {
-            const float zero = 0.0F;
-            cluster_hzb_dummy_ =
-                create_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, sizeof(float));
-            if (cluster_hzb_dummy_ != nullptr) {
-                wgpuQueueWriteBuffer(queue_, cluster_hzb_dummy_, 0, &zero, sizeof(float));
-            }
-        }
         if (cull_pipeline_ == nullptr || scene_cull_records_.buffer == nullptr ||
             cull_frame_data_.buffer == nullptr || scene_instances_.buffer == nullptr ||
-            cluster_hzb_dummy_ == nullptr || cull_outputs_.buffer == nullptr) {
-            return;
+            cull_uniforms_group_ == nullptr || cull_outputs_.buffer == nullptr) {
+            return make_error(ErrorCode::PlatformFailure, "preparing WebGPU mesh culling failed");
         }
         const std::uint32_t draws = at.cull_draws;
         const auto runs = static_cast<std::uint32_t>(at.runs.size());
@@ -10791,12 +10785,13 @@ private:
         const std::array<std::uint32_t, 2> groups_y{at.cull_passes, 1U};
         if (groups_x[0] > kCullMaxGroups || groups_x[1] > kCullMaxGroups ||
             groups_y[0] > kCullMaxGroups) {
-            return;
+            return make_error(ErrorCode::InvalidArgument,
+                              "mesh culling dispatch exceeds GPU limits");
         }
         const bool use_prev_hzb = at.ordinary_hzb_pass2 && at.hzb != nullptr &&
                                   at.hzb->buffers.at(at.hzb->last).buffer != nullptr;
         const WGPUBuffer hzb_buf =
-            use_prev_hzb ? at.hzb->buffers.at(at.hzb->last).buffer : cluster_hzb_dummy_;
+            use_prev_hzb ? at.hzb->buffers.at(at.hzb->last).buffer : cull_frame_data_.buffer;
         const std::uint64_t hzb_size =
             use_prev_hzb ? at.hzb->buffers.at(at.hzb->last).capacity : sizeof(float);
         const std::array input_entries{
@@ -10808,6 +10803,16 @@ private:
         const std::array output_entries{
             buffer_entry(0, cull_outputs_.buffer, cull_outputs_.capacity)};
         WGPUBindGroup output = bind_group(skin_output_layout_, output_entries);
+        if (inputs == nullptr || output == nullptr) {
+            if (inputs != nullptr) {
+                wgpuBindGroupRelease(inputs);
+            }
+            if (output != nullptr) {
+                wgpuBindGroupRelease(output);
+            }
+            return make_error(ErrorCode::PlatformFailure,
+                              "binding WebGPU mesh culling buffers failed");
+        }
         WGPUComputePassEncoder compute = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
         wgpuComputePassEncoderSetPipeline(compute, cull_pipeline_);
         wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
@@ -10825,6 +10830,7 @@ private:
         wgpuComputePassEncoderRelease(compute);
         wgpuBindGroupRelease(inputs);
         wgpuBindGroupRelease(output);
+        return {};
     }
 
     void encode_mesh_cull_pass2(WGPUCommandEncoder encoder, const MeshUniforms& at,

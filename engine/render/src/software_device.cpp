@@ -3550,12 +3550,7 @@ private:
         const bool uses_rays = !traced.empty() || gi.has_value() || sdfgi || many.has_value() ||
                                occlusion.has_value() || reflection.has_value();
         const auto is_ordinary_hzb_eligible = [&](const detail::MeshDraw& draw) {
-            return (draw.layers & scene.camera_layer_mask) != 0U &&
-                   !detail::draw_in_mesh_pass(scene, draw.layers, draw.material.transparency) &&
-                   draw.material.shader == ShaderId::None &&
-                   draw.material.transparency != Transparency::Alpha &&
-                   draw.shadows != ShadowCasting::DoubleSided &&
-                   draw.shadows != ShadowCasting::ShadowsOnly;
+            return detail::ordinary_hzb_eligible(scene, draw, false);
         };
         const bool any_ordinary_hzb = std::ranges::any_of(mesh_draws_, is_ordinary_hzb_eligible);
         HzbHistory* hzb_hist = nullptr;
