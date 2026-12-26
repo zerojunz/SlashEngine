@@ -804,7 +804,7 @@ callback points (`render::EffectCallback`, `Scene3D::effects`, `slash/render/com
 the file's order within a point. Compute compositor shaders enforce one writer per texel (rejecting
 `groupshared`, barriers, atomics, `discard`/`clip`, and derivatives) and run on software (`ShaderVm`
 `GLCompute` execution), Vulkan, Metal, Direct3D 12, and WebGPU; OpenGL accepts them and skips
-drawing them. In the GPU and WebGPU devices, `GraphShape::key` encodes a storage-write usage bit
+drawing them with a warning. In the GPU and WebGPU devices, `GraphShape::key` encodes a storage-write usage bit
 (bit 56) so compute-writable `Rgba16f` transients never alias render-target-only transients while
 disjoint compute transients alias cleanly. Non-`Rgba16f` targets (`rgba8`, `rg16f`, `r16f`, `r8`,
 and `post_tonemap`'s LDR screen target) stage compute output into an `Rgba16f` storage-writable
@@ -865,9 +865,16 @@ appending per-pass `CullRun`s referencing `pass = 0` (appending extra `CullRecor
 both CPU (`scene3d::Renderer::cull_clusters`) and GPU (`draw_cluster_mesh` / `SoftwareDevice`)
 paths. `Renderer::load_pipeline`
 loads the file and `Renderer::add_effects` loads the materials through the `ShaderMaterialSource`; each device draws the effects
-as screen passes and mesh passes in the clustered renderer (`src/compositor.cpp` holds the uniforms and the CPU
-twin, `run_compositor`, which `ShaderVm` runs on the software device), and none in the compatibility
-renderer or on OpenGL, which have no compositor. `tests/test_compositor.cpp` holds every device to
+as screen passes and mesh passes in both the clustered and compatibility renderers (`src/compositor.cpp` holds the uniforms and the CPU
+twin, `run_compositor`, which `ShaderVm` runs on the software device). In the compatibility renderer
+(including OpenGL 3.3 / OpenGL ES 3.0 / WebGL 2), there is no normal/roughness prepass so
+`normal_roughness_texture()` returns `(0, 0, 1, 1)`, the world renders offscreen to `RGBA8` only when
+effects or post-processing are active (zero diff otherwise), sky is deferred with `EQUAL` depth
+compare at `0.0`, `post_upscale` runs at display size on the `RGBA8` world target, and `post_tonemap`
+runs on the final LDR frame target. On OpenGL, depth uses a 2D `GL_DEPTH_COMPONENT32F` texture
+detached from color-only FBOs during screen effects to avoid feedback loops, float named/history
+targets probe renderability on ES 3.0 / WebGL 2, and compute compositor shaders are accepted and
+skipped with a warning. `tests/test_compositor.cpp` holds every device to
 the software device; `examples/compositor-effects` outlines and grades a yard.
 
 Skies and fog are the compatibility renderer's too. `Scene3D::sky` (`render::Sky3D`: a color,

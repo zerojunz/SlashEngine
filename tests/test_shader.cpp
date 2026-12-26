@@ -934,10 +934,12 @@ void fragment() {
     CHECK(out.glsl_vertex.starts_with("#version 300 es"));
     CHECK(out.glsl_fragment.starts_with("#version 300 es"));
     CHECK(out.glsl_fragment.find("precision highp float;") != std::string::npos);
+    CHECK(out.glsl_fragment.find("layout(std140) uniform Compositor") != std::string::npos);
     for (const char* name :
          {"screen", "depth", "normal_roughness", "tex0", "tex1", "tex2", "tex3"}) {
         CAPTURE(name);
-        CHECK(out.glsl_fragment.find(name) != std::string::npos);
+        const std::string decl = std::string("uniform highp sampler2D ") + name + ";";
+        CHECK(out.glsl_fragment.find(decl) != std::string::npos);
     }
 
     const render::ShaderSource mrt{.path = "shaders/frag_mrt.hlsl",

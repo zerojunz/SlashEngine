@@ -1,0 +1,21 @@
+{
+  "effects": [
+    {
+      "effect_callback_type": "post_opaque",
+      "material": "fx/outline.material.json",
+      "name": "outline"
+    },
+    {
+      "effect_callback_type": "post_tonemap",
+      "material": "fx/grade.material.json",
+      "material_params": {
+        "tint": [0.95, 0.98, 1.0],
+        "vignette": 0.9
+      },
+      "name": "grade"
+    }
+  ],
+  "passes": {
+    "glow": false
+  }
+}

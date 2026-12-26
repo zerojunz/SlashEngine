@@ -78,8 +78,14 @@ constexpr GLboolean kFalse = 0;
 constexpr GLboolean kTrue = 1;
 constexpr GLenum kTriangles = 0x0004;
 constexpr GLenum kNone = 0;
+constexpr GLenum kNever = 0x0200;
+constexpr GLenum kLess = 0x0201;
+constexpr GLenum kEqual = 0x0202;
+constexpr GLenum kLequal = 0x0203;
 constexpr GLenum kGreater = 0x0204;
+constexpr GLenum kNotequal = 0x0205;
 constexpr GLenum kGequal = 0x0206;
+constexpr GLenum kAlways = 0x0207;
 constexpr GLenum kFront = 0x0404;
 constexpr GLenum kBack = 0x0405;
 constexpr GLenum kCcw = 0x0901;
@@ -110,6 +116,7 @@ constexpr GLenum kUnsignedShort = 0x1403;
 constexpr GLenum kHalfFloat = 0x140B;
 constexpr GLenum kUnsignedInt = 0x1405;
 constexpr GLenum kFloat = 0x1406;
+constexpr GLenum kColor = 0x1800;
 constexpr GLenum kDepth = 0x1801;
 constexpr GLenum kDepthComponent = 0x1902;
 constexpr GLenum kRed = 0x1903;
@@ -126,8 +133,11 @@ constexpr GLenum kTextureWrapT = 0x2803;
 constexpr GLenum kRepeat = 0x2901;
 constexpr GLbitfield kColorBufferBit = 0x4000;
 constexpr GLenum kRgba8 = 0x8058;
+constexpr GLenum kRg = 0x8227;
 constexpr GLenum kR8 = 0x8229;
 constexpr GLenum kR16 = 0x822A;
+constexpr GLenum kR16F = 0x822D;
+constexpr GLenum kRg16F = 0x822F;
 constexpr GLenum kSrgb8Alpha8 = 0x8C43;
 constexpr GLenum kRgba16F = 0x881A;
 constexpr GLenum kRgba32F = 0x8814;
@@ -178,7 +188,6 @@ constexpr GLenum kFramebufferComplete = 0x8CD5;
 constexpr GLenum kColorAttachment0 = 0x8CE0;
 constexpr GLenum kDepthAttachment = 0x8D00;
 constexpr GLenum kFramebuffer = 0x8D40;
-constexpr GLenum kRenderbuffer = 0x8D41;
 constexpr GLenum kCompressedRgbaBptcUnorm = 0x8E8C;
 constexpr GLenum kCompressedSrgbAlphaBptcUnorm = 0x8E8D;
 constexpr GLenum kCompressedRgbaAstc4x4 = 0x93B0;
@@ -319,6 +328,7 @@ constexpr GLuint kSkyBinding = 11;
 constexpr GLuint kFilterBinding = 12;
 constexpr GLuint kGameBinding = 13;
 constexpr GLuint kYuvBinding = 14;
+constexpr GLuint kCompositorBinding = 15;
 
 enum class ShaderKind : std::uint8_t { Sprite, Material };
 
@@ -337,6 +347,8 @@ constexpr std::array<std::string_view, 3> kYuvSamplerNames{"y_tex", "u_tex", "v_
 constexpr std::array<std::string_view, 1> kYuvMipSamplerNames{"src_tex"};
 constexpr std::array<std::string_view, 1> kSkySamplerNames{"sky_texture"};
 constexpr std::array<std::string_view, 1> kRadianceSamplerNames{"source_cube"};
+constexpr std::array<std::string_view, 7> kCompositorSamplerNames{
+    "screen", "depth", "normal_roughness", "tex0", "tex1", "tex2", "tex3"};
 
 constexpr Mat4 kFlipY{1.0F, 0.0F, 0.0F, 0.0F, 0.0F, -1.0F, 0.0F, 0.0F,
                       0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F,  0.0F, 1.0F};
@@ -520,6 +532,11 @@ public:
                         gl_.delete_program(program);
                     }
                 }
+                for (const auto& [id, shader] : compositor_shaders_) {
+                    if (shader.program != 0) {
+                        gl_.delete_program(shader.program);
+                    }
+                }
                 for (const auto& [id, mesh] : meshes_) {
                     delete_mesh(mesh);
                 }
@@ -543,7 +560,33 @@ public:
                     gl_.delete_framebuffers(1, &shadow_framebuffer_);
                 }
                 if (depth_ != 0) {
-                    gl_.delete_renderbuffers(1, &depth_);
+                    gl_.delete_textures(1, &depth_);
+                }
+                if (neutral_normal_ != 0) {
+                    gl_.delete_textures(1, &neutral_normal_);
+                }
+                delete_texture(compositor_screen_copy_);
+                release_compositor_transients();
+                for (auto& [target, history] : compositor_histories_) {
+                    for (auto& [name, entry] : history.entries) {
+                        delete_texture(entry.buffers[0]);
+                        delete_texture(entry.buffers[1]);
+                    }
+                }
+                compositor_histories_.clear();
+                for (const GLuint fbo : {compositor_mrt_fbo_, compositor_mesh_fbo_}) {
+                    if (fbo != 0) {
+                        gl_.delete_framebuffers(1, &fbo);
+                    }
+                }
+                if (compositor_vertex_array_ != 0) {
+                    gl_.delete_vertex_arrays(1, &compositor_vertex_array_);
+                }
+                for (const GLuint buffer : {compositor_uniform_buffer_, mesh_uniform_buffer_,
+                                            mesh_pass_uniform_buffer_}) {
+                    if (buffer != 0) {
+                        gl_.delete_buffers(1, &buffer);
+                    }
                 }
                 release_post_targets();
                 release_pending();
@@ -1360,6 +1403,7 @@ public:
             make_current();
             delete_texture(it->second);
         }
+        forget_compositor_history(texture);
         textures_.erase(it);
         ++texture_epoch_;
     }
@@ -1369,8 +1413,22 @@ public:
             return checked.error();
         }
         if (shader.type == ShaderType::Compositor) {
+            if (shader.compositor_compute) {
+                const auto id = static_cast<ShaderId>(next_shader_++);
+                compositor_shaders_.emplace(
+                    id, GlCompositorShader{.outputs = shader.compositor_outputs, .compute = true});
+                return id;
+            }
+            make_current();
+            auto program = link(shader.glsl_vertex, shader.glsl_fragment, kCompositorSamplerNames,
+                                "the game's compositor shader");
+            if (!program) {
+                return program.error();
+            }
             const auto id = static_cast<ShaderId>(next_shader_++);
-            compositor_shaders_.emplace(id, shader.compositor_outputs);
+            compositor_shaders_.emplace(id, GlCompositorShader{.program = program.value(),
+                                                               .outputs = shader.compositor_outputs,
+                                                               .compute = false});
             return id;
         }
         make_current();
@@ -1405,7 +1463,16 @@ public:
     }
 
     void destroy_shader(ShaderId shader) override {
-        if (compositor_shaders_.erase(shader) != 0) {
+        if (const auto it = compositor_shaders_.find(shader); it != compositor_shaders_.end()) {
+            if (it->second.program != 0) {
+                if (in_frame_) {
+                    pending_programs_.push_back(it->second.program);
+                } else {
+                    make_current();
+                    gl_.delete_program(it->second.program);
+                }
+            }
+            compositor_shaders_.erase(it);
             return;
         }
         auto& programs = spatial_programs_.contains(shader) ? spatial_programs_ : game_programs_;
@@ -2254,7 +2321,8 @@ public:
                     *frame.scene,
                     [&](ShaderId id) -> std::uint8_t {
                         const auto found = compositor_shaders_.find(id);
-                        return found != compositor_shaders_.end() ? found->second : std::uint8_t{0};
+                        return found != compositor_shaders_.end() ? found->second.outputs
+                                                                  : std::uint8_t{0};
                     },
                     [&](TextureId id) { return textures_.contains(id); },
                     [&](ShaderId id) { return spatial_programs_.contains(id); }, frame.target);
@@ -2306,8 +2374,16 @@ public:
                 return made.error();
             }
             framebuffer = made.value();
-            if (frame.scene && post_processes(frame.scene->post)) {
-                if (auto prepared = prepare_post(width, height); !prepared) {
+            const bool needs_post = frame.scene && post_processes(frame.scene->post);
+            const bool uses_fx = frame.scene && detail::uses_effects(*frame.scene);
+            if (needs_post || uses_fx) {
+                if (auto prepared = prepare_post(width, height, needs_post); !prepared) {
+                    return prepared.error();
+                }
+            }
+            if (uses_fx) {
+                if (auto prepared = prepare_effects(*frame.scene, frame.target, width, height);
+                    !prepared) {
                     return prepared.error();
                 }
             }
@@ -2433,21 +2509,127 @@ public:
             draw_radiance(*frame_.scene);
         }
         const bool post = frame_.scene && post_processes(frame_.scene->post);
-        scene_framebuffer_ = post ? post_targets_.world.framebuffer : frame_framebuffer_;
-        gl_.bind_framebuffer(gl::kFramebuffer, scene_framebuffer_);
-        gl_.viewport(0, 0, static_cast<GLsizei>(frame_width_), static_cast<GLsizei>(frame_height_));
-        gl_.clear_color(frame_.clear.r, frame_.clear.g, frame_.clear.b, frame_.clear.a);
-        gl_.clear(gl::kColorBufferBit);
-        if (frame_.scene && sky_draws(*frame_.scene)) {
-            draw_sky(*frame_.scene);
-        }
-        if (frame_.scene && shadow_plan_ && !mesh_draws_.empty()) {
-            draw_meshes(*frame_.scene, *shadow_plan_);
-        }
-        if (post) {
-            draw_post(frame_.scene->post);
+        const bool fx = frame_.scene && detail::uses_effects(*frame_.scene);
+        if (fx) {
+            const Scene3D& scene = *frame_.scene;
+            scene_framebuffer_ = post_targets_.world.framebuffer;
+            gl_.bind_framebuffer(gl::kFramebuffer, scene_framebuffer_);
+            gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, 0,
+                                       0);
+            gl_.viewport(0, 0, static_cast<GLsizei>(frame_width_),
+                         static_cast<GLsizei>(frame_height_));
+            gl_.clear_color(frame_.clear.r, frame_.clear.g, frame_.clear.b, frame_.clear.a);
+            gl_.clear(gl::kColorBufferBit);
+            if (auto depth = depth_buffer(frame_width_, frame_height_); !depth) {
+                finish_frame();
+                return depth.error();
+            }
+            constexpr GLfloat kFar = 0.0F;
+            gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D,
+                                       depth_, 0);
+            gl_.clear_bufferfv(gl::kDepth, 0, &kFar);
+            gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, 0,
+                                       0);
+
+            std::optional<PreparedMeshes> prepared;
+            if (shadow_plan_ && !mesh_draws_.empty()) {
+                prepared = prepare_meshes(scene, *shadow_plan_);
+                upload_mesh_uniforms(*prepared);
+                if (!shadow_plan_->passes.empty()) {
+                    draw_shadows(*shadow_plan_, prepared->pass_uniforms, prepared->placed,
+                                 prepared->shadow_games);
+                    gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment,
+                                               gl::kTexture2D, 0, 0);
+                }
+            }
+            const PreparedMeshes* prepared_ptr = prepared ? &*prepared : nullptr;
+            if (auto ran = run_effects_at(scene, EffectCallback::PreOpaque, post_targets_.world,
+                                          true, prepared_ptr);
+                !ran) {
+                finish_frame();
+                return ran.error();
+            }
+            if (prepared_ptr != nullptr) {
+                draw_mesh_phase(scene, *shadow_plan_, *prepared_ptr, false);
+            }
+            if (auto ran = run_effects_at(scene, EffectCallback::PostOpaque, post_targets_.world,
+                                          true, prepared_ptr);
+                !ran) {
+                finish_frame();
+                return ran.error();
+            }
+            if (sky_draws(scene)) {
+                draw_sky_deferred(scene);
+            }
+            if (auto ran = run_effects_at(scene, EffectCallback::PostSky, post_targets_.world, true,
+                                          prepared_ptr);
+                !ran) {
+                finish_frame();
+                return ran.error();
+            }
+            if (auto ran = run_effects_at(scene, EffectCallback::PreTransparent,
+                                          post_targets_.world, true, prepared_ptr);
+                !ran) {
+                finish_frame();
+                return ran.error();
+            }
+            if (prepared_ptr != nullptr) {
+                draw_mesh_phase(scene, *shadow_plan_, *prepared_ptr, true);
+            }
+            if (auto ran = run_effects_at(scene, EffectCallback::PostTransparent,
+                                          post_targets_.world, true, prepared_ptr);
+                !ran) {
+                finish_frame();
+                return ran.error();
+            }
+            if (auto ran = run_effects_at(scene, EffectCallback::PostUpscale, post_targets_.world,
+                                          false, nullptr);
+                !ran) {
+                finish_frame();
+                return ran.error();
+            }
+            if (post) {
+                draw_post(scene.post);
+            } else {
+                const auto w = static_cast<GLint>(frame_width_);
+                const auto h = static_cast<GLint>(frame_height_);
+                gl_.bind_framebuffer(gl::kReadFramebuffer, post_targets_.world.framebuffer);
+                gl_.bind_framebuffer(gl::kDrawFramebuffer, frame_framebuffer_);
+                gl_.blit_framebuffer(0, 0, w, h, 0, 0, w, h, gl::kColorBufferBit, gl::kNearest);
+            }
+            Texture& frame_tex =
+                frame_.target == TextureId::None ? present_ : textures_.at(frame_.target);
+            if (auto ran =
+                    run_effects_at(scene, EffectCallback::PostTonemap, frame_tex, false, nullptr);
+                !ran) {
+                finish_frame();
+                return ran.error();
+            }
+            gl_.bind_framebuffer(gl::kFramebuffer, frame_framebuffer_);
+            gl_.viewport(0, 0, static_cast<GLsizei>(frame_width_),
+                         static_cast<GLsizei>(frame_height_));
+        } else {
+            forget_compositor_history(frame_.target);
+            scene_framebuffer_ = post ? post_targets_.world.framebuffer : frame_framebuffer_;
+            gl_.bind_framebuffer(gl::kFramebuffer, scene_framebuffer_);
+            gl_.viewport(0, 0, static_cast<GLsizei>(frame_width_),
+                         static_cast<GLsizei>(frame_height_));
+            gl_.clear_color(frame_.clear.r, frame_.clear.g, frame_.clear.b, frame_.clear.a);
+            gl_.clear(gl::kColorBufferBit);
+            if (frame_.scene && sky_draws(*frame_.scene)) {
+                draw_sky(*frame_.scene);
+            }
+            if (frame_.scene && shadow_plan_ && !mesh_draws_.empty()) {
+                draw_meshes(*frame_.scene, *shadow_plan_);
+            }
+            if (post) {
+                draw_post(frame_.scene->post);
+            }
         }
         if (!batches_.empty()) {
+            gl_.bind_framebuffer(gl::kFramebuffer, frame_framebuffer_);
+            gl_.viewport(0, 0, static_cast<GLsizei>(frame_width_),
+                         static_cast<GLsizei>(frame_height_));
             draw_batches();
         }
         if (frame_.target == TextureId::None) {
@@ -3119,7 +3301,8 @@ private:
               std::pair{"LightView", kShadowPassBinding}, std::pair{"Shadows", kShadowsBinding},
               std::pair{"Post", kPostBinding}, std::pair{"Sky", kSkyBinding},
               std::pair{"Filter", kFilterBinding}, std::pair{"GameMaterial", kGameBinding},
-              std::pair{"YuvParams", kYuvBinding}, std::pair{"YuvMipParams", kYuvBinding}}) {
+              std::pair{"YuvParams", kYuvBinding}, std::pair{"YuvMipParams", kYuvBinding},
+              std::pair{"Compositor", kCompositorBinding}}) {
             const GLuint index = gl_.get_uniform_block_index(program, name);
             if (index != gl::kInvalidIndex) {
                 gl_.uniform_block_binding(program, index, binding);
@@ -3216,11 +3399,13 @@ private:
                         uniform_bytes_.data(), gl::kStreamDraw);
     }
 
-    void bind_draw_uniforms(const std::pair<std::size_t, std::size_t>& at) const {
-        gl_.bind_buffer_range(gl::kUniformBuffer, kInstanceBinding, uniform_buffer_,
+    void bind_draw_uniforms(const std::pair<std::size_t, std::size_t>& at,
+                            GLuint buffer = 0) const {
+        const GLuint target = buffer != 0 ? buffer : uniform_buffer_;
+        gl_.bind_buffer_range(gl::kUniformBuffer, kInstanceBinding, target,
                               static_cast<GLintptr>(at.first),
                               static_cast<GLsizeiptr>(sizeof(MeshInstanceUniforms)));
-        gl_.bind_buffer_range(gl::kUniformBuffer, kSurfaceBinding, uniform_buffer_,
+        gl_.bind_buffer_range(gl::kUniformBuffer, kSurfaceBinding, target,
                               static_cast<GLintptr>(at.second),
                               static_cast<GLsizeiptr>(sizeof(MeshSurfaceUniforms)));
     }
@@ -3390,15 +3575,24 @@ private:
             return depth_;
         }
         if (depth_ == 0) {
-            gl_.gen_renderbuffers(1, &depth_);
+            gl_.gen_textures(1, &depth_);
         }
-        gl_.bind_renderbuffer(gl::kRenderbuffer, depth_);
-        gl_.renderbuffer_storage(gl::kRenderbuffer, gl::kDepthComponent32f,
-                                 static_cast<GLsizei>(width), static_cast<GLsizei>(height));
-        gl_.bind_renderbuffer(gl::kRenderbuffer, 0);
+        const TextureBindingGuard binding(gl_);
+        gl_.bind_texture(gl::kTexture2D, depth_);
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMinFilter, static_cast<GLint>(gl::kNearest));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMagFilter, static_cast<GLint>(gl::kNearest));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapS, static_cast<GLint>(gl::kClampToEdge));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapT, static_cast<GLint>(gl::kClampToEdge));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureBaseLevel, 0);
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMaxLevel, 0);
+        gl_.tex_image_2d(gl::kTexture2D, 0, static_cast<GLint>(gl::kDepthComponent32f),
+                         static_cast<GLsizei>(width), static_cast<GLsizei>(height), 0,
+                         gl::kDepthComponent, gl::kFloat, nullptr);
         if (auto checked = check_errors("creating the depth buffer"); !checked) {
-            gl_.delete_renderbuffers(1, &depth_);
+            gl_.delete_textures(1, &depth_);
             depth_ = 0;
+            depth_width_ = 0;
+            depth_height_ = 0;
             return checked.error();
         }
         depth_width_ = width;
@@ -3482,7 +3676,8 @@ private:
 
     void draw_shadows(const ShadowPlan& plan, std::span<const std::size_t> pass_uniforms,
                       std::span<const std::pair<std::size_t, std::size_t>> placed,
-                      std::span<const std::size_t> shadow_games) {
+                      std::span<const std::size_t> shadow_games, GLuint buffer = 0) {
+        const GLuint ubo = buffer != 0 ? buffer : uniform_buffer_;
         gl_.bind_framebuffer(gl::kFramebuffer, shadow_framebuffer_);
         const GLenum none = gl::kNone;
         gl_.draw_buffers(1, &none);
@@ -3520,7 +3715,7 @@ private:
                 const auto h = static_cast<GLsizei>(pass.rect.height);
                 gl_.viewport(x, y, w, h);
                 gl_.scissor(x, y, w, h);
-                gl_.bind_buffer_range(gl::kUniformBuffer, kShadowPassBinding, uniform_buffer_,
+                gl_.bind_buffer_range(gl::kUniformBuffer, kShadowPassBinding, ubo,
                                       static_cast<GLintptr>(pass_uniforms[p]),
                                       static_cast<GLsizeiptr>(sizeof(MeshShadowPassUniforms)));
                 for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
@@ -3530,7 +3725,7 @@ private:
                         continue;
                     }
                     set_cull(shadow_cull(pass, draw));
-                    bind_draw_uniforms(placed[i]);
+                    bind_draw_uniforms(placed[i], ubo);
                     const bool own = batch.shadow_program != 0;
                     if (own) {
                         gl_.use_program(batch.shadow_program);
@@ -3540,7 +3735,7 @@ private:
                     }
                     if (own) {
                         gl_.bind_buffer_range(
-                            gl::kUniformBuffer, kGameBinding, uniform_buffer_,
+                            gl::kUniformBuffer, kGameBinding, ubo,
                             static_cast<GLintptr>(shadow_games[(p * mesh_draws_.size()) + i]),
                             static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
                     }
@@ -3566,15 +3761,107 @@ private:
         }
     }
 
-    void draw_meshes(const Scene3D& scene, const ShadowPlan& plan) {
-        uniform_bytes_.clear();
+    static GLenum gl_depth_compare(DepthCompare compare) {
+        switch (compare) {
+        case DepthCompare::Never:
+            return gl::kNever;
+        case DepthCompare::Less:
+            return gl::kLess;
+        case DepthCompare::LessEqual:
+            return gl::kLequal;
+        case DepthCompare::Equal:
+            return gl::kEqual;
+        case DepthCompare::GreaterEqual:
+            return gl::kGequal;
+        case DepthCompare::Greater:
+            return gl::kGreater;
+        case DepthCompare::NotEqual:
+            return gl::kNotequal;
+        case DepthCompare::Always:
+            return gl::kAlways;
+        }
+        return gl::kGreater;
+    }
+
+    static GLenum compositor_gl_internal(CompositorTextureFormat format) {
+        switch (format) {
+        case CompositorTextureFormat::Rgba16f:
+            return gl::kRgba16F;
+        case CompositorTextureFormat::Rgba8:
+            return gl::kRgba8;
+        case CompositorTextureFormat::Rg16f:
+            return gl::kRg16F;
+        case CompositorTextureFormat::R16f:
+            return gl::kR16F;
+        case CompositorTextureFormat::R8:
+            return gl::kR8;
+        }
+        return gl::kRgba16F;
+    }
+
+    static GLenum compositor_gl_format(CompositorTextureFormat format) {
+        switch (format) {
+        case CompositorTextureFormat::Rgba16f:
+        case CompositorTextureFormat::Rgba8:
+            return gl::kRgba;
+        case CompositorTextureFormat::Rg16f:
+            return gl::kRg;
+        case CompositorTextureFormat::R16f:
+        case CompositorTextureFormat::R8:
+            return gl::kRed;
+        }
+        return gl::kRgba;
+    }
+
+    static GLenum compositor_gl_type(CompositorTextureFormat format) {
+        switch (format) {
+        case CompositorTextureFormat::Rgba16f:
+        case CompositorTextureFormat::Rg16f:
+        case CompositorTextureFormat::R16f:
+            return gl::kHalfFloat;
+        case CompositorTextureFormat::Rgba8:
+        case CompositorTextureFormat::R8:
+            return gl::kUnsignedByte;
+        }
+        return gl::kHalfFloat;
+    }
+
+    static CompositorTextureFormat compositor_fallback_format(CompositorTextureFormat format) {
+        if (format == CompositorTextureFormat::R16f) {
+            return CompositorTextureFormat::R8;
+        }
+        return CompositorTextureFormat::Rgba8;
+    }
+
+    struct PreparedMeshes {
+        std::vector<std::uint8_t> bytes;
+        std::size_t camera_at = 0;
+        std::size_t scene_at = 0;
+        std::size_t shadows_at = 0;
+        std::vector<std::size_t> order;
+        std::vector<std::size_t> pass_uniforms;
+        std::vector<std::pair<std::size_t, std::size_t>> placed;
+        std::vector<std::size_t> games;
+        std::vector<std::size_t> shadow_games;
+    };
+
+    PreparedMeshes prepare_meshes(const Scene3D& scene, const ShadowPlan& plan) {
+        PreparedMeshes out;
+        const auto place = [&](const void* data, std::size_t size) {
+            const auto alignment = static_cast<std::size_t>(uniform_alignment_);
+            const std::size_t at = (out.bytes.size() + alignment - 1) / alignment * alignment;
+            out.bytes.resize(at + size);
+            if (size > 0) {
+                std::memcpy(out.bytes.data() + at, data, size);
+            }
+            return at;
+        };
         MeshCameraUniforms camera = mesh_camera_uniforms(scene);
         camera.view_projection = multiply(kFlipY, camera.view_projection);
-        const std::size_t camera_at = place_uniforms(&camera, sizeof(camera));
+        out.camera_at = place(&camera, sizeof(camera));
         const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
-        const std::size_t scene_at = place_uniforms(lights.get(), sizeof(MeshSceneUniforms));
+        out.scene_at = place(lights.get(), sizeof(MeshSceneUniforms));
         const Mat4 seen_from = multiply(scene.projection, scene.camera);
-        std::vector<std::size_t> order;
         for (const std::size_t i :
              mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
                              [&](std::size_t at) { return mesh_batches_[at].bounds; })) {
@@ -3585,21 +3872,19 @@ private:
             if (mesh_draws_[i].material.shader != ShaderId::None ||
                 box_in_view(multiply(seen_from, mesh_draws_[i].transform), bounds.low,
                             bounds.high)) {
-                order.push_back(i);
+                out.order.push_back(i);
             } else if (mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly) {
                 ++stats_.meshes_culled;
             }
         }
-        const std::size_t shadows_at =
-            place_uniforms(plan.uniforms.get(), sizeof(MeshShadowUniforms));
-        std::vector<std::size_t> pass_uniforms;
+        out.shadows_at = place(plan.uniforms.get(), sizeof(MeshShadowUniforms));
         for (const ShadowPass& pass : plan.passes) {
             MeshShadowPassUniforms uniforms = pass.uniforms;
             uniforms.projection = multiply(kFlipY, uniforms.projection);
-            pass_uniforms.push_back(place_uniforms(&uniforms, sizeof(uniforms)));
+            out.pass_uniforms.push_back(place(&uniforms, sizeof(uniforms)));
         }
-        std::vector<std::pair<std::size_t, std::size_t>> placed(mesh_draws_.size());
-        std::vector<std::size_t> games(mesh_draws_.size());
+        out.placed.resize(mesh_draws_.size());
+        out.games.resize(mesh_draws_.size());
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshInstanceUniforms instance =
                 mesh_instance_uniforms(mesh_draws_[i].transform, mesh_draws_[i].material);
@@ -3607,51 +3892,47 @@ private:
                 mesh_surface_uniforms(mesh_draws_[i].material, mesh_draws_[i].layers);
             apply_mesh_srgb_flags(surface, mesh_draws_[i].material,
                                   [this](TextureId id) { return texture_is_srgb(id); });
-            placed[i] = {place_uniforms(&instance, sizeof(instance)),
-                         place_uniforms(&surface, sizeof(surface))};
+            out.placed[i] = {place(&instance, sizeof(instance)), place(&surface, sizeof(surface))};
             if (mesh_draws_[i].material.shader != ShaderId::None) {
                 const SpatialUniforms game =
                     spatial_uniforms(scene, mesh_draws_[i].transform, mesh_draws_[i].material,
                                      frame_width_, frame_height_, mesh_draws_[i].previous);
-                games[i] = place_uniforms(&game, sizeof(game));
+                out.games[i] = place(&game, sizeof(game));
             }
         }
-        std::vector<std::size_t> shadow_games(plan.passes.size() * mesh_draws_.size());
+        out.shadow_games.resize(plan.passes.size() * mesh_draws_.size());
         for (std::size_t p = 0; p < plan.passes.size(); ++p) {
             for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
                 const MeshDraw& draw = mesh_draws_[i];
                 if (mesh_batches_[i].shadow_program != 0 &&
                     shadow_pass_draws(plan.passes[p], draw, mesh_batches_[i].bounds)) {
                     const SpatialUniforms game = shadow_spatial_uniforms(plan.passes[p], draw);
-                    shadow_games[(p * mesh_draws_.size()) + i] =
-                        place_uniforms(&game, sizeof(game));
+                    out.shadow_games[(p * mesh_draws_.size()) + i] = place(&game, sizeof(game));
                 }
             }
         }
-        upload_uniforms();
-        gl_.bind_buffer_range(gl::kUniformBuffer, kCameraBinding, uniform_buffer_,
-                              static_cast<GLintptr>(camera_at),
-                              static_cast<GLsizeiptr>(sizeof(MeshCameraUniforms)));
-        gl_.bind_buffer_range(gl::kUniformBuffer, kSceneBinding, uniform_buffer_,
-                              static_cast<GLintptr>(scene_at),
-                              static_cast<GLsizeiptr>(sizeof(MeshSceneUniforms)));
-        gl_.bind_buffer_range(gl::kUniformBuffer, kShadowsBinding, uniform_buffer_,
-                              static_cast<GLintptr>(shadows_at),
-                              static_cast<GLsizeiptr>(sizeof(MeshShadowUniforms)));
-        if (!plan.passes.empty()) {
-            draw_shadows(plan, pass_uniforms, placed, shadow_games);
-        }
+        return out;
+    }
 
-        gl_.framebuffer_renderbuffer(gl::kFramebuffer, gl::kDepthAttachment, gl::kRenderbuffer,
-                                     depth_);
-        gl_.enable(gl::kDepthTest);
-        gl_.depth_func(gl::kGreater);
-        gl_.depth_mask(gl::kTrue);
-        constexpr GLfloat kFar = 0.0F;
-        gl_.clear_bufferfv(gl::kDepth, 0, &kFar);
-        gl_.front_face(gl::kCcw);
-        gl_.use_program(mesh_program_);
-        GLuint used = mesh_program_;
+    void upload_mesh_uniforms(const PreparedMeshes& prepared) {
+        if (mesh_uniform_buffer_ == 0) {
+            gl_.gen_buffers(1, &mesh_uniform_buffer_);
+        }
+        gl_.bind_buffer(gl::kUniformBuffer, mesh_uniform_buffer_);
+        gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(prepared.bytes.size()),
+                        prepared.bytes.data(), gl::kStreamDraw);
+        gl_.bind_buffer_range(gl::kUniformBuffer, kCameraBinding, mesh_uniform_buffer_,
+                              static_cast<GLintptr>(prepared.camera_at),
+                              static_cast<GLsizeiptr>(sizeof(MeshCameraUniforms)));
+        gl_.bind_buffer_range(gl::kUniformBuffer, kSceneBinding, mesh_uniform_buffer_,
+                              static_cast<GLintptr>(prepared.scene_at),
+                              static_cast<GLsizeiptr>(sizeof(MeshSceneUniforms)));
+        gl_.bind_buffer_range(gl::kUniformBuffer, kShadowsBinding, mesh_uniform_buffer_,
+                              static_cast<GLintptr>(prepared.shadows_at),
+                              static_cast<GLsizeiptr>(sizeof(MeshShadowUniforms)));
+    }
+
+    void bind_mesh_env_textures(const Scene3D& scene, const ShadowPlan& plan) const {
         for (std::size_t atlas = 0; atlas < 2; ++atlas) {
             const bool drawn = (atlas == 0 ? plan.directional_size : plan.positional_size) != 0;
             gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(kMeshTextures + atlas));
@@ -3663,7 +3944,96 @@ private:
         gl_.bind_texture(gl::kTextureCubeMap,
                          radiance_used(scene) ? radiance_.filtered : no_radiance_);
         gl_.bind_sampler(static_cast<GLuint>(kMeshTextures + 2), radiance_sampler_);
-        for (const std::size_t i : order) {
+    }
+
+    void unbind_mesh_env_textures() const {
+        for (std::size_t atlas = 0; atlas < 2; ++atlas) {
+            gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(kMeshTextures + atlas));
+            gl_.bind_texture(gl::kTexture2D, 0);
+            gl_.bind_sampler(static_cast<GLuint>(kMeshTextures + atlas), 0);
+        }
+        gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(kMeshTextures + 2));
+        gl_.bind_texture(gl::kTextureCubeMap, 0);
+        gl_.bind_sampler(static_cast<GLuint>(kMeshTextures + 2), 0);
+        gl_.active_texture(gl::kTexture0);
+    }
+
+    void draw_mesh_phase(const Scene3D& scene, const ShadowPlan& plan,
+                         const PreparedMeshes& prepared, bool blended_only) {
+        gl_.bind_framebuffer(gl::kFramebuffer, scene_framebuffer_);
+        gl_.viewport(0, 0, static_cast<GLsizei>(frame_width_), static_cast<GLsizei>(frame_height_));
+        gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, depth_,
+                                   0);
+        gl_.enable(gl::kDepthTest);
+        gl_.depth_func(gl::kGreater);
+        gl_.depth_mask(blended_only ? gl::kFalse : gl::kTrue);
+        gl_.front_face(gl::kCcw);
+        GLuint used = 0;
+        bind_mesh_env_textures(scene, plan);
+        for (const std::size_t i : prepared.order) {
+            if (mesh_draws_[i].shadows == ShadowCasting::ShadowsOnly) {
+                continue;
+            }
+            const Material3D& material = mesh_draws_[i].material;
+            const bool blended = material.transparency == Transparency::Alpha;
+            if (blended != blended_only) {
+                continue;
+            }
+            const MeshBatch& batch = mesh_batches_[i];
+            if (blended) {
+                gl_.enable(gl::kBlend);
+                set_blend(material.blend);
+            } else {
+                gl_.disable(gl::kBlend);
+            }
+            set_cull(material.cull);
+            GLuint program = alpha_hashed(material) ? hashed_mesh_program_ : mesh_program_;
+            if (material.shader != ShaderId::None) {
+                program = batch.program;
+            }
+            if (program != used) {
+                gl_.use_program(program);
+                used = program;
+            }
+            if (material.shader != ShaderId::None) {
+                gl_.bind_buffer_range(gl::kUniformBuffer, kGameBinding, mesh_uniform_buffer_,
+                                      static_cast<GLintptr>(prepared.games[i]),
+                                      static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
+            }
+            bind_draw_uniforms(prepared.placed[i], mesh_uniform_buffer_);
+            bind_units(batch.units, kMeshTextures);
+            gl_.bind_vertex_array(batch.vertex_array);
+            draw_triangles(batch);
+        }
+        unbind_mesh_env_textures();
+        gl_.bind_vertex_array(0);
+        gl_.use_program(0);
+        gl_.depth_mask(gl::kTrue);
+        gl_.disable(gl::kDepthTest);
+        gl_.disable(gl::kCullFace);
+        gl_.enable(gl::kBlend);
+        gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, 0, 0);
+    }
+
+    void draw_meshes(const Scene3D& scene, const ShadowPlan& plan) {
+        const PreparedMeshes prepared = prepare_meshes(scene, plan);
+        upload_mesh_uniforms(prepared);
+        if (!plan.passes.empty()) {
+            draw_shadows(plan, prepared.pass_uniforms, prepared.placed, prepared.shadow_games,
+                         mesh_uniform_buffer_);
+        }
+
+        gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, depth_,
+                                   0);
+        gl_.enable(gl::kDepthTest);
+        gl_.depth_func(gl::kGreater);
+        gl_.depth_mask(gl::kTrue);
+        constexpr GLfloat kFar = 0.0F;
+        gl_.clear_bufferfv(gl::kDepth, 0, &kFar);
+        gl_.front_face(gl::kCcw);
+        GLuint used = 0;
+        bind_mesh_env_textures(scene, plan);
+        for (const std::size_t i : prepared.order) {
             if (mesh_draws_[i].shadows == ShadowCasting::ShadowsOnly) {
                 continue;
             }
@@ -3687,31 +4057,23 @@ private:
                 used = program;
             }
             if (material.shader != ShaderId::None) {
-                gl_.bind_buffer_range(gl::kUniformBuffer, kGameBinding, uniform_buffer_,
-                                      static_cast<GLintptr>(games[i]),
+                gl_.bind_buffer_range(gl::kUniformBuffer, kGameBinding, mesh_uniform_buffer_,
+                                      static_cast<GLintptr>(prepared.games[i]),
                                       static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
             }
-            bind_draw_uniforms(placed[i]);
+            bind_draw_uniforms(prepared.placed[i], mesh_uniform_buffer_);
             bind_units(batch.units, kMeshTextures);
             gl_.bind_vertex_array(batch.vertex_array);
             draw_triangles(batch);
         }
-        for (std::size_t atlas = 0; atlas < 2; ++atlas) {
-            gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(kMeshTextures + atlas));
-            gl_.bind_texture(gl::kTexture2D, 0);
-            gl_.bind_sampler(static_cast<GLuint>(kMeshTextures + atlas), 0);
-        }
-        gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(kMeshTextures + 2));
-        gl_.bind_texture(gl::kTextureCubeMap, 0);
-        gl_.bind_sampler(static_cast<GLuint>(kMeshTextures + 2), 0);
-        gl_.active_texture(gl::kTexture0);
+        unbind_mesh_env_textures();
         gl_.bind_vertex_array(0);
         gl_.use_program(0);
         gl_.depth_mask(gl::kTrue);
         gl_.disable(gl::kDepthTest);
         gl_.disable(gl::kCullFace);
         gl_.enable(gl::kBlend);
-        gl_.framebuffer_renderbuffer(gl::kFramebuffer, gl::kDepthAttachment, gl::kRenderbuffer, 0);
+        gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, 0, 0);
     }
 
     Result<GLuint> make_cube(std::uint32_t size, std::uint32_t levels) {
@@ -3916,8 +4278,702 @@ private:
         gl_.enable(gl::kBlend);
     }
 
-    Result<void> prepare_post(std::uint32_t width, std::uint32_t height) {
-        if (post_program_ == 0) {
+    void draw_sky_deferred(const Scene3D& scene) {
+        gl_.bind_framebuffer(gl::kFramebuffer, scene_framebuffer_);
+        gl_.viewport(0, 0, static_cast<GLsizei>(frame_width_), static_cast<GLsizei>(frame_height_));
+        gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, depth_,
+                                   0);
+        gl_.enable(gl::kDepthTest);
+        gl_.depth_func(gl::kEqual);
+        gl_.depth_mask(gl::kFalse);
+        draw_sky(scene);
+        gl_.depth_mask(gl::kTrue);
+        gl_.disable(gl::kDepthTest);
+        gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, 0, 0);
+    }
+
+    void probe_compositor_formats() {
+        if (compositor_formats_probed_) {
+            return;
+        }
+        compositor_formats_probed_ = true;
+        const std::array<CompositorTextureFormat, 5> all{
+            CompositorTextureFormat::Rgba16f, CompositorTextureFormat::Rgba8,
+            CompositorTextureFormat::Rg16f, CompositorTextureFormat::R16f,
+            CompositorTextureFormat::R8};
+        const TextureBindingGuard tex_guard(gl_);
+        GLint prev_fbo = 0;
+        gl_.get_integerv(gl::kDrawFramebufferBinding, &prev_fbo);
+        for (const CompositorTextureFormat fmt : all) {
+            const auto idx = static_cast<std::size_t>(fmt);
+            if (fmt == CompositorTextureFormat::Rgba8 || fmt == CompositorTextureFormat::R8) {
+                compositor_formats_renderable_.at(idx) = true;
+                continue;
+            }
+            GLuint probe_tex = 0;
+            GLuint probe_fbo = 0;
+            gl_.gen_textures(1, &probe_tex);
+            gl_.bind_texture(gl::kTexture2D, probe_tex);
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMinFilter,
+                               static_cast<GLint>(gl::kNearest));
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMagFilter,
+                               static_cast<GLint>(gl::kNearest));
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapS,
+                               static_cast<GLint>(gl::kClampToEdge));
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapT,
+                               static_cast<GLint>(gl::kClampToEdge));
+            gl_.tex_image_2d(gl::kTexture2D, 0, static_cast<GLint>(compositor_gl_internal(fmt)), 1,
+                             1, 0, compositor_gl_format(fmt), compositor_gl_type(fmt), nullptr);
+            const GLenum tex_error = gl_.get_error();
+            GLenum status = 0;
+            if (tex_error == gl::kNoError) {
+                gl_.gen_framebuffers(1, &probe_fbo);
+                gl_.bind_framebuffer(gl::kFramebuffer, probe_fbo);
+                gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0, gl::kTexture2D,
+                                           probe_tex, 0);
+                status = gl_.check_framebuffer_status(gl::kFramebuffer);
+                gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0, gl::kTexture2D,
+                                           0, 0);
+                gl_.delete_framebuffers(1, &probe_fbo);
+            }
+            gl_.delete_textures(1, &probe_tex);
+            while (gl_.get_error() != gl::kNoError) {
+            }
+            compositor_formats_renderable_.at(idx) =
+                tex_error == gl::kNoError && status == gl::kFramebufferComplete;
+        }
+        gl_.bind_framebuffer(gl::kFramebuffer, static_cast<GLuint>(prev_fbo));
+    }
+
+    CompositorTextureFormat resolve_compositor_format(CompositorTextureFormat format) {
+        probe_compositor_formats();
+        if (compositor_formats_renderable_.at(static_cast<std::size_t>(format))) {
+            return format;
+        }
+        const CompositorTextureFormat fallback = compositor_fallback_format(format);
+        if (!compositor_format_warned_.at(static_cast<std::size_t>(format))) {
+            compositor_format_warned_.at(static_cast<std::size_t>(format)) = true;
+            log::warn("compositor texture format is not color-renderable on this OpenGL device; "
+                      "falling back",
+                      {{"requested", static_cast<std::uint32_t>(format)},
+                       {"fallback", static_cast<std::uint32_t>(fallback)}});
+        }
+        return fallback;
+    }
+
+    Result<Texture> create_compositor_texture(std::uint32_t width, std::uint32_t height,
+                                              CompositorTextureFormat format) {
+        const CompositorTextureFormat actual = resolve_compositor_format(format);
+        const TextureDesc desc{.width = width,
+                               .height = height,
+                               .filter = Filter::Nearest,
+                               .render_target = true,
+                               .format = (actual == CompositorTextureFormat::R8 ||
+                                          actual == CompositorTextureFormat::R16f)
+                                             ? TextureFormat::R8
+                                             : TextureFormat::Rgba8};
+        GLuint gl_tex = 0;
+        gl_.gen_textures(1, &gl_tex);
+        const TextureBindingGuard tex_guard(gl_);
+        gl_.bind_texture(gl::kTexture2D, gl_tex);
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMinFilter, static_cast<GLint>(gl::kNearest));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMagFilter, static_cast<GLint>(gl::kNearest));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapS, static_cast<GLint>(gl::kClampToEdge));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapT, static_cast<GLint>(gl::kClampToEdge));
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureBaseLevel, 0);
+        gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMaxLevel, 0);
+        gl_.tex_image_2d(gl::kTexture2D, 0, static_cast<GLint>(compositor_gl_internal(actual)),
+                         static_cast<GLsizei>(width), static_cast<GLsizei>(height), 0,
+                         compositor_gl_format(actual), compositor_gl_type(actual), nullptr);
+        if (auto checked = check_errors("creating a compositor texture"); !checked) {
+            gl_.delete_textures(1, &gl_tex);
+            return checked.error();
+        }
+        Texture texture{.gl = gl_tex, .framebuffer = 0, .desc = desc};
+        if (auto fbo = attach(texture); !fbo) {
+            gl_.delete_textures(1, &gl_tex);
+            return fbo.error();
+        }
+        gl_.bind_framebuffer(gl::kFramebuffer, texture.framebuffer);
+        constexpr std::array<GLfloat, 4> kZero{0.0F, 0.0F, 0.0F, 0.0F};
+        gl_.clear_bufferfv(gl::kColor, 0, kZero.data());
+        gl_.bind_framebuffer(gl::kFramebuffer, 0);
+        return texture;
+    }
+
+    void release_compositor_transients() {
+        for (CompositorTransient& entry : compositor_transients_) {
+            if (entry.texture.gl != 0) {
+                if (in_frame_) {
+                    pending_release_.push_back(std::exchange(entry.texture, Texture{}));
+                } else {
+                    delete_texture(std::exchange(entry.texture, Texture{}));
+                }
+            }
+        }
+        compositor_transients_.clear();
+    }
+
+    void forget_compositor_history(TextureId target) {
+        const auto it = compositor_histories_.find(target);
+        if (it == compositor_histories_.end()) {
+            return;
+        }
+        for (auto& [name, entry] : it->second.entries) {
+            for (Texture& buf : entry.buffers) {
+                if (buf.gl != 0) {
+                    if (in_frame_) {
+                        pending_release_.push_back(std::exchange(buf, Texture{}));
+                    } else {
+                        delete_texture(std::exchange(buf, Texture{}));
+                    }
+                }
+            }
+        }
+        compositor_histories_.erase(it);
+    }
+
+    Result<void> prepare_effects(const Scene3D& scene, TextureId target_id, std::uint32_t width,
+                                 std::uint32_t height) {
+        if (compositor_vertex_array_ == 0) {
+            gl_.gen_vertex_arrays(1, &compositor_vertex_array_);
+        }
+        if (compositor_uniform_buffer_ == 0) {
+            gl_.gen_buffers(1, &compositor_uniform_buffer_);
+        }
+        if (compositor_mrt_fbo_ == 0) {
+            gl_.gen_framebuffers(1, &compositor_mrt_fbo_);
+        }
+        if (compositor_mesh_fbo_ == 0) {
+            gl_.gen_framebuffers(1, &compositor_mesh_fbo_);
+        }
+        if (neutral_normal_ == 0) {
+            constexpr std::array<std::uint8_t, 4> kNeutral{0, 0, 255, 255};
+            auto made = create_gl_texture(
+                {.width = 1, .height = 1, .filter = Filter::Nearest, .render_target = false},
+                kNeutral);
+            if (!made) {
+                return made.error();
+            }
+            neutral_normal_ = made.value();
+        }
+        const std::size_t tex_count = scene.effect_textures.size();
+        compositor_transient_written_.assign(tex_count, false);
+        if (compositor_transients_.size() > tex_count) {
+            for (std::size_t i = tex_count; i < compositor_transients_.size(); ++i) {
+                if (compositor_transients_[i].texture.gl != 0) {
+                    pending_release_.push_back(
+                        std::exchange(compositor_transients_[i].texture, Texture{}));
+                }
+            }
+            compositor_transients_.resize(tex_count);
+        } else if (compositor_transients_.size() < tex_count) {
+            compositor_transients_.resize(tex_count);
+        }
+        const bool any_history = std::ranges::any_of(
+            scene.effect_textures, [](const CompositorTextureDesc& desc) { return desc.history; });
+        CompositorHistory* history = nullptr;
+        if (any_history) {
+            history = &compositor_histories_[target_id];
+            for (auto it = history->entries.begin(); it != history->entries.end();) {
+                const bool kept =
+                    std::ranges::any_of(scene.effect_textures, [&](const CompositorTextureDesc& d) {
+                        return d.history && d.name == it->first;
+                    });
+                if (!kept) {
+                    for (Texture& buf : it->second.buffers) {
+                        if (buf.gl != 0) {
+                            pending_release_.push_back(std::exchange(buf, Texture{}));
+                        }
+                    }
+                    it = history->entries.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        } else {
+            forget_compositor_history(target_id);
+        }
+        for (std::size_t i = 0; i < tex_count; ++i) {
+            const CompositorTextureDesc& desc = scene.effect_textures[i];
+            const std::array<std::uint32_t, 2> size =
+                detail::compositor_texture_size(desc, width, height, width, height);
+            if (desc.history) {
+                if (compositor_transients_[i].texture.gl != 0) {
+                    pending_release_.push_back(
+                        std::exchange(compositor_transients_[i].texture, Texture{}));
+                }
+                CompositorHistoryEntry& entry = history->entries[desc.name];
+                if (entry.buffers[0].gl == 0 || entry.width != size[0] || entry.height != size[1] ||
+                    entry.format != desc.format) {
+                    for (Texture& buf : entry.buffers) {
+                        if (buf.gl != 0) {
+                            pending_release_.push_back(std::exchange(buf, Texture{}));
+                        }
+                    }
+                    auto b0 = create_compositor_texture(size[0], size[1], desc.format);
+                    if (!b0) {
+                        return b0.error();
+                    }
+                    auto b1 = create_compositor_texture(size[0], size[1], desc.format);
+                    if (!b1) {
+                        delete_texture(b0.value());
+                        return b1.error();
+                    }
+                    entry.buffers = {b0.value(), b1.value()};
+                    entry.width = size[0];
+                    entry.height = size[1];
+                    entry.format = desc.format;
+                    entry.front = 0;
+                }
+            } else {
+                CompositorTransient& entry = compositor_transients_[i];
+                if (entry.texture.gl == 0 || entry.width != size[0] || entry.height != size[1] ||
+                    entry.format != desc.format) {
+                    if (entry.texture.gl != 0) {
+                        pending_release_.push_back(std::exchange(entry.texture, Texture{}));
+                    }
+                    auto tex = create_compositor_texture(size[0], size[1], desc.format);
+                    if (!tex) {
+                        return tex.error();
+                    }
+                    entry.texture = tex.value();
+                    entry.width = size[0];
+                    entry.height = size[1];
+                    entry.format = desc.format;
+                }
+            }
+        }
+        return {};
+    }
+
+    Result<void> ensure_compositor_screen_copy(const Texture& source) {
+        if (compositor_screen_copy_.gl != 0 &&
+            compositor_screen_copy_.desc.width == source.desc.width &&
+            compositor_screen_copy_.desc.height == source.desc.height &&
+            compositor_screen_copy_.desc.format == source.desc.format) {
+            return {};
+        }
+        if (compositor_screen_copy_.gl != 0) {
+            pending_release_.push_back(std::exchange(compositor_screen_copy_, Texture{}));
+        }
+        const TextureDesc desc{.width = source.desc.width,
+                               .height = source.desc.height,
+                               .filter = Filter::Linear,
+                               .render_target = true,
+                               .format = source.desc.format};
+        auto gl = create_gl_texture(desc, {});
+        if (!gl) {
+            return gl.error();
+        }
+        compositor_screen_copy_ = Texture{.gl = gl.value(), .framebuffer = 0, .desc = desc};
+        if (auto fbo = attach(compositor_screen_copy_); !fbo) {
+            return fbo.error();
+        }
+        return {};
+    }
+
+    Texture* compositor_named_read(const Scene3D& scene, std::size_t tex_idx) {
+        const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+        if (desc.history) {
+            const auto h_it = compositor_histories_.find(frame_.target);
+            if (h_it == compositor_histories_.end()) {
+                return nullptr;
+            }
+            const auto e_it = h_it->second.entries.find(desc.name);
+            if (e_it == h_it->second.entries.end()) {
+                return nullptr;
+            }
+            return &e_it->second.buffers.at(e_it->second.front);
+        }
+        if (tex_idx >= compositor_transients_.size() ||
+            compositor_transients_[tex_idx].texture.gl == 0) {
+            return nullptr;
+        }
+        return &compositor_transients_[tex_idx].texture;
+    }
+
+    Result<void> run_effects_at(const Scene3D& scene, EffectCallback point, Texture& screen_tex,
+                                bool has_depth, const PreparedMeshes* prepared) {
+        const std::vector<detail::EffectStep> steps = detail::ordered_effect_steps(scene);
+        for (const detail::EffectStep& step : steps) {
+            if (step.callback != point) {
+                continue;
+            }
+            if (step.kind == detail::EffectStep::Kind::MeshPass) {
+                run_mesh_pass(scene, step.index, prepared, screen_tex);
+            } else {
+                if (auto ran = run_effect_pass(scene, step.index, screen_tex, has_depth); !ran) {
+                    return ran;
+                }
+            }
+        }
+        return {};
+    }
+
+    Result<void> run_effect_pass(const Scene3D& scene, std::size_t effect_index,
+                                 Texture& screen_tex, bool has_depth) {
+        const CompositorEffect3D& effect = scene.effects.at(effect_index);
+        const auto shader_it = compositor_shaders_.find(effect.shader);
+        if (shader_it == compositor_shaders_.end()) {
+            return {};
+        }
+        GlCompositorShader& shader = shader_it->second;
+        if (shader.compute) {
+            if (!shader.warned_compute) {
+                shader.warned_compute = true;
+                log::warn("skipping compute compositor effect on OpenGL because OpenGL, OpenGL "
+                          "ES, and WebGL 2 have no compute shaders",
+                          {{"effect", effect_index}});
+            }
+            return {};
+        }
+        if (auto copied = ensure_compositor_screen_copy(screen_tex); !copied) {
+            return copied;
+        }
+        const auto sw = static_cast<GLint>(screen_tex.desc.width);
+        const auto sh = static_cast<GLint>(screen_tex.desc.height);
+        gl_.bind_framebuffer(gl::kReadFramebuffer, screen_tex.framebuffer);
+        gl_.bind_framebuffer(gl::kDrawFramebuffer, compositor_screen_copy_.framebuffer);
+        gl_.blit_framebuffer(0, 0, sw, sh, 0, 0, sw, sh, gl::kColorBufferBit, gl::kNearest);
+
+        std::uint32_t target_w = screen_tex.desc.width;
+        std::uint32_t target_h = screen_tex.desc.height;
+        if (effect.outputs[0] >= 0) {
+            const auto tex_idx = static_cast<std::size_t>(effect.outputs[0]);
+            const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+            const auto size = detail::compositor_texture_size(desc, frame_width_, frame_height_,
+                                                              frame_width_, frame_height_);
+            target_w = size[0];
+            target_h = size[1];
+        }
+
+        const CompositorUniforms uniforms = detail::compositor_uniforms(
+            scene, effect, screen_tex.desc.width, screen_tex.desc.height, false, has_depth,
+            target_w, target_h);
+        gl_.bind_buffer(gl::kUniformBuffer, compositor_uniform_buffer_);
+        gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(sizeof(uniforms)), &uniforms,
+                        gl::kStreamDraw);
+        gl_.bind_buffer_range(gl::kUniformBuffer, kCompositorBinding, compositor_uniform_buffer_, 0,
+                              static_cast<GLsizeiptr>(sizeof(uniforms)));
+
+        gl_.bind_framebuffer(gl::kFramebuffer, compositor_mrt_fbo_);
+        gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, 0, 0);
+        std::array<GLenum, kMaxCompositorOutputs> draw_buffers{};
+        std::vector<CompositorHistoryEntry*> flip_history;
+        std::vector<std::size_t> mark_written;
+        for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+            const std::int32_t out_target = effect.outputs.at(o);
+            Texture* dst = nullptr;
+            if (out_target == kCompositorOutputScreen) {
+                dst = &screen_tex;
+            } else {
+                const auto tex_idx = static_cast<std::size_t>(out_target);
+                const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                if (desc.history) {
+                    CompositorHistoryEntry& entry =
+                        compositor_histories_.at(frame_.target).entries.at(desc.name);
+                    dst = &entry.buffers.at(1U - entry.front);
+                    flip_history.push_back(&entry);
+                } else {
+                    dst = &compositor_transients_.at(tex_idx).texture;
+                    mark_written.push_back(tex_idx);
+                }
+            }
+            const GLenum attachment = gl::kColorAttachment0 + static_cast<GLenum>(o);
+            gl_.framebuffer_texture_2d(gl::kFramebuffer, attachment, gl::kTexture2D, dst->gl, 0);
+            draw_buffers.at(o) = attachment;
+        }
+        for (std::uint32_t o = effect.output_count; o < kMaxCompositorOutputs; ++o) {
+            gl_.framebuffer_texture_2d(gl::kFramebuffer,
+                                       gl::kColorAttachment0 + static_cast<GLenum>(o),
+                                       gl::kTexture2D, 0, 0);
+        }
+        gl_.draw_buffers(static_cast<GLsizei>(effect.output_count), draw_buffers.data());
+        const GLenum status = gl_.check_framebuffer_status(gl::kFramebuffer);
+        if (status != gl::kFramebufferComplete) {
+            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                gl_.framebuffer_texture_2d(gl::kFramebuffer,
+                                           gl::kColorAttachment0 + static_cast<GLenum>(o),
+                                           gl::kTexture2D, 0, 0);
+            }
+            return make_error(ErrorCode::PlatformFailure,
+                              "OpenGL compositor framebuffer incomplete: " + hex(status));
+        }
+
+        constexpr std::array<GLfloat, 4> kZero{0.0F, 0.0F, 0.0F, 0.0F};
+        for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+            if (effect.outputs.at(o) != kCompositorOutputScreen) {
+                gl_.clear_bufferfv(gl::kColor, static_cast<GLint>(o), kZero.data());
+            }
+        }
+
+        gl_.viewport(0, 0, static_cast<GLsizei>(target_w), static_cast<GLsizei>(target_h));
+        gl_.disable(gl::kScissorTest);
+        gl_.disable(gl::kBlend);
+        gl_.disable(gl::kDepthTest);
+        gl_.disable(gl::kCullFace);
+        gl_.use_program(shader.program);
+        gl_.bind_vertex_array(compositor_vertex_array_);
+
+        const GLuint linear_sampler = sampler_for({.filter = Filter::Linear, .repeat = false});
+        const GLuint nearest_sampler = sampler_for({.filter = Filter::Nearest, .repeat = false});
+        gl_.active_texture(gl::kTexture0);
+        gl_.bind_texture(gl::kTexture2D, compositor_screen_copy_.gl);
+        gl_.bind_sampler(0, linear_sampler);
+        gl_.active_texture(gl::kTexture0 + 1);
+        gl_.bind_texture(gl::kTexture2D, has_depth ? depth_ : white_);
+        gl_.bind_sampler(1, nearest_sampler);
+        gl_.active_texture(gl::kTexture0 + 2);
+        gl_.bind_texture(gl::kTexture2D, neutral_normal_);
+        gl_.bind_sampler(2, nearest_sampler);
+        for (std::size_t slot = 0; slot < kCompositorTextures; ++slot) {
+            const auto unit = static_cast<GLuint>(3 + slot);
+            gl_.active_texture(gl::kTexture0 + unit);
+            const std::int32_t named = effect.named_textures.at(slot);
+            if (named >= 0) {
+                const auto tex_idx = static_cast<std::size_t>(named);
+                const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                Texture* src = compositor_named_read(scene, tex_idx);
+                gl_.bind_texture(gl::kTexture2D, src != nullptr ? src->gl : white_);
+                gl_.bind_sampler(unit, desc.filter == CompositorFilter::Nearest ? nearest_sampler
+                                                                                : linear_sampler);
+            } else {
+                const Unit tex_unit = binding(effect.textures.at(slot), false);
+                gl_.bind_texture(gl::kTexture2D, tex_unit.texture);
+                gl_.bind_sampler(unit, tex_unit.sampler);
+            }
+        }
+        gl_.draw_arrays(gl::kTriangles, 0, 3);
+
+        for (std::uint32_t unit = 0; unit < 3 + kCompositorTextures; ++unit) {
+            gl_.active_texture(gl::kTexture0 + unit);
+            gl_.bind_texture(gl::kTexture2D, 0);
+            gl_.bind_sampler(unit, 0);
+        }
+        gl_.active_texture(gl::kTexture0);
+        for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+            gl_.framebuffer_texture_2d(gl::kFramebuffer,
+                                       gl::kColorAttachment0 + static_cast<GLenum>(o),
+                                       gl::kTexture2D, 0, 0);
+        }
+        gl_.bind_vertex_array(0);
+        gl_.use_program(0);
+        gl_.enable(gl::kBlend);
+        for (CompositorHistoryEntry* entry : flip_history) {
+            entry->front = static_cast<std::uint8_t>(1U - entry->front);
+        }
+        for (const std::size_t tex_idx : mark_written) {
+            compositor_transient_written_.at(tex_idx) = true;
+        }
+        return {};
+    }
+
+    void run_mesh_pass(const Scene3D& scene, std::size_t pass_index, const PreparedMeshes* prepared,
+                       Texture& screen_tex) {
+        const MeshPass3D& pass = scene.mesh_passes.at(pass_index);
+        Texture* dst = &screen_tex;
+        CompositorHistoryEntry* flip_entry = nullptr;
+        std::size_t target_tex_idx = 0;
+        bool clear_now = pass.clear_output;
+        Texture* history_src = nullptr;
+        if (pass.output != kCompositorOutputScreen) {
+            target_tex_idx = static_cast<std::size_t>(pass.output);
+            const CompositorTextureDesc& desc = scene.effect_textures.at(target_tex_idx);
+            if (desc.history) {
+                CompositorHistoryEntry& entry =
+                    compositor_histories_.at(frame_.target).entries.at(desc.name);
+                dst = &entry.buffers.at(1U - entry.front);
+                flip_entry = &entry;
+                if (!clear_now) {
+                    history_src = &entry.buffers.at(entry.front);
+                }
+            } else {
+                dst = &compositor_transients_.at(target_tex_idx).texture;
+                if (!compositor_transient_written_.at(target_tex_idx)) {
+                    clear_now = true;
+                }
+            }
+        }
+        if (history_src != nullptr) {
+            const auto w = static_cast<GLint>(dst->desc.width);
+            const auto h = static_cast<GLint>(dst->desc.height);
+            gl_.bind_framebuffer(gl::kReadFramebuffer, history_src->framebuffer);
+            gl_.bind_framebuffer(gl::kDrawFramebuffer, dst->framebuffer);
+            gl_.blit_framebuffer(0, 0, w, h, 0, 0, w, h, gl::kColorBufferBit, gl::kNearest);
+        }
+        gl_.bind_framebuffer(gl::kFramebuffer, compositor_mesh_fbo_);
+        gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0, gl::kTexture2D, dst->gl,
+                                   0);
+        const bool uses_depth = pass.depth_test || pass.depth_write;
+        gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D,
+                                   uses_depth ? depth_ : 0, 0);
+        const GLenum attach0 = gl::kColorAttachment0;
+        gl_.draw_buffers(1, &attach0);
+        gl_.viewport(0, 0, static_cast<GLsizei>(dst->desc.width),
+                     static_cast<GLsizei>(dst->desc.height));
+        gl_.disable(gl::kScissorTest);
+        if (clear_now) {
+            const std::array<GLfloat, 4> clear{pass.clear_color.r, pass.clear_color.g,
+                                               pass.clear_color.b, pass.clear_color.a};
+            gl_.clear_bufferfv(gl::kColor, 0, clear.data());
+        }
+
+        if (prepared != nullptr && shadow_plan_ && !mesh_draws_.empty()) {
+            const Mat4 seen_from = multiply(scene.projection, scene.camera);
+            std::vector<MeshDraw> matching;
+            std::vector<MeshBatch> matching_batches;
+            for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                const MeshDraw& draw = mesh_draws_[i];
+                if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                    (draw.layers & pass.layer_mask) == 0) {
+                    continue;
+                }
+                const bool source_blended = draw.material.transparency == Transparency::Alpha;
+                if ((pass.queue == MeshPassQueue::Opaque && source_blended) ||
+                    (pass.queue == MeshPassQueue::Transparent && !source_blended)) {
+                    continue;
+                }
+                MeshDraw effective = draw;
+                if (pass.override_material.has_value()) {
+                    effective.material = *pass.override_material;
+                }
+                if (pass.override_cull.has_value()) {
+                    effective.material.cull = *pass.override_cull;
+                }
+                const Bounds& bounds = mesh_batches_[i].bounds;
+                if (effective.material.shader == ShaderId::None &&
+                    !box_in_view(multiply(seen_from, effective.transform), bounds.low,
+                                 bounds.high)) {
+                    continue;
+                }
+                MeshBatch batch = mesh_batches_[i];
+                if (pass.override_material.has_value()) {
+                    batch.program = 0;
+                    batch.shadow_program = 0;
+                    fill_mesh_batch(effective.material, batch);
+                }
+                matching.push_back(effective);
+                matching_batches.push_back(batch);
+            }
+            if (!matching.empty()) {
+                const std::vector<std::size_t> draw_order = detail::mesh_draw_order(
+                    std::span<const MeshDraw>(matching), scene,
+                    [&](std::size_t at) { return matching_batches[at].bounds; });
+                if (mesh_pass_uniform_buffer_ == 0) {
+                    gl_.gen_buffers(1, &mesh_pass_uniform_buffer_);
+                }
+                std::vector<std::uint8_t> bytes;
+                const auto place = [&](const void* data, std::size_t size) {
+                    const auto alignment = static_cast<std::size_t>(uniform_alignment_);
+                    const std::size_t at = (bytes.size() + alignment - 1) / alignment * alignment;
+                    bytes.resize(at + size);
+                    if (size > 0) {
+                        std::memcpy(bytes.data() + at, data, size);
+                    }
+                    return at;
+                };
+                MeshCameraUniforms camera = mesh_camera_uniforms(scene);
+                camera.view_projection = multiply(kFlipY, camera.view_projection);
+                const std::size_t camera_at = place(&camera, sizeof(camera));
+                const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
+                const std::size_t scene_at = place(lights.get(), sizeof(MeshSceneUniforms));
+                const std::size_t shadows_at =
+                    place(shadow_plan_->uniforms.get(), sizeof(MeshShadowUniforms));
+                std::vector<std::pair<std::size_t, std::size_t>> placed(matching.size());
+                std::vector<std::size_t> games(matching.size());
+                for (std::size_t i = 0; i < matching.size(); ++i) {
+                    const MeshInstanceUniforms instance =
+                        mesh_instance_uniforms(matching[i].transform, matching[i].material);
+                    MeshSurfaceUniforms surface =
+                        mesh_surface_uniforms(matching[i].material, matching[i].layers);
+                    apply_mesh_srgb_flags(surface, matching[i].material,
+                                          [this](TextureId id) { return texture_is_srgb(id); });
+                    placed[i] = {place(&instance, sizeof(instance)),
+                                 place(&surface, sizeof(surface))};
+                    if (matching[i].material.shader != ShaderId::None) {
+                        const SpatialUniforms game = spatial_uniforms(
+                            scene, matching[i].transform, matching[i].material, dst->desc.width,
+                            dst->desc.height, matching[i].previous);
+                        games[i] = place(&game, sizeof(game));
+                    }
+                }
+                gl_.bind_buffer(gl::kUniformBuffer, mesh_pass_uniform_buffer_);
+                gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(bytes.size()),
+                                bytes.data(), gl::kStreamDraw);
+                gl_.bind_buffer_range(gl::kUniformBuffer, kCameraBinding, mesh_pass_uniform_buffer_,
+                                      static_cast<GLintptr>(camera_at),
+                                      static_cast<GLsizeiptr>(sizeof(MeshCameraUniforms)));
+                gl_.bind_buffer_range(gl::kUniformBuffer, kSceneBinding, mesh_pass_uniform_buffer_,
+                                      static_cast<GLintptr>(scene_at),
+                                      static_cast<GLsizeiptr>(sizeof(MeshSceneUniforms)));
+                gl_.bind_buffer_range(gl::kUniformBuffer, kShadowsBinding,
+                                      mesh_pass_uniform_buffer_, static_cast<GLintptr>(shadows_at),
+                                      static_cast<GLsizeiptr>(sizeof(MeshShadowUniforms)));
+                if (pass.depth_test) {
+                    gl_.enable(gl::kDepthTest);
+                    gl_.depth_func(
+                        gl_depth_compare(detail::reverse_z_depth_compare(pass.depth_compare)));
+                } else if (pass.depth_write) {
+                    gl_.enable(gl::kDepthTest);
+                    gl_.depth_func(gl::kAlways);
+                } else {
+                    gl_.disable(gl::kDepthTest);
+                }
+                gl_.depth_mask(pass.depth_write ? gl::kTrue : gl::kFalse);
+                gl_.front_face(gl::kCcw);
+                GLuint used = 0;
+                bind_mesh_env_textures(scene, *shadow_plan_);
+                for (const std::size_t idx : draw_order) {
+                    const Material3D& material = matching[idx].material;
+                    const MeshBatch& batch = matching_batches[idx];
+                    const bool blended = material.transparency == Transparency::Alpha;
+                    if (blended) {
+                        gl_.enable(gl::kBlend);
+                        set_blend(material.blend);
+                    } else {
+                        gl_.disable(gl::kBlend);
+                    }
+                    set_cull(material.cull);
+                    GLuint program = alpha_hashed(material) ? hashed_mesh_program_ : mesh_program_;
+                    if (material.shader != ShaderId::None) {
+                        program = batch.program;
+                    }
+                    if (program != used) {
+                        gl_.use_program(program);
+                        used = program;
+                    }
+                    if (material.shader != ShaderId::None) {
+                        gl_.bind_buffer_range(gl::kUniformBuffer, kGameBinding,
+                                              mesh_pass_uniform_buffer_,
+                                              static_cast<GLintptr>(games[idx]),
+                                              static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
+                    }
+                    bind_draw_uniforms(placed[idx], mesh_pass_uniform_buffer_);
+                    bind_units(batch.units, kMeshTextures);
+                    gl_.bind_vertex_array(batch.vertex_array);
+                    draw_triangles(batch);
+                }
+                unbind_mesh_env_textures();
+                gl_.bind_vertex_array(0);
+                gl_.use_program(0);
+                gl_.depth_mask(gl::kTrue);
+                gl_.disable(gl::kDepthTest);
+                gl_.disable(gl::kCullFace);
+                gl_.enable(gl::kBlend);
+            }
+        }
+        gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0, gl::kTexture2D, 0, 0);
+        gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, 0, 0);
+        if (flip_entry != nullptr) {
+            flip_entry->front = static_cast<std::uint8_t>(1U - flip_entry->front);
+        } else if (pass.output != kCompositorOutputScreen) {
+            compositor_transient_written_.at(target_tex_idx) = true;
+        }
+    }
+
+    Result<void> prepare_post(std::uint32_t width, std::uint32_t height, bool compile_program) {
+        if (compile_program && post_program_ == 0) {
             auto program = link(shaders::kPostVertexGlsl, shaders::kPostFragmentGlsl,
                                 kPostSamplerNames, "the post-processing shader");
             if (!program) {
@@ -3928,6 +4984,31 @@ private:
         }
         if (post_targets_.world.gl != 0 && post_targets_.world.desc.width == width &&
             post_targets_.world.desc.height == height) {
+            if (compile_program && post_targets_.glow[0].gl == 0) {
+                const auto made = [&](std::uint32_t w, std::uint32_t h,
+                                      Texture& texture) -> Result<void> {
+                    const TextureDesc desc{
+                        .width = w, .height = h, .filter = Filter::Linear, .render_target = true};
+                    auto gl = create_gl_texture(desc, {});
+                    if (!gl) {
+                        return gl.error();
+                    }
+                    texture = Texture{.gl = gl.value(), .framebuffer = 0, .desc = desc};
+                    if (auto framebuffer = attach(texture); !framebuffer) {
+                        return framebuffer.error();
+                    }
+                    return {};
+                };
+                const std::array<PostSize, kGlowLevels> sizes = glow_sizes(width, height);
+                Result<void> ok{};
+                for (std::size_t i = 0; i < kGlowLevels && ok; ++i) {
+                    ok = made(sizes.at(i).width, sizes.at(i).height, post_targets_.glow.at(i));
+                }
+                if (!ok) {
+                    release_post_targets();
+                    return ok.error();
+                }
+            }
             return {};
         }
         release_post_targets();
@@ -3945,9 +5026,11 @@ private:
             return {};
         };
         auto world = made(width, height, post_targets_.world);
-        const std::array<PostSize, kGlowLevels> sizes = glow_sizes(width, height);
-        for (std::size_t i = 0; i < kGlowLevels && world; ++i) {
-            world = made(sizes.at(i).width, sizes.at(i).height, post_targets_.glow.at(i));
+        if (compile_program) {
+            const std::array<PostSize, kGlowLevels> sizes = glow_sizes(width, height);
+            for (std::size_t i = 0; i < kGlowLevels && world; ++i) {
+                world = made(sizes.at(i).width, sizes.at(i).height, post_targets_.glow.at(i));
+            }
         }
         if (!world) {
             release_post_targets();
@@ -4109,7 +5192,43 @@ private:
     std::vector<Texture> pending_release_;
     std::unordered_map<ShaderId, GLuint> game_programs_;
     std::unordered_map<ShaderId, GLuint> spatial_programs_;
-    std::unordered_map<ShaderId, std::uint8_t> compositor_shaders_;
+    struct GlCompositorShader {
+        GLuint program = 0;
+        std::uint8_t outputs = 1;
+        bool compute = false;
+        bool warned_compute = false;
+    };
+    struct CompositorTransient {
+        Texture texture;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        CompositorTextureFormat format = CompositorTextureFormat::Rgba16f;
+    };
+    struct CompositorHistoryEntry {
+        std::array<Texture, 2> buffers{};
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        CompositorTextureFormat format = CompositorTextureFormat::Rgba16f;
+        std::uint8_t front = 0;
+    };
+    struct CompositorHistory {
+        std::unordered_map<std::string, CompositorHistoryEntry> entries;
+    };
+    std::unordered_map<ShaderId, GlCompositorShader> compositor_shaders_;
+    std::vector<CompositorTransient> compositor_transients_;
+    std::vector<bool> compositor_transient_written_;
+    std::unordered_map<TextureId, CompositorHistory> compositor_histories_;
+    Texture compositor_screen_copy_;
+    GLuint neutral_normal_ = 0;
+    GLuint compositor_mrt_fbo_ = 0;
+    GLuint compositor_mesh_fbo_ = 0;
+    GLuint compositor_vertex_array_ = 0;
+    GLuint compositor_uniform_buffer_ = 0;
+    GLuint mesh_uniform_buffer_ = 0;
+    GLuint mesh_pass_uniform_buffer_ = 0;
+    bool compositor_formats_probed_ = false;
+    std::array<bool, 5> compositor_formats_renderable_{};
+    std::array<bool, 5> compositor_format_warned_{};
     std::unordered_map<ShaderId, GLuint> spatial_shadow_programs_;
     std::uint32_t next_shader_ = 1;
     std::vector<GLuint> pending_programs_;
