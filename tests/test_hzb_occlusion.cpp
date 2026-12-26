@@ -125,7 +125,7 @@ render::TextureId make_target(render::RenderDevice& device, std::uint32_t w, std
 
 render::Image read_target(render::RenderDevice& device, render::TextureId target) {
     auto img = device.read_texture(target);
-    REQUIRE(img.ok());
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
     return img.value();
 }
 
@@ -2298,7 +2298,7 @@ TEST_CASE("SoftwareDevice two-pass HZB occludes ordinary meshes, rescues disoccl
         REQUIRE(device->draw_mesh(back.value(), b_model, back_mat, 1, b_shadows, b_prev).ok());
         REQUIRE(device->end_frame().ok());
         const auto img = device->read_texture(target);
-        REQUIRE(img.ok());
+        REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
         return std::pair{img.value(), device->stats().meshes_culled - culled_before};
     };
 
@@ -2433,7 +2433,7 @@ TEST_CASE("SoftwareDevice two-pass HZB occludes ordinary meshes, rescues disoccl
         }
         REQUIRE(device->end_frame().ok());
         const auto img = device->read_texture(dst);
-        REQUIRE(img.ok());
+        REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
         return std::pair{img.value(), device->stats().meshes_culled - before};
     };
     (void)render_shadow(shadow_t, true);
@@ -2529,7 +2529,7 @@ TEST_CASE("Ordinary-mesh two-pass HZB matches SoftwareDevice across paths, disoc
                             .ok());
                 REQUIRE(device->end_frame().ok());
                 const auto img = device->read_texture(dst);
-                REQUIRE(img.ok());
+                REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
                 return std::pair{img.value(), device->stats().meshes_culled - before};
             };
             std::uint64_t ref_rev = 0U;
@@ -2740,7 +2740,7 @@ TEST_CASE("Ordinary-mesh two-pass HZB matches SoftwareDevice across paths, disoc
             }
             REQUIRE(device->end_frame().ok());
             const auto img = device->read_texture(dst);
-            REQUIRE(img.ok());
+            REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
             return std::pair{img.value(), device->stats().meshes_culled - before};
         };
         const auto [sh_f1, sh_f1_culled] = render_shadow(sh_target, true);
@@ -2831,7 +2831,7 @@ TEST_CASE("Combined ordinary and cluster HZB occlusion and Pass 2 rescue match S
                             .ok());
                 REQUIRE(device->end_frame().ok());
                 const auto img = device->read_texture(dst);
-                REQUIRE(img.ok());
+                REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
                 return std::tuple{img.value(), device->stats().meshes_culled - m_before,
                                   device->stats().clusters_culled - c_before};
             };
@@ -3120,7 +3120,7 @@ TEST_CASE("Multi-LOD ModelInstances3D partial HZB occlusion and shadow pass matc
             REQUIRE(device->draw_mesh_instance(inst).ok());
             REQUIRE(device->end_frame().ok());
             const auto img = device->read_texture(dst);
-            REQUIRE(img.ok());
+            REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
             return std::pair{img.value(), device->stats().meshes_culled - before};
         };
 
@@ -3193,7 +3193,7 @@ TEST_CASE("Ordinary HZB handles FSR2 render-scale transition across backends") {
                         .ok());
             REQUIRE(device->end_frame().ok());
             const auto img = device->read_texture(dst);
-            REQUIRE(img.ok());
+            REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
             return std::pair{img.value(), device->stats().meshes_culled - before};
         };
         std::uint64_t ref_rev = 0U;
