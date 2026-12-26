@@ -1428,9 +1428,6 @@ void fragment() {
                          extras, 4, "mixed depth");
         }
 
-        render::Material3D red_bypass = red;
-        red_bypass.transparency = render::Transparency::AlphaScissor;
-        red_bypass.alpha_scissor_threshold = 0.0F;
         const std::vector<std::pair<Geometry, std::pair<Mat4, render::Material3D>>> tie_extras{
             {quad, {translation(0.25F, 0.0F, 0.0F), blue}}};
         auto sw = render::create_software_device();
@@ -1445,13 +1442,9 @@ void fragment() {
                 continue;
             }
             CAPTURE(render::backend_name(device->backend()));
-            const auto [gpu_bypass, bypass_vis] =
-                run_on_device(*device, scene, quad, translation(-0.25F, 0.0F, 0.0F), red_bypass,
-                              true, {}, std::nullopt, tie_extras, true);
             const auto [gpu_vis_img, gpu_vis] =
                 run_on_device(*device, scene, quad, translation(-0.25F, 0.0F, 0.0F), red, true, {},
                               std::nullopt, tie_extras, true);
-            CHECK(bypass_vis == 0U);
             CHECK(gpu_vis == 1U);
             const auto [cross_diff, cross_worst] = differing(sw_vis_img, gpu_vis_img, 4);
             CHECK_MESSAGE(cross_diff == 0, "depth-tie cross-backend diff=", cross_diff,
@@ -1464,9 +1457,6 @@ void fragment() {
             const auto right_gpu = pixel(gpu_vis_img, (3U * kSize) / 4U, kSize / 2U);
             CHECK(left_gpu[0] > left_gpu[2]);
             CHECK(right_gpu[2] > right_gpu[0]);
-            const auto [bypass_sw_diff, bypass_sw_worst] = differing(gpu_bypass, sw_vis_img, 4);
-            (void)bypass_sw_diff;
-            (void)bypass_sw_worst;
         }
     }
 

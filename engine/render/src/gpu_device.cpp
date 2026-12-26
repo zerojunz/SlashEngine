@@ -594,7 +594,7 @@ public:
           metalfx_(backend_ == Backend::Metal ? metalfx_support(device) : MetalFxSupport{}),
           vis_buffer_supported_(SDL_GPUTextureSupportsFormat(
               device, kVisBufferFormat, SDL_GPU_TEXTURETYPE_2D,
-              SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)) {}
+              SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | vis_buffer_read_usage(backend_))) {}
 
     GpuDevice(const GpuDevice&) = delete;
     GpuDevice& operator=(const GpuDevice&) = delete;
@@ -8288,7 +8288,7 @@ private:
                                            static_cast<std::uint32_t>(sizeof(MeshSceneUniforms)));
             SDL_PushGPUFragmentUniformData(commands, 2, plan->uniforms.get(),
                                            static_cast<std::uint32_t>(sizeof(MeshShadowUniforms)));
-            std::array<SDL_GPUTextureSamplerBinding, 7> vis_samplers{};
+            auto vis_samplers = samplers;
             for (const VisDrawEntry& entry : vis_draws) {
                 const MeshDraw& draw = mesh_draws_[entry.draw_index];
                 const MeshBatch& batch = mesh_batches_[entry.draw_index];
@@ -8306,7 +8306,7 @@ private:
                                                             cluster_indices_.buffer};
                 SDL_BindGPUFragmentStorageBuffers(rpass, 0, storage.data(),
                                                   static_cast<std::uint32_t>(storage.size()));
-                std::copy_n(batch.samplers.begin(), vis_samplers.size(), vis_samplers.begin());
+                std::copy(batch.samplers.begin(), batch.samplers.end(), vis_samplers.begin());
                 vis_samplers[6] = {.texture = vis_buffer_, .sampler = vis_nearest};
                 SDL_BindGPUFragmentSamplers(rpass, 0, vis_samplers.data(),
                                             static_cast<std::uint32_t>(vis_samplers.size()));
@@ -8317,6 +8317,11 @@ private:
         const auto draw_vis_shaded = [&](SDL_GPUTexture* target_tex,
                                          SDL_GPUGraphicsPipeline* pipeline, bool subsurface_only) {
             if (vis_draws.empty() || pipeline == nullptr) {
+                return;
+            }
+            if (subsurface_only && !std::ranges::any_of(vis_draws, [&](const VisDrawEntry& entry) {
+                    return mesh_batches_[entry.draw_index].subsurface_pipeline != nullptr;
+                })) {
                 return;
             }
             SDL_GPUColorTargetInfo out{};
@@ -9327,17 +9332,29 @@ private:
         }
     }
 
+    [[nodiscard]] static SDL_GPUTextureUsageFlags vis_buffer_read_usage(Backend backend) noexcept {
+        return backend == Backend::D3D12 ? SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ
+                                         : SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    }
+
     Result<void> ensure_vis_buffer(std::uint32_t width, std::uint32_t height) {
         if (vis_buffer_ != nullptr && vis_buffer_width_ == width && vis_buffer_height_ == height) {
             return {};
         }
         release_vis_buffer();
-        auto tex = pass_texture(width, height, kVisBufferFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
-                                1, "the visibility buffer");
-        if (!tex) {
-            return tex.error();
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = kVisBufferFormat;
+        info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | vis_buffer_read_usage(backend_);
+        info.width = width;
+        info.height = height;
+        info.layer_count_or_depth = 1;
+        info.num_levels = 1;
+        SDL_GPUTexture* tex = SDL_CreateGPUTexture(device_, &info);
+        if (tex == nullptr) {
+            return sdl_error("creating the visibility buffer failed");
         }
-        vis_buffer_ = tex.value();
+        vis_buffer_ = tex;
         vis_buffer_width_ = width;
         vis_buffer_height_ = height;
         return {};
@@ -9462,7 +9479,8 @@ private:
                                   .vertex_msl = {},
                                   .fragment_msl = fragment_msl,
                                   .hlsl = hlsl};
-            auto made = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 7, 4, 2);
+            auto made = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code,
+                                        static_cast<std::uint32_t>(kMeshTextures) + 5, 4, 2);
             if (!made) {
                 return made.error();
             }
