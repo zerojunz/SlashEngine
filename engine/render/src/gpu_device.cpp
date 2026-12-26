@@ -1489,7 +1489,7 @@ public:
         ++texture_epoch_;
         if (const auto found = exposure_histories_.find(texture);
             !in_frame_ && exposure_histories_.size() == 1 && found != exposure_histories_.end() &&
-            found->second.measured && found->second.version != 0) {
+            found->second.measured) {
             std::swap(retired_exposure_, found->second);
         }
         forget_exposure(texture);
@@ -3801,6 +3801,29 @@ public:
         std::vector<detail::GraphResource> mesh_inputs;
         detail::GraphResource hzb_current = kNoResource;
         detail::GraphResource cluster_args = kNoResource;
+        detail::GraphResource lighting = kNoResource;
+        detail::GraphResource fog = kNoResource;
+
+        [[nodiscard]] std::vector<GraphResource>
+        mesh_reads(bool with_lighting, GraphResource depth = kNoResource) const {
+            auto reads = mesh_inputs;
+            if (with_lighting && lighting != kNoResource) {
+                reads.push_back(lighting);
+            }
+            if (depth != kNoResource) {
+                reads.push_back(depth);
+            }
+            return reads;
+        }
+
+        [[nodiscard]] std::vector<GraphResource> sky_reads(GraphResource color,
+                                                           GraphResource depth) const {
+            std::vector<GraphResource> reads{color, depth};
+            if (fog != kNoResource) {
+                reads.push_back(fog);
+            }
+            return reads;
+        }
 
         bool cycle_depth(SDL_GPUTexture* texture) {
             if (std::ranges::find(depth_writes, texture) != depth_writes.end()) {
@@ -4352,7 +4375,11 @@ public:
             const GraphResource upscale_world_res = forward ? forward_world_res : compat_world_res;
             const GraphResource scene_world_res = has_fsr2 ? fsr_color_res : upscale_world_res;
             if (uses_effects(scene) && !capture) {
-                prepare_effects_resources(commands, scene, *fb);
+                if (auto prepared = prepare_effects_resources(commands, scene, *fb); !prepared) {
+                    submit_frame_commands(commands);
+                    finish_frame(false);
+                    return prepared;
+                }
             }
             if (world && path_traced_) {
                 const GraphResource prepass_depth_res =
@@ -4547,7 +4574,7 @@ public:
             }
             if (capture) {
                 const bool submitted = submit_frame_commands(commands);
-                finish_frame();
+                finish_frame(submitted);
                 if (!submitted) {
                     return sdl_error("sending the frame to the GPU failed");
                 }
@@ -8210,6 +8237,7 @@ private:
                                   draw_volumetric_fog(commands, scene, *st->lights, *st->plan,
                                                       *st->fog);
                               });
+            fb.fog = history;
             fb.mesh_inputs.push_back(history);
         }
     }
@@ -8428,9 +8456,7 @@ private:
                                                           mp.depth_test, mp.depth_write,
                                                           mp.depth_compare, has_depth);
                             if (!pipe) {
-                                log::warn("a mesh pass's pipeline couldn't be made",
-                                          {{"error", pipe.error().message}});
-                                continue;
+                                return pipe.error();
                             }
                             MeshPassDraw entry;
                             entry.source_index = i;
@@ -8904,12 +8930,11 @@ private:
             const SDL_GPUStoreOp depth_store = (subsurface || effect || blending || need_hzb_split)
                                                    ? SDL_GPU_STOREOP_STORE
                                                    : base_depth_store;
-            const bool uses_screen = ssao || ssr || traced || sdfgi;
+            if (ssao || ssr || traced || sdfgi) {
+                fb->lighting = screen_res;
+            }
             auto color_reads = [&](bool load_world, bool load_depth) {
-                auto reads = fb->mesh_inputs;
-                if (uses_screen) {
-                    reads.push_back(screen_res);
-                }
+                auto reads = fb->mesh_reads(true);
                 if (load_world) {
                     reads.push_back(scene_world_res);
                 }
@@ -8953,7 +8978,7 @@ private:
                         fb->graph.add_pass(
                             {.name = "sky",
                              .kind = GraphPassKind::Render,
-                             .reads = {scene_world_res, depth_res},
+                             .reads = fb->sky_reads(scene_world_res, depth_res),
                              .writes = {scene_world_res, depth_res}},
                             [fb, commands, scene_world_res, depth_res, draw_sky_pass,
                              make_depth_info](const detail::GraphContext&) {
@@ -9161,7 +9186,7 @@ private:
             if (forward_sky && post_sky_effects) {
                 fb->graph.add_pass({.name = "sky",
                                     .kind = GraphPassKind::Render,
-                                    .reads = {scene_world_res, depth_res},
+                                    .reads = fb->sky_reads(scene_world_res, depth_res),
                                     .writes = {scene_world_res, depth_res}},
                                    [fb, commands, scene_world_res, depth_res, draw_sky_pass,
                                     make_depth_info](const detail::GraphContext&) {
@@ -10502,8 +10527,19 @@ private:
         const Scene3D* active_scene = nullptr;
         EffectCallback active_point = EffectCallback::PreOpaque;
         bool active_normals = false;
-        bool prepared = false;
+
+        [[nodiscard]] SDL_GPUTexture* transient(std::int32_t slot) const {
+            if (slot < 0 || static_cast<std::size_t>(slot) >= transient_handles.size()) {
+                return nullptr;
+            }
+            return transient_handles.at(static_cast<std::size_t>(slot));
+        }
     };
+
+    static Error missing_effect_binding(std::string_view name) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "missing compositor binding for " + std::string(name));
+    }
 
     bool is_compositor_compute(ShaderId shader) const {
         const auto it = game_shaders_.find(shader);
@@ -10511,6 +10547,11 @@ private:
     }
 
     Result<SDL_GPUGraphicsPipeline*> compositor_copy_pipeline(SDL_GPUTextureFormat format) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (graph_probe != nullptr && graph_probe->reject(GpuGraphProbe::Failure::StageCopy)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected compositor stage copy");
+        }
+#endif
         if (compositor_copy_shaders_[0] == nullptr) {
             const ShaderCode code{.vertex_spirv = shaders::kCompositorCopyVertexSpirv,
                                   .fragment_spirv = shaders::kCompositorCopyFragmentSpirv,
@@ -10575,6 +10616,11 @@ private:
     Result<CompositorHistoryEntry*>
     prepare_compositor_history_entry(CompositorHistory& history, const CompositorTextureDesc& desc,
                                      std::uint32_t width, std::uint32_t height) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (graph_probe != nullptr && graph_probe->reject(GpuGraphProbe::Failure::History)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected compositor history");
+        }
+#endif
         auto it = history.entries.find(desc.name);
         if (it == history.entries.end()) {
             it = history.entries.try_emplace(desc.name).first;
@@ -10622,6 +10668,11 @@ private:
 
     Result<SDL_GPUGraphicsPipeline*> effect_pipeline(ShaderId shader,
                                                      const EffectPipelineKey& key) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (graph_probe != nullptr && graph_probe->reject(GpuGraphProbe::Failure::Effect)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected compositor pipeline");
+        }
+#endif
         GameShader& game = game_shaders_.at(shader);
         for (const auto& [made_key, pipeline] : game.effect_pipelines) {
             if (made_key == key) {
@@ -10676,8 +10727,8 @@ private:
                 .format = world_format(scene, frame_format_)};
     }
 
-    void prepare_effects_resources(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
-                                   FrameBindings& fb) {
+    Result<void> prepare_effects_resources(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                                           FrameBindings& fb) {
         auto fx = std::make_unique<EffectsFrame>();
         const std::size_t tex_count = scene.effect_textures.size();
         fx->texture_resources.assign(tex_count, 0);
@@ -10747,10 +10798,7 @@ private:
                 Result<CompositorHistoryEntry*> entry =
                     prepare_compositor_history_entry(*history, desc, size[0], size[1]);
                 if (!entry) {
-                    log::warn("creating a compositor history texture failed",
-                              {{"name", desc.name}, {"error", entry.error().message}});
-                    effects_frame_ = std::move(fx);
-                    return;
+                    return entry.error();
                 }
                 fx->history_entries[i] = entry.value();
                 fx->texture_resources[i] = fb.import(desc.name, entry.value()->textures[0]);
@@ -10772,8 +10820,8 @@ private:
                 fx->texture_resources[i] = fb.transient(desc.name, shape);
             }
         }
-        fx->prepared = true;
         effects_frame_ = std::move(fx);
+        return {};
     }
 
     void add_effect_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands, const Scene3D& scene,
@@ -10782,7 +10830,7 @@ private:
                            detail::GraphResource prepass_normals_res, bool has_prepass_normals) {
         using detail::GraphPassKind;
         using detail::GraphResource;
-        if (!effects_frame_ || !effects_frame_->prepared) {
+        if (!effects_frame_) {
             return;
         }
         EffectsFrame& fx = *effects_frame_;
@@ -10816,7 +10864,11 @@ private:
                 pass.name = "mesh_pass_" + std::to_string(idx);
                 pass.kind = GraphPassKind::Render;
                 pass.side_effects = mesh_pass.depth_write;
-                pass.reads = fb->mesh_inputs;
+                const bool full_size =
+                    mesh_pass.output == kCompositorOutputScreen ||
+                    fx.texture_sizes.at(static_cast<std::size_t>(mesh_pass.output)) ==
+                        std::array{scene_width_, scene_height_};
+                pass.reads = fb->mesh_reads(full_size);
                 if (has_depth && (mesh_pass.depth_test || mesh_pass.depth_write) &&
                     depth_res != kNoResource) {
                     pass.reads.push_back(depth_res);
@@ -10839,16 +10891,13 @@ private:
                     pass.writes.push_back(res);
                     fx.planned_written[tex_idx] = true;
                 }
-                fb->graph.add_pass(std::move(pass), [this, commands, &scene, point,
+                fb->graph.add_pass(std::move(pass), [this, fb, commands, &scene, point,
                                                      idx](const detail::GraphContext&) {
-                    if (!effects_frame_) {
-                        return;
-                    }
                     effects_frame_->active_commands = commands;
                     effects_frame_->active_scene = &scene;
                     effects_frame_->active_point = point;
                     effects_frame_->active_normals = false;
-                    run_mesh_pass(idx);
+                    fb->status = run_mesh_pass(idx);
                     effects_frame_->active_commands = nullptr;
                     effects_frame_->active_scene = nullptr;
                 });
@@ -10886,15 +10935,12 @@ private:
                                     .kind = GraphPassKind::Copy,
                                     .reads = {screen_res},
                                     .writes = {copy_res}},
-                                   [this, commands, &scene, point, idx,
+                                   [this, fb, commands, &scene, point, idx,
                                     copy_res](const detail::GraphContext& ctx) {
-                                       if (!effects_frame_) {
-                                           return;
-                                       }
                                        effects_frame_->active_commands = commands;
                                        effects_frame_->active_scene = &scene;
                                        effects_frame_->active_point = point;
-                                       run_effect_copy(idx, ctx.slot(copy_res));
+                                       fb->status = run_effect_copy(idx, ctx.slot(copy_res));
                                        effects_frame_->active_commands = nullptr;
                                        effects_frame_->active_scene = nullptr;
                                    });
@@ -10945,16 +10991,13 @@ private:
                     fx.planned_written[static_cast<std::size_t>(out_target)] = true;
                 }
             }
-            fb->graph.add_pass(std::move(pass), [this, commands, &scene, point, idx,
+            fb->graph.add_pass(std::move(pass), [this, fb, commands, &scene, point, idx,
                                                  active_normals](const detail::GraphContext&) {
-                if (!effects_frame_) {
-                    return;
-                }
                 effects_frame_->active_commands = commands;
                 effects_frame_->active_scene = &scene;
                 effects_frame_->active_point = point;
                 effects_frame_->active_normals = active_normals;
-                run_effect_pass(idx);
+                fb->status = run_effect_pass(idx);
                 effects_frame_->active_commands = nullptr;
                 effects_frame_->active_scene = nullptr;
             });
@@ -10963,15 +11006,13 @@ private:
                                     .kind = GraphPassKind::Render,
                                     .reads = {stage_res},
                                     .writes = {target_res}},
-                                   [this, commands, &scene, point, idx, o,
+                                   [this, fb, commands, &scene, point, idx, o,
                                     stage_res](const detail::GraphContext& ctx) {
-                                       if (!effects_frame_) {
-                                           return;
-                                       }
                                        effects_frame_->active_commands = commands;
                                        effects_frame_->active_scene = &scene;
                                        effects_frame_->active_point = point;
-                                       run_effect_stage_copy(idx, o, ctx.slot(stage_res));
+                                       fb->status =
+                                           run_effect_stage_copy(idx, o, ctx.slot(stage_res));
                                        effects_frame_->active_commands = nullptr;
                                        effects_frame_->active_scene = nullptr;
                                    });
@@ -10981,7 +11022,7 @@ private:
 
     void bind_effects_frame(const detail::FrameGraph& graph, const detail::CompiledGraph& compiled,
                             const std::vector<SDL_GPUTexture*>& handles, const Scene3D& scene) {
-        if (!effects_frame_ || !effects_frame_->prepared) {
+        if (!effects_frame_) {
             return;
         }
         EffectsFrame& fx = *effects_frame_;
@@ -11015,17 +11056,17 @@ private:
         }
     }
 
-    void run_mesh_pass(std::size_t pass_index) {
+    Result<void> run_mesh_pass(std::size_t pass_index) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
             effects_frame_->active_commands == nullptr) {
-            return;
+            return missing_effect_binding("mesh pass");
         }
         EffectsFrame& fx = *effects_frame_;
         const Scene3D& scene = *fx.active_scene;
         const MeshPass3D& mesh_pass = scene.mesh_passes.at(pass_index);
         const EffectScreenInfo screen = effect_screen_for(scene, fx.active_point);
         if (screen.texture == nullptr) {
-            return;
+            return missing_effect_binding("mesh screen");
         }
         SDL_GPUColorTargetInfo color{};
         color.store_op = SDL_GPU_STOREOP_STORE;
@@ -11047,7 +11088,7 @@ private:
             if (desc.history) {
                 CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
                 if (entry == nullptr) {
-                    return;
+                    return missing_effect_binding("mesh history");
                 }
                 const auto back = static_cast<std::uint8_t>(1U - entry->front);
                 color.texture = entry->textures.at(back);
@@ -11070,11 +11111,10 @@ private:
                     SDL_EndGPUCopyPass(copy);
                 }
             } else {
-                const std::int32_t alloc = fx.texture_slots.at(tex_idx);
-                if (alloc < 0 || static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
-                    return;
+                color.texture = fx.transient(fx.texture_slots.at(tex_idx));
+                if (color.texture == nullptr) {
+                    return missing_effect_binding("mesh output");
                 }
-                color.texture = fx.transient_handles.at(static_cast<std::size_t>(alloc));
                 if (!fx.transient_written[tex_idx]) {
                     clear_now = true;
                 }
@@ -11233,17 +11273,18 @@ private:
         if (flip_entry != nullptr) {
             flip_entry->front = static_cast<std::uint8_t>(1U - flip_entry->front);
         }
+        return {};
     }
 
-    void run_effect_copy(std::size_t /*effect_index*/, std::uint32_t slot) {
+    Result<void> run_effect_copy(std::size_t /*effect_index*/, std::uint32_t slot) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
             effects_frame_->active_commands == nullptr) {
-            return;
+            return missing_effect_binding("screen copy");
         }
         EffectsFrame& fx = *effects_frame_;
         const EffectScreenInfo screen = effect_screen_for(*fx.active_scene, fx.active_point);
         if (screen.texture == nullptr || slot >= fx.transient_handles.size()) {
-            return;
+            return missing_effect_binding("screen copy target");
         }
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(fx.active_commands);
         const SDL_GPUTextureLocation from{
@@ -11256,19 +11297,20 @@ private:
                                         .z = 0};
         SDL_CopyGPUTextureToTexture(copy, &from, &to, screen.width, screen.height, 1, false);
         SDL_EndGPUCopyPass(copy);
+        return {};
     }
 
-    void run_effect_stage_copy(std::size_t effect_index, std::uint32_t output_index,
-                               std::uint32_t stage_slot) {
+    Result<void> run_effect_stage_copy(std::size_t effect_index, std::uint32_t output_index,
+                                       std::uint32_t stage_slot) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
             effects_frame_->active_commands == nullptr) {
-            return;
+            return missing_effect_binding("stage copy");
         }
         EffectsFrame& fx = *effects_frame_;
         const Scene3D& scene = *fx.active_scene;
         const CompositorEffect3D& effect = scene.effects.at(effect_index);
         if (stage_slot >= fx.transient_handles.size()) {
-            return;
+            return missing_effect_binding("stage input");
         }
         const EffectScreenInfo screen = effect_screen_for(scene, fx.active_point);
         const std::int32_t out_target = effect.outputs.at(output_index);
@@ -11284,28 +11326,25 @@ private:
             if (desc.history) {
                 CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
                 if (entry == nullptr) {
-                    return;
+                    return missing_effect_binding("stage history");
                 }
                 dest = entry->textures.at(static_cast<std::uint8_t>(1U - entry->front));
                 flip_entry = entry;
             } else {
-                const std::int32_t alloc = fx.texture_slots.at(tex_idx);
-                if (alloc < 0 || static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
-                    return;
+                dest = fx.transient(fx.texture_slots.at(tex_idx));
+                if (dest == nullptr) {
+                    return missing_effect_binding("stage output");
                 }
-                dest = fx.transient_handles.at(static_cast<std::size_t>(alloc));
                 fx.transient_written[tex_idx] = true;
             }
             dest_format = fx.texture_formats.at(tex_idx);
         }
         if (dest == nullptr) {
-            return;
+            return missing_effect_binding("stage target");
         }
         auto pipeline = compositor_copy_pipeline(dest_format);
         if (!pipeline) {
-            log::warn("a compositor stage copy pipeline couldn't be made",
-                      {{"error", pipeline.error().message}});
-            return;
+            return pipeline.error();
         }
         SDL_GPUColorTargetInfo color{};
         color.texture = dest;
@@ -11322,19 +11361,20 @@ private:
         if (flip_entry != nullptr) {
             flip_entry->front = static_cast<std::uint8_t>(1U - flip_entry->front);
         }
+        return {};
     }
 
-    void run_effect_pass(std::size_t effect_index) {
+    Result<void> run_effect_pass(std::size_t effect_index) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
             effects_frame_->active_commands == nullptr) {
-            return;
+            return missing_effect_binding("effect");
         }
         EffectsFrame& fx = *effects_frame_;
         const Scene3D& scene = *fx.active_scene;
         const CompositorEffect3D& effect = scene.effects.at(effect_index);
         const EffectScreenInfo screen = effect_screen_for(scene, fx.active_point);
         if (screen.texture == nullptr) {
-            return;
+            return missing_effect_binding("screen");
         }
         std::uint32_t target_w = screen.width;
         std::uint32_t target_h = screen.height;
@@ -11344,11 +11384,13 @@ private:
             target_h = size[1];
         }
         const bool has_depth = detail::effect_point_has_depth(fx.active_point);
-        const std::int32_t copy_slot = fx.screen_copy_slots.at(effect_index);
-        SDL_GPUTexture* screen_input =
-            (copy_slot >= 0 && static_cast<std::size_t>(copy_slot) < fx.transient_handles.size())
-                ? fx.transient_handles.at(static_cast<std::size_t>(copy_slot))
-                : screen.texture;
+        SDL_GPUTexture* screen_input = screen.texture;
+        if (fx.screen_copy_resources.at(effect_index) >= 0) {
+            screen_input = fx.transient(fx.screen_copy_slots.at(effect_index));
+            if (screen_input == nullptr) {
+                return missing_effect_binding("screen input");
+            }
+        }
         SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         SDL_GPUSampler* linear = sampler_for({.filter = Filter::Linear, .repeat = false});
         const CompositorUniforms uniforms =
@@ -11378,18 +11420,17 @@ private:
             if (named >= 0) {
                 const auto tex_idx = static_cast<std::size_t>(named);
                 const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
-                SDL_GPUTexture* tex = white_;
+                SDL_GPUTexture* tex = nullptr;
                 if (desc.history) {
                     CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
                     if (entry != nullptr) {
                         tex = entry->textures.at(entry->front);
                     }
                 } else {
-                    const std::int32_t alloc = fx.texture_slots.at(tex_idx);
-                    if (alloc >= 0 &&
-                        static_cast<std::size_t>(alloc) < fx.transient_handles.size()) {
-                        tex = fx.transient_handles.at(static_cast<std::size_t>(alloc));
-                    }
+                    tex = fx.transient(fx.texture_slots.at(tex_idx));
+                }
+                if (tex == nullptr) {
+                    return missing_effect_binding(desc.name);
                 }
                 bindings.at(cpu_compositor::kFirstParamBinding + slot) = {
                     .texture = tex,
@@ -11402,16 +11443,18 @@ private:
         const auto shader_it = game_shaders_.find(effect.shader);
         if (shader_it != game_shaders_.end() && shader_it->second.compositor_compute) {
             if (shader_it->second.compute_pipeline == nullptr) {
-                return;
+                return make_error(ErrorCode::PlatformFailure,
+                                  "the compositor compute pipeline is missing");
             }
             std::array<SDL_GPUStorageTextureReadWriteBinding, kMaxCompositorOutputs> rw_bindings{};
             std::vector<CompositorHistoryEntry*> flip_history;
             for (std::uint32_t o = 0; o < effect.output_count; ++o) {
-                const std::int32_t stage_slot = fx.staging_slots.at(effect_index).at(o);
                 SDL_GPUTexture* target = nullptr;
-                if (stage_slot >= 0 &&
-                    static_cast<std::size_t>(stage_slot) < fx.transient_handles.size()) {
-                    target = fx.transient_handles.at(static_cast<std::size_t>(stage_slot));
+                if (fx.staging_resources.at(effect_index).at(o) >= 0) {
+                    target = fx.transient(fx.staging_slots.at(effect_index).at(o));
+                    if (target == nullptr) {
+                        return missing_effect_binding("compute stage");
+                    }
                 } else {
                     const std::int32_t out_target = effect.outputs.at(o);
                     if (out_target == kCompositorOutputScreen) {
@@ -11422,18 +11465,16 @@ private:
                         if (desc.history) {
                             CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
                             if (entry == nullptr) {
-                                return;
+                                return missing_effect_binding("compute history");
                             }
                             const auto back = static_cast<std::uint8_t>(1U - entry->front);
                             target = entry->textures.at(back);
                             flip_history.push_back(entry);
                         } else {
-                            const std::int32_t alloc = fx.texture_slots.at(tex_idx);
-                            if (alloc < 0 ||
-                                static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
-                                return;
+                            target = fx.transient(fx.texture_slots.at(tex_idx));
+                            if (target == nullptr) {
+                                return missing_effect_binding("compute output");
                             }
-                            target = fx.transient_handles.at(static_cast<std::size_t>(alloc));
                             fx.transient_written[tex_idx] = true;
                         }
                     }
@@ -11457,7 +11498,7 @@ private:
             for (CompositorHistoryEntry* entry : flip_history) {
                 entry->front = static_cast<std::uint8_t>(1U - entry->front);
             }
-            return;
+            return {};
         }
         EffectPipelineKey key{.output_count = effect.output_count};
         std::array<SDL_GPUColorTargetInfo, kMaxCompositorOutputs> colors{};
@@ -11476,18 +11517,16 @@ private:
                 if (desc.history) {
                     CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
                     if (entry == nullptr) {
-                        return;
+                        return missing_effect_binding("fragment history");
                     }
                     const auto back = static_cast<std::uint8_t>(1U - entry->front);
                     color.texture = entry->textures.at(back);
                     flip_history.push_back(entry);
                 } else {
-                    const std::int32_t alloc = fx.texture_slots.at(tex_idx);
-                    if (alloc < 0 ||
-                        static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
-                        return;
+                    color.texture = fx.transient(fx.texture_slots.at(tex_idx));
+                    if (color.texture == nullptr) {
+                        return missing_effect_binding("fragment output");
                     }
-                    color.texture = fx.transient_handles.at(static_cast<std::size_t>(alloc));
                     fx.transient_written[tex_idx] = true;
                 }
                 color.load_op = SDL_GPU_LOADOP_CLEAR;
@@ -11497,9 +11536,7 @@ private:
         }
         auto pipeline = effect_pipeline(effect.shader, key);
         if (!pipeline) {
-            log::warn("a compositor effect's pipeline couldn't be made",
-                      {{"error", pipeline.error().message}});
-            return;
+            return pipeline.error();
         }
         SDL_GPURenderPass* render =
             SDL_BeginGPURenderPass(fx.active_commands, colors.data(), effect.output_count, nullptr);
@@ -11513,6 +11550,7 @@ private:
         for (CompositorHistoryEntry* entry : flip_history) {
             entry->front = static_cast<std::uint8_t>(1U - entry->front);
         }
+        return {};
     }
 
     template <typename DrawLight>
@@ -11535,7 +11573,7 @@ private:
         fb->graph.add_pass(
             {.name = "subsurface light",
              .kind = GraphPassKind::Render,
-             .reads = {depth_res},
+             .reads = fb->mesh_reads(true, depth_res),
              .writes = {light}},
             [fb, light, draw_light](const detail::GraphContext&) { draw_light(fb->tex(light)); });
         SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
@@ -11710,7 +11748,7 @@ private:
         fb->graph.add_pass(
             {.name = "mesh blend slots",
              .kind = GraphPassKind::Render,
-             .reads = {depth_res},
+             .reads = fb->mesh_reads(false, depth_res),
              .writes = {slots}},
             [fb, slots, draw_slots](const detail::GraphContext&) { draw_slots(fb->tex(slots)); });
         fb->graph.add_pass(
@@ -13721,7 +13759,7 @@ private:
     Result<SDL_GPUTexture*> make_graph_texture(const detail::GraphShape& shape) {
 #ifdef SLASH_RENDER_TEST_HOOKS
         if (graph_probe != nullptr) {
-            if (std::exchange(graph_probe->reject_next_allocation, false)) {
+            if (graph_probe->reject(GpuGraphProbe::Failure::Allocation)) {
                 return make_error(ErrorCode::PlatformFailure, "rejected graph texture allocation");
             }
             ++graph_probe->texture_creations;
@@ -15017,6 +15055,9 @@ private:
 
     void finish_frame(bool success = true) {
         if (!success) {
+            if (radiance_draws_) {
+                radiance_.key.reset();
+            }
             invalidate_failed_frame();
         } else if (frame_.scene && uses_motion_vectors(*frame_.scene)) {
             for (const MeshDraw& draw : mesh_draws_) {

@@ -536,6 +536,8 @@ TEST_CASE("clustered-renderer auto exposure brightens a dark frame and darkens a
         CAPTURE(render::backend_name(device->backend()));
         CHECK(red(draw(*device, {}, shining(0.5F))) == 188);
         CHECK(red(draw(*device, {}, shining(4.0F))) == 255);
+        CHECK(std::abs(red(draw(*device, exposed(0, 0.5F), shining(4.0F))) - 170) <= 1);
+        CHECK(std::abs(red(draw(*device, exposed(0, 0.5F), shining(0.5F))) - 84) <= 1);
         CHECK(std::abs(red(draw(*device, exposed(1), shining(0.5F))) - 170) <= 1);
         CHECK(std::abs(red(draw(*device, exposed(2), shining(4.0F))) - 170) <= 1);
         CHECK(std::abs(red(draw(*device, exposed(2, 0.5F), shining(0.5F))) - 84) <= 1);

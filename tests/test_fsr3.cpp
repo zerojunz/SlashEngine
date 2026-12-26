@@ -1,3 +1,6 @@
+#ifdef SLASH_RENDER_TEST_HOOKS
+#include "../engine/render/src/gpu_device.hpp"
+#endif
 #include "../engine/render/src/fsr2.hpp"
 #include "../engine/render/src/fsr3.hpp"
 #include "upscale_square.hpp"
@@ -184,6 +187,7 @@ struct DisocclusionStep {
 struct FrameRun {
     Image image;
     render::Stats stats;
+    std::uint32_t created_textures = 0;
 };
 
 std::vector<FrameRun> run_disocclusion(render::RenderDevice& dev, render::MeshId quad,
@@ -196,7 +200,13 @@ std::vector<FrameRun> run_disocclusion(render::RenderDevice& dev, render::MeshId
     const render::Mat4 bg_model = translation_mat(0.0F, 0.0F, -4.0F);
     std::vector<FrameRun> out;
     out.reserve(steps.size());
+#ifdef SLASH_RENDER_TEST_HOOKS
+    render::detail::GpuGraphProbe probe;
+#endif
     for (const DisocclusionStep& step : steps) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        const auto creations = probe.texture_creations;
+#endif
         render::Scene3D scene;
         scene.method = render::RenderMethod::ForwardPlus;
         scene.camera = camera;
@@ -218,10 +228,20 @@ std::vector<FrameRun> run_disocclusion(render::RenderDevice& dev, render::MeshId
         REQUIRE(
             dev.draw_mesh(quad, occ_model, occ_mat, 1U, render::ShadowCasting::Off, occ_prev).ok());
         REQUIRE(dev.end_frame().ok());
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (dev.backend() != render::Backend::Software) {
+            if (!out.empty() && step.scale == steps[out.size() - 1U].scale) {
+                CHECK(probe.texture_creations == creations);
+            }
+        }
+#endif
         const render::Stats st = dev.stats();
         auto image = dev.read_texture(target);
         REQUIRE(image.ok());
         out.push_back({.image = std::move(image).value(), .stats = st});
+#ifdef SLASH_RENDER_TEST_HOOKS
+        out.back().created_textures = probe.texture_creations - creations;
+#endif
     }
     return out;
 }
@@ -411,6 +431,12 @@ TEST_CASE("FSR 3 runs inside the unified frame graph with aliasing, steady pool,
     for (std::size_t f = 0; f < 3; ++f) {
         CAPTURE(f);
         CHECK(int_a[f].stats.graph_passes == iso_a[f].stats.graph_passes);
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (f > 0) {
+            CHECK(int_a[f].created_textures == 0U);
+            CHECK(int_b[f].created_textures == 0U);
+        }
+#endif
         CHECK(int_a[f].stats.graph_groups == int_a[f].stats.graph_passes);
         CHECK(difference(int_a[f].image, iso_a[f].image) == 0);
         CHECK(difference(int_a[f].image, int_b[f].image) > 120);

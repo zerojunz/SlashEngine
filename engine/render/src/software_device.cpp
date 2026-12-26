@@ -599,8 +599,7 @@ public:
         textures_.erase(it);
         ++texture_epoch_;
         if (const auto found = exposure_histories_.find(texture);
-            !in_frame_ && exposure_histories_.size() == 1 && found != exposure_histories_.end() &&
-            found->second.version != 0) {
+            !in_frame_ && exposure_histories_.size() == 1 && found != exposure_histories_.end()) {
             retired_exposure_ = found->second;
         }
         exposure_histories_.erase(texture);
@@ -3486,6 +3485,16 @@ private:
     };
 
     struct FrameExec {
+        std::vector<detail::GraphResource> mesh_inputs;
+        detail::GraphResource lighting = std::numeric_limits<detail::GraphResource>::max();
+
+        [[nodiscard]] std::vector<detail::GraphResource> mesh_reads(bool with_lighting) const {
+            auto reads = mesh_inputs;
+            if (with_lighting && lighting != std::numeric_limits<detail::GraphResource>::max()) {
+                reads.push_back(lighting);
+            }
+            return reads;
+        }
         std::size_t render_pixels = 0;
         Image* frame_target = nullptr;
         const detail::HdrImage* post_src_hdr = nullptr;
@@ -3821,6 +3830,10 @@ private:
                 pass.name = "mesh_pass_" + std::to_string(idx);
                 pass.kind = GraphPassKind::Render;
                 pass.side_effects = mp.depth_write;
+                const bool full_size = mp.output == kCompositorOutputScreen ||
+                                       fx.texture_sizes.at(static_cast<std::size_t>(mp.output)) ==
+                                           std::array{exec.scene_w, exec.scene_h};
+                pass.reads = exec.mesh_reads(full_size);
                 if (has_depth && (mp.depth_test || mp.depth_write) && dep != kNoRes) {
                     pass.reads.push_back(dep);
                     if (mp.depth_write) {
@@ -4850,6 +4863,9 @@ private:
         const bool fx_on = with_fx && exec.effects;
         const bool has_norm = exec.has_prepass && exec.has_meshes && exec.effect_normals;
         const bool uses_screen = exec.ssao || exec.ssr || exec.has_rays || exec.sdfgi;
+        if (uses_screen) {
+            exec.lighting = screen_res;
+        }
         const bool forward_sky = (exec.forward || fx_on) && detail::sky_draws(scene);
         const bool update_hzb = !is_ssr_prime && exec.hzb_active;
         const bool need_hzb_split = update_hzb && hzb_hist_res != kNoRes;
@@ -4885,10 +4901,7 @@ private:
             }
         };
         const auto color_reads = [&](bool load_world, bool load_depth) {
-            std::vector<GraphResource> reads;
-            if (uses_screen) {
-                reads.push_back(screen_res);
-            }
+            auto reads = exec.mesh_reads(true);
             if (load_world) {
                 reads.push_back(scene_world_res);
             }
@@ -5038,6 +5051,9 @@ private:
              reset_world_and_depth](const detail::GraphContext&) {
                 if (!pre_fx) {
                     reset_world_and_depth();
+                    if (!exec.deferred_sky) {
+                        draw_sky(scene, exec.active_world_target(), exec.sky_jitter);
+                    }
                 }
                 init_mesh_exec(exec, scene);
                 const std::span<float> buffer = exec.active_depth_span();
@@ -5076,10 +5092,12 @@ private:
             const detail::GraphShape sss_shape = sw_color_shape(SwFormat::Rgba16Float, render_size);
             const GraphResource light = exec.graph.transient("subsurface light", sss_shape);
             const GraphResource across = exec.graph.transient("subsurface across", sss_shape);
+            auto mesh_inputs = exec.mesh_reads(true);
+            mesh_inputs.push_back(depth_res);
             exec.graph.add_pass(
                 {.name = "subsurface light",
                  .kind = GraphPassKind::Render,
-                 .reads = {depth_res},
+                 .reads = std::move(mesh_inputs),
                  .writes = {light}},
                 [this, &exec, &scene](const detail::GraphContext&) {
                     const std::span<float> buffer = exec.active_depth_span();
@@ -5151,10 +5169,12 @@ private:
                 "mesh blend slots", sw_color_shape(SwFormat::Rgba8Unorm, render_size));
             const GraphResource scr = exec.graph.transient(
                 "mesh blend world", sw_color_shape(SwFormat::Rgba16Float, render_size));
+            auto mesh_inputs = exec.mesh_reads(false);
+            mesh_inputs.push_back(depth_res);
             exec.graph.add_pass(
                 {.name = "mesh blend slots",
                  .kind = GraphPassKind::Render,
-                 .reads = {depth_res},
+                 .reads = std::move(mesh_inputs),
                  .writes = {slots}},
                 [this, &exec, &scene](const detail::GraphContext&) {
                     std::vector<detail::MeshBlendDraw> blend_draws;
@@ -5988,8 +6008,8 @@ private:
         exec.frame_format =
             exec.capture ? SwFormat::Rgba8Unorm : sw_texture_format(target_tex->desc);
         exec.frame_target = exec.capture ? nullptr : &target_tex->image();
-        exec.forward = scene.method == RenderMethod::ForwardPlus;
         exec.path_traced = !exec.capture && scene.path_trace.has_value();
+        exec.forward = exec.path_traced || scene.method == RenderMethod::ForwardPlus;
         exec.effects = !exec.capture && !exec.path_traced && detail::uses_effects(scene);
         exec.compat_effects = !exec.forward && exec.effects;
         exec.post = !exec.forward && detail::post_processes(scene.post);
@@ -6147,6 +6167,9 @@ private:
         const detail::PostSize display_size{.width = exec.display_w, .height = exec.display_h};
         const GraphResource frame_res = exec.graph.import("frame");
         const GraphResource screen_res = exec.graph.import("screen");
+        if (exec.has_meshes) {
+            exec.mesh_inputs.push_back(exec.graph.import("mesh_draws"));
+        }
         const GraphResource forward_world_res =
             exec.forward
                 ? exec.graph.transient("forward_world",

@@ -527,14 +527,18 @@ render::TextureId graph_target(render::RenderDevice& device, std::uint32_t size)
 
 slash::Result<void> draw_graph_quad(render::RenderDevice& device, render::TextureId target,
                                     render::MeshId mesh, const render::Scene3D& scene,
-                                    float x = 0.0F) {
+                                    float x = 0.0F, bool lit = false) {
     render::Mat4 model = render::Scene3D{}.camera;
     model[12] = x;
     model[14] = -2.0F;
     render::Material3D material;
     material.cull = render::CullMode::Disabled;
-    material.unshaded = true;
+    material.unshaded = !lit;
     material.albedo = {0.8F, 0.35F, 0.18F, 1.0F};
+    if (lit) {
+        material.albedo = {1.0F, 1.0F, 1.0F, 1.0F};
+        material.roughness = 1.0F;
+    }
     auto begun = device.begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene});
     REQUIRE(begun.ok());
     REQUIRE(begun.value());
@@ -542,6 +546,157 @@ slash::Result<void> draw_graph_quad(render::RenderDevice& device, render::Textur
     return device.end_frame();
 }
 
+}
+
+TEST_CASE("a rejected compositor producer cannot publish a previous target's pixels") {
+    using Failure = render::detail::GpuGraphProbe::Failure;
+    auto gpu = slash::test::gpu_device();
+    if (!gpu) {
+        return;
+    }
+    render::detail::GpuGraphProbe probe;
+    const auto mesh = graph_quad(*gpu);
+    const auto first = graph_target(*gpu, 64);
+    const auto next = graph_target(*gpu, 64);
+    const auto make_shader = [&](const render::ShaderSource& source) {
+        const auto compiled = slash::shader_compiler::compile(source);
+        REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
+        const auto shader = gpu->create_shader(compiled.value());
+        REQUIRE(shader.ok());
+        return shader.value();
+    };
+    const auto green =
+        make_shader({.path = "green.hlsl",
+                     .code = "void fragment() { COLOR = float4(0.0, 1.0, 0.0, 1.0); }",
+                     .type = render::ShaderType::Compositor,
+                     .params = {}});
+    const auto compute =
+        make_shader({.path = "fill.hlsl",
+                     .code = "void compute() { COLOR = float4(0.0, 1.0, 0.0, 1.0); }",
+                     .type = render::ShaderType::Compositor,
+                     .params = {}});
+    const auto sample =
+        make_shader({.path = "sample.hlsl",
+                     .code = "void fragment() { COLOR = texture(layer_color, SCREEN_UV); }",
+                     .type = render::ShaderType::Compositor,
+                     .params = {{.name = "layer_color", .components = 0, .slot = 0}}});
+    for (const auto kind : {Failure::Effect, Failure::History, Failure::StageCopy}) {
+        CAPTURE(static_cast<int>(kind));
+        const auto start = gpu->begin_frame({.target = next, .clear = {0, 0, 1, 1}});
+        REQUIRE(start.ok());
+        REQUIRE(gpu->end_frame().ok());
+        const auto blue = gpu->read_texture(next);
+        REQUIRE(blue.ok());
+        render::Scene3D seed;
+        seed.method = render::RenderMethod::Compatibility;
+        seed.post.adjustments = true;
+        REQUIRE(gpu->begin_frame({.target = first, .clear = {1, 0, 0, 1}, .scene = seed}).ok());
+        REQUIRE(gpu->end_frame().ok());
+        const auto red = gpu->read_texture(first);
+        REQUIRE(red.ok());
+        REQUIRE(red.value().pixels[0] > 200U);
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::Compatibility;
+        scene.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+        scene.effect_textures.push_back({.name = "layer",
+                                         .format = render::CompositorTextureFormat::Rgba8,
+                                         .history = kind == Failure::History});
+        scene.effects.push_back({.shader = kind == Failure::StageCopy ? compute : green,
+                                 .callback = render::EffectCallback::PostOpaque,
+                                 .outputs = {0, -2, -2, -2}});
+        scene.effects.push_back({.shader = sample,
+                                 .callback = render::EffectCallback::PostTransparent,
+                                 .named_textures = {0, -1, -1, -1}});
+        probe.failure = kind;
+        const auto rejected = draw_graph_quad(*gpu, next, mesh, scene);
+        REQUIRE_FALSE(rejected.ok());
+        CHECK(rejected.error().message.starts_with("rejected compositor"));
+        CHECK(probe.failure == Failure::None);
+        CHECK(probe.live_frames == 0U);
+        const auto after = gpu->read_texture(next);
+        REQUIRE(after.ok());
+        CHECK(after.value().pixels == blue.value().pixels);
+        REQUIRE(draw_graph_quad(*gpu, next, mesh, scene).ok());
+        const auto retry = gpu->read_texture(next);
+        REQUIRE(retry.ok());
+        CHECK(retry.value().pixels[0] == 0U);
+        CHECK(retry.value().pixels[1] == 255U);
+        CHECK(retry.value().pixels[2] == 0U);
+    }
+    gpu->destroy_shader(sample);
+    gpu->destroy_shader(compute);
+    gpu->destroy_shader(green);
+    gpu->destroy_mesh(mesh);
+    gpu->destroy_texture(first);
+    gpu->destroy_texture(next);
+}
+
+TEST_CASE("an aborted graph rebuilds its pending radiance on retry") {
+    auto gpu = slash::test::gpu_device();
+    if (!gpu) {
+        return;
+    }
+    render::detail::GpuGraphProbe probe;
+    const auto mesh = graph_quad(*gpu);
+    const auto first = graph_target(*gpu, 64);
+    const auto next = graph_target(*gpu, 80);
+    render::Scene3D scene;
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+    scene.radiance = {.kind = render::SkyKind::Color, .size = 32, .ambient = true};
+    scene.sky.color = {1, 0, 0};
+    REQUIRE(draw_graph_quad(*gpu, first, mesh, scene, 0, true).ok());
+    scene.sky.color = {0, 1, 0};
+    probe.failure = render::detail::GpuGraphProbe::Failure::Allocation;
+    REQUIRE_FALSE(draw_graph_quad(*gpu, next, mesh, scene, 0, true).ok());
+    const auto draw = [&](const std::array<float, 3>& color) {
+        scene.sky.color = color;
+        REQUIRE(draw_graph_quad(*gpu, next, mesh, scene, 0, true).ok());
+        const auto image = gpu->read_texture(next);
+        REQUIRE(image.ok());
+        return image.value();
+    };
+    const auto retry = draw({0, 1, 0});
+    const auto cached = draw({0, 1, 0});
+    const auto red = draw({1, 0, 0});
+    const auto green = draw({0, 1, 0});
+    const std::size_t center = (40U * 80U + 40U) * 4U;
+    CHECK(red.pixels[center] > 200U);
+    CHECK(green.pixels[center + 1U] > 200U);
+    CHECK(retry.pixels == green.pixels);
+    CHECK(cached.pixels == green.pixels);
+    gpu->destroy_texture(next);
+    gpu->destroy_texture(first);
+    gpu->destroy_mesh(mesh);
+}
+
+TEST_CASE("Compatibility path tracing writes the same HDR result as Forward+") {
+    auto device = render::create_software_device();
+    const auto mesh = graph_quad(*device);
+    const auto run = [&](render::RenderMethod method, bool post) {
+        const auto target = graph_target(*device, 32);
+        REQUIRE(device->begin_frame({.target = target, .clear = {1, 0, 0, 1}}).ok());
+        REQUIRE(device->end_frame().ok());
+        render::Scene3D scene;
+        scene.method = method;
+        scene.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+        scene.path_trace = render::PathTrace3D{.samples = 1, .bounces = 0};
+        scene.sky.kind = render::SkyKind::Color;
+        scene.sky.color = {0, 0, 1};
+        scene.post.glow = post;
+        REQUIRE(draw_graph_quad(*device, target, mesh, scene).ok());
+        const auto image = device->read_texture(target);
+        REQUIRE(image.ok());
+        device->destroy_texture(target);
+        return image.value();
+    };
+    for (const bool post : {false, true}) {
+        const auto forward = run(render::RenderMethod::ForwardPlus, post);
+        const auto compat = run(render::RenderMethod::Compatibility, post);
+        CHECK(forward.pixels[2] > 180U);
+        CHECK(compat.pixels == forward.pixels);
+    }
+    device->destroy_mesh(mesh);
 }
 
 TEST_CASE("compositor draws bind depth and normals only while their graph reads are live") {
@@ -639,11 +794,11 @@ TEST_CASE("a failed graph allocation resets only the affected temporal history")
                 REQUIRE(draw_graph_quad(*gpu, target, mesh, scene, -0.35F).ok());
                 rejected.ssr.enabled = true;
             }
-            probe.reject_next_allocation = true;
+            probe.failure = render::detail::GpuGraphProbe::Failure::Allocation;
             const auto failed = draw_graph_quad(*gpu, target, mesh, rejected, 0.25F);
             REQUIRE_FALSE(failed.ok());
             CHECK(failed.error().message == "rejected graph texture allocation");
-            CHECK_FALSE(probe.reject_next_allocation);
+            CHECK(probe.failure == render::detail::GpuGraphProbe::Failure::None);
             CHECK(probe.live_frames == 0U);
             REQUIRE(draw_graph_quad(*gpu, target, mesh, scene).ok());
             const auto retry = gpu->read_texture(target);
@@ -734,18 +889,26 @@ TEST_CASE("combined Forward+ frame runs in one unified graph with culling, alias
         REQUIRE(compiled.ok());
         return compiled.value();
     }();
-    const auto run_combined = [&](slash::render::RenderDevice& dev, bool use_fsr3) {
+    const auto live = slash::shader_compiler::compile(
+        {.path = "shaders/live.hlsl",
+         .code = "void fragment() { COLOR = float4(screen_texture(SCREEN_UV).rg, 1.0, 1.0); }",
+         .type = render::ShaderType::Compositor,
+         .params = {}});
+    REQUIRE(live.ok());
+    const auto run_combined = [&](slash::render::RenderDevice& dev, bool use_fsr3, bool scatter) {
         const std::vector<slash::render::Vertex3D> verts{
             {.position = {-0.6F, -0.6F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 0.0F}},
             {.position = {0.6F, -0.6F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 0.0F}},
             {.position = {0.6F, 0.6F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 1.0F}},
             {.position = {-0.6F, 0.6F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 1.0F}},
         };
-        const std::vector<std::uint32_t> indices{0, 1, 2, 0, 2, 3};
+        const std::vector<std::uint32_t> indices{0, 2, 1, 0, 3, 2};
         const auto mesh = dev.create_mesh(verts, indices);
         REQUIRE(mesh.ok());
         const auto dead_shader = dev.create_shader(dead_fx_compiled);
         REQUIRE(dead_shader.ok());
+        const auto live_shader = dev.create_shader(live.value());
+        REQUIRE(live_shader.ok());
         const auto target =
             dev.create_texture({.width = 64, .height = 64, .render_target = true}, {});
         REQUIRE(target.ok());
@@ -754,13 +917,18 @@ TEST_CASE("combined Forward+ frame runs in one unified graph with culling, alias
         scene.projection = slash::render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
         scene.camera =
             slash::render::look_at({0.0F, 0.0F, 2.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.ambient = {0.05F, 0.05F, 0.05F};
         scene.ssao.enabled = true;
         scene.ssr.enabled = true;
-        scene.subsurface.quality = slash::render::SubsurfaceQuality::High;
+        scene.subsurface = {.quality = scatter ? render::SubsurfaceQuality::High
+                                               : render::SubsurfaceQuality::Disabled,
+                            .scale = 0.45F,
+                            .depth_scale = 0.0F};
         scene.mesh_blend.quality = slash::render::MeshBlendQuality::Medium;
         scene.fsr2 = slash::render::Fsr2Scaling{.scale = 0.5F, .sharpness = 0.2F, .fsr3 = use_fsr3};
         scene.post.glow = true;
         scene.post.auto_exposure = true;
+        scene.post.auto_exposure_scale = 0.06F;
         scene.post.dof_far = true;
         scene.post.dof_far_distance = 4.0F;
         scene.post.dof_far_transition = 2.0F;
@@ -772,6 +940,13 @@ TEST_CASE("combined Forward+ frame runs in one unified graph with culling, alias
                                  .callback = slash::render::EffectCallback::PostOpaque,
                                  .outputs = {0, -2, -2, -2},
                                  .output_count = 1});
+        scene.effects.push_back(
+            {.shader = live_shader.value(), .callback = render::EffectCallback::PostTonemap});
+        scene.lights.push_back({.type = render::LightType::Omni,
+                                .color = {1.0F, 0.12F, 0.08F},
+                                .energy = 0.45F,
+                                .position = {-0.2F, 0.0F, 0.25F},
+                                .range = 0.55F});
         scene.lights.push_back(slash::render::Light3D{.type = slash::render::LightType::Directional,
                                                       .color = {1.0F, 1.0F, 1.0F},
                                                       .energy = 1.0F,
@@ -779,7 +954,7 @@ TEST_CASE("combined Forward+ frame runs in one unified graph with culling, alias
         slash::render::Material3D mat;
         mat.albedo = {0.7F, 0.4F, 0.2F, 1.0F};
         mat.cull = slash::render::CullMode::Disabled;
-        mat.subsurface = 0.5F;
+        mat.subsurface = 1.0F;
         mat.mesh_blend = {.enabled = true, .id = 1, .size = 0.2F};
         auto other = mat;
         other.albedo = {0.2F, 0.6F, 0.75F, 1.0F};
@@ -801,14 +976,36 @@ TEST_CASE("combined Forward+ frame runs in one unified graph with culling, alias
         REQUIRE(img.ok());
         dev.destroy_texture(target.value());
         dev.destroy_shader(dead_shader.value());
+        dev.destroy_shader(live_shader.value());
         dev.destroy_mesh(mesh.value());
         return std::pair{img.value(), stats};
     };
 
     for (const bool use_fsr3 : {false, true}) {
         CAPTURE(use_fsr3);
-        const auto [gpu_img, gpu_stats] = run_combined(*gpu, use_fsr3);
-        const auto [sw_img, sw_stats] = run_combined(*software, use_fsr3);
+        const auto gpu_plain = run_combined(*gpu, use_fsr3, false).first;
+        const auto sw_plain = run_combined(*software, use_fsr3, false).first;
+        const auto [gpu_img, gpu_stats] = run_combined(*gpu, use_fsr3, true);
+        const auto [sw_img, sw_stats] = run_combined(*software, use_fsr3, true);
+        const auto scatter_signal = [](const render::Image& before, const render::Image& after) {
+            int total = 0;
+            for (std::size_t y = 20; y < 44; ++y) {
+                for (std::size_t x = 14; x < 36; ++x) {
+                    const auto red = 4U * (y * before.width + x);
+                    total += std::abs(int{before.pixels.at(red)} - int{after.pixels.at(red)});
+                }
+            }
+            return total;
+        };
+        const int expected_change = scatter_signal(sw_plain, sw_img);
+        const int actual_change = scatter_signal(gpu_plain, gpu_img);
+        CAPTURE(expected_change);
+        CAPTURE(actual_change);
+        REQUIRE(expected_change > 500);
+        CHECK(actual_change > expected_change / 2);
+        CHECK(actual_change < expected_change * 2);
+        CHECK(gpu_img.pixels[2] == 255U);
+        CHECK(sw_img.pixels[2] == 255U);
         const auto group = [&](std::string_view name) {
             const auto it = std::ranges::find_if(probe.report.passes, [&](const auto& pass) {
                 return !pass.culled && pass.name.starts_with(name);
@@ -823,6 +1020,7 @@ TEST_CASE("combined Forward+ frame runs in one unified graph with culling, alias
         CHECK(group("dof") < group("luminance"));
         CHECK(group("luminance") < group("glow"));
         CHECK(group("glow") < group("tonemap"));
+        CHECK(group("tonemap") < group("compositor_1"));
         const std::string prefix = use_fsr3 ? "fsr3_" : "fsr2_";
         CHECK(group(prefix + "reconstruct_clear") < group(prefix + "reconstruct_scatter"));
         CHECK(std::ranges::any_of(probe.report.passes, [](const auto& pass) {

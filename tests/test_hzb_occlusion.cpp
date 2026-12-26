@@ -702,6 +702,46 @@ TEST_CASE("SoftwareDevice isolates HZB history across targets, resize, destroy, 
     CHECK(draw_scaled(t4, 0.5F) == 1U);
 }
 
+TEST_CASE("Compatibility keeps the sky when shadow casters use a split cluster draw") {
+    const QuadClusterMesh source(0.8F, 0.8F);
+    const auto back = translation_mat(0.0F, 0.0F, -6.0F);
+    const auto red = solid_material({0.9F, 0.1F, 0.1F, 1.0F});
+    auto scene = base_scene(render::RenderMethod::Compatibility);
+    scene.sky.kind = render::SkyKind::Color;
+    scene.sky.color = {0.1F, 0.85F, 0.15F};
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const auto wall = make_quad_mesh(*device, 4.0F, 4.0F);
+        const auto cluster = device->create_cluster_mesh(source.desc());
+        REQUIRE(cluster.ok());
+        for (const bool cull : {false, true}) {
+            CAPTURE(cull);
+            const auto target = make_target(*device, 65, 49);
+            const auto draw_at = [&](float x) {
+                REQUIRE(
+                    device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene})
+                        .ok());
+                REQUIRE(device->draw_mesh(wall, translation_mat(x, 0.0F, -2.0F), red).ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(cluster.value(), back, red, default_view(49, cull),
+                                                1, render::ShadowCasting::Off, back)
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                return read_target(*device, target);
+            };
+            (void)draw_at(0.0F);
+            (void)draw_at(0.0F);
+            const auto revealed = draw_at(10.0F);
+            CHECK(revealed.pixels[1] > 190U);
+            CHECK(revealed.pixels[0] < 100U);
+            CHECK(revealed.pixels[((24U * 65U) + 32U) * 4U] > 180U);
+            device->destroy_texture(target);
+        }
+        device->destroy_cluster_mesh(cluster.value());
+        device->destroy_mesh(wall);
+    }
+}
+
 TEST_CASE("SoftwareDevice path tracing renders direct cluster draws identically to meshes") {
     const auto render_mode = [](bool use_cluster, bool draw_anything) {
         auto dev = render::create_software_device();

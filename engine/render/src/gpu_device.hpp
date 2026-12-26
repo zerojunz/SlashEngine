@@ -7,6 +7,7 @@
 #include "frame_graph.hpp"
 #endif
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -30,7 +31,15 @@ struct GpuGraphProbe {
     GpuGraphProbe(GpuGraphProbe&&) = delete;
     GpuGraphProbe& operator=(GpuGraphProbe&&) = delete;
 
-    bool reject_next_allocation = false;
+    enum class Failure : std::uint8_t { None, Allocation, Effect, StageCopy, History };
+    Failure failure = Failure::None;
+    bool reject(Failure point) noexcept {
+        if (failure != point) {
+            return false;
+        }
+        failure = Failure::None;
+        return true;
+    }
     std::uint32_t texture_creations = 0;
     std::uint32_t live_frames = 0;
     void* prepass_depth = nullptr;
