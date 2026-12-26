@@ -2753,9 +2753,9 @@ TEST_CASE("Ordinary-mesh two-pass HZB matches SoftwareDevice across paths, disoc
             sw_shadow = sh_with;
         }
         CHECK(pixel_diffs_within(sh_f1, sh_with, 0) == 0U);
-        CHECK(pixel_diffs_within(sh_with, sh_without, 2) > 4U);
+        CHECK(pixel_diffs_within(sh_with, sh_without, 4) > 20U);
         if (sw_shadow.has_value()) {
-            CHECK(pixel_diffs_within(sh_with, *sw_shadow, 12) <= 80U);
+            CHECK(pixel_diffs_within(sh_with, *sw_shadow, 12) <= 24U);
         }
 
         device->destroy_texture(sh_ref_target);
@@ -2882,7 +2882,7 @@ TEST_CASE("Combined ordinary and cluster HZB occlusion and Pass 2 rescue match S
             CHECK(red_pixels > 4U);
             CHECK(green_pixels > 4U);
             if (!ssao && sw_dis.has_value()) {
-                CHECK(pixel_diffs_within(dis, *sw_dis, 2) <= 48U);
+                CHECK(pixel_diffs_within(dis, *sw_dis, 2) <= 24U);
             }
 
             device->destroy_texture(t_ref);
@@ -2915,6 +2915,8 @@ TEST_CASE("Ordinary HZB bypasses Alpha, DoubleSided, ShadowsOnly, and custom ver
     }();
 
 #ifndef __EMSCRIPTEN__
+    std::optional<render::Image> sw_lit;
+    bool saw_d3d12 = false;
     render::ShaderSource source;
     source.type = render::ShaderType::Spatial;
     source.code = R"(
@@ -2967,28 +2969,66 @@ void fragment() {
         }
 
 #ifndef __EMSCRIPTEN__
+        saw_d3d12 |= device->backend() == render::Backend::D3D12;
         auto shader = device->create_shader(compiled.value());
         REQUIRE(shader.ok());
         render::Material3D custom_mat;
         custom_mat.shader = shader.value();
         custom_mat.cull = render::CullMode::Disabled;
-        REQUIRE(
-            device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
-        REQUIRE(device->draw_mesh(wall.value(), wall_front, wall_mat).ok());
-        REQUIRE(device
-                    ->draw_mesh(back.value(), back_hidden, custom_mat, 1U,
-                                render::ShadowCasting::Off, back_hidden)
+        const auto draw_displaced = [&](const render::Scene3D& frame_scene) {
+            REQUIRE(
+                device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = frame_scene})
                     .ok());
-        REQUIRE(device->end_frame().ok());
-        const auto displaced = device->read_texture(target);
-        REQUIRE(displaced.ok());
+            REQUIRE(device->draw_mesh(wall.value(), wall_front, wall_mat).ok());
+            REQUIRE(device
+                        ->draw_mesh(back.value(), back_hidden, custom_mat, 1U,
+                                    render::ShadowCasting::Off, back_hidden)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            return read_target(*device, target);
+        };
+        const auto displaced = draw_displaced(scene);
         std::uint32_t green_pixels = 0U;
-        for (std::size_t p = 0; p < displaced.value().pixels.size(); p += 4U) {
-            if (displaced.value().pixels[p + 1U] > 140U && displaced.value().pixels[p + 2U] < 90U) {
+        for (std::size_t p = 0; p < displaced.pixels.size(); p += 4U) {
+            if (displaced.pixels[p + 1U] > 140U && displaced.pixels[p + 2U] < 90U) {
                 ++green_pixels;
             }
         }
         CHECK(green_pixels > 4U);
+        render::Scene3D lit = scene;
+        lit.post.exposure = 0.125F;
+        lit.lights.clear();
+        lit.lights.push_back({.type = render::LightType::Omni,
+                              .color = {1.0F, 0.0F, 0.0F},
+                              .energy = 4.0F,
+                              .position = {-3.8F, 0.0F, -4.0F},
+                              .range = 1.5F});
+        const auto dark = draw_displaced(lit);
+        lit.lights.push_back({.type = render::LightType::Omni,
+                              .color = {0.0F, 1.0F, 0.0F},
+                              .energy = 4.0F,
+                              .position = {3.8F, 0.0F, -6.75F},
+                              .range = 1.5F});
+        const auto illuminated = draw_displaced(lit);
+        ++lit.hzb_origin_revision;
+        const auto fresh = draw_displaced(lit);
+        CHECK(illuminated.pixels == fresh.pixels);
+        if (is_sw) {
+            sw_lit = illuminated;
+        }
+        REQUIRE(sw_lit.has_value());
+        for (std::size_t y = 23; y <= 25; ++y) {
+            for (std::size_t x = 58; x <= 60; ++x) {
+                CAPTURE(x);
+                CAPTURE(y);
+                const std::size_t green = 4 * (y * kW + x) + 1;
+                const int value = illuminated.pixels.at(green);
+                CAPTURE(value);
+                CAPTURE(dark.pixels.at(green));
+                CHECK(value > dark.pixels.at(green) + 10);
+                CHECK(std::abs(value - sw_lit->pixels.at(green)) <= 2);
+            }
+        }
         device->destroy_shader(shader.value());
 #endif
 
@@ -2996,6 +3036,12 @@ void fragment() {
         device->destroy_mesh(back.value());
         device->destroy_mesh(wall.value());
     }
+#ifndef __EMSCRIPTEN__
+    if (slash::platform::environment_variable("SDL_GPU_DRIVER") == "direct3d12" &&
+        !slash::platform::environment_variable("SLASH_EXPECT_GPU").empty()) {
+        CHECK(saw_d3d12);
+    }
+#endif
 }
 
 TEST_CASE("Multi-LOD ModelInstances3D partial HZB occlusion and shadow pass match SoftwareDevice "
@@ -3134,9 +3180,9 @@ TEST_CASE("Multi-LOD ModelInstances3D partial HZB occlusion and shadow pass matc
             sw_img = f2;
         }
         CHECK(pixel_diffs_within(f1, f2, 0) == 0U);
-        CHECK(pixel_diffs_within(f2, no_hidden, 2) > 4U);
+        CHECK(pixel_diffs_within(f2, no_hidden, 4) > 20U);
         if (sw_img.has_value()) {
-            CHECK(pixel_diffs_within(f2, *sw_img, 12) <= 80U);
+            CHECK(pixel_diffs_within(f2, *sw_img, 12) <= 24U);
         }
 
         device->destroy_texture(t_ref);

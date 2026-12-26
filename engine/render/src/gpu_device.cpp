@@ -4543,15 +4543,22 @@ public:
         if (!desc.render_target) {
             return not_a_render_target(texture);
         }
+        const auto read_error = [this](std::string_view operation) {
+            Error error = sdl_error(operation);
+            if (backend_ == Backend::D3D12) {
+                error.message += detail::d3d12_removal_reason(native_device());
+            }
+            return error;
+        };
         const std::size_t size = std::size_t{desc.width} * desc.height * 4;
         const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
                                       static_cast<std::uint32_t>(size));
         if (transfer.get() == nullptr) {
-            return sdl_error("making room to read the texture failed");
+            return read_error("creating the texture readback buffer failed");
         }
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {
-            return sdl_error("reading the texture failed");
+            return read_error("starting the texture readback failed");
         }
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
         const SDL_GPUTextureRegion region = whole(it->second.gpu, desc);
@@ -4561,17 +4568,17 @@ public:
         SDL_EndGPUCopyPass(copy);
         SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
         if (fence == nullptr) {
-            return sdl_error("reading the texture failed");
+            return read_error("submitting the texture readback failed");
         }
         const bool finished = SDL_WaitForGPUFences(device_, true, &fence, 1);
         SDL_ReleaseGPUFence(device_, fence);
         if (!finished) {
-            return sdl_error("waiting for the GPU failed");
+            return read_error("waiting for the texture readback fence failed");
         }
         const auto* mapped = static_cast<const std::uint8_t*>(
             SDL_MapGPUTransferBuffer(device_, transfer.get(), false));
         if (mapped == nullptr) {
-            return sdl_error("reading the texture failed");
+            return read_error("mapping the texture readback buffer failed");
         }
         Image image{.width = desc.width, .height = desc.height, .pixels = {}};
         image.pixels.assign(mapped, mapped + size);
