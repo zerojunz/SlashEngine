@@ -80,7 +80,7 @@ OutputExtent output_extent(const Scene3D& scene, const CompositorEffect3D& effec
 }
 
 bool uses_effects(const Scene3D& scene) {
-    return scene.method == RenderMethod::ForwardPlus && !scene.capture && !scene.path_trace &&
+    return !scene.capture && !scene.path_trace &&
            (!scene.effects.empty() || !scene.mesh_passes.empty());
 }
 
@@ -143,7 +143,7 @@ bool effect_point_has_depth(EffectCallback point) {
 }
 
 bool effects_need_normals(const Scene3D& scene) {
-    return uses_effects(scene) &&
+    return scene.method == RenderMethod::ForwardPlus && uses_effects(scene) &&
            std::ranges::any_of(scene.effects, [](const CompositorEffect3D& effect) {
                return effect.normal_roughness && effect_point_has_depth(effect.callback);
            });

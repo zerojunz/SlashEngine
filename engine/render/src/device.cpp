@@ -302,8 +302,7 @@ Result<void> check_compiled_shader(const CompiledShader& shader, Backend backend
             break;
         case Backend::OpenGl:
         case Backend::OpenGlEs:
-            present = shader.type == ShaderType::Compositor ||
-                      (!shader.glsl_vertex.empty() && !shader.glsl_fragment.empty());
+            present = !shader.glsl_vertex.empty() && !shader.glsl_fragment.empty();
             break;
         case Backend::WebGpu:
             present = !shader.wgsl_vertex.empty() && !shader.wgsl_fragment.empty();
