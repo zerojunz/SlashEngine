@@ -5911,11 +5911,12 @@ std::optional<Frame3D> Renderer::prepare(
         std::ranges::any_of(draws_, [](const Draw& draw) { return !draw.cut.empty(); });
     const bool moving = taa_on || active_fsr2 || frame.scene.frame_generation ||
                         frame.scene.post.motion_blur > 0.0F;
-    if ((moving && method == render::RenderMethod::ForwardPlus) || has_cuts) {
+    const bool track_hzb = !active_path_traced && !frame.scene.capture.has_value();
+    if ((moving && method == render::RenderMethod::ForwardPlus) || has_cuts || track_hzb) {
         std::map<entt::entity, std::size_t> counts;
         for (Draw& draw : draws_) {
             if (draw.multi) {
-                if (!moving) {
+                if (!moving && !track_hzb) {
                     continue;
                 }
                 if (const auto found = drawn_multi_.find(draw.key); found != drawn_multi_.end()) {
@@ -5948,7 +5949,7 @@ std::optional<Frame3D> Renderer::prepare(
                 continue;
             }
             const std::pair key{draw.entity, counts[draw.entity]++};
-            if (!moving && draw.cut.empty()) {
+            if (!moving && draw.cut.empty() && !track_hzb) {
                 continue;
             }
             if (const auto found = drawn_.find(key); found != drawn_.end()) {

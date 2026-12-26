@@ -1123,15 +1123,19 @@ launch rows and the after-launch features above.
   `kAutoLod`, `lod_distances`, `lod_bias` and `Scene3D::mesh_lod_threshold` while grouping camera
   and shadow runs by mesh and material rather than index range, so camera moves trigger zero
   persistent uploads, every `ModelInstances3D` instance picks its own LOD in one run, and shadow
-  maps reuse the camera's LOD even for camera-frustum-culled casters), and a frame
+  maps reuse the camera's LOD even for camera-frustum-culled casters), occlusion culling of ordinary
+  draws on the GPU (done: two-pass reverse-Z HZB in `mesh_cull.hlsl` reusing `hzb.hlsl` and
+  per-target `HzbHistory` on Vulkan, Metal, Direct3D 12 and WebGPU, with unified Pass 2 rescue and
+  fresh-clear replay alongside cluster meshes, shadow-caster preservation, and a bit-exact CPU twin
+  in `detail::cull_meshes` / `SoftwareDevice`), and a frame
   graph over the devices' passes (done: what each reads and writes, passes nothing uses left out,
   transient textures of the same shape sharing memory within one feature's graph, for the
   post-processing, compositor effect points, SSAO, SSR, subsurface and mesh blending passes on the
   GPU and WebGPU devices; the graph merges independent compute work so it shares barriers, but only
   `FrameGraph` and its test have such a pass, since no device graph has a compute pass yet; FSR's
-  and the mesh passes' own textures stay theirs for now). What remains:
-  occlusion culling of ordinary draws on the GPU; FSR's and the mesh
-  passes' textures in the frame graph. OpenGL indexed instancing is done (`mesh_plain_gl_instanced.hlsl`,
+  and the mesh passes' own textures stay theirs for now).
+  FSR and mesh textures still need to move into the frame graph.
+  OpenGL indexed instancing is done (`mesh_plain_gl_instanced.hlsl`,
   `mesh_gl_instanced.hlsl`, `shadow_plain_gl_instanced.hlsl`, `shadow_gl_instanced.hlsl`,
   `src/gl_instancing.hpp`, 64-instance 14,336-byte uniform block with compact packing and a single
   trailing tail, `glDrawElementsInstanced` across camera, compositor-split, layer-filtered

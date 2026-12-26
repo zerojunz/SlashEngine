@@ -3549,10 +3549,14 @@ private:
             ssr ? detail::ray_reflection(scene) : std::nullopt;
         const bool uses_rays = !traced.empty() || gi.has_value() || sdfgi || many.has_value() ||
                                occlusion.has_value() || reflection.has_value();
+        const auto is_ordinary_hzb_eligible = [&](const detail::MeshDraw& draw) {
+            return detail::ordinary_hzb_eligible(scene, draw, false);
+        };
+        const bool any_ordinary_hzb = std::ranges::any_of(mesh_draws_, is_ordinary_hzb_eligible);
         HzbHistory* hzb_hist = nullptr;
         if (!scene.capture) {
             const bool target_retired = retired_.contains(frame_.target);
-            if (uses_rays || cluster_jobs_.empty() || target_retired) {
+            if (uses_rays || (cluster_jobs_.empty() && !any_ordinary_hzb) || target_retired) {
                 forget(hzb_histories_, frame_.target);
             } else {
                 hzb_hist = &this->hzb_history(frame_.target, target.width(), target.height());
@@ -3786,6 +3790,8 @@ private:
                             .primitive = 0};
         };
         std::vector<std::size_t> order;
+        std::vector<std::size_t> hzb_pass2_ordinary;
+        std::vector<std::uint8_t> hzb_occluded_ordinary(mesh_draws_.size(), 0U);
         for (const std::size_t i : detail::mesh_draw_order(
                  std::span<const detail::MeshDraw>(mesh_draws_), scene,
                  [&](std::size_t at) { return find_mesh(mesh_draws_[at].mesh).bounds; })) {
@@ -3793,7 +3799,16 @@ private:
             const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
             if (draw.material.shader != ShaderId::None ||
                 detail::box_in_view(multiply(seen_from, draw.transform), bounds.low, bounds.high)) {
-                order.push_back(i);
+                if (hzb_hist != nullptr && hzb_hist->primed &&
+                    !frame_cluster_meshes_.contains(draw.mesh) && is_ordinary_hzb_eligible(draw) &&
+                    detail::hzb_aabb_occluded(draw.previous, hzb_hist->prev_jittered_vp, bounds.low,
+                                              bounds.high, prev_hzb_view)) {
+                    hzb_pass2_ordinary.push_back(i);
+                    hzb_occluded_ordinary[i] = 1U;
+                    any_pass2_pending = true;
+                } else {
+                    order.push_back(i);
+                }
             } else if (draw.shadows != ShadowCasting::ShadowsOnly) {
                 ++stats_.meshes_culled;
             }
@@ -3948,6 +3963,9 @@ private:
             for (const std::size_t i : detail::mesh_draw_order(
                      std::span<const detail::MeshDraw>(mesh_draws_), scene,
                      [&](std::size_t at) { return find_mesh(mesh_draws_[at].mesh).bounds; })) {
+                if (i < hzb_occluded_ordinary.size() && hzb_occluded_ordinary[i] != 0U) {
+                    continue;
+                }
                 const detail::MeshDraw& draw = mesh_draws_[i];
                 const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
                 if (draw.material.shader != ShaderId::None ||
@@ -3975,6 +3993,17 @@ private:
                 .levels = detail::hzb_mip_levels(w, h),
                 .offsets = detail::hzb_level_offsets(w, h),
             };
+            for (const std::size_t i : hzb_pass2_ordinary) {
+                const detail::MeshDraw& draw = mesh_draws_[i];
+                const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
+                if (!detail::hzb_aabb_occluded(draw.transform, camera.view_projection, bounds.low,
+                                               bounds.high, curr_hzb)) {
+                    hzb_occluded_ordinary[i] = 0U;
+                    drawn.push_back(i);
+                } else {
+                    ++stats_.meshes_culled;
+                }
+            }
             for (SoftwareClusterJob& job : cluster_jobs_) {
                 if (job.clusters_pending == 0U || (job.layers & scene.camera_layer_mask) == 0) {
                     continue;
@@ -4035,6 +4064,7 @@ private:
                         job.vis2_mesh_id, static_cast<std::uint32_t>(job.vis_mesh_id),
                         std::move(rescued_ranks)));
                     mesh_draw_ordinals_.push_back(job.ordinal);
+                    hzb_occluded_ordinary.push_back(0U);
                     drawn.push_back(draw_index);
                 }
             }
@@ -4087,16 +4117,21 @@ private:
             if (any_dropped) {
                 std::vector<detail::MeshDraw> kept_draws;
                 std::vector<std::uint64_t> kept_ordinals;
+                std::vector<std::uint8_t> kept_occluded;
                 kept_draws.reserve(mesh_draws_.size());
                 kept_ordinals.reserve(mesh_draw_ordinals_.size());
+                kept_occluded.reserve(hzb_occluded_ordinary.size());
                 for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
                     if (!drop[i]) {
                         kept_draws.push_back(mesh_draws_[i]);
                         kept_ordinals.push_back(mesh_draw_ordinals_[i]);
+                        kept_occluded.push_back(
+                            i < hzb_occluded_ordinary.size() ? hzb_occluded_ordinary[i] : 0U);
                     }
                 }
                 mesh_draws_.swap(kept_draws);
                 mesh_draw_ordinals_.swap(kept_ordinals);
+                hzb_occluded_ordinary.swap(kept_occluded);
                 rebuild_order();
             }
         };

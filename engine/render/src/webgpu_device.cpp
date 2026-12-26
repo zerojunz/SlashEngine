@@ -3879,7 +3879,11 @@ public:
         WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
         encode_particle_jobs(encoder, job_uniforms);
         if (!mesh_draws_.empty()) {
-            encode_cull(encoder, mesh_uniforms);
+            if (auto culled = encode_cull(encoder, mesh_uniforms); !culled) {
+                wgpuCommandEncoderRelease(encoder);
+                finish_frame();
+                return culled;
+            }
             encode_cluster_cull(encoder, mesh_uniforms);
         }
         if (!mesh_draws_.empty()) {
@@ -3906,7 +3910,12 @@ public:
             if (mesh_uniforms.hzb != nullptr && mesh_uniforms.hzb_active) {
                 if (mesh_uniforms.any_hzb_pass2) {
                     encode_hzb(encoder, mesh_uniforms, *mesh_uniforms.hzb, prepass_.depth.view);
-                    encode_cluster_cull_pass2(encoder, mesh_uniforms, *mesh_uniforms.hzb);
+                    if (mesh_uniforms.any_cluster_hzb_pass2) {
+                        encode_cluster_cull_pass2(encoder, mesh_uniforms, *mesh_uniforms.hzb);
+                    }
+                    if (mesh_uniforms.ordinary_hzb_pass2) {
+                        encode_mesh_cull_pass2(encoder, mesh_uniforms, *mesh_uniforms.hzb);
+                    }
                     encode_prepass(encoder, mesh_uniforms, velocity,
                                    taa == nullptr && fsr2 != nullptr);
                 }
@@ -4756,6 +4765,7 @@ private:
         std::vector<MeshPassPlan> mesh_pass_plans;
         std::vector<std::uint32_t> bases;
         std::array<std::uint32_t, 2> cull{};
+        std::array<std::uint32_t, 2> cull_pass2{};
         std::vector<std::array<std::uint32_t, 4>> cluster_cull;
         std::vector<std::array<std::uint32_t, 3>> cluster_cull_pass2;
         std::array<std::uint32_t, detail::kHzbMaxLevels> hzb_uniforms{};
@@ -4763,6 +4773,8 @@ private:
         HzbHistory* hzb = nullptr;
         Mat4 drawn_view_projection{};
         bool hzb_active = false;
+        bool ordinary_hzb_pass2 = false;
+        bool any_cluster_hzb_pass2 = false;
         bool any_hzb_pass2 = false;
         std::vector<std::pair<std::uint32_t, std::uint32_t>> blend_draws;
         std::optional<std::array<std::uint32_t, 2>> mesh_blend;
@@ -5583,7 +5595,8 @@ private:
         const std::array grains_entries{
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(detail::GrainsUniforms))};
         grains_uniforms_layout_ = layout(grains_entries);
-        const std::array cull_inputs{storage_entry(0, true), storage_entry(1, true)};
+        const std::array cull_inputs{storage_entry(0, true), storage_entry(1, true),
+                                     storage_entry(2, true), storage_entry(3, true)};
         cull_inputs_layout_ = layout(cull_inputs);
         const std::array cull_entries{
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(CullUniforms))};
@@ -7208,7 +7221,19 @@ private:
         FogFrames* fog = scene.method == RenderMethod::ForwardPlus && uses_volumetric_fog(scene)
                              ? find_fog_frames(frame_.target)
                              : nullptr;
-        auto instances_grew = prepare_cull(at, view_projection);
+        const bool any_cluster_hzb_eligible = std::ranges::any_of(
+            cluster_jobs_, [](const ClusterCullJob& job) { return job.hzb_eligible; });
+        bool any_ordinary_hzb_eligible = false;
+        for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+            if (detail::ordinary_hzb_eligible(scene, mesh_draws_[i],
+                                              mesh_batches_[i].cluster_job != kNoClusterJob)) {
+                any_ordinary_hzb_eligible = true;
+                break;
+            }
+        }
+        prepare_hzb(at, any_cluster_hzb_eligible, any_ordinary_hzb_eligible);
+        auto instances_grew =
+            prepare_cull(at, view_projection, drawn_view_projection, any_ordinary_hzb_eligible);
         if (!instances_grew) {
             cluster_cull_error_ = instances_grew.error();
             return at;
@@ -7217,6 +7242,7 @@ private:
         if (cluster_cull_error_.has_value()) {
             return at;
         }
+        at.any_hzb_pass2 = at.any_cluster_hzb_pass2 || at.ordinary_hzb_pass2;
         if (scene.method == RenderMethod::ForwardPlus) {
             if (no_fog_ == nullptr) {
                 no_fog_ = create_buffer(WGPUBufferUsage_Storage, sizeof(Float4));
@@ -7561,7 +7587,12 @@ private:
             wgpuRenderPassEncoderEnd(pass1);
             wgpuRenderPassEncoderRelease(pass1);
             encode_hzb(encoder, at, *at.hzb, depth_.view);
-            encode_cluster_cull_pass2(encoder, at, *at.hzb);
+            if (at.any_cluster_hzb_pass2) {
+                encode_cluster_cull_pass2(encoder, at, *at.hzb);
+            }
+            if (at.ordinary_hzb_pass2) {
+                encode_mesh_cull_pass2(encoder, at, *at.hzb);
+            }
         }
         const auto draw_sky_pass = [&](WGPURenderPassEncoder to) {
             if (!sky) {
@@ -9538,7 +9569,13 @@ private:
                surfaces[a].options[1] == surfaces[b].options[1];
     }
 
-    Result<bool> prepare_cull(MeshUniforms& at, const Mat4& view_projection) {
+    Result<bool> prepare_cull(MeshUniforms& at, const Mat4& view_projection,
+                              const Mat4& drawn_view_projection, bool any_ordinary_hzb_eligible) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (std::exchange(detail::reject_next_mesh_cull, false)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected mesh culling setup");
+        }
+#endif
         const Scene3D& scene = *frame_.scene;
         std::vector<std::size_t> camera_indices;
         std::vector<MeshDraw> camera_draws;
@@ -9856,6 +9893,10 @@ private:
                 push_cull_lod_entry(lod_entry_words, batch.range, 0.0F);
                 ++lod_entry_count;
             }
+            if (at.hzb_active &&
+                detail::ordinary_hzb_eligible(scene, draw, batch.cluster_job != kNoClusterJob)) {
+                meta[1] |= kCullDrawHzbEligibleBit;
+            }
             draw_lod_meta.push_back(meta);
             if (batch.persistent_slot != kNoSlot && batch.persistent_slot < high_water) {
                 active_slots.push_back(batch.persistent_slot);
@@ -9872,7 +9913,9 @@ private:
         for (const MeshPassOverrideInstance& extra : override_instances) {
             const MeshDraw& draw = mesh_draws_[extra.source_index];
             const MeshBatch& batch = mesh_batches_[extra.source_index];
-            draw_lod_meta.push_back(draw_lod_meta[extra.source_index]);
+            std::array<std::uint32_t, 2> extra_meta = draw_lod_meta[extra.source_index];
+            extra_meta[1] &= ~kCullDrawHzbEligibleBit;
+            draw_lod_meta.push_back(extra_meta);
             const auto scratch_slot =
                 high_water + static_cast<std::uint32_t>(scratch_instances.size());
             active_slots.push_back(scratch_slot);
@@ -9888,7 +9931,7 @@ private:
                                                           ? draw_lod_meta[at.order[run.first]]
                                                           : std::array<std::uint32_t, 2>{0U, 1U};
             run.lod_offset = meta[0];
-            run.lod_count = meta[1];
+            run.lod_count = meta[1] & kCullDrawLodMask;
             run.arg_offset = static_cast<std::uint32_t>(total_args_64);
             run.list_offset = static_cast<std::uint32_t>(total_list_slots_64);
             total_args_64 += run.lod_count;
@@ -10019,12 +10062,36 @@ private:
                     .base = {list + run.list_offset + (l * run.count), 0, 0, 0}}));
             }
         }
+        const bool use_prev_hzb = at.hzb != nullptr && at.hzb_active && any_ordinary_hzb_eligible &&
+                                  at.hzb->primed &&
+                                  at.hzb->buffers.at(at.hzb->last).buffer != nullptr;
+        at.ordinary_hzb_pass2 = use_prev_hzb;
         for (std::uint32_t step = 0; step < at.cull.size(); ++step) {
-            at.cull.at(step) = uniforms_.add(CullUniforms{
-                .counts = {draws, runs, at.cull_passes, step},
-                .offsets = {lod_entry_count, total_args, 0U, lod_view.orthogonal ? 1U : 0U},
-                .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1], lod_view.camera_pos[2],
-                           lod_view.lod_scale}});
+            CullUniforms u{.counts = {draws, runs, at.cull_passes, step},
+                           .offsets = {lod_entry_count, total_args, at.camera_runs,
+                                       lod_view.orthogonal ? 1U : 0U},
+                           .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1],
+                                      lod_view.camera_pos[2], lod_view.lod_scale}};
+            if (use_prev_hzb) {
+                u.hzb_vp = at.hzb->prev_jittered_vp;
+                u.hzb_dims = {at.hzb->width, at.hzb->height, at.hzb->levels, 1U};
+                u.hzb_offsets = at.hzb->offsets;
+            }
+            at.cull.at(step) = uniforms_.add(u);
+        }
+        if (use_prev_hzb) {
+            for (std::uint32_t k = 0; k < at.cull_pass2.size(); ++k) {
+                const CullUniforms u{
+                    .counts = {draws, runs, at.cull_passes, k + 2U},
+                    .offsets = {lod_entry_count, total_args, at.camera_runs,
+                                lod_view.orthogonal ? 1U : 0U},
+                    .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1],
+                               lod_view.camera_pos[2], lod_view.lod_scale},
+                    .hzb_vp = drawn_view_projection,
+                    .hzb_dims = {at.hzb->width, at.hzb->height, at.hzb->levels, 2U},
+                    .hzb_offsets = at.hzb->offsets};
+                at.cull_pass2.at(k) = uniforms_.add(u);
+            }
         }
         return grew;
     }
@@ -10361,19 +10428,67 @@ private:
         }
     }
 
+    void prepare_hzb(MeshUniforms& at, bool any_cluster_hzb_eligible,
+                     bool any_ordinary_hzb_eligible) {
+        at.hzb = nullptr;
+        at.hzb_active = false;
+        at.ordinary_hzb_pass2 = false;
+        at.any_cluster_hzb_pass2 = false;
+        at.any_hzb_pass2 = false;
+        at.hzb_levels = 0;
+        if (!cluster_jobs_.empty()) {
+            ensure_compute_pipeline(cluster_cull_pipeline_, cluster_cull_pipeline_failed_,
+                                    cluster_cull_async_, joined(shaders::kClusterCullComputeWgsl),
+                                    pipeline_layouts_.at(kClusterCullLayout), "cluster cull");
+        }
+        const bool target_alive =
+            frame_.target == TextureId::None || textures_.contains(frame_.target);
+        const bool any_hzb_eligible = any_cluster_hzb_eligible || any_ordinary_hzb_eligible;
+        const bool capture = frame_.scene && frame_.scene->capture;
+        const bool hzb_disallowed = !frame_.scene || capture ||
+                                    frame_.scene->path_trace.has_value() ||
+                                    scene_uses_ray_tracing(*frame_.scene) ||
+                                    uses_sdfgi(*frame_.scene) || !target_alive || !any_hzb_eligible;
+        HzbHistory* hzb = nullptr;
+        if (!capture) {
+            if (hzb_disallowed) {
+                forget_hzb_history(frame_.target);
+            } else {
+                ensure_compute_pipeline(hzb_pipeline_, hzb_pipeline_failed_, hzb_async_,
+                                        joined(shaders::kHzbComputeWgsl),
+                                        pipeline_layouts_.at(kHzbLayout), "hzb pyramid");
+                if (hzb_pipeline_ != nullptr &&
+                    (any_ordinary_hzb_eligible || cluster_cull_pipeline_ != nullptr)) {
+                    hzb = prepare_hzb_history(frame_.target, scene_width_, scene_height_);
+                    if (hzb != nullptr && hzb->primed &&
+                        hzb->origin_revision != frame_.scene->hzb_origin_revision) {
+                        hzb->primed = false;
+                    }
+                }
+            }
+        }
+        const bool hzb_active = hzb != nullptr && hzb_pipeline_ != nullptr;
+        at.hzb = hzb;
+        at.hzb_active = hzb_active;
+        if (hzb_active) {
+            at.hzb_levels = hzb->levels;
+            for (std::uint32_t level = 0; level < hzb->levels; ++level) {
+                const detail::HzbUniforms u =
+                    level == 0U ? detail::make_hzb_copy_uniforms(hzb->width, hzb->height)
+                                : detail::make_hzb_reduce_uniforms(hzb->width, hzb->height,
+                                                                   hzb->offsets, level);
+                at.hzb_uniforms.at(level) = uniforms_.add(u);
+            }
+        }
+    }
+
     void prepare_cluster_cull(MeshUniforms& at, const Mat4& curr_vp) {
         cluster_cull_ready_ = false;
         cluster_cull_error_.reset();
         at.cluster_cull.clear();
         at.cluster_cull_pass2.clear();
-        at.hzb = nullptr;
-        at.hzb_active = false;
-        at.any_hzb_pass2 = false;
-        at.hzb_levels = 0;
+        at.any_cluster_hzb_pass2 = false;
         if (cluster_jobs_.empty()) {
-            if (!frame_.scene || !frame_.scene->capture) {
-                forget_hzb_history(frame_.target);
-            }
             return;
         }
         const std::uint64_t scratch_bytes =
@@ -10412,48 +10527,17 @@ private:
                                              "allocating WebGPU cluster culling buffers failed");
             return;
         }
-        ensure_compute_pipeline(cluster_cull_pipeline_, cluster_cull_pipeline_failed_,
-                                cluster_cull_async_, joined(shaders::kClusterCullComputeWgsl),
-                                pipeline_layouts_.at(kClusterCullLayout), "cluster cull");
-        const bool target_alive =
-            frame_.target == TextureId::None || textures_.contains(frame_.target);
-        const bool any_hzb_eligible = std::ranges::any_of(
-            cluster_jobs_, [](const ClusterCullJob& job) { return job.hzb_eligible; });
-        const bool capture = frame_.scene && frame_.scene->capture;
-        const bool hzb_disallowed = !frame_.scene || capture ||
-                                    frame_.scene->path_trace.has_value() ||
-                                    scene_uses_ray_tracing(*frame_.scene) ||
-                                    uses_sdfgi(*frame_.scene) || !target_alive || !any_hzb_eligible;
-        HzbHistory* hzb = nullptr;
-        if (!capture) {
-            if (hzb_disallowed) {
-                forget_hzb_history(frame_.target);
-            } else {
-                ensure_compute_pipeline(hzb_pipeline_, hzb_pipeline_failed_, hzb_async_,
-                                        joined(shaders::kHzbComputeWgsl),
-                                        pipeline_layouts_.at(kHzbLayout), "hzb pyramid");
-                if (cluster_cull_pipeline_ != nullptr && hzb_pipeline_ != nullptr) {
-                    hzb = prepare_hzb_history(frame_.target, scene_width_, scene_height_);
-                    if (hzb != nullptr && hzb->primed &&
-                        hzb->origin_revision != frame_.scene->hzb_origin_revision) {
-                        hzb->primed = false;
-                    }
-                }
-            }
-        }
-        const bool hzb_active =
-            hzb != nullptr && cluster_cull_pipeline_ != nullptr && hzb_pipeline_ != nullptr;
+        HzbHistory* hzb = at.hzb;
+        const bool hzb_active = at.hzb_active && cluster_cull_pipeline_ != nullptr;
         const bool use_prev_hzb =
             hzb_active && hzb->primed && hzb->buffers.at(hzb->last).buffer != nullptr;
-        at.hzb = hzb;
-        at.hzb_active = hzb_active;
         at.cluster_cull.reserve(cluster_jobs_.size());
         at.cluster_cull_pass2.reserve(cluster_jobs_.size());
         for (ClusterCullJob& job : cluster_jobs_) {
             const bool job_hzb = use_prev_hzb && job.hzb_eligible;
             job.hzb_pass2_ran = job_hzb;
             if (job_hzb) {
-                at.any_hzb_pass2 = true;
+                at.any_cluster_hzb_pass2 = true;
             }
             std::array<std::uint32_t, 4> offsets{};
             for (std::uint32_t phase = 0; phase < 4; ++phase) {
@@ -10481,16 +10565,6 @@ private:
                 }
             }
             at.cluster_cull_pass2.push_back(pass2_offsets);
-        }
-        if (hzb_active) {
-            at.hzb_levels = hzb->levels;
-            for (std::uint32_t level = 0; level < hzb->levels; ++level) {
-                const detail::HzbUniforms u =
-                    level == 0U ? detail::make_hzb_copy_uniforms(hzb->width, hzb->height)
-                                : detail::make_hzb_reduce_uniforms(hzb->width, hzb->height,
-                                                                   hzb->offsets, level);
-                at.hzb_uniforms.at(level) = uniforms_.add(u);
-            }
         }
         cluster_cull_ready_ = true;
     }
@@ -10689,7 +10763,10 @@ private:
         }
     }
 
-    void encode_cull(WGPUCommandEncoder encoder, const MeshUniforms& at) {
+    Result<void> encode_cull(WGPUCommandEncoder encoder, const MeshUniforms& at) {
+        if (at.runs.empty()) {
+            return {};
+        }
         if (cull_pipeline_ == nullptr) {
             WGPUComputePipelineDescriptor info = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
             info.layout = pipeline_layouts_.at(kCullLayout);
@@ -10698,8 +10775,9 @@ private:
             cull_pipeline_ = wgpuDeviceCreateComputePipeline(device_, &info);
         }
         if (cull_pipeline_ == nullptr || scene_cull_records_.buffer == nullptr ||
-            cull_frame_data_.buffer == nullptr || cull_outputs_.buffer == nullptr) {
-            return;
+            cull_frame_data_.buffer == nullptr || scene_instances_.buffer == nullptr ||
+            cull_uniforms_group_ == nullptr || cull_outputs_.buffer == nullptr) {
+            return make_error(ErrorCode::PlatformFailure, "preparing WebGPU mesh culling failed");
         }
         const std::uint32_t draws = at.cull_draws;
         const auto runs = static_cast<std::uint32_t>(at.runs.size());
@@ -10707,15 +10785,42 @@ private:
         const std::array<std::uint32_t, 2> groups_y{at.cull_passes, 1U};
         if (groups_x[0] > kCullMaxGroups || groups_x[1] > kCullMaxGroups ||
             groups_y[0] > kCullMaxGroups) {
-            return;
+            return make_error(ErrorCode::InvalidArgument,
+                              "mesh culling dispatch exceeds GPU limits");
         }
+        const bool use_prev_hzb = at.ordinary_hzb_pass2 && at.hzb != nullptr &&
+                                  at.hzb->buffers.at(at.hzb->last).buffer != nullptr;
+        const WGPUBuffer inactive = cluster_jobs_.empty() ? mesh_batches_.front().indices
+                                                          : cluster_jobs_.front().groups_buf;
+        const WGPUBuffer hzb_buf =
+            use_prev_hzb ? at.hzb->buffers.at(at.hzb->last).buffer : inactive;
+        if (!detail::valid_cull_pyramid_binding(hzb_buf, scene_cull_records_.buffer,
+                                                cull_frame_data_.buffer, scene_instances_.buffer,
+                                                cull_outputs_.buffer)) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "invalid WebGPU mesh culling depth pyramid binding");
+        }
+        const std::uint64_t hzb_size =
+            use_prev_hzb ? at.hzb->buffers.at(at.hzb->last).capacity : sizeof(float);
         const std::array input_entries{
             buffer_entry(0, scene_cull_records_.buffer, scene_cull_records_.capacity),
-            buffer_entry(1, cull_frame_data_.buffer, cull_frame_data_.capacity)};
+            buffer_entry(1, cull_frame_data_.buffer, cull_frame_data_.capacity),
+            buffer_entry(2, scene_instances_.buffer, scene_instances_.capacity),
+            buffer_entry(3, hzb_buf, hzb_size)};
         WGPUBindGroup inputs = bind_group(cull_inputs_layout_, input_entries);
         const std::array output_entries{
             buffer_entry(0, cull_outputs_.buffer, cull_outputs_.capacity)};
         WGPUBindGroup output = bind_group(skin_output_layout_, output_entries);
+        if (inputs == nullptr || output == nullptr) {
+            if (inputs != nullptr) {
+                wgpuBindGroupRelease(inputs);
+            }
+            if (output != nullptr) {
+                wgpuBindGroupRelease(output);
+            }
+            return make_error(ErrorCode::PlatformFailure,
+                              "binding WebGPU mesh culling buffers failed");
+        }
         WGPUComputePassEncoder compute = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
         wgpuComputePassEncoderSetPipeline(compute, cull_pipeline_);
         wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
@@ -10728,6 +10833,50 @@ private:
                                                &at.cull.at(step));
             wgpuComputePassEncoderDispatchWorkgroups(compute, groups_x.at(step), groups_y.at(step),
                                                      1);
+        }
+        wgpuComputePassEncoderEnd(compute);
+        wgpuComputePassEncoderRelease(compute);
+        wgpuBindGroupRelease(inputs);
+        wgpuBindGroupRelease(output);
+        return {};
+    }
+
+    void encode_mesh_cull_pass2(WGPUCommandEncoder encoder, const MeshUniforms& at,
+                                const HzbHistory& hzb) {
+        if (!at.ordinary_hzb_pass2 || cull_pipeline_ == nullptr ||
+            scene_cull_records_.buffer == nullptr || cull_frame_data_.buffer == nullptr ||
+            scene_instances_.buffer == nullptr || cull_outputs_.buffer == nullptr) {
+            return;
+        }
+        const StorageBuffer& curr = hzb.buffers.at(1 - hzb.last);
+        if (curr.buffer == nullptr) {
+            return;
+        }
+        const std::array<std::uint32_t, 2> groups_x{cull_groups(at.cull_draws),
+                                                    cull_groups(at.camera_runs)};
+        if (groups_x[0] > kCullMaxGroups || groups_x[1] > kCullMaxGroups) {
+            return;
+        }
+        const std::array input_entries{
+            buffer_entry(0, scene_cull_records_.buffer, scene_cull_records_.capacity),
+            buffer_entry(1, cull_frame_data_.buffer, cull_frame_data_.capacity),
+            buffer_entry(2, scene_instances_.buffer, scene_instances_.capacity),
+            buffer_entry(3, curr.buffer, curr.capacity)};
+        WGPUBindGroup inputs = bind_group(cull_inputs_layout_, input_entries);
+        const std::array output_entries{
+            buffer_entry(0, cull_outputs_.buffer, cull_outputs_.capacity)};
+        WGPUBindGroup output = bind_group(skin_output_layout_, output_entries);
+        WGPUComputePassEncoder compute = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
+        wgpuComputePassEncoderSetPipeline(compute, cull_pipeline_);
+        wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
+        wgpuComputePassEncoderSetBindGroup(compute, 1, output, 0, nullptr);
+        for (std::size_t k = 0; k < at.cull_pass2.size(); ++k) {
+            if (groups_x.at(k) == 0U) {
+                continue;
+            }
+            wgpuComputePassEncoderSetBindGroup(compute, 2, cull_uniforms_group_, 1,
+                                               &at.cull_pass2.at(k));
+            wgpuComputePassEncoderDispatchWorkgroups(compute, groups_x.at(k), 1, 1);
         }
         wgpuComputePassEncoderEnd(compute);
         wgpuComputePassEncoderRelease(compute);

@@ -4543,15 +4543,22 @@ public:
         if (!desc.render_target) {
             return not_a_render_target(texture);
         }
+        const auto read_error = [this](std::string_view operation) {
+            Error error = sdl_error(operation);
+            if (backend_ == Backend::D3D12) {
+                error.message += detail::d3d12_removal_reason(native_device());
+            }
+            return error;
+        };
         const std::size_t size = std::size_t{desc.width} * desc.height * 4;
         const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
                                       static_cast<std::uint32_t>(size));
         if (transfer.get() == nullptr) {
-            return sdl_error("making room to read the texture failed");
+            return read_error("creating the texture readback buffer failed");
         }
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {
-            return sdl_error("reading the texture failed");
+            return read_error("starting the texture readback failed");
         }
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
         const SDL_GPUTextureRegion region = whole(it->second.gpu, desc);
@@ -4561,17 +4568,17 @@ public:
         SDL_EndGPUCopyPass(copy);
         SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
         if (fence == nullptr) {
-            return sdl_error("reading the texture failed");
+            return read_error("submitting the texture readback failed");
         }
         const bool finished = SDL_WaitForGPUFences(device_, true, &fence, 1);
         SDL_ReleaseGPUFence(device_, fence);
         if (!finished) {
-            return sdl_error("waiting for the GPU failed");
+            return read_error("waiting for the texture readback fence failed");
         }
         const auto* mapped = static_cast<const std::uint8_t*>(
             SDL_MapGPUTransferBuffer(device_, transfer.get(), false));
         if (mapped == nullptr) {
-            return sdl_error("reading the texture failed");
+            return read_error("mapping the texture readback buffer failed");
         }
         Image image{.width = desc.width, .height = desc.height, .pixels = {}};
         image.pixels.assign(mapped, mapped + size);
@@ -7306,13 +7313,25 @@ private:
         return {};
     }
 
+    struct MeshCullPass2State {
+        std::uint32_t draws = 0;
+        std::uint32_t run_count = 0;
+        std::uint32_t pass_count = 1;
+        std::uint32_t lod_entry_count = 0;
+        std::uint32_t total_args = 0;
+        std::uint32_t camera_run_count = 0;
+        bool orthogonal = false;
+        std::array<float, 3> camera_pos{};
+        float lod_scale = 0.0F;
+        bool ran = false;
+    };
+
     void run_cluster_cull_pass2(SDL_GPUCommandBuffer* commands, HzbHistory& hzb,
-                                SDL_GPUTexture* depth_texture, const Mat4& curr_vp) {
+                                const Mat4& curr_vp) {
         if (cluster_cull_pipeline_ == nullptr || !cluster_cull_ready_) {
             return;
         }
         SDL_GPUBuffer* curr_buf = hzb.buffers.at(1 - hzb.last);
-        build_hzb(commands, depth_texture, curr_buf, hzb.width, hzb.height, true);
         for (const ClusterCullJob& job : cluster_jobs_) {
             if (!job.hzb_pass2_ran) {
                 continue;
@@ -7380,6 +7399,60 @@ private:
         SDL_EndGPUCopyPass(copy);
     }
 
+    void run_mesh_cull_pass2(SDL_GPUCommandBuffer* commands, HzbHistory& hzb, const Mat4& curr_vp,
+                             const MeshCullPass2State& state) {
+        if (cull_pipeline_ == nullptr || !state.ran) {
+            return;
+        }
+        SDL_GPUBuffer* curr_buf = hzb.buffers.at(1 - hzb.last);
+        if (curr_buf == nullptr) {
+            return;
+        }
+        const std::array cull_inputs{scene_cull_records_.buffer, cull_frame_data_.buffer,
+                                     scene_instances_.buffer, curr_buf};
+        const CullUniforms uniforms{.counts = {state.draws, state.run_count, state.pass_count, 2U},
+                                    .offsets = {state.lod_entry_count, state.total_args,
+                                                state.camera_run_count, state.orthogonal ? 1U : 0U},
+                                    .camera = {state.camera_pos[0], state.camera_pos[1],
+                                               state.camera_pos[2], state.lod_scale},
+                                    .hzb_vp = curr_vp,
+                                    .hzb_dims = {hzb.width, hzb.height, hzb.levels, 2U},
+                                    .hzb_offsets = hzb.offsets};
+        for (std::uint32_t step = 2U; step < 4U; ++step) {
+            const std::uint32_t groups_x =
+                step == 2U ? cull_groups(state.draws) : cull_groups(state.camera_run_count);
+            if (groups_x == 0U) {
+                continue;
+            }
+            SDL_GPUStorageBufferReadWriteBinding output{};
+            output.buffer = cull_outputs_.buffer;
+            output.cycle = false;
+            SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(commands, nullptr, 0, &output, 1);
+            SDL_BindGPUComputePipeline(pass, cull_pipeline_);
+            SDL_BindGPUComputeStorageBuffers(pass, 0, cull_inputs.data(),
+                                             static_cast<std::uint32_t>(cull_inputs.size()));
+            CullUniforms step_uniforms = uniforms;
+            step_uniforms.counts[3] = step;
+            SDL_PushGPUComputeUniformData(commands, 0, &step_uniforms,
+                                          static_cast<std::uint32_t>(sizeof(step_uniforms)));
+            SDL_DispatchGPUCompute(pass, groups_x, 1, 1);
+            SDL_EndGPUComputePass(pass);
+        }
+    }
+
+    void run_hzb_pass2(SDL_GPUCommandBuffer* commands, HzbHistory& hzb,
+                       SDL_GPUTexture* depth_texture, const Mat4& curr_vp, bool cluster_pass2_ran,
+                       bool ordinary_pass2_ran, const MeshCullPass2State& ordinary_state) {
+        SDL_GPUBuffer* curr_buf = hzb.buffers.at(1 - hzb.last);
+        build_hzb(commands, depth_texture, curr_buf, hzb.width, hzb.height, true);
+        if (cluster_pass2_ran) {
+            run_cluster_cull_pass2(commands, hzb, curr_vp);
+        }
+        if (ordinary_pass2_ran) {
+            run_mesh_cull_pass2(commands, hzb, curr_vp, ordinary_state);
+        }
+    }
+
     void commit_hzb(SDL_GPUCommandBuffer* commands, HzbHistory& hzb, SDL_GPUTexture* depth_texture,
                     const Mat4& curr_vp, std::uint64_t origin_revision, bool cycle_first) {
         SDL_GPUBuffer* curr_buf = hzb.buffers.at(1 - hzb.last);
@@ -7393,9 +7466,17 @@ private:
     Result<void> cull_meshes(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
                              const Mat4& view_projection, const ShadowPlan* plan,
                              std::span<const std::size_t> order, std::span<CullRun> runs,
-                             std::uint32_t& total_args_out,
+                             std::uint32_t camera_run_count, HzbHistory* hzb,
+                             bool any_ordinary_hzb_eligible, std::uint32_t& total_args_out,
+                             MeshCullPass2State& pass2_out,
                              std::span<const MeshPassOverrideInstance> override_instances = {}) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (std::exchange(detail::reject_next_mesh_cull, false)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected mesh culling setup");
+        }
+#endif
         total_args_out = 0;
+        pass2_out = {};
         const std::uint64_t total_draws = mesh_draws_.size() + override_instances.size();
         const std::uint64_t raw_passes =
             std::uint64_t{1} + (plan != nullptr ? plan->passes.size() : std::size_t{0});
@@ -7457,6 +7538,10 @@ private:
                 push_cull_lod_entry(lod_entry_words, batch.range, 0.0F);
                 ++lod_entry_count;
             }
+            if (hzb != nullptr &&
+                detail::ordinary_hzb_eligible(scene, draw, batch.cluster_job != kNoClusterJob)) {
+                meta[1] |= kCullDrawHzbEligibleBit;
+            }
             draw_lod_meta.push_back(meta);
             if (batch.persistent_slot != kNoSlot && batch.persistent_slot < high_water) {
                 active_slots.push_back(batch.persistent_slot);
@@ -7473,7 +7558,9 @@ private:
         for (const MeshPassOverrideInstance& extra : override_instances) {
             const MeshDraw& draw = mesh_draws_[extra.source_index];
             const MeshBatch& batch = mesh_batches_[extra.source_index];
-            draw_lod_meta.push_back(draw_lod_meta[extra.source_index]);
+            std::array<std::uint32_t, 2> extra_meta = draw_lod_meta[extra.source_index];
+            extra_meta[1] &= ~kCullDrawHzbEligibleBit;
+            draw_lod_meta.push_back(extra_meta);
             const auto scratch_slot =
                 high_water + static_cast<std::uint32_t>(scratch_instances.size());
             active_slots.push_back(scratch_slot);
@@ -7490,7 +7577,7 @@ private:
                                                           ? draw_lod_meta[order[run.first]]
                                                           : std::array<std::uint32_t, 2>{0U, 1U};
             run.lod_offset = meta[0];
-            run.lod_count = meta[1];
+            run.lod_count = meta[1] & kCullDrawLodMask;
             run.arg_offset = static_cast<std::uint32_t>(total_args_64);
             run.list_offset = static_cast<std::uint32_t>(total_list_slots_64);
             total_args_64 += run.lod_count;
@@ -7537,7 +7624,7 @@ private:
         if (cull_pipeline_ == nullptr) {
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
-            info.num_readonly_storage_buffers = 2;
+            info.num_readonly_storage_buffers = 4;
             info.num_readwrite_storage_buffers = 1;
             info.num_uniform_buffers = 1;
             info.threadcount_x = kCullThreads;
@@ -7558,7 +7645,8 @@ private:
         const auto rec_needed = static_cast<std::uint32_t>(record_words * sizeof(std::uint32_t));
         bool inst_full = false;
         if (auto room = reserve_persistent_storage(scene_instances_, inst_needed,
-                                                   SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+                                                   SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ |
+                                                       SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
                                                    high_water > 0U, inst_full);
             !room) {
             return room;
@@ -7657,6 +7745,29 @@ private:
             !room) {
             return room;
         }
+        const bool use_prev_hzb = hzb != nullptr && hzb->primed && any_ordinary_hzb_eligible &&
+                                  hzb->buffers[hzb->last] != nullptr;
+        if (use_prev_hzb) {
+            pass2_out = {.draws = draws,
+                         .run_count = run_count,
+                         .pass_count = pass_count,
+                         .lod_entry_count = lod_entry_count,
+                         .total_args = total_args,
+                         .camera_run_count = camera_run_count,
+                         .orthogonal = lod_view.orthogonal,
+                         .camera_pos = lod_view.camera_pos,
+                         .lod_scale = lod_view.lod_scale,
+                         .ran = true};
+        }
+        SDL_GPUBuffer* const inactive = cluster_jobs_.empty() ? mesh_batches_.front().indices
+                                                              : cluster_jobs_.front().groups_buf;
+        SDL_GPUBuffer* const hzb_binding = use_prev_hzb ? hzb->buffers.at(hzb->last) : inactive;
+        if (!detail::valid_cull_pyramid_binding(hzb_binding, scene_cull_records_.buffer,
+                                                cull_frame_data_.buffer, scene_instances_.buffer,
+                                                cull_outputs_.buffer)) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "invalid mesh culling depth pyramid binding");
+        }
         frame_read_scene_buffers_ = true;
         for (std::uint32_t step = 0; step < 2; ++step) {
             const std::uint32_t groups_x = step == 0 ? cull_groups(draws) : cull_groups(run_count);
@@ -7669,14 +7780,20 @@ private:
             output.cycle = step == 0;
             SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(commands, nullptr, 0, &output, 1);
             SDL_BindGPUComputePipeline(pass, cull_pipeline_);
-            const std::array cull_inputs{scene_cull_records_.buffer, cull_frame_data_.buffer};
+            const std::array cull_inputs{scene_cull_records_.buffer, cull_frame_data_.buffer,
+                                         scene_instances_.buffer, hzb_binding};
             SDL_BindGPUComputeStorageBuffers(pass, 0, cull_inputs.data(),
                                              static_cast<std::uint32_t>(cull_inputs.size()));
-            const CullUniforms uniforms{
-                .counts = {draws, run_count, pass_count, step},
-                .offsets = {lod_entry_count, total_args, 0U, lod_view.orthogonal ? 1U : 0U},
-                .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1], lod_view.camera_pos[2],
-                           lod_view.lod_scale}};
+            CullUniforms uniforms{.counts = {draws, run_count, pass_count, step},
+                                  .offsets = {lod_entry_count, total_args, camera_run_count,
+                                              lod_view.orthogonal ? 1U : 0U},
+                                  .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1],
+                                             lod_view.camera_pos[2], lod_view.lod_scale}};
+            if (use_prev_hzb) {
+                uniforms.hzb_vp = hzb->prev_jittered_vp;
+                uniforms.hzb_dims = {hzb->width, hzb->height, hzb->levels, 1U};
+                uniforms.hzb_offsets = hzb->offsets;
+            }
             SDL_PushGPUComputeUniformData(commands, 0, &uniforms,
                                           static_cast<std::uint32_t>(sizeof(uniforms)));
             SDL_DispatchGPUCompute(pass, groups_x, groups_y, 1);
@@ -7799,8 +7916,17 @@ private:
                            find_sdfgi_frames(frame_.target) != nullptr;
         const bool target_alive =
             frame_.target == TextureId::None || textures_.contains(frame_.target);
-        const bool any_hzb_eligible = std::ranges::any_of(
+        const bool any_cluster_hzb_eligible = std::ranges::any_of(
             cluster_jobs_, [](const ClusterCullJob& job) { return job.hzb_eligible; });
+        bool any_ordinary_hzb_eligible = false;
+        for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+            if (detail::ordinary_hzb_eligible(scene, mesh_draws_[i],
+                                              mesh_batches_[i].cluster_job != kNoClusterJob)) {
+                any_ordinary_hzb_eligible = true;
+                break;
+            }
+        }
+        const bool any_hzb_eligible = any_cluster_hzb_eligible || any_ordinary_hzb_eligible;
         HzbHistory* hzb = nullptr;
         if (!scene.capture) {
             if (plan == nullptr || path_traced_ || traced || sdfgi || uses_sdfgi(scene) ||
@@ -7829,6 +7955,7 @@ private:
         std::uint32_t pass_count = 1;
         std::uint32_t total_args = 0;
         bool cull_ready = false;
+        MeshCullPass2State ordinary_cull_pass2;
         active_mesh_passes_.plans.clear();
         active_mesh_passes_.runs.clear();
         active_mesh_passes_.cull_ready = false;
@@ -8098,18 +8225,14 @@ private:
                                         .count = static_cast<std::uint32_t>(pass_runs.size())};
                 }
                 if (!all_runs.empty()) {
-                    if (auto made = cull_meshes(commands, scene, view_projection, plan, order,
-                                                all_runs, total_args, override_instances);
+                    if (auto made =
+                            cull_meshes(commands, scene, view_projection, plan, order, all_runs,
+                                        camera_run_count, hzb, any_ordinary_hzb_eligible,
+                                        total_args, ordinary_cull_pass2, override_instances);
                         !made) {
-                        log::error("drawing the frame's meshes failed",
-                                   {{"error", made.error().message}});
-                        all_runs.clear();
-                        camera_run_count = 0;
-                        active_mesh_passes_.plans.clear();
-                        total_args = 0;
-                    } else {
-                        cull_ready = true;
+                        return made;
                     }
+                    cull_ready = true;
                 }
             }
             if (auto culled = run_cluster_cull(commands, hzb); !culled) {
@@ -8127,10 +8250,16 @@ private:
         if (radiance_draws_) {
             draw_radiance(commands, scene);
         }
-        const bool any_pass2_ran =
+        const bool cluster_pass2_ran =
             hzb != nullptr && std::ranges::any_of(cluster_jobs_, [](const ClusterCullJob& job) {
                 return job.hzb_pass2_ran;
             });
+        const bool ordinary_pass2_ran = hzb != nullptr && ordinary_cull_pass2.ran;
+        const bool any_pass2_ran = cluster_pass2_ran || ordinary_pass2_ran;
+        const bool hzb_can_commit =
+            hzb != nullptr && hzb_pipeline_ != nullptr &&
+            ((cluster_cull_pipeline_ != nullptr && any_cluster_hzb_eligible) ||
+             (cull_ready && cull_pipeline_ != nullptr && any_ordinary_hzb_eligible));
         bool hzb_committed = false;
         const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
         if (clustered) {
@@ -8314,9 +8443,10 @@ private:
                 SDL_BeginGPURenderPass(commands, targets.data(), motion ? 2 : 1, &prepass_depth);
             draw_batches(pass, Draws::Prepass);
             SDL_EndGPURenderPass(pass);
-            if (hzb != nullptr && cluster_cull_pipeline_ != nullptr && !hzb_committed) {
+            if (hzb_can_commit && !hzb_committed) {
                 if (any_pass2_ran) {
-                    run_cluster_cull_pass2(commands, *hzb, prepass_.depth, camera.view_projection);
+                    run_hzb_pass2(commands, *hzb, prepass_.depth, camera.view_projection,
+                                  cluster_pass2_ran, ordinary_pass2_ran, ordinary_cull_pass2);
                     const SDL_GPUDepthStencilTargetInfo replay_depth =
                         shadow_target(prepass_.depth);
                     SDL_GPURenderPass* replay = SDL_BeginGPURenderPass(
@@ -8389,8 +8519,7 @@ private:
         const bool effects = uses_effects(scene);
         const auto draw_color = [&](bool with_effects) {
             const bool effect = with_effects && effects;
-            const bool need_hzb_split = !has_prepass && hzb != nullptr &&
-                                        cluster_cull_pipeline_ != nullptr && !hzb_committed;
+            const bool need_hzb_split = !has_prepass && hzb_can_commit && !hzb_committed;
             SDL_GPUColorTargetInfo color{};
             color.texture = world_texture(scene);
             color.clear_color = world_clear(scene);
@@ -8430,7 +8559,8 @@ private:
                 bind_storage(pass1);
                 draw_batches(pass1, Draws::Opaque);
                 SDL_EndGPURenderPass(pass1);
-                run_cluster_cull_pass2(commands, *hzb, depth_, camera.view_projection);
+                run_hzb_pass2(commands, *hzb, depth_, camera.view_projection, cluster_pass2_ran,
+                              ordinary_pass2_ran, ordinary_cull_pass2);
             }
             SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &color, 1, &depth);
             const auto draw_sky_pass = [&](SDL_GPURenderPass* to) {

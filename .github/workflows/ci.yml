@@ -133,7 +133,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--source-file=*test_mesh_cull.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          build/ci/tests/slash_tests.exe "--test-case=every shader compiles with Windows' HLSL compiler" '--no-intro=true'
+          build/ci/tests/slash_tests.exe "--test-case=every shader compiles with Windows' HLSL compiler,Ordinary HZB bypasses Alpha*" '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test
@@ -141,10 +141,15 @@ jobs:
           SLASH_SKIP_GL_TESTS: ${{ runner.os == 'macOS' && '1' || '' }}
         run: ctest --preset ci --parallel ${{ matrix.jobs }}
 
-      - name: Show the slowest unit test cases
+      - name: Show slow tests and failed assertions
         if: always()
         shell: bash
-        run: cat build/ci/tests/unit_*-times.txt 2>/dev/null | sort -rn | head -n 40 || true
+        run: |
+          cat build/ci/tests/unit_*-times.txt 2>/dev/null | sort -rn | head -n 40 || true
+          log=build/ci/Testing/Temporary/LastTest.log
+          if [[ -s build/ci/Testing/Temporary/LastTestsFailed.log && -f "$log" ]]; then
+            grep -a -E -B 5 -A 10 '(: (FATAL )?ERROR:|[[:digit:]]+ - .*\(Failed\)|exited with [1-9]|[Dd]evice (lost|removed))' "$log" | cut -c 1-240 | tail -n 70 || true
+          fi
 
       - name: Upload the engine reference
         if: runner.os == 'Linux' && github.event_name == 'push'

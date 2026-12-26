@@ -37,6 +37,7 @@ if(EMSCRIPTEN)
         slash::texture_encoder slash::net doctest::doctest SDL3::SDL3-static)
     target_compile_definitions(slash_web_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
         SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_property(SOURCE test_mesh_cull.cpp APPEND PROPERTY COMPILE_DEFINITIONS SLASH_RENDER_TEST_HOOKS=1)
     slash_target_warnings(slash_web_tests)
     target_link_options(slash_web_tests PRIVATE
         "SHELL:-s MODULARIZE=1"

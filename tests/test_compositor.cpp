@@ -585,6 +585,8 @@ public:
     bool saw_path_trace = false;
     bool saw_fsr2 = false;
     bool saw_frame_generation = false;
+    bool saw_taa = false;
+    bool saw_motion_blur = false;
 
     [[nodiscard]] render::Backend backend() const override { return inner_->backend(); }
     [[nodiscard]] bool supports(render::TextureFormat format) const override {
@@ -647,6 +649,8 @@ public:
             saw_path_trace = saw_path_trace || frame.scene->path_trace.has_value();
             saw_fsr2 = saw_fsr2 || frame.scene->fsr2.has_value();
             saw_frame_generation = saw_frame_generation || frame.scene->frame_generation;
+            saw_taa = saw_taa || frame.scene->use_taa;
+            saw_motion_blur = saw_motion_blur || frame.scene->post.motion_blur > 0.0F;
         }
         return inner_->begin_frame(frame);
     }
@@ -739,15 +743,20 @@ TEST_CASE("a pipeline file's passes are off before the renderer gathers what the
     PreviousDevice off;
     draw_twice(off);
     CHECK(off.draws > 0);
-    CHECK(off.moved == 0);
+    CHECK_FALSE(off.saw_taa);
+    CHECK_FALSE(off.saw_motion_blur);
+    CHECK(off.moved > 0);
     lens.compositor = "";
     PreviousDevice on;
     draw_twice(on);
+    CHECK(on.saw_taa);
     CHECK(on.moved > 0);
     scene.world.ecs().emplace<world::CameraLens>(camera).motion_blur = 0.5F;
     lens.compositor = "off.pipeline.json";
     PreviousDevice blurred;
     draw_twice(blurred);
+    CHECK_FALSE(blurred.saw_taa);
+    CHECK(blurred.saw_motion_blur);
     CHECK(blurred.moved > 0);
 }
 
@@ -1055,7 +1064,9 @@ TEST_CASE("prepare and CanvasRenderer skip shadows, sky, probes, ray_tracing, mo
         recorder.destroy_texture(target.value());
     }
     CHECK(recorder.draws > 0);
-    CHECK(recorder.moved == 0);
+    CHECK_FALSE(recorder.saw_taa);
+    CHECK_FALSE(recorder.saw_motion_blur);
+    CHECK(recorder.moved > 0);
     CHECK_FALSE(recorder.saw_path_trace);
     CHECK(canvas_renderer.scaled().upscaler.empty());
 }
