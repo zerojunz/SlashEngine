@@ -4,7 +4,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace slash::render {
 
@@ -24,10 +26,30 @@ enum class EffectCallback : std::uint8_t {
 };
 inline constexpr std::size_t kEffectCallbacks = 7;
 
+enum class DepthCompare : std::uint8_t {
+    Never,
+    Less,
+    LessEqual,
+    Equal,
+    GreaterEqual,
+    Greater,
+    NotEqual,
+    Always
+};
+
+[[nodiscard]] std::string_view depth_compare_name(DepthCompare compare);
+[[nodiscard]] std::optional<DepthCompare> parse_depth_compare(std::string_view name);
+
+enum class MeshPassQueue : std::uint8_t { Opaque, Transparent, All };
+
+[[nodiscard]] std::string_view mesh_pass_queue_name(MeshPassQueue queue);
+[[nodiscard]] std::optional<MeshPassQueue> parse_mesh_pass_queue(std::string_view name);
+
 inline constexpr std::uint32_t kCompositorTextures = 4;
 inline constexpr std::size_t kMaxCompositorEffects = 16;
 inline constexpr std::size_t kMaxCompositorTextures = 16;
 inline constexpr std::size_t kMaxCompositorOutputs = 4;
+inline constexpr std::uint32_t kMaxMeshPasses = 16;
 inline constexpr std::int32_t kCompositorOutputNone = -2;
 inline constexpr std::int32_t kCompositorOutputScreen = -1;
 
@@ -61,6 +83,7 @@ struct CompositorEffect3D {
         kCompositorOutputScreen, kCompositorOutputNone, kCompositorOutputNone,
         kCompositorOutputNone};
     std::uint32_t output_count = 1;
+    std::uint32_t order = 0;
 
     bool operator==(const CompositorEffect3D&) const = default;
 };

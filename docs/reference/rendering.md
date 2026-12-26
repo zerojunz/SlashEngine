@@ -828,9 +828,33 @@ and the prepass is not run for them). `post_tonemap` renders
 tonemapping into an offscreen target of the frame's format, runs the effects there, and blits the
 result into the frame target so swapchain surfaces need only render-attachment usage.
 `code` names a C++ callback the game registers with
-`scene3d::add_compositor_code`, run before each frame's effect to change it. `Renderer::load_pipeline`
+`scene3d::add_compositor_code`, run before each frame's effect to change it. A `.pipeline.json`
+entry with `"kind": "mesh_pass"` (`render::MeshPass3D`, `Scene3D::mesh_passes`, up to 16 per
+frame) schedules a layer-filtered 3D mesh pass at any depth-bearing callback point (`pre_opaque`,
+`post_opaque`, `post_sky`, `pre_transparent`, `post_transparent`), interleaved in exact file
+order with screen effects through the same per-frame `FrameGraph` (`CompositorEffect3D::order`
+and `MeshPass3D::order`, ties broken with mesh passes before screen effects). `Scene3D::camera_layer_mask`
+(set from `Camera3D::layer_filter`, defaulting to `kRenderLayers`) filters the main pass's
+opaque, transparent, prepass, normal, subsurface, mesh-blend, motion, and cluster draws without
+affecting shadow casters, while `Renderer::prepare` gathers the union of `Camera3D::layer_filter`
+and active mesh-pass `layer_mask`s. Each mesh pass filters non-`ShadowsOnly` draws by `layer_mask`
+and `queue` (`opaque`, `transparent`, or `all`, evaluated against the source material's
+transparency before applying `override_material`), optionally overrides `cull` (`override_cull`),
+`material` (`override_material`, a `.standard_material.json` or spatial `.material.json`), and
+depth state (`depth_test`, `depth_write`, and camera-distance `depth_compare` mapped to internal
+reversed-Z via `reverse_z_depth_compare()`). On GPU and WebGPU devices, disabling `depth_test`
+while keeping `depth_write` maps to `CompareAlways` with depth test and write enabled so depth
+overwrites unconditionally; disabling both omits the depth attachment and permits scene-space named
+targets of any size (with screen-space prepass maps disabled when dimensions differ from scene
+size, and `depth_write = true` passes marked `side_effects` so unread transient targets are never
+dead-pass culled). Both `GpuDevice` and `WebGpuDevice` reuse pass 0 of `mesh_cull.hlsl` by
+appending per-pass `CullRun`s referencing `pass = 0` (appending extra `CullRecord` /
+`MeshInstanceUniforms` slots when an `override_material` changes `uv1_scale`, `uv1_offset`, or
+`lightmap.uv_rect`), and protect matching cluster meshes from HZB/backface/cluster culling across
+both CPU (`scene3d::Renderer::cull_clusters`) and GPU (`draw_cluster_mesh` / `SoftwareDevice`)
+paths. `Renderer::load_pipeline`
 loads the file and `Renderer::add_effects` loads the materials through the `ShaderMaterialSource`; each device draws the effects
-as screen passes in the clustered renderer (`src/compositor.cpp` holds the uniforms and the CPU
+as screen passes and mesh passes in the clustered renderer (`src/compositor.cpp` holds the uniforms and the CPU
 twin, `run_compositor`, which `ShaderVm` runs on the software device), and none in the compatibility
 renderer or on OpenGL, which have no compositor. `tests/test_compositor.cpp` holds every device to
 the software device; `examples/compositor-effects` outlines and grades a yard.

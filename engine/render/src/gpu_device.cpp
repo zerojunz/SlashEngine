@@ -681,6 +681,12 @@ public:
                 SDL_ReleaseGPUTransferBuffer(device_, storage.transfer);
             }
         }
+        for (const TargetClusters& target : mesh_pass_clusters_) {
+            if (target.cells.buffer != nullptr) {
+                SDL_ReleaseGPUBuffer(device_, target.cells.buffer);
+                SDL_ReleaseGPUTransferBuffer(device_, target.cells.transfer);
+            }
+        }
         if (vertex_buffer_ != nullptr) {
             SDL_ReleaseGPUBuffer(device_, vertex_buffer_);
         }
@@ -3444,7 +3450,13 @@ public:
                                    ? found->second.compositor_outputs
                                    : std::uint8_t{0};
                     },
-                    [&](TextureId id) { return usable(id); });
+                    [&](TextureId id) { return usable(id); },
+                    [&](ShaderId id) {
+                        const auto found = game_shaders_.find(id);
+                        return found != game_shaders_.end() && !found->second.retired &&
+                               found->second.type == ShaderType::Spatial;
+                    },
+                    frame.target);
                 !checked) {
                 return checked.error();
             }
@@ -4001,14 +4013,19 @@ public:
         }
         const GpuClusterMesh& data = it->second;
         ClusterDrawView effective = view;
+        const detail::MeshPassClusterProtection protection =
+            detail::mesh_pass_cluster_protection(*frame_.scene, layers, material.transparency);
         if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided ||
-            material.shader != ShaderId::None) {
+            material.shader != ShaderId::None || protection.keep_all_clusters) {
             effective.enable_culling = false;
             effective.cull_back_faces = false;
             effective.plane_count = 0;
+        } else if (protection.keep_all_faces) {
+            effective.cull_back_faces = false;
         }
         const bool want_cut = shadows == ShadowCasting::On && effective.enable_culling;
         const bool hzb_eligible =
+            !protection.block_hzb && (layers & frame_.scene->camera_layer_mask) != 0 &&
             effective.enable_culling && material.transparency != Transparency::Alpha &&
             material.shader == ShaderId::None && shadows != ShadowCasting::DoubleSided &&
             shadows != ShadowCasting::ShadowsOnly;
@@ -5150,7 +5167,48 @@ private:
         bool clustered = false;
         ShaderId game = ShaderId::None;
         MeshPass pass = MeshPass::Color;
+        bool depth_test = true;
+        bool depth_write = true;
+        DepthCompare depth_compare = DepthCompare::Greater;
+        bool has_depth = true;
         SDL_GPUGraphicsPipeline* pipeline = nullptr;
+    };
+
+    struct MeshPassOverrideInstance {
+        std::size_t source_index = 0;
+        Material3D material{};
+    };
+
+    struct MeshPassDraw {
+        std::size_t source_index = 0;
+        std::size_t instance_index = 0;
+        std::size_t cluster_job = kNoClusterJob;
+        Material3D effective_material{};
+        MeshSurfaceUniforms surface{};
+        SDL_GPUGraphicsPipeline* pipeline = nullptr;
+        std::array<SDL_GPUTextureSamplerBinding, kMeshTextures> samplers{};
+        bool has_game_shader = false;
+        bool has_game_vertex = false;
+    };
+
+    struct MeshPassPlan {
+        std::vector<MeshPassDraw> draws;
+        std::vector<std::size_t> order;
+        std::uint32_t run_first = 0;
+        std::uint32_t run_count = 0;
+    };
+
+    struct ActiveMeshPasses {
+        std::vector<MeshPassPlan> plans;
+        std::vector<CullRun> runs;
+        std::uint32_t list_at = 0;
+        MeshCameraUniforms camera{};
+        std::unique_ptr<MeshSceneUniforms> lights;
+        const ShadowPlan* shadow_plan = nullptr;
+        std::array<SDL_GPUTextureSamplerBinding, kMeshTextures + 5> samplers{};
+        FogFrames* fog = nullptr;
+        bool clustered = false;
+        bool cull_ready = false;
     };
 
     struct StorageBuffer {
@@ -6166,14 +6224,44 @@ private:
         return SDL_GPU_CULLMODE_NONE;
     }
 
-    Result<SDL_GPUGraphicsPipeline*> mesh_pipeline_for(SDL_GPUTextureFormat format,
-                                                       const Material3D& material, bool clustered) {
+    static SDL_GPUCompareOp gpu_depth_compare(DepthCompare compare) {
+        switch (compare) {
+        case DepthCompare::Never:
+            return SDL_GPU_COMPAREOP_NEVER;
+        case DepthCompare::Less:
+            return SDL_GPU_COMPAREOP_LESS;
+        case DepthCompare::LessEqual:
+            return SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+        case DepthCompare::Equal:
+            return SDL_GPU_COMPAREOP_EQUAL;
+        case DepthCompare::GreaterEqual:
+            return SDL_GPU_COMPAREOP_GREATER_OR_EQUAL;
+        case DepthCompare::Greater:
+            return SDL_GPU_COMPAREOP_GREATER;
+        case DepthCompare::NotEqual:
+            return SDL_GPU_COMPAREOP_NOT_EQUAL;
+        case DepthCompare::Always:
+            return SDL_GPU_COMPAREOP_ALWAYS;
+        }
+        return SDL_GPU_COMPAREOP_GREATER;
+    }
+
+    Result<SDL_GPUGraphicsPipeline*>
+    mesh_pipeline_for(SDL_GPUTextureFormat format, const Material3D& material, bool clustered,
+                      bool depth_test = true, std::optional<bool> depth_write = std::nullopt,
+                      DepthCompare depth_compare = DepthCompare::Less, bool has_depth = true) {
         const bool blended = material.transparency == Transparency::Alpha;
         const BlendMode blend = blended ? material.blend : BlendMode::Mix;
+        const bool write_depth = has_depth && (depth_write.has_value() ? *depth_write : !blended);
+        const bool test_depth = has_depth && depth_test;
+        const DepthCompare effective_compare =
+            test_depth ? detail::reverse_z_depth_compare(depth_compare) : DepthCompare::Always;
         for (const MeshPipeline& made : mesh_pipelines_) {
             if (made.format == format && made.cull == material.cull && made.blended == blended &&
                 made.blend == blend && made.clustered == clustered &&
-                made.game == material.shader && made.pass == MeshPass::Color) {
+                made.game == material.shader && made.pass == MeshPass::Color &&
+                made.depth_test == test_depth && made.depth_write == write_depth &&
+                made.depth_compare == effective_compare && made.has_depth == has_depth) {
                 return made.pipeline;
             }
         }
@@ -6212,13 +6300,20 @@ private:
         info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
         info.rasterizer_state.cull_mode = gpu_cull(material.cull);
         info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_CLOCKWISE;
-        info.depth_stencil_state.enable_depth_test = true;
-        info.depth_stencil_state.enable_depth_write = !blended;
-        info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
+        if (has_depth) {
+            info.depth_stencil_state.enable_depth_test = test_depth || write_depth;
+            info.depth_stencil_state.enable_depth_write = write_depth;
+            info.depth_stencil_state.compare_op = gpu_depth_compare(effective_compare);
+            info.target_info.has_depth_stencil_target = true;
+            info.target_info.depth_stencil_format = depth_format_;
+        } else {
+            info.depth_stencil_state.enable_depth_test = false;
+            info.depth_stencil_state.enable_depth_write = false;
+            info.target_info.has_depth_stencil_target = false;
+            info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+        }
         info.target_info.color_target_descriptions = &color;
         info.target_info.num_color_targets = 1;
-        info.target_info.has_depth_stencil_target = true;
-        info.target_info.depth_stencil_format = depth_format_;
         SDL_GPUGraphicsPipeline* pipeline = SDL_CreateGPUGraphicsPipeline(device_, &info);
         if (pipeline == nullptr) {
             return sdl_error("creating the 3D pipeline failed");
@@ -6229,6 +6324,10 @@ private:
                                    .blend = blend,
                                    .clustered = clustered,
                                    .game = material.shader,
+                                   .depth_test = test_depth,
+                                   .depth_write = write_depth,
+                                   .depth_compare = effective_compare,
+                                   .has_depth = has_depth,
                                    .pipeline = pipeline});
         note_pipeline({.pass = "mesh",
                        .target = std::string(format_key(format)),
@@ -7203,18 +7302,20 @@ private:
     Result<void> cull_meshes(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
                              const Mat4& view_projection, const ShadowPlan* plan,
                              std::span<const std::size_t> order, std::span<CullRun> runs,
-                             std::uint32_t& total_args_out) {
+                             std::uint32_t& total_args_out,
+                             std::span<const MeshPassOverrideInstance> override_instances = {}) {
         total_args_out = 0;
+        const std::uint64_t total_draws = mesh_draws_.size() + override_instances.size();
         const std::uint64_t raw_passes =
             std::uint64_t{1} + (plan != nullptr ? plan->passes.size() : std::size_t{0});
-        if (mesh_draws_.size() > std::numeric_limits<std::uint32_t>::max() ||
+        if (total_draws > std::numeric_limits<std::uint32_t>::max() ||
             raw_passes > std::numeric_limits<std::uint32_t>::max() ||
             runs.size() > std::numeric_limits<std::uint32_t>::max() ||
             order.size() > std::numeric_limits<std::uint32_t>::max()) {
             return make_error(ErrorCode::InvalidArgument,
                               "mesh culling dispatch exceeds GPU limits");
         }
-        const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
+        const auto draws = static_cast<std::uint32_t>(total_draws);
         const auto pass_count = static_cast<std::uint32_t>(raw_passes);
         const auto run_count = static_cast<std::uint32_t>(runs.size());
         const std::uint32_t high_water = persistent_slots_.high_water();
@@ -7222,9 +7323,9 @@ private:
             make_lod_view(scene.camera, scene.projection, static_cast<float>(frame_width_),
                           scene.mesh_lod_threshold);
         std::vector<std::uint32_t> active_slots;
-        active_slots.reserve(mesh_draws_.size());
+        active_slots.reserve(static_cast<std::size_t>(total_draws));
         std::vector<std::array<std::uint32_t, 2>> draw_lod_meta;
-        draw_lod_meta.reserve(mesh_draws_.size());
+        draw_lod_meta.reserve(static_cast<std::size_t>(total_draws));
         std::unordered_map<MeshId, std::array<std::uint32_t, 2>> mesh_lod_map;
         std::vector<std::uint32_t> lod_entry_words;
         std::uint32_t lod_entry_count = 0;
@@ -7277,6 +7378,18 @@ private:
                 scratch_records, draw.transform, batch.bounds, batch.lod_bias, batch.fixed_lod,
                 draw.material.shader != ShaderId::None || batch.cluster_job != kNoClusterJob);
             push_instance(scratch_instances, draw.transform, draw.material, draw.previous);
+        }
+        for (const MeshPassOverrideInstance& extra : override_instances) {
+            const MeshDraw& draw = mesh_draws_[extra.source_index];
+            const MeshBatch& batch = mesh_batches_[extra.source_index];
+            draw_lod_meta.push_back(draw_lod_meta[extra.source_index]);
+            const auto scratch_slot =
+                high_water + static_cast<std::uint32_t>(scratch_instances.size());
+            active_slots.push_back(scratch_slot);
+            push_cull_record(
+                scratch_records, draw.transform, batch.bounds, batch.lod_bias, batch.fixed_lod,
+                extra.material.shader != ShaderId::None || batch.cluster_job != kNoClusterJob);
+            push_instance(scratch_instances, draw.transform, extra.material, draw.previous);
         }
         std::uint64_t total_args_64 = 0;
         std::uint64_t total_list_slots_64 = 0;
@@ -7618,15 +7731,37 @@ private:
         std::size_t camera_order_count = 0;
         std::vector<MeshSurfaceUniforms> surfaces;
         std::vector<CullRun> all_runs;
+        std::vector<MeshPassOverrideInstance> override_instances;
         std::vector<ShadowRunRange> shadow_ranges;
         std::vector<std::vector<std::size_t>> direct_shadow_draws;
         std::uint32_t camera_run_count = 0;
         std::uint32_t pass_count = 1;
         std::uint32_t total_args = 0;
         bool cull_ready = false;
+        active_mesh_passes_.plans.clear();
+        active_mesh_passes_.runs.clear();
+        active_mesh_passes_.cull_ready = false;
+        active_mesh_passes_.shadow_plan = plan;
+        active_mesh_passes_.clustered = clustered;
+        active_mesh_passes_.camera = camera;
         if (plan != nullptr) {
-            order = mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
-                                    [&](std::size_t at) { return mesh_batches_[at].bounds; });
+            std::vector<std::size_t> camera_indices;
+            std::vector<MeshDraw> camera_draws;
+            camera_indices.reserve(mesh_draws_.size());
+            camera_draws.reserve(mesh_draws_.size());
+            for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                if ((mesh_draws_[i].layers & scene.camera_layer_mask) != 0) {
+                    camera_indices.push_back(i);
+                    camera_draws.push_back(mesh_draws_[i]);
+                }
+            }
+            const std::vector<std::size_t> camera_local = mesh_draw_order(
+                std::span<const MeshDraw>(camera_draws), scene,
+                [&](std::size_t at) { return mesh_batches_[camera_indices[at]].bounds; });
+            order.reserve(camera_local.size());
+            for (const std::size_t local : camera_local) {
+                order.push_back(camera_indices[local]);
+            }
             camera_order_count = order.size();
             if (!mesh_draws_.empty()) {
                 surfaces.reserve(mesh_draws_.size());
@@ -7657,6 +7792,135 @@ private:
                     order, [&](std::size_t a, std::size_t b) { return same_run(a, b, surfaces); },
                     0);
                 camera_run_count = static_cast<std::uint32_t>(all_runs.size());
+                if (uses_effects(scene) && !scene.mesh_passes.empty()) {
+                    active_mesh_passes_.plans.resize(scene.mesh_passes.size());
+                    const SDL_GPUTextureFormat screen_fmt = world_format(scene, frame_format_);
+                    const auto same_pass_draw = [&](const MeshPassDraw& a, const MeshPassDraw& b) {
+                        if (a.cluster_job != kNoClusterJob || b.cluster_job != kNoClusterJob ||
+                            a.has_game_shader || b.has_game_shader) {
+                            return false;
+                        }
+                        const MeshBatch& p = mesh_batches_[a.source_index];
+                        const MeshBatch& q = mesh_batches_[b.source_index];
+                        const auto same_sampler = [](const SDL_GPUTextureSamplerBinding& u,
+                                                     const SDL_GPUTextureSamplerBinding& v) {
+                            return u.texture == v.texture && u.sampler == v.sampler;
+                        };
+                        return p.vertices == q.vertices && p.indices == q.indices &&
+                               p.range.first == q.range.first && p.range.count == q.range.count &&
+                               a.pipeline == b.pipeline &&
+                               std::ranges::equal(a.samplers, b.samplers, same_sampler) &&
+                               std::ranges::equal(
+                                   std::as_bytes(
+                                       std::span<const MeshSurfaceUniforms>(&a.surface, 1)),
+                                   std::as_bytes(
+                                       std::span<const MeshSurfaceUniforms>(&b.surface, 1)));
+                    };
+                    for (std::size_t mp_idx = 0; mp_idx < scene.mesh_passes.size(); ++mp_idx) {
+                        const MeshPass3D& mp = scene.mesh_passes[mp_idx];
+                        const bool has_depth = mp.depth_test || mp.depth_write;
+                        const SDL_GPUTextureFormat target_fmt =
+                            mp.output == kCompositorOutputScreen
+                                ? screen_fmt
+                                : compositor_gpu_format(
+                                      scene.effect_textures.at(static_cast<std::size_t>(mp.output))
+                                          .format);
+                        std::vector<MeshDraw> effective_draws;
+                        std::vector<MeshPassDraw> pass_draws;
+                        for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                            const MeshDraw& draw = mesh_draws_[i];
+                            if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                                (draw.layers & mp.layer_mask) == 0) {
+                                continue;
+                            }
+                            const bool source_blended =
+                                draw.material.transparency == Transparency::Alpha;
+                            if ((mp.queue == MeshPassQueue::Opaque && source_blended) ||
+                                (mp.queue == MeshPassQueue::Transparent && !source_blended)) {
+                                continue;
+                            }
+                            MeshDraw effective = draw;
+                            if (mp.override_material.has_value()) {
+                                effective.material = *mp.override_material;
+                            }
+                            if (mp.override_cull.has_value()) {
+                                effective.material.cull = *mp.override_cull;
+                            }
+                            auto pipe = mesh_pipeline_for(target_fmt, effective.material, clustered,
+                                                          mp.depth_test, mp.depth_write,
+                                                          mp.depth_compare, has_depth);
+                            if (!pipe) {
+                                log::warn("a mesh pass's pipeline couldn't be made",
+                                          {{"error", pipe.error().message}});
+                                continue;
+                            }
+                            MeshPassDraw entry;
+                            entry.source_index = i;
+                            entry.cluster_job = mesh_batches_[i].cluster_job;
+                            entry.effective_material = effective.material;
+                            entry.surface = surface_uniforms(effective);
+                            entry.pipeline = pipe.value();
+                            entry.has_game_shader = effective.material.shader != ShaderId::None;
+                            entry.has_game_vertex = game_vertex(effective.material);
+                            if (mp.override_material.has_value()) {
+                                const std::array<MaterialTexture, kMeshTextures> slots =
+                                    mesh_texture_slots(effective.material);
+                                for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
+                                    entry.samplers.at(slot) =
+                                        binding(slots.at(slot).texture, slots.at(slot).repeat);
+                                }
+                            } else {
+                                entry.samplers = mesh_batches_[i].samplers;
+                            }
+                            if (mp.override_material.has_value() &&
+                                detail::mesh_pass_needs_override_instance(
+                                    draw.material, effective.material, !entry.has_game_vertex)) {
+                                entry.instance_index =
+                                    mesh_draws_.size() + override_instances.size();
+                                override_instances.push_back(
+                                    {.source_index = i, .material = effective.material});
+                            } else {
+                                entry.instance_index = i;
+                            }
+                            effective_draws.push_back(effective);
+                            pass_draws.push_back(entry);
+                        }
+                        if (pass_draws.empty()) {
+                            continue;
+                        }
+                        const std::vector<std::size_t> local_order = mesh_draw_order(
+                            std::span<const MeshDraw>(effective_draws), scene, [&](std::size_t at) {
+                                return mesh_batches_[pass_draws[at].source_index].bounds;
+                            });
+                        MeshPassPlan& plan_out = active_mesh_passes_.plans[mp_idx];
+                        plan_out.draws.reserve(pass_draws.size());
+                        plan_out.order.reserve(local_order.size());
+                        std::vector<std::size_t> pass_instance_order;
+                        pass_instance_order.reserve(local_order.size());
+                        for (const std::size_t local : local_order) {
+                            const std::size_t draw_pos = plan_out.draws.size();
+                            pass_instance_order.push_back(pass_draws[local].instance_index);
+                            plan_out.order.push_back(draw_pos);
+                            plan_out.draws.push_back(pass_draws[local]);
+                        }
+                        const auto base_order = static_cast<std::uint32_t>(order.size());
+                        const auto base_run = static_cast<std::uint32_t>(all_runs.size());
+                        const std::vector<CullRun> pass_runs = cull_runs(
+                            plan_out.order,
+                            [&](std::size_t a, std::size_t b) {
+                                return same_pass_draw(plan_out.draws[a], plan_out.draws[b]);
+                            },
+                            0);
+                        for (CullRun run : pass_runs) {
+                            run.first += base_order;
+                            all_runs.push_back(run);
+                        }
+                        order.insert(order.end(), pass_instance_order.begin(),
+                                     pass_instance_order.end());
+                        plan_out.run_first = base_run;
+                        plan_out.run_count = static_cast<std::uint32_t>(pass_runs.size());
+                    }
+                }
                 pass_count = static_cast<std::uint32_t>(1 + plan->passes.size());
                 shadow_ranges.resize(plan->passes.size());
                 direct_shadow_draws.resize(plan->passes.size());
@@ -7744,12 +8008,13 @@ private:
                 }
                 if (!all_runs.empty()) {
                     if (auto made = cull_meshes(commands, scene, view_projection, plan, order,
-                                                all_runs, total_args);
+                                                all_runs, total_args, override_instances);
                         !made) {
                         log::error("drawing the frame's meshes failed",
                                    {{"error", made.error().message}});
                         all_runs.clear();
                         camera_run_count = 0;
+                        active_mesh_passes_.plans.clear();
                         total_args = 0;
                     } else {
                         cull_ready = true;
@@ -7759,8 +8024,12 @@ private:
             if (auto culled = run_cluster_cull(commands, hzb); !culled) {
                 return culled;
             }
-            const auto list_at = cull_list_at(static_cast<std::uint32_t>(mesh_draws_.size()),
-                                              pass_count, total_args);
+            const auto total_cull_draws =
+                static_cast<std::uint32_t>(mesh_draws_.size() + override_instances.size());
+            const auto list_at = cull_list_at(total_cull_draws, pass_count, total_args);
+            active_mesh_passes_.list_at = list_at;
+            active_mesh_passes_.runs = all_runs;
+            active_mesh_passes_.cull_ready = cull_ready;
             draw_shadows(commands, *plan, shadow_ranges, direct_shadow_draws, order, all_runs,
                          surfaces, list_at, cull_ready);
         }
@@ -7800,7 +8069,8 @@ private:
                 .sampler = radiance_sampler_};
         }
         const auto list_at =
-            cull_list_at(static_cast<std::uint32_t>(mesh_draws_.size()), pass_count, total_args);
+            cull_list_at(static_cast<std::uint32_t>(mesh_draws_.size() + override_instances.size()),
+                         pass_count, total_args);
         FogFrames* fog = clustered && plan != nullptr && uses_volumetric_fog(scene)
                              ? find_fog_frames(frame_.target)
                              : nullptr;
@@ -8015,6 +8285,9 @@ private:
             clear_texture(commands, fsr2_textures_.velocity,
                           {kInvalidMotion, kInvalidMotion, 0.0F, 0.0F});
         }
+        active_mesh_passes_.lights = std::make_unique<MeshSceneUniforms>(*lights);
+        active_mesh_passes_.samplers = samplers;
+        active_mesh_passes_.fog = fog;
         const bool subsurface =
             plan != nullptr && clustered && uses_subsurface(scene) &&
             std::ranges::any_of(std::span<const std::size_t>(order).first(camera_order_count),
@@ -8136,7 +8409,7 @@ private:
                 SDL_EndGPURenderPass(pass);
                 return;
             }
-            if (effect && !effects_at(scene, EffectCallback::PreOpaque).empty()) {
+            if (effect && has_effect_step(scene, EffectCallback::PreOpaque)) {
                 SDL_EndGPURenderPass(pass);
                 draw_effects(commands, scene, EffectCallback::PreOpaque);
                 color.load_op = SDL_GPU_LOADOP_LOAD;
@@ -8183,8 +8456,8 @@ private:
             color.cycle = false;
             kept.store_op = effect ? SDL_GPU_STOREOP_STORE : depth_store;
             const bool post_sky_effects =
-                effect && (!effects_at(scene, EffectCallback::PostSky).empty() ||
-                           !effects_at(scene, EffectCallback::PreTransparent).empty());
+                effect && (has_effect_step(scene, EffectCallback::PostSky) ||
+                           has_effect_step(scene, EffectCallback::PreTransparent));
             if (forward_sky) {
                 if (post_sky_effects) {
                     SDL_GPUDepthStencilTargetInfo sky_depth = kept;
@@ -9524,6 +9797,7 @@ private:
         std::vector<std::array<std::uint32_t, 2>> texture_sizes;
         std::vector<SDL_GPUTextureFormat> texture_formats;
         std::vector<SDL_GPUTexture*> transient_handles;
+        std::vector<bool> transient_written;
         std::vector<std::int32_t> texture_slots;
         std::vector<std::int32_t> screen_copy_slots;
         std::vector<CompositorHistoryEntry*> history_entries;
@@ -9760,74 +10034,106 @@ private:
         }
 
         std::vector<std::int32_t> screen_copy_resources(scene.effects.size(), -1);
-        for (std::size_t cb = 0; cb < kEffectCallbacks; ++cb) {
-            const auto point = static_cast<EffectCallback>(cb);
+        std::vector<bool> planned_written(tex_count, false);
+        for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
+            const EffectCallback point = step.callback;
             const EffectScreenInfo screen = effect_screen_for(scene, point);
             const GraphResource screen_res = screen_resource_for(point);
-            for (std::size_t idx = 0; idx < scene.effects.size(); ++idx) {
-                const CompositorEffect3D& effect = scene.effects[idx];
-                if (effect.callback != point) {
-                    continue;
-                }
-                bool writes_screen = false;
-                for (std::uint32_t o = 0; o < effect.output_count; ++o) {
-                    if (effect.outputs.at(o) == kCompositorOutputScreen) {
-                        writes_screen = true;
-                        break;
-                    }
-                }
+            if (step.kind == detail::EffectStep::Kind::MeshPass) {
+                const std::size_t idx = step.index;
+                const MeshPass3D& mesh_pass = scene.mesh_passes[idx];
                 detail::GraphPassDesc pass;
-                pass.name = "compositor_" + std::to_string(idx);
+                pass.name = "mesh_pass_" + std::to_string(idx);
                 pass.kind = GraphPassKind::Render;
-                if (writes_screen) {
-                    const detail::GraphShape shape =
-                        color_shape(screen.format, {.width = screen.width, .height = screen.height},
-                                    SDL_GPUTextureFormatTexelBlockSize(screen.format));
-                    const GraphResource copy_res = fx->graph.transient("effect screen", shape);
-                    screen_copy_resources[idx] = static_cast<std::int32_t>(copy_res);
-                    const std::uint32_t copy_pass =
-                        fx->graph.add_pass({.name = "effect copy",
-                                            .kind = GraphPassKind::Copy,
-                                            .reads = {screen_res},
-                                            .writes = {copy_res}},
-                                           [this, idx, copy_res](const detail::GraphContext& ctx) {
-                                               run_effect_copy(idx, ctx.slot(copy_res));
-                                           });
-                    if (fx->pass_callbacks.size() <= copy_pass) {
-                        fx->pass_callbacks.resize(static_cast<std::size_t>(copy_pass) + 1);
+                pass.side_effects = mesh_pass.depth_write;
+                if (mesh_pass.output == kCompositorOutputScreen) {
+                    if (!mesh_pass.clear_output) {
+                        pass.reads.push_back(screen_res);
                     }
-                    fx->pass_callbacks[copy_pass] = point;
-                    pass.reads.push_back(copy_res);
+                    pass.writes.push_back(screen_res);
                 } else {
-                    pass.reads.push_back(screen_res);
-                }
-                for (const std::int32_t named : effect.named_textures) {
-                    if (named >= 0) {
-                        const GraphResource res = tex_resources.at(static_cast<std::size_t>(named));
-                        if (std::ranges::find(pass.reads, res) == pass.reads.end()) {
-                            pass.reads.push_back(res);
-                        }
+                    const auto tex_idx = static_cast<std::size_t>(mesh_pass.output);
+                    const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                    const GraphResource res = tex_resources.at(tex_idx);
+                    if (!desc.history && !mesh_pass.clear_output && planned_written[tex_idx]) {
+                        pass.reads.push_back(res);
                     }
-                }
-                for (std::uint32_t o = 0; o < effect.output_count; ++o) {
-                    const std::int32_t out_target = effect.outputs.at(o);
-                    const GraphResource res =
-                        out_target == kCompositorOutputScreen
-                            ? screen_res
-                            : tex_resources.at(static_cast<std::size_t>(out_target));
-                    if (std::ranges::find(pass.writes, res) == pass.writes.end()) {
-                        pass.writes.push_back(res);
-                    }
+                    pass.writes.push_back(res);
+                    planned_written[tex_idx] = true;
                 }
                 const std::uint32_t render_pass =
                     fx->graph.add_pass(std::move(pass), [this, idx](const detail::GraphContext&) {
-                        run_effect_pass(idx);
+                        run_mesh_pass(idx);
                     });
                 if (fx->pass_callbacks.size() <= render_pass) {
                     fx->pass_callbacks.resize(static_cast<std::size_t>(render_pass) + 1);
                 }
                 fx->pass_callbacks[render_pass] = point;
+                continue;
             }
+            const std::size_t idx = step.index;
+            const CompositorEffect3D& effect = scene.effects[idx];
+            bool writes_screen = false;
+            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                if (effect.outputs.at(o) == kCompositorOutputScreen) {
+                    writes_screen = true;
+                    break;
+                }
+            }
+            detail::GraphPassDesc pass;
+            pass.name = "compositor_" + std::to_string(idx);
+            pass.kind = GraphPassKind::Render;
+            if (writes_screen) {
+                const detail::GraphShape shape =
+                    color_shape(screen.format, {.width = screen.width, .height = screen.height},
+                                SDL_GPUTextureFormatTexelBlockSize(screen.format));
+                const GraphResource copy_res = fx->graph.transient("effect screen", shape);
+                screen_copy_resources[idx] = static_cast<std::int32_t>(copy_res);
+                const std::uint32_t copy_pass =
+                    fx->graph.add_pass({.name = "effect copy",
+                                        .kind = GraphPassKind::Copy,
+                                        .reads = {screen_res},
+                                        .writes = {copy_res}},
+                                       [this, idx, copy_res](const detail::GraphContext& ctx) {
+                                           run_effect_copy(idx, ctx.slot(copy_res));
+                                       });
+                if (fx->pass_callbacks.size() <= copy_pass) {
+                    fx->pass_callbacks.resize(static_cast<std::size_t>(copy_pass) + 1);
+                }
+                fx->pass_callbacks[copy_pass] = point;
+                pass.reads.push_back(copy_res);
+            } else {
+                pass.reads.push_back(screen_res);
+            }
+            for (const std::int32_t named : effect.named_textures) {
+                if (named >= 0) {
+                    const GraphResource res = tex_resources.at(static_cast<std::size_t>(named));
+                    if (std::ranges::find(pass.reads, res) == pass.reads.end()) {
+                        pass.reads.push_back(res);
+                    }
+                }
+            }
+            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                const std::int32_t out_target = effect.outputs.at(o);
+                const GraphResource res =
+                    out_target == kCompositorOutputScreen
+                        ? screen_res
+                        : tex_resources.at(static_cast<std::size_t>(out_target));
+                if (std::ranges::find(pass.writes, res) == pass.writes.end()) {
+                    pass.writes.push_back(res);
+                }
+                if (out_target >= 0) {
+                    planned_written[static_cast<std::size_t>(out_target)] = true;
+                }
+            }
+            const std::uint32_t render_pass =
+                fx->graph.add_pass(std::move(pass), [this, idx](const detail::GraphContext&) {
+                    run_effect_pass(idx);
+                });
+            if (fx->pass_callbacks.size() <= render_pass) {
+                fx->pass_callbacks.resize(static_cast<std::size_t>(render_pass) + 1);
+            }
+            fx->pass_callbacks[render_pass] = point;
         }
 
         Result<detail::CompiledGraph> compiled = fx->graph.compile();
@@ -9849,6 +10155,7 @@ private:
         }
         fx->compiled = std::move(compiled).value();
         fx->transient_handles = std::move(handles).value();
+        fx->transient_written.assign(tex_count, false);
         for (std::size_t i = 0; i < tex_count; ++i) {
             if (!scene.effect_textures[i].history) {
                 const std::uint32_t slot = fx->compiled.slots[tex_resources[i]];
@@ -9870,6 +10177,226 @@ private:
         graph_report_.allocated_bytes = transient_pool_.frame_bytes() + effects_pool_.frame_bytes();
         fx->prepared = true;
         effects_frame_ = std::move(fx);
+    }
+
+    void run_mesh_pass(std::size_t pass_index) {
+        if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
+            effects_frame_->active_commands == nullptr) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const Scene3D& scene = *fx.active_scene;
+        const MeshPass3D& mesh_pass = scene.mesh_passes.at(pass_index);
+        const EffectScreenInfo screen = effect_screen_for(scene, fx.active_point);
+        if (screen.texture == nullptr) {
+            return;
+        }
+        SDL_GPUColorTargetInfo color{};
+        color.store_op = SDL_GPU_STOREOP_STORE;
+        std::uint32_t target_w = screen.width;
+        std::uint32_t target_h = screen.height;
+        CompositorHistoryEntry* flip_entry = nullptr;
+        if (mesh_pass.output == kCompositorOutputScreen) {
+            color.texture = screen.texture;
+            color.load_op = mesh_pass.clear_output ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+            color.clear_color = {mesh_pass.clear_color.r, mesh_pass.clear_color.g,
+                                 mesh_pass.clear_color.b, mesh_pass.clear_color.a};
+        } else {
+            const auto tex_idx = static_cast<std::size_t>(mesh_pass.output);
+            const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+            const auto size = fx.texture_sizes.at(tex_idx);
+            target_w = size[0];
+            target_h = size[1];
+            bool clear_now = mesh_pass.clear_output;
+            if (desc.history) {
+                CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
+                if (entry == nullptr) {
+                    return;
+                }
+                const auto back = static_cast<std::uint8_t>(1U - entry->front);
+                color.texture = entry->textures.at(back);
+                flip_entry = entry;
+                if (!clear_now) {
+                    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(fx.active_commands);
+                    const SDL_GPUTextureLocation from{.texture = entry->textures.at(entry->front),
+                                                      .mip_level = 0,
+                                                      .layer = 0,
+                                                      .x = 0,
+                                                      .y = 0,
+                                                      .z = 0};
+                    const SDL_GPUTextureLocation to{.texture = color.texture,
+                                                    .mip_level = 0,
+                                                    .layer = 0,
+                                                    .x = 0,
+                                                    .y = 0,
+                                                    .z = 0};
+                    SDL_CopyGPUTextureToTexture(copy, &from, &to, target_w, target_h, 1, false);
+                    SDL_EndGPUCopyPass(copy);
+                }
+            } else {
+                const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+                if (alloc < 0 || static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
+                    return;
+                }
+                color.texture = fx.transient_handles.at(static_cast<std::size_t>(alloc));
+                if (!fx.transient_written[tex_idx]) {
+                    clear_now = true;
+                }
+                fx.transient_written[tex_idx] = true;
+            }
+            color.load_op = clear_now ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+            color.clear_color = {mesh_pass.clear_color.r, mesh_pass.clear_color.g,
+                                 mesh_pass.clear_color.b, mesh_pass.clear_color.a};
+        }
+        const bool has_depth = mesh_pass.depth_test || mesh_pass.depth_write;
+        SDL_GPUDepthStencilTargetInfo depth{};
+        depth.texture = depth_;
+        depth.load_op = SDL_GPU_LOADOP_LOAD;
+        depth.store_op = SDL_GPU_STOREOP_STORE;
+        depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+        depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+        depth.cycle = false;
+        SDL_GPURenderPass* render =
+            SDL_BeginGPURenderPass(fx.active_commands, &color, 1, has_depth ? &depth : nullptr);
+        if (pass_index < active_mesh_passes_.plans.size() &&
+            active_mesh_passes_.shadow_plan != nullptr && active_mesh_passes_.lights != nullptr) {
+            const MeshPassPlan& pass_plan = active_mesh_passes_.plans[pass_index];
+            if (!pass_plan.draws.empty() && active_mesh_passes_.cull_ready) {
+                const bool clustered = active_mesh_passes_.clustered;
+                const bool size_mismatch = target_w != scene_width_ || target_h != scene_height_;
+                MeshSceneUniforms local_lights = *active_mesh_passes_.lights;
+                auto samplers = active_mesh_passes_.samplers;
+                if (size_mismatch) {
+                    local_lights.ssao[0] = 0.0F;
+                    local_lights.ssao[3] = 0.0F;
+                    local_lights.screen[2] = 0.0F;
+                    local_lights.screen[3] = 0.0F;
+                    local_lights.voxel_gi[2] = 0.0F;
+                    samplers.at(kMeshTextures + 3) = {
+                        .texture = no_screen_,
+                        .sampler = sampler_for({.filter = Filter::Nearest, .repeat = false})};
+                }
+                if (clustered) {
+                    SDL_GPUBuffer* cells_buffer = cluster_cells_.buffer;
+                    if (size_mismatch) {
+                        for (const TargetClusters& target : mesh_pass_clusters_) {
+                            if (target.width == target_w && target.height == target_h) {
+                                set_cluster_uniforms(local_lights, target.clusters,
+                                                     &decal_atlas_.atlas(), scene.decals.filter);
+                                cells_buffer = target.cells.buffer;
+                                break;
+                            }
+                        }
+                    }
+                    const std::array storage{cluster_lights_.buffer,
+                                             cells_buffer,
+                                             probe_buffer_.buffer,
+                                             decal_buffer_.buffer,
+                                             decal_atlas_buffer_.buffer,
+                                             active_mesh_passes_.fog != nullptr
+                                                 ? active_mesh_passes_.fog->fog
+                                                 : no_fog_};
+                    SDL_BindGPUFragmentStorageBuffers(render, 0, storage.data(),
+                                                      static_cast<std::uint32_t>(storage.size()));
+                }
+                SDL_PushGPUVertexUniformData(
+                    fx.active_commands, 0, &active_mesh_passes_.camera,
+                    static_cast<std::uint32_t>(sizeof(active_mesh_passes_.camera)));
+                SDL_PushGPUFragmentUniformData(fx.active_commands, 1, &local_lights,
+                                               static_cast<std::uint32_t>(sizeof(local_lights)));
+                SDL_PushGPUFragmentUniformData(
+                    fx.active_commands, 2, active_mesh_passes_.shadow_plan->uniforms.get(),
+                    static_cast<std::uint32_t>(sizeof(MeshShadowUniforms)));
+                const std::size_t bound_samplers =
+                    clustered ? kMeshTextures + 5 : kMeshTextures + 3;
+                SDL_GPUGraphicsPipeline* bound = nullptr;
+                for (std::uint32_t local_r = 0; local_r < pass_plan.run_count; ++local_r) {
+                    const std::uint32_t r = pass_plan.run_first + local_r;
+                    const CullRun& run = active_mesh_passes_.runs.at(r);
+                    const std::size_t order_idx =
+                        run.first - active_mesh_passes_.runs.at(pass_plan.run_first).first;
+                    const MeshPassDraw& entry = pass_plan.draws.at(pass_plan.order.at(order_idx));
+                    const MeshDraw& draw = mesh_draws_.at(entry.source_index);
+                    const MeshBatch& batch = mesh_batches_.at(entry.source_index);
+                    const bool clustered_draw = entry.cluster_job != kNoClusterJob;
+                    if (entry.pipeline == nullptr || (clustered_draw && !cluster_cull_ready_)) {
+                        continue;
+                    }
+                    if (entry.pipeline != bound) {
+                        SDL_BindGPUGraphicsPipeline(render, entry.pipeline);
+                        bound = entry.pipeline;
+                    }
+                    if (entry.has_game_vertex) {
+                        const MeshInstanceUniforms instance = mesh_instance_uniforms(
+                            draw.transform, entry.effective_material, draw.previous);
+                        SDL_PushGPUVertexUniformData(fx.active_commands, 1, &instance,
+                                                     static_cast<std::uint32_t>(sizeof(instance)));
+                    } else {
+                        const std::array instances{scene_instances_.buffer, cull_outputs_.buffer};
+                        SDL_BindGPUVertexStorageBuffers(
+                            render, 0, instances.data(),
+                            static_cast<std::uint32_t>(instances.size()));
+                    }
+                    SDL_PushGPUFragmentUniformData(
+                        fx.active_commands, 0, &entry.surface,
+                        static_cast<std::uint32_t>(sizeof(entry.surface)));
+                    if (entry.has_game_shader) {
+                        const SpatialUniforms game =
+                            spatial_uniforms(scene, draw.transform, entry.effective_material,
+                                             target_w, target_h, draw.previous);
+                        SDL_PushGPUFragmentUniformData(fx.active_commands, 3, &game,
+                                                       static_cast<std::uint32_t>(sizeof(game)));
+                        if (entry.has_game_vertex) {
+                            SDL_PushGPUVertexUniformData(fx.active_commands, 2, &game,
+                                                         static_cast<std::uint32_t>(sizeof(game)));
+                            SDL_BindGPUVertexSamplers(render, 0, entry.samplers.data(),
+                                                      kSpatialShaderTextures);
+                        }
+                    }
+                    const SDL_GPUBufferBinding vertices{.buffer = batch.vertices, .offset = 0};
+                    SDL_BindGPUVertexBuffers(render, 0, &vertices, 1);
+                    const SDL_GPUBufferBinding indices{
+                        .buffer = clustered_draw ? cluster_indices_.buffer : batch.indices,
+                        .offset = 0};
+                    SDL_BindGPUIndexBuffer(render, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+                    std::copy(entry.samplers.begin(), entry.samplers.end(), samplers.begin());
+                    SDL_BindGPUFragmentSamplers(render, 0, samplers.data(),
+                                                static_cast<std::uint32_t>(bound_samplers));
+                    if (clustered_draw) {
+                        if (!entry.has_game_vertex) {
+                            const InstanceBaseUniforms base{
+                                .base = {active_mesh_passes_.list_at + run.list_offset, 0, 0, 0}};
+                            SDL_PushGPUVertexUniformData(fx.active_commands, 1, &base,
+                                                         static_cast<std::uint32_t>(sizeof(base)));
+                        }
+                        const ClusterCullJob& job = cluster_jobs_[entry.cluster_job];
+                        SDL_DrawGPUIndexedPrimitivesIndirect(render, cluster_scratch_.buffer,
+                                                             job.vis_args_byte_offset, 1);
+                    } else {
+                        for (std::uint32_t l = 0; l < run.lod_count; ++l) {
+                            if (!entry.has_game_vertex) {
+                                const InstanceBaseUniforms base{
+                                    .base = {active_mesh_passes_.list_at + run.list_offset +
+                                                 (l * run.count),
+                                             0, 0, 0}};
+                                SDL_PushGPUVertexUniformData(
+                                    fx.active_commands, 1, &base,
+                                    static_cast<std::uint32_t>(sizeof(base)));
+                            }
+                            SDL_DrawGPUIndexedPrimitivesIndirect(
+                                render, cull_outputs_.buffer,
+                                static_cast<std::uint32_t>((std::size_t{run.arg_offset} + l) *
+                                                           kCullArgsWords * sizeof(std::uint32_t)),
+                                1);
+                        }
+                    }
+                }
+            }
+        }
+        SDL_EndGPURenderPass(render);
+        if (flip_entry != nullptr) {
+            flip_entry->front = static_cast<std::uint8_t>(1U - flip_entry->front);
+        }
     }
 
     void run_effect_copy(std::size_t /*effect_index*/, std::uint32_t slot) {
@@ -9943,6 +10470,7 @@ private:
                         return;
                     }
                     color.texture = fx.transient_handles.at(static_cast<std::size_t>(alloc));
+                    fx.transient_written[tex_idx] = true;
                 }
                 color.load_op = SDL_GPU_LOADOP_CLEAR;
                 color.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
@@ -13181,6 +13709,48 @@ private:
             !uploaded) {
             return uploaded;
         }
+        std::size_t used_targets = 0;
+        if (uses_effects(scene) && !scene.mesh_passes.empty()) {
+            for (const MeshPass3D& mp : scene.mesh_passes) {
+                if (mp.output < 0) {
+                    continue;
+                }
+                const CompositorTextureDesc& desc =
+                    scene.effect_textures.at(static_cast<std::size_t>(mp.output));
+                const auto size = detail::compositor_texture_size(desc, scene_width_, scene_height_,
+                                                                  frame_width_, frame_height_);
+                if (size[0] == scene_width_ && size[1] == scene_height_) {
+                    continue;
+                }
+                bool seen = false;
+                for (std::size_t k = 0; k < used_targets; ++k) {
+                    if (mesh_pass_clusters_[k].width == size[0] &&
+                        mesh_pass_clusters_[k].height == size[1]) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (seen) {
+                    continue;
+                }
+                if (used_targets == mesh_pass_clusters_.size()) {
+                    mesh_pass_clusters_.emplace_back();
+                }
+                TargetClusters& target = mesh_pass_clusters_[used_targets++];
+                target.width = size[0];
+                target.height = size[1];
+                target.clusters = build_clusters(scene, size[0], size[1], &atlas);
+                if (auto uploaded = upload_storage(copy, target.cells,
+                                                   std::as_bytes(std::span(target.clusters.cells)));
+                    !uploaded) {
+                    return uploaded;
+                }
+            }
+        }
+        for (std::size_t k = used_targets; k < mesh_pass_clusters_.size(); ++k) {
+            mesh_pass_clusters_[k].width = 0;
+            mesh_pass_clusters_[k].height = 0;
+        }
         std::vector<MeshProbeUniforms> probes = probe_uniforms(scene.reflections);
         if (probes.empty()) {
             probes.emplace_back();
@@ -13301,6 +13871,7 @@ private:
         frame_read_scene_buffers_ = false;
         shadow_plan_.reset();
         effects_frame_.reset();
+        active_mesh_passes_ = {};
         radiance_prepared_ = false;
         radiance_draws_ = false;
         particle_vertices_ = 0;
@@ -13329,6 +13900,7 @@ private:
         path_traced_ = false;
         shadow_plan_.reset();
         effects_frame_.reset();
+        active_mesh_passes_ = {};
         radiance_prepared_ = false;
         radiance_draws_ = false;
         particle_vertices_ = 0;
@@ -13435,6 +14007,13 @@ private:
     StorageBuffer fog_items_;
     StorageBuffer sdfgi_items_;
     StorageBuffer cluster_cells_;
+    struct TargetClusters {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        StorageBuffer cells;
+        LightClusters clusters;
+    };
+    std::vector<TargetClusters> mesh_pass_clusters_;
     StorageBuffer probe_buffer_;
     DecalAtlasCache decal_atlas_;
     std::uint64_t decal_atlas_uploaded_ = 0;
@@ -13566,6 +14145,7 @@ private:
     std::vector<std::pair<TextureId, SsrHistory>> ssr_histories_;
     std::vector<std::pair<TextureId, CompositorHistory>> compositor_histories_;
     std::unique_ptr<EffectsFrame> effects_frame_;
+    ActiveMeshPasses active_mesh_passes_;
     std::array<SDL_GPUShader*, 2> motion_shaders_{};
     std::array<SDL_GPUGraphicsPipeline*, 3> motion_pipelines_{};
     std::array<SDL_GPUShader*, 2> taa_shaders_{};

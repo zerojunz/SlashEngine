@@ -47,13 +47,6 @@ enum class Backend : std::uint8_t {
 
 [[nodiscard]] std::string_view backend_name(Backend backend);
 
-struct Color {
-    float r = 0.0F;
-    float g = 0.0F;
-    float b = 0.0F;
-    float a = 1.0F;
-};
-
 enum class VsyncMode : std::uint8_t {
     Disabled,
     Enabled,
@@ -67,9 +60,6 @@ enum class VsyncMode : std::uint8_t {
 inline constexpr Color kDefaultClearColor{.r = 0.3F, .g = 0.3F, .b = 0.3F, .a = 1.0F};
 
 inline constexpr std::uint32_t kMaxTextureSize = 16384;
-
-// NOLINTNEXTLINE(performance-enum-size): ids count up, past 255
-enum class TextureId : std::uint32_t { None = 0 };
 
 enum class Filter : std::uint8_t {
     Linear,
@@ -202,13 +192,6 @@ mip_size(std::uint32_t width, std::uint32_t height, std::uint32_t level) noexcep
 [[nodiscard]] std::uint16_t float_to_half(float value) noexcept;
 [[nodiscard]] float half_to_float(std::uint16_t bits) noexcept;
 
-struct MaterialTexture {
-    TextureId texture = TextureId::None;
-    bool repeat = false;
-
-    bool operator==(const MaterialTexture&) const = default;
-};
-
 struct Shading {
     LightMode mode = LightMode::Unshaded;
     std::uint32_t light_mask = 1;
@@ -261,126 +244,6 @@ struct Material {
     bool operator==(const Material&) const = default;
 };
 
-struct TerrainLayer {
-    // NOLINTBEGIN(readability-redundant-member-init)
-    MaterialTexture albedo_bump{};
-    MaterialTexture normal_roughness{};
-    // NOLINTEND(readability-redundant-member-init)
-    float uv_scale = 20.0F;
-    float colormap_opacity = 1.0F;
-
-    bool operator==(const TerrainLayer&) const = default;
-};
-
-struct TerrainShading {
-    bool enabled = false;
-    // NOLINTBEGIN(readability-redundant-member-init)
-    MaterialTexture colormap{};
-    MaterialTexture splatmap{};
-    MaterialTexture normalmap{};
-    // NOLINTEND(readability-redundant-member-init)
-    std::array<TerrainLayer, 4> layers{};
-    std::uint32_t resolution = 1;
-    bool depth_blending = true;
-    // NOLINTBEGIN(readability-redundant-member-init)
-    MaterialTexture virtual_ground{};
-    MaterialTexture virtual_normal{};
-    // NOLINTEND(readability-redundant-member-init)
-    std::array<float, 4> virtual_rect{1.0F, 1.0F, 0.0F, 0.0F};
-
-    bool operator==(const TerrainShading&) const = default;
-};
-
-struct LightmapShading {
-    TextureId texture = TextureId::None;
-    std::array<float, 4> uv_rect{0.0F, 0.0F, 1.0F, 1.0F};
-    float exposure = 1.0F;
-    bool bicubic = true;
-
-    bool operator==(const LightmapShading&) const = default;
-};
-
-struct LightmapCapture {
-    bool enabled = false;
-    std::array<std::array<float, 3>, 9> sh{};
-
-    bool operator==(const LightmapCapture&) const = default;
-};
-
-struct VoxelGIShading {
-    TextureId atlas = TextureId::None;
-    std::array<VoxelGIProbe, 2> probes{};
-    std::uint32_t count = 0;
-
-    bool operator==(const VoxelGIShading&) const = default;
-};
-
-struct MeshBlendShading {
-    bool enabled = false;
-    std::uint32_t id = 0;
-    std::uint32_t layers = 1;
-    std::uint32_t mask = 0xFFFFFFFFU;
-    float size = 0.1F;
-    float sharpness = 1.0F;
-    float noise = 0.3F;
-    float bias = 0.0F;
-    float strength = 1.0F;
-
-    bool operator==(const MeshBlendShading&) const = default;
-};
-
-struct Material3D {
-    std::array<float, 4> albedo{1.0F, 1.0F, 1.0F, 1.0F};
-    // Each texture may be left out. NOLINTBEGIN(readability-redundant-member-init)
-    MaterialTexture albedo_texture{};
-    bool vertex_color_use_as_albedo = false;
-    float metallic = 0.0F;
-    MaterialTexture metallic_texture{};
-    TextureChannel metallic_channel = TextureChannel::Red;
-    float roughness = 1.0F;
-    MaterialTexture roughness_texture{};
-    TextureChannel roughness_channel = TextureChannel::Red;
-    float specular = 0.5F;
-    std::array<float, 3> emission{0.0F, 0.0F, 0.0F};
-    float emission_energy = 1.0F;
-    float emission_intensity = 1000.0F;
-    MaterialTexture emission_texture{};
-    MaterialTexture normal_texture{};
-    // NOLINTEND(readability-redundant-member-init)
-    float normal_scale = 1.0F;
-    bool unshaded = false;
-    Transparency transparency = Transparency::Disabled;
-    float alpha_scissor_threshold = 0.5F;
-    float alpha_hash_scale = 1.0F;
-    BlendMode blend = BlendMode::Mix;
-    CullMode cull = CullMode::Back;
-    std::array<float, 2> uv1_scale{1.0F, 1.0F};
-    std::array<float, 2> uv1_offset{0.0F, 0.0F};
-    bool disable_fog = false;
-    float rim = 0.0F;
-    float rim_tint = 0.0F;
-    float clearcoat = 0.0F;
-    float clearcoat_roughness = 0.0F;
-    float anisotropy = 0.0F;
-    float subsurface = 0.0F;
-    bool subsurface_skin = false;
-    bool transmittance = false;
-    std::array<float, 4> transmittance_color{1.0F, 1.0F, 1.0F, 1.0F};
-    float transmittance_depth = 0.1F;
-    float transmittance_boost = 0.0F;
-    MeshBlendShading mesh_blend{}; // NOLINT(readability-redundant-member-init): may be left out
-    TerrainShading terrain{};      // NOLINT(readability-redundant-member-init): may be left out
-    LightmapShading lightmap{};    // NOLINT(readability-redundant-member-init): may be left out
-    LightmapCapture capture{};     // NOLINT(readability-redundant-member-init): may be left out
-    VoxelGIShading voxel_gi{};     // NOLINT(readability-redundant-member-init): may be left out
-    ShaderId shader = ShaderId::None;
-    std::array<std::array<float, 4>, 32> shader_constants{};
-    // NOLINTNEXTLINE(readability-redundant-member-init): may be left out
-    std::array<MaterialTexture, kSpatialShaderTextures> shader_textures{};
-
-    bool operator==(const Material3D&) const = default;
-};
-
 struct MeshInstanceDesc {
     MeshId mesh = MeshId::None;
     MaterialId material = MaterialId::None;
@@ -410,7 +273,6 @@ struct MeshInstanceDraw {
     std::optional<std::uint32_t> layers{};  // NOLINT(readability-redundant-member-init)
     bool ignore_previous = false;
 };
-
 struct Lighting {
     std::vector<Light> lights;
     TextureId atlas = TextureId::None;
