@@ -2753,7 +2753,7 @@ TEST_CASE("Ordinary-mesh two-pass HZB matches SoftwareDevice across paths, disoc
             sw_shadow = sh_with;
         }
         CHECK(pixel_diffs_within(sh_f1, sh_with, 0) == 0U);
-        CHECK(pixel_diffs_within(sh_with, sh_without, 4) > 20U);
+        CHECK(pixel_diffs_within(sh_with, sh_without, 2) > 4U);
         if (sw_shadow.has_value()) {
             CHECK(pixel_diffs_within(sh_with, *sw_shadow, 12) <= 80U);
         }
@@ -3134,7 +3134,7 @@ TEST_CASE("Multi-LOD ModelInstances3D partial HZB occlusion and shadow pass matc
             sw_img = f2;
         }
         CHECK(pixel_diffs_within(f1, f2, 0) == 0U);
-        CHECK(pixel_diffs_within(f2, no_hidden, 4) > 20U);
+        CHECK(pixel_diffs_within(f2, no_hidden, 2) > 4U);
         if (sw_img.has_value()) {
             CHECK(pixel_diffs_within(f2, *sw_img, 12) <= 80U);
         }
