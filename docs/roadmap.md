@@ -1144,8 +1144,12 @@ launch rows and the after-launch features above.
   Unity RenderObjects style: `layer_mask`, `queue`, `depth_test`/`depth_write`/camera-distance
   `depth_compare`, `override_cull`, `.standard_material.json`/spatial `.material.json` overrides,
   named/history outputs, pass-0 GPU culling reuse, and interleaved execution with screen effects
-  across software, Metal, Vulkan, Direct3D 12 and WebGPU), and C++ callbacks by name; built-in
-  passes keep their order). What remains: compute effects; effects in the
+  across software, Metal, Vulkan, Direct3D 12 and WebGPU), compute compositor effects (`void compute()`
+  with `[numthreads(8, 8, 1)]` one-writer-per-texel storage writes, `PIXEL`/`TARGET_SIZE` built-ins,
+  `COLOR`..`COLOR3` outputs, `ShaderVm` `GLCompute` CPU parity, storage-usage isolation in
+  `GraphShape::key`, `Rgba16f` staging blit for non-`Rgba16f` / `post_tonemap` targets, WebGPU
+  compute-group encoder merging, and clean skip on OpenGL), and C++ callbacks by name; built-in
+  passes keep their order). What remains: effects in the
   compatibility renderer and on OpenGL, fragment effects only, since those have no compute (the
   owner, 2026-12-17); and free reordering of built-in passes through one frame graph for the whole
   frame, refusing orders that break a dependency (the owner, 2026-12-17)

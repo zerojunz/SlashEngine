@@ -40,6 +40,12 @@ void mix_words(std::uint64_t& hash, const std::vector<std::uint32_t>& words) {
     mix(hash, end);
 }
 
+void mix_text(std::uint64_t& hash, std::string_view text) {
+    mix(hash, {reinterpret_cast<const unsigned char*>(text.data()), text.size()});
+    const std::array<unsigned char, 1> end{0xFF};
+    mix(hash, end);
+}
+
 bool known(std::span<const std::string_view> names, std::string_view name) {
     return std::ranges::find(names, name) != names.end();
 }
@@ -52,10 +58,19 @@ Error at(const std::string& pointer, std::string message) {
 
 std::string shader_hash(const CompiledShader& shader) {
     std::uint64_t hash = 0xcbf29ce484222325ULL;
-    const std::array<unsigned char, 1> type{static_cast<unsigned char>(shader.type)};
-    mix(hash, type);
+    const std::array<unsigned char, 2> header{
+        static_cast<unsigned char>(shader.type),
+        static_cast<unsigned char>(shader.compositor_compute)};
+    mix(hash, header);
     mix_words(hash, shader.spirv_vertex);
     mix_words(hash, shader.spirv_fragment);
+    if (shader.compositor_compute || !shader.spirv_compute.empty() || !shader.msl_compute.empty() ||
+        !shader.wgsl_compute.empty()) {
+        mix_words(hash, shader.spirv_compute);
+        mix_text(hash, shader.msl_compute);
+        mix_text(hash, shader.wgsl_compute);
+        mix_text(hash, shader.hlsl);
+    }
     for (const ShaderStage* stage : {&shader.clustered, &shader.normal_roughness, &shader.motion}) {
         mix_words(hash, stage->spirv);
     }

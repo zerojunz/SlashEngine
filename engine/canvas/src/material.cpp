@@ -564,19 +564,22 @@ json::Value schema(bool list_ops) {
     json::Value compiled;
     compiled["type"] = "object";
     compiled["additionalProperties"] = false;
-    compiled["required"] = json::Array{"cpu_fragment"};
+    compiled["anyOf"] =
+        json::Array{json::Value(json::Object{{"required", json::Array{"cpu_fragment"}}}),
+                    json::Value(json::Object{{"required", json::Array{"cpu_compute"}}})};
     compiled["description"] = "The shader compiled for each backend, which exports write; never "
                               "written by hand.";
-    for (const char* key :
-         {"spirv_vertex", "spirv_fragment", "cpu_vertex", "cpu_fragment", "cpu_light"}) {
+    for (const char* key : {"spirv_vertex", "spirv_fragment", "spirv_compute", "cpu_vertex",
+                            "cpu_fragment", "cpu_compute", "cpu_light"}) {
         compiled["properties"][key] = text_schema("SPIR-V, in base64.");
     }
-    for (const char* key : {"msl_vertex", "msl_fragment", "glsl_vertex", "glsl_fragment",
-                            "wgsl_vertex", "wgsl_fragment", "hlsl", "hlsl_vertex"}) {
+    for (const char* key :
+         {"msl_vertex", "msl_fragment", "msl_compute", "glsl_vertex", "glsl_fragment",
+          "wgsl_vertex", "wgsl_fragment", "wgsl_compute", "hlsl", "hlsl_vertex"}) {
         compiled["properties"][key] = text_schema("Source code.");
     }
     for (const char* key : {"normal_map_used", "specular_used", "alpha_used", "alpha_scissor_used",
-                            "vertex_used", "light_used"}) {
+                            "vertex_used", "light_used", "compositor_compute"}) {
         compiled["properties"][key]["type"] = "boolean";
     }
     compiled["properties"]["type"]["enum"] = json::Array{"canvas_item", "spatial", "compositor"};
@@ -759,7 +762,7 @@ public:
     void read_compositor() {
         if (doc_.find("shader") == nullptr) {
             fail("/shader_type", "a compositor material needs a shader: an .hlsl file with a "
-                                 "fragment() that gives COLOR");
+                                 "fragment() or compute() that gives COLOR");
         }
         for (const char* key : {"blend", "light_mode", "render_mode"}) {
             if (doc_.find(key) != nullptr) {
@@ -994,15 +997,19 @@ private:
         };
         words("spirv_vertex", shader->spirv_vertex);
         words("spirv_fragment", shader->spirv_fragment);
+        words("spirv_compute", shader->spirv_compute);
         words("cpu_vertex", shader->cpu_vertex);
         words("cpu_fragment", shader->cpu_fragment);
+        words("cpu_compute", shader->cpu_compute);
         words("cpu_light", shader->cpu_light);
         text("msl_vertex", shader->msl_vertex);
         text("msl_fragment", shader->msl_fragment);
+        text("msl_compute", shader->msl_compute);
         text("glsl_vertex", shader->glsl_vertex);
         text("glsl_fragment", shader->glsl_fragment);
         text("wgsl_vertex", shader->wgsl_vertex);
         text("wgsl_fragment", shader->wgsl_fragment);
+        text("wgsl_compute", shader->wgsl_compute);
         text("hlsl", shader->hlsl);
         text("hlsl_vertex", shader->hlsl_vertex);
         shader->vertex_used = flag("vertex_used");
@@ -1011,6 +1018,7 @@ private:
         shader->specular_used = flag("specular_used");
         shader->alpha_used = flag("alpha_used");
         shader->alpha_scissor_used = flag("alpha_scissor_used");
+        shader->compositor_compute = flag("compositor_compute");
         if (const json::Value* type = compiled.find("type"); type != nullptr) {
             shader->type = shader_type_named(type->as_string());
         }
@@ -1850,10 +1858,12 @@ json::Value compiled_shader_json(const render::CompiledShader& shader,
     if (targets.spirv) {
         words("spirv_vertex", shader.spirv_vertex);
         words("spirv_fragment", shader.spirv_fragment);
+        words("spirv_compute", shader.spirv_compute);
     }
     if (targets.msl) {
         text("msl_vertex", shader.msl_vertex);
         text("msl_fragment", shader.msl_fragment);
+        text("msl_compute", shader.msl_compute);
     }
     if (targets.glsl) {
         text("glsl_vertex", shader.glsl_vertex);
@@ -1862,6 +1872,7 @@ json::Value compiled_shader_json(const render::CompiledShader& shader,
     if (targets.wgsl) {
         text("wgsl_vertex", shader.wgsl_vertex);
         text("wgsl_fragment", shader.wgsl_fragment);
+        text("wgsl_compute", shader.wgsl_compute);
     }
     if (targets.hlsl) {
         text("hlsl", shader.hlsl);
@@ -1869,11 +1880,15 @@ json::Value compiled_shader_json(const render::CompiledShader& shader,
     }
     words("cpu_vertex", shader.cpu_vertex);
     words("cpu_fragment", shader.cpu_fragment);
+    words("cpu_compute", shader.cpu_compute);
     words("cpu_light", shader.cpu_light);
     if (shader.type == render::ShaderType::Compositor) {
         out["type"] = "compositor";
         if (shader.compositor_outputs > 1) {
             out["compositor_outputs"] = static_cast<std::int64_t>(shader.compositor_outputs);
+        }
+        if (shader.compositor_compute) {
+            out["compositor_compute"] = true;
         }
     }
     if (shader.type == render::ShaderType::Spatial) {
@@ -2161,7 +2176,9 @@ Result<std::vector<std::array<float, 4>>> evaluate(const MaterialInstance& insta
                     return {1, 1};
                 }
                 return {image->width, image->height};
-            }};
+            },
+            .storage_size = {},
+            .store = {}};
         namespace cpu = render::cpu_shader;
         for (std::size_t first = 0; first < uvs.size(); first += render::ShaderVm::kLanes) {
             render::ShaderVm::Lanes lanes;

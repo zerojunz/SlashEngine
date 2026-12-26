@@ -52,8 +52,14 @@ namespace {
 
 constexpr std::string_view kWrapperName = "slash-wrapper";
 
+struct ForbiddenHit {
+    std::string token;
+    std::size_t line = 1;
+};
+
 struct Scan {
     bool fragment = false;
+    bool compute = false;
     bool vertex = false;
     bool light = false;
     bool normal_map = false;
@@ -61,23 +67,45 @@ struct Scan {
     bool alpha = false;
     bool alpha_scissor = false;
     std::uint8_t compositor_outputs = 1;
+    std::vector<ForbiddenHit> compute_forbidden;
 };
+
+bool forbidden_in_compute(std::string_view token) {
+    if (token == "groupshared" || token == "discard" || token == "clip" || token == "ddx" ||
+        token == "ddx_coarse" || token == "ddx_fine" || token == "ddy" || token == "ddy_coarse" ||
+        token == "ddy_fine" || token == "fwidth") {
+        return true;
+    }
+    return token.starts_with("GroupMemoryBarrier") || token.starts_with("AllMemoryBarrier") ||
+           token.starts_with("DeviceMemoryBarrier") || token.starts_with("Interlocked");
+}
 
 Scan scan(std::string_view code) {
     Scan out;
     std::vector<std::string> tokens;
     std::vector<int> depths;
+    std::vector<std::size_t> lines;
+    std::size_t line = 1;
     int depth = 0;
     std::size_t i = 0;
     while (i < code.size()) {
         const char c = code[i];
-        if (c == '/' && i + 1 < code.size() && code[i + 1] == '/') {
+        if (c == '\n') {
+            ++line;
+            ++i;
+        } else if (c == '/' && i + 1 < code.size() && code[i + 1] == '/') {
             while (i < code.size() && code[i] != '\n') {
                 ++i;
             }
         } else if (c == '/' && i + 1 < code.size() && code[i + 1] == '*') {
             const std::size_t end = code.find("*/", i + 2);
-            i = end == std::string_view::npos ? code.size() : end + 2;
+            const std::size_t stop = end == std::string_view::npos ? code.size() : end + 2;
+            for (std::size_t k = i; k < stop; ++k) {
+                if (code[k] == '\n') {
+                    ++line;
+                }
+            }
+            i = stop;
         } else if (c == '"') {
             ++i;
             while (i < code.size() && code[i] != '"' && code[i] != '\n') {
@@ -92,6 +120,7 @@ Scan scan(std::string_view code) {
             }
             tokens.emplace_back(code.substr(start, i - start));
             depths.push_back(depth);
+            lines.push_back(line);
         } else {
             if (c == '{') {
                 ++depth;
@@ -101,6 +130,7 @@ Scan scan(std::string_view code) {
             if (std::isspace(static_cast<unsigned char>(c)) == 0) {
                 tokens.emplace_back(1, c);
                 depths.push_back(depth);
+                lines.push_back(line);
             }
             ++i;
         }
@@ -110,6 +140,8 @@ Scan scan(std::string_view code) {
         const bool defined = depths[k] == 0 && k + 1 < tokens.size() && tokens[k + 1] == "(";
         if (token == "fragment" && defined) {
             out.fragment = true;
+        } else if (token == "compute" && defined) {
+            out.compute = true;
         } else if (token == "vertex" && defined) {
             out.vertex = true;
         } else if (token == "light" && defined) {
@@ -128,6 +160,9 @@ Scan scan(std::string_view code) {
             out.compositor_outputs = std::max<std::uint8_t>(out.compositor_outputs, 3);
         } else if (token == "COLOR3") {
             out.compositor_outputs = std::max<std::uint8_t>(out.compositor_outputs, 4);
+        }
+        if (forbidden_in_compute(token)) {
+            out.compute_forbidden.push_back({.token = token, .line = lines[k]});
         }
     }
     return out;
@@ -771,37 +806,11 @@ Parts cpu_spatial_light_parts(const render::ShaderSource& source, const Scan& fo
     return parts;
 }
 
-std::string compositor_declarations(const render::ShaderSource& source, const Scan& found) {
-    std::string out = "cbuffer Compositor : register(b0, space3) {\n"
-                      "    float4 compositor_constants[32];\n"
-                      "    float4x4 compositor_projection;\n"
-                      "    float4x4 compositor_inv_projection;\n"
-                      "    float4x4 compositor_view;\n"
-                      "    float4x4 compositor_inv_view;\n"
-                      "    float4 compositor_screen;\n"
-                      "    float4 compositor_target;\n"
-                      "    uint4 compositor_options;\n"
-                      "};\n"
-                      "Texture2D<float4> compositor_screen_buffer : register(t0, space2);\n"
-                      "Texture2D<float4> compositor_depth_buffer : register(t1, space2);\n"
-                      "Texture2D<float4> compositor_normal_buffer : register(t2, space2);\n"
-                      "SamplerState compositor_screen_sampler : register(s0, space2);\n"
-                      "SamplerState compositor_depth_sampler : register(s1, space2);\n"
-                      "SamplerState compositor_normal_sampler : register(s2, space2);\n";
-    for (const auto& param : source.params) {
-        if (param.components == 0) {
-            const std::string slot =
-                std::to_string(render::cpu_compositor::kFirstParamBinding + param.slot);
-            out += "Texture2D<float4> " + param.name + " : register(t" + slot + ", space2);\n";
-            out += "SamplerState " + param.name + "_sampler : register(s" + slot + ", space2);\n";
-        } else {
-            out += "static " + std::string(kTypes.at(param.components)) + " " + param.name + ";\n";
-        }
-    }
-    out += "static float4 FRAGCOORD;\n"
-           "static float2 SCREEN_UV;\n"
-           "static float2 SCREEN_PIXEL_SIZE;\n"
-           "static float4 COLOR;\n";
+std::string compositor_common_globals(const render::ShaderSource& source, const Scan& found) {
+    std::string out = "static float4 FRAGCOORD;\n"
+                      "static float2 SCREEN_UV;\n"
+                      "static float2 SCREEN_PIXEL_SIZE;\n"
+                      "static float4 COLOR;\n";
     for (std::uint8_t i = 1; i < found.compositor_outputs; ++i) {
         out += "static float4 COLOR" + std::to_string(i) + ";\n";
     }
@@ -852,6 +861,99 @@ std::string compositor_declarations(const render::ShaderSource& source, const Sc
     if (reads_wind(source)) {
         out += "static float2 WIND;\n";
     }
+    return out;
+}
+
+std::string compositor_declarations(const render::ShaderSource& source, const Scan& found) {
+    std::string out = "cbuffer Compositor : register(b0, space3) {\n"
+                      "    float4 compositor_constants[32];\n"
+                      "    float4x4 compositor_projection;\n"
+                      "    float4x4 compositor_inv_projection;\n"
+                      "    float4x4 compositor_view;\n"
+                      "    float4x4 compositor_inv_view;\n"
+                      "    float4 compositor_screen;\n"
+                      "    float4 compositor_target;\n"
+                      "    uint4 compositor_options;\n"
+                      "};\n"
+                      "Texture2D<float4> compositor_screen_buffer : register(t0, space2);\n"
+                      "Texture2D<float4> compositor_depth_buffer : register(t1, space2);\n"
+                      "Texture2D<float4> compositor_normal_buffer : register(t2, space2);\n"
+                      "SamplerState compositor_screen_sampler : register(s0, space2);\n"
+                      "SamplerState compositor_depth_sampler : register(s1, space2);\n"
+                      "SamplerState compositor_normal_sampler : register(s2, space2);\n";
+    for (const auto& param : source.params) {
+        if (param.components == 0) {
+            const std::string slot =
+                std::to_string(render::cpu_compositor::kFirstParamBinding + param.slot);
+            out += "Texture2D<float4> " + param.name + " : register(t" + slot + ", space2);\n";
+            out += "SamplerState " + param.name + "_sampler : register(s" + slot + ", space2);\n";
+        } else {
+            out += "static " + std::string(kTypes.at(param.components)) + " " + param.name + ";\n";
+        }
+    }
+    out += compositor_common_globals(source, found);
+    return out;
+}
+
+enum class ComputeTarget : std::uint8_t { Spirv, Msl, Hlsl };
+
+std::string compositor_compute_declarations(const render::ShaderSource& source, const Scan& found,
+                                            ComputeTarget target) {
+    const bool msl = target == ComputeTarget::Msl;
+    std::string out;
+    if (msl) {
+        out += "#define SLASH_MSL\n";
+    }
+    out += msl ? "cbuffer Compositor : register(b0) {\n"
+               : "cbuffer Compositor : register(b0, space2) {\n";
+    out += "    float4 compositor_constants[32];\n"
+           "    float4x4 compositor_projection;\n"
+           "    float4x4 compositor_inv_projection;\n"
+           "    float4x4 compositor_view;\n"
+           "    float4x4 compositor_inv_view;\n"
+           "    float4 compositor_screen;\n"
+           "    float4 compositor_target;\n"
+           "    uint4 compositor_options;\n"
+           "};\n"
+           "Texture2D<float4> compositor_screen_buffer : register(t0, space0);\n"
+           "Texture2D<float4> compositor_depth_buffer : register(t1, space0);\n"
+           "Texture2D<float4> compositor_normal_buffer : register(t2, space0);\n"
+           "SamplerState compositor_screen_sampler : register(s0, space0);\n"
+           "SamplerState compositor_depth_sampler : register(s1, space0);\n"
+           "SamplerState compositor_normal_sampler : register(s2, space0);\n";
+    for (const auto& param : source.params) {
+        if (param.components == 0) {
+            const std::string slot =
+                std::to_string(render::cpu_compositor::kFirstParamBinding + param.slot);
+            out += "Texture2D<float4> " + param.name + " : register(t" + slot + ", space0);\n";
+            out += "SamplerState " + param.name + "_sampler : register(s" + slot + ", space0);\n";
+        } else {
+            out += "static " + std::string(kTypes.at(param.components)) + " " + param.name + ";\n";
+        }
+    }
+    for (std::uint8_t i = 0; i < found.compositor_outputs; ++i) {
+        const std::string idx = std::to_string(i);
+        if (target != ComputeTarget::Hlsl) {
+            out += "[[spv::format_rgba16f]] [[spv::nonreadable]] ";
+        }
+        if (msl) {
+            out += "RWTexture2D<float4> compositor_out";
+            out += idx;
+            out += " : register(u";
+            out += std::to_string(render::cpu_compositor::kFirstParamBinding +
+                                  render::kCompositorTextures + i);
+            out += ");\n";
+        } else {
+            out += "RWTexture2D<float4> compositor_out";
+            out += idx;
+            out += " : register(u";
+            out += idx;
+            out += ", space1);\n";
+        }
+    }
+    out += "static uint2 PIXEL;\n"
+           "static uint2 TARGET_SIZE;\n";
+    out += compositor_common_globals(source, found);
     return out;
 }
 
@@ -988,8 +1090,8 @@ void read_log(std::string_view log, const std::string& path, std::vector<std::st
             const std::size_t message = rest.find(": ", kWrapperName.size() + 1);
             error = path + ": ";
             error += message == std::string::npos ? rest : rest.substr(message + 2);
-            error += " (in the code around the shader: fragment() and vertex() take nothing and "
-                     "return void, and the built-in names are taken)";
+            error += " (in the code around the shader: fragment(), compute(), and vertex() take "
+                     "nothing and return void, and the built-in names are taken)";
         } else if (rest.starts_with(path + ":")) {
             error = rest;
         } else {
@@ -1349,12 +1451,90 @@ Result<render::CompiledShader> compile_spatial(const render::ShaderSource& sourc
     return out;
 }
 
+Parts compositor_compute_parts(const render::ShaderSource& source, const Scan& found,
+                               ComputeTarget target) {
+    Parts parts;
+    parts.before = "// A game's compute compositor shader (tools/shader_compiler).\n" +
+                   compositor_compute_declarations(source, found, target);
+    parts.after = "\n[numthreads(8, 8, 1)]\n"
+                  "void cs_main(uint3 id : SV_DispatchThreadID) {\n"
+                  "    if (id.x >= uint(compositor_target.z) || "
+                  "id.y >= uint(compositor_target.w)) {\n"
+                  "        return;\n"
+                  "    }\n";
+    parts.after += load_params(source, "compositor_constants", "");
+    parts.after += "    PIXEL = id.xy;\n"
+                   "    TARGET_SIZE = uint2(compositor_target.zw);\n";
+    parts.after += compositor_setup("float2(float(id.x) + 0.5, float(id.y) + 0.5)", found);
+    parts.after += "    compute();\n"
+                   "    compositor_out0[id.xy] = COLOR;\n";
+    for (std::uint8_t i = 1; i < found.compositor_outputs; ++i) {
+        const std::string index = std::to_string(i);
+        parts.after += "    compositor_out";
+        parts.after += index;
+        parts.after += "[id.xy] = COLOR";
+        parts.after += index;
+        parts.after += ";\n";
+    }
+    parts.after += "}\n";
+    return parts;
+}
+
 Result<render::CompiledShader> compile_compositor(const render::ShaderSource& source) {
     const Scan found = scan(source.code);
+    if (found.fragment && found.compute) {
+        return make_error(ErrorCode::InvalidArgument,
+                          source.path +
+                              ": a compositor shader cannot define both fragment() and compute()");
+    }
     render::CompiledShader out;
     out.type = render::ShaderType::Compositor;
     out.compositor_outputs = found.compositor_outputs;
     std::vector<std::string> errors;
+    if (found.compute) {
+        if (!found.compute_forbidden.empty()) {
+            for (const ForbiddenHit& hit : found.compute_forbidden) {
+                errors.push_back(source.path + ":" + std::to_string(hit.line) + ": '" + hit.token +
+                                 "' is not allowed in a compute compositor shader");
+            }
+            return compile_errors(errors);
+        }
+        out.compositor_compute = true;
+        const Parts spirv_parts = compositor_compute_parts(source, found, ComputeTarget::Spirv);
+        const Parts msl_parts = compositor_compute_parts(source, found, ComputeTarget::Msl);
+        const Parts hlsl_parts = compositor_compute_parts(source, found, ComputeTarget::Hlsl);
+        out.spirv_compute = to_spirv(spirv_parts, source, EShLangCompute, "cs_main", errors);
+        std::vector<std::uint32_t> wgsl_spirv;
+        std::vector<std::uint32_t> msl_spirv;
+        if (errors.empty()) {
+            wgsl_spirv = to_spirv(spirv_parts, source, EShLangCompute, "cs_main", errors,
+                                  Samplers::Apart, 8);
+        }
+        if (errors.empty()) {
+            out.wgsl_compute = to_wgsl(wgsl_spirv, source.path, errors);
+        }
+        if (errors.empty()) {
+            msl_spirv = to_spirv(msl_parts, source, EShLangCompute, "cs_main", errors);
+        }
+        if (errors.empty()) {
+            out.cpu_compute = to_spirv(spirv_parts, source, EShLangCompute, "cs_main", errors,
+                                       Samplers::Combined, 8, true);
+        }
+        if (!errors.empty()) {
+            return compile_errors(errors);
+        }
+        try {
+            out.msl_compute = to_msl(msl_spirv);
+        } catch (const std::exception& error) {
+            return make_error(ErrorCode::InvalidArgument,
+                              source.path + ": SPIRV-Cross can't translate it: " + error.what());
+        }
+        out.hlsl = joined(hlsl_parts, source);
+        if (auto checked = check_cpu_modules({&out.cpu_compute}, source.path); !checked) {
+            return checked.error();
+        }
+        return out;
+    }
     const Parts gpu = compositor_parts(source, found);
     compile_gpu_stages(gpu, source, out, errors);
     if (errors.empty()) {
@@ -1385,6 +1565,11 @@ Wrapped wrap(const render::ShaderSource& source) {
     const auto join = [&](const Parts& parts) { return joined(parts, source); };
     Wrapped out;
     if (source.type == render::ShaderType::Compositor) {
+        if (found.compute) {
+            out.gpu = join(compositor_compute_parts(source, found, ComputeTarget::Spirv));
+            out.cpu_fragment = out.gpu;
+            return out;
+        }
         out.gpu = join(compositor_parts(source, found));
         out.cpu_fragment = join(cpu_compositor_parts(source, found));
         return out;

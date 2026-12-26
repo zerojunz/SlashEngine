@@ -1,0 +1,12 @@
+{
+  "effects": [
+    {
+      "effect_callback_type": "post_opaque",
+      "material": "fx/compute_grade.material.json",
+      "name": "compute_grade"
+    }
+  ],
+  "passes": {
+    "glow": false
+  }
+}

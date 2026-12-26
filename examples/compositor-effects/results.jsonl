@@ -4,3 +4,5 @@
 {"id":4,"jsonrpc":"2.0","result":{"colors":[[0.243,0.204,0.137,1],[0.451,0.6,0.851,1],[0.451,0.6,0.851,1]],"drawn":{"meshes":3},"height":90,"path":"shots/plain.png","width":160}}
 {"id":5,"jsonrpc":"2.0","result":{"changed":{"Camera3D":{"compositor":"night.pipeline.json"}},"id":"camera"}}
 {"id":6,"jsonrpc":"2.0","result":{"colors":[[0.024,0.031,0.102,1],[0,0,0,1],[0.027,0.067,0.424,1]],"drawn":{"meshes":3},"height":90,"path":"shots/night.png","width":160}}
+{"id":7,"jsonrpc":"2.0","result":{"changed":{"Camera3D":{"compositor":"compute.pipeline.json"}},"id":"camera"}}
+{"id":8,"jsonrpc":"2.0","result":{"colors":[[0.212,0.204,0.094,1],[0.208,0.322,0.357,1],[0.353,0.529,0.584,1]],"drawn":{"meshes":3},"height":90,"path":"shots/compute.png","width":160}}

@@ -179,6 +179,7 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     post:Post:post yuv_to_rgba:YuvToRgba:post yuv_mip:YuvMip:post sky:Sky:sky forward_post:ForwardPost:ssao ssao:Ssao:ssao ssr:Ssr:ssao
     ssr_trace:SsrTrace:ssr_trace radiance:Radiance:post taa:Taa:post subsurface:Subsurface:post
     mesh_blend:MeshBlend:post_alone
+    compositor_copy:CompositorCopy:post_alone
     fsr2_luma:Fsr2Luma:fsr2 fsr2_dilate:Fsr2Dilate:fsr2
     fsr2_reconstruct:Fsr2Reconstruct:fsr2_compute fsr2_depth_clip:Fsr2DepthClip:fsr2_storage
     fsr2_lock:Fsr2Lock:fsr2 fsr2_accumulate:Fsr2Accumulate:fsr2 fsr2_rcas:Fsr2Rcas:fsr2

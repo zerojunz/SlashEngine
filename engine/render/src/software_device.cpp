@@ -206,6 +206,7 @@ struct SoftwareShader {
     bool normal_used = false;
     bool specular_used = false;
     std::uint8_t compositor_outputs = 1;
+    bool compositor_compute = false;
 };
 
 std::int64_t edge(const ScreenVertex& a, const ScreenVertex& b, std::int64_t px, std::int64_t py) {
@@ -617,7 +618,12 @@ public:
         made->normal_used = shader.normal_map_used;
         made->specular_used = shader.specular_used;
         made->compositor_outputs = shader.compositor_outputs;
-        auto fragment = ShaderVm::load(shader.cpu_fragment);
+        made->compositor_compute = shader.compositor_compute;
+        const std::vector<std::uint32_t>& entry_words =
+            shader.type == ShaderType::Compositor && shader.compositor_compute
+                ? shader.cpu_compute
+                : shader.cpu_fragment;
+        auto fragment = ShaderVm::load(entry_words);
         if (!fragment) {
             return fragment.error();
         }
@@ -1919,7 +1925,9 @@ private:
                     return {1, 1};
                 }
                 return {image->width, image->height};
-            }};
+            },
+            .storage_size = {},
+            .store = {}};
     }
 
     [[nodiscard]] detail::HdrImage cleared_world(std::uint32_t width, std::uint32_t height) const {
@@ -3095,15 +3103,21 @@ private:
             }
         }
 
-        detail::run_compositor(
-            shader->fragment, uniforms,
-            {.width = screen_w,
-             .height = screen_h,
-             .color = screen,
-             .depth = fx.active_has_depth ? fx.active_depth : std::span<const float>{},
-             .normal_roughness =
-                 read_normals ? fx.active_normals : std::span<const std::array<float, 4>>{}},
-            sample_param, target_w, target_h, std::span(out_spans.data(), effect.output_count));
+        const detail::CompositorScreen comp_screen{
+            .width = screen_w,
+            .height = screen_h,
+            .color = screen,
+            .depth = fx.active_has_depth ? fx.active_depth : std::span<const float>{},
+            .normal_roughness =
+                read_normals ? fx.active_normals : std::span<const std::array<float, 4>>{}};
+        const auto output_span = std::span(out_spans.data(), effect.output_count);
+        if (shader->compositor_compute) {
+            detail::run_compositor_compute(shader->fragment, uniforms, comp_screen, sample_param,
+                                           target_w, target_h, output_span);
+        } else {
+            detail::run_compositor(shader->fragment, uniforms, comp_screen, sample_param, target_w,
+                                   target_h, output_span);
+        }
 
         for (std::uint32_t o = 0; o < effect.output_count; ++o) {
             const std::int32_t out_target = effect.outputs.at(o);
