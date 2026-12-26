@@ -190,17 +190,13 @@ bool draw_in_mesh_pass(const Scene3D& scene, std::uint32_t layers, Transparency 
         return false;
     }
     const bool source_blended = transparency == Transparency::Alpha;
-    for (const MeshPass3D& mp : scene.mesh_passes) {
+    return std::ranges::any_of(scene.mesh_passes, [&](const MeshPass3D& mp) {
         if ((layers & mp.layer_mask) == 0) {
-            continue;
+            return false;
         }
-        if ((mp.queue == MeshPassQueue::Opaque && source_blended) ||
-            (mp.queue == MeshPassQueue::Transparent && !source_blended)) {
-            continue;
-        }
-        return true;
-    }
-    return false;
+        return (mp.queue != MeshPassQueue::Opaque || !source_blended) &&
+               (mp.queue != MeshPassQueue::Transparent || source_blended);
+    });
 }
 
 std::array<std::uint32_t, 2> compositor_texture_size(const CompositorTextureDesc& desc,
