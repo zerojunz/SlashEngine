@@ -5,9 +5,12 @@
 #include "cluster_cull.hpp"
 #include "compositor.hpp"
 #include "cpu_particles.hpp"
+#include "gl_instancing.hpp"
 #include "gpu_device.hpp"
 #include "material_shaders.hpp"
 #include "mesh_cull.hpp"
+#include "mesh_gl_instanced_shaders.hpp"
+#include "mesh_plain_gl_instanced_shaders.hpp"
 #include "mesh_plain_shaders.hpp"
 #include "mesh_shaders.hpp"
 #include "mesh_shading.hpp"
@@ -16,6 +19,8 @@
 #include "post_shading.hpp"
 #include "radiance_shaders.hpp"
 #include "shader_code.hpp"
+#include "shadow_gl_instanced_shaders.hpp"
+#include "shadow_plain_gl_instanced_shaders.hpp"
 #include "shadow_plain_shaders.hpp"
 #include "shadow_shaders.hpp"
 #include "sky_shaders.hpp"
@@ -58,6 +63,43 @@
 
 namespace slash::render::detail {
 namespace {
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+GlInstancingCounters g_gl_instancing_counters{};
+bool g_gl_instancing_disabled = false;
+bool g_gl_instancing_program_fail = false;
+
+void record_gl_instancing_fallback_for_test() noexcept {
+    ++g_gl_instancing_counters.fallback_events;
+}
+
+void record_gl_camera_draw_for_test(bool instanced, std::size_t count) noexcept {
+    if (instanced) {
+        ++g_gl_instancing_counters.camera_instanced_draws;
+        g_gl_instancing_counters.camera_instances_drawn += count;
+    } else {
+        ++g_gl_instancing_counters.camera_scalar_draws;
+    }
+}
+
+void record_gl_shadow_draw_for_test(bool instanced, std::size_t count) noexcept {
+    if (instanced) {
+        ++g_gl_instancing_counters.shadow_instanced_draws;
+        g_gl_instancing_counters.shadow_instances_drawn += count;
+    } else {
+        ++g_gl_instancing_counters.shadow_scalar_draws;
+    }
+}
+
+void record_gl_mesh_pass_draw_for_test(bool instanced, std::size_t count) noexcept {
+    if (instanced) {
+        ++g_gl_instancing_counters.mesh_pass_instanced_draws;
+        g_gl_instancing_counters.mesh_pass_instances_drawn += count;
+    } else {
+        ++g_gl_instancing_counters.mesh_pass_scalar_draws;
+    }
+}
+#endif
 
 using GLenum = unsigned int;
 using GLuint = unsigned int;
@@ -171,6 +213,7 @@ constexpr GLenum kUniformBuffer = 0x8A11;
 constexpr GLenum kUniformBufferBinding = 0x8A28;
 constexpr GLenum kUniformBufferStart = 0x8A29;
 constexpr GLenum kUniformBufferSize = 0x8A2A;
+constexpr GLenum kMaxUniformBlockSize = 0x8A30;
 constexpr GLenum kUniformBufferOffsetAlignment = 0x8A34;
 constexpr GLenum kFragmentShader = 0x8B30;
 constexpr GLenum kVertexShader = 0x8B31;
@@ -241,6 +284,8 @@ constexpr GLuint kInvalidIndex = 0xFFFFFFFF;
     X(DrawArrays, draw_arrays, void, (GLenum, GLint, GLsizei))                                     \
     X(DrawBuffers, draw_buffers, void, (GLsizei, const GLenum*))                                   \
     X(DrawElements, draw_elements, void, (GLenum, GLsizei, GLenum, const void*))                   \
+    X(DrawElementsInstanced, draw_elements_instanced, void,                                        \
+      (GLenum, GLsizei, GLenum, const void*, GLsizei))                                             \
     X(Enable, enable, void, (GLenum))                                                              \
     X(EnableVertexAttribArray, enable_vertex_attrib_array, void, (GLuint))                         \
     X(Flush, flush, void, ())                                                                      \
@@ -543,8 +588,10 @@ public:
                 for (const auto& [id, mesh] : cluster_meshes_) {
                     gl_.delete_buffers(1, &mesh.vertices);
                 }
-                for (const GLuint program : {mesh_program_, hashed_mesh_program_, shadow_program_,
-                                             hashed_shadow_program_}) {
+                for (const GLuint program :
+                     {mesh_program_, hashed_mesh_program_, shadow_program_, hashed_shadow_program_,
+                      instanced_mesh_program_, instanced_hashed_mesh_program_,
+                      instanced_shadow_program_, instanced_hashed_shadow_program_}) {
                     if (program != 0) {
                         gl_.delete_program(program);
                     }
@@ -673,6 +720,7 @@ public:
         find_compressed_formats();
         gl_.get_integerv(gl::kUniformBufferOffsetAlignment, &uniform_alignment_);
         uniform_alignment_ = std::max(uniform_alignment_, 16);
+        gl_.get_integerv(gl::kMaxUniformBlockSize, &max_uniform_block_size_);
 
         gl_.disable(gl::kDither);
         if (api_ == GlApi::Desktop) {
@@ -2618,7 +2666,8 @@ public:
                 upload_mesh_uniforms(*prepared);
                 if (!shadow_plan->passes.empty()) {
                     draw_shadows(*shadow_plan, prepared->pass_uniforms, prepared->placed,
-                                 prepared->shadow_games, mesh_uniform_buffer_);
+                                 prepared->shadow_games, prepared->shadow_passes,
+                                 mesh_uniform_buffer_);
                     gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment,
                                                gl::kTexture2D, 0, 0);
                 }
@@ -3063,6 +3112,65 @@ private:
                           offset(std::size_t{batch.range.first} * sizeof(std::uint32_t)));
     }
 
+    void draw_triangles_instanced(const MeshBatch& batch, std::size_t instance_count) const {
+        gl_.draw_elements_instanced(gl::kTriangles, static_cast<GLsizei>(batch.range.count),
+                                    gl::kUnsignedInt,
+                                    offset(std::size_t{batch.range.first} * sizeof(std::uint32_t)),
+                                    static_cast<GLsizei>(instance_count));
+    }
+
+    [[nodiscard]] bool instancing_allowed() const {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (gl_instancing_disabled_for_test()) {
+            return false;
+        }
+#endif
+        return max_uniform_block_size_ >= static_cast<GLint>(kGlInstanceBlockBytes);
+    }
+
+    template <class Units>
+    static std::array<GlTextureUnit, kMeshTextures> gl_texture_units(const Units& units) {
+        std::array<GlTextureUnit, kMeshTextures> out{};
+        for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
+            out.at(slot) = {.texture = units.at(slot).texture, .sampler = units.at(slot).sampler};
+        }
+        return out;
+    }
+
+    static GlCameraDrawKey make_camera_draw_key(const MeshDraw& draw, const MeshBatch& batch,
+                                                const MeshSurfaceUniforms& surface) {
+        return {.vertex_array = batch.vertex_array,
+                .index_first = batch.range.first,
+                .index_count = batch.range.count,
+                .cull = draw.material.cull,
+                .blend = draw.material.blend,
+                .blended = draw.material.transparency == Transparency::Alpha,
+                .alpha_hashed = alpha_hashed(draw.material),
+                .custom_shader = draw.material.shader != ShaderId::None,
+                .units = gl_texture_units(batch.units),
+                .surface = &surface};
+    }
+
+    static std::vector<GlInstanceRun>
+    plan_camera_runs(std::span<const MeshDraw> draws, std::span<const MeshBatch> batches,
+                     std::span<const MeshSurfaceUniforms> surfaces,
+                     std::span<const std::size_t> order) {
+        return plan_gl_instance_runs(
+            order.size(),
+            [&](std::size_t at) {
+                const std::size_t idx = order[at];
+                return gl_camera_eligible(
+                    make_camera_draw_key(draws[idx], batches[idx], surfaces[idx]));
+            },
+            [&](std::size_t a, std::size_t b) {
+                const std::size_t ia = order[a];
+                const std::size_t ib = order[b];
+                return gl_camera_compatible(
+                    make_camera_draw_key(draws[ia], batches[ia], surfaces[ia]),
+                    make_camera_draw_key(draws[ib], batches[ib], surfaces[ib]));
+            });
+    }
+
     static const void* offset(std::size_t bytes) {
         return reinterpret_cast<const void*>(bytes); // NOLINT(performance-no-int-to-ptr)
     }
@@ -3381,11 +3489,12 @@ private:
               std::pair{"Lights", kLightsBinding},
               std::pair{"VertexProgram", kVertexProgramBinding},
               std::pair{"Camera", kCameraBinding}, std::pair{"Instance", kInstanceBinding},
-              std::pair{"Surface", kSurfaceBinding}, std::pair{"Scene", kSceneBinding},
-              std::pair{"LightView", kShadowPassBinding}, std::pair{"Shadows", kShadowsBinding},
-              std::pair{"Post", kPostBinding}, std::pair{"Sky", kSkyBinding},
-              std::pair{"Filter", kFilterBinding}, std::pair{"GameMaterial", kGameBinding},
-              std::pair{"YuvParams", kYuvBinding}, std::pair{"YuvMipParams", kYuvBinding},
+              std::pair{"Instances", kInstanceBinding}, std::pair{"Surface", kSurfaceBinding},
+              std::pair{"Scene", kSceneBinding}, std::pair{"LightView", kShadowPassBinding},
+              std::pair{"Shadows", kShadowsBinding}, std::pair{"Post", kPostBinding},
+              std::pair{"Sky", kSkyBinding}, std::pair{"Filter", kFilterBinding},
+              std::pair{"GameMaterial", kGameBinding}, std::pair{"YuvParams", kYuvBinding},
+              std::pair{"YuvMipParams", kYuvBinding},
               std::pair{"Compositor", kCompositorBinding}}) {
             const GLuint index = gl_.get_uniform_block_index(program, name);
             if (index != gl::kInvalidIndex) {
@@ -3654,6 +3763,91 @@ private:
         return hashed_mesh_program_;
     }
 
+    GLuint lazy_instanced_program(GLuint& cached, bool& failed, std::string_view vertex,
+                                  std::string_view fragment,
+                                  std::span<const std::string_view> samplers,
+                                  std::string_view what) {
+        if (!instancing_allowed()) {
+            return 0;
+        }
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (gl_instancing_program_fail_for_test()) {
+            record_gl_instancing_fallback_for_test();
+            return 0;
+        }
+#endif
+        if (cached != 0) {
+            return cached;
+        }
+        if (failed) {
+            return 0;
+        }
+        auto program = link(at_w1_vertex(vertex), at_w1_fragment(fragment), samplers, what);
+        if (!program) {
+            failed = true;
+#ifdef SLASH_RENDER_TEST_HOOKS
+            record_gl_instancing_fallback_for_test();
+#endif
+            log::warn("OpenGL instanced shader unavailable, using scalar fallback",
+                      {{"shader", std::string(what)}, {"error", program.error().message}});
+            return 0;
+        }
+        cached = program.value();
+        return cached;
+    }
+
+    GLuint instanced_mesh_program(bool hashed) {
+        if (hashed) {
+            return lazy_instanced_program(
+                instanced_hashed_mesh_program_, instanced_hashed_mesh_failed_,
+                joined(shaders::kMeshGlInstancedVertexGlsl), joined(shaders::kMeshFragmentGlsl),
+                kMeshSamplerNames, "the instanced alpha hash mesh shader");
+        }
+        return lazy_instanced_program(instanced_mesh_program_, instanced_mesh_failed_,
+                                      joined(shaders::kMeshPlainGlInstancedVertexGlsl),
+                                      joined(shaders::kMeshPlainFragmentGlsl), kMeshSamplerNames,
+                                      "the instanced mesh shader");
+    }
+
+    GLuint instanced_shadow_program(bool hashed) {
+        if (hashed) {
+            return lazy_instanced_program(
+                instanced_hashed_shadow_program_, instanced_hashed_shadow_failed_,
+                shaders::kShadowGlInstancedVertexGlsl, shaders::kShadowFragmentGlsl,
+                kShadowSamplers, "the instanced alpha hash shadow shader");
+        }
+        return lazy_instanced_program(instanced_shadow_program_, instanced_shadow_failed_,
+                                      shaders::kShadowPlainGlInstancedVertexGlsl,
+                                      shaders::kShadowPlainFragmentGlsl, kShadowSamplers,
+                                      "the instanced shadow shader");
+    }
+
+    static void record_shadow_scalar_draw() {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        record_gl_shadow_draw_for_test(false, 1);
+#endif
+    }
+
+    static void record_shadow_instanced_draw(std::size_t count) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        record_gl_shadow_draw_for_test(true, count);
+#endif
+    }
+
+    static void record_camera_draw(bool is_mesh_pass, bool instanced, std::size_t count) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (is_mesh_pass) {
+            record_gl_mesh_pass_draw_for_test(instanced, count);
+        } else {
+            record_gl_camera_draw_for_test(instanced, count);
+        }
+#else
+        (void)is_mesh_pass;
+        (void)instanced;
+        (void)count;
+#endif
+    }
+
     Result<GLuint> depth_buffer(std::uint32_t width, std::uint32_t height) {
         if (depth_ != 0 && depth_width_ == width && depth_height_ == height) {
             return depth_;
@@ -3758,21 +3952,28 @@ private:
         return texture;
     }
 
+    struct PreparedShadowPass {
+        std::vector<std::size_t> casters;
+        std::vector<GlInstanceRun> runs;
+    };
+
     void draw_shadows(const ShadowPlan& plan, std::span<const std::size_t> pass_uniforms,
                       std::span<const std::pair<std::size_t, std::size_t>> placed,
-                      std::span<const std::size_t> shadow_games, GLuint buffer) {
+                      std::span<const std::size_t> shadow_games,
+                      std::span<const PreparedShadowPass> prepared_passes, GLuint buffer) {
         const GLuint ubo = buffer;
         gl_.bind_framebuffer(gl::kFramebuffer, shadow_framebuffer_);
         const GLenum none = gl::kNone;
         gl_.draw_buffers(1, &none);
         gl_.read_buffer(gl::kNone);
-        gl_.use_program(shadow_program_);
         gl_.disable(gl::kBlend);
         gl_.enable(gl::kDepthTest);
         gl_.depth_func(gl::kGreater);
         gl_.depth_mask(gl::kTrue);
         gl_.front_face(gl::kCcw);
         gl_.enable(gl::kScissorTest);
+        GLuint used = 0;
+        const bool can_instance = instancing_allowed();
         for (std::size_t atlas = 0; atlas < 2; ++atlas) {
             const bool positional = atlas == 1;
             if (std::ranges::none_of(plan.passes, [&](const ShadowPass& pass) {
@@ -3802,31 +4003,60 @@ private:
                 gl_.bind_buffer_range(gl::kUniformBuffer, kShadowPassBinding, ubo,
                                       static_cast<GLintptr>(pass_uniforms[p]),
                                       static_cast<GLsizeiptr>(sizeof(MeshShadowPassUniforms)));
-                for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
-                    const MeshDraw& draw = mesh_draws_[i];
-                    const MeshBatch& batch = mesh_batches_[i];
-                    if (!shadow_pass_draws(pass, draw, batch.bounds)) {
-                        continue;
+                const PreparedShadowPass& prepared_pass = prepared_passes[p];
+                for (const GlInstanceRun& run : prepared_pass.runs) {
+                    if (can_instance && run.count >= 2) {
+                        const std::size_t first_idx = prepared_pass.casters[run.start];
+                        const MeshDraw& first_draw = mesh_draws_[first_idx];
+                        const MeshBatch& first_batch = mesh_batches_[first_idx];
+                        const GLuint inst_program =
+                            instanced_shadow_program(alpha_hashed(first_draw.material));
+                        if (inst_program != 0) {
+                            set_cull(shadow_cull(pass, first_draw));
+                            gl_.bind_buffer_range(gl::kUniformBuffer, kInstanceBinding, ubo,
+                                                  static_cast<GLintptr>(run.buffer_offset),
+                                                  static_cast<GLsizeiptr>(kGlInstanceBlockBytes));
+                            gl_.bind_buffer_range(
+                                gl::kUniformBuffer, kSurfaceBinding, ubo,
+                                static_cast<GLintptr>(placed[first_idx].second),
+                                static_cast<GLsizeiptr>(sizeof(MeshSurfaceUniforms)));
+                            if (inst_program != used) {
+                                gl_.use_program(inst_program);
+                                used = inst_program;
+                            }
+                            bind_units(first_batch.units, 1);
+                            gl_.bind_vertex_array(first_batch.vertex_array);
+                            draw_triangles_instanced(first_batch, run.count);
+                            record_shadow_instanced_draw(run.count);
+                            continue;
+                        }
                     }
-                    set_cull(shadow_cull(pass, draw));
-                    bind_draw_uniforms(placed[i], ubo);
-                    const bool own = batch.shadow_program != 0;
-                    if (own) {
-                        gl_.use_program(batch.shadow_program);
-                    } else {
-                        gl_.use_program(alpha_hashed(draw.material) ? hashed_shadow_program_
-                                                                    : shadow_program_);
+                    for (std::size_t k = 0; k < run.count; ++k) {
+                        const std::size_t i = prepared_pass.casters[run.start + k];
+                        const MeshDraw& draw = mesh_draws_[i];
+                        const MeshBatch& batch = mesh_batches_[i];
+                        set_cull(shadow_cull(pass, draw));
+                        bind_draw_uniforms(placed[i], ubo);
+                        const bool own = batch.shadow_program != 0;
+                        GLuint program = own ? batch.shadow_program
+                                             : (alpha_hashed(draw.material) ? hashed_shadow_program_
+                                                                            : shadow_program_);
+                        if (program != used) {
+                            gl_.use_program(program);
+                            used = program;
+                        }
+                        if (own) {
+                            gl_.bind_buffer_range(
+                                gl::kUniformBuffer, kGameBinding, ubo,
+                                static_cast<GLintptr>(shadow_games[(p * mesh_draws_.size()) + i]),
+                                static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
+                        }
+                        const std::size_t units = own ? kSpatialShaderTextures : 1;
+                        bind_units(batch.units, units);
+                        gl_.bind_vertex_array(batch.vertex_array);
+                        draw_triangles(batch);
+                        record_shadow_scalar_draw();
                     }
-                    if (own) {
-                        gl_.bind_buffer_range(
-                            gl::kUniformBuffer, kGameBinding, ubo,
-                            static_cast<GLintptr>(shadow_games[(p * mesh_draws_.size()) + i]),
-                            static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
-                    }
-                    const std::size_t units = own ? kSpatialShaderTextures : 1;
-                    bind_units(batch.units, units);
-                    gl_.bind_vertex_array(batch.vertex_array);
-                    draw_triangles(batch);
                 }
             }
         }
@@ -3922,11 +4152,15 @@ private:
         std::size_t camera_at = 0;
         std::size_t scene_at = 0;
         std::size_t shadows_at = 0;
-        std::vector<std::size_t> order;
+        std::vector<std::size_t> opaque_order;
+        std::vector<GlInstanceRun> opaque_runs;
+        std::vector<std::size_t> transparent_order;
+        std::vector<GlInstanceRun> transparent_runs;
         std::vector<std::size_t> pass_uniforms;
         std::vector<std::pair<std::size_t, std::size_t>> placed;
         std::vector<std::size_t> games;
         std::vector<std::size_t> shadow_games;
+        std::vector<PreparedShadowPass> shadow_passes;
     };
 
     PreparedMeshes prepare_meshes(const Scene3D& scene, const ShadowPlan& plan) {
@@ -3956,7 +4190,13 @@ private:
             if (mesh_draws_[i].material.shader != ShaderId::None ||
                 box_in_view(multiply(seen_from, mesh_draws_[i].transform), bounds.low,
                             bounds.high)) {
-                out.order.push_back(i);
+                if (mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly) {
+                    if (mesh_draws_[i].material.transparency == Transparency::Alpha) {
+                        out.transparent_order.push_back(i);
+                    } else {
+                        out.opaque_order.push_back(i);
+                    }
+                }
             } else if (mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly) {
                 ++stats_.meshes_culled;
             }
@@ -3969,14 +4209,16 @@ private:
         }
         out.placed.resize(mesh_draws_.size());
         out.games.resize(mesh_draws_.size());
+        std::vector<MeshInstanceUniforms> instances(mesh_draws_.size());
+        std::vector<MeshSurfaceUniforms> surfaces(mesh_draws_.size());
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
-            const MeshInstanceUniforms instance =
+            instances[i] =
                 mesh_instance_uniforms(mesh_draws_[i].transform, mesh_draws_[i].material);
-            MeshSurfaceUniforms surface =
-                mesh_surface_uniforms(mesh_draws_[i].material, mesh_draws_[i].layers);
-            apply_mesh_srgb_flags(surface, mesh_draws_[i].material,
+            surfaces[i] = mesh_surface_uniforms(mesh_draws_[i].material, mesh_draws_[i].layers);
+            apply_mesh_srgb_flags(surfaces[i], mesh_draws_[i].material,
                                   [this](TextureId id) { return texture_is_srgb(id); });
-            out.placed[i] = {place(&instance, sizeof(instance)), place(&surface, sizeof(surface))};
+            out.placed[i] = {place(&instances[i], sizeof(MeshInstanceUniforms)),
+                             place(&surfaces[i], sizeof(MeshSurfaceUniforms))};
             if (mesh_draws_[i].material.shader != ShaderId::None) {
                 const SpatialUniforms game =
                     spatial_uniforms(scene, mesh_draws_[i].transform, mesh_draws_[i].material,
@@ -3985,15 +4227,55 @@ private:
             }
         }
         out.shadow_games.resize(plan.passes.size() * mesh_draws_.size());
+        out.shadow_passes.resize(plan.passes.size());
         for (std::size_t p = 0; p < plan.passes.size(); ++p) {
+            const ShadowPass& pass = plan.passes[p];
+            PreparedShadowPass& prepared_pass = out.shadow_passes[p];
             for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
                 const MeshDraw& draw = mesh_draws_[i];
-                if (mesh_batches_[i].shadow_program != 0 &&
-                    shadow_pass_draws(plan.passes[p], draw, mesh_batches_[i].bounds)) {
-                    const SpatialUniforms game = shadow_spatial_uniforms(plan.passes[p], draw);
+                if (!shadow_pass_draws(pass, draw, mesh_batches_[i].bounds)) {
+                    continue;
+                }
+                prepared_pass.casters.push_back(i);
+                if (mesh_batches_[i].shadow_program != 0) {
+                    const SpatialUniforms game = shadow_spatial_uniforms(pass, draw);
                     out.shadow_games[(p * mesh_draws_.size()) + i] = place(&game, sizeof(game));
                 }
             }
+            const auto shadow_key = [&](std::size_t at) {
+                const std::size_t idx = prepared_pass.casters[at];
+                const MeshDraw& draw = mesh_draws_[idx];
+                const MeshBatch& batch = mesh_batches_[idx];
+                const GlTextureUnit unit0{.texture = batch.units[0].texture,
+                                          .sampler = batch.units[0].sampler};
+                return make_gl_shadow_draw_key(batch.vertex_array, batch.range,
+                                               shadow_cull(pass, draw), alpha_hashed(draw.material),
+                                               batch.shadow_program != 0 ||
+                                                   draw.material.shader != ShaderId::None,
+                                               unit0, surfaces[idx]);
+            };
+            prepared_pass.runs = plan_gl_instance_runs(
+                prepared_pass.casters.size(),
+                [&](std::size_t at) { return gl_shadow_eligible(shadow_key(at)); },
+                [&](std::size_t a, std::size_t b) {
+                    return gl_shadow_compatible(shadow_key(a), shadow_key(b));
+                });
+        }
+        out.opaque_runs = plan_camera_runs(mesh_draws_, mesh_batches_, surfaces, out.opaque_order);
+        out.transparent_runs =
+            plan_camera_runs(mesh_draws_, mesh_batches_, surfaces, out.transparent_order);
+        if (instancing_allowed()) {
+            const auto alignment = static_cast<std::size_t>(uniform_alignment_);
+            std::optional<std::size_t> max_offset;
+            pack_gl_instance_runs(out.opaque_runs, out.opaque_order, instances, out.bytes,
+                                  alignment, max_offset);
+            pack_gl_instance_runs(out.transparent_runs, out.transparent_order, instances, out.bytes,
+                                  alignment, max_offset);
+            for (PreparedShadowPass& prepared_pass : out.shadow_passes) {
+                pack_gl_instance_runs(prepared_pass.runs, prepared_pass.casters, instances,
+                                      out.bytes, alignment, max_offset);
+            }
+            finalize_gl_instance_tail(out.bytes, max_offset);
         }
         return out;
     }
@@ -4042,6 +4324,78 @@ private:
         gl_.active_texture(gl::kTexture0);
     }
 
+    void draw_camera_runs(std::span<const MeshDraw> draws, std::span<const MeshBatch> batches,
+                          std::span<const std::size_t> order, std::span<const GlInstanceRun> runs,
+                          std::span<const std::pair<std::size_t, std::size_t>> placed,
+                          std::span<const std::size_t> games, GLuint ubo, bool is_mesh_pass,
+                          GLuint& used) {
+        const bool can_instance = instancing_allowed();
+        for (const GlInstanceRun& run : runs) {
+            if (can_instance && run.count >= 2) {
+                const std::size_t first_idx = order[run.start];
+                const Material3D& material = draws[first_idx].material;
+                const MeshBatch& batch = batches[first_idx];
+                const GLuint inst_program = instanced_mesh_program(alpha_hashed(material));
+                if (inst_program != 0) {
+                    const bool blended = material.transparency == Transparency::Alpha;
+                    if (blended) {
+                        gl_.enable(gl::kBlend);
+                        set_blend(material.blend);
+                    } else {
+                        gl_.disable(gl::kBlend);
+                    }
+                    set_cull(material.cull);
+                    if (inst_program != used) {
+                        gl_.use_program(inst_program);
+                        used = inst_program;
+                    }
+                    gl_.bind_buffer_range(gl::kUniformBuffer, kInstanceBinding, ubo,
+                                          static_cast<GLintptr>(run.buffer_offset),
+                                          static_cast<GLsizeiptr>(kGlInstanceBlockBytes));
+                    gl_.bind_buffer_range(gl::kUniformBuffer, kSurfaceBinding, ubo,
+                                          static_cast<GLintptr>(placed[first_idx].second),
+                                          static_cast<GLsizeiptr>(sizeof(MeshSurfaceUniforms)));
+                    bind_units(batch.units, kMeshTextures);
+                    gl_.bind_vertex_array(batch.vertex_array);
+                    draw_triangles_instanced(batch, run.count);
+                    record_camera_draw(is_mesh_pass, true, run.count);
+                    continue;
+                }
+            }
+            for (std::size_t k = 0; k < run.count; ++k) {
+                const std::size_t i = order[run.start + k];
+                const Material3D& material = draws[i].material;
+                const MeshBatch& batch = batches[i];
+                const bool blended = material.transparency == Transparency::Alpha;
+                if (blended) {
+                    gl_.enable(gl::kBlend);
+                    set_blend(material.blend);
+                } else {
+                    gl_.disable(gl::kBlend);
+                }
+                set_cull(material.cull);
+                GLuint program = alpha_hashed(material) ? hashed_mesh_program_ : mesh_program_;
+                if (material.shader != ShaderId::None) {
+                    program = batch.program;
+                }
+                if (program != used) {
+                    gl_.use_program(program);
+                    used = program;
+                }
+                if (material.shader != ShaderId::None) {
+                    gl_.bind_buffer_range(gl::kUniformBuffer, kGameBinding, ubo,
+                                          static_cast<GLintptr>(games[i]),
+                                          static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
+                }
+                bind_draw_uniforms(placed[i], ubo);
+                bind_units(batch.units, kMeshTextures);
+                gl_.bind_vertex_array(batch.vertex_array);
+                draw_triangles(batch);
+                record_camera_draw(is_mesh_pass, false, 1);
+            }
+        }
+    }
+
     void draw_mesh_phase(const Scene3D& scene, const ShadowPlan& plan,
                          const PreparedMeshes& prepared, bool blended_only) {
         gl_.bind_framebuffer(gl::kFramebuffer, scene_framebuffer_);
@@ -4063,41 +4417,10 @@ private:
                               static_cast<GLsizeiptr>(sizeof(MeshShadowUniforms)));
         GLuint used = 0;
         bind_mesh_env_textures(scene, plan);
-        for (const std::size_t i : prepared.order) {
-            if (mesh_draws_[i].shadows == ShadowCasting::ShadowsOnly) {
-                continue;
-            }
-            const Material3D& material = mesh_draws_[i].material;
-            const bool blended = material.transparency == Transparency::Alpha;
-            if (blended != blended_only) {
-                continue;
-            }
-            const MeshBatch& batch = mesh_batches_[i];
-            if (blended) {
-                gl_.enable(gl::kBlend);
-                set_blend(material.blend);
-            } else {
-                gl_.disable(gl::kBlend);
-            }
-            set_cull(material.cull);
-            GLuint program = alpha_hashed(material) ? hashed_mesh_program_ : mesh_program_;
-            if (material.shader != ShaderId::None) {
-                program = batch.program;
-            }
-            if (program != used) {
-                gl_.use_program(program);
-                used = program;
-            }
-            if (material.shader != ShaderId::None) {
-                gl_.bind_buffer_range(gl::kUniformBuffer, kGameBinding, mesh_uniform_buffer_,
-                                      static_cast<GLintptr>(prepared.games[i]),
-                                      static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
-            }
-            bind_draw_uniforms(prepared.placed[i], mesh_uniform_buffer_);
-            bind_units(batch.units, kMeshTextures);
-            gl_.bind_vertex_array(batch.vertex_array);
-            draw_triangles(batch);
-        }
+        draw_camera_runs(mesh_draws_, mesh_batches_,
+                         blended_only ? prepared.transparent_order : prepared.opaque_order,
+                         blended_only ? prepared.transparent_runs : prepared.opaque_runs,
+                         prepared.placed, prepared.games, mesh_uniform_buffer_, false, used);
         unbind_mesh_env_textures();
         gl_.bind_vertex_array(0);
         gl_.use_program(0);
@@ -4113,7 +4436,7 @@ private:
         upload_mesh_uniforms(prepared);
         if (!plan.passes.empty()) {
             draw_shadows(plan, prepared.pass_uniforms, prepared.placed, prepared.shadow_games,
-                         mesh_uniform_buffer_);
+                         prepared.shadow_passes, mesh_uniform_buffer_);
         }
 
         gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, depth_,
@@ -4135,39 +4458,12 @@ private:
                               static_cast<GLsizeiptr>(sizeof(MeshShadowUniforms)));
         GLuint used = 0;
         bind_mesh_env_textures(scene, plan);
-        for (const std::size_t i : prepared.order) {
-            if (mesh_draws_[i].shadows == ShadowCasting::ShadowsOnly) {
-                continue;
-            }
-            const Material3D& material = mesh_draws_[i].material;
-            const MeshBatch& batch = mesh_batches_[i];
-            const bool blended = material.transparency == Transparency::Alpha;
-            if (blended) {
-                gl_.enable(gl::kBlend);
-                set_blend(material.blend);
-            } else {
-                gl_.disable(gl::kBlend);
-            }
-            gl_.depth_mask(blended ? gl::kFalse : gl::kTrue);
-            set_cull(material.cull);
-            GLuint program = alpha_hashed(material) ? hashed_mesh_program_ : mesh_program_;
-            if (material.shader != ShaderId::None) {
-                program = batch.program;
-            }
-            if (program != used) {
-                gl_.use_program(program);
-                used = program;
-            }
-            if (material.shader != ShaderId::None) {
-                gl_.bind_buffer_range(gl::kUniformBuffer, kGameBinding, mesh_uniform_buffer_,
-                                      static_cast<GLintptr>(prepared.games[i]),
-                                      static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
-            }
-            bind_draw_uniforms(prepared.placed[i], mesh_uniform_buffer_);
-            bind_units(batch.units, kMeshTextures);
-            gl_.bind_vertex_array(batch.vertex_array);
-            draw_triangles(batch);
-        }
+        draw_camera_runs(mesh_draws_, mesh_batches_, prepared.opaque_order, prepared.opaque_runs,
+                         prepared.placed, prepared.games, mesh_uniform_buffer_, false, used);
+        gl_.depth_mask(gl::kFalse);
+        draw_camera_runs(mesh_draws_, mesh_batches_, prepared.transparent_order,
+                         prepared.transparent_runs, prepared.placed, prepared.games,
+                         mesh_uniform_buffer_, false, used);
         unbind_mesh_env_textures();
         gl_.bind_vertex_array(0);
         gl_.use_program(0);
@@ -4995,21 +5291,30 @@ private:
                     place(shadow_plan->uniforms.get(), sizeof(MeshShadowUniforms));
                 std::vector<std::pair<std::size_t, std::size_t>> placed(matching.size());
                 std::vector<std::size_t> games(matching.size());
+                std::vector<MeshInstanceUniforms> instances(matching.size());
+                std::vector<MeshSurfaceUniforms> surfaces(matching.size());
                 for (std::size_t i = 0; i < matching.size(); ++i) {
-                    const MeshInstanceUniforms instance =
+                    instances[i] =
                         mesh_instance_uniforms(matching[i].transform, matching[i].material);
-                    MeshSurfaceUniforms surface =
-                        mesh_surface_uniforms(matching[i].material, matching[i].layers);
-                    apply_mesh_srgb_flags(surface, matching[i].material,
+                    surfaces[i] = mesh_surface_uniforms(matching[i].material, matching[i].layers);
+                    apply_mesh_srgb_flags(surfaces[i], matching[i].material,
                                           [this](TextureId id) { return texture_is_srgb(id); });
-                    placed[i] = {place(&instance, sizeof(instance)),
-                                 place(&surface, sizeof(surface))};
+                    placed[i] = {place(&instances[i], sizeof(MeshInstanceUniforms)),
+                                 place(&surfaces[i], sizeof(MeshSurfaceUniforms))};
                     if (matching[i].material.shader != ShaderId::None) {
                         const SpatialUniforms game = spatial_uniforms(
                             scene, matching[i].transform, matching[i].material, dst->desc.width,
                             dst->desc.height, matching[i].previous);
                         games[i] = place(&game, sizeof(game));
                     }
+                }
+                std::vector<GlInstanceRun> pass_runs =
+                    plan_camera_runs(matching, matching_batches, surfaces, draw_order);
+                if (instancing_allowed()) {
+                    std::optional<std::size_t> max_offset;
+                    pack_gl_instance_runs(pass_runs, draw_order, instances, bytes,
+                                          static_cast<std::size_t>(uniform_alignment_), max_offset);
+                    finalize_gl_instance_tail(bytes, max_offset);
                 }
                 gl_.bind_buffer(gl::kUniformBuffer, mesh_pass_uniform_buffer_);
                 gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(bytes.size()),
@@ -5037,36 +5342,8 @@ private:
                 gl_.front_face(gl::kCcw);
                 GLuint used = 0;
                 bind_mesh_env_textures(scene, *shadow_plan);
-                for (const std::size_t idx : draw_order) {
-                    const Material3D& material = matching[idx].material;
-                    const MeshBatch& batch = matching_batches[idx];
-                    const bool blended = material.transparency == Transparency::Alpha;
-                    if (blended) {
-                        gl_.enable(gl::kBlend);
-                        set_blend(material.blend);
-                    } else {
-                        gl_.disable(gl::kBlend);
-                    }
-                    set_cull(material.cull);
-                    GLuint program = alpha_hashed(material) ? hashed_mesh_program_ : mesh_program_;
-                    if (material.shader != ShaderId::None) {
-                        program = batch.program;
-                    }
-                    if (program != used) {
-                        gl_.use_program(program);
-                        used = program;
-                    }
-                    if (material.shader != ShaderId::None) {
-                        gl_.bind_buffer_range(gl::kUniformBuffer, kGameBinding,
-                                              mesh_pass_uniform_buffer_,
-                                              static_cast<GLintptr>(games[idx]),
-                                              static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
-                    }
-                    bind_draw_uniforms(placed[idx], mesh_pass_uniform_buffer_);
-                    bind_units(batch.units, kMeshTextures);
-                    gl_.bind_vertex_array(batch.vertex_array);
-                    draw_triangles(batch);
-                }
+                draw_camera_runs(matching, matching_batches, draw_order, pass_runs, placed, games,
+                                 mesh_pass_uniform_buffer_, true, used);
                 unbind_mesh_env_textures();
                 gl_.bind_vertex_array(0);
                 gl_.use_program(0);
@@ -5294,6 +5571,7 @@ private:
     float max_anisotropy_ = 1.0F;
     std::array<bool, 6> sampled_{true, false, false, true, true, false};
     GLint uniform_alignment_ = 256;
+    GLint max_uniform_block_size_ = 16384;
     std::array<GLuint, 2> programs_{};
     mutable std::map<SamplerKey, GLuint> samplers_;
     GLuint white_ = 0;
@@ -5361,6 +5639,14 @@ private:
     GLuint shadow_program_ = 0;
     GLuint hashed_mesh_program_ = 0;
     GLuint hashed_shadow_program_ = 0;
+    GLuint instanced_mesh_program_ = 0;
+    GLuint instanced_hashed_mesh_program_ = 0;
+    GLuint instanced_shadow_program_ = 0;
+    GLuint instanced_hashed_shadow_program_ = 0;
+    bool instanced_mesh_failed_ = false;
+    bool instanced_hashed_mesh_failed_ = false;
+    bool instanced_shadow_failed_ = false;
+    bool instanced_hashed_shadow_failed_ = false;
     GLuint shadow_sampler_ = 0;
     GLuint shadow_framebuffer_ = 0;
     std::uint32_t depth_width_ = 0;
@@ -5493,5 +5779,31 @@ Result<std::unique_ptr<RenderDevice>> create_gl_device(const DeviceOptions& opti
                                         {"window", presents}});
     return std::unique_ptr<RenderDevice>(std::move(device));
 }
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+void reset_gl_instancing_counters_for_test() noexcept {
+    g_gl_instancing_counters = {};
+}
+
+GlInstancingCounters gl_instancing_counters_for_test() noexcept {
+    return g_gl_instancing_counters;
+}
+
+void set_gl_instancing_disabled_for_test(bool disabled) noexcept {
+    g_gl_instancing_disabled = disabled;
+}
+
+bool gl_instancing_disabled_for_test() noexcept {
+    return g_gl_instancing_disabled;
+}
+
+void set_gl_instancing_program_fail_for_test(bool fail) noexcept {
+    g_gl_instancing_program_fail = fail;
+}
+
+bool gl_instancing_program_fail_for_test() noexcept {
+    return g_gl_instancing_program_fail;
+}
+#endif
 
 }
