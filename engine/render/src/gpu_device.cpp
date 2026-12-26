@@ -10370,7 +10370,7 @@ private:
                                                          static_cast<std::uint32_t>(sizeof(base)));
                         }
                         const ClusterCullJob& job = cluster_jobs_[entry.cluster_job];
-                        SDL_DrawGPUIndexedPrimitivesIndirect(render, cluster_scratch_.buffer,
+                        SDL_DrawGPUIndexedPrimitivesIndirect(render, cluster_args_.buffer,
                                                              job.vis_args_byte_offset, 1);
                     } else {
                         for (std::uint32_t l = 0; l < run.lod_count; ++l) {
