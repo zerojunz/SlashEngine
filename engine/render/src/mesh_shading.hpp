@@ -136,6 +136,7 @@ struct MeshLightUniforms {
     Float4 params{};
     Float4 shadow{};
 };
+static_assert(sizeof(MeshLightUniforms) == 80);
 struct MeshSceneUniforms {
     Float4 camera{};
     Float4 ambient{};

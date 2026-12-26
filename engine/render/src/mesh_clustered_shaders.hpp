@@ -12757,7 +12757,7 @@ template<typename T, size_t Num>
 struct spvUnsafeArray
 {
     T elements[Num ? Num : 1];
-    
+
     thread T& operator [] (size_t pos) thread
     {
         return elements[pos];
@@ -12766,7 +12766,7 @@ struct spvUnsafeArray
     {
         return elements[pos];
     }
-    
+
     device T& operator [] (size_t pos) device
     {
         return elements[pos];
@@ -12775,12 +12775,12 @@ struct spvUnsafeArray
     {
         return elements[pos];
     }
-    
+
     constexpr const constant T& operator [] (size_t pos) const constant
     {
         return elements[pos];
     }
-    
+
     threadgroup T& operator [] (size_t pos) threadgroup
     {
         return elements[pos];
@@ -13126,9 +13126,9 @@ fragment fs_main_out fs_main(fs_main_in in [[stage_in]], constant Surface& _1334
         else
         {
             _18853 = float4(1.0);
+        }
 )msl",
-R"msl(        }
-        if ((_1334.options.x & 8u) != 0u)
+R"msl(        if ((_1334.options.x & 8u) != 0u)
         {
             _8483 = emission_texture.sample(emission_textureSmplr, in.input_uv);
         }
@@ -19230,6 +19230,104 @@ R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY
 // Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it. It
 // leaves a runtime virtual texture's ground out too: those devices blend a terrain's layers.
 
+#ifdef VIS_BUFFER
+struct VisBarycentrics {
+    float3 b;
+    float3 db_dx;
+    float3 db_dy;
+    bool front;
+    bool valid;
+};
+
+VisBarycentrics eval_vis_barycentrics(float4 c0, float4 c1, float4 c2, float2 pixel_center,
+                                      float2 inv_size) {
+    VisBarycentrics result;
+    result.b = float3(1.0, 0.0, 0.0);
+    result.db_dx = (float3)0.0;
+    result.db_dy = (float3)0.0;
+    result.front = true;
+    result.valid = false;
+    float max_w = max(abs(c0.w), max(abs(c1.w), abs(c2.w)));
+    if (!(max_w > 0.0) || !(inv_size.x > 0.0) || !(inv_size.y > 0.0)) {
+        return result;
+    }
+    float scale = 1.0 / max_w;
+    float ndc_x = (pixel_center.x * inv_size.x) * 2.0 - 1.0;
+    float ndc_y = 1.0 - (pixel_center.y * inv_size.y) * 2.0;
+
+    float w0 = c0.w * scale;
+    float w1 = c1.w * scale;
+    float w2 = c2.w * scale;
+    float3 r0 = float3(c0.x * scale - ndc_x * w0, c0.y * scale - ndc_y * w0, w0);
+    float3 r1 = float3(c1.x * scale - ndc_x * w1, c1.y * scale - ndc_y * w1, w1);
+    float3 r2 = float3(c2.x * scale - ndc_x * w2, c2.y * scale - ndc_y * w2, w2);
+
+    float q0 = r1.x * r2.y - r1.y * r2.x;
+    float q1 = r2.x * r0.y - r2.y * r0.x;
+    float q2 = r0.x * r1.y - r0.y * r1.x;
+    float sum = (q0 + q1) + q2;
+    if (!(abs(sum) > 1.0e-20)) {
+        return result;
+    }
+    float inv_sum = 1.0 / sum;
+    float3 b = float3(q0, q1, q2) * inv_sum;
+
+    float3 ex = float3(r1.y * r2.z - r1.z * r2.y, r2.y * r0.z - r2.z * r0.y,
+                       r0.y * r1.z - r0.z * r1.y);
+    float3 ey = float3(r1.z * r2.x - r1.x * r2.z, r2.z * r0.x - r2.x * r0.z,
+                       r0.z * r1.x - r0.x * r1.z);
+
+    float3 dq_dx = ex * (2.0 * inv_size.x);
+    float3 dq_dy = ey * (-2.0 * inv_size.y);
+    float ds_dx = (dq_dx.x + dq_dx.y) + dq_dx.z;
+    float ds_dy = (dq_dy.x + dq_dy.y) + dq_dy.z;
+    float3 db_dx = (dq_dx - b * ds_dx) * inv_sum;
+    float3 db_dy = (dq_dy - b * ds_dy) * inv_sum;
+    float det_j = db_dx.y * db_dy.z - db_dy.y * db_dx.z;
+    if (det_j == 0.0) {
+        return result;
+    }
+    result.b = b;
+    result.db_dx = db_dx;
+    result.db_dy = db_dy;
+    result.front = det_j > 0.0;
+    result.valid = true;
+    return result;
+}
+struct VertexInput {
+    float3 position;
+    float3 normal;
+    float4 tangent;
+    float2 uv;
+    float4 color;
+    float2 uv2;
+};
+
+struct VertexOutput {
+    float3 world;
+    float3 normal;
+    float3 tangent;
+    float3 binormal;
+    float2 uv;
+    float4 color;
+    float2 uv2;
+#ifndef NO_ALPHA_HASH
+    float3 object;
+#endif
+#ifdef MOTION_VECTORS
+    float4 motion_clip;
+    float4 previous_clip;
+#endif
+    float4 position;
+};
+
+#if defined(NORMAL_ROUGHNESS) && !defined(MOTION_VECTORS) && !defined(VIS_MESH_BLEND)
+float4 vs_main(uint id : SV_VertexID) : SV_Position {
+    float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));
+    return float4(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+#endif
+#else
 cbuffer Camera : register(b0, space1) {
     float4x4 view_projection;
     float4x4 previous_view_projection;
@@ -19364,6 +19462,7 @@ VertexOutput vs_main(VertexInput input) {
 #endif
     return output;
 }
+#endif
 
 #ifndef GAME_SHADER
 Texture2D<float4> albedo_texture : register(t0, space2);
@@ -19373,7 +19472,15 @@ Texture2D<float4> emission_texture : register(t3, space2);
 Texture2D<float4> normal_texture : register(t4, space2);
 #endif
 Texture2D<float4> ground_texture_2 : register(t5, space2);
+#ifdef VIS_BUFFER
+#ifdef SLASH_WGSL
+Texture2D<uint2> vis_buffer : register(t6, space2);
+#else
+Texture2D<uint2> vis_buffer : register(t15, space2);
+#endif
+#else
 Texture2D<float4> ground_texture_3 : register(t6, space2);
+#endif
 Texture2D<float4> ground_normal_0 : register(t7, space2);
 Texture2D<float4> ground_normal_1 : register(t8, space2);
 Texture2D<float4> ground_normal_2 : register(t9, space2);
@@ -19386,7 +19493,9 @@ SamplerState emission_sampler : register(s3, space2);
 SamplerState normal_sampler : register(s4, space2);
 #endif
 SamplerState ground_sampler_2 : register(s5, space2);
+#ifndef VIS_BUFFER
 SamplerState ground_sampler_3 : register(s6, space2);
+#endif
 SamplerState ground_normal_sampler_0 : register(s7, space2);
 SamplerState ground_normal_sampler_1 : register(s8, space2);
 SamplerState ground_normal_sampler_2 : register(s9, space2);
@@ -19395,7 +19504,8 @@ Texture2D directional_atlas : register(t11, space2);
 Texture2D positional_atlas : register(t12, space2);
 SamplerComparisonState directional_sampler : register(s11, space2);
 SamplerComparisonState positional_sampler : register(s12, space2);
-TextureCube<float4> radiance_map : register(t13, space2);
+)hlsl",
+R"hlsl(TextureCube<float4> radiance_map : register(t13, space2);
 SamplerState radiance_sampler : register(s13, space2);
 
 static const uint kUnshaded = 1u;
@@ -19493,8 +19603,7 @@ static const float kSpot = 2.0;
 static const float kPi = 3.14159265358979323;
 static const float kRadianceMaxLevel = 5.0;
 
-)hlsl",
-R"hlsl(cbuffer Scene : register(b1, space3) {
+cbuffer Scene : register(b1, space3) {
     float4 camera;
     float4 ambient;
     float4 tonemap;
@@ -19546,11 +19655,32 @@ cbuffer Shadows : register(b2, space3) {
     uint4 virtual_first[4];
 };
 
+#ifdef VIS_BUFFER
+cbuffer VisPass : register(b3, space3) {
+    float4x4 view_projection;
+    float4x4 previous_view_projection;
+    float4 jitter;
+    float4x4 model;
+    float4x4 normal_model;
+    float4 uv1;
+    float4 lightmap_uv;
+    float4x4 previous_model;
+    uint4 vis_params;
+    float4 vis_viewport;
+    uint4 vis_extra;
+};
+#endif
+
 #ifdef CLUSTERED
 Texture2DArray<float4> screen_texture : register(t14, space2);
-TextureCubeArray<float4> probe_atlas : register(t15, space2);
 SamplerState screen_sampler : register(s14, space2);
+#if defined(VIS_BUFFER) && !defined(SLASH_WGSL)
+TextureCubeArray<float4> probe_atlas : register(t6, space2);
+SamplerState probe_sampler : register(s6, space2);
+#else
+TextureCubeArray<float4> probe_atlas : register(t15, space2);
 SamplerState probe_sampler : register(s15, space2);
+#endif
 struct Probe {
     float4 rows[3];
     float4 extents;
@@ -19574,6 +19704,15 @@ StructuredBuffer<Probe> probes : register(t6, space2);
 StructuredBuffer<Decal> decals : register(t7, space2);
 StructuredBuffer<uint> decal_atlas : register(t8, space2);
 StructuredBuffer<float4> fog_froxels : register(t9, space2);
+#elif defined(SLASH_MSL) && defined(VIS_BUFFER)
+StructuredBuffer<Light> clustered_lights : register(t4, space2);
+StructuredBuffer<uint> clusters : register(t5, space2);
+StructuredBuffer<Probe> probes : register(t6, space2);
+StructuredBuffer<Decal> decals : register(t7, space2);
+StructuredBuffer<uint> decal_atlas : register(t8, space2);
+StructuredBuffer<float4> fog_froxels : register(t9, space2);
+ByteAddressBuffer vis_vertices : register(t10, space2);
+ByteAddressBuffer vis_indices : register(t11, space2);
 #elif defined(SLASH_MSL)
 StructuredBuffer<Light> clustered_lights : register(t3, space2);
 StructuredBuffer<uint> clusters : register(t4, space2);
@@ -19588,6 +19727,18 @@ StructuredBuffer<Probe> probes : register(t2, space0);
 StructuredBuffer<Decal> decals : register(t3, space0);
 StructuredBuffer<uint> decal_atlas : register(t4, space0);
 StructuredBuffer<float4> fog_froxels : register(t5, space0);
+#ifdef VIS_BUFFER
+ByteAddressBuffer vis_vertices : register(t6, space0);
+ByteAddressBuffer vis_indices : register(t7, space0);
+#endif
+#else
+#ifdef SLASH_DXBC
+ByteAddressBuffer clustered_lights : register(t16, space2);
+ByteAddressBuffer clusters : register(t17, space2);
+ByteAddressBuffer probes : register(t18, space2);
+ByteAddressBuffer decals : register(t19, space2);
+ByteAddressBuffer decal_atlas : register(t20, space2);
+ByteAddressBuffer fog_froxels : register(t21, space2);
 #else
 StructuredBuffer<Light> clustered_lights : register(t16, space2);
 StructuredBuffer<uint> clusters : register(t17, space2);
@@ -19596,8 +19747,174 @@ StructuredBuffer<Decal> decals : register(t19, space2);
 StructuredBuffer<uint> decal_atlas : register(t20, space2);
 StructuredBuffer<float4> fog_froxels : register(t21, space2);
 #endif
+#ifdef VIS_BUFFER
+ByteAddressBuffer vis_vertices : register(t22, space2);
+ByteAddressBuffer vis_indices : register(t23, space2);
+#endif
+#endif
+#ifdef SLASH_DXBC
+Light load_cluster_light(uint index) {
+    uint base = index * 80u;
+    Light result;
+    result.position = asfloat(clustered_lights.Load4(base));
+    result.direction = asfloat(clustered_lights.Load4(base + 16u));
+    result.color = asfloat(clustered_lights.Load4(base + 32u));
+    result.params = asfloat(clustered_lights.Load4(base + 48u));
+    result.shadow = asfloat(clustered_lights.Load4(base + 64u));
+    return result;
+}
+
+Probe load_cluster_probe(uint index) {
+    uint base = index * 112u;
+    Probe result;
+    result.rows[0] = asfloat(probes.Load4(base));
+    result.rows[1] = asfloat(probes.Load4(base + 16u));
+    result.rows[2] = asfloat(probes.Load4(base + 32u));
+    result.extents = asfloat(probes.Load4(base + 48u));
+    result.offset = asfloat(probes.Load4(base + 64u));
+    result.ambient = asfloat(probes.Load4(base + 80u));
+    result.options = asfloat(probes.Load4(base + 96u));
+    return result;
+}
+
+Decal load_cluster_decal(uint index) {
+    uint base = index * 224u;
+    Decal result;
+    result.rows[0] = asfloat(decals.Load4(base));
+    result.rows[1] = asfloat(decals.Load4(base + 16u));
+    result.rows[2] = asfloat(decals.Load4(base + 32u));
+    result.rects[0] = asfloat(decals.Load4(base + 48u));
+    result.rects[1] = asfloat(decals.Load4(base + 64u));
+    result.rects[2] = asfloat(decals.Load4(base + 80u));
+    result.rects[3] = asfloat(decals.Load4(base + 96u));
+    result.modulate = asfloat(decals.Load4(base + 112u));
+    result.normal = asfloat(decals.Load4(base + 128u));
+    result.normal_rows[0] = asfloat(decals.Load4(base + 144u));
+    result.normal_rows[1] = asfloat(decals.Load4(base + 160u));
+    result.normal_rows[2] = asfloat(decals.Load4(base + 176u));
+    result.params = asfloat(decals.Load4(base + 192u));
+    result.options = decals.Load4(base + 208u);
+    return result;
+}
+
+#define load_cluster_word(i) clusters.Load((i) * 4u)
+#define load_decal_word(i) decal_atlas.Load((i) * 4u)
+#define load_fog_froxel(i) asfloat(fog_froxels.Load4((i) * 16u))
+#else
+#define load_cluster_light(i) clustered_lights[i]
+#define load_cluster_word(i) clusters[i]
+#define load_cluster_probe(i) probes[i]
+#define load_cluster_decal(i) decals[i]
+#define load_decal_word(i) decal_atlas[i]
+#define load_fog_froxel(i) fog_froxels[i]
+#endif
+
 static const uint kClusterSize = 32u;
 static const uint kClusterSlices = 32u;
+#elif defined(VIS_BUFFER)
+#if defined(SLASH_MSL)
+ByteAddressBuffer vis_vertices : register(t4, space2);
+ByteAddressBuffer vis_indices : register(t5, space2);
+#elif defined(SLASH_WGSL)
+ByteAddressBuffer vis_vertices : register(t0, space0);
+ByteAddressBuffer vis_indices : register(t1, space0);
+#else
+ByteAddressBuffer vis_vertices : register(t16, space2);
+ByteAddressBuffer vis_indices : register(t17, space2);
+#endif
+#endif
+
+#ifdef VIS_BUFFER
+VertexInput load_vis_vertex(uint vertex_index) {
+    uint base = vertex_index * 60u;
+    uint4 w0 = vis_vertices.Load4(base + 0u);
+    uint4 w1 = vis_vertices.Load4(base + 16u);
+    uint4 w2 = vis_vertices.Load4(base + 32u);
+    uint3 w3 = vis_vertices.Load3(base + 48u);
+    VertexInput v;
+    v.position = asfloat(w0.xyz);
+    v.normal = asfloat(uint3(w0.w, w1.x, w1.y));
+    v.tangent = asfloat(uint4(w1.z, w1.w, w2.x, w2.y));
+    v.uv = asfloat(w2.zw);
+    uint rgba = w3.x;
+    v.color = float4((float)(rgba & 0xFFu), (float)((rgba >> 8u) & 0xFFu),
+                     (float)((rgba >> 16u) & 0xFFu), (float)(rgba >> 24u)) *
+              (1.0 / 255.0);
+    v.uv2 = asfloat(w3.yz);
+    return v;
+}
+
+bool decode_vis_fragment(float4 position, out VertexOutput output, out bool front,
+                         out float2 uv_dx, out float2 uv_dy) {
+    output = (VertexOutput)0;
+    front = true;
+    uv_dx = (float2)0.0;
+    uv_dy = (float2)0.0;
+    uint2 vis = vis_buffer.Load(int3((int2)position.xy, 0));
+    if (vis.x != vis_params.x) {
+        return false;
+    }
+    uint tri_base = vis_params.y + vis.y * 3u;
+    uint i0 = vis_indices.Load(tri_base * 4u);
+    uint i1 = vis_indices.Load((tri_base + 1u) * 4u);
+)hlsl",
+R"hlsl(    uint i2 = vis_indices.Load((tri_base + 2u) * 4u);
+    VertexInput v0 = load_vis_vertex(i0);
+    VertexInput v1 = load_vis_vertex(i1);
+    VertexInput v2 = load_vis_vertex(i2);
+    float4 w0 = mul(model, float4(v0.position, 1.0));
+    float4 w1 = mul(model, float4(v1.position, 1.0));
+    float4 w2 = mul(model, float4(v2.position, 1.0));
+    float4 c0 = mul(view_projection, w0);
+    float4 c1 = mul(view_projection, w1);
+    float4 c2 = mul(view_projection, w2);
+    VisBarycentrics bary = eval_vis_barycentrics(c0, c1, c2, position.xy, vis_viewport.xy);
+    if (!bary.valid) {
+        return false;
+    }
+    float3 b = bary.b;
+    float3 n0 = normalize(mul((float3x3)normal_model, v0.normal));
+    float3 n1 = normalize(mul((float3x3)normal_model, v1.normal));
+    float3 n2 = normalize(mul((float3x3)normal_model, v2.normal));
+    float3 t0 = normalize(mul((float3x3)normal_model, v0.tangent.xyz));
+    float3 t1 = normalize(mul((float3x3)normal_model, v1.tangent.xyz));
+    float3 t2 = normalize(mul((float3x3)normal_model, v2.tangent.xyz));
+    float3 b0 = normalize(
+        mul((float3x3)normal_model, normalize(cross(v0.normal, v0.tangent.xyz) * v0.tangent.w)));
+    float3 b1 = normalize(
+        mul((float3x3)normal_model, normalize(cross(v1.normal, v1.tangent.xyz) * v1.tangent.w)));
+    float3 b2 = normalize(
+        mul((float3x3)normal_model, normalize(cross(v2.normal, v2.tangent.xyz) * v2.tangent.w)));
+    float2 uv0 = v0.uv * uv1.xy + uv1.zw;
+    float2 uv1_t = v1.uv * uv1.xy + uv1.zw;
+    float2 uv2_t = v2.uv * uv1.xy + uv1.zw;
+    output.world = w0.xyz * b.x + w1.xyz * b.y + w2.xyz * b.z;
+    output.normal = n0 * b.x + n1 * b.y + n2 * b.z;
+    output.tangent = t0 * b.x + t1 * b.y + t2 * b.z;
+    output.binormal = b0 * b.x + b1 * b.y + b2 * b.z;
+    output.uv = uv0 * b.x + uv1_t * b.y + uv2_t * b.z;
+    output.color = v0.color * b.x + v1.color * b.y + v2.color * b.z;
+    float2 lm0 = v0.uv2 * lightmap_uv.zw + lightmap_uv.xy;
+    float2 lm1 = v1.uv2 * lightmap_uv.zw + lightmap_uv.xy;
+    float2 lm2 = v2.uv2 * lightmap_uv.zw + lightmap_uv.xy;
+    output.uv2 = lm0 * b.x + lm1 * b.y + lm2 * b.z;
+    float3 obj_pos = v0.position * b.x + v1.position * b.y + v2.position * b.z;
+#ifndef NO_ALPHA_HASH
+    output.object = obj_pos;
+#endif
+#ifdef MOTION_VECTORS
+    float4 cur_clip = c0 * b.x + c1 * b.y + c2 * b.z;
+    output.motion_clip = cur_clip;
+    output.motion_clip.xy -= jitter.xy * cur_clip.w;
+    output.previous_clip =
+        mul(previous_view_projection, mul(previous_model, float4(obj_pos, 1.0)));
+#endif
+    output.position = position;
+    uv_dx = uv0 * bary.db_dx.x + uv1_t * bary.db_dx.y + uv2_t * bary.db_dx.z;
+    uv_dy = uv0 * bary.db_dy.x + uv1_t * bary.db_dy.y + uv2_t * bary.db_dy.z;
+    front = bary.front;
+    return true;
+}
 #endif
 
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
@@ -19742,14 +20059,14 @@ float4 sample_fog_froxels(float3 uvw) {
     uint3 low = (uint3)base;
     uint3 high = min(low + 1u, size - 1u);
     float3 t = p - base;
-    float4 a = lerp(fog_froxels[(low.z * size.y + low.y) * size.x + low.x],
-                    fog_froxels[(low.z * size.y + low.y) * size.x + high.x], t.x);
-    float4 b = lerp(fog_froxels[(low.z * size.y + high.y) * size.x + low.x],
-                    fog_froxels[(low.z * size.y + high.y) * size.x + high.x], t.x);
-    float4 c = lerp(fog_froxels[(high.z * size.y + low.y) * size.x + low.x],
-                    fog_froxels[(high.z * size.y + low.y) * size.x + high.x], t.x);
-    float4 d = lerp(fog_froxels[(high.z * size.y + high.y) * size.x + low.x],
-                    fog_froxels[(high.z * size.y + high.y) * size.x + high.x], t.x);
+    float4 a = lerp(load_fog_froxel((low.z * size.y + low.y) * size.x + low.x),
+                    load_fog_froxel((low.z * size.y + low.y) * size.x + high.x), t.x);
+    float4 b = lerp(load_fog_froxel((low.z * size.y + high.y) * size.x + low.x),
+                    load_fog_froxel((low.z * size.y + high.y) * size.x + high.x), t.x);
+    float4 c = lerp(load_fog_froxel((high.z * size.y + low.y) * size.x + low.x),
+                    load_fog_froxel((high.z * size.y + low.y) * size.x + high.x), t.x);
+    float4 d = lerp(load_fog_froxel((high.z * size.y + high.y) * size.x + low.x),
+                    load_fog_froxel((high.z * size.y + high.y) * size.x + high.x), t.x);
     return lerp(lerp(a, b, t.y), lerp(c, d, t.y), t.z);
 }
 
@@ -19784,6 +20101,9 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         float4 fogged = fog_process(world);
         color = lerp(color, fogged.rgb, fogged.a);
     }
+#ifdef VIS_BUFFER
+    return float4(color, alpha);
+#else
     [branch] if (tonemap.w == 2.0) {
         return float4(color, alpha);
     }
@@ -19792,6 +20112,7 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         color = apply_tonemapping(color, tonemap.y, (uint)tonemap.z);
     }
     return float4(linear_to_srgb(color), alpha);
+#endif
 }
 
 float schlick_fresnel(float u) {
@@ -19822,8 +20143,7 @@ float d_ggx_anisotropic(float cos_theta_m, float alpha_x, float alpha_y, float c
 float v_ggx_anisotropic(float alpha_x, float alpha_y, float t_dot_v, float t_dot_l, float b_dot_v,
                         float b_dot_l, float n_dot_v, float n_dot_l) {
     float lambda_v = n_dot_l * length(float3(alpha_x * t_dot_v, alpha_y * b_dot_v, n_dot_v));
-)hlsl",
-R"hlsl(    float lambda_l = n_dot_v * length(float3(alpha_x * t_dot_l, alpha_y * b_dot_l, n_dot_l));
+    float lambda_l = n_dot_v * length(float3(alpha_x * t_dot_l, alpha_y * b_dot_l, n_dot_l));
     return saturate(0.5 / (lambda_v + lambda_l));
 }
 
@@ -19840,7 +20160,8 @@ struct Layers {
     bool transmittance;
     bool skin;
     float4 transmittance_color;
-    float transmittance_depth;
+)hlsl",
+R"hlsl(    float transmittance_depth;
     float transmittance_boost;
 };
 
@@ -20115,8 +20436,7 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
         }
     }
     if (!directional) {
-)hlsl",
-R"hlsl(        return lerp(1.0, shadow, positional_shadows[slot].params.y);
+        return lerp(1.0, shadow, positional_shadows[slot].params.y);
     }
     if (lookups == 2u) {
         shadow = lerp(shadow, next, blend);
@@ -20128,7 +20448,8 @@ R"hlsl(        return lerp(1.0, shadow, positional_shadows[slot].params.y);
 
 #ifdef CLUSTERED
 float atlas_depth(bool positional, float2 uv, float texel) {
-    float size = round(1.0 / texel);
+)hlsl",
+R"hlsl(    float size = round(1.0 / texel);
     float2 p = clamp(uv, -1.0, 2.0) * size - 0.5;
     float2 base = floor(p);
     float2 f = p - base;
@@ -20262,7 +20583,7 @@ uint cluster_stride() {
 
 float4 decal_texel(uint offset, uint width, uint height, int2 at, bool srgb) {
     at = clamp(at, int2(0, 0), int2((int)width - 1, (int)height - 1));
-    uint word = decal_atlas[offset + (uint)at.y * width + (uint)at.x];
+    uint word = load_decal_word(offset + (uint)at.y * width + (uint)at.x);
     float4 texel = float4((float)(word & 0xFFu), (float)((word >> 8u) & 0xFFu),
                           (float)((word >> 16u) & 0xFFu), (float)(word >> 24u)) /
                    255.0;
@@ -20276,8 +20597,8 @@ float4 decal_level(uint level, float2 uv, bool linear_filter, bool srgb) {
     uint atlas_width = (uint)decal_info.z;
     uint atlas_height = (uint)decal_info.w;
     uint offset = 0u;
-    for (uint i = 0u; i < level; ++i) {
-        offset += max(atlas_width >> i, 1u) * max(atlas_height >> i, 1u);
+    for (uint mip = 0u; mip < level; ++mip) {
+        offset += max(atlas_width >> mip, 1u) * max(atlas_height >> mip, 1u);
     }
     uint width = max(atlas_width >> level, 1u);
     uint height = max(atlas_height >> level, 1u);
@@ -20323,7 +20644,7 @@ float4 decal_sample(float2 uv, float2 dx, float2 dy, bool srgb) {
 }
 
 float3 projector_light(uint projector, bool spot, float3 world) {
-    Decal record = decals[(uint)decal_info.x + projector - 1u];
+    Decal record = load_cluster_decal((uint)decal_info.x + projector - 1u);
     float3 local = float3(dot(record.rows[0], float4(world, 1.0)),
                           dot(record.rows[1], float4(world, 1.0)),
                           dot(record.rows[2], float4(world, 1.0)));
@@ -20431,15 +20752,15 @@ void add_light(Light light, float3 world, float3 normal, float3 geometry, float3
 
 #ifdef CLUSTERED
 
-)hlsl",
-R"hlsl(void surface_steps(float3 world, float3 geometry, out float3 dx, out float3 dy) {
+void surface_steps(float3 world, float3 geometry, out float3 dx, out float3 dy) {
     float3 helper = abs(geometry.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     float3 t1 = normalize(cross(helper, geometry));
     float3 t2 = cross(geometry, t1);
     float4 p = float4(world, 1.0);
     float x = dot(clip_rows[0], p);
     float y = dot(clip_rows[1], p);
-    float w = dot(clip_rows[2], p);
+)hlsl",
+R"hlsl(    float w = dot(clip_rows[2], p);
     float dw1 = dot(clip_rows[2].xyz, t1);
     float dw2 = dot(clip_rows[2].xyz, t2);
     float2 s1 = float2((dot(clip_rows[0].xyz, t1) * w - x * dw1) / (w * w) * (0.5 * screen.x),
@@ -20526,7 +20847,7 @@ void apply_decals(VertexOutput input, float3 geometry, inout float3 base, inout 
     uint cell = (tile.y * (uint)cluster.x + tile.x) * cluster_stride() + words + kClusterSlices;
     float depth = -(dot(input.world, camera_z.xyz) + camera_z.w);
     uint slice = (uint)clamp(depth * cluster.z, 0.0, (float)(kClusterSlices - 1u));
-    uint range = clusters[cell + decal_words + slice];
+    uint range = load_cluster_word(cell + decal_words + slice);
     uint first = range & 0xFFFFu;
     uint end = range >> 16u;
     float3 geo = normalize(geometry);
@@ -20534,11 +20855,11 @@ void apply_decals(VertexOutput input, float3 geometry, inout float3 base, inout 
     float3 dy;
     surface_steps(input.world, geo, dx, dy);
     for (uint word = first >> 5u; word < (end + 31u) >> 5u; ++word) {
-        uint mask = clusters[cell + word] & range_mask(word, first, end);
+        uint mask = load_cluster_word(cell + word) & range_mask(word, first, end);
         while (mask != 0u) {
             uint bit = firstbithigh(mask);
             mask &= ~(1u << bit);
-            Decal decal = decals[word * 32u + bit];
+            Decal decal = load_cluster_decal(word * 32u + bit);
             if ((decal.options.x & options.z) != 0u) {
                 apply_decal(decal, input.world, geo, dx, dy, base, normal, ao, roughness,
                             metallic, emitted);
@@ -20563,7 +20884,7 @@ void reflect_probes(float3 world, float3 ray, float3 normal, float roughness,
         if (at >= count) {
             continue;
         }
-        Probe probe = probes[at];
+        Probe probe = load_cluster_probe(at);
         if (((uint)probe.options.z & options.z) == 0u) {
             continue;
         }
@@ -20704,13 +21025,13 @@ static const float3 kCones[4] = {float3(0.707107, 0.0, 0.707107), float3(0.0, 0.
 
 void voxel_gi_compute(uint index, float3 world, float3 normal, float3 reflection, float3 tangent,
                       float3 bitangent, float roughness, inout float4 ambient_accum,
-)hlsl",
-R"hlsl(                      inout float4 reflection_accum, inout float blend_accum) {
+                      inout float4 reflection_accum, inout float blend_accum) {
     VoxelLighting3D gi = voxel_gis[index];
     float3 position = float3(dot(gi.rows[0], float4(world, 1.0)),
                              dot(gi.rows[1], float4(world, 1.0)),
                              dot(gi.rows[2], float4(world, 1.0)));
-    float3 ref_vec = normalize(float3(dot(gi.rows[0].xyz, reflection),
+)hlsl",
+R"hlsl(    float3 ref_vec = normalize(float3(dot(gi.rows[0].xyz, reflection),
                                       dot(gi.rows[1].xyz, reflection),
                                       dot(gi.rows[2].xyz, reflection)));
     float3 n = normalize(float3(dot(gi.rows[0].xyz, normal), dot(gi.rows[1].xyz, normal),
@@ -20898,12 +21219,12 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
     uint cell = (tile.y * (uint)cluster.x + tile.x) * cluster_stride();
     float depth = -(dot(input.world, camera_z.xyz) + camera_z.w);
     uint slice = (uint)clamp(depth * cluster.z, 0.0, (float)(kClusterSlices - 1u));
-    uint range = clusters[cell + words + slice];
+    uint range = load_cluster_word(cell + words + slice);
     uint first = range & 0xFFFFu;
     uint end = range >> 16u;
     uint word = first >> 5u;
     uint last_word = (end + 31u) >> 5u;
-    uint mask = word < last_word ? clusters[cell + word] & range_mask(word, first, end) : 0u;
+    uint mask = word < last_word ? load_cluster_word(cell + word) & range_mask(word, first, end) : 0u;
     uint i = 0u;
     [loop] while (true) {
         Light light;
@@ -20913,14 +21234,14 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         } else {
             while (mask == 0u && word + 1u < last_word) {
                 ++word;
-                mask = clusters[cell + word] & range_mask(word, first, end);
+                mask = load_cluster_word(cell + word) & range_mask(word, first, end);
             }
             if (mask == 0u) {
                 break;
             }
             uint bit = firstbitlow(mask);
             mask &= mask - 1u;
-            light = clustered_lights[word * 32u + bit];
+            light = load_cluster_light(word * 32u + bit);
         }
         add_light(light, input.world, normal, geometry, view, f0, roughness, metallic, layers,
                   rays, diffuse_light, specular_light);
@@ -20972,14 +21293,14 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
                                dot(sky_rows[2].xyz, ray));
         float level = lerp(0.001, 0.1, sqrt(layers.clearcoat_roughness)) * kRadianceMaxLevel;
         float3 texel = radiance_map.SampleLevel(radiance_sampler, turned, level).rgb;
-)hlsl",
-R"hlsl(        reflected += srgb_to_linear(texel) * horizon * horizon * fc * sky.z;
+        reflected += srgb_to_linear(texel) * horizon * horizon * fc * sky.z;
     }
 #ifdef CLUSTERED
     if (scene_voxel_gi.z != 0.0 && !lightmapped && !captured &&
         ((options.x & kHasAlpha) == 0u || (options.x & kAlphaScissor) != 0u)) {
         float4 sdfgi_ambient = screen_texture.Load(int4((int2)input.position.xy, 5, 0));
-        float4 sdfgi_reflection = screen_texture.Load(int4((int2)input.position.xy, 6, 0));
+)hlsl",
+R"hlsl(        float4 sdfgi_reflection = screen_texture.Load(int4((int2)input.position.xy, 6, 0));
         ambient_light = lerp(ambient_light, sdfgi_ambient.rgb, sdfgi_ambient.a);
         reflected = lerp(reflected, sdfgi_reflection.rgb, sdfgi_reflection.a);
     }
@@ -21039,7 +21360,39 @@ R"hlsl(        reflected += srgb_to_linear(texel) * horizon * horizon * fc * sky
     return diffuse_light + specular_light + reflected + emitted + ambient_light;
 }
 
-#ifdef MOTION_VECTORS
+#if defined(VIS_BUFFER) && defined(VIS_MESH_BLEND)
+float4 fs_main(float4 position : SV_Position) : SV_Target0 {
+    uint2 vis = vis_buffer.Load(int3((int2)position.xy, 0));
+    if (vis.x != vis_params.x) {
+        discard;
+    }
+    uint slot = vis_extra.x;
+    return float4((float)(slot & 255u) / 255.0, (float)((slot >> 8u) & 255u) / 255.0, 0.0, 1.0);
+}
+#else
+#if defined(VIS_BUFFER) && defined(MOTION_VECTORS)
+struct PrepassOutput {
+    float4 normal_roughness : SV_Target0;
+    float4 motion : SV_Target1;
+};
+PrepassOutput fs_main(float4 position : SV_Position) {
+    VertexOutput input;
+    bool front;
+    float2 uv_dx;
+    float2 uv_dy;
+    if (!decode_vis_fragment(position, input, front, uv_dx, uv_dy)) {
+        discard;
+    }
+#elif defined(VIS_BUFFER)
+float4 fs_main(float4 position : SV_Position) : SV_Target0 {
+    VertexOutput input;
+    bool front;
+    float2 uv_dx;
+    float2 uv_dy;
+    if (!decode_vis_fragment(position, input, front, uv_dx, uv_dy)) {
+        discard;
+    }
+#elif defined(MOTION_VECTORS)
 struct PrepassOutput {
     float4 normal_roughness : SV_Target0;
     float4 motion : SV_Target1;
@@ -21068,6 +21421,37 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float3 shape = (float3)0.0;
     float3 normal = game.normal.xyz;
     game_specular = game.material.z;
+#else
+#ifdef VIS_BUFFER
+    bool terrain = false;
+    uint flags = options.x;
+    float4 texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 metallic_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 roughness_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 emission_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 mapped_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 ground_2 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 ground_3 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_0 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_1 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_2 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_3 = float4(1.0, 1.0, 1.0, 1.0);
+    bool virtual_ground = false;
+    if ((flags & kAlbedoTexture) != 0u) {
+        texel = albedo_texture.SampleGrad(albedo_sampler, input.uv, uv_dx, uv_dy);
+    }
+    if ((flags & kMetallicTexture) != 0u) {
+        metallic_texel = metallic_texture.SampleGrad(metallic_sampler, input.uv, uv_dx, uv_dy);
+    }
+    if ((flags & kRoughnessTexture) != 0u) {
+        roughness_texel = roughness_texture.SampleGrad(roughness_sampler, input.uv, uv_dx, uv_dy);
+    }
+    if ((flags & kEmissionTexture) != 0u) {
+        emission_texel = emission_texture.SampleGrad(emission_sampler, input.uv, uv_dx, uv_dy);
+    }
+    if ((flags & kNormalMap) != 0u) {
+        mapped_texel = normal_texture.SampleGrad(normal_sampler, input.uv, uv_dx, uv_dy);
+    }
 #else
     bool terrain = (options.w & kTerrain) != 0u;
 #ifdef SLASH_GLSL
@@ -21150,6 +21534,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         }
     }
 #endif
+#endif
 
     float4 color = albedo * texel;
     if ((flags & kVertexColorAlbedo) != 0u) {
@@ -21158,7 +21543,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float alpha = (flags & kHasAlpha) != 0u ? color.a : 1.0;
     if ((flags & kAlphaScissor) != 0u) {
         float threshold = asfloat(options.y);
-#ifndef NO_ALPHA_HASH
+#if !defined(NO_ALPHA_HASH) && !defined(VIS_BUFFER)
         if ((flags & kAlphaHash) != 0u) {
             threshold = alpha_hash_threshold(input.object, ddx(input.object), ddy(input.object),
                                              threshold);
@@ -21185,7 +21570,8 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         shape = normalize(roughness_texel.xyz * 2.0 - 1.0);
     } else if (terrain) {
         uint terrain_flags = options.w;
-        float4 normal_roughness[4] = {normal_0, normal_1, normal_2, normal_3};
+)hlsl",
+R"hlsl(        float4 normal_roughness[4] = {normal_0, normal_1, normal_2, normal_3};
         float4 albedo_bump[4] = {emission_texel, mapped_texel, ground_2, ground_3};
         float4 bumps = float4(albedo_bump[0].a, albedo_bump[1].a, albedo_bump[2].a,
                               albedo_bump[3].a);
@@ -21224,8 +21610,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         roughness = surface.y * dot(roughness_texel, roughness_channel);
     }
     float3 normal = terrain ? frame_direction(input, normalize(float3(shape.x + ground.x, shape.y,
-)hlsl",
-R"hlsl(                                                                      shape.z + ground.z)))
+                                                                      shape.z + ground.z)))
                             : input.normal;
     if ((flags & kSideCheck) != 0u && !front) {
         normal = -normal;
@@ -21324,7 +21709,11 @@ R"hlsl(                                                                      sha
         alpha = ALPHA;
     }
 #endif
-#ifdef SUBSURFACE
+#ifdef VIS_BUFFER
+    bool scatter = vis_extra.y != 0u;
+    return finish(scatter ? subsurface_light : lit, scatter ? sss_params.x : alpha,
+                  input.world, input.position.xy);
+#elif defined(SUBSURFACE)
     return float4(finish(subsurface_light, 1.0, input.world, input.position.xy).rgb,
                   sss_params.x);
 #else
@@ -21332,6 +21721,7 @@ R"hlsl(                                                                      sha
 #endif
 #endif
 }
+#endif
 )hlsl"};
 
 }
