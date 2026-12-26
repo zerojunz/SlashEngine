@@ -5,6 +5,9 @@
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
 #include "slash/render/mesh.hpp"
+#ifndef __EMSCRIPTEN__
+#include "slash/shader_compiler/shader_compiler.hpp"
+#endif
 
 #include <doctest/doctest.h>
 
@@ -2280,7 +2283,7 @@ TEST_CASE("SoftwareDevice two-pass HZB occludes ordinary meshes, rescues disoccl
     const render::Mat4 wall_front = translation_mat(0.0F, 0.0F, -2.0F);
     const render::Mat4 wall_aside = translation_mat(1.2F, 0.0F, -2.0F);
     const render::Mat4 back_hidden = translation_mat(0.0F, 0.0F, -6.0F);
-    const render::Mat4 back_side = translation_mat(2.2F, 0.0F, -6.0F);
+    const render::Mat4 back_side = translation_mat(3.8F, 0.0F, -6.0F);
 
     render::Scene3D scene = base_scene();
     scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
@@ -2449,4 +2452,752 @@ TEST_CASE("SoftwareDevice two-pass HZB occludes ordinary meshes, rescues disoccl
     device->destroy_mesh(floor_mesh.value());
     device->destroy_mesh(back.value());
     device->destroy_mesh(wall.value());
+}
+
+TEST_CASE("Ordinary-mesh two-pass HZB matches SoftwareDevice across paths, disocclusion, motion, "
+          "and shadows") {
+    constexpr std::uint32_t kW = 65U;
+    constexpr std::uint32_t kH = 49U;
+    const QuadClusterMesh wall_src(1.0F, 1.0F);
+    const QuadClusterMesh back_src(0.35F, 0.35F);
+    const render::Material3D wall_mat = solid_material({0.2F, 0.2F, 0.85F, 1.0F});
+    const render::Material3D back_mat = solid_material({0.1F, 0.9F, 0.2F, 1.0F});
+    const render::Mat4 wall_front = translation_mat(0.0F, 0.0F, -2.0F);
+    const render::Mat4 wall_aside = translation_mat(2.5F, 0.0F, -2.0F);
+    const render::Mat4 back_hidden = translation_mat(0.0F, 0.0F, -6.0F);
+    const render::Mat4 back_side = translation_mat(3.8F, 0.0F, -6.0F);
+    const float aspect = static_cast<float>(kW) / static_cast<float>(kH);
+    const render::Mat4 proj = render::perspective(60.0F, aspect, 0.1F, 100.0F);
+    const std::size_t center = ((std::size_t{kH / 2U} * kW) + (kW / 2U)) * 4U;
+
+    const auto make_method_scene = [&](render::RenderMethod method, bool ssao) {
+        render::Scene3D sc = base_scene();
+        sc.method = method;
+        sc.projection = proj;
+        sc.ssao.enabled = ssao;
+        return sc;
+    };
+
+    const std::array<std::tuple<render::RenderMethod, bool, const char*>, 3> modes{{
+        {render::RenderMethod::ForwardPlus, false, "forward_no_prepass"},
+        {render::RenderMethod::ForwardPlus, true, "forward_prepass_ssao"},
+        {render::RenderMethod::Compatibility, false, "compatibility"},
+    }};
+
+    std::array<std::optional<render::Image>, 3> sw_occ{};
+    std::array<std::optional<render::Image>, 3> sw_dis{};
+    std::array<std::optional<render::Image>, 3> sw_move{};
+    std::array<std::optional<render::Image>, 3> sw_pan{};
+    std::optional<render::Image> sw_shadow;
+    bool saw_software = false;
+
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        const bool is_gl =
+            backend == render::Backend::OpenGl || backend == render::Backend::OpenGlEs;
+        const bool is_sw = backend == render::Backend::Software;
+        if (is_sw) {
+            saw_software = true;
+        }
+        CAPTURE(render::backend_name(backend));
+
+        auto wall = device->create_mesh(wall_src.vertices, wall_src.indices);
+        auto back = device->create_mesh(back_src.vertices, back_src.indices);
+        REQUIRE(wall.ok());
+        REQUIRE(back.ok());
+
+        for (std::size_t m = 0; m < modes.size(); ++m) {
+            const auto [method, ssao, label] = modes[m];
+            if (is_gl && ssao) {
+                continue;
+            }
+            CAPTURE(label);
+            render::Scene3D scene = make_method_scene(method, ssao);
+            const render::TextureId target = make_target(*device, kW, kH);
+            const render::TextureId ref_target = make_target(*device, kW, kH);
+
+            const auto draw_pair = [&](render::TextureId dst, const render::Scene3D& sc,
+                                       const render::Mat4& w_xf, const render::Mat4& b_xf,
+                                       const render::Mat4& b_prev) {
+                const std::uint64_t before = device->stats().meshes_culled;
+                REQUIRE(
+                    device->begin_frame({.target = dst, .clear = {0, 0, 0, 1}, .scene = sc}).ok());
+                REQUIRE(device->draw_mesh(wall.value(), w_xf, wall_mat).ok());
+                REQUIRE(device
+                            ->draw_mesh(back.value(), b_xf, back_mat, 1U, render::ShadowCasting::On,
+                                        b_prev)
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                const auto img = device->read_texture(dst);
+                REQUIRE(img.ok());
+                return std::pair{img.value(), device->stats().meshes_culled - before};
+            };
+
+            const auto [f1_img, f1_culled] =
+                draw_pair(target, scene, wall_front, back_hidden, back_hidden);
+            if (is_sw) {
+                CHECK(f1_culled == 0U);
+            }
+
+            const auto [f2_img, f2_culled] =
+                draw_pair(target, scene, wall_front, back_hidden, back_hidden);
+            if (is_sw) {
+                CHECK(f2_culled == 1U);
+                sw_occ[m] = f2_img;
+            }
+            CHECK(pixel_diffs_within(f1_img, f2_img, 0) == 0U);
+            if (sw_occ[m].has_value()) {
+                CHECK(pixel_diffs_within(f2_img, *sw_occ[m], 2) == 0U);
+            }
+
+            const auto [f3_img, f3_culled] =
+                draw_pair(target, scene, wall_aside, back_hidden, back_hidden);
+            const auto [dis_ref, dis_ref_culled] =
+                draw_pair(ref_target, scene, wall_aside, back_hidden, back_hidden);
+            (void)dis_ref_culled;
+            if (is_sw) {
+                CHECK(f3_culled == 0U);
+                sw_dis[m] = f3_img;
+            }
+            CHECK(f3_img.pixels[center + 1U] > 180U);
+            CHECK(f3_img.pixels[center + 2U] < 80U);
+            CHECK(pixel_diffs_within(f3_img, dis_ref, 0) == 0U);
+            if (sw_dis[m].has_value()) {
+                CHECK(pixel_diffs_within(f3_img, *sw_dis[m], 2) == 0U);
+            }
+
+            (void)draw_pair(target, scene, wall_front, back_hidden, back_hidden);
+            const auto [f5_img, f5_culled] =
+                draw_pair(target, scene, wall_front, back_side, back_hidden);
+            const auto [side_ref, side_ref_culled] =
+                draw_pair(ref_target, scene, wall_front, back_side, back_side);
+            (void)side_ref_culled;
+            if (is_sw) {
+                CHECK(f5_culled == 0U);
+                sw_move[m] = f5_img;
+            }
+            std::uint32_t moved_green = 0U;
+            for (std::size_t p = 0; p < f5_img.pixels.size(); p += 4U) {
+                if (f5_img.pixels[p + 1U] > 180U && f5_img.pixels[p + 2U] < 80U) {
+                    ++moved_green;
+                }
+            }
+            CHECK(moved_green > 4U);
+            CHECK(pixel_diffs_within(f5_img, side_ref, 0) == 0U);
+            if (sw_move[m].has_value()) {
+                CHECK(pixel_diffs_within(f5_img, *sw_move[m], 2) == 0U);
+            }
+
+            (void)draw_pair(target, scene, wall_front, back_hidden, back_hidden);
+            render::Scene3D pan_scene = scene;
+            pan_scene.camera =
+                render::look_at({3.0F, 0.0F, -1.0F}, {0.0F, 0.0F, -6.0F}, {0.0F, 1.0F, 0.0F});
+            const auto [pan_img, pan_culled] =
+                draw_pair(target, pan_scene, wall_front, back_hidden, back_hidden);
+            const auto [pan_ref, pan_ref_culled] =
+                draw_pair(ref_target, pan_scene, wall_front, back_hidden, back_hidden);
+            (void)pan_ref_culled;
+            if (is_sw) {
+                CHECK(pan_culled == 0U);
+                sw_pan[m] = pan_img;
+            }
+            CHECK(pixel_diffs_within(pan_img, pan_ref, 0) == 0U);
+            if (sw_pan[m].has_value()) {
+                CHECK(pixel_diffs_within(pan_img, *sw_pan[m], 2) == 0U);
+            }
+
+            scene.hzb_origin_revision = 1U;
+            const auto [rebase_img, rebase_culled] =
+                draw_pair(target, scene, wall_front, back_hidden, back_hidden);
+            if (is_sw) {
+                CHECK(rebase_culled == 0U);
+            }
+            CHECK(pixel_diffs_within(rebase_img, f1_img, 0) == 0U);
+
+            if (!is_gl) {
+                auto atlas = device->create_texture({.width = 32, .height = 32, .cubes = 1});
+                REQUIRE(atlas.ok());
+                render::Scene3D cap_scene = scene;
+                cap_scene.capture =
+                    render::ProbeCapture{.atlas = atlas.value(), .cube = 0, .face = 0};
+                REQUIRE(
+                    device
+                        ->begin_frame(
+                            {.target = render::TextureId::None, .clear = {}, .scene = cap_scene})
+                        .ok());
+                REQUIRE(device->draw_mesh(wall.value(), wall_front, wall_mat).ok());
+                REQUIRE(device->end_frame().ok());
+                device->destroy_texture(atlas.value());
+                const auto [after_cap, after_cap_culled] =
+                    draw_pair(target, scene, wall_front, back_hidden, back_hidden);
+                if (is_sw) {
+                    CHECK(after_cap_culled == 1U);
+                }
+                CHECK(pixel_diffs_within(after_cap, f1_img, 0) == 0U);
+            }
+
+            device->destroy_texture(ref_target);
+            device->destroy_texture(target);
+        }
+
+        const std::vector<render::Vertex3D> floor_v{
+            {.position = {-8.0F, -1.0F, -8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+            {.position = {8.0F, -1.0F, -8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+            {.position = {-8.0F, -1.0F, 8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+            {.position = {8.0F, -1.0F, 8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+        };
+        const std::vector<std::uint32_t> floor_i{0, 1, 2, 1, 3, 2};
+        const std::vector<render::Vertex3D> cube_v{
+            {.position = {-0.5F, -0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, -0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, 0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {-0.5F, 0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+            {.position = {-0.5F, -0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, -0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+            {.position = {0.5F, 0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+            {.position = {-0.5F, 0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+        };
+        const std::vector<std::uint32_t> cube_i{
+            0, 1, 2, 0, 2, 3, 5, 4, 7, 5, 7, 6, 4, 0, 3, 4, 3, 7,
+            1, 5, 6, 1, 6, 2, 3, 2, 6, 3, 6, 7, 4, 5, 1, 4, 1, 0,
+        };
+        auto sh_floor = device->create_mesh(floor_v, floor_i);
+        auto sh_blocker = device->create_mesh(QuadClusterMesh(1.15F, 1.15F).vertices,
+                                              QuadClusterMesh(1.15F, 1.15F).indices);
+        auto sh_caster = device->create_mesh(cube_v, cube_i);
+        REQUIRE(sh_floor.ok());
+        REQUIRE(sh_blocker.ok());
+        REQUIRE(sh_caster.ok());
+
+        const render::Mat4 cam =
+            render::look_at({0.0F, 6.0F, 6.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        const render::Mat4 blocker_xf{
+            cam[0],
+            cam[4],
+            cam[8],
+            0.0F,
+            cam[1],
+            cam[5],
+            cam[9],
+            0.0F,
+            cam[2],
+            cam[6],
+            cam[10],
+            0.0F,
+            -((cam[0] * cam[12]) + (cam[1] * cam[13]) + (cam[2] * cam[14])),
+            -((cam[4] * cam[12]) + (cam[5] * cam[13]) + (cam[6] * cam[14])),
+            -((cam[8] * cam[12]) + (cam[9] * cam[13]) + (cam[10] * cam[14])),
+            1.0F};
+        render::Material3D floor_mat;
+        floor_mat.albedo = {0.8F, 0.8F, 0.8F, 1.0F};
+        floor_mat.roughness = 1.0F;
+        floor_mat.metallic = 0.0F;
+        floor_mat.unshaded = false;
+        floor_mat.cull = render::CullMode::Disabled;
+        render::Scene3D sh_scene;
+        sh_scene.method = render::RenderMethod::ForwardPlus;
+        sh_scene.camera = cam;
+        sh_scene.projection = render::perspective(60.0F, aspect, 0.05F, 100.0F);
+        sh_scene.ambient = {0.2F, 0.2F, 0.2F};
+        render::Light3D sun;
+        sun.type = render::LightType::Directional;
+        sun.direction = {-1.0F, -0.4F, -0.1F};
+        sun.energy = 2.5F;
+        sun.shadow = true;
+        sh_scene.lights.push_back(sun);
+        const render::Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        const render::TextureId sh_target = make_target(*device, kW, kH);
+        const render::TextureId sh_ref_target = make_target(*device, kW, kH);
+        const auto render_shadow = [&](render::TextureId dst, bool with_caster) {
+            const std::uint64_t before = device->stats().meshes_culled;
+            REQUIRE(device->begin_frame({.target = dst, .clear = {0, 0, 0, 1}, .scene = sh_scene})
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(sh_blocker.value(),
+                                    mul(blocker_xf, translation_mat(0.0F, 0.0F, -4.0F)), wall_mat,
+                                    1U, render::ShadowCasting::Off)
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(sh_floor.value(), identity, floor_mat, 1U,
+                                    render::ShadowCasting::Off)
+                        .ok());
+            if (with_caster) {
+                REQUIRE(device
+                            ->draw_mesh(sh_caster.value(), identity, back_mat, 1U,
+                                        render::ShadowCasting::On, identity)
+                            .ok());
+            }
+            REQUIRE(device->end_frame().ok());
+            const auto img = device->read_texture(dst);
+            REQUIRE(img.ok());
+            return std::pair{img.value(), device->stats().meshes_culled - before};
+        };
+        (void)render_shadow(sh_target, true);
+        const auto [sh_with, sh_culled] = render_shadow(sh_target, true);
+        const auto [sh_without, sh_without_culled] = render_shadow(sh_ref_target, false);
+        (void)sh_without_culled;
+        if (is_sw) {
+            CHECK(sh_culled == 1U);
+            sw_shadow = sh_with;
+        }
+        CHECK(pixel_diffs_within(sh_with, sh_without, 4) > 20U);
+        if (sw_shadow.has_value()) {
+            CHECK(pixel_diffs_within(sh_with, *sw_shadow, 12) <= 24U);
+        }
+
+        device->destroy_texture(sh_ref_target);
+        device->destroy_texture(sh_target);
+        device->destroy_mesh(sh_caster.value());
+        device->destroy_mesh(sh_blocker.value());
+        device->destroy_mesh(sh_floor.value());
+        device->destroy_mesh(back.value());
+        device->destroy_mesh(wall.value());
+    }
+    CHECK(saw_software);
+}
+
+TEST_CASE("Combined ordinary and cluster HZB occlusion and Pass 2 rescue match SoftwareDevice "
+          "across backends") {
+    constexpr std::uint32_t kW = 65U;
+    constexpr std::uint32_t kH = 49U;
+    const QuadClusterMesh wall_src(1.2F, 1.2F);
+    const QuadClusterMesh ord_src(0.35F, 0.35F);
+    const QuadClusterMesh cluster_src(0.35F, 0.35F);
+    const render::Material3D wall_mat = solid_material({0.2F, 0.2F, 0.85F, 1.0F});
+    const render::Material3D ord_mat = solid_material({0.95F, 0.15F, 0.15F, 1.0F});
+    const render::Material3D cluster_mat = solid_material({0.15F, 0.95F, 0.25F, 1.0F});
+    const render::Mat4 wall_front = translation_mat(0.0F, 0.0F, -2.0F);
+    const render::Mat4 wall_moved = translation_mat(2.6F, 0.0F, -2.0F);
+    const render::Mat4 ord_back = translation_mat(-0.6F, 0.0F, -6.0F);
+    const render::Mat4 cluster_back = translation_mat(0.6F, 0.0F, -6.0F);
+    const render::ClusterDrawView v_hzb = default_view(kH, true);
+    const render::ClusterDrawView v_ref = default_view(kH, false);
+
+    std::optional<render::Image> sw_dis;
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        const bool is_gl =
+            backend == render::Backend::OpenGl || backend == render::Backend::OpenGlEs;
+        const bool is_sw = backend == render::Backend::Software;
+        CAPTURE(render::backend_name(backend));
+
+        auto wall = device->create_mesh(wall_src.vertices, wall_src.indices);
+        auto ord = device->create_mesh(ord_src.vertices, ord_src.indices);
+        auto cluster = device->create_cluster_mesh(cluster_src.desc());
+        REQUIRE(wall.ok());
+        REQUIRE(ord.ok());
+        REQUIRE(cluster.ok());
+
+        for (const bool ssao : {false, true}) {
+            if (ssao && is_gl) {
+                continue;
+            }
+            if (ssao && !is_sw) {
+                continue;
+            }
+            CAPTURE(ssao);
+            render::Scene3D scene = base_scene();
+            scene.projection = render::perspective(
+                60.0F, static_cast<float>(kW) / static_cast<float>(kH), 0.1F, 100.0F);
+            scene.ssao.enabled = ssao;
+            const render::TextureId t_hzb = make_target(*device, kW, kH);
+            const render::TextureId t_ref = make_target(*device, kW, kH);
+            const auto run_combo = [&](render::TextureId dst, const render::Mat4& w_xf,
+                                       const render::ClusterDrawView& cv) {
+                const std::uint64_t m_before = device->stats().meshes_culled;
+                const std::uint64_t c_before = device->stats().clusters_culled;
+                REQUIRE(device->begin_frame({.target = dst, .clear = {0, 0, 0, 1}, .scene = scene})
+                            .ok());
+                REQUIRE(device->draw_mesh(wall.value(), w_xf, wall_mat).ok());
+                REQUIRE(device
+                            ->draw_mesh(ord.value(), ord_back, ord_mat, 1U,
+                                        render::ShadowCasting::Off, ord_back)
+                            .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(cluster.value(), cluster_back, cluster_mat, cv, 1U,
+                                                render::ShadowCasting::Off, cluster_back)
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                const auto img = device->read_texture(dst);
+                REQUIRE(img.ok());
+                return std::tuple{img.value(), device->stats().meshes_culled - m_before,
+                                  device->stats().clusters_culled - c_before};
+            };
+
+            const auto [p1, p1_m, p1_c] = run_combo(t_hzb, wall_front, v_hzb);
+            (void)p1;
+            if (is_sw) {
+                CHECK(p1_m == 0U);
+                CHECK(p1_c == 0U);
+            }
+            const auto [occ, occ_m, occ_c] = run_combo(t_hzb, wall_front, v_hzb);
+            const auto [occ_ref, occ_ref_m, occ_ref_c] = run_combo(t_ref, wall_front, v_ref);
+            (void)occ_ref_m;
+            (void)occ_ref_c;
+            if (is_sw) {
+                CHECK(occ_m == 1U);
+                CHECK(occ_c == 1U);
+            }
+            CHECK(pixel_diffs_within(occ, occ_ref, 0) == 0U);
+
+            const auto [dis, dis_m, dis_c] = run_combo(t_hzb, wall_moved, v_hzb);
+            const auto [dis_ref, dis_ref_m, dis_ref_c] = run_combo(t_ref, wall_moved, v_ref);
+            (void)dis_ref_m;
+            (void)dis_ref_c;
+            if (is_sw) {
+                CHECK(dis_m == 0U);
+                CHECK(dis_c == 0U);
+                if (!ssao) {
+                    sw_dis = dis;
+                }
+            }
+            CHECK(pixel_diffs_within(dis, dis_ref, 0) == 0U);
+            std::uint32_t red_pixels = 0U;
+            std::uint32_t green_pixels = 0U;
+            for (std::size_t p = 0; p < dis.pixels.size(); p += 4U) {
+                if (dis.pixels[p] > 180U && dis.pixels[p + 1U] < 80U) {
+                    ++red_pixels;
+                }
+                if (dis.pixels[p + 1U] > 180U && dis.pixels[p] < 80U) {
+                    ++green_pixels;
+                }
+            }
+            CHECK(red_pixels > 4U);
+            CHECK(green_pixels > 4U);
+            if (!ssao && sw_dis.has_value()) {
+                CHECK(pixel_diffs_within(dis, *sw_dis, 2) == 0U);
+            }
+
+            device->destroy_texture(t_ref);
+            device->destroy_texture(t_hzb);
+        }
+
+        device->destroy_cluster_mesh(cluster.value());
+        device->destroy_mesh(ord.value());
+        device->destroy_mesh(wall.value());
+    }
+}
+
+TEST_CASE("Ordinary HZB bypasses Alpha, DoubleSided, ShadowsOnly, and custom vertex shader draws "
+          "across backends") {
+    constexpr std::uint32_t kW = 65U;
+    constexpr std::uint32_t kH = 49U;
+    const QuadClusterMesh wall_src(1.0F, 1.0F);
+    const QuadClusterMesh back_src(0.35F, 0.35F);
+    const render::Material3D wall_mat = solid_material({0.2F, 0.2F, 0.85F, 1.0F});
+    render::Material3D alpha_mat = solid_material({0.9F, 0.2F, 0.2F, 0.5F});
+    alpha_mat.transparency = render::Transparency::Alpha;
+    const render::Material3D double_mat = solid_material({0.2F, 0.9F, 0.2F, 1.0F});
+    const render::Mat4 wall_front = translation_mat(0.0F, 0.0F, -2.0F);
+    const render::Mat4 back_hidden = translation_mat(0.0F, 0.0F, -6.0F);
+    const float aspect = static_cast<float>(kW) / static_cast<float>(kH);
+    const render::Scene3D scene = [&]() {
+        render::Scene3D sc = base_scene();
+        sc.projection = render::perspective(60.0F, aspect, 0.1F, 100.0F);
+        return sc;
+    }();
+
+#ifndef __EMSCRIPTEN__
+    render::ShaderSource source;
+    source.type = render::ShaderType::Spatial;
+    source.code = R"(
+void vertex() {
+    VERTEX.x += 3.8;
+}
+void fragment() {
+    ALBEDO = float3(0.0, 1.0, 0.0);
+    EMISSION = float3(0.0, 1.0, 0.0);
+}
+)";
+    auto compiled = slash::shader_compiler::compile(source);
+    REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
+#endif
+
+    for (auto& device : slash::test::drawing_devices()) {
+        const bool is_sw = device->backend() == render::Backend::Software;
+        CAPTURE(render::backend_name(device->backend()));
+
+        auto wall = device->create_mesh(wall_src.vertices, wall_src.indices);
+        auto back = device->create_mesh(back_src.vertices, back_src.indices);
+        REQUIRE(wall.ok());
+        REQUIRE(back.ok());
+
+        const render::TextureId target = make_target(*device, kW, kH);
+        REQUIRE(
+            device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+        REQUIRE(device->draw_mesh(wall.value(), wall_front, wall_mat).ok());
+        REQUIRE(device->end_frame().ok());
+
+        const std::uint64_t before = device->stats().meshes_culled;
+        REQUIRE(
+            device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+        REQUIRE(device->draw_mesh(wall.value(), wall_front, wall_mat).ok());
+        REQUIRE(device
+                    ->draw_mesh(back.value(), back_hidden, alpha_mat, 1U,
+                                render::ShadowCasting::Off, back_hidden)
+                    .ok());
+        REQUIRE(device
+                    ->draw_mesh(back.value(), back_hidden, double_mat, 1U,
+                                render::ShadowCasting::DoubleSided, back_hidden)
+                    .ok());
+        REQUIRE(device
+                    ->draw_mesh(back.value(), back_hidden, double_mat, 1U,
+                                render::ShadowCasting::ShadowsOnly, back_hidden)
+                    .ok());
+        REQUIRE(device->end_frame().ok());
+        if (is_sw) {
+            CHECK(device->stats().meshes_culled - before == 0U);
+        }
+
+#ifndef __EMSCRIPTEN__
+        auto shader = device->create_shader(compiled.value());
+        REQUIRE(shader.ok());
+        render::Material3D custom_mat;
+        custom_mat.shader = shader.value();
+        custom_mat.cull = render::CullMode::Disabled;
+        REQUIRE(
+            device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+        REQUIRE(device->draw_mesh(wall.value(), wall_front, wall_mat).ok());
+        REQUIRE(device
+                    ->draw_mesh(back.value(), back_hidden, custom_mat, 1U,
+                                render::ShadowCasting::Off, back_hidden)
+                    .ok());
+        REQUIRE(device->end_frame().ok());
+        const auto displaced = device->read_texture(target);
+        REQUIRE(displaced.ok());
+        std::uint32_t green_pixels = 0U;
+        for (std::size_t p = 0; p < displaced.value().pixels.size(); p += 4U) {
+            if (displaced.value().pixels[p + 1U] > 140U && displaced.value().pixels[p + 2U] < 90U) {
+                ++green_pixels;
+            }
+        }
+        CHECK(green_pixels > 4U);
+        device->destroy_shader(shader.value());
+#endif
+
+        device->destroy_texture(target);
+        device->destroy_mesh(back.value());
+        device->destroy_mesh(wall.value());
+    }
+}
+
+TEST_CASE("Multi-LOD ModelInstances3D partial HZB occlusion and shadow pass match SoftwareDevice "
+          "across backends") {
+    constexpr std::uint32_t kW = 65U;
+    constexpr std::uint32_t kH = 49U;
+    const QuadClusterMesh wall_src(1.0F, 1.0F);
+    const std::vector<render::Vertex3D> floor_v{
+        {.position = {-8.0F, -1.0F, -8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+        {.position = {8.0F, -1.0F, -8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+        {.position = {-8.0F, -1.0F, 8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+        {.position = {8.0F, -1.0F, 8.0F}, .normal = {0, 1, 0}, .rgba = {255, 255, 255, 255}},
+    };
+    const std::vector<std::uint32_t> floor_i{0, 1, 2, 1, 3, 2};
+    const std::vector<render::Vertex3D> cube_v{
+        {.position = {-0.5F, -0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+        {.position = {0.5F, -0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+        {.position = {0.5F, 0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+        {.position = {-0.5F, 0.5F, 0.5F}, .normal = {0, 0, 1}, .rgba = {255, 255, 255, 255}},
+        {.position = {-0.5F, -0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+        {.position = {0.5F, -0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+        {.position = {0.5F, 0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+        {.position = {-0.5F, 0.5F, -0.5F}, .normal = {0, 0, -1}, .rgba = {255, 255, 255, 255}},
+    };
+    const std::vector<std::uint32_t> lod0_i{
+        0, 1, 2, 0, 2, 3, 5, 4, 7, 5, 7, 6, 4, 0, 3, 4, 3, 7,
+        1, 5, 6, 1, 6, 2, 3, 2, 6, 3, 6, 7, 4, 5, 1, 4, 1, 0,
+    };
+    const std::vector<std::uint32_t> lod1_i{0, 1, 2, 0, 2, 3, 5, 4, 7, 5, 7, 6};
+    const std::array<std::span<const std::uint32_t>, 1> extra_lods{lod1_i};
+    const std::array<float, 1> lod_distances{12.0F};
+
+    const render::Material3D wall_mat = solid_material({0.2F, 0.2F, 0.85F, 1.0F});
+    const render::Material3D inst_mat = solid_material({0.95F, 0.65F, 0.1F, 1.0F});
+    render::Material3D floor_mat;
+    floor_mat.albedo = {0.8F, 0.8F, 0.8F, 1.0F};
+    floor_mat.roughness = 1.0F;
+    floor_mat.metallic = 0.0F;
+    floor_mat.unshaded = false;
+    floor_mat.cull = render::CullMode::Disabled;
+
+    const render::Mat4 cam =
+        render::look_at({0.0F, 6.0F, 6.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    const render::Mat4 blocker_xf{cam[0],
+                                  cam[4],
+                                  cam[8],
+                                  0.0F,
+                                  cam[1],
+                                  cam[5],
+                                  cam[9],
+                                  0.0F,
+                                  cam[2],
+                                  cam[6],
+                                  cam[10],
+                                  0.0F,
+                                  -((cam[0] * cam[12]) + (cam[1] * cam[13]) + (cam[2] * cam[14])),
+                                  -((cam[4] * cam[12]) + (cam[5] * cam[13]) + (cam[6] * cam[14])),
+                                  -((cam[8] * cam[12]) + (cam[9] * cam[13]) + (cam[10] * cam[14])),
+                                  1.0F};
+    const render::Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    const std::array<render::Mat4, 2> xforms{identity, translation_mat(2.5F, 0.0F, 0.0F)};
+    const std::array<render::Mat4, 1> visible_only{translation_mat(2.5F, 0.0F, 0.0F)};
+
+    render::Scene3D scene;
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.camera = cam;
+    scene.projection =
+        render::perspective(60.0F, static_cast<float>(kW) / static_cast<float>(kH), 0.05F, 100.0F);
+    scene.ambient = {0.2F, 0.2F, 0.2F};
+    scene.mesh_lod_threshold = 4.0F;
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.direction = {-1.0F, -0.4F, -0.1F};
+    sun.energy = 2.5F;
+    sun.shadow = true;
+    scene.lights.push_back(sun);
+
+    std::optional<render::Image> sw_img;
+    for (auto& device : slash::test::drawing_devices()) {
+        const bool is_sw = device->backend() == render::Backend::Software;
+        CAPTURE(render::backend_name(device->backend()));
+
+        auto wall = device->create_mesh(wall_src.vertices, wall_src.indices);
+        auto floor_m = device->create_mesh(floor_v, floor_i);
+        auto cube = device->create_mesh(cube_v, lod0_i, extra_lods, lod_distances);
+        auto mat_id = device->create_material(inst_mat);
+        REQUIRE(wall.ok());
+        REQUIRE(floor_m.ok());
+        REQUIRE(cube.ok());
+        REQUIRE(mat_id.ok());
+
+        auto multi = device->create_mesh_instances({.mesh = cube.value(),
+                                                    .material = mat_id.value(),
+                                                    .transforms = xforms,
+                                                    .previous_transforms = xforms,
+                                                    .shadows = render::ShadowCasting::On,
+                                                    .lod = render::kAutoLod});
+        auto multi_ref = device->create_mesh_instances({.mesh = cube.value(),
+                                                        .material = mat_id.value(),
+                                                        .transforms = visible_only,
+                                                        .previous_transforms = visible_only,
+                                                        .shadows = render::ShadowCasting::On,
+                                                        .lod = render::kAutoLod});
+        REQUIRE(multi.ok());
+        REQUIRE(multi_ref.ok());
+
+        const render::TextureId t = make_target(*device, kW, kH);
+        const render::TextureId t_ref = make_target(*device, kW, kH);
+        const auto draw_scene = [&](render::TextureId dst, render::MeshInstanceId inst) {
+            const std::uint64_t before = device->stats().meshes_culled;
+            REQUIRE(
+                device->begin_frame({.target = dst, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+            REQUIRE(device
+                        ->draw_mesh(wall.value(),
+                                    mul(blocker_xf, translation_mat(0.0F, 0.0F, -4.0F)), wall_mat,
+                                    1U, render::ShadowCasting::Off)
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(floor_m.value(), identity, floor_mat, 1U,
+                                    render::ShadowCasting::Off)
+                        .ok());
+            REQUIRE(device->draw_mesh_instance(inst).ok());
+            REQUIRE(device->end_frame().ok());
+            const auto img = device->read_texture(dst);
+            REQUIRE(img.ok());
+            return std::pair{img.value(), device->stats().meshes_culled - before};
+        };
+
+        const auto [f1, f1_culled] = draw_scene(t, multi.value());
+        const auto [f2, f2_culled] = draw_scene(t, multi.value());
+        const auto [no_hidden, no_hidden_culled] = draw_scene(t_ref, multi_ref.value());
+        (void)f1_culled;
+        (void)no_hidden_culled;
+        if (is_sw) {
+            CHECK(f2_culled == 1U);
+            sw_img = f2;
+        }
+        CHECK(pixel_diffs_within(f1, f2, 0) == 0U);
+        CHECK(pixel_diffs_within(f2, no_hidden, 4) > 20U);
+        if (sw_img.has_value()) {
+            CHECK(pixel_diffs_within(f2, *sw_img, 12) <= 24U);
+        }
+
+        device->destroy_texture(t_ref);
+        device->destroy_texture(t);
+        device->destroy_mesh_instance(multi_ref.value());
+        device->destroy_mesh_instance(multi.value());
+        device->destroy_material(mat_id.value());
+        device->destroy_mesh(cube.value());
+        device->destroy_mesh(floor_m.value());
+        device->destroy_mesh(wall.value());
+    }
+}
+
+TEST_CASE("Ordinary HZB handles FSR2 render-scale transition across backends") {
+    constexpr std::uint32_t kW = 160U;
+    constexpr std::uint32_t kH = 120U;
+    const QuadClusterMesh wall_src(4.0F, 4.0F);
+    const QuadClusterMesh back_src(0.8F, 0.8F);
+    const render::Material3D wall_mat = solid_material({0.2F, 0.2F, 0.85F, 1.0F});
+    const render::Material3D back_mat = solid_material({0.1F, 0.9F, 0.2F, 1.0F});
+    const render::Mat4 wall_front = translation_mat(0.0F, 0.0F, -2.0F);
+    const render::Mat4 wall_moved = translation_mat(10.0F, 0.0F, -2.0F);
+    const render::Mat4 back_hidden = translation_mat(0.0F, 0.0F, -6.0F);
+
+    for (auto& device : slash::test::drawing_devices()) {
+        const render::Backend backend = device->backend();
+        if (backend == render::Backend::OpenGl || backend == render::Backend::OpenGlEs) {
+            continue;
+        }
+        CAPTURE(render::backend_name(backend));
+        auto wall = device->create_mesh(wall_src.vertices, wall_src.indices);
+        auto back = device->create_mesh(back_src.vertices, back_src.indices);
+        REQUIRE(wall.ok());
+        REQUIRE(back.ok());
+
+        const render::TextureId t_hzb = make_target(*device, kW, kH);
+        const render::TextureId t_ref = make_target(*device, kW, kH);
+        render::Scene3D fsr2_scene = base_scene();
+        fsr2_scene.projection = render::perspective(
+            60.0F, static_cast<float>(kW) / static_cast<float>(kH), 0.1F, 100.0F);
+        fsr2_scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .sharpness = 0.0F};
+        render::Scene3D full_scene = base_scene();
+        full_scene.projection = fsr2_scene.projection;
+
+        const auto draw_frame = [&](render::TextureId dst, const render::Scene3D& sc,
+                                    const render::Mat4& w_xf) {
+            REQUIRE(device->begin_frame({.target = dst, .clear = {0, 0, 0, 1}, .scene = sc}).ok());
+            REQUIRE(device->draw_mesh(wall.value(), w_xf, wall_mat).ok());
+            REQUIRE(device
+                        ->draw_mesh(back.value(), back_hidden, back_mat, 1U,
+                                    render::ShadowCasting::Off, back_hidden)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            const auto img = device->read_texture(dst);
+            REQUIRE(img.ok());
+            return img.value();
+        };
+
+        for (int f = 0; f < 3; ++f) {
+            (void)draw_frame(t_hzb, fsr2_scene, wall_front);
+            (void)draw_frame(t_ref, fsr2_scene, wall_front);
+        }
+
+        const render::Image full_hzb = draw_frame(t_hzb, full_scene, wall_front);
+        const render::Image full_ref = draw_frame(t_ref, full_scene, wall_front);
+        CHECK(pixel_diffs_within(full_hzb, full_ref, 0) == 0U);
+
+        const render::Image ret_hzb = draw_frame(t_hzb, fsr2_scene, wall_moved);
+        const render::Image ret_ref = draw_frame(t_ref, fsr2_scene, wall_moved);
+        CHECK(pixel_diffs_within(ret_hzb, ret_ref, 0) == 0U);
+
+        const render::Image next_hzb = draw_frame(t_hzb, fsr2_scene, wall_front);
+        const render::Image next_ref = draw_frame(t_ref, fsr2_scene, wall_front);
+        CHECK(pixel_diffs_within(next_hzb, next_ref, 0) == 0U);
+
+        device->destroy_texture(t_ref);
+        device->destroy_texture(t_hzb);
+        device->destroy_mesh(back.value());
+        device->destroy_mesh(wall.value());
+    }
 }

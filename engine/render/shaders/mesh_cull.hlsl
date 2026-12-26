@@ -700,7 +700,7 @@ bool in_pass(uint pass_idx, uint slot) {
         return;
     }
     uint run = id.x;
-    uint run_limit = (step == 3u) ? camera_runs : runs;
+    uint run_limit = (step == 3u) ? min(camera_runs, runs) : runs;
     if (run >= run_limit) {
         return;
     }

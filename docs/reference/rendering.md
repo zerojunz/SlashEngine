@@ -999,8 +999,9 @@ paths (a draw with a game shader or cluster job sets `kCullRecordKeepBit` in its
 direct shadow path still tests `shadow_pass_draws` with the draw's bounds, matching the software
 and OpenGL devices). `box_in_view`, `pick_mesh_lod` and `detail::cull_meshes` are the CPU twin,
 which the software device and OpenGL evaluate per draw and per `MultiMeshInstanceDesc` instance
-(`Stats::meshes_culled` counts camera culls, leaving out shadows-only draws; the GPU devices cull
-in compute and report 0). `GpuDevice::ray_draws()` and SDFGI voxelization also use `pick_mesh_lod`
+(`Stats::meshes_culled` counts camera culls, leaving out shadows-only draws and counting HZB-occluded
+draws that remain hidden after Pass 2; the GPU devices cull in compute and report 0).
+`GpuDevice::ray_draws()` and SDFGI voxelization also use `pick_mesh_lod`
 with `frame_width_` so ray-traced and voxelized geometry matches rasterized LODs. Opaque camera
 draws go in this order (`mesh_draw_order`: by depth in `kMeshDepthLayers` slices of the far plane,
 then mesh, then nearest first — without splitting by LOD), so a mesh's copies sit next to each
@@ -1016,10 +1017,34 @@ handles (`create_material` / `update_material` / `destroy_material`,
 `create_mesh_instance` / `update_mesh_instance`, `create_mesh_instances` /
 `update_mesh_instances` for multi-instance draws, `destroy_mesh_instance`, and
 `draw_mesh_instance(id, overrides)` with non-pure defaults so minimal test wrappers keep working
-through immediate `draw_mesh`). `shaders/mesh_cull.hlsl` reads two raw `ByteAddressBuffer` inputs:
-persistent `records` at `t0` (model transform, real local bounds, `lod_bias`, keep flag and fixed
-LOD / `kCullRecordAutoLod`) and per-frame `frame_data` at `t1` (passes, deduplicated
-`lod_entries`, runs, active slot map, per-draw LOD metadata and draw order). Step 1 writes
+through immediate `draw_mesh`). `shaders/mesh_cull.hlsl` reads four raw `ByteAddressBuffer` inputs: persistent `records` at `t0`
+(model transform, real local bounds, `lod_bias`, keep flag and fixed LOD / `kCullRecordAutoLod`),
+per-frame `frame_data` at `t1` (passes, deduplicated `lod_entries`, runs, active slot map, per-draw
+LOD metadata including `kCullDrawHzbEligibleBit` in bit 31, and draw order), persistent
+`instances` at `t2` (for `previous_model` at slot offset 40..55), and `hzb` at `t3` (previous or
+current reverse-Z pyramid, or a 4-byte zero placeholder when HZB is inactive).
+
+Ordinary mesh draws also run two-pass reverse-Z HZB occlusion culling in `shaders/mesh_cull.hlsl`,
+reusing `shaders/hzb.hlsl` and each target's `HzbHistory` on Vulkan, Metal, Direct3D 12 and WebGPU
+alongside a bit-exact CPU twin in `detail::cull_meshes` / `detail::cull_meshes_pass2` and
+`SoftwareDevice`. `HzbHistory` stays active whenever either cluster jobs or HZB-eligible ordinary
+draws are present (excluding probe captures, path tracing, ray tracing, SDFGI, and empty frames;
+resizes and `Scene3D::hzb_origin_revision` rebases clear `primed`). A draw is HZB-eligible when it
+uses no custom spatial shader and is not a cluster job (`!keep`), has
+`transparency != Transparency::Alpha`, and has neither `ShadowCasting::DoubleSided` nor
+`ShadowCasting::ShadowsOnly`. In Pass 1 (`step = 0`), camera draws (`pass == 0`) compute
+`picked_lods` unconditionally and test `previous_model` against the previous frame's jittered HZB
+pyramid using conservative IEEE-754 interval bounds (`hzb_aabb_occluded` with `[loop]`); occluded
+candidates record `pass2_flags[draw] = 1` while shadow passes (`pass >= 1`) ignore HZB completely
+so hidden casters still render into shadows with their camera LOD. When Pass 2 runs for cluster
+meshes, ordinary meshes, or both, the backend builds the current frame's HZB once from Pass 1
+opaque/prepass depth, runs `step = 2` (re-testing `pass2_flags` against `model` and the current
+jittered view-projection) and `step = 3` (re-compacting only camera runs `< camera_runs`, leaving
+shadow runs untouched), replays with a fresh clear (or `DepthTie` on `SoftwareDevice`) so rescued
+draws preserve exact draw and tie order, and commits the final post-replay opaque depth for the next
+frame. `scene3d::Renderer` tracks previous-frame transforms for moving ordinary draws and
+`ModelInstances3D` even when TAA, FSR 2, frame generation and motion blur are off, without uploading
+stationary persistent instances. Step 1 writes
 persistent GPU slot indices into `outputs` per `(run, lod)`, so `mesh_instanced.hlsl`,
 `mesh_motion_instanced.hlsl` and `shadow_instanced.hlsl` read `scene_instances_` directly without
 per-frame instance copying. `GpuDevice` (`SDL_UploadToGPUBuffer`, `cycle = false`, fenced with
