@@ -1,3 +1,4 @@
+#include "../engine/render/src/small_triangles.hpp"
 #include "../engine/render/src/visibility.hpp"
 #include "devices.hpp"
 
@@ -1992,6 +1993,698 @@ TEST_CASE("WebGpuDevice validates visibility resources and evicts them on failur
         CHECK(slash_vis_injector_stat(2) == 2);
         CHECK(slash_vis_injector_stat(3) == 2);
         CHECK(slash_vis_injector_stat(0) == slash_vis_injector_stat(1));
+    }
+}
+
+#endif
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+
+namespace {
+
+struct SmallTriangleDisableGuard {
+    explicit SmallTriangleDisableGuard(bool disabled) noexcept {
+        detail::set_small_triangles_disabled_for_test(disabled);
+    }
+    ~SmallTriangleDisableGuard() { detail::set_small_triangles_disabled_for_test(false); }
+    SmallTriangleDisableGuard(const SmallTriangleDisableGuard&) = delete;
+    SmallTriangleDisableGuard& operator=(const SmallTriangleDisableGuard&) = delete;
+    SmallTriangleDisableGuard(SmallTriangleDisableGuard&&) = delete;
+    SmallTriangleDisableGuard& operator=(SmallTriangleDisableGuard&&) = delete;
+};
+
+void add_tri(Geometry& g, Float3 a, Float3 b, Float3 c, Float3 normal = {0.0F, 0.0F, 1.0F}) {
+    const auto base = static_cast<std::uint32_t>(g.vertices.size());
+    g.vertices.push_back(
+        {.position = a, .normal = normal, .tangent = {1.0F, 0.0F, 0.0F, 1.0F}, .uv = {0.0F, 0.0F}});
+    g.vertices.push_back(
+        {.position = b, .normal = normal, .tangent = {1.0F, 0.0F, 0.0F, 1.0F}, .uv = {1.0F, 0.0F}});
+    g.vertices.push_back(
+        {.position = c, .normal = normal, .tangent = {1.0F, 0.0F, 0.0F, 1.0F}, .uv = {0.0F, 1.0F}});
+    g.indices.push_back(base);
+    g.indices.push_back(base + 1U);
+    g.indices.push_back(base + 2U);
+}
+
+void finalize_multi_cluster(Geometry& g,
+                            const std::vector<std::pair<std::uint32_t, std::uint32_t>>& ranges) {
+    g.groups.clear();
+    g.clusters.clear();
+    for (std::size_t idx = 0; idx < ranges.size(); ++idx) {
+        const auto [first, count] = ranges.at(idx);
+        Float3 low{1.0e9F, 1.0e9F, 1.0e9F};
+        Float3 high{-1.0e9F, -1.0e9F, -1.0e9F};
+        for (std::uint32_t k = 0U; k < count; ++k) {
+            const auto& p = g.vertices.at(g.indices.at(std::size_t{first} + k)).position;
+            for (std::size_t c = 0; c < 3; ++c) {
+                low.at(c) = std::min(low.at(c), p.at(c));
+                high.at(c) = std::max(high.at(c), p.at(c));
+            }
+        }
+        const Float3 center{(low[0] + high[0]) * 0.5F, (low[1] + high[1]) * 0.5F,
+                            (low[2] + high[2]) * 0.5F};
+        float radius = 0.0F;
+        for (std::uint32_t k = 0U; k < count; ++k) {
+            const auto& p = g.vertices.at(g.indices.at(std::size_t{first} + k)).position;
+            const float dx = p[0] - center[0];
+            const float dy = p[1] - center[1];
+            const float dz = p[2] - center[2];
+            radius = std::max(radius, std::sqrt((dx * dx) + (dy * dy) + (dz * dz)));
+        }
+        const auto group_id = static_cast<std::int32_t>(idx);
+        g.groups.push_back(
+            {.center = center, .radius = radius, .error = std::numeric_limits<float>::max()});
+        g.clusters.push_back({.first_index = first,
+                              .index_count = count,
+                              .center = center,
+                              .radius = radius,
+                              .cone_apex = center,
+                              .cone_axis = {0.0F, 0.0F, -1.0F},
+                              .cone_cutoff = 1.0F,
+                              .refined = -1,
+                              .group = group_id});
+    }
+}
+
+render::Scene3D ortho_scene(float size, float aspect = 1.0F, float near_p = 0.0F,
+                            float far_p = 10.0F) {
+    render::Scene3D scene = base_scene();
+    scene.camera = kIdentity;
+    scene.projection = render::orthogonal(size, aspect, near_p, far_p);
+    scene.lights = {{.type = render::LightType::Directional,
+                     .color = {1.0F, 1.0F, 1.0F},
+                     .energy = 1.0F,
+                     .direction = {0.0F, 0.0F, -1.0F}}};
+    return scene;
+}
+
+render::Material3D unshaded_ish(Float3 rgb, render::CullMode cull = render::CullMode::Back) {
+    render::Material3D mat;
+    mat.albedo = {rgb[0], rgb[1], rgb[2], 1.0F};
+    mat.roughness = 0.9F;
+    mat.metallic = 0.0F;
+    mat.cull = cull;
+    return mat;
+}
+
+struct SwRunResult {
+    render::Image image;
+    render::Stats stats;
+};
+
+template <typename Fn>
+std::pair<SwRunResult, SwRunResult> compare_small_triangle_modes(Fn&& render_fn) {
+    SwRunResult enabled;
+    {
+        SmallTriangleDisableGuard guard(false);
+        enabled = render_fn();
+    }
+    SwRunResult disabled;
+    {
+        SmallTriangleDisableGuard guard(true);
+        disabled = render_fn();
+    }
+    return {enabled, disabled};
+}
+
+void require_exact_parity(const SwRunResult& enabled, const SwRunResult& disabled,
+                          std::string_view label) {
+    const auto [diff, worst] = differing(enabled.image, disabled.image, 0);
+    CHECK_MESSAGE(diff == 0, label, " mismatch count=", diff, " worst=", worst);
+    CHECK(disabled.stats.small_triangle_draws == 0U);
+    CHECK(enabled.stats.visibility_draws == disabled.stats.visibility_draws);
+}
+
+}
+
+TEST_CASE("RG-06 software small-triangle visibility integration") {
+    constexpr std::uint32_t kSize = 32U;
+
+    SUBCASE("mixed eligible, large, clipped, zero-depth, unsafe-decoder, and ordinary geometry") {
+        Geometry mixed;
+        add_tri(mixed, {-10.0F, 6.0F, -5.0F}, {-7.0F, 6.0F, -5.0F}, {-10.0F, 3.0F, -5.0F});
+        add_tri(mixed, {-2.0F, 6.0F, -5.0F}, {2.0F, 6.0F, -5.0F}, {-2.0F, 2.0F, -5.0F});
+        add_tri(mixed, {5.0F, 6.0F, -5.0F}, {9.1F, 6.0F, -5.0F}, {5.0F, 2.0F, -5.0F});
+        add_tri(mixed, {14.0F, 12.0F, -5.0F}, {18.0F, 12.0F, -5.0F}, {14.0F, 8.0F, -5.0F});
+        add_tri(mixed, {-10.0F, -4.0F, -10.0F}, {-7.0F, -4.0F, -10.0F}, {-10.0F, -7.0F, -10.0F});
+        add_tri(mixed, {-4.0F, -4.0F, -5.0F}, {-1.0F, -4.0F, -5.0F}, {-4.0F, -7.0F, -5.0F});
+        finalize_single_cluster(mixed);
+
+        Geometry large_only;
+        add_tri(large_only, {-10.0F, -10.0F, -5.0F}, {10.0F, -10.0F, -5.0F},
+                {-10.0F, 10.0F, -5.0F});
+        finalize_single_cluster(large_only);
+
+        Geometry ord_geom;
+        add_tri(ord_geom, {-12.0F, -12.0F, -6.0F}, {12.0F, -12.0F, -6.0F}, {-12.0F, 12.0F, -6.0F});
+        finalize_single_cluster(ord_geom);
+
+        const render::Scene3D scene = ortho_scene(32.0F);
+        const render::Material3D mixed_mat = unshaded_ish({0.95F, 0.25F, 0.2F});
+        const render::Material3D large_mat = unshaded_ish({0.2F, 0.85F, 0.25F});
+        const render::Material3D ord_mat = unshaded_ish({0.2F, 0.35F, 0.9F});
+
+        const auto run_mixed = [&]() {
+            auto device = render::create_software_device();
+            const render::TextureId target = make_target(*device, kSize, kSize);
+            const render::MeshId om =
+                device->create_mesh(ord_geom.vertices, ord_geom.indices).value();
+            const render::ClusterMeshId cm =
+                device->create_cluster_mesh(mixed.cluster_desc()).value();
+            REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+            REQUIRE(device->draw_mesh(om, kIdentity, ord_mat).ok());
+            REQUIRE(device->draw_cluster_mesh(cm, kIdentity, mixed_mat, default_cluster_view(false))
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            return SwRunResult{.image = device->read_texture(target).value(),
+                               .stats = device->stats()};
+        };
+        const auto [en, dis] = compare_small_triangle_modes(run_mixed);
+        require_exact_parity(en, dis, "mixed ortho");
+        CHECK(en.stats.visibility_draws == 1U);
+        CHECK(en.stats.small_triangle_draws == 1U);
+
+        const auto run_large = [&]() {
+            auto device = render::create_software_device();
+            const render::TextureId target = make_target(*device, kSize, kSize);
+            const render::ClusterMeshId cm =
+                device->create_cluster_mesh(large_only.cluster_desc()).value();
+            REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+            REQUIRE(device->draw_cluster_mesh(cm, kIdentity, large_mat, default_cluster_view(false))
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            return SwRunResult{.image = device->read_texture(target).value(),
+                               .stats = device->stats()};
+        };
+        const auto [large_en, large_dis] = compare_small_triangle_modes(run_large);
+        require_exact_parity(large_en, large_dis, "large only");
+        CHECK(large_en.stats.visibility_draws == 1U);
+        CHECK(large_en.stats.small_triangle_draws == 0U);
+
+        render::Scene3D persp_scene = base_scene();
+        persp_scene.camera = kIdentity;
+        persp_scene.projection = render::perspective(60.0F, 1.0F, 0.001F, 100.0F);
+        persp_scene.lights = {{.type = render::LightType::Directional,
+                               .color = {1.0F, 1.0F, 1.0F},
+                               .energy = 1.0F,
+                               .direction = {0.0F, 0.0F, -1.0F}}};
+        Geometry persp_geom;
+        add_tri(persp_geom, {-0.12F, 0.0F, -2.0F}, {0.12F, 0.0F, -2.0F}, {-0.12F, -0.24F, -2.0F});
+        add_tri(persp_geom, {0.2F, 0.2F, -2.0F}, {0.35F, 0.2F, -0.002F}, {0.2F, 0.05F, -2.0F});
+        add_tri(persp_geom, {-0.8F, 0.8F, -2.0F}, {0.8F, 0.8F, -2.0F}, {-0.8F, -0.8F, -2.0F});
+        finalize_single_cluster(persp_geom);
+        const auto run_persp = [&]() {
+            auto device = render::create_software_device();
+            const render::TextureId target = make_target(*device, kSize, kSize);
+            const render::ClusterMeshId cm =
+                device->create_cluster_mesh(persp_geom.cluster_desc()).value();
+            REQUIRE(
+                device->begin_frame({.target = target, .clear = {}, .scene = persp_scene}).ok());
+            REQUIRE(device->draw_cluster_mesh(cm, kIdentity, mixed_mat, default_cluster_view(false))
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            return SwRunResult{.image = device->read_texture(target).value(),
+                               .stats = device->stats()};
+        };
+        const auto [persp_en, persp_dis] = compare_small_triangle_modes(run_persp);
+        require_exact_parity(persp_en, persp_dis, "mixed perspective");
+        CHECK(persp_en.stats.visibility_draws == 1U);
+        CHECK(persp_en.stats.small_triangle_draws == 1U);
+    }
+
+    SUBCASE("opposite equal-depth orders for clustered-clustered, mixed-same-draw, and ordinary") {
+        const render::Scene3D scene = ortho_scene(32.0F, 1.0F, 0.0F, 10.0F);
+        const render::Material3D red = unshaded_ish({0.95F, 0.1F, 0.1F});
+        const render::Material3D blue = unshaded_ish({0.1F, 0.2F, 0.95F});
+        const render::Material3D green = unshaded_ish({0.1F, 0.9F, 0.2F});
+
+        Geometry small_a;
+        add_tri(small_a, {-1.0F, 1.0F, -5.0F}, {2.0F, 1.0F, -5.0F}, {-1.0F, -2.0F, -5.0F});
+        finalize_single_cluster(small_a);
+
+        Geometry small_b;
+        add_tri(small_b, {-1.0F, 1.0F, -5.0F}, {2.0F, 1.0F, -5.0F}, {-1.0F, -2.0F, -5.0F});
+        finalize_single_cluster(small_b);
+
+        for (const bool reverse_submit : {false, true}) {
+            CAPTURE(reverse_submit);
+            const auto run_pair = [&]() {
+                auto device = render::create_software_device();
+                const render::TextureId target = make_target(*device, kSize, kSize);
+                const render::ClusterMeshId cm_a =
+                    device->create_cluster_mesh(small_a.cluster_desc()).value();
+                const render::ClusterMeshId cm_b =
+                    device->create_cluster_mesh(small_b.cluster_desc()).value();
+                REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                if (reverse_submit) {
+                    REQUIRE(
+                        device
+                            ->draw_cluster_mesh(cm_b, kIdentity, blue, default_cluster_view(false))
+                            .ok());
+                    REQUIRE(
+                        device->draw_cluster_mesh(cm_a, kIdentity, red, default_cluster_view(false))
+                            .ok());
+                } else {
+                    REQUIRE(
+                        device->draw_cluster_mesh(cm_a, kIdentity, red, default_cluster_view(false))
+                            .ok());
+                    REQUIRE(
+                        device
+                            ->draw_cluster_mesh(cm_b, kIdentity, blue, default_cluster_view(false))
+                            .ok());
+                }
+                REQUIRE(device->end_frame().ok());
+                return SwRunResult{.image = device->read_texture(target).value(),
+                                   .stats = device->stats()};
+            };
+            const auto [en, dis] = compare_small_triangle_modes(run_pair);
+            require_exact_parity(en, dis, "equal depth pair");
+            CHECK(en.stats.visibility_draws == 2U);
+            CHECK(en.stats.small_triangle_draws == 2U);
+            const auto p = pixel(en.image, 15U, 15U);
+            if (reverse_submit) {
+                CHECK(p[2] > p[0]);
+            } else {
+                CHECK(p[0] > p[2]);
+            }
+        }
+
+        Geometry small_plus_large_small_first;
+        add_tri(small_plus_large_small_first, {-1.0F, 1.0F, -5.0F}, {2.0F, 1.0F, -5.0F},
+                {-1.0F, -2.0F, -5.0F});
+        add_tri(small_plus_large_small_first, {-6.0F, 6.0F, -5.0F}, {6.0F, 6.0F, -5.0F},
+                {-6.0F, -6.0F, -5.0F});
+        finalize_single_cluster(small_plus_large_small_first);
+
+        Geometry small_plus_large_large_first;
+        add_tri(small_plus_large_large_first, {-6.0F, 6.0F, -5.0F}, {6.0F, 6.0F, -5.0F},
+                {-6.0F, -6.0F, -5.0F});
+        add_tri(small_plus_large_large_first, {-1.0F, 1.0F, -5.0F}, {2.0F, 1.0F, -5.0F},
+                {-1.0F, -2.0F, -5.0F});
+        finalize_single_cluster(small_plus_large_large_first);
+
+        for (const bool large_first : {false, true}) {
+            CAPTURE(large_first);
+            const Geometry& g =
+                large_first ? small_plus_large_large_first : small_plus_large_small_first;
+            const auto run_same = [&]() {
+                auto device = render::create_software_device();
+                const render::TextureId target = make_target(*device, kSize, kSize);
+                const render::ClusterMeshId cm =
+                    device->create_cluster_mesh(g.cluster_desc()).value();
+                REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                REQUIRE(device->draw_cluster_mesh(cm, kIdentity, red, default_cluster_view(false))
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                return SwRunResult{.image = device->read_texture(target).value(),
+                                   .stats = device->stats()};
+            };
+            const auto [en, dis] = compare_small_triangle_modes(run_same);
+            require_exact_parity(en, dis, "equal depth mixed same draw");
+            CHECK(en.stats.small_triangle_draws == 1U);
+            const auto same_p = pixel(en.image, 15U, 15U);
+            CHECK(same_p[0] > same_p[2]);
+        }
+
+        Geometry ord_earlier_layer;
+        add_tri(ord_earlier_layer, {-6.0F, 6.0F, -5.0F}, {6.0F, 6.0F, -5.0F},
+                {-6.0F, -6.0F, -5.0F});
+        finalize_single_cluster(ord_earlier_layer);
+
+        Geometry ord_later_layer;
+        add_tri(ord_later_layer, {-6.0F, 6.0F, -5.0F}, {6.0F, 6.0F, -5.0F}, {-6.0F, -6.0F, -5.0F});
+        add_tri(ord_later_layer, {14.0F, 14.0F, -9.5F}, {15.0F, 14.0F, -9.5F},
+                {14.0F, 13.0F, -9.5F});
+        finalize_single_cluster(ord_later_layer);
+
+        for (const bool ord_behind_layer : {false, true}) {
+            CAPTURE(ord_behind_layer);
+            const Geometry& og = ord_behind_layer ? ord_later_layer : ord_earlier_layer;
+            const auto run_ord = [&]() {
+                auto device = render::create_software_device();
+                const render::TextureId target = make_target(*device, kSize, kSize);
+                const render::MeshId om = device->create_mesh(og.vertices, og.indices).value();
+                const render::ClusterMeshId cm =
+                    device->create_cluster_mesh(small_a.cluster_desc()).value();
+                REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                REQUIRE(device->draw_mesh(om, kIdentity, green).ok());
+                REQUIRE(device->draw_cluster_mesh(cm, kIdentity, red, default_cluster_view(false))
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                return SwRunResult{.image = device->read_texture(target).value(),
+                                   .stats = device->stats()};
+            };
+            const auto [en, dis] = compare_small_triangle_modes(run_ord);
+            require_exact_parity(en, dis, "equal depth ordinary vs small");
+            CHECK(en.stats.small_triangle_draws == 1U);
+            const auto p = pixel(en.image, 15U, 15U);
+            if (ord_behind_layer) {
+                CHECK(p[0] > p[1]);
+            } else {
+                CHECK(p[1] > p[0]);
+            }
+        }
+
+        Geometry far_layer_small;
+        add_tri(far_layer_small, {-1.0F, 1.0F, -5.0F}, {2.0F, 1.0F, -5.0F}, {-1.0F, -2.0F, -5.0F});
+        add_tri(far_layer_small, {12.0F, 12.0F, -9.5F}, {14.0F, 12.0F, -9.5F},
+                {12.0F, 10.0F, -9.5F});
+        finalize_single_cluster(far_layer_small);
+
+        const auto run_reversed_camera_order = [&]() {
+            auto device = render::create_software_device();
+            const render::TextureId target = make_target(*device, kSize, kSize);
+            const render::ClusterMeshId cm_far =
+                device->create_cluster_mesh(far_layer_small.cluster_desc()).value();
+            const render::ClusterMeshId cm_near =
+                device->create_cluster_mesh(small_b.cluster_desc()).value();
+            REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+            REQUIRE(device->draw_cluster_mesh(cm_far, kIdentity, red, default_cluster_view(false))
+                        .ok());
+            REQUIRE(device->draw_cluster_mesh(cm_near, kIdentity, blue, default_cluster_view(false))
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            return SwRunResult{.image = device->read_texture(target).value(),
+                               .stats = device->stats()};
+        };
+        const auto [rev_en, rev_dis] = compare_small_triangle_modes(run_reversed_camera_order);
+        require_exact_parity(rev_en, rev_dis, "reversed camera vs submission order");
+        CHECK(rev_en.stats.visibility_draws == 2U);
+        CHECK(rev_en.stats.small_triangle_draws == 2U);
+        const auto rev_p = pixel(rev_en.image, 15U, 15U);
+        CHECK(rev_p[2] > rev_p[0]);
+    }
+
+    SUBCASE("adjacent reverse-Z depths win independent of draw order") {
+        const render::Scene3D scene = ortho_scene(32.0F, 1.0F, 0.0F, 10.0F);
+        const float z_far = -5.0F;
+        const float ndc_far = (z_far + 10.0F) / 10.0F;
+        const float ndc_near = std::nextafter(ndc_far, 1.0F);
+        const float z_near = (ndc_near * 10.0F) - 10.0F;
+        REQUIRE(z_near > z_far);
+
+        Geometry g_far;
+        add_tri(g_far, {-1.0F, 1.0F, z_far}, {2.0F, 1.0F, z_far}, {-1.0F, -2.0F, z_far});
+        finalize_single_cluster(g_far);
+        Geometry g_near;
+        add_tri(g_near, {-1.0F, 1.0F, z_near}, {2.0F, 1.0F, z_near}, {-1.0F, -2.0F, z_near});
+        finalize_single_cluster(g_near);
+
+        const render::Material3D far_mat = unshaded_ish({0.1F, 0.2F, 0.95F});
+        const render::Material3D near_mat = unshaded_ish({0.95F, 0.85F, 0.1F});
+
+        for (const bool near_first : {false, true}) {
+            CAPTURE(near_first);
+            const auto run_adj = [&]() {
+                auto device = render::create_software_device();
+                const render::TextureId target = make_target(*device, kSize, kSize);
+                const render::ClusterMeshId cm_far =
+                    device->create_cluster_mesh(g_far.cluster_desc()).value();
+                const render::ClusterMeshId cm_near =
+                    device->create_cluster_mesh(g_near.cluster_desc()).value();
+                REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                if (near_first) {
+                    REQUIRE(device
+                                ->draw_cluster_mesh(cm_near, kIdentity, near_mat,
+                                                    default_cluster_view(false))
+                                .ok());
+                    REQUIRE(device
+                                ->draw_cluster_mesh(cm_far, kIdentity, far_mat,
+                                                    default_cluster_view(false))
+                                .ok());
+                } else {
+                    REQUIRE(device
+                                ->draw_cluster_mesh(cm_far, kIdentity, far_mat,
+                                                    default_cluster_view(false))
+                                .ok());
+                    REQUIRE(device
+                                ->draw_cluster_mesh(cm_near, kIdentity, near_mat,
+                                                    default_cluster_view(false))
+                                .ok());
+                }
+                REQUIRE(device->end_frame().ok());
+                return SwRunResult{.image = device->read_texture(target).value(),
+                                   .stats = device->stats()};
+            };
+            const auto [en, dis] = compare_small_triangle_modes(run_adj);
+            require_exact_parity(en, dis, "adjacent depth");
+            CHECK(en.stats.small_triangle_draws == 2U);
+            const auto p = pixel(en.image, 15U, 15U);
+            CHECK(p[0] > p[2]);
+        }
+    }
+
+    SUBCASE("shared-edge coverage, all cull modes, and non-first draw") {
+        const render::Scene3D scene = ortho_scene(32.0F);
+        Geometry shared_quad;
+        add_tri(shared_quad, {-1.0F, 1.0F, -5.0F}, {2.0F, 1.0F, -5.0F}, {2.0F, -2.0F, -5.0F});
+        add_tri(shared_quad, {-1.0F, 1.0F, -5.0F}, {2.0F, -2.0F, -5.0F}, {-1.0F, -2.0F, -5.0F});
+        add_tri(shared_quad, {5.0F, 1.0F, -5.0F}, {5.0F, -2.0F, -5.0F}, {8.0F, 1.0F, -5.0F});
+        finalize_single_cluster(shared_quad);
+
+        for (const render::CullMode cull :
+             {render::CullMode::Back, render::CullMode::Front, render::CullMode::Disabled}) {
+            CAPTURE(static_cast<int>(cull));
+            const render::Material3D mat = unshaded_ish({0.9F, 0.35F, 0.15F}, cull);
+            const auto run_cull = [&]() {
+                auto device = render::create_software_device();
+                const render::TextureId target = make_target(*device, kSize, kSize);
+                const render::ClusterMeshId cm =
+                    device->create_cluster_mesh(shared_quad.cluster_desc()).value();
+                REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                REQUIRE(device->draw_cluster_mesh(cm, kIdentity, mat, default_cluster_view(false))
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                return SwRunResult{.image = device->read_texture(target).value(),
+                                   .stats = device->stats()};
+            };
+            const auto [en, dis] = compare_small_triangle_modes(run_cull);
+            require_exact_parity(en, dis, "cull mode coverage");
+            CHECK(en.stats.visibility_draws == 1U);
+            CHECK(en.stats.small_triangle_draws == 1U);
+            const auto cw_p = pixel(en.image, 16U, 16U);
+            const auto ccw_p = pixel(en.image, 21U, 15U);
+            if (cull == render::CullMode::Back) {
+                CHECK(cw_p[0] > cw_p[2]);
+                CHECK(ccw_p[0] < cw_p[0]);
+            } else if (cull == render::CullMode::Front) {
+                CHECK(ccw_p[0] > ccw_p[2]);
+                CHECK(cw_p[0] < ccw_p[0]);
+            } else {
+                CHECK(cw_p[0] > cw_p[2]);
+                CHECK(ccw_p[0] > ccw_p[2]);
+            }
+        }
+
+        Geometry culled_only;
+        add_tri(culled_only, {-1.0F, 1.0F, -5.0F}, {-1.0F, -2.0F, -5.0F}, {2.0F, 1.0F, -5.0F});
+        finalize_single_cluster(culled_only);
+        const auto run_culled_only = [&]() {
+            auto device = render::create_software_device();
+            const render::TextureId target = make_target(*device, kSize, kSize);
+            const render::ClusterMeshId cm =
+                device->create_cluster_mesh(culled_only.cluster_desc()).value();
+            REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+            REQUIRE(device
+                        ->draw_cluster_mesh(
+                            cm, kIdentity, unshaded_ish({0.9F, 0.1F, 0.1F}, render::CullMode::Back),
+                            default_cluster_view(false))
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            return SwRunResult{.image = device->read_texture(target).value(),
+                               .stats = device->stats()};
+        };
+        const auto [cull_en, cull_dis] = compare_small_triangle_modes(run_culled_only);
+        require_exact_parity(cull_en, cull_dis, "culled only");
+        CHECK(cull_en.stats.visibility_draws == 1U);
+        CHECK(cull_en.stats.small_triangle_draws == 0U);
+
+        Geometry large_first;
+        add_tri(large_first, {-14.0F, 14.0F, -7.0F}, {14.0F, 14.0F, -7.0F},
+                {-14.0F, -14.0F, -7.0F});
+        finalize_single_cluster(large_first);
+        Geometry tiny_second;
+        add_tri(tiny_second, {-1.0F, 1.0F, -4.0F}, {2.0F, 1.0F, -4.0F}, {-1.0F, -2.0F, -4.0F});
+        finalize_single_cluster(tiny_second);
+        Geometry ord_bg;
+        add_tri(ord_bg, {-16.0F, 16.0F, -8.0F}, {16.0F, 16.0F, -8.0F}, {-16.0F, -16.0F, -8.0F});
+        finalize_single_cluster(ord_bg);
+        const auto run_non_first = [&]() {
+            auto device = render::create_software_device();
+            const render::TextureId target = make_target(*device, kSize, kSize);
+            const render::MeshId om = device->create_mesh(ord_bg.vertices, ord_bg.indices).value();
+            const render::ClusterMeshId cm0 =
+                device->create_cluster_mesh(large_first.cluster_desc()).value();
+            const render::ClusterMeshId cm1 =
+                device->create_cluster_mesh(tiny_second.cluster_desc()).value();
+            REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+            REQUIRE(device->draw_mesh(om, kIdentity, unshaded_ish({0.15F, 0.15F, 0.15F})).ok());
+            REQUIRE(device
+                        ->draw_cluster_mesh(cm0, kIdentity, unshaded_ish({0.2F, 0.4F, 0.9F}),
+                                            default_cluster_view(false))
+                        .ok());
+            REQUIRE(device
+                        ->draw_cluster_mesh(cm1, kIdentity, unshaded_ish({0.95F, 0.8F, 0.15F}),
+                                            default_cluster_view(false))
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            return SwRunResult{.image = device->read_texture(target).value(),
+                               .stats = device->stats()};
+        };
+        const auto [nf_en, nf_dis] = compare_small_triangle_modes(run_non_first);
+        require_exact_parity(nf_en, nf_dis, "non-first draw");
+        CHECK(nf_en.stats.visibility_draws == 2U);
+        CHECK(nf_en.stats.small_triangle_draws == 1U);
+        const auto nf_px = pixel(nf_en.image, 15U, 15U);
+        CHECK(nf_px[0] > nf_px[2]);
+    }
+
+    SUBCASE("resolution changes across frames") {
+        Geometry tiny;
+        add_tri(tiny, {-0.5F, 0.5F, -5.0F}, {2.0F, 0.5F, -5.0F}, {-0.5F, -2.0F, -5.0F});
+        finalize_single_cluster(tiny);
+        const render::Material3D mat = unshaded_ish({0.85F, 0.25F, 0.75F});
+        const std::array<std::pair<std::uint32_t, std::uint32_t>, 4> sizes{
+            {{32U, 32U}, {48U, 20U}, {19U, 13U}, {32U, 32U}}};
+
+        const auto run_res = [&](bool disabled) {
+            SmallTriangleDisableGuard guard(disabled);
+            auto device = render::create_software_device();
+            const render::ClusterMeshId cm =
+                device->create_cluster_mesh(tiny.cluster_desc()).value();
+            std::vector<SwRunResult> frames;
+            for (const auto& [w, h] : sizes) {
+                const render::TextureId target = make_target(*device, w, h);
+                const render::Scene3D scene =
+                    ortho_scene(32.0F, static_cast<float>(w) / static_cast<float>(h));
+                REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                REQUIRE(device->draw_cluster_mesh(cm, kIdentity, mat, default_cluster_view(false))
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                frames.push_back(
+                    {.image = device->read_texture(target).value(), .stats = device->stats()});
+            }
+            return frames;
+        };
+        const std::vector<SwRunResult> en_frames = run_res(false);
+        const std::vector<SwRunResult> dis_frames = run_res(true);
+        REQUIRE(en_frames.size() == dis_frames.size());
+        for (std::size_t i = 0; i < en_frames.size(); ++i) {
+            CAPTURE(i);
+            require_exact_parity(en_frames[i], dis_frames[i], "resize frame");
+        }
+        CHECK(en_frames.back().stats.small_triangle_draws > 0U);
+        CHECK(dis_frames.back().stats.small_triangle_draws == 0U);
+    }
+
+    SUBCASE("HZB full replay with multi-cluster tri_ranks and mixed triangles") {
+        Geometry multi;
+        add_tri(multi, {-10.0F, 4.0F, -5.0F}, {-7.0F, 4.0F, -5.0F}, {-10.0F, 1.0F, -5.0F});
+        add_tri(multi, {-12.0F, 6.0F, -5.0F}, {-4.0F, 6.0F, -5.0F}, {-12.0F, -2.0F, -5.0F});
+        add_tri(multi, {4.0F, 3.0F, -5.0F}, {7.0F, 3.0F, -5.0F}, {4.0F, 0.0F, -5.0F});
+        add_tri(multi, {4.0F, 3.0F, -5.0F}, {11.0F, 3.0F, -5.0F}, {4.0F, -4.0F, -5.0F});
+        finalize_multi_cluster(multi, {{0U, 6U}, {6U, 6U}});
+
+        Geometry occluder;
+        add_tri(occluder, {1.0F, 8.0F, -2.0F}, {14.0F, 8.0F, -2.0F}, {1.0F, -8.0F, -2.0F});
+        add_tri(occluder, {14.0F, 8.0F, -2.0F}, {14.0F, -8.0F, -2.0F}, {1.0F, -8.0F, -2.0F});
+        finalize_single_cluster(occluder);
+
+        const render::Scene3D scene = ortho_scene(32.0F);
+        const render::Material3D occ_mat = unshaded_ish({0.25F, 0.25F, 0.3F});
+        const render::Material3D tgt_mat = unshaded_ish({0.95F, 0.7F, 0.1F});
+        const render::ClusterDrawView view = default_cluster_view(true);
+
+        const auto run_hzb = [&](bool disabled) {
+            SmallTriangleDisableGuard guard(disabled);
+            auto device = render::create_software_device();
+            const render::TextureId target = make_target(*device, kSize, kSize);
+            const render::MeshId occ_m =
+                device->create_mesh(occluder.vertices, occluder.indices).value();
+            const render::ClusterMeshId tgt_cm =
+                device->create_cluster_mesh(multi.cluster_desc()).value();
+            std::vector<SwRunResult> frames;
+            for (int f = 0; f < 2; ++f) {
+                const Mat4 occ_model = translation(f == 0 ? 0.0F : 32.0F, 0.0F, 0.0F);
+                REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                REQUIRE(device->draw_mesh(occ_m, occ_model, occ_mat).ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(tgt_cm, kIdentity, tgt_mat, view, 1U,
+                                                render::ShadowCasting::On, kIdentity)
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                frames.push_back(
+                    {.image = device->read_texture(target).value(), .stats = device->stats()});
+            }
+            return frames;
+        };
+        const std::vector<SwRunResult> en_frames = run_hzb(false);
+        const std::vector<SwRunResult> dis_frames = run_hzb(true);
+        for (std::size_t i = 0; i < 2U; ++i) {
+            CAPTURE(i);
+            require_exact_parity(en_frames[i], dis_frames[i], "HZB replay");
+        }
+        CHECK(en_frames[0].stats.visibility_draws == 1U);
+        CHECK(en_frames[0].stats.small_triangle_draws == 1U);
+        CHECK(en_frames[1].stats.visibility_draws == 2U);
+        CHECK(en_frames[1].stats.small_triangle_draws == 2U);
+        const auto disocc_px = pixel(en_frames[1].image, 21U, 14U);
+        CHECK(disocc_px[0] > disocc_px[2]);
+    }
+
+    SUBCASE("active prepass with SSAO, TAA, and moving small+large clustered geometry") {
+        Geometry mixed;
+        add_tri(mixed, {-1.0F, 1.0F, -5.0F}, {2.0F, 1.0F, -5.0F}, {-1.0F, -2.0F, -5.0F});
+        add_tri(mixed, {-8.0F, -2.0F, -5.0F}, {8.0F, -2.0F, -5.0F}, {-8.0F, -10.0F, -5.0F});
+        finalize_single_cluster(mixed);
+
+        Geometry ord_floor;
+        add_tri(ord_floor, {-14.0F, 14.0F, -7.0F}, {14.0F, 14.0F, -7.0F}, {-14.0F, -14.0F, -7.0F});
+        finalize_single_cluster(ord_floor);
+
+        render::Scene3D scene = ortho_scene(32.0F);
+        scene.ssao.enabled = true;
+        scene.ssao.radius = 2.0F;
+        scene.ssao.intensity = 1.5F;
+        scene.use_taa = true;
+
+        const render::Material3D mat = unshaded_ish({0.9F, 0.35F, 0.2F});
+        const render::Material3D floor_mat = unshaded_ish({0.6F, 0.65F, 0.7F});
+
+        const auto run_prepass = [&](bool disabled) {
+            SmallTriangleDisableGuard guard(disabled);
+            auto device = render::create_software_device();
+            const render::TextureId target = make_target(*device, kSize, kSize);
+            const render::MeshId om =
+                device->create_mesh(ord_floor.vertices, ord_floor.indices).value();
+            const render::ClusterMeshId cm =
+                device->create_cluster_mesh(mixed.cluster_desc()).value();
+            std::vector<SwRunResult> frames;
+            for (int f = 0; f < 2; ++f) {
+                const Mat4 cur = translation(static_cast<float>(f) * 1.0F, 0.0F, 0.0F);
+                const Mat4 prev = translation(static_cast<float>(f - 1) * 1.0F, 0.0F, 0.0F);
+                REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                REQUIRE(device->draw_mesh(om, kIdentity, floor_mat).ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(cm, cur, mat, default_cluster_view(false), 1U,
+                                                render::ShadowCasting::On, prev)
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                frames.push_back(
+                    {.image = device->read_texture(target).value(), .stats = device->stats()});
+            }
+            return frames;
+        };
+        const std::vector<SwRunResult> en_frames = run_prepass(false);
+        const std::vector<SwRunResult> dis_frames = run_prepass(true);
+        for (std::size_t i = 0; i < 2U; ++i) {
+            CAPTURE(i);
+            require_exact_parity(en_frames[i], dis_frames[i], "active prepass");
+        }
+        CHECK(en_frames[0].stats.visibility_draws == 1U);
+        CHECK(en_frames[0].stats.small_triangle_draws == 1U);
+        CHECK(en_frames[1].stats.visibility_draws == 2U);
+        CHECK(en_frames[1].stats.small_triangle_draws == 2U);
     }
 }
 

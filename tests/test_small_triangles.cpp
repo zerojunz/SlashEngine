@@ -1,4 +1,5 @@
 #include "../engine/render/src/small_triangles.hpp"
+#include "../engine/render/src/visibility.hpp"
 
 #include "slash/core/bits.hpp"
 #include "slash/render/mesh.hpp"
@@ -873,8 +874,8 @@ TEST_CASE("small triangles orientation mismatch and extreme perspective decoder 
     CHECK(!ref_eval_vis_barycentrics(row1_collinear[0], row1_collinear[1], row1_collinear[2], 0.5F,
                                      0.5F, inv_s, inv_s)
                .valid);
-    CHECK(!detail::eval_small_triangle_vis_barycentrics(row1_collinear[0], row1_collinear[1],
-                                                        row1_collinear[2], 0.5F, 0.5F, inv_s, inv_s)
+    CHECK(!detail::eval_vis_barycentrics(row1_collinear[0], row1_collinear[1], row1_collinear[2],
+                                         0.5F, 0.5F, inv_s, inv_s)
                .valid);
     check_rejected_both_windings(row1_collinear, detail::SmallTriangleStatus::Degenerate);
 
@@ -885,9 +886,8 @@ TEST_CASE("small triangles orientation mismatch and extreme perspective decoder 
                                                   row2_flipped[2]) == -1);
     const RefVisBarycentrics row2_bary = ref_eval_vis_barycentrics(
         row2_flipped[0], row2_flipped[1], row2_flipped[2], 0.5F, 0.5F, inv_s, inv_s);
-    const detail::SmallTriangleVisBarycentrics row2_helper =
-        detail::eval_small_triangle_vis_barycentrics(row2_flipped[0], row2_flipped[1],
-                                                     row2_flipped[2], 0.5F, 0.5F, inv_s, inv_s);
+    const detail::VisBarycentrics row2_helper = detail::eval_vis_barycentrics(
+        row2_flipped[0], row2_flipped[1], row2_flipped[2], 0.5F, 0.5F, inv_s, inv_s);
     REQUIRE(row2_bary.valid);
     CHECK(!row2_bary.front);
     CHECK(row2_helper.valid == row2_bary.valid);
@@ -909,9 +909,8 @@ TEST_CASE("small triangles orientation mismatch and extreme perspective decoder 
           1);
     const RefVisBarycentrics row3_bary = ref_eval_vis_barycentrics(
         row3_area1[0], row3_area1[1], row3_area1[2], 0.5F, 0.5F, inv_s, inv_s);
-    const detail::SmallTriangleVisBarycentrics row3_helper =
-        detail::eval_small_triangle_vis_barycentrics(row3_area1[0], row3_area1[1], row3_area1[2],
-                                                     0.5F, 0.5F, inv_s, inv_s);
+    const detail::VisBarycentrics row3_helper = detail::eval_vis_barycentrics(
+        row3_area1[0], row3_area1[1], row3_area1[2], 0.5F, 0.5F, inv_s, inv_s);
     REQUIRE(row3_bary.valid);
     CHECK(row3_bary.front);
     CHECK(row3_helper.valid == row3_bary.valid);
@@ -970,9 +969,9 @@ TEST_CASE("small triangles orientation mismatch and extreme perspective decoder 
                                          extreme_perspective[2], static_cast<float>(px) + 0.5F,
                                          static_cast<float>(py) + 0.5F, inv_s, inv_s)
                    .valid);
-        CHECK(!detail::eval_small_triangle_vis_barycentrics(
-                   extreme_perspective[0], extreme_perspective[1], extreme_perspective[2],
-                   static_cast<float>(px) + 0.5F, static_cast<float>(py) + 0.5F, inv_s, inv_s)
+        CHECK(!detail::eval_vis_barycentrics(extreme_perspective[0], extreme_perspective[1],
+                                             extreme_perspective[2], static_cast<float>(px) + 0.5F,
+                                             static_cast<float>(py) + 0.5F, inv_s, inv_s)
                    .valid);
     }
     check_rejected_both_windings(extreme_perspective, detail::SmallTriangleStatus::UnsafeDecoder);

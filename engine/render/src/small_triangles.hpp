@@ -49,14 +49,6 @@ enum class SmallTriangleStatus : std::uint8_t {
     Culled,
 };
 
-struct SmallTriangleVisBarycentrics {
-    std::array<float, 3> b{1.0F, 0.0F, 0.0F};
-    std::array<float, 3> db_dx{};
-    std::array<float, 3> db_dy{};
-    bool front = true;
-    bool valid = false;
-};
-
 struct SmallTriangleVertex {
     std::int32_t x = 0;
     std::int32_t y = 0;
@@ -192,11 +184,6 @@ struct SmallTriangleMergePixel {
 [[nodiscard]] int small_triangle_clip_orientation(const Float4& c0, const Float4& c1,
                                                   const Float4& c2) noexcept;
 
-[[nodiscard]] SmallTriangleVisBarycentrics
-eval_small_triangle_vis_barycentrics(const Float4& c0, const Float4& c1, const Float4& c2,
-                                     float pixel_center_x, float pixel_center_y, float inv_width,
-                                     float inv_height) noexcept;
-
 [[nodiscard]] float eval_small_triangle_depth(const SmallTriangleSetup& setup, std::int64_t wa,
                                               std::int64_t wb, std::int64_t wc) noexcept;
 
@@ -308,5 +295,10 @@ join_small_triangle_key(SmallTriangleKeyWords words) noexcept {
 
 [[nodiscard]] bool resolve_small_triangle_compute_key(SmallTriangleMergePixel& pixel,
                                                       std::uint64_t compute_key) noexcept;
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+void set_small_triangles_disabled_for_test(bool disabled) noexcept;
+[[nodiscard]] bool small_triangles_disabled_for_test() noexcept;
+#endif
 
 }
