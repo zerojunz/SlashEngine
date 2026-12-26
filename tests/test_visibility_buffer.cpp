@@ -3147,9 +3147,13 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
 
     SUBCASE("HZB full replay with multi-cluster tri_ranks and mixed triangles") {
         Geometry multi;
-        add_tri(multi, {-10.0F, 4.0F, -5.0F}, {-7.0F, 4.0F, -5.0F}, {-10.0F, 1.0F, -5.0F});
+        constexpr Float3 kNormal{0, 0, 1};
+        constexpr std::array<std::uint8_t, 4> kBlue{0, 0, 255, 255};
+        add_tri(multi, {-10.0F, 4.0F, -5.0F}, {-7.0F, 4.0F, -5.0F}, {-10.0F, 1.0F, -5.0F}, kNormal,
+                kBlue);
         add_tri(multi, {-12.0F, 6.0F, -5.0F}, {-4.0F, 6.0F, -5.0F}, {-12.0F, -2.0F, -5.0F});
-        add_tri(multi, {4.0F, 3.0F, -8.0F}, {7.0F, 3.0F, -8.0F}, {4.0F, 0.0F, -8.0F});
+        add_tri(multi, {4.0F, 3.0F, -8.0F}, {7.0F, 3.0F, -8.0F}, {4.0F, 0.0F, -8.0F}, kNormal,
+                kBlue);
         add_tri(multi, {4.0F, 3.0F, -8.0F}, {11.0F, 3.0F, -8.0F}, {4.0F, -4.0F, -8.0F});
         finalize_multi_cluster(multi, {{6U, 6U}, {0U, 6U}});
 
@@ -3159,7 +3163,8 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
         finalize_single_cluster(occluder);
 
         const render::Material3D occ_mat = unshaded_ish({0.25F, 0.25F, 0.3F});
-        const render::Material3D tgt_mat = unshaded_ish({0.95F, 0.7F, 0.1F});
+        render::Material3D tgt_mat = unshaded_ish({0.95F, 0.7F, 0.1F});
+        tgt_mat.vertex_color_use_as_albedo = true;
         const render::ClusterDrawView view = default_cluster_view(true);
 
         for (const bool with_ssao : {false, true}) {
@@ -3206,6 +3211,10 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
             CHECK(en_frames[1].stats.small_triangle_draws == 2U);
             CHECK(en_frames[1].stats.draws == en_frames[0].stats.draws + 4U);
             CHECK(dis_frames[1].stats.draws == dis_frames[0].stats.draws + 4U);
+            for (const auto& [x, y] : {std::pair{6U, 12U}, std::pair{20U, 13U}}) {
+                const auto tiny = pixel(en_frames[1].image, x, y);
+                CHECK(tiny[2] > tiny[0]);
+            }
             const auto disocc_px = pixel(en_frames[1].image, 21U, 14U);
             CHECK(disocc_px[0] > disocc_px[2]);
         }
