@@ -34,11 +34,12 @@ if(NOT text MATCHES "SDL_SlashVulkanBufferInt64Atomics")
     replace_once([=[
 static bool VULKAN_INTERNAL_ValidateOptInFeatures(VulkanRenderer *renderer, VulkanFeatures *features, VkPhysicalDevice physicalDevice, VkPhysicalDeviceFeatures *vk10Features)
 ]=] [=[
-static bool SLASH_IsVulkan12OrLater(Uint32 version)
+static bool SLASH_IsVulkanVersionAtLeast(Uint32 version, Uint32 major, Uint32 minor)
 {
     return VK_API_VERSION_VARIANT(version) == 0 &&
-           (VK_API_VERSION_MAJOR(version) > 1 ||
-            (VK_API_VERSION_MAJOR(version) == 1 && VK_API_VERSION_MINOR(version) >= 2));
+           (VK_API_VERSION_MAJOR(version) > major ||
+            (VK_API_VERSION_MAJOR(version) == major &&
+             VK_API_VERSION_MINOR(version) >= minor));
 }
 
 static bool VULKAN_INTERNAL_ValidateOptInFeatures(VulkanRenderer *renderer, VulkanFeatures *features, VkPhysicalDevice physicalDevice, VkPhysicalDeviceFeatures *vk10Features)
@@ -66,8 +67,8 @@ static bool VULKAN_INTERNAL_ValidateOptInFeatures(VulkanRenderer *renderer, Vulk
         }
         VkPhysicalDeviceProperties slashProps;
         renderer->vkGetPhysicalDeviceProperties(physicalDevice, &slashProps);
-        if (!SLASH_IsVulkan12OrLater(renderer->slashInstanceApiVersion) ||
-            !SLASH_IsVulkan12OrLater(slashProps.apiVersion)) {
+        if (!SLASH_IsVulkanVersionAtLeast(renderer->slashInstanceApiVersion, 1, 1) ||
+            !SLASH_IsVulkanVersionAtLeast(slashProps.apiVersion, 1, 2)) {
             return false;
         }
 
@@ -98,7 +99,7 @@ static bool VULKAN_INTERNAL_ValidateOptInFeatures(VulkanRenderer *renderer, Vulk
                              : VK_MAKE_VERSION(1, 0, 0);
     if (!features->usesCustomVulkanOptions &&
         renderer->slashXrHooks == NULL &&
-        SLASH_IsVulkan12OrLater(slashLoaderVersion)) {
+        SLASH_IsVulkanVersionAtLeast(slashLoaderVersion, 1, 2)) {
         appInfo.apiVersion = VK_API_VERSION_1_2;
         slashBumpedInstanceVersion = true;
     }
@@ -132,6 +133,7 @@ static bool VULKAN_INTERNAL_ValidateOptInFeatures(VulkanRenderer *renderer, Vulk
     SDL_stack_free((char *)instanceExtensionNames);
 
     if (vulkanResult != VK_SUCCESS) {
+        renderer->instance = VK_NULL_HANDLE;
         CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateInstance, 0);
     }
 
@@ -141,6 +143,35 @@ static bool VULKAN_INTERNAL_ValidateOptInFeatures(VulkanRenderer *renderer, Vulk
          slashLoaderVersion < appInfo.apiVersion)
             ? slashLoaderVersion
             : appInfo.apiVersion;
+]=])
+
+    replace_once([=[
+static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
+    VulkanRenderer *renderer,
+    VulkanFeatures *features)
+]=] [=[
+static VkResult SLASH_CreateLogicalDevice(
+    VulkanRenderer *renderer,
+    const VkDeviceCreateInfo *deviceCreateInfo)
+{
+    if (renderer->slashXrHooks) {
+        return renderer->slashXrHooks->createDevice(
+            renderer->slashXrHooks->userdata,
+            renderer->physicalDevice,
+            deviceCreateInfo,
+            vkGetInstanceProcAddr,
+            &renderer->logicalDevice);
+    }
+    return renderer->vkCreateDevice(
+        renderer->physicalDevice,
+        deviceCreateInfo,
+        NULL,
+        &renderer->logicalDevice);
+}
+
+static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
+    VulkanRenderer *renderer,
+    VulkanFeatures *features)
 ]=])
 
     replace_once([=[
@@ -158,8 +189,8 @@ static bool VULKAN_INTERNAL_ValidateOptInFeatures(VulkanRenderer *renderer, Vulk
     bool slashAddedShaderInt64 = false;
     bool slashAddedBufferInt64Atomics = false;
     const Uint32 slashPhysicalApiVersion = renderer->physicalDeviceProperties.properties.apiVersion;
-    if (SLASH_IsVulkan12OrLater(renderer->slashInstanceApiVersion) &&
-        SLASH_IsVulkan12OrLater(slashPhysicalApiVersion) &&
+    if (SLASH_IsVulkanVersionAtLeast(renderer->slashInstanceApiVersion, 1, 2) &&
+        SLASH_IsVulkanVersionAtLeast(slashPhysicalApiVersion, 1, 2) &&
         haveDeviceFeatures.shaderInt64 == VK_TRUE &&
         renderer->vkGetPhysicalDeviceFeatures2 != NULL) {
         VkPhysicalDeviceVulkan12Features slashSupported12;
@@ -238,21 +269,7 @@ static bool VULKAN_INTERNAL_ValidateOptInFeatures(VulkanRenderer *renderer, Vulk
     SDL_stack_free((void *)deviceExtensions);
     CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateDevice, 0);
 ]=] [=[
-    if (renderer->slashXrHooks) {
-        // SlashEngine: the OpenXR runtime adds what it needs.
-        vulkanResult = renderer->slashXrHooks->createDevice(
-            renderer->slashXrHooks->userdata,
-            renderer->physicalDevice,
-            &deviceCreateInfo,
-            vkGetInstanceProcAddr,
-            &renderer->logicalDevice);
-    } else {
-        vulkanResult = renderer->vkCreateDevice(
-            renderer->physicalDevice,
-            &deviceCreateInfo,
-            NULL,
-            &renderer->logicalDevice);
-    }
+    vulkanResult = SLASH_CreateLogicalDevice(renderer, &deviceCreateInfo);
     if (vulkanResult == VK_ERROR_FEATURE_NOT_PRESENT &&
         (slashAddedShaderInt64 || slashAddedBufferInt64Atomics)) {
         if (slashAddedShaderInt64) {
@@ -273,23 +290,13 @@ static bool VULKAN_INTERNAL_ValidateOptInFeatures(VulkanRenderer *renderer, Vulk
         }
         slashRequestedInt64BufferAtomics = false;
         renderer->logicalDevice = VK_NULL_HANDLE;
-        if (renderer->slashXrHooks) {
-            vulkanResult = renderer->slashXrHooks->createDevice(
-                renderer->slashXrHooks->userdata,
-                renderer->physicalDevice,
-                &deviceCreateInfo,
-                vkGetInstanceProcAddr,
-                &renderer->logicalDevice);
-        } else {
-            vulkanResult = renderer->vkCreateDevice(
-                renderer->physicalDevice,
-                &deviceCreateInfo,
-                NULL,
-                &renderer->logicalDevice);
-        }
+        vulkanResult = SLASH_CreateLogicalDevice(renderer, &deviceCreateInfo);
     }
     SDL_stack_free((void *)deviceExtensions);
-    CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateDevice, 0);
+    if (vulkanResult != VK_SUCCESS) {
+        renderer->logicalDevice = VK_NULL_HANDLE;
+        CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateDevice, 0);
+    }
 
     bool slashEnabledInt64BufferAtomics = false;
     if (slashRequestedInt64BufferAtomics && deviceCreateInfo.pEnabledFeatures == NULL) {
@@ -313,6 +320,54 @@ static bool VULKAN_INTERNAL_ValidateOptInFeatures(VulkanRenderer *renderer, Vulk
         }
     }
     renderer->slashBufferInt64Atomics = slashEnabledInt64BufferAtomics;
+]=])
+
+    replace_once([=[
+static bool VULKAN_INTERNAL_PrepareVulkan(
+]=] [=[
+static void SLASH_DestroyPreparedVulkan(VulkanRenderer *renderer)
+{
+    if (renderer->instance != VK_NULL_HANDLE && renderer->vkDestroyInstance != NULL) {
+        renderer->vkDestroyInstance(renderer->instance, NULL);
+    }
+    renderer->instance = VK_NULL_HANDLE;
+    if (renderer->props != 0) {
+        SDL_DestroyProperties(renderer->props);
+        renderer->props = 0;
+    }
+}
+
+static bool VULKAN_INTERNAL_PrepareVulkan(
+]=])
+
+    replace_once([=[
+    if (!VULKAN_INTERNAL_DeterminePhysicalDevice(renderer, features)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "Vulkan: Failed to determine a suitable physical device");
+        return false;
+    }
+]=] [=[
+    if (!VULKAN_INTERNAL_DeterminePhysicalDevice(renderer, features)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "Vulkan: Failed to determine a suitable physical device");
+        SLASH_DestroyPreparedVulkan(renderer);
+        return false;
+    }
+]=])
+
+    replace_once([=[
+    if (!VULKAN_INTERNAL_CreateLogicalDevice(renderer, &features)) {
+        SET_STRING_ERROR("Failed to create logical device!");
+        SDL_free(renderer);
+        SDL_Vulkan_UnloadLibrary();
+        return NULL;
+    }
+]=] [=[
+    if (!VULKAN_INTERNAL_CreateLogicalDevice(renderer, &features)) {
+        SET_STRING_ERROR("Failed to create logical device!");
+        SLASH_DestroyPreparedVulkan(renderer);
+        SDL_free(renderer);
+        SDL_Vulkan_UnloadLibrary();
+        return NULL;
+    }
 ]=])
 
     string(FIND "${text}" "#endif // SDL_GPU_VULKAN" at REVERSE)
