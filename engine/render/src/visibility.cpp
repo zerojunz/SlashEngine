@@ -16,6 +16,11 @@ bool is_visibility_eligible(const Scene3D& scene, const MeshDraw& draw,
     if (scene.capture.has_value() || scene.path_trace.has_value()) {
         return false;
     }
+    if (scene.sdfgi.enabled || scene.ray_tracing.shadows || scene.ray_tracing.ambient_occlusion ||
+        scene.ray_tracing.reflections || scene.ray_tracing.global_illumination ||
+        scene.ray_tracing.many_lights) {
+        return false;
+    }
     if ((draw.layers & scene.camera_layer_mask) == 0U) {
         return false;
     }
@@ -42,14 +47,14 @@ VisWriteUniforms make_vis_write_uniforms(std::uint32_t job_id_plus_1, std::uint3
 VisPassUniforms make_vis_pass_uniforms(const MeshCameraUniforms& camera,
                                        const MeshInstanceUniforms& instance,
                                        std::uint32_t job_id_plus_1, std::uint32_t vis_index_base,
-                                       std::uint32_t width, std::uint32_t height, CullMode cull,
+                                       std::uint32_t width, std::uint32_t height,
                                        std::uint32_t blend_slot) noexcept {
     const float inv_w = width > 0U ? 1.0F / static_cast<float>(width) : 0.0F;
     const float inv_h = height > 0U ? 1.0F / static_cast<float>(height) : 0.0F;
     return VisPassUniforms{.camera = camera,
                            .instance = instance,
                            .params = {job_id_plus_1, vis_index_base, width, height},
-                           .viewport = {inv_w, inv_h, static_cast<float>(cull), 0.0F},
+                           .viewport = {inv_w, inv_h, 0.0F, 0.0F},
                            .extra = {blend_slot, 0U, 0U, 0U}};
 }
 

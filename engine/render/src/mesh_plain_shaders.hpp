@@ -3169,12 +3169,23 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
     return diffuse_light + specular_light + reflected + emitted + ambient_light;
 }
 
+#if defined(VIS_BUFFER) && defined(VIS_MESH_BLEND)
+float4 fs_main(float4 position : SV_Position) : SV_Target0 {
+    uint2 vis = vis_buffer.Load(int3((int2)position.xy, 0));
+    if (vis.x != vis_params.x) {
+        discard;
+    }
+    uint slot = vis_extra.x;
+    return float4((float)(slot & 255u) / 255.0, (float)((slot >> 8u) & 255u) / 255.0, 0.0, 1.0);
+}
+#else
 #if defined(VIS_BUFFER) && defined(MOTION_VECTORS)
 struct PrepassOutput {
     float4 normal_roughness : SV_Target0;
     float4 motion : SV_Target1;
 };
-PrepassOutput fs_main(float4 position : SV_Position) {
+)hlsl",
+R"hlsl(PrepassOutput fs_main(float4 position : SV_Position) {
     VertexOutput input;
     bool front;
     float2 uv_dx;
@@ -3187,8 +3198,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     VertexOutput input;
     bool front;
     float2 uv_dx;
-)hlsl",
-R"hlsl(    float2 uv_dy;
+    float2 uv_dy;
     if (!decode_vis_fragment(position, input, front, uv_dx, uv_dy)) {
         discard;
     }
@@ -3201,10 +3211,6 @@ PrepassOutput fs_main(VertexOutput input, bool front : SV_IsFrontFace) {
 #else
 float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
 #endif
-#ifdef VIS_MESH_BLEND
-    uint slot = vis_extra.x;
-    return float4((float)(slot & 255u) / 255.0, (float)((slot >> 8u) & 255u) / 255.0, 0.0, 1.0);
-#else
 #ifdef GAME_SHADER
     uint flags = options.x;
     GameSurface game =
@@ -3450,14 +3456,14 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
 #ifdef GAME_SHADER
     if ((flags & kUnshaded) == 0u) {
         emitted = game.emission.rgb;
-    }
+)hlsl",
+R"hlsl(    }
 #else
     if ((flags & kUnshaded) == 0u) {
         if ((flags & kEmissionTextureSrgb) != 0u) {
             emitted = srgb_to_linear(emission.rgb);
             if ((flags & kEmissionTexture) != 0u) {
-)hlsl",
-R"hlsl(                emitted += emission_texel.rgb;
+                emitted += emission_texel.rgb;
             }
             emitted *= emission.w;
         } else {
@@ -3520,8 +3526,8 @@ R"hlsl(                emitted += emission_texel.rgb;
     return finish(lit, alpha, input.world, input.position.xy);
 #endif
 #endif
-#endif
 }
+#endif
 )hlsl"};
 
 }

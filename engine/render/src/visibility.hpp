@@ -40,11 +40,12 @@ struct VisBarycentrics {
                                                        std::uint32_t vis_index_base,
                                                        std::uint32_t first_vertex_offset) noexcept;
 
-[[nodiscard]] VisPassUniforms
-make_vis_pass_uniforms(const MeshCameraUniforms& camera, const MeshInstanceUniforms& instance,
-                       std::uint32_t job_id_plus_1, std::uint32_t vis_index_base,
-                       std::uint32_t width, std::uint32_t height, CullMode cull,
-                       std::uint32_t blend_slot = 0U) noexcept;
+[[nodiscard]] VisPassUniforms make_vis_pass_uniforms(const MeshCameraUniforms& camera,
+                                                     const MeshInstanceUniforms& instance,
+                                                     std::uint32_t job_id_plus_1,
+                                                     std::uint32_t vis_index_base,
+                                                     std::uint32_t width, std::uint32_t height,
+                                                     std::uint32_t blend_slot = 0U) noexcept;
 
 [[nodiscard]] VisBarycentrics eval_vis_barycentrics(const Float4& c0, const Float4& c1,
                                                     const Float4& c2, float pixel_center_x,

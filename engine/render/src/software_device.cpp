@@ -3456,8 +3456,8 @@ private:
         effects_frame_->active_ldr = nullptr;
     }
 
-    std::vector<float> draw_meshes(const Scene3D& scene, const WorldTarget& target,
-                                   const Fsr2Camera* fsr2 = nullptr,
+    std::vector<float> draw_meshes(const Scene3D& scene, // NOLINT(readability-function-size)
+                                   const WorldTarget& target, const Fsr2Camera* fsr2 = nullptr,
                                    const std::array<float, 2>* sky_jitter = nullptr) {
         const bool deferred_sky = sky_jitter != nullptr;
         std::array<std::uint32_t, 3> fog_size{};
@@ -3624,14 +3624,14 @@ private:
                         ? cluster_slice_tri_ranks(cut_counts, vis_counts, vis_offsets,
                                                   culled.vis_args[0], capacity)
                         : std::vector<std::uint32_t>{};
-                detail::MeshDraw vis_draw = make_cluster_draw(
+                const detail::MeshDraw vis_draw = make_cluster_draw(
                     data, culled.out_indices, vis_base, culled.vis_args[0], job,
                     (any_culled && job.shadows == ShadowCasting::On) ? ShadowCasting::Off
                                                                      : job.shadows,
                     vis_id, static_cast<std::uint32_t>(vis_id), std::move(ranks));
-                job.vis_eligible = clustered && !uses_rays &&
-                                   detail::is_visibility_eligible(scene, vis_draw, true);
-                expanded_draws.emplace_back(job.ordinal, std::move(vis_draw));
+                job.vis_eligible =
+                    clustered && detail::is_visibility_eligible(scene, vis_draw, true);
+                expanded_draws.emplace_back(job.ordinal, vis_draw);
             }
             if (any_culled && job.shadows == ShadowCasting::On && culled.cut_args[0] > 0U) {
                 const auto cut_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
@@ -3655,8 +3655,8 @@ private:
                                                         .shadows = job.shadows,
                                                         .previous = job.previous,
                                                         .lod = 0};
-                    job.vis_eligible = clustered && !uses_rays &&
-                                       detail::is_visibility_eligible(scene, pending_draw, true);
+                    job.vis_eligible =
+                        clustered && detail::is_visibility_eligible(scene, pending_draw, true);
                 }
             }
         }
@@ -3950,7 +3950,7 @@ private:
                     put(corner.previous_clip);
                     put(vertex.position);
                 }
-                DepthTie tie = !ties.empty() ? make_depth_tie(index) : DepthTie{};
+                const DepthTie tie = !ties.empty() ? make_depth_tie(index) : DepthTie{};
                 MeshRaster raster{.depth = buffer,
                                   .stride = target.width(),
                                   .viewport = {.width = target.width(), .height = target.height()},
@@ -4447,6 +4447,8 @@ private:
             run_effects(scene, target, point, buffer, normals.values, &camera, lights.get(), &maps,
                         &corners);
         };
+        std::vector<float> prepass_depth;
+        std::vector<DepthTie> prepass_ties;
         const auto draw_color = [&](std::span<float> buffer, bool with_effects, bool update_hzb) {
             const bool subsurface = target.hdr != nullptr && detail::uses_subsurface(scene);
             const bool blending = target.hdr != nullptr && detail::uses_mesh_blend(scene);
@@ -4467,7 +4469,14 @@ private:
                 effects_at(EffectCallback::PreOpaque, buffer);
             }
             if (any_vis_jobs && vis_buffer_resolved) {
-                draw_some(buffer, true, false, shade_color, {}, true, false, true);
+                std::vector<DepthTie> color_ties(pixels);
+                for (std::size_t at = 0; at < pixels; ++at) {
+                    if (vis_buffer[at][0] != 0U && prepass_depth[at] >= buffer[at]) {
+                        buffer[at] = prepass_depth[at];
+                        color_ties[at] = prepass_ties[at];
+                    }
+                }
+                draw_some(buffer, true, false, shade_color, color_ties, true);
                 shade_vis_material();
                 if (need_hzb_split) {
                     update_hzb_history(buffer);
@@ -4481,16 +4490,6 @@ private:
                 if (need_hzb_split) {
                     const std::vector<std::size_t> pass2_draws = run_hzb_pass2(buffer);
                     if (!pass2_draws.empty()) {
-                        for (const std::size_t index : pass2_draws) {
-                            const detail::MeshDraw& draw = mesh_draws_[index];
-                            if ((draw.layers & scene.camera_layer_mask) == 0 ||
-                                is_vis_mesh(draw.mesh)) {
-                                continue;
-                            }
-                            const DepthTie tie = make_depth_tie(index);
-                            draw_mesh(draw, camera, *lights, maps, buffer, target, shade_color,
-                                      corners, false, color_ties, tie);
-                        }
                         merge_hzb_pass2_draws();
                         std::fill(buffer.begin(), buffer.end(), 0.0F);
                         std::fill(color_ties.begin(), color_ties.end(), DepthTie{});
@@ -4564,7 +4563,6 @@ private:
                 effects_at(EffectCallback::PostTransparent, buffer);
             }
         };
-        std::vector<float> prepass_depth;
         std::vector<float> velocity;
         std::vector<float> ray_shadows;
         std::vector<float> ray_reflections;
@@ -4607,7 +4605,6 @@ private:
                 }
                 return true;
             };
-            std::vector<DepthTie> prepass_ties;
             if (any_pass2_pending || any_vis_jobs) {
                 prepass_ties.resize(pixels);
             }
@@ -4777,9 +4774,7 @@ private:
                 if (!history->primed) {
                     const detail::HdrImage sky = *target.hdr;
                     lights->ssao[3] = 0.0F;
-                    std::vector<float> primed = any_vis_jobs && vis_buffer_resolved
-                                                    ? prepass_depth
-                                                    : std::vector<float>(pixels, 0.0F);
+                    std::vector<float> primed(pixels, 0.0F);
                     draw_color(primed, false, false);
                     keep_last_frame(scene, *target.hdr, *history, seen);
                     *target.hdr = sky;
@@ -4798,9 +4793,6 @@ private:
                 maps.ssr = reflections.values;
                 maps.ao_width = target.width();
             }
-        }
-        if (any_vis_jobs && vis_buffer_resolved) {
-            depth = prepass_depth;
         }
         draw_color(depth, true, true);
         if (blurred) {

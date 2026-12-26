@@ -257,8 +257,8 @@ render::TextureId make_normal_texture(render::RenderDevice& device, std::uint32_
     for (std::uint32_t y = 0; y < size; ++y) {
         for (std::uint32_t x = 0; x < size; ++x) {
             const std::size_t at = (std::size_t{y} * size + x) * 4;
-            const auto nx = static_cast<std::uint8_t>(128 + (((x / 4U) & 1U) ? 48 : -48));
-            const auto ny = static_cast<std::uint8_t>(128 + (((y / 4U) & 1U) ? 36 : -36));
+            const auto nx = static_cast<std::uint8_t>(128 + (((x / 4U) & 1U) != 0U ? 48 : -48));
+            const auto ny = static_cast<std::uint8_t>(128 + (((y / 4U) & 1U) != 0U ? 36 : -36));
             base.pixels[at] = nx;
             base.pixels[at + 1] = ny;
             base.pixels[at + 2] = 240;
@@ -524,6 +524,32 @@ TEST_CASE("is_visibility_eligible enforces Forward+ opaque contract") {
     CHECK_FALSE(detail::is_visibility_eligible(scene, draw, true));
     scene.path_trace.reset();
 
+    scene.sdfgi.enabled = true;
+    CHECK_FALSE(detail::is_visibility_eligible(scene, draw, true));
+    scene.sdfgi.enabled = false;
+
+    scene.ray_tracing.shadows = true;
+    CHECK_FALSE(detail::is_visibility_eligible(scene, draw, true));
+    scene.ray_tracing.shadows = false;
+
+    scene.ray_tracing.ambient_occlusion = true;
+    CHECK_FALSE(detail::is_visibility_eligible(scene, draw, true));
+    scene.ray_tracing.ambient_occlusion = false;
+
+    scene.ray_tracing.reflections = true;
+    CHECK_FALSE(detail::is_visibility_eligible(scene, draw, true));
+    scene.ray_tracing.reflections = false;
+
+    scene.ray_tracing.global_illumination = true;
+    CHECK_FALSE(detail::is_visibility_eligible(scene, draw, true));
+    scene.ray_tracing.global_illumination = false;
+
+    scene.ray_tracing.many_lights = true;
+    CHECK_FALSE(detail::is_visibility_eligible(scene, draw, true));
+    scene.ray_tracing.many_lights = false;
+
+    CHECK(detail::is_visibility_eligible(scene, draw, true));
+
     scene.camera_layer_mask = 2U;
     CHECK_FALSE(detail::is_visibility_eligible(scene, draw, true));
     scene.camera_layer_mask = render::kRenderLayers;
@@ -535,7 +561,8 @@ TEST_CASE("is_visibility_eligible enforces Forward+ opaque contract") {
     }
     draw.material.transparency = render::Transparency::Disabled;
 
-    draw.material.shader = static_cast<render::ShaderId>(1U);
+    draw.material.shader =
+        static_cast<render::ShaderId>(1U); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
     CHECK_FALSE(detail::is_visibility_eligible(scene, draw, true));
     draw.material.shader = render::ShaderId::None;
 
@@ -553,7 +580,7 @@ TEST_CASE("SoftwareDevice visibility buffer matches ordinary mesh across Forward
     SUBCASE("textured PBR with mipmaps and normal/roughness maps") {
         const Geometry geom = make_quad_geometry(1.2F, 1.2F, 3.0F);
         const Mat4 model = rotation_y(0.45F);
-        render::Scene3D scene = base_scene();
+        const render::Scene3D scene = base_scene();
         render::Material3D mat;
         mat.metallic = 0.25F;
         mat.roughness = 0.85F;
@@ -681,7 +708,7 @@ TEST_CASE("SoftwareDevice visibility buffer matches ordinary mesh across Forward
         mat.albedo = {0.8F, 0.35F, 0.2F, 1.0F};
         mat.roughness = 0.45F;
 
-        auto run = [&](bool clustered) {
+        const auto run = [&](bool clustered) {
             auto device = render::create_software_device();
             const render::TextureId target = make_target(*device, kSize, kSize);
             render::MeshId m{};
@@ -744,7 +771,7 @@ TEST_CASE("SoftwareDevice visibility buffer matches ordinary mesh across Forward
         mat.albedo = {0.65F, 0.5F, 0.35F, 1.0F};
         mat.roughness = 0.5F;
 
-        auto run = [&](bool clustered) {
+        const auto run = [&](bool clustered) {
             auto device = render::create_software_device();
             const render::TextureId target = make_target(*device, kSize, kSize);
             auto fx_shader = device->create_shader(fx_code);
@@ -875,10 +902,11 @@ TEST_CASE("SoftwareDevice visibility buffer matches ordinary mesh across Forward
         render::Material3D mat_tgt;
         mat_tgt.albedo = {0.95F, 0.75F, 0.1F, 1.0F};
 
-        auto run = [&](bool clustered) {
+        const auto run = [&](bool clustered) {
             auto device = render::create_software_device();
             const render::TextureId target = make_target(*device, kSize, kSize);
-            render::MeshId occ_m = device->create_mesh(occluder.vertices, occluder.indices).value();
+            const render::MeshId occ_m =
+                device->create_mesh(occluder.vertices, occluder.indices).value();
             render::MeshId tgt_m{};
             render::ClusterMeshId tgt_cm{};
             if (clustered) {
@@ -949,5 +977,76 @@ TEST_CASE("SoftwareDevice visibility buffer matches ordinary mesh across Forward
                 .ok());
         REQUIRE(device->end_frame().ok());
         CHECK(device->stats().visibility_draws == 0U);
+    }
+
+    SUBCASE("PreOpaque sees cleared depth and coplanar ordinary meshes keep tie order") {
+        const Geometry quad = make_quad_geometry(0.65F, 0.65F);
+        render::ShaderSource pre_source;
+        pre_source.path = "shaders/vis_preopaque_depth_check.hlsl";
+        pre_source.type = render::ShaderType::Compositor;
+        pre_source.code = R"(
+void fragment() {
+    float d = depth_texture(float2(0.32, 0.5));
+    COLOR = d > 0.0 ? float4(1.0, 0.0, 1.0, 1.0) : float4(0.0, 0.75, 0.2, 1.0);
+}
+)";
+        auto pre_compiled = shader_compiler::compile(pre_source);
+        REQUIRE_MESSAGE(pre_compiled.ok(), (pre_compiled.ok() ? "" : pre_compiled.error().message));
+
+        render::Material3D green;
+        green.albedo = {0.2F, 0.85F, 0.35F, 1.0F};
+        render::Material3D red;
+        red.albedo = {0.9F, 0.15F, 0.15F, 1.0F};
+        render::Material3D blue;
+        blue.albedo = {0.15F, 0.2F, 0.9F, 1.0F};
+
+        const auto run = [&](bool clustered) {
+            auto device = render::create_software_device();
+            const render::TextureId target = make_target(*device, kSize, kSize);
+            auto pre_shader = device->create_shader(pre_compiled.value());
+            REQUIRE(pre_shader.ok());
+            render::Scene3D scene = base_scene();
+            scene.camera =
+                render::look_at({0.0F, 0.0F, 3.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+            scene.ssao.enabled = true;
+            scene.effects.push_back(
+                {.shader = pre_shader.value(), .callback = render::EffectCallback::PreOpaque});
+
+            const render::MeshId ord_a = device->create_mesh(quad.vertices, quad.indices).value();
+            const render::MeshId ord_b = device->create_mesh(quad.vertices, quad.indices).value();
+            render::MeshId vis_m{};
+            render::ClusterMeshId vis_cm{};
+            if (clustered) {
+                vis_cm = device->create_cluster_mesh(quad.cluster_desc()).value();
+            } else {
+                vis_m = device->create_mesh(quad.vertices, quad.indices).value();
+            }
+
+            REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+            if (clustered) {
+                REQUIRE(device
+                            ->draw_cluster_mesh(vis_cm, translation(-0.65F, 0.0F, 0.0F), green,
+                                                default_cluster_view(false))
+                            .ok());
+            } else {
+                REQUIRE(device->draw_mesh(vis_m, translation(-0.65F, 0.0F, 0.0F), green).ok());
+            }
+            REQUIRE(device->draw_mesh(ord_a, translation(0.35F, 0.0F, 0.0F), red).ok());
+            REQUIRE(device->draw_mesh(ord_b, translation(0.65F, 0.0F, 0.0F), blue).ok());
+            REQUIRE(device->end_frame().ok());
+            auto read = device->read_texture(target);
+            REQUIRE(read.ok());
+            return std::pair{std::move(read).value(), device->stats().visibility_draws};
+        };
+
+        const auto [ord, ord_vis] = run(false);
+        const auto [clu, clu_vis] = run(true);
+        CHECK(ord_vis == 0U);
+        CHECK(clu_vis == 1U);
+        const auto corner = pixel(clu, 0U, 0U);
+        CHECK(corner[0] < 32);
+        CHECK(corner[1] > 128);
+        const auto [diff, worst] = differing(ord, clu, 1);
+        CHECK_MESSAGE(diff == 0, "PreOpaque/tie mismatch count=", diff, " worst=", worst);
     }
 }
