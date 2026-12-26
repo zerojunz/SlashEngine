@@ -10790,8 +10790,16 @@ private:
         }
         const bool use_prev_hzb = at.ordinary_hzb_pass2 && at.hzb != nullptr &&
                                   at.hzb->buffers.at(at.hzb->last).buffer != nullptr;
+        const WGPUBuffer inactive = cluster_jobs_.empty() ? mesh_batches_.front().indices
+                                                          : cluster_jobs_.front().groups_buf;
         const WGPUBuffer hzb_buf =
-            use_prev_hzb ? at.hzb->buffers.at(at.hzb->last).buffer : cull_frame_data_.buffer;
+            use_prev_hzb ? at.hzb->buffers.at(at.hzb->last).buffer : inactive;
+        if (!detail::valid_cull_pyramid_binding(hzb_buf, scene_cull_records_.buffer,
+                                                cull_frame_data_.buffer, scene_instances_.buffer,
+                                                cull_outputs_.buffer)) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "invalid WebGPU mesh culling depth pyramid binding");
+        }
         const std::uint64_t hzb_size =
             use_prev_hzb ? at.hzb->buffers.at(at.hzb->last).capacity : sizeof(float);
         const std::array input_entries{

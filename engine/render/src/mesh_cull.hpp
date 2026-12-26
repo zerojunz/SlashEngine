@@ -34,6 +34,14 @@ inline constexpr float kCullMargin = 1.0F / 64.0F;
 [[nodiscard]] bool ordinary_hzb_eligible(const Scene3D& scene, const MeshDraw& draw,
                                          bool clustered);
 
+template <typename Handle>
+[[nodiscard]] constexpr bool valid_cull_pyramid_binding(Handle pyramid, Handle records,
+                                                        Handle frame, Handle instances,
+                                                        Handle output) noexcept {
+    return pyramid != nullptr && pyramid != records && pyramid != frame && pyramid != instances &&
+           pyramid != output;
+}
+
 #ifdef SLASH_RENDER_TEST_HOOKS
 inline thread_local bool reject_next_mesh_cull = false;
 #endif

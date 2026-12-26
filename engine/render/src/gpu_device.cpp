@@ -7759,8 +7759,15 @@ private:
                          .lod_scale = lod_view.lod_scale,
                          .ran = true};
         }
-        SDL_GPUBuffer* hzb_binding =
-            use_prev_hzb ? hzb->buffers.at(hzb->last) : cull_frame_data_.buffer;
+        SDL_GPUBuffer* const inactive = cluster_jobs_.empty() ? mesh_batches_.front().indices
+                                                              : cluster_jobs_.front().groups_buf;
+        SDL_GPUBuffer* const hzb_binding = use_prev_hzb ? hzb->buffers.at(hzb->last) : inactive;
+        if (!detail::valid_cull_pyramid_binding(hzb_binding, scene_cull_records_.buffer,
+                                                cull_frame_data_.buffer, scene_instances_.buffer,
+                                                cull_outputs_.buffer)) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "invalid mesh culling depth pyramid binding");
+        }
         frame_read_scene_buffers_ = true;
         for (std::uint32_t step = 0; step < 2; ++step) {
             const std::uint32_t groups_x = step == 0 ? cull_groups(draws) : cull_groups(run_count);

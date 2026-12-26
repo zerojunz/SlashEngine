@@ -522,6 +522,19 @@ TEST_CASE("a culling dispatch runs a thread a draw, 64 to a group") {
     CHECK_FALSE(cull_dispatch_fits(1, 1, 1, 1, 1, (std::size_t{UINT32_MAX} / 4U) + 1U));
 }
 
+TEST_CASE("the inactive occlusion binding must be distinct from every cull argument") {
+    std::array<int, 5> handles{};
+    const auto valid = [&](int* pyramid) {
+        return render::detail::valid_cull_pyramid_binding(pyramid, &handles[0], &handles[1],
+                                                          &handles[2], &handles[3]);
+    };
+    CHECK_FALSE(valid(nullptr));
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK_FALSE(valid(&handles[i]));
+    }
+    CHECK(valid(&handles[4]));
+}
+
 TEST_CASE("ordinary HZB eligibility excludes transparent, special shadow and custom draws") {
     render::Scene3D scene;
     render::detail::MeshDraw mesh;
