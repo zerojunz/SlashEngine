@@ -155,6 +155,175 @@ std::vector<OracleHit> oracle_rasterize(const std::array<Float4, 3>& clip, std::
     return out;
 }
 
+struct PointF {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+struct RefVisBarycentrics {
+    std::array<float, 3> b{1.0F, 0.0F, 0.0F};
+    std::array<float, 3> db_dx{};
+    std::array<float, 3> db_dy{};
+    bool front = true;
+    bool valid = false;
+};
+
+RefVisBarycentrics ref_eval_vis_barycentrics(const Float4& c0, const Float4& c1, const Float4& c2,
+                                             float pixel_center_x, float pixel_center_y,
+                                             float inv_width, float inv_height) noexcept {
+    RefVisBarycentrics out;
+    if (!(inv_width > 0.0F) || !(inv_height > 0.0F) || !std::isfinite(inv_width) ||
+        !std::isfinite(inv_height) || !std::isfinite(pixel_center_x) ||
+        !std::isfinite(pixel_center_y)) {
+        return out;
+    }
+    const float max_w = std::max({std::fabs(c0[3]), std::fabs(c1[3]), std::fabs(c2[3])});
+    if (!(max_w > 0.0F) || !std::isfinite(max_w)) {
+        return out;
+    }
+    const float scale = 1.0F / max_w;
+    const float ndc_x = (pixel_center_x * inv_width) * 2.0F - 1.0F;
+    const float ndc_y = 1.0F - (pixel_center_y * inv_height) * 2.0F;
+
+    const auto shift = [&](const Float4& c) -> std::array<float, 3> {
+        const float w = c[3] * scale;
+        return {(c[0] * scale) - (ndc_x * w), (c[1] * scale) - (ndc_y * w), w};
+    };
+    const std::array<float, 3> r0 = shift(c0);
+    const std::array<float, 3> r1 = shift(c1);
+    const std::array<float, 3> r2 = shift(c2);
+
+    const float q0 = (r1[0] * r2[1]) - (r1[1] * r2[0]);
+    const float q1 = (r2[0] * r0[1]) - (r2[1] * r0[0]);
+    const float q2 = (r0[0] * r1[1]) - (r0[1] * r1[0]);
+    const float sum = (q0 + q1) + q2;
+    if (!(std::fabs(sum) > 1.0e-20F) || !std::isfinite(sum)) {
+        return out;
+    }
+
+    const float inv_sum = 1.0F / sum;
+    const float b0 = q0 * inv_sum;
+    const float b1 = q1 * inv_sum;
+    const float b2 = q2 * inv_sum;
+    if (!std::isfinite(b0) || !std::isfinite(b1) || !std::isfinite(b2)) {
+        return out;
+    }
+
+    const float e0x = (r1[1] * r2[2]) - (r1[2] * r2[1]);
+    const float e1x = (r2[1] * r0[2]) - (r2[2] * r0[1]);
+    const float e2x = (r0[1] * r1[2]) - (r0[2] * r1[1]);
+
+    const float e0y = (r1[2] * r2[0]) - (r1[0] * r2[2]);
+    const float e1y = (r2[2] * r0[0]) - (r2[0] * r0[2]);
+    const float e2y = (r0[2] * r1[0]) - (r0[0] * r1[2]);
+
+    const float kx = 2.0F * inv_width;
+    const float ky = -2.0F * inv_height;
+
+    const float dq0_dx = e0x * kx;
+    const float dq1_dx = e1x * kx;
+    const float dq2_dx = e2x * kx;
+    const float ds_dx = (dq0_dx + dq1_dx) + dq2_dx;
+
+    const float dq0_dy = e0y * ky;
+    const float dq1_dy = e1y * ky;
+    const float dq2_dy = e2y * ky;
+    const float ds_dy = (dq0_dy + dq1_dy) + dq2_dy;
+
+    const float db0_dx = (dq0_dx - (b0 * ds_dx)) * inv_sum;
+    const float db1_dx = (dq1_dx - (b1 * ds_dx)) * inv_sum;
+    const float db2_dx = (dq2_dx - (b2 * ds_dx)) * inv_sum;
+
+    const float db0_dy = (dq0_dy - (b0 * ds_dy)) * inv_sum;
+    const float db1_dy = (dq1_dy - (b1 * ds_dy)) * inv_sum;
+    const float db2_dy = (dq2_dy - (b2 * ds_dy)) * inv_sum;
+
+    if (!std::isfinite(db0_dx) || !std::isfinite(db1_dx) || !std::isfinite(db2_dx) ||
+        !std::isfinite(db0_dy) || !std::isfinite(db1_dy) || !std::isfinite(db2_dy)) {
+        return out;
+    }
+
+    const float det_j = (db1_dx * db2_dy) - (db1_dy * db2_dx);
+    if (!std::isfinite(det_j) || det_j == 0.0F) {
+        return out;
+    }
+
+    out.b = {b0, b1, b2};
+    out.db_dx = {db0_dx, db1_dx, db2_dx};
+    out.db_dy = {db0_dy, db1_dy, db2_dy};
+    out.front = det_j > 0.0F;
+    out.valid = true;
+    return out;
+}
+
+std::array<Float4, 3> clip_from_subpixel_f(std::array<PointF, 3> pts, std::array<float, 3> zs,
+                                           std::array<float, 3> ws, std::uint32_t width,
+                                           std::uint32_t height) noexcept {
+    std::array<Float4, 3> out{};
+    const double inv_w_px = 1.0 / (static_cast<double>(width) * 256.0);
+    const double inv_h_px = 1.0 / (static_cast<double>(height) * 256.0);
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto ndc_x = static_cast<float>((pts.at(i).x * inv_w_px * 2.0) - 1.0);
+        const auto ndc_y = static_cast<float>(1.0 - (pts.at(i).y * inv_h_px * 2.0));
+        const float w = ws.at(i);
+        out.at(i) = {ndc_x * w, ndc_y * w, zs.at(i) * w, w};
+    }
+    return out;
+}
+
+int ref_orient_clip(const std::array<Float4, 3>& clip) noexcept {
+    std::array<double, 3> u{};
+    std::array<double, 3> v{};
+    std::array<double, 3> w{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        int exp = 0;
+        w.at(i) = std::frexp(static_cast<double>(clip.at(i)[3]), &exp);
+        u.at(i) = std::ldexp(static_cast<double>(clip.at(i)[0]), -exp);
+        v.at(i) = std::ldexp(static_cast<double>(clip.at(i)[1]), -exp);
+    }
+    const double dx1 = (u[1] * w[0]) - (u[0] * w[1]);
+    const double dy1 = (v[1] * w[0]) - (v[0] * w[1]);
+    const double dx2 = (u[2] * w[0]) - (u[0] * w[2]);
+    const double dy2 = (v[2] * w[0]) - (v[0] * w[2]);
+    const double t1 = dy1 * dx2;
+    const double t2 = dx1 * dy2;
+    const double det = t1 - t2;
+    const double bound =
+        8.0 * std::numeric_limits<double>::epsilon() * (std::fabs(t1) + std::fabs(t2));
+    if (!std::isfinite(det) || !std::isfinite(bound) || std::fabs(det) <= bound) {
+        return 0;
+    }
+    return det > 0.0 ? 1 : -1;
+}
+
+int ref_expected_sign(const std::array<Float4, 3>& clip) noexcept {
+    const int clip_sign = ref_orient_clip(clip);
+    std::array<Float4, 3> ndc_clip{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const float inv_w = 1.0F / clip.at(i)[3];
+        ndc_clip.at(i) = {clip.at(i)[0] * inv_w, clip.at(i)[1] * inv_w, 0.0F, 1.0F};
+    }
+    const int ndc_sign = ref_orient_clip(ndc_clip);
+    if (clip_sign == 0 || ndc_sign == 0 || clip_sign != ndc_sign) {
+        return 0;
+    }
+    return clip_sign;
+}
+
+void check_emitted_samples_decode(const std::array<Float4, 3>& clip,
+                                  const detail::SmallTriangleSetup& setup, std::uint32_t width,
+                                  std::uint32_t height) {
+    const float inv_w = 1.0F / static_cast<float>(width);
+    const float inv_h = 1.0F / static_cast<float>(height);
+    detail::visit_small_triangle_hits(setup, [&](const detail::SmallTriangleHit& hit) {
+        const RefVisBarycentrics bary =
+            ref_eval_vis_barycentrics(clip[0], clip[1], clip[2], static_cast<float>(hit.x) + 0.5F,
+                                      static_cast<float>(hit.y) + 0.5F, inv_w, inv_h);
+        REQUIRE(bary.valid);
+        CHECK(bary.front == setup.front);
+    });
+}
+
 struct SoftwareDepthTie {
     bool valid = false;
     int layer = 0;
@@ -257,14 +426,30 @@ TEST_CASE("small triangles GPU layouts, cull codes, and key word packing") {
     CHECK(!setup.front);
     const detail::SmallTriangleGpuRecord record =
         detail::make_small_triangle_gpu_record(setup, 42U, 2U, 10U);
-    CHECK(record.a[0] == setup.vertices[0].x);
-    CHECK(record.a[1] == setup.vertices[0].y);
-    CHECK(slash::bit_cast<float>(record.a[2]) == setup.vertices[0].z);
-    CHECK(record.a[3] == 0);
-    CHECK(record.b[3] == 0);
-    CHECK(record.c[3] == setup.area);
+    CHECK(record.a ==
+          std::array<std::int32_t, 4>{128, 128, slash::bit_cast<std::int32_t>(0.25F), 0});
+    CHECK(record.b ==
+          std::array<std::int32_t, 4>{640, 128, slash::bit_cast<std::int32_t>(0.75F), 0});
+    CHECK(record.c ==
+          std::array<std::int32_t, 4>{128, 640, slash::bit_cast<std::int32_t>(0.5F), 262144});
     CHECK(record.info ==
           std::array<std::uint32_t, 4>{42U, detail::kSmallTriangleCullDisabled, 2U, 10U});
+
+    const auto const_cw_clip = clip_from_exact_unit(
+        {PointI{128, 128}, PointI{640, 128}, PointI{128, 640}}, {0.625F, 0.625F, 0.625F}, 16U, 16U);
+    const detail::SmallTriangleSetup const_cw_setup =
+        detail::classify_small_triangle(const_cw_clip, 16U, 16U, CullMode::Back);
+    REQUIRE(const_cw_setup.status == detail::SmallTriangleStatus::Eligible);
+    CHECK(const_cw_setup.front);
+    CHECK(const_cw_setup.constant_depth);
+    const detail::SmallTriangleGpuRecord const_cw_record =
+        detail::make_small_triangle_gpu_record(const_cw_setup, 9U, 5U, 3U);
+    const auto const_z_bits = slash::bit_cast<std::int32_t>(0.625F);
+    CHECK(const_cw_record.a == std::array<std::int32_t, 4>{128, 128, const_z_bits, 1});
+    CHECK(const_cw_record.b == std::array<std::int32_t, 4>{640, 128, const_z_bits, 1});
+    CHECK(const_cw_record.c == std::array<std::int32_t, 4>{128, 640, const_z_bits, 262144});
+    CHECK(const_cw_record.info ==
+          std::array<std::uint32_t, 4>{9U, detail::kSmallTriangleCullDisabled, 5U, 3U});
 
     const detail::SmallTriangleSetup culled =
         detail::classify_small_triangle(clip, 16U, 16U, CullMode::Back);
@@ -516,38 +701,307 @@ TEST_CASE("small triangles windings, cull modes, tiny/subpixel, empty, and 4px b
 
 TEST_CASE("small triangles deterministic random coverage matches independent oracle") {
     Rng rng;
-    constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 3> kViewports{{
+    constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 5> kViewports{{
         {8U, 8U},
         {1920U, 1080U},
+        {17U, 16384U},
+        {16384U, 17U},
         {16384U, 16384U},
     }};
     constexpr std::array<CullMode, 3> kCulls{CullMode::Back, CullMode::Front, CullMode::Disabled};
 
     for (const auto& [w, h] : kViewports) {
+        std::size_t eligible_count = 0U;
+        std::size_t covered_count = 0U;
+        std::size_t culled_count = 0U;
+        const auto max_x = static_cast<std::int32_t>(w * 256U);
+        const auto max_y = static_cast<std::int32_t>(h * 256U);
+        const std::int32_t span_x = std::min(1020, max_x);
+        const std::int32_t span_y = std::min(1020, max_y);
         for (int i = 0; i < 400; ++i) {
-            const auto max_x = static_cast<std::int32_t>(w * 256U);
-            const auto max_y = static_cast<std::int32_t>(h * 256U);
-            const std::int32_t base_x = rng.range_i32(0, max_x - 1024);
-            const std::int32_t base_y = rng.range_i32(0, max_y - 1024);
+            const std::int32_t base_x = rng.range_i32(0, max_x - span_x);
+            const std::int32_t base_y = rng.range_i32(0, max_y - span_y);
             const std::array<PointI, 3> pts{{
-                {.x = base_x + rng.range_i32(0, 1020), .y = base_y + rng.range_i32(0, 1020)},
-                {.x = base_x + rng.range_i32(0, 1020), .y = base_y + rng.range_i32(0, 1020)},
-                {.x = base_x + rng.range_i32(0, 1020), .y = base_y + rng.range_i32(0, 1020)},
+                {.x = base_x + rng.range_i32(0, span_x), .y = base_y + rng.range_i32(0, span_y)},
+                {.x = base_x + rng.range_i32(0, span_x), .y = base_y + rng.range_i32(0, span_y)},
+                {.x = base_x + rng.range_i32(0, span_x), .y = base_y + rng.range_i32(0, span_y)},
             }};
-            const std::array<float, 3> zs{rng.unit_float(), rng.unit_float(), rng.unit_float()};
-            const std::array<float, 3> ws{0.25F + (rng.unit_float() * 12.0F),
-                                          0.25F + (rng.unit_float() * 12.0F),
-                                          0.25F + (rng.unit_float() * 12.0F)};
-            const auto clip = clip_from_subpixel(pts, zs, ws, w, h);
-            const detail::SmallTriangleSetup check =
-                detail::classify_small_triangle(clip, w, h, CullMode::Disabled);
-            if (check.status == detail::SmallTriangleStatus::Degenerate || !check.eligible) {
+            const std::int64_t snapped_area = oracle_cross(pts[0], pts[1], pts[2]);
+            if (snapped_area == 0) {
                 continue;
             }
+            const std::array<float, 3> zs{rng.unit_float(), rng.unit_float(), rng.unit_float()};
+            const std::array<float, 3> ws{0.5F + (rng.unit_float() * 3.5F),
+                                          0.5F + (rng.unit_float() * 3.5F),
+                                          0.5F + (rng.unit_float() * 3.5F)};
+            const auto clip = clip_from_subpixel(pts, zs, ws, w, h);
+            const int expected_sign = ref_expected_sign(clip);
+            const int snapped_sign = snapped_area > 0 ? 1 : -1;
+            if (expected_sign != snapped_sign) {
+                continue;
+            }
+            const std::array<PointI, 3> oracle_pts = [&] {
+                std::array<PointI, 3> p{};
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const float inv_w = 1.0F / clip.at(k)[3];
+                    const double sx = (static_cast<double>(clip.at(k)[0] * inv_w) + 1.0) * 0.5 *
+                                      static_cast<double>(w);
+                    const double sy = (1.0 - static_cast<double>(clip.at(k)[1] * inv_w)) * 0.5 *
+                                      static_cast<double>(h);
+                    p.at(k) = {.x = std::llround(sx * 256.0), .y = std::llround(sy * 256.0)};
+                }
+                return p;
+            }();
+            const std::int64_t reproj_area =
+                oracle_cross(oracle_pts[0], oracle_pts[1], oracle_pts[2]);
+            if (reproj_area == 0 || (reproj_area > 0 ? 1 : -1) != expected_sign) {
+                continue;
+            }
+            const std::int64_t min_ox =
+                std::min({oracle_pts[0].x, oracle_pts[1].x, oracle_pts[2].x});
+            const std::int64_t max_ox =
+                std::max({oracle_pts[0].x, oracle_pts[1].x, oracle_pts[2].x});
+            const std::int64_t min_oy =
+                std::min({oracle_pts[0].y, oracle_pts[1].y, oracle_pts[2].y});
+            const std::int64_t max_oy =
+                std::max({oracle_pts[0].y, oracle_pts[1].y, oracle_pts[2].y});
+            if (min_ox < 0 || min_oy < 0 || max_ox > max_x || max_oy > max_y ||
+                (max_ox - min_ox) > 1024 || (max_oy - min_oy) > 1024) {
+                continue;
+            }
+            const double min_area_px = std::fabs(static_cast<double>(reproj_area)) /
+                                       (static_cast<double>(w) * static_cast<double>(h) * 16384.0);
+            if (min_area_px < 1.0e-12) {
+                continue;
+            }
+            ++eligible_count;
             for (const CullMode cull : kCulls) {
+                const detail::SmallTriangleSetup setup =
+                    detail::classify_small_triangle(clip, w, h, cull);
+                REQUIRE(setup.eligible);
+                if (setup.status == detail::SmallTriangleStatus::Culled) {
+                    ++culled_count;
+                } else {
+                    REQUIRE(setup.status == detail::SmallTriangleStatus::Eligible);
+                    check_emitted_samples_decode(clip, setup, w, h);
+                    covered_count += detail::rasterize_small_triangle(setup).count;
+                }
                 check_matches_oracle(clip, w, h, cull);
             }
         }
+        CHECK(eligible_count >= 300U);
+        CHECK(culled_count >= 300U);
+        CHECK(covered_count > 0U);
+    }
+
+    constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 5> kExplicitAsymmetric{{
+        {1920U, 1080U},
+        {16384U, 4U},
+        {4U, 16384U},
+        {1U, 16384U},
+        {16384U, 1U},
+    }};
+    for (const auto& [w, h] : kExplicitAsymmetric) {
+        const auto tri = clip_from_exact_unit({PointI{0, 0}, PointI{256, 0}, PointI{256, 256}},
+                                              {0.5F, 0.5F, 0.5F}, w, h);
+        const detail::SmallTriangleSetup setup =
+            detail::classify_small_triangle(tri, w, h, CullMode::Back);
+        REQUIRE(setup.status == detail::SmallTriangleStatus::Eligible);
+        REQUIRE(setup.eligible);
+        check_emitted_samples_decode(tri, setup, w, h);
+        check_matches_oracle(tri, w, h, CullMode::Back);
+    }
+}
+
+TEST_CASE("small triangles orientation mismatch and extreme perspective decoder safety") {
+    constexpr std::uint32_t kSize = 16U;
+    constexpr std::array<CullMode, 3> kCulls{CullMode::Back, CullMode::Front, CullMode::Disabled};
+    const float inv_s = 1.0F / static_cast<float>(kSize);
+
+    const auto check_rejected_both_windings = [&](const std::array<Float4, 3>& tri,
+                                                  detail::SmallTriangleStatus expected_status) {
+        const std::array<Float4, 3> reversed{tri[0], tri[2], tri[1]};
+        for (const auto& winding : {tri, reversed}) {
+            for (const CullMode cull : kCulls) {
+                const detail::SmallTriangleSetup setup =
+                    detail::classify_small_triangle(winding, kSize, kSize, cull);
+                CHECK(!setup.eligible);
+                CHECK(setup.status == expected_status);
+                CHECK(detail::rasterize_small_triangle(setup).count == 0U);
+            }
+        }
+    };
+
+    const auto row1_collinear = clip_from_subpixel_f(
+        {PointF{128.375, 128.375}, PointF{128.75, 128.0}, PointF{128.0, 128.75}},
+        {0.5F, 0.5F, 0.5F}, {1.0F, 1.0F, 1.0F}, kSize, kSize);
+    CHECK(detail::small_triangle_clip_orientation(row1_collinear[0], row1_collinear[1],
+                                                  row1_collinear[2]) == 0);
+    CHECK(!ref_eval_vis_barycentrics(row1_collinear[0], row1_collinear[1], row1_collinear[2], 0.5F,
+                                     0.5F, inv_s, inv_s)
+               .valid);
+    CHECK(!detail::eval_small_triangle_vis_barycentrics(row1_collinear[0], row1_collinear[1],
+                                                        row1_collinear[2], 0.5F, 0.5F, inv_s, inv_s)
+               .valid);
+    check_rejected_both_windings(row1_collinear, detail::SmallTriangleStatus::Degenerate);
+
+    const auto row2_flipped = clip_from_subpixel_f(
+        {PointF{128.4375, 128.4375}, PointF{128.75, 128.0}, PointF{128.0, 128.75}},
+        {0.5F, 0.5F, 0.5F}, {1.0F, 1.0F, 1.0F}, kSize, kSize);
+    CHECK(detail::small_triangle_clip_orientation(row2_flipped[0], row2_flipped[1],
+                                                  row2_flipped[2]) == -1);
+    const RefVisBarycentrics row2_bary = ref_eval_vis_barycentrics(
+        row2_flipped[0], row2_flipped[1], row2_flipped[2], 0.5F, 0.5F, inv_s, inv_s);
+    const detail::SmallTriangleVisBarycentrics row2_helper =
+        detail::eval_small_triangle_vis_barycentrics(row2_flipped[0], row2_flipped[1],
+                                                     row2_flipped[2], 0.5F, 0.5F, inv_s, inv_s);
+    REQUIRE(row2_bary.valid);
+    CHECK(!row2_bary.front);
+    CHECK(row2_helper.valid == row2_bary.valid);
+    CHECK(row2_helper.front == row2_bary.front);
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK(slash::bit_cast<std::uint32_t>(row2_helper.b.at(i)) ==
+              slash::bit_cast<std::uint32_t>(row2_bary.b.at(i)));
+        CHECK(slash::bit_cast<std::uint32_t>(row2_helper.db_dx.at(i)) ==
+              slash::bit_cast<std::uint32_t>(row2_bary.db_dx.at(i)));
+        CHECK(slash::bit_cast<std::uint32_t>(row2_helper.db_dy.at(i)) ==
+              slash::bit_cast<std::uint32_t>(row2_bary.db_dy.at(i)));
+    }
+    check_rejected_both_windings(row2_flipped, detail::SmallTriangleStatus::OrientationMismatch);
+
+    const auto row3_area1 =
+        clip_from_subpixel_f({PointF{128.0, 128.0}, PointF{129.0, 128.0}, PointF{128.0, 129.0}},
+                             {0.5F, 0.5F, 0.5F}, {1.0F, 1.0F, 1.0F}, kSize, kSize);
+    CHECK(detail::small_triangle_clip_orientation(row3_area1[0], row3_area1[1], row3_area1[2]) ==
+          1);
+    const RefVisBarycentrics row3_bary = ref_eval_vis_barycentrics(
+        row3_area1[0], row3_area1[1], row3_area1[2], 0.5F, 0.5F, inv_s, inv_s);
+    const detail::SmallTriangleVisBarycentrics row3_helper =
+        detail::eval_small_triangle_vis_barycentrics(row3_area1[0], row3_area1[1], row3_area1[2],
+                                                     0.5F, 0.5F, inv_s, inv_s);
+    REQUIRE(row3_bary.valid);
+    CHECK(row3_bary.front);
+    CHECK(row3_helper.valid == row3_bary.valid);
+    CHECK(row3_helper.front == row3_bary.front);
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK(slash::bit_cast<std::uint32_t>(row3_helper.b.at(i)) ==
+              slash::bit_cast<std::uint32_t>(row3_bary.b.at(i)));
+        CHECK(slash::bit_cast<std::uint32_t>(row3_helper.db_dx.at(i)) ==
+              slash::bit_cast<std::uint32_t>(row3_bary.db_dx.at(i)));
+        CHECK(slash::bit_cast<std::uint32_t>(row3_helper.db_dy.at(i)) ==
+              slash::bit_cast<std::uint32_t>(row3_bary.db_dy.at(i)));
+    }
+    const std::array<Float4, 3> row3_rev{row3_area1[0], row3_area1[2], row3_area1[1]};
+    CHECK(detail::small_triangle_clip_orientation(row3_rev[0], row3_rev[1], row3_rev[2]) == -1);
+    for (const CullMode cull : kCulls) {
+        const auto fwd = detail::classify_small_triangle(row3_area1, kSize, kSize, cull);
+        REQUIRE(fwd.eligible);
+        if (cull == CullMode::Front) {
+            CHECK(fwd.status == detail::SmallTriangleStatus::Culled);
+        } else {
+            REQUIRE(fwd.status == detail::SmallTriangleStatus::Eligible);
+            CHECK(fwd.front);
+            CHECK(fwd.area == 1);
+            const auto hits = detail::rasterize_small_triangle(fwd);
+            REQUIRE(hits.count == 1U);
+            CHECK(hits.items[0].x == 0U);
+            CHECK(hits.items[0].y == 0U);
+            CHECK(hits.items[0].depth == 0.5F);
+            check_emitted_samples_decode(row3_area1, fwd, kSize, kSize);
+        }
+
+        const auto rev = detail::classify_small_triangle(row3_rev, kSize, kSize, cull);
+        REQUIRE(rev.eligible);
+        if (cull == CullMode::Back) {
+            CHECK(rev.status == detail::SmallTriangleStatus::Culled);
+        } else {
+            REQUIRE(rev.status == detail::SmallTriangleStatus::Eligible);
+            CHECK(!rev.front);
+            CHECK(rev.area == 1);
+            const auto hits = detail::rasterize_small_triangle(rev);
+            REQUIRE(hits.count == 1U);
+            CHECK(hits.items[0].x == 0U);
+            CHECK(hits.items[0].y == 0U);
+            CHECK(hits.items[0].depth == 0.5F);
+            check_emitted_samples_decode(row3_rev, rev, kSize, kSize);
+        }
+    }
+
+    const float w_tiny = std::ldexp(1.0F, -32);
+    const auto extreme_perspective =
+        clip_from_subpixel_f({PointF{128.0, 128.0}, PointF{512.0, 128.0}, PointF{128.0, 512.0}},
+                             {0.5F, 0.5F, 0.5F}, {1.0F, w_tiny, w_tiny}, kSize, kSize);
+    for (const auto& [px, py] :
+         std::array<std::pair<std::uint32_t, std::uint32_t>, 3>{{{0U, 0U}, {1U, 0U}, {0U, 1U}}}) {
+        CHECK(!ref_eval_vis_barycentrics(extreme_perspective[0], extreme_perspective[1],
+                                         extreme_perspective[2], static_cast<float>(px) + 0.5F,
+                                         static_cast<float>(py) + 0.5F, inv_s, inv_s)
+                   .valid);
+        CHECK(!detail::eval_small_triangle_vis_barycentrics(
+                   extreme_perspective[0], extreme_perspective[1], extreme_perspective[2],
+                   static_cast<float>(px) + 0.5F, static_cast<float>(py) + 0.5F, inv_s, inv_s)
+                   .valid);
+    }
+    check_rejected_both_windings(extreme_perspective, detail::SmallTriangleStatus::UnsafeDecoder);
+
+    for (const float bad_ratio : {1.0e-8F, 1.0e-7F, 1.0e-6F, 1.0F / 4097.0F}) {
+        const auto bad_persp =
+            clip_from_subpixel_f({PointF{128.0, 128.0}, PointF{512.0, 128.0}, PointF{128.0, 512.0}},
+                                 {0.5F, 0.5F, 0.5F}, {1.0F, bad_ratio, bad_ratio}, kSize, kSize);
+        check_rejected_both_windings(bad_persp, detail::SmallTriangleStatus::UnsafeDecoder);
+    }
+
+    const auto boundary_persp = clip_from_subpixel_f(
+        {PointF{128.0, 128.0}, PointF{512.0, 128.0}, PointF{128.0, 512.0}}, {0.5F, 0.5F, 0.5F},
+        {1.0F, detail::kSmallTriangleMinWRatio, detail::kSmallTriangleMinWRatio}, kSize, kSize);
+    const auto boundary_setup =
+        detail::classify_small_triangle(boundary_persp, kSize, kSize, CullMode::Back);
+    REQUIRE(boundary_setup.status == detail::SmallTriangleStatus::Eligible);
+    check_emitted_samples_decode(boundary_persp, boundary_setup, kSize, kSize);
+
+    const auto normal_persp =
+        clip_from_subpixel_f({PointF{128.0, 128.0}, PointF{512.0, 128.0}, PointF{128.0, 512.0}},
+                             {0.5F, 0.5F, 0.5F}, {1.0F, 0.25F, 0.5F}, kSize, kSize);
+    const auto normal_setup =
+        detail::classify_small_triangle(normal_persp, kSize, kSize, CullMode::Back);
+    REQUIRE(normal_setup.status == detail::SmallTriangleStatus::Eligible);
+    check_emitted_samples_decode(normal_persp, normal_setup, kSize, kSize);
+
+    CHECK(detail::small_triangle_clip_orientation(
+              {0.0F, 0.0F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F, 1.0F}, {0.0F, 1.0F, 0.0F, 1.0F}) == 0);
+    CHECK(detail::small_triangle_clip_orientation(
+              {std::numeric_limits<float>::quiet_NaN(), 0.0F, 0.0F, 1.0F}, {1.0F, 0.0F, 0.0F, 1.0F},
+              {0.0F, 1.0F, 0.0F, 1.0F}) == 0);
+
+    const std::uint32_t kMax = 16384U;
+    const auto c0 = static_cast<double>((kMax - 1U) * 256U);
+    const auto area1_16k =
+        clip_from_subpixel_f({PointF{c0 + 128.0, c0 + 128.0}, PointF{c0 + 129.0, c0 + 128.0},
+                              PointF{c0 + 128.0, c0 + 129.0}},
+                             {0.5F, 0.5F, 0.5F}, {1.0F, 1.0F, 1.0F}, kMax, kMax);
+    const auto area1_16k_setup =
+        detail::classify_small_triangle(area1_16k, kMax, kMax, CullMode::Back);
+    REQUIRE(area1_16k_setup.status == detail::SmallTriangleStatus::Eligible);
+    check_emitted_samples_decode(area1_16k, area1_16k_setup, kMax, kMax);
+
+    const auto area1_16k_ok_w =
+        clip_from_subpixel_f({PointF{c0 + 128.0, c0 + 128.0}, PointF{c0 + 129.0, c0 + 128.0},
+                              PointF{c0 + 128.0, c0 + 129.0}},
+                             {0.5F, 0.5F, 0.5F}, {1.0F, 1.0e-2F, 1.0e-2F}, kMax, kMax);
+    const auto area1_16k_ok_setup =
+        detail::classify_small_triangle(area1_16k_ok_w, kMax, kMax, CullMode::Back);
+    REQUIRE(area1_16k_ok_setup.status == detail::SmallTriangleStatus::Eligible);
+    check_emitted_samples_decode(area1_16k_ok_w, area1_16k_ok_setup, kMax, kMax);
+
+    for (const float low_w : {1.0e-3F, 1.0e-4F}) {
+        const auto area1_16k_bad_w =
+            clip_from_subpixel_f({PointF{c0 + 128.0, c0 + 128.0}, PointF{c0 + 129.0, c0 + 128.0},
+                                  PointF{c0 + 128.0, c0 + 129.0}},
+                                 {0.5F, 0.5F, 0.5F}, {1.0F, low_w, low_w}, kMax, kMax);
+        const auto area1_16k_bad_setup =
+            detail::classify_small_triangle(area1_16k_bad_w, kMax, kMax, CullMode::Back);
+        CHECK(!area1_16k_bad_setup.eligible);
+        CHECK(area1_16k_bad_setup.status == detail::SmallTriangleStatus::UnsafeDecoder);
     }
 }
 
@@ -943,8 +1397,55 @@ TEST_CASE("small triangles 64-bit keys, shuffled ties, and split merge equivalen
     }
 
     const std::array<std::uint32_t, 6> ranks{0U, 1U, 17U, 0x7FFFFFFFU, 0xFFFFFFFEU, 0xFFFFFFFFU};
-    std::array<std::size_t, 6> perm{0U, 1U, 2U, 3U, 4U, 5U};
-    for (int shuffle = 0; shuffle < 24; ++shuffle) {
+    std::uint64_t sole_max_rank = detail::kSmallTriangleEmptyKey;
+    REQUIRE(detail::update_small_triangle_key(sole_max_rank, 0.5F,
+                                              std::numeric_limits<std::uint32_t>::max()));
+    const detail::SmallTriangleDecodedKey sole_decoded =
+        detail::decode_small_triangle_key(sole_max_rank);
+    REQUIRE(sole_decoded.valid);
+    CHECK(sole_decoded.depth == 0.5F);
+    CHECK(sole_decoded.rank == std::numeric_limits<std::uint32_t>::max());
+
+    std::uint64_t descending_slot = detail::kSmallTriangleEmptyKey;
+    for (std::size_t i = ranks.size(); i > 0U; --i) {
+        const std::uint32_t r = ranks.at(i - 1U);
+        REQUIRE(detail::update_small_triangle_key(descending_slot, 0.5F, r));
+        const detail::SmallTriangleDecodedKey current =
+            detail::decode_small_triangle_key(descending_slot);
+        REQUIRE(current.valid);
+        CHECK(current.depth == 0.5F);
+        CHECK(current.rank == r);
+    }
+
+    for (const std::uint32_t high_rank : {0x80000000U, std::numeric_limits<std::uint32_t>::max()}) {
+        const float closer_depth = std::nextafter(0.5F, 1.0F);
+        std::uint64_t depth_slot = detail::kSmallTriangleEmptyKey;
+        REQUIRE(detail::update_small_triangle_key(depth_slot, 0.5F, 0U));
+        REQUIRE(detail::update_small_triangle_key(depth_slot, closer_depth, high_rank));
+        const detail::SmallTriangleDecodedKey decoded =
+            detail::decode_small_triangle_key(depth_slot);
+        REQUIRE(decoded.valid);
+        CHECK(decoded.depth == closer_depth);
+        CHECK(decoded.rank == high_rank);
+
+        detail::SmallTriangleMergePixel resolved{
+            .depth = 0.5F, .rank = 0U, .has_visibility = true, .from_compute = false};
+        REQUIRE(detail::resolve_small_triangle_compute_key(resolved, depth_slot));
+        CHECK(resolved.has_visibility);
+        CHECK(resolved.from_compute);
+        CHECK(resolved.depth == closer_depth);
+        CHECK(resolved.rank == high_rank);
+    }
+
+    const std::array<std::array<std::size_t, 6>, 6> start_perms{{
+        {0U, 5U, 4U, 3U, 2U, 1U},
+        {1U, 0U, 5U, 4U, 3U, 2U},
+        {2U, 1U, 0U, 5U, 4U, 3U},
+        {3U, 2U, 1U, 0U, 5U, 4U},
+        {4U, 3U, 2U, 1U, 0U, 5U},
+        {5U, 4U, 3U, 2U, 1U, 0U},
+    }};
+    for (const auto& perm : start_perms) {
         std::uint64_t slot = detail::kSmallTriangleEmptyKey;
         for (const std::size_t idx : perm) {
             (void)detail::update_small_triangle_key(slot, 0.5F, ranks.at(idx));
@@ -953,7 +1454,6 @@ TEST_CASE("small triangles 64-bit keys, shuffled ties, and split merge equivalen
         REQUIRE(winner.valid);
         CHECK(winner.depth == 0.5F);
         CHECK(winner.rank == 0U);
-        std::next_permutation(perm.begin(), perm.end());
     }
 
     constexpr unsigned kCount = 6U;

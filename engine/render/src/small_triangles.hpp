@@ -31,6 +31,8 @@ inline constexpr std::uint64_t kSmallTriangleEmptyKey = 0U;
 inline constexpr std::uint32_t kSmallTriangleCullDisabled = 0U;
 inline constexpr std::uint32_t kSmallTriangleCullBack = 1U;
 inline constexpr std::uint32_t kSmallTriangleCullFront = 2U;
+inline constexpr float kSmallTriangleMinWRatio = 1.0F / 4096.0F;
+inline constexpr double kSmallTriangleMinDecoderSum = 1.0e-18;
 
 enum class SmallTriangleStatus : std::uint8_t {
     Eligible,
@@ -42,7 +44,17 @@ enum class SmallTriangleStatus : std::uint8_t {
     OutOfBounds,
     TooLarge,
     Degenerate,
+    OrientationMismatch,
+    UnsafeDecoder,
     Culled,
+};
+
+struct SmallTriangleVisBarycentrics {
+    std::array<float, 3> b{1.0F, 0.0F, 0.0F};
+    std::array<float, 3> db_dx{};
+    std::array<float, 3> db_dy{};
+    bool front = true;
+    bool valid = false;
 };
 
 struct SmallTriangleVertex {
@@ -176,6 +188,14 @@ struct SmallTriangleMergePixel {
     const std::int64_t dy = std::int64_t{b.y} - std::int64_t{a.y};
     return dy < 0 || (dy == 0 && b.x > a.x);
 }
+
+[[nodiscard]] int small_triangle_clip_orientation(const Float4& c0, const Float4& c1,
+                                                  const Float4& c2) noexcept;
+
+[[nodiscard]] SmallTriangleVisBarycentrics
+eval_small_triangle_vis_barycentrics(const Float4& c0, const Float4& c1, const Float4& c2,
+                                     float pixel_center_x, float pixel_center_y, float inv_width,
+                                     float inv_height) noexcept;
 
 [[nodiscard]] float eval_small_triangle_depth(const SmallTriangleSetup& setup, std::int64_t wa,
                                               std::int64_t wb, std::int64_t wc) noexcept;
