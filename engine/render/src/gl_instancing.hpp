@@ -90,7 +90,8 @@ struct GlInstanceRun {
         a.units != b.units) {
         return false;
     }
-    return std::memcmp(a.surface, b.surface, sizeof(MeshSurfaceUniforms)) == 0;
+    return std::ranges::equal(std::as_bytes(std::span(a.surface, 1)),
+                              std::as_bytes(std::span(b.surface, 1)));
 }
 
 [[nodiscard]] inline bool gl_shadow_eligible(const GlShadowDrawKey& key) {

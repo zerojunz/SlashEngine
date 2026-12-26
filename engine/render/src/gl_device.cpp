@@ -3763,26 +3763,37 @@ private:
         return hashed_mesh_program_;
     }
 
-    GLuint lazy_instanced_program(GLuint& cached, bool& failed, std::string_view vertex,
-                                  std::string_view fragment,
+    static std::string_view instanced_source(std::string_view text) { return text; }
+
+    static std::string instanced_source(std::span<const char* const> pieces) {
+        return joined(pieces);
+    }
+
+    template <typename Vertex, typename Fragment>
+    GLuint lazy_instanced_program(GLuint& cached, bool& failed, const Vertex& vertex,
+                                  const Fragment& fragment,
                                   std::span<const std::string_view> samplers,
                                   std::string_view what) {
         if (!instancing_allowed()) {
             return 0;
         }
-#ifdef SLASH_RENDER_TEST_HOOKS
-        if (gl_instancing_program_fail_for_test()) {
-            record_gl_instancing_fallback_for_test();
-            return 0;
-        }
-#endif
         if (cached != 0) {
             return cached;
         }
         if (failed) {
             return 0;
         }
-        auto program = link(at_w1_vertex(vertex), at_w1_fragment(fragment), samplers, what);
+        const auto create = [&]() -> Result<GLuint> {
+#ifdef SLASH_RENDER_TEST_HOOKS
+            if (gl_instancing_program_fail_for_test()) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "injected instanced program link failure");
+            }
+#endif
+            return link(at_w1_vertex(instanced_source(vertex)),
+                        at_w1_fragment(instanced_source(fragment)), samplers, what);
+        };
+        auto program = create();
         if (!program) {
             failed = true;
 #ifdef SLASH_RENDER_TEST_HOOKS
@@ -3800,12 +3811,12 @@ private:
         if (hashed) {
             return lazy_instanced_program(
                 instanced_hashed_mesh_program_, instanced_hashed_mesh_failed_,
-                joined(shaders::kMeshGlInstancedVertexGlsl), joined(shaders::kMeshFragmentGlsl),
-                kMeshSamplerNames, "the instanced alpha hash mesh shader");
+                shaders::kMeshGlInstancedVertexGlsl, shaders::kMeshFragmentGlsl, kMeshSamplerNames,
+                "the instanced alpha hash mesh shader");
         }
         return lazy_instanced_program(instanced_mesh_program_, instanced_mesh_failed_,
-                                      joined(shaders::kMeshPlainGlInstancedVertexGlsl),
-                                      joined(shaders::kMeshPlainFragmentGlsl), kMeshSamplerNames,
+                                      shaders::kMeshPlainGlInstancedVertexGlsl,
+                                      shaders::kMeshPlainFragmentGlsl, kMeshSamplerNames,
                                       "the instanced mesh shader");
     }
 
@@ -3831,6 +3842,8 @@ private:
     static void record_shadow_instanced_draw(std::size_t count) {
 #ifdef SLASH_RENDER_TEST_HOOKS
         record_gl_shadow_draw_for_test(true, count);
+#else
+        (void)count;
 #endif
     }
 
@@ -4038,9 +4051,9 @@ private:
                         set_cull(shadow_cull(pass, draw));
                         bind_draw_uniforms(placed[i], ubo);
                         const bool own = batch.shadow_program != 0;
-                        GLuint program = own ? batch.shadow_program
-                                             : (alpha_hashed(draw.material) ? hashed_shadow_program_
-                                                                            : shadow_program_);
+                        const GLuint builtin =
+                            alpha_hashed(draw.material) ? hashed_shadow_program_ : shadow_program_;
+                        const GLuint program = own ? batch.shadow_program : builtin;
                         if (program != used) {
                             gl_.use_program(program);
                             used = program;
