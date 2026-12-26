@@ -59,6 +59,8 @@ private:
     GpuGraphProbe* previous_ = nullptr;
 };
 
+[[nodiscard]] GpuGraphProbe* active_graph_probe() noexcept;
+
 void set_vertex_copy_pass_forced_for_test(bool forced) noexcept;
 [[nodiscard]] bool vertex_copy_pass_forced_for_test() noexcept;
 void set_vertex_stage_alloc_fail_for_test(bool fail) noexcept;

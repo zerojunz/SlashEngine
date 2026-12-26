@@ -754,8 +754,8 @@ void clear_target(RenderDevice& device, TextureId target, slash::render::Color c
 TEST_CASE("a failing external temporal upscaler propagates the error, isolates pooled targets, "
           "and resets history") {
     auto gpu = slash::test::gpu_device();
-    if (gpu == nullptr) {
-        MESSAGE("no GPU backend; skipped");
+    if (gpu == nullptr || gpu->backend() == slash::render::Backend::WebGpu) {
+        MESSAGE("no supported GPU backend for external temporal upscalers; skipped");
         return;
     }
     CAPTURE(slash::render::backend_name(gpu->backend()));

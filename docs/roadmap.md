@@ -1124,14 +1124,18 @@ launch rows and the after-launch features above.
   and shadow runs by mesh and material rather than index range, so camera moves trigger zero
   persistent uploads, every `ModelInstances3D` instance picks its own LOD in one run, and shadow
   maps reuse the camera's LOD even for camera-frustum-culled casters), and a frame
-  graph over the devices' passes (done: what each reads and writes, passes nothing uses left out,
-  transient textures of the same shape sharing memory within one feature's graph, for the
-  post-processing, compositor effect points, SSAO, SSR, subsurface and mesh blending passes on the
-  GPU and WebGPU devices; the graph merges independent compute work so it shares barriers, but only
-  `FrameGraph` and its test have such a pass, since no device graph has a compute pass yet; FSR's
-  and the mesh passes' own textures stay theirs for now). What remains:
-  occlusion culling of ordinary draws on the GPU; FSR's and the mesh
-  passes' textures in the frame graph. OpenGL indexed instancing is done (`mesh_plain_gl_instanced.hlsl`,
+  graph over the devices' passes (done: one unified per-frame `FrameGraph` and one `TransientPool`
+  cover mesh passes, depth (`depth_shape`), prepass, SSAO, SSR, subsurface scattering, mesh
+  blending, compositor effects across all seven points, TAA, FSR 2/FSR 3/external temporal
+  upscalers, forward post-processing, and Compatibility post-processing on `GpuDevice` and
+  `WebGpuDevice`, with `SoftwareDevice` compiling and reporting the same logical per-frame plan;
+  what each pass reads and writes is declared, passes nothing kept reads are left out, compatible
+  non-overlapping transients including depth alias in the shared pool, persistent per-target
+  histories and the FSR reconstruction buffer are imported so `reconstruct_clear` and
+  `reconstruct_scatter` keep distinct compute groups with a barrier between them, failures stop
+  dependent work via `execute_if` without publishing unexecuted radiance or temporal commits, and
+  independent compute work merges into shared groups). What remains:
+  occlusion culling of ordinary draws on the GPU. OpenGL indexed instancing is done (`mesh_plain_gl_instanced.hlsl`,
   `mesh_gl_instanced.hlsl`, `shadow_plain_gl_instanced.hlsl`, `shadow_gl_instanced.hlsl`,
   `src/gl_instancing.hpp`, 64-instance 14,336-byte uniform block with compact packing and a single
   trailing tail, `glDrawElementsInstanced` across camera, compositor-split, layer-filtered
@@ -1148,8 +1152,8 @@ launch rows and the after-launch features above.
   linear HDR after upscaling and before tonemapping, `post_tonemap` running at display resolution
   in LDR after tonemapping, named and sized textures in `rgba16f`/`rgba8`/`rg16f`/`r16f`/`r8`
   with `linear`/`nearest` filtering, multiple outputs `COLOR`..`COLOR3`, double-buffered per-target
-  history, one per-frame effects `FrameGraph` with transient aliasing and dead-pass culling across
-  software, Vulkan, Metal, Direct3D 12 and WebGPU, layer-filtered 3D mesh passes (`"kind": "mesh_pass"`,
+  history, the unified per-frame `FrameGraph` with cross-feature transient aliasing and dead-pass
+  culling across software, Vulkan, Metal, Direct3D 12 and WebGPU, layer-filtered 3D mesh passes (`"kind": "mesh_pass"`,
   Unity RenderObjects style: `layer_mask`, `queue`, `depth_test`/`depth_write`/camera-distance
   `depth_compare`, `override_cull`, `.standard_material.json`/spatial `.material.json` overrides,
   named/history outputs, pass-0 GPU culling reuse, and interleaved execution with screen effects

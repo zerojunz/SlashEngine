@@ -7,6 +7,7 @@ if(EMSCRIPTEN)
         test_decal.cpp
         test_forward_post.cpp
         test_frame_generation.cpp
+        test_frame_graph.cpp
         test_fsr2.cpp
         test_fsr3.cpp
         test_gpu_particles.cpp
@@ -36,6 +37,7 @@ if(EMSCRIPTEN)
     target_link_libraries(slash_web_tests PRIVATE slash::core slash::platform slash::render
         slash::texture_encoder slash::net doctest::doctest SDL3::SDL3-static)
     target_compile_definitions(slash_web_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
+        SLASH_RENDER_TEST_HOOKS=1
         SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
     slash_target_warnings(slash_web_tests)
     target_link_options(slash_web_tests PRIVATE

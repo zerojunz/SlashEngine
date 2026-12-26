@@ -15821,6 +15821,10 @@ GpuGraphProbe::~GpuGraphProbe() {
     graph_probe = previous_;
 }
 
+GpuGraphProbe* active_graph_probe() noexcept {
+    return graph_probe;
+}
+
 void set_vertex_copy_pass_forced_for_test(bool forced) noexcept {
     g_vertex_copy_pass_forced.store(forced, std::memory_order_relaxed);
 }

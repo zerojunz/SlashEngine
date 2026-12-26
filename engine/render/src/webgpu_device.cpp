@@ -31,6 +31,7 @@
 #include "fsr3_reconstruct_shaders.hpp"
 #include "fsr3_reduce_shaders.hpp"
 #include "fsr3_shading_change_shaders.hpp"
+#include "gpu_device.hpp"
 #include "grains_gpu.hpp"
 #include "grains_shaders.hpp"
 #include "hzb.hpp"
@@ -155,6 +156,37 @@ constexpr WGPUTextureFormat kRadianceFormat = WGPUTextureFormat_RGB10A2Unorm;
 constexpr WGPUTextureFormat kDepthFormat = WGPUTextureFormat_Depth32Float;
 constexpr WGPUTextureFormat kNormalFormat = WGPUTextureFormat_RGBA8Unorm;
 constexpr WGPUTextureFormat kVelocityFormat = WGPUTextureFormat_RG16Float;
+
+constexpr std::uint64_t wgpu_format_bytes(WGPUTextureFormat format) {
+    switch (format) {
+    case WGPUTextureFormat_R8Unorm:
+    case WGPUTextureFormat_R8Snorm:
+    case WGPUTextureFormat_R8Uint:
+    case WGPUTextureFormat_R8Sint:
+        return 1;
+    case WGPUTextureFormat_R16Float:
+    case WGPUTextureFormat_R16Uint:
+    case WGPUTextureFormat_R16Sint:
+    case WGPUTextureFormat_RG8Unorm:
+    case WGPUTextureFormat_RG8Snorm:
+    case WGPUTextureFormat_RG8Uint:
+    case WGPUTextureFormat_RG8Sint:
+        return 2;
+    case WGPUTextureFormat_RGBA16Float:
+    case WGPUTextureFormat_RGBA16Uint:
+    case WGPUTextureFormat_RGBA16Sint:
+    case WGPUTextureFormat_RG32Float:
+    case WGPUTextureFormat_RG32Uint:
+    case WGPUTextureFormat_RG32Sint:
+        return 8;
+    case WGPUTextureFormat_RGBA32Float:
+    case WGPUTextureFormat_RGBA32Uint:
+    case WGPUTextureFormat_RGBA32Sint:
+        return 16;
+    default:
+        return 4;
+    }
+}
 constexpr std::uint32_t kMaxShadowAtlas = 8192;
 constexpr WGPUBufferUsage kMeshVertexUsage =
     WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Storage;
@@ -555,7 +587,6 @@ public:
             destroy_buffer(mesh.indices);
             destroy_buffer(mesh.previous);
         }
-        destroy_gpu_texture(depth_);
         for (const auto& [format, pipeline] : post_pipelines_) {
             wgpuRenderPipelineRelease(pipeline);
         }
@@ -633,9 +664,11 @@ public:
         if (ssr_trace_pipeline_ != nullptr) {
             wgpuRenderPipelineRelease(ssr_trace_pipeline_);
         }
-        release_post_targets();
-        release_forward_targets();
-        release_prepass();
+        while (!exposure_histories_.empty()) {
+            forget_exposure(exposure_histories_.begin()->first);
+        }
+        release_exposure(retired_exposure_);
+        transient_pool_.clear([this](const GpuTexture& texture) { retire_graph_texture(texture); });
         release_ssr_targets();
         while (!ssr_histories_.empty()) {
             forget_ssr_history(ssr_histories_.back().first);
@@ -1039,6 +1072,14 @@ public:
         const auto id = static_cast<TextureId>(next_texture_++);
         textures_[id] =
             Texture{.gpu = gpu, .desc = desc, .stored = stored, .renderable = desc.render_target};
+        if (desc.render_target) {
+            ++render_target_count_;
+            if (retired_exposure_.measured) {
+                auto& meter = exposure_histories_[id];
+                std::swap(meter, retired_exposure_);
+                meter.measured = meter.width == desc.width && meter.height == desc.height;
+            }
+        }
         ++texture_epoch_;
         return id;
     }
@@ -1417,6 +1458,9 @@ public:
             ++texture_epoch_;
             return;
         }
+        if (it->second.desc.render_target) {
+            --render_target_count_;
+        }
         forget_texture_groups(it->second.gpu.view);
         if (in_frame_) {
             pending_textures_.push_back(it->second.gpu);
@@ -1425,6 +1469,12 @@ public:
         }
         textures_.erase(it);
         ++texture_epoch_;
+        if (const auto found = exposure_histories_.find(texture);
+            !in_frame_ && render_target_count_ == 0 && exposure_histories_.size() == 1 &&
+            found != exposure_histories_.end() && found->second.measured) {
+            std::swap(retired_exposure_, found->second);
+        }
+        forget_exposure(texture);
         forget_ssr_history(texture);
         forget_compositor_history(texture);
         forget_taa_history(texture);
@@ -2322,7 +2372,6 @@ public:
         if (!frame_drawn_ || inst.slot_count == 0U) {
             return {};
         }
-        make_depth_target(scene_width_, scene_height_);
         prepare_shadows(*frame_.scene);
         prepare_radiance(*frame_.scene);
         const Mesh& mesh = mesh_it->second;
@@ -2348,13 +2397,11 @@ public:
                     : normal_pipeline_for(mat.material.cull, mat.material.shader);
         }
         if (uses_subsurface(*frame_.scene) && draws_subsurface(mat.material)) {
-            prepare_subsurface(scene_width_, scene_height_);
             batch.subsurface_pipeline = subsurface_pipeline_for(mat.material.cull);
         }
         if (uses_mesh_blend(*frame_.scene) && draws_mesh_blend(mat.material) &&
             (mat.material.shader == ShaderId::None ||
              game_shaders_.at(mat.material.shader).vertex == nullptr)) {
-            make_depth_target(scene_width_, scene_height_);
             batch.blend_pipeline = mesh_blend_id_pipeline_for(mat.material.cull);
         }
         const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(mat.material);
@@ -3194,14 +3241,10 @@ public:
         frame_texture_ = target;
         frame_format_ = format;
         if (frame.scene && frame.scene->method == RenderMethod::ForwardPlus) {
-            prepare_forward(width, height, frame.scene->post.auto_exposure);
-            if (!detail::effects_at(*frame.scene, EffectCallback::PostTonemap).empty()) {
-                prepare_forward_ldr(format, width, height);
+            if (frame.scene->post.auto_exposure) {
+                prepare_exposure(frame.target, width, height);
             }
             const bool sdfgi = uses_sdfgi(*frame.scene);
-            if (uses_prepass(*frame.scene) || sdfgi) {
-                prepare_prepass(scene_width_, scene_height_);
-            }
             if (uses_ssr(*frame.scene)) {
                 prepare_ssr(frame.target, scene_width_, scene_height_, frame.scene->ssr.settings);
             }
@@ -3234,15 +3277,6 @@ public:
                 prepare_motion_blur(frame.target, {scene_width_, scene_height_},
                                     !uses_taa(*frame.scene) && !uses_fsr2(*frame.scene) &&
                                         !generated);
-            }
-        } else if (frame.scene &&
-                   (post_processes(frame.scene->post) || detail::uses_effects(*frame.scene))) {
-            prepare_post(width, height);
-            if (detail::uses_effects(*frame.scene)) {
-                make_depth_target(scene_width_, scene_height_);
-                if (!detail::effects_at(*frame.scene, EffectCallback::PostTonemap).empty()) {
-                    prepare_forward_ldr(format, width, height);
-                }
             }
         }
         return true;
@@ -3396,7 +3430,6 @@ public:
         if (!frame_drawn_) {
             return {};
         }
-        make_depth_target(scene_width_, scene_height_);
         prepare_shadows(*frame_.scene);
         prepare_radiance(*frame_.scene);
         const LodView lod_view =
@@ -3426,13 +3459,11 @@ public:
                                         : normal_pipeline_for(material.cull, material.shader);
         }
         if (uses_subsurface(*frame_.scene) && draws_subsurface(material)) {
-            prepare_subsurface(scene_width_, scene_height_);
             batch.subsurface_pipeline = subsurface_pipeline_for(material.cull);
         }
         if (uses_mesh_blend(*frame_.scene) && draws_mesh_blend(material) &&
             (material.shader == ShaderId::None ||
              game_shaders_.at(material.shader).vertex == nullptr)) {
-            make_depth_target(scene_width_, scene_height_);
             batch.blend_pipeline = mesh_blend_id_pipeline_for(material.cull);
         }
         const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(material);
@@ -3531,7 +3562,6 @@ public:
             return make_error(ErrorCode::PlatformFailure,
                               "frame cluster culling buffers exceeded WebGPU storage limits");
         }
-        make_depth_target(scene_width_, scene_height_);
         prepare_shadows(*frame_.scene);
         prepare_radiance(*frame_.scene);
         MeshBatch batch{.vertices = data.vertices,
@@ -3553,13 +3583,11 @@ public:
                                         : normal_pipeline_for(material.cull, material.shader);
         }
         if (uses_subsurface(*frame_.scene) && draws_subsurface(material)) {
-            prepare_subsurface(scene_width_, scene_height_);
             batch.subsurface_pipeline = subsurface_pipeline_for(material.cull);
         }
         if (uses_mesh_blend(*frame_.scene) && draws_mesh_blend(material) &&
             (material.shader == ShaderId::None ||
              game_shaders_.at(material.shader).vertex == nullptr)) {
-            make_depth_target(scene_width_, scene_height_);
             batch.blend_pipeline = mesh_blend_id_pipeline_for(material.cull);
         }
         const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(material);
@@ -3664,327 +3692,352 @@ public:
             batch_uniforms.push_back(at);
         }
         const bool forward = frame_.scene && frame_.scene->method == RenderMethod::ForwardPlus;
+        const bool capture = frame_.scene && frame_.scene->capture;
+        const bool meshes = frame_.scene && shadow_plan_ && !mesh_draws_.empty();
+        const bool compat_effects = !forward && frame_.scene && detail::uses_effects(*frame_.scene);
+        const bool sky = frame_.scene && sky_draws(*frame_.scene);
+        const bool post = !forward && frame_.scene && post_processes(frame_.scene->post);
+        const bool world =
+            meshes || capture || sky ||
+            (forward && (uses_dof(frame_.scene->post) || uses_fsr2(*frame_.scene) ||
+                         uses_motion_blur(*frame_.scene) || detail::uses_effects(*frame_.scene))) ||
+            compat_effects;
+        if (!meshes && !capture) {
+            forget_hzb_history(frame_.target);
+        }
         Fsr2Frames* fsr2 =
             forward && uses_fsr2(*frame_.scene) ? find_fsr2_frames(frame_.target) : nullptr;
+        TaaHistory* taa = forward && !mesh_draws_.empty() && uses_taa(*frame_.scene)
+                              ? find_taa_history(frame_.target)
+                              : nullptr;
         std::array<float, 2> jitter{};
         if (fsr2 != nullptr) {
             const std::uint32_t phases = fsr2_phase_count(scene_width_, frame_width_);
             fsr2->clock.advance(phases);
             jitter = camera_jitter(fsr2->clock.frames, phases, scene_width_, scene_height_);
+        } else if (taa != nullptr) {
+            jitter = taa_jitter(taa->frames, scene_width_, scene_height_);
         }
-        const MeshUniforms mesh_uniforms = add_mesh_uniforms(fsr2, jitter);
+        const MeshUniforms mesh_uniforms = add_mesh_uniforms(fsr2, taa, jitter);
         if (cluster_cull_error_.has_value()) {
             Error err = std::move(*cluster_cull_error_);
             cluster_cull_error_.reset();
-            finish_frame();
+            finish_frame(false);
             return err;
-        }
-        const std::optional<ProbeCapture> capture =
-            frame_.scene ? frame_.scene->capture : std::nullopt;
-        const bool post = !forward && frame_.scene && post_processes(frame_.scene->post);
-        const bool sky = frame_.scene && sky_draws(*frame_.scene);
-        const bool dof =
-            forward && (uses_dof(frame_.scene->post) || uses_motion_blur(*frame_.scene));
-        if (dof || fsr2 != nullptr) {
-            make_depth_target(scene_width_, scene_height_);
-        }
-        std::optional<std::uint32_t> sky_uniforms_at;
-        if (sky) {
-            std::array<float, 2> sky_jitter = jitter;
-            if (forward && !mesh_draws_.empty() && uses_taa(*frame_.scene)) {
-                if (const TaaHistory* taa = find_taa_history(frame_.target); taa != nullptr) {
-                    sky_jitter = taa_jitter(taa->frames, scene_width_, scene_height_);
-                }
-            }
-            SkyUniforms uniforms =
-                sky_uniforms(*frame_.scene, scene_width_, scene_height_, sky_jitter);
-            uniforms.orientation = transposed(uniforms.orientation);
-            sky_uniforms_at = uniforms_.add(uniforms);
-            make_depth_target(scene_width_, scene_height_);
-        }
-        const bool post_tonemap_compat =
-            !forward && frame_.scene && !capture && detail::uses_effects(*frame_.scene) &&
-            !detail::effects_at(*frame_.scene, EffectCallback::PostTonemap).empty() &&
-            forward_targets_.ldr.view != nullptr;
-        std::vector<PostDraw> post_draws;
-        if (capture) {
-        } else if (forward) {
-            post_draws = forward_draws_for(*frame_.scene);
-        } else if (post) {
-            post_draws = post_draws_for(frame_.scene->post, post_tonemap_compat);
         }
         const RadianceOffsets radiance_offsets =
             radiance_draws_ ? add_radiance_uniforms(*frame_.scene) : RadianceOffsets{};
-        std::optional<SsaoPlan> ssao;
-        std::vector<std::uint32_t> ssao_uniforms_at;
-        if (forward && !mesh_draws_.empty() && uses_ssao(*frame_.scene)) {
-            ssao = ssao_plan(frame_.scene->ssao.settings, scene_width_, scene_height_);
-            for (const SsaoStep& step : ssao->steps) {
-                ssao_uniforms_at.push_back(
-                    uniforms_.add(ssao_uniforms(frame_.scene->ssao, step, frame_.scene->projection,
-                                                scene_width_, scene_height_)));
-            }
-        }
-        std::optional<SsrPlan> ssr;
-        std::vector<std::uint32_t> ssr_uniforms_at;
-        std::uint32_t last_frame_at = 0;
-        SsrHistory* history = nullptr;
-        SsrCamera seen;
-        if (forward && !mesh_draws_.empty() && uses_ssr(*frame_.scene)) {
-            const Scene3D& scene = *frame_.scene;
-            history = &ssr_history(frame_.target);
-            seen = ssr_camera(scene);
-            const SsrCamera last = history->primed ? history->camera : seen;
-            ssr = ssr_plan(scene.ssr.settings, scene_width_, scene_height_);
-            for (const SsrStep& step : ssr->steps) {
-                ssr_uniforms_at.push_back(
-                    step.pass == SsrPass::CopyLevels
-                        ? 0
-                        : uniforms_.add(gpu_ssr_uniforms(ssr_uniforms(
-                              scene.ssr, step, seen, last, scene_width_, scene_height_))));
-            }
-            last_frame_at = uniforms_.add(gpu_ssr_uniforms(ssr_uniforms(
-                scene.ssr, ssr_last_frame_step(), seen, seen, scene_width_, scene_height_)));
-        }
-        TaaHistory* taa = forward && !mesh_draws_.empty() && uses_taa(*frame_.scene)
-                              ? find_taa_history(frame_.target)
-                              : nullptr;
-        const std::uint32_t taa_uniforms_at =
-            taa != nullptr ? uniforms_.add(taa_uniforms(frame_width_, frame_height_)) : 0;
-        std::optional<std::array<std::uint32_t, 2>> subsurface_at;
-        bool has_subsurface = false;
-        if (forward && uses_subsurface(*frame_.scene)) {
-            for (std::size_t i = 0; i < mesh_batches_.size(); ++i) {
-                if (mesh_batches_[i].subsurface_pipeline != nullptr &&
-                    (mesh_draws_[i].layers & frame_.scene->camera_layer_mask) != 0 &&
-                    mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly) {
-                    has_subsurface = true;
-                    break;
-                }
-            }
-        }
-        if (has_subsurface) {
-            subsurface_at = std::array<std::uint32_t, 2>{
-                uniforms_.add(
-                    subsurface_uniforms(*frame_.scene, scene_width_, scene_height_, false)),
-                uniforms_.add(
-                    subsurface_uniforms(*frame_.scene, scene_width_, scene_height_, true))};
-        }
-        const bool effects = frame_.scene && !capture && detail::uses_effects(*frame_.scene);
-        if (mesh_draws_.empty() && (!frame_.scene || !frame_.scene->capture)) {
-            forget_hzb_history(frame_.target);
-        }
-        const bool effect_normals = effects && !mesh_draws_.empty() &&
-                                    detail::effects_need_normals(*frame_.scene) &&
-                                    prepass_.normals.texture != nullptr;
-        effect_uniforms_at_.clear();
-        if (effects) {
-            make_depth_target(scene_width_, scene_height_);
-            for (const CompositorEffect3D& effect : frame_.scene->effects) {
-                const bool display_size = effect.callback == EffectCallback::PostUpscale ||
-                                          effect.callback == EffectCallback::PostTonemap;
-                const bool has_depth = detail::effect_point_has_depth(effect.callback);
-                const std::uint32_t screen_w = display_size ? frame_width_ : scene_width_;
-                const std::uint32_t screen_h = display_size ? frame_height_ : scene_height_;
-                std::uint32_t target_w = screen_w;
-                std::uint32_t target_h = screen_h;
-                if (effect.outputs[0] >= 0) {
-                    const CompositorTextureDesc& desc = frame_.scene->effect_textures.at(
-                        static_cast<std::size_t>(effect.outputs[0]));
-                    const auto size = detail::compositor_texture_size(
-                        desc, scene_width_, scene_height_, frame_width_, frame_height_);
-                    target_w = size[0];
-                    target_h = size[1];
-                }
-                CompositorUniforms uniforms = detail::compositor_uniforms(
-                    *frame_.scene, effect, screen_w, screen_h,
-                    has_depth && effect_normals && effect.normal_roughness, has_depth, target_w,
-                    target_h);
-                for (Mat4* matrix : {&uniforms.projection, &uniforms.inv_projection, &uniforms.view,
-                                     &uniforms.inv_view}) {
-                    *matrix = transposed(*matrix);
-                }
-                effect_uniforms_at_.push_back(uniforms_.add(uniforms));
-            }
-        }
-        if (mesh_draws_.empty() && frame_.scene && uses_taa(*frame_.scene)) {
-            if (TaaHistory* frames = find_taa_history(frame_.target); frames != nullptr) {
-                frames->primed = false;
-            }
-        }
-        std::array<std::uint32_t, 5> fsr2_uniforms_at{};
-        if (fsr2 != nullptr) {
-            const Mat4 view_projection = multiply(frame_.scene->projection, frame_.scene->camera);
-            const Fsr2Frame frame{.render_width = scene_width_,
-                                  .render_height = scene_height_,
-                                  .display_width = frame_width_,
-                                  .display_height = frame_height_,
-                                  .jitter = jitter,
-                                  .projection = frame_.scene->projection,
-                                  .view_projection = view_projection,
-                                  .previous = fsr2->clock.frames == 0 ? view_projection
-                                                                      : fsr2->view_projection,
-                                  .sharpness = frame_.scene->fsr2->sharpness,
-                                  .frame_index = fsr2->clock.frames,
-                                  .phases = fsr2->clock.phases};
-            if (fsr2->fsr3) {
-                Fsr3Uniforms uniforms = fsr3_uniforms(frame, fsr2->jitter);
-                fsr2_uniforms_at[0] = uniforms_.add(uniforms);
-                for (const std::int32_t step : {0, 1}) {
-                    uniforms.fsr2.options[2] = step;
-                    fsr2_uniforms_at.at(static_cast<std::size_t>(1 + step)) =
-                        uniforms_.add(uniforms);
-                }
-                uniforms.fsr2.options[2] = 0;
-                for (const std::int32_t level : {1, 2}) {
-                    uniforms.fsr2.options[0] = level;
-                    fsr2_uniforms_at.at(static_cast<std::size_t>(2 + level)) =
-                        uniforms_.add(uniforms);
-                }
-            } else {
-                Fsr2Uniforms uniforms = fsr2_uniforms(frame);
-                fsr2_uniforms_at[0] = uniforms_.add(uniforms);
-                for (const std::int32_t step : {0, 1}) {
-                    uniforms.options[2] = step;
-                    fsr2_uniforms_at.at(static_cast<std::size_t>(1 + step)) =
-                        uniforms_.add(uniforms);
-                }
-            }
-        }
-        GenerationFrames* generation = generation_frames_drawn();
-        std::vector<std::uint32_t> generation_uniforms_at;
-        std::vector<FrameGenerationDispatch> generation_plan;
-        if (generation != nullptr) {
-            const Mat4 view_projection = multiply(frame_.scene->projection, frame_.scene->camera);
-            Mat4 previous = view_projection;
-            if (taa != nullptr) {
-                previous = taa->primed ? taa->view_projection : view_projection;
-            } else if (fsr2 != nullptr) {
-                previous = fsr2->clock.frames == 0 ? view_projection : fsr2->view_projection;
-            } else {
-                previous = generation->primed ? generation->view_projection : view_projection;
-            }
-            generation->camera = frame_generation_camera(frame_.scene->projection);
-            generation_plan = frame_generation_prepare_plan(generation->layout,
-                                                            reprojection(view_projection, previous),
-                                                            generation->camera, false);
-            generation_uniforms_at = add_generation_uniforms(generation_plan);
-        }
         std::optional<ProbeOffsets> probe_offsets;
-        if (capture && capture->face + 1 == kCubeFaces) {
-            probe_offsets = add_probe_uniforms(*capture);
+        if (capture && frame_.scene->capture->face + 1 == kCubeFaces) {
+            probe_offsets = add_probe_uniforms(*frame_.scene->capture);
         }
-        upload_frame();
-
-        WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
-        encode_particle_jobs(encoder, job_uniforms);
-        if (!mesh_draws_.empty()) {
-            encode_cull(encoder, mesh_uniforms);
-            encode_cluster_cull(encoder, mesh_uniforms);
-        }
-        if (!mesh_draws_.empty()) {
-            encode_shadows(encoder, mesh_uniforms);
-        }
-        if (radiance_draws_) {
-            encode_radiance(encoder, *frame_.scene, radiance_offsets);
-        }
-        if (mesh_uniforms.fog_frames != nullptr) {
-            encode_volumetric_fog(encoder, mesh_uniforms);
-        }
-        WGPUTextureView velocity = nullptr;
-        if (taa != nullptr) {
-            velocity = taa->velocity.at(1 - taa->last).view;
-        } else if (fsr2 != nullptr && !mesh_draws_.empty()) {
-            velocity = fsr2_textures_.velocity.view;
-        } else if (generation != nullptr) {
-            velocity = generation->velocity.view;
-        } else if (const MotionBlurFrames* blur = motion_blur_frames_drawn(); blur != nullptr) {
-            velocity = blur->velocity.view;
-        }
-        if (ssao || ssr || velocity != nullptr || sdfgi_work_.has_value() || effect_normals) {
-            encode_prepass(encoder, mesh_uniforms, velocity, taa == nullptr && fsr2 != nullptr);
-            if (mesh_uniforms.hzb != nullptr && mesh_uniforms.hzb_active) {
-                if (mesh_uniforms.any_hzb_pass2) {
-                    encode_hzb(encoder, mesh_uniforms, *mesh_uniforms.hzb, prepass_.depth.view);
-                    encode_cluster_cull_pass2(encoder, mesh_uniforms, *mesh_uniforms.hzb);
-                    encode_prepass(encoder, mesh_uniforms, velocity,
-                                   taa == nullptr && fsr2 != nullptr);
+        const bool run_3d_graph = frame_.scene && (world || forward || compat_effects || post);
+        WGPUCommandEncoder encoder = nullptr;
+        if (run_3d_graph) {
+            using detail::GraphPassKind;
+            using detail::GraphResource;
+            const Scene3D& scene = *frame_.scene;
+            const bool effects = !capture && detail::uses_effects(scene);
+            const bool effect_normals =
+                effects && !mesh_draws_.empty() && detail::effects_need_normals(scene);
+            effect_uniforms_at_.clear();
+            if (effects) {
+                for (const CompositorEffect3D& effect : scene.effects) {
+                    const bool display_size = effect.callback == EffectCallback::PostUpscale ||
+                                              effect.callback == EffectCallback::PostTonemap;
+                    const bool has_depth = detail::effect_point_has_depth(effect.callback);
+                    const std::uint32_t screen_w = display_size ? frame_width_ : scene_width_;
+                    const std::uint32_t screen_h = display_size ? frame_height_ : scene_height_;
+                    std::uint32_t target_w = screen_w;
+                    std::uint32_t target_h = screen_h;
+                    if (effect.outputs[0] >= 0) {
+                        const CompositorTextureDesc& desc =
+                            scene.effect_textures.at(static_cast<std::size_t>(effect.outputs[0]));
+                        const auto size = detail::compositor_texture_size(
+                            desc, scene_width_, scene_height_, frame_width_, frame_height_);
+                        target_w = size[0];
+                        target_h = size[1];
+                    }
+                    CompositorUniforms uniforms = detail::compositor_uniforms(
+                        scene, effect, screen_w, screen_h,
+                        has_depth && effect_normals && effect.normal_roughness, has_depth, target_w,
+                        target_h);
+                    for (Mat4* matrix : {&uniforms.projection, &uniforms.inv_projection,
+                                         &uniforms.view, &uniforms.inv_view}) {
+                        *matrix = transposed(*matrix);
+                    }
+                    effect_uniforms_at_.push_back(uniforms_.add(uniforms));
                 }
-                encode_hzb(encoder, mesh_uniforms, *mesh_uniforms.hzb, prepass_.depth.view);
-                mesh_uniforms.hzb->last = 1 - mesh_uniforms.hzb->last;
-                mesh_uniforms.hzb->prev_jittered_vp = mesh_uniforms.drawn_view_projection;
-                mesh_uniforms.hzb->origin_revision = frame_.scene->hzb_origin_revision;
-                mesh_uniforms.hzb->primed = true;
-                hzb_committed_ = true;
             }
-        } else if (fsr2 != nullptr) {
-            clear_texture(encoder, fsr2_textures_.velocity.view, kInvalidMotion);
-        }
-        if (generation != nullptr) {
-            encode_generation(encoder, *generation, generation_plan, generation_uniforms_at,
-                              prepass_.depth.view, velocity);
-            generation->prepared_now = true;
-        }
-        if (sdfgi_work_) {
-            encode_sdfgi(encoder, *sdfgi_work_);
-        }
-        if (ssao) {
-            encode_ssao(encoder, *ssao, ssao_uniforms_at);
-        }
-        if (ssr && !history->primed) {
-            encode_meshes(encoder, mesh_uniforms, sky_uniforms_at, ssao.has_value(), false,
-                          subsurface_at, false);
-            encode_ssr_step(encoder, ssr_last_frame_step(), last_frame_at, *history, {});
-        }
-        if (ssr) {
-            encode_ssr(encoder, *ssr, ssr_uniforms_at, *history);
-        }
-        if (!mesh_draws_.empty() || sky || dof || capture || fsr2 != nullptr || effects) {
-            encode_meshes(encoder, mesh_uniforms, sky_uniforms_at, ssao.has_value(),
-                          ssr.has_value(), subsurface_at, effects);
-        }
-        if (taa != nullptr) {
-            encode_taa(encoder, *taa, taa_uniforms_at,
-                       multiply(frame_.scene->projection, frame_.scene->camera));
-        }
-        if (fsr2 != nullptr) {
-            encode_fsr2(encoder, *fsr2, fsr2_uniforms_at,
-                        multiply(frame_.scene->projection, frame_.scene->camera), jitter);
-        }
-        if (capture) {
-            if (probe_offsets) {
-                encode_probe(encoder, *capture, *probe_offsets);
+            FrameBindings bindings;
+            auto* const fb = &bindings;
+            const GraphResource frame_res = fb->import(
+                "frame",
+                {.texture = frame_texture_, .view = frame_view_, .filter = Filter::Nearest});
+            const GraphResource screen_res = fb->import(
+                "screen",
+                {.texture = screen_.texture, .view = screen_.view, .filter = Filter::Nearest});
+            const PostSize render_size{.width = scene_width_, .height = scene_height_};
+            const PostSize display_size{.width = frame_width_, .height = frame_height_};
+            const bool has_fsr2 = forward && uses_fsr2(scene);
+            const bool post_tonemap =
+                !capture && !detail::effects_at(scene, EffectCallback::PostTonemap).empty() &&
+                (forward || compat_effects);
+            GraphResource forward_world_res = kNoResource;
+            GraphResource fsr_color_res = kNoResource;
+            GraphResource post_world_res = kNoResource;
+            GraphResource ldr_res = kNoResource;
+            GraphResource depth_res = kNoResource;
+            if (forward) {
+                forward_world_res =
+                    fb->transient("forward_world", color_shape(kHdrFormat, display_size, 8, true),
+                                  &active_targets_.world);
             }
-            submit(encoder);
-            finish_frame();
-            return {};
-        }
-        if (ssr) {
-            encode_ssr_step(encoder, ssr_last_frame_step(), last_frame_at, *history, {});
-            history->camera = seen;
-            history->primed = true;
-        }
-        if (effects && !detail::effects_at(*frame_.scene, EffectCallback::PostUpscale).empty()) {
-            encode_effects(encoder, EffectCallback::PostUpscale);
-        }
-        const bool post_tonemap =
-            effects && !detail::effects_at(*frame_.scene, EffectCallback::PostTonemap).empty() &&
-            forward_targets_.ldr.view != nullptr;
-        if (forward || post) {
-            encode_post(encoder, post_draws);
-        } else if (effects) {
-            encode_copy(encoder, post_targets_.world.view,
-                        post_tonemap ? forward_targets_.ldr.view : frame_view_, frame_format_);
-        }
-        if (post_tonemap) {
-            encode_effects(encoder, EffectCallback::PostTonemap);
-            encode_copy(encoder, forward_targets_.ldr.view, frame_view_, frame_format_);
+            if (has_fsr2) {
+                fsr_color_res =
+                    fb->transient("fsr_color", color_shape(kHdrFormat, render_size, 8, true),
+                                  &active_targets_.fsr_color);
+            }
+            if (!forward && (post || compat_effects)) {
+                post_world_res =
+                    fb->transient("post_world", color_shape(kTextureFormat, display_size, 4),
+                                  &active_targets_.post_world);
+            }
+            if (post_tonemap) {
+                ldr_res = fb->transient(
+                    "ldr",
+                    color_shape(frame_format_, display_size, wgpu_format_bytes(frame_format_)),
+                    &active_targets_.ldr);
+            }
+            if (world) {
+                depth_res = fb->transient("scene_depth", depth_shape(kDepthFormat, render_size),
+                                          &active_targets_.depth);
+            }
+            const GraphResource compat_world_res =
+                (post || compat_effects) ? post_world_res : frame_res;
+            const GraphResource upscale_world_res = forward ? forward_world_res : compat_world_res;
+            const GraphResource scene_world_res = has_fsr2 ? fsr_color_res : upscale_world_res;
+            if (effects) {
+                if (auto prepared = prepare_effects_resources(scene, *fb); !prepared) {
+                    active_targets_ = {};
+                    effects_frame_.reset();
+                    particle_jobs_.clear();
+                    finish_frame(false);
+                    return prepared;
+                }
+            }
+            GraphResource graph_motion_res = kNoResource;
+            Result<void> drawn;
+            if (world) {
+                drawn = build_mesh_passes(fb, scene, mesh_uniforms, radiance_offsets,
+                                          meshes ? &*shadow_plan_ : nullptr, fsr2, taa, jitter,
+                                          scene_world_res, upscale_world_res, depth_res, screen_res,
+                                          graph_motion_res);
+            }
+            if (!drawn) {
+                active_targets_ = {};
+                effects_frame_.reset();
+                particle_jobs_.clear();
+                finish_frame(false);
+                return drawn;
+            }
+            if (!meshes && uses_taa(scene)) {
+                if (TaaHistory* history = find_taa_history(frame_.target); history != nullptr) {
+                    history->primed = false;
+                }
+            }
+            std::optional<PendingExposure> pending_exposure;
+            std::optional<PendingMotionBlur> pending_motion_blur;
+            if (capture) {
+                const ProbeCapture cap = *scene.capture;
+                const GraphResource probe_raw_res =
+                    fb->import("probe_raw", {.texture = probe_raw_.texture,
+                                             .view = probe_raw_.view,
+                                             .filter = Filter::Linear});
+                detail::GraphPassDesc face{.name = "probe_capture",
+                                           .kind = GraphPassKind::Copy,
+                                           .reads = {forward_world_res},
+                                           .writes = {probe_raw_res}};
+                if (cap.face + 1 == kCubeFaces) {
+                    const CubeTexture& atlas_tex = atlases_.at(cap.atlas);
+                    const GraphResource atlas =
+                        fb->import("probe_atlas", {.texture = atlas_tex.texture,
+                                                   .view = atlas_tex.view,
+                                                   .filter = Filter::Linear});
+                    face.reads.insert(face.reads.end(), {probe_raw_res, atlas});
+                    face.writes.push_back(atlas);
+                }
+                fb->graph.add_pass(
+                    std::move(face), [this, fb, cap, probe_offsets](const detail::GraphContext&) {
+                        WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                        from.texture = active_targets_.world.texture;
+                        WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                        to.texture = probe_raw_.texture;
+                        to.origin.z = cap.face;
+                        const WGPUExtent3D extent{.width = probe_raw_size_,
+                                                  .height = probe_raw_size_,
+                                                  .depthOrArrayLayers = 1};
+                        wgpuCommandEncoderCopyTextureToTexture(fb->encoder, &from, &to, &extent);
+                        if (probe_offsets) {
+                            encode_probe(fb->encoder, cap, *probe_offsets);
+                        }
+                    });
+            } else if (forward) {
+                add_forward_post_passes(fb, scene, !world, forward_world_res, depth_res,
+                                        graph_motion_res, frame_res, ldr_res, pending_exposure,
+                                        pending_motion_blur);
+            } else if (compat_effects) {
+                if (!world) {
+                    const Color clear_color = frame_.clear;
+                    fb->graph.add_pass(
+                        {.name = "compat_clear",
+                         .kind = GraphPassKind::Render,
+                         .reads = {},
+                         .writes = {post_world_res}},
+                        [fb, post_world_res, clear_color](const detail::GraphContext&) {
+                            clear_texture(fb->encoder, fb->view(post_world_res),
+                                          {.r = clear_color.r,
+                                           .g = clear_color.g,
+                                           .b = clear_color.b,
+                                           .a = clear_color.a});
+                        });
+                }
+                if (!detail::effects_at(scene, EffectCallback::PostUpscale).empty()) {
+                    add_effect_passes(fb, scene, EffectCallback::PostUpscale, &mesh_uniforms, false,
+                                      false, post_world_res, kNoResource, kNoResource, false);
+                }
+                const GraphResource present_res = post_tonemap ? ldr_res : frame_res;
+                if (post) {
+                    add_compat_post_passes(fb, scene.post, false, post_world_res, present_res);
+                } else {
+                    const WGPUTextureFormat fmt = frame_format_;
+                    fb->graph.add_pass(
+                        {.name = "compat_blit",
+                         .kind = GraphPassKind::Copy,
+                         .reads = {post_world_res},
+                         .writes = {present_res}},
+                        [this, fb, post_world_res, present_res, fmt](const detail::GraphContext&) {
+                            fb->status = encode_copy(fb->encoder, fb->view(post_world_res),
+                                                     fb->view(present_res), fmt);
+                        });
+                }
+                if (post_tonemap) {
+                    add_effect_passes(fb, scene, EffectCallback::PostTonemap, &mesh_uniforms, false,
+                                      false, ldr_res, kNoResource, kNoResource, false);
+                    const WGPUTextureFormat fmt = frame_format_;
+                    fb->graph.add_pass({.name = "tonemap_blit",
+                                        .kind = GraphPassKind::Copy,
+                                        .reads = {ldr_res},
+                                        .writes = {frame_res}},
+                                       [this, fb, ldr_res, fmt](const detail::GraphContext&) {
+                                           fb->status = encode_copy(fb->encoder, fb->view(ldr_res),
+                                                                    frame_view_, fmt);
+                                       });
+                }
+            } else if (post) {
+                add_compat_post_passes(fb, scene.post, !world, post_world_res, frame_res);
+            }
+            upload_frame();
+            Result<detail::CompiledGraph> compiled = fb->graph.compile();
+            if (!compiled) {
+                log::error("compiling the frame graph failed",
+                           {{"error", compiled.error().message}});
+                drawn = compiled.error();
+            } else {
+                Result<std::vector<GpuTexture>> handles = transient_pool_.acquire(
+                    compiled.value(),
+                    [this](const detail::GraphShape& shape) { return make_graph_texture(shape); },
+                    [this](const GpuTexture& texture) { retire_graph_texture(texture); });
+                if (!handles) {
+                    log::error("making the frame graph's textures failed",
+                               {{"error", handles.error().message}});
+                    drawn = handles.error();
+                } else {
+                    const std::vector<std::uint32_t>& slots = compiled.value().slots;
+                    for (detail::GraphResource r = 0; r < fb->bound.size(); ++r) {
+                        if (fb->graph.is_transient(r) && slots.at(r) < handles.value().size()) {
+                            fb->bound.at(r) = handles.value().at(slots.at(r));
+                        }
+                    }
+                    for (const auto& [r, dst] : fb->target_links) {
+                        *dst = fb->bound.at(r);
+                    }
+#ifdef SLASH_RENDER_TEST_HOOKS
+                    if (GpuGraphProbe* probe = active_graph_probe(); probe != nullptr) {
+                        probe->prepass_depth = active_targets_.prepass_depth.texture;
+                        probe->scene_depth = active_targets_.depth.texture;
+                    }
+#endif
+                    if (effects_frame_) {
+                        bind_effects_frame(fb->graph, compiled.value(), handles.value(), scene);
+                    }
+                    encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
+                    fb->encoder = encoder;
+                    if (effects_frame_) {
+                        for (CompositorHistoryEntry* entry : effects_frame_->history_entries) {
+                            if (entry != nullptr && entry->needs_clear) {
+                                for (const GpuTexture& slice : entry->textures) {
+                                    clear_texture(encoder, slice.view, {0.0, 0.0, 0.0, 0.0});
+                                }
+                                entry->needs_clear = false;
+                            }
+                        }
+                    }
+                    encode_particle_jobs(encoder, job_uniforms);
+                    if (!mesh_draws_.empty()) {
+                        encode_cull(encoder, mesh_uniforms);
+                    }
+                    fb->graph.execute_if(
+                        compiled.value(), [fb](std::uint32_t) { return fb->status.ok(); }, {},
+                        [fb](std::uint32_t) { fb->end_compute_pass(); });
+                    fb->end_compute_pass();
+                    drawn = std::move(fb->status);
+                    graph_report_ = fb->graph.report(compiled.value());
+                    graph_report_.allocated_bytes = transient_pool_.frame_bytes();
+#ifdef SLASH_RENDER_TEST_HOOKS
+                    if (GpuGraphProbe* probe = active_graph_probe(); probe != nullptr) {
+                        probe->report = graph_report_;
+                    }
+#endif
+                }
+            }
+            active_targets_ = {};
+            effects_frame_.reset();
+            if (!drawn) {
+                if (encoder != nullptr) {
+                    wgpuCommandEncoderRelease(encoder);
+                }
+                particle_jobs_.clear();
+                finish_frame(false);
+                return drawn;
+            }
+            if (pending_exposure) {
+                if (const auto found = exposure_histories_.find(pending_exposure->target);
+                    found != exposure_histories_.end()) {
+                    found->second.brightness_last = pending_exposure->next_idx;
+                    found->second.measured = true;
+                    found->second.version = pending_exposure->version;
+                }
+            }
+            if (pending_motion_blur) {
+                if (MotionBlurFrames* blur = find_motion_blur_frames(pending_motion_blur->target)) {
+                    blur->view_projection = pending_motion_blur->view_projection;
+                    blur->primed = true;
+                }
+            }
+            if (capture) {
+                submit(encoder);
+                finish_frame(true);
+                return {};
+            }
+        } else {
+            upload_frame();
+            encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
+            encode_particle_jobs(encoder, job_uniforms);
         }
         WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view = frame_view_;
-        color.loadOp = mesh_draws_.empty() && !sky && !post && !forward && !effects
-                           ? WGPULoadOp_Clear
-                           : WGPULoadOp_Load;
+        color.loadOp = !world && !post && !forward ? WGPULoadOp_Clear : WGPULoadOp_Load;
         color.storeOp = WGPUStoreOp_Store;
         color.clearValue = {
             .r = frame_.clear.r, .g = frame_.clear.g, .b = frame_.clear.b, .a = frame_.clear.a};
@@ -4289,29 +4342,131 @@ private:
     };
 
     static constexpr std::uint32_t kPostTextures = 3;
-    struct PostDraw {
-        WGPUTextureView target = nullptr;
-        WGPURenderPipeline pipeline = nullptr;
-        std::vector<WGPUTextureView> textures;
-        std::uint32_t uniforms = 0;
-    };
-    struct ForwardTargets {
-        GpuTexture world;
-        GpuTexture ldr;
-        WGPUTextureFormat ldr_format = kTextureFormat;
-        std::uint32_t ldr_width = 0;
-        std::uint32_t ldr_height = 0;
-        std::vector<GpuTexture> luminance;
-        GpuTexture brightness;
+    static constexpr detail::GraphResource kNoResource =
+        std::numeric_limits<detail::GraphResource>::max();
+
+    struct ExposureHistory {
+        std::array<GpuTexture, 2> brightness{};
+        std::uint8_t brightness_last = 0;
         bool measured = false;
         std::uint64_t version = 0;
         std::uint32_t width = 0;
         std::uint32_t height = 0;
     };
-    struct PostTargets {
+
+    struct PendingExposure {
+        TextureId target = TextureId::None;
+        std::uint8_t next_idx = 0;
+        std::uint64_t version = 0;
+    };
+
+    struct PendingMotionBlur {
+        TextureId target = TextureId::None;
+        Mat4 view_projection{};
+    };
+
+    struct ActiveTargets {
+        GpuTexture depth;
+        GpuTexture prepass_depth;
+        GpuTexture prepass_normals;
         GpuTexture world;
-        std::uint32_t width = 0;
-        std::uint32_t height = 0;
+        GpuTexture ldr;
+        GpuTexture post_world;
+        GpuTexture fsr_color;
+    };
+
+    struct FrameBindings {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        FrameBindings() {
+            if (GpuGraphProbe* probe = active_graph_probe(); probe != nullptr) {
+                ++probe->live_frames;
+                probe->prepass_depth = nullptr;
+                probe->scene_depth = nullptr;
+                probe->depth_bindings = 0;
+                probe->normal_bindings = 0;
+            }
+        }
+        ~FrameBindings() {
+            if (GpuGraphProbe* probe = active_graph_probe(); probe != nullptr) {
+                --probe->live_frames;
+            }
+        }
+        FrameBindings(const FrameBindings&) = delete;
+        FrameBindings& operator=(const FrameBindings&) = delete;
+        FrameBindings(FrameBindings&&) = delete;
+        FrameBindings& operator=(FrameBindings&&) = delete;
+#endif
+        detail::FrameGraph graph;
+        Result<void> status;
+        WGPUCommandEncoder encoder = nullptr;
+        WGPUComputePassEncoder active_compute_pass = nullptr;
+        std::vector<detail::GraphResource> mesh_inputs;
+        detail::GraphResource hzb_current = kNoResource;
+        detail::GraphResource cluster_args = kNoResource;
+        detail::GraphResource lighting = kNoResource;
+        detail::GraphResource fog = kNoResource;
+        std::vector<GpuTexture> bound;
+        std::vector<std::pair<detail::GraphResource, GpuTexture*>> target_links;
+
+        WGPUComputePassEncoder ensure_compute_pass() {
+            if (active_compute_pass == nullptr) {
+                active_compute_pass = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
+            }
+            return active_compute_pass;
+        }
+
+        void end_compute_pass() {
+            if (active_compute_pass != nullptr) {
+                wgpuComputePassEncoderEnd(active_compute_pass);
+                wgpuComputePassEncoderRelease(active_compute_pass);
+                active_compute_pass = nullptr;
+            }
+        }
+
+        [[nodiscard]] std::vector<detail::GraphResource>
+        mesh_reads(bool with_lighting, detail::GraphResource depth = kNoResource) const {
+            auto reads = mesh_inputs;
+            if (with_lighting && lighting != kNoResource) {
+                reads.push_back(lighting);
+            }
+            if (depth != kNoResource) {
+                reads.push_back(depth);
+            }
+            return reads;
+        }
+
+        [[nodiscard]] std::vector<detail::GraphResource>
+        sky_reads(detail::GraphResource color, detail::GraphResource depth) const {
+            std::vector<detail::GraphResource> reads{color, depth};
+            if (fog != kNoResource) {
+                reads.push_back(fog);
+            }
+            return reads;
+        }
+
+        detail::GraphResource import(std::string_view name, const GpuTexture& texture) {
+            const detail::GraphResource r = graph.import(name);
+            bound.resize(static_cast<std::size_t>(r) + 1U);
+            bound[r] = texture;
+            return r;
+        }
+
+        detail::GraphResource transient(std::string_view name, detail::GraphShape shape,
+                                        GpuTexture* target = nullptr) {
+            const detail::GraphResource r = graph.transient(name, shape);
+            bound.resize(static_cast<std::size_t>(r) + 1U);
+            if (target != nullptr) {
+                target_links.emplace_back(r, target);
+            }
+            return r;
+        }
+
+        [[nodiscard]] const GpuTexture& tex(detail::GraphResource r) const {
+            static const GpuTexture kEmpty{};
+            return r < bound.size() ? bound[r] : kEmpty;
+        }
+
+        [[nodiscard]] WGPUTextureView view(detail::GraphResource r) const { return tex(r).view; }
     };
 
     using MeshBindings = std::array<std::pair<WGPUTextureView, WGPUSampler>, kMeshTextures + 5>;
@@ -6385,10 +6540,12 @@ private:
     }
 
     CubeTexture make_cube(std::uint32_t size, std::uint32_t levels,
-                          WGPUTextureFormat format = kRadianceFormat, std::uint32_t cubes = 0) {
+                          WGPUTextureFormat format = kRadianceFormat, std::uint32_t cubes = 0,
+                          bool copy_dst = false) {
         const std::uint32_t layers = kCubeFaces * std::max(cubes, 1U);
         WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
-        info.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+        info.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding |
+                     (copy_dst ? WGPUTextureUsage_CopyDst : WGPUTextureUsage_None);
         info.size = {.width = size, .height = size, .depthOrArrayLayers = layers};
         info.format = format;
         info.mipLevelCount = levels;
@@ -6494,7 +6651,6 @@ private:
         }
         const RadianceKey key = radiance_key(scene);
         radiance_draws_ = !radiance_.key || !(*radiance_.key == key);
-        radiance_.key = key;
     }
 
     void prepare_cube_sampler() {
@@ -6583,7 +6739,7 @@ private:
                 forget_texture_groups(probe_raw_.view);
                 pending_cubes_.push_back(std::exchange(probe_raw_, {}));
             }
-            probe_raw_ = make_cube(size, probe_levels(size), kHdrFormat);
+            probe_raw_ = make_cube(size, probe_levels(size), kHdrFormat, 0, true);
             probe_raw_size_ = size;
         }
         start_frame(captured, nullptr, size, size, true);
@@ -6731,6 +6887,7 @@ private:
             }
         }
         wgpuBindGroupRelease(source);
+        radiance_.key = radiance_key(scene);
     }
 
     WGPURenderPipeline shadow_pipeline(CullMode cull) {
@@ -7131,25 +7288,6 @@ private:
         return pipeline;
     }
 
-    void make_depth_target(std::uint32_t width, std::uint32_t height) {
-        if (depth_.texture != nullptr && depth_width_ == width && depth_height_ == height) {
-            return;
-        }
-        if (depth_.texture != nullptr) {
-            pending_textures_.push_back(std::exchange(depth_, {}));
-        }
-        WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
-        info.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
-        info.size = {.width = width, .height = height, .depthOrArrayLayers = 1};
-        info.format = kDepthFormat;
-        WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
-        depth_ = {.texture = texture,
-                  .view = wgpuTextureCreateView(texture, nullptr),
-                  .filter = Filter::Nearest};
-        depth_width_ = width;
-        depth_height_ = height;
-    }
-
     WGPUBindGroup mesh_texture_group(const MeshBindings& bindings) {
         TextureBindings key{};
         std::ranges::copy(bindings, key.begin());
@@ -7173,20 +7311,19 @@ private:
         return group;
     }
 
-    MeshUniforms add_mesh_uniforms(const Fsr2Frames* fsr2, const std::array<float, 2>& jitter) {
+    MeshUniforms add_mesh_uniforms(const Fsr2Frames* fsr2, const TaaHistory* taa,
+                                   const std::array<float, 2>& jitter) {
         MeshUniforms at;
         sdfgi_work_.reset();
         if (mesh_draws_.empty()) {
             return at;
         }
         const Scene3D& scene = *frame_.scene;
-        const TaaHistory* taa = uses_taa(scene) ? find_taa_history(frame_.target) : nullptr;
         const Mat4 view_projection = multiply(scene.projection, scene.camera);
         MeshCameraUniforms camera = mesh_camera_uniforms(scene);
         if (taa != nullptr) {
-            camera =
-                taa_camera_uniforms(scene, taa_jitter(taa->frames, scene_width_, scene_height_),
-                                    taa->primed ? taa->view_projection : view_projection);
+            camera = taa_camera_uniforms(scene, jitter,
+                                         taa->primed ? taa->view_projection : view_projection);
         } else if (fsr2 != nullptr) {
             camera = taa_camera_uniforms(
                 scene, jitter, fsr2->clock.frames == 0 ? view_projection : fsr2->view_projection);
@@ -7511,63 +7648,295 @@ private:
         return grows;
     }
 
-    void encode_meshes(WGPUCommandEncoder encoder, const MeshUniforms& at,
-                       std::optional<std::uint32_t> sky, bool ssao, bool ssr,
-                       const std::optional<std::array<std::uint32_t, 2>>& subsurface,
-                       bool effects) {
-        const auto runs = [&](EffectCallback point) {
-            return effects && detail::has_effect_step(*frame_.scene, point);
-        };
-        const bool pre_opaque = runs(EffectCallback::PreOpaque);
-        const bool between = runs(EffectCallback::PostOpaque) || runs(EffectCallback::PostSky) ||
-                             runs(EffectCallback::PreTransparent);
-        const bool post_transparent = runs(EffectCallback::PostTransparent);
-        WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        color.view = world_view(*frame_.scene);
-        color.loadOp = WGPULoadOp_Clear;
-        color.storeOp = WGPUStoreOp_Store;
-        color.clearValue = world_clear(*frame_.scene);
-        WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view = depth_.view;
-        depth.depthLoadOp = WGPULoadOp_Clear;
-        depth.depthStoreOp = frame_.scene->method == RenderMethod::ForwardPlus &&
-                                     (uses_dof(frame_.scene->post) || uses_fsr2(*frame_.scene) ||
-                                      uses_motion_blur(*frame_.scene))
-                                 ? WGPUStoreOp_Store
-                                 : WGPUStoreOp_Discard;
-        if (post_transparent) {
-            depth.depthStoreOp = WGPUStoreOp_Store;
-        }
-        const WGPUStoreOp depth_store = depth.depthStoreOp;
-        const bool blending = at.mesh_blend.has_value();
-        const bool need_hzb_split = at.hzb != nullptr && at.hzb_active && !hzb_committed_;
-        const bool split = subsurface.has_value() || between || blending || need_hzb_split;
-        if (split || pre_opaque) {
-            depth.depthStoreOp = WGPUStoreOp_Store;
-        }
-        depth.depthClearValue = 0.0F;
-        WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-        descriptor.colorAttachmentCount = 1;
-        descriptor.colorAttachments = &color;
-        descriptor.depthStencilAttachment = &depth;
-        const bool clustered =
-            !mesh_draws_.empty() && frame_.scene->method == RenderMethod::ForwardPlus;
-        if (need_hzb_split && at.any_hzb_pass2) {
-            WGPURenderPassEncoder pass1 = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-            if (clustered) {
-                wgpuRenderPassEncoderSetBindGroup(pass1, 0, cluster_group_, 0, nullptr);
+    void add_hzb_retest(FrameBindings& fb, const MeshUniforms& at, HzbHistory& history,
+                        detail::GraphResource depth_res) {
+        fb.graph.add_pass({.name = "hzb_retest",
+                           .kind = detail::GraphPassKind::Compute,
+                           .reads = {depth_res, fb.cluster_args},
+                           .writes = {fb.hzb_current, fb.cluster_args}},
+                          [this, &fb, &at, &history, depth_res](const detail::GraphContext&) {
+                              fb.end_compute_pass();
+                              encode_hzb(fb.encoder, at, history, fb.view(depth_res));
+                              encode_cluster_cull_pass2(fb.encoder, at, history);
+                          });
+    }
+
+    void add_hzb_commit(FrameBindings& fb, const MeshUniforms& at, HzbHistory& history,
+                        detail::GraphResource depth_res) {
+        const Mat4 drawn_vp = at.drawn_view_projection;
+        const std::uint64_t origin_revision = frame_.scene->hzb_origin_revision;
+        fb.graph.add_pass({.name = "hzb_commit",
+                           .kind = detail::GraphPassKind::Compute,
+                           .reads = {depth_res},
+                           .writes = {fb.hzb_current}},
+                          [this, &fb, &at, &history, depth_res, drawn_vp,
+                           origin_revision](const detail::GraphContext&) {
+                              fb.end_compute_pass();
+                              encode_hzb(fb.encoder, at, history, fb.view(depth_res));
+                              if (hzb_pipeline_ != nullptr && fb.view(depth_res) != nullptr &&
+                                  history.buffers.at(1 - history.last).buffer != nullptr) {
+                                  history.last = 1 - history.last;
+                                  history.prev_jittered_vp = drawn_vp;
+                                  history.origin_revision = origin_revision;
+                                  history.primed = true;
+                              }
+                          });
+    }
+
+    void add_mesh_inputs(FrameBindings& fb, const Scene3D& scene, const MeshUniforms& at,
+                         const RadianceOffsets& radiance_offsets, const ShadowPlan* plan) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        if (!cluster_jobs_.empty()) {
+            std::vector<GraphResource> reads{fb.import("cluster_geometry", {})};
+            if (at.hzb != nullptr && at.hzb_active) {
+                fb.hzb_current = fb.import("hzb_current", {});
+                if (at.hzb->primed) {
+                    reads.push_back(fb.import("hzb_previous", {}));
+                }
             }
-            encode_mesh_draws(pass1, at, MeshDraws::Opaque, ssao, ssr);
-            wgpuRenderPassEncoderEnd(pass1);
-            wgpuRenderPassEncoderRelease(pass1);
-            encode_hzb(encoder, at, *at.hzb, depth_.view);
-            encode_cluster_cull_pass2(encoder, at, *at.hzb);
+            fb.cluster_args = fb.import("cluster_args", {});
+            fb.mesh_inputs.push_back(fb.cluster_args);
+            fb.graph.add_pass({.name = "cluster_cull",
+                               .kind = cluster_cull_pipeline_ != nullptr ? GraphPassKind::Compute
+                                                                         : GraphPassKind::Copy,
+                               .reads = std::move(reads),
+                               .writes = {fb.cluster_args, fb.import("cluster_feedback", {})}},
+                              [this, &fb, &at](const detail::GraphContext&) {
+                                  fb.end_compute_pass();
+                                  encode_cluster_cull(fb.encoder, at);
+                              });
         }
-        const auto draw_sky_pass = [&](WGPURenderPassEncoder to) {
-            if (!sky) {
+        if (!mesh_draws_.empty()) {
+            fb.mesh_inputs.push_back(fb.import("mesh_draws", {}));
+        }
+        if (plan != nullptr && !plan->passes.empty()) {
+            std::vector<GraphResource> atlases;
+            if (plan->directional_size != 0) {
+                atlases.push_back(fb.import("directional_shadows", shadow_atlases_[0].gpu));
+            }
+            if (plan->positional_size != 0) {
+                atlases.push_back(fb.import("positional_shadows", shadow_atlases_[1].gpu));
+            }
+            fb.graph.add_pass(
+                {.name = "shadows",
+                 .kind = GraphPassKind::Render,
+                 .reads = fb.mesh_inputs,
+                 .writes = atlases},
+                [this, &fb, &at](const detail::GraphContext&) { encode_shadows(fb.encoder, at); });
+            fb.mesh_inputs.insert(fb.mesh_inputs.end(), atlases.begin(), atlases.end());
+        }
+        if (radiance_used(scene) || radiance_draws_) {
+            const GraphResource filtered =
+                fb.import("radiance", {.texture = radiance_.filtered.texture,
+                                       .view = radiance_.filtered.view,
+                                       .filter = Filter::Linear});
+            if (radiance_draws_) {
+                const GraphResource raw =
+                    fb.import("radiance_raw", {.texture = radiance_.raw.texture,
+                                               .view = radiance_.raw.view,
+                                               .filter = Filter::Linear});
+                const GraphResource source = fb.import("radiance_source", {});
+                fb.graph.add_pass(
+                    {.name = "radiance",
+                     .kind = GraphPassKind::Render,
+                     .reads = {source, raw, filtered},
+                     .writes = {raw, filtered}},
+                    [this, &fb, &scene, radiance_offsets](const detail::GraphContext&) {
+                        encode_radiance(fb.encoder, scene, radiance_offsets);
+                    });
+            }
+            fb.mesh_inputs.push_back(filtered);
+        }
+        if (at.fog_frames != nullptr) {
+            const GraphResource history = fb.import("fog_history", {});
+            auto reads = fb.mesh_inputs;
+            reads.push_back(history);
+            fb.graph.add_pass({.name = "volumetric_fog",
+                               .kind = GraphPassKind::Compute,
+                               .reads = std::move(reads),
+                               .writes = {history}},
+                              [this, &fb, &at](const detail::GraphContext&) {
+                                  fb.end_compute_pass();
+                                  encode_volumetric_fog(fb.encoder, at);
+                              });
+            fb.fog = history;
+            fb.mesh_inputs.push_back(history);
+        }
+    }
+
+    Result<void>
+    build_mesh_passes(FrameBindings* fb, const Scene3D& scene, const MeshUniforms& at,
+                      const RadianceOffsets& radiance_offsets, const ShadowPlan* plan,
+                      Fsr2Frames* fsr2, TaaHistory* taa, const std::array<float, 2>& jitter,
+                      detail::GraphResource scene_world_res,
+                      detail::GraphResource upscale_world_res, detail::GraphResource depth_res,
+                      detail::GraphResource screen_res, detail::GraphResource& out_motion_res) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        const bool forward = scene.method == RenderMethod::ForwardPlus;
+        const bool clustered = plan != nullptr && forward;
+        const bool sky = sky_draws(scene);
+        const bool ssao = plan != nullptr && uses_ssao(scene);
+        const bool ssr = plan != nullptr && uses_ssr(scene);
+        const bool effects = !scene.capture && detail::uses_effects(scene);
+        const bool effect_normals =
+            effects && plan != nullptr && detail::effects_need_normals(scene);
+        const bool sdfgi = plan != nullptr && sdfgi_work_.has_value();
+        GenerationFrames* generation = plan != nullptr ? generation_frames_drawn() : nullptr;
+        MotionBlurFrames* blur = plan != nullptr ? motion_blur_frames_drawn() : nullptr;
+        const bool motion = plan != nullptr && (taa != nullptr || fsr2 != nullptr ||
+                                                generation != nullptr || blur != nullptr);
+        const bool has_prepass = ssao || ssr || motion || sdfgi || effect_normals;
+
+        std::optional<std::uint32_t> sky_uniforms_at;
+        if (sky) {
+            SkyUniforms uniforms = sky_uniforms(scene, scene_width_, scene_height_, jitter);
+            uniforms.orientation = transposed(uniforms.orientation);
+            sky_uniforms_at = uniforms_.add(uniforms);
+        }
+        std::optional<std::array<std::uint32_t, 2>> subsurface_at;
+        if (clustered && uses_subsurface(scene)) {
+            for (std::size_t i = 0; i < mesh_batches_.size(); ++i) {
+                if (mesh_batches_[i].subsurface_pipeline != nullptr &&
+                    (mesh_draws_[i].layers & scene.camera_layer_mask) != 0 &&
+                    mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly) {
+                    subsurface_at = std::array<std::uint32_t, 2>{
+                        uniforms_.add(
+                            subsurface_uniforms(scene, scene_width_, scene_height_, false)),
+                        uniforms_.add(
+                            subsurface_uniforms(scene, scene_width_, scene_height_, true))};
+                    break;
+                }
+            }
+        }
+        const bool subsurface = subsurface_at.has_value();
+        const bool blending = plan != nullptr && at.mesh_blend.has_value();
+
+        add_mesh_inputs(*fb, scene, at, radiance_offsets, plan);
+
+        const PostSize render_size{.width = scene_width_, .height = scene_height_};
+        GraphResource prepass_depth_res = kNoResource;
+        GraphResource prepass_normals_res = kNoResource;
+        GraphResource motion_res = kNoResource;
+        GraphResource fsr_velocity_res = kNoResource;
+        if (fsr2 != nullptr) {
+            fsr_velocity_res =
+                fb->transient("fsr_velocity", color_shape(kVelocityFormat, render_size,
+                                                          wgpu_format_bytes(kVelocityFormat)));
+        }
+        if (has_prepass) {
+            prepass_normals_res =
+                fb->transient("prepass_normals", color_shape(kNormalFormat, render_size, 4),
+                              &active_targets_.prepass_normals);
+            prepass_depth_res =
+                fb->transient("prepass_depth", depth_shape(kDepthFormat, render_size),
+                              &active_targets_.prepass_depth);
+            std::vector<GraphResource> prepass_writes{prepass_normals_res, prepass_depth_res};
+            if (motion) {
+                if (taa != nullptr) {
+                    motion_res = fb->import("taa_velocity", taa->velocity.at(1 - taa->last));
+                } else if (fsr2 != nullptr) {
+                    motion_res = fsr_velocity_res;
+                } else if (generation != nullptr) {
+                    motion_res = fb->import("gen_velocity", generation->velocity);
+                } else {
+                    motion_res = fb->import("blur_velocity", blur->velocity);
+                }
+                prepass_writes.push_back(motion_res);
+                if (uses_motion_blur(scene)) {
+                    out_motion_res = motion_res;
+                }
+            }
+            const bool is_fsr2_motion = motion && taa == nullptr && fsr2 != nullptr;
+            const auto draw_prepass = [this, fb, &at, prepass_normals_res, prepass_depth_res,
+                                       motion_res, motion,
+                                       is_fsr2_motion](const detail::GraphContext&) {
+                encode_prepass(fb->encoder, at, fb->view(prepass_normals_res),
+                               fb->view(prepass_depth_res), motion ? fb->view(motion_res) : nullptr,
+                               is_fsr2_motion);
+            };
+            fb->graph.add_pass({.name = "prepass",
+                                .kind = GraphPassKind::Render,
+                                .reads = fb->mesh_inputs,
+                                .writes = prepass_writes},
+                               draw_prepass);
+            if (fb->hzb_current != kNoResource) {
+                if (at.any_hzb_pass2) {
+                    add_hzb_retest(*fb, at, *at.hzb, prepass_depth_res);
+                    fb->graph.add_pass({.name = "prepass_replay",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = fb->mesh_inputs,
+                                        .writes = std::move(prepass_writes)},
+                                       draw_prepass);
+                }
+                add_hzb_commit(*fb, at, *at.hzb, prepass_depth_res);
+            }
+            if (generation != nullptr) {
+                const Mat4 view_projection = multiply(scene.projection, scene.camera);
+                Mat4 previous = view_projection;
+                if (taa != nullptr) {
+                    previous = taa->primed ? taa->view_projection : view_projection;
+                } else if (fsr2 != nullptr) {
+                    previous = fsr2->clock.frames == 0 ? view_projection : fsr2->view_projection;
+                } else {
+                    previous = generation->primed ? generation->view_projection : view_projection;
+                }
+                generation->camera = frame_generation_camera(scene.projection);
+                const auto generation_plan = frame_generation_prepare_plan(
+                    generation->layout, reprojection(view_projection, previous), generation->camera,
+                    false);
+                const auto generation_uniforms_at = add_generation_uniforms(generation_plan);
+                const GraphResource generated = fb->import("generation_history", {});
+                fb->graph.add_pass({.name = "generation_prepare",
+                                    .kind = GraphPassKind::Compute,
+                                    .reads = {prepass_depth_res, motion_res, generated},
+                                    .writes = {generated}},
+                                   [this, fb, generation, generation_plan, generation_uniforms_at,
+                                    prepass_depth_res, motion_res](const detail::GraphContext&) {
+                                       fb->end_compute_pass();
+                                       encode_generation(fb->encoder, *generation, generation_plan,
+                                                         generation_uniforms_at,
+                                                         fb->view(prepass_depth_res),
+                                                         fb->view(motion_res));
+                                       generation->prepared_now = true;
+                                   });
+            }
+            if (ssao) {
+                add_ssao_passes(fb, scene, prepass_depth_res, prepass_normals_res, screen_res);
+            }
+            if (sdfgi) {
+                fb->graph.add_pass({.name = "sdfgi",
+                                    .kind = GraphPassKind::Compute,
+                                    .reads = {prepass_depth_res, prepass_normals_res},
+                                    .writes = {screen_res}},
+                                   [this, fb, prepass_depth_res,
+                                    prepass_normals_res](const detail::GraphContext&) {
+                                       fb->end_compute_pass();
+                                       if (sdfgi_work_) {
+                                           encode_sdfgi(fb->encoder, *sdfgi_work_,
+                                                        fb->view(prepass_depth_res),
+                                                        fb->view(prepass_normals_res));
+                                       }
+                                   });
+            }
+        } else if (fsr2 != nullptr) {
+            fb->graph.add_pass({.name = "fsr_clear_velocity",
+                                .kind = GraphPassKind::Render,
+                                .reads = {},
+                                .writes = {fsr_velocity_res}},
+                               [fb, fsr_velocity_res](const detail::GraphContext&) {
+                                   clear_texture(fb->encoder, fb->view(fsr_velocity_res),
+                                                 kInvalidMotion);
+                               });
+        }
+
+        const bool has_normals = has_prepass && !mesh_draws_.empty() && effect_normals;
+        const auto draw_sky_pass = [this, &scene, &at, sky_uniforms_at](WGPURenderPassEncoder to) {
+            if (!sky_uniforms_at) {
                 return;
             }
-            const auto [view, sampler] = binding(sky_texture(frame_.scene->sky), true);
+            const auto [view, sampler] = binding(sky_texture(scene.sky), true);
             std::array<WGPUBindGroupEntry, 2> entries{};
             entries[0] = WGPU_BIND_GROUP_ENTRY_INIT;
             entries[0].binding = 0;
@@ -7576,157 +7945,436 @@ private:
             entries[1].binding = kSamplerBinding;
             entries[1].sampler = sampler;
             WGPUBindGroup texture = bind_group(sprite_textures_layout_, entries);
-            wgpuRenderPassEncoderSetPipeline(
-                to, sky_pipeline_for(world_format(*frame_.scene, frame_format_)));
+            wgpuRenderPassEncoderSetPipeline(to,
+                                             sky_pipeline_for(world_format(scene, frame_format_)));
             wgpuRenderPassEncoderSetBindGroup(to, 2, texture, 0, nullptr);
-            wgpuRenderPassEncoderSetBindGroup(to, 3, sky_uniforms_group_, 1, &*sky);
+            wgpuRenderPassEncoderSetBindGroup(to, 3, sky_uniforms_group_, 1, &*sky_uniforms_at);
             wgpuRenderPassEncoderDraw(to, 3, 1, 0, 0);
             wgpuBindGroupRelease(texture);
             if (at.fog_frames != nullptr) {
                 const std::array froxels{buffer_entry(0, at.fog_frames->fog)};
                 WGPUBindGroup storage = bind_group(fog_sky_storage_layout_, froxels);
                 wgpuRenderPassEncoderSetPipeline(
-                    to, fog_sky_pipeline_for(world_format(*frame_.scene, frame_format_)));
+                    to, fog_sky_pipeline_for(world_format(scene, frame_format_)));
                 wgpuRenderPassEncoderSetBindGroup(to, 0, storage, 0, nullptr);
                 wgpuRenderPassEncoderSetBindGroup(to, 3, fog_sky_uniforms_group_, 1, &at.fog_sky);
                 wgpuRenderPassEncoderDraw(to, 3, 1, 0, 0);
                 wgpuBindGroupRelease(storage);
             }
         };
-        const bool forward_sky =
-            sky.has_value() && (frame_.scene->method == RenderMethod::ForwardPlus || effects);
-        WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-        if (!forward_sky) {
-            draw_sky_pass(pass);
-        }
-        if (pre_opaque) {
-            wgpuRenderPassEncoderEnd(pass);
-            wgpuRenderPassEncoderRelease(pass);
-            encode_effects(encoder, EffectCallback::PreOpaque, &at, ssao, ssr);
-            color.loadOp = WGPULoadOp_Load;
-            depth.depthLoadOp = WGPULoadOp_Load;
-            depth.depthStoreOp = split ? WGPUStoreOp_Store : depth_store;
-            pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-        }
-        if (clustered) {
-            wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
-        }
-        if (!split) {
-            if (forward_sky) {
-                encode_mesh_draws(pass, at, MeshDraws::Opaque, ssao, ssr);
-                draw_sky_pass(pass);
-                if (clustered) {
-                    wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
-                }
-                encode_mesh_draws(pass, at, MeshDraws::Blended, ssao, ssr);
-            } else {
-                encode_mesh_draws(pass, at, MeshDraws::All, ssao, ssr);
+        const WGPUStoreOp base_depth_store =
+            forward && (uses_dof(scene.post) || fsr2 != nullptr || uses_motion_blur(scene))
+                ? WGPUStoreOp_Store
+                : WGPUStoreOp_Discard;
+        const auto add_color_passes = [&](bool with_effects, bool is_ssr_prime) {
+            const bool effect = with_effects && effects;
+            const bool need_hzb_split = !has_prepass && fb->hzb_current != kNoResource;
+            const bool forward_sky = (forward || effect) && sky_uniforms_at.has_value();
+            const WGPUStoreOp depth_store = (subsurface || effect || blending || need_hzb_split)
+                                                ? WGPUStoreOp_Store
+                                                : base_depth_store;
+            if (ssao || ssr || sdfgi) {
+                fb->lighting = screen_res;
             }
-            wgpuRenderPassEncoderEnd(pass);
-            wgpuRenderPassEncoderRelease(pass);
-            if (post_transparent) {
-                encode_effects(encoder, EffectCallback::PostTransparent, &at, ssao, ssr);
-            }
-            return;
-        }
-        encode_mesh_draws(pass, at, MeshDraws::Opaque, ssao, ssr);
-        wgpuRenderPassEncoderEnd(pass);
-        wgpuRenderPassEncoderRelease(pass);
-        depth.depthLoadOp = WGPULoadOp_Load;
-        depth.depthStoreOp = WGPUStoreOp_Store;
-        if (need_hzb_split) {
-            encode_hzb(encoder, at, *at.hzb, depth_.view);
-            at.hzb->last = 1 - at.hzb->last;
-            at.hzb->prev_jittered_vp = at.drawn_view_projection;
-            at.hzb->origin_revision = frame_.scene->hzb_origin_revision;
-            at.hzb->primed = true;
-            hzb_committed_ = true;
-        }
-        if (subsurface) {
-            encode_subsurface(encoder, *subsurface, [&](WGPUTextureView view) {
-                WGPURenderPassColorAttachment light = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-                light.view = view;
-                light.loadOp = WGPULoadOp_Clear;
-                light.storeOp = WGPUStoreOp_Store;
-                light.clearValue = {0.0, 0.0, 0.0, 0.0};
-                WGPURenderPassDescriptor lit = descriptor;
-                lit.colorAttachments = &light;
-                WGPURenderPassEncoder draw = wgpuCommandEncoderBeginRenderPass(encoder, &lit);
-                if (clustered) {
-                    wgpuRenderPassEncoderSetBindGroup(draw, 0, cluster_group_, 0, nullptr);
+            const auto color_reads = [&](bool load_world, bool load_depth) {
+                auto reads = fb->mesh_reads(true);
+                if (load_world) {
+                    reads.push_back(scene_world_res);
                 }
-                encode_mesh_draws(draw, at, MeshDraws::Subsurface, ssao, ssr);
-                wgpuRenderPassEncoderEnd(draw);
-                wgpuRenderPassEncoderRelease(draw);
-            });
-        }
-        if (blending) {
-            encode_mesh_blend(encoder, *at.mesh_blend, [&](WGPUTextureView view) {
-                WGPURenderPassColorAttachment target = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-                target.view = view;
-                target.loadOp = WGPULoadOp_Clear;
-                target.storeOp = WGPUStoreOp_Store;
-                target.clearValue = {0.0, 0.0, 0.0, 0.0};
-                WGPURenderPassDescriptor drawn = descriptor;
-                drawn.colorAttachments = &target;
-                WGPURenderPassEncoder draw = wgpuCommandEncoderBeginRenderPass(encoder, &drawn);
-                encode_mesh_draws(draw, at, MeshDraws::MeshBlend, ssao, ssr);
-                wgpuRenderPassEncoderEnd(draw);
-                wgpuRenderPassEncoderRelease(draw);
-            });
-        }
-        if (runs(EffectCallback::PostOpaque)) {
-            encode_effects(encoder, EffectCallback::PostOpaque, &at, ssao, ssr);
-        }
-        color.loadOp = WGPULoadOp_Load;
-        descriptor.colorAttachments = &color;
-        const bool post_sky_effects =
-            runs(EffectCallback::PostSky) || runs(EffectCallback::PreTransparent);
-        if (forward_sky) {
-            if (post_sky_effects) {
-                depth.depthStoreOp = WGPUStoreOp_Store;
-                pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-                draw_sky_pass(pass);
-                wgpuRenderPassEncoderEnd(pass);
-                wgpuRenderPassEncoderRelease(pass);
-                for (const EffectCallback point :
-                     {EffectCallback::PostSky, EffectCallback::PreTransparent}) {
-                    if (runs(point)) {
-                        encode_effects(encoder, point, &at, ssao, ssr);
+                if (load_depth) {
+                    reads.push_back(depth_res);
+                }
+                return reads;
+            };
+            const auto make_desc = [](WGPURenderPassColorAttachment& color,
+                                      WGPURenderPassDepthStencilAttachment& depth,
+                                      WGPUTextureView color_view, WGPUTextureView depth_view,
+                                      WGPULoadOp color_load, WGPUColor clear_val,
+                                      WGPULoadOp depth_load, WGPUStoreOp d_store) {
+                color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+                color.view = color_view;
+                color.loadOp = color_load;
+                color.storeOp = WGPUStoreOp_Store;
+                color.clearValue = clear_val;
+                depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                depth.view = depth_view;
+                depth.depthLoadOp = depth_load;
+                depth.depthStoreOp = d_store;
+                depth.depthClearValue = 0.0F;
+                WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+                descriptor.colorAttachmentCount = 1;
+                descriptor.colorAttachments = &color;
+                descriptor.depthStencilAttachment = &depth;
+                return descriptor;
+            };
+            if (plan == nullptr) {
+                fb->graph.add_pass(
+                    {.name = is_ssr_prime ? "ssr_prime_clear" : "color_clear",
+                     .kind = GraphPassKind::Render,
+                     .reads = {},
+                     .writes = {scene_world_res, depth_res}},
+                    [this, fb, &scene, scene_world_res, depth_res, depth_store, forward_sky, effect,
+                     draw_sky_pass, make_desc](const detail::GraphContext&) {
+                        WGPURenderPassColorAttachment color{};
+                        WGPURenderPassDepthStencilAttachment depth{};
+                        const WGPURenderPassDescriptor descriptor = make_desc(
+                            color, depth, fb->view(scene_world_res), fb->view(depth_res),
+                            WGPULoadOp_Clear, world_clear(scene), WGPULoadOp_Clear, depth_store);
+                        WGPURenderPassEncoder pass =
+                            wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                        if (!forward_sky || !effect) {
+                            draw_sky_pass(pass);
+                        }
+                        wgpuRenderPassEncoderEnd(pass);
+                        wgpuRenderPassEncoderRelease(pass);
+                    });
+                if (effect) {
+                    add_effect_passes(fb, scene, EffectCallback::PreOpaque, &at, ssao, ssr,
+                                      scene_world_res, depth_res, prepass_normals_res, has_normals);
+                    add_effect_passes(fb, scene, EffectCallback::PostOpaque, &at, ssao, ssr,
+                                      scene_world_res, depth_res, prepass_normals_res, has_normals);
+                    if (forward_sky) {
+                        fb->graph.add_pass(
+                            {.name = "sky",
+                             .kind = GraphPassKind::Render,
+                             .reads = fb->sky_reads(scene_world_res, depth_res),
+                             .writes = {scene_world_res, depth_res}},
+                            [this, fb, &scene, scene_world_res, depth_res, draw_sky_pass,
+                             make_desc](const detail::GraphContext&) {
+                                WGPURenderPassColorAttachment color{};
+                                WGPURenderPassDepthStencilAttachment depth{};
+                                const WGPURenderPassDescriptor descriptor = make_desc(
+                                    color, depth, fb->view(scene_world_res), fb->view(depth_res),
+                                    WGPULoadOp_Load, world_clear(scene), WGPULoadOp_Load,
+                                    WGPUStoreOp_Store);
+                                WGPURenderPassEncoder pass =
+                                    wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                                draw_sky_pass(pass);
+                                wgpuRenderPassEncoderEnd(pass);
+                                wgpuRenderPassEncoderRelease(pass);
+                            });
+                    }
+                    for (const EffectCallback point :
+                         {EffectCallback::PostSky, EffectCallback::PreTransparent,
+                          EffectCallback::PostTransparent}) {
+                        add_effect_passes(fb, scene, point, &at, ssao, ssr, scene_world_res,
+                                          depth_res, prepass_normals_res, has_normals);
                     }
                 }
-                depth.depthStoreOp = depth_store;
-                pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-                if (clustered) {
-                    wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
-                }
+                return;
+            }
+            if (!subsurface && !effect && !blending && !need_hzb_split) {
+                fb->graph.add_pass(
+                    {.name = is_ssr_prime ? "ssr_prime_color" : "color",
+                     .kind = GraphPassKind::Render,
+                     .reads = color_reads(false, false),
+                     .writes = {scene_world_res, depth_res}},
+                    [this, fb, &scene, &at, scene_world_res, depth_res, depth_store, forward_sky,
+                     clustered, draw_sky_pass, make_desc, is_ssr_prime, ssao,
+                     ssr](const detail::GraphContext&) {
+                        WGPURenderPassColorAttachment color{};
+                        WGPURenderPassDepthStencilAttachment depth{};
+                        const WGPURenderPassDescriptor descriptor = make_desc(
+                            color, depth, fb->view(scene_world_res), fb->view(depth_res),
+                            WGPULoadOp_Clear, world_clear(scene), WGPULoadOp_Clear, depth_store);
+                        WGPURenderPassEncoder pass =
+                            wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                        if (!forward_sky) {
+                            draw_sky_pass(pass);
+                        }
+                        if (clustered) {
+                            wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+                        }
+                        const bool use_ssr = !is_ssr_prime && ssr;
+                        if (forward_sky) {
+                            encode_mesh_draws(pass, at, MeshDraws::Opaque, ssao, use_ssr);
+                            draw_sky_pass(pass);
+                            if (clustered) {
+                                wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0,
+                                                                  nullptr);
+                            }
+                            encode_mesh_draws(pass, at, MeshDraws::Blended, ssao, use_ssr);
+                        } else {
+                            encode_mesh_draws(pass, at, MeshDraws::All, ssao, use_ssr);
+                        }
+                        wgpuRenderPassEncoderEnd(pass);
+                        wgpuRenderPassEncoderRelease(pass);
+                    });
+                return;
+            }
+            if (need_hzb_split && at.any_hzb_pass2) {
+                fb->graph.add_pass(
+                    {.name = "hzb_opaque",
+                     .kind = GraphPassKind::Render,
+                     .reads = color_reads(false, false),
+                     .writes = {scene_world_res, depth_res}},
+                    [this, fb, &scene, &at, scene_world_res, depth_res, clustered, make_desc, ssao,
+                     ssr, is_ssr_prime](const detail::GraphContext&) {
+                        WGPURenderPassColorAttachment color{};
+                        WGPURenderPassDepthStencilAttachment depth{};
+                        const WGPURenderPassDescriptor descriptor =
+                            make_desc(color, depth, fb->view(scene_world_res), fb->view(depth_res),
+                                      WGPULoadOp_Clear, world_clear(scene), WGPULoadOp_Clear,
+                                      WGPUStoreOp_Store);
+                        color.storeOp = WGPUStoreOp_Discard;
+                        WGPURenderPassEncoder pass =
+                            wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                        if (clustered) {
+                            wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+                        }
+                        encode_mesh_draws(pass, at, MeshDraws::Opaque, ssao, !is_ssr_prime && ssr);
+                        wgpuRenderPassEncoderEnd(pass);
+                        wgpuRenderPassEncoderRelease(pass);
+                    });
+                add_hzb_retest(*fb, at, *at.hzb, depth_res);
+            }
+            const bool pre_opaque_fx =
+                effect && detail::has_effect_step(scene, EffectCallback::PreOpaque);
+            if (pre_opaque_fx) {
+                fb->graph.add_pass(
+                    {.name = "color_clear",
+                     .kind = GraphPassKind::Render,
+                     .reads = {},
+                     .writes = {scene_world_res, depth_res}},
+                    [this, fb, &scene, scene_world_res, depth_res, forward_sky, draw_sky_pass,
+                     make_desc](const detail::GraphContext&) {
+                        WGPURenderPassColorAttachment color{};
+                        WGPURenderPassDepthStencilAttachment depth{};
+                        const WGPURenderPassDescriptor descriptor =
+                            make_desc(color, depth, fb->view(scene_world_res), fb->view(depth_res),
+                                      WGPULoadOp_Clear, world_clear(scene), WGPULoadOp_Clear,
+                                      WGPUStoreOp_Store);
+                        WGPURenderPassEncoder pass =
+                            wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                        if (!forward_sky) {
+                            draw_sky_pass(pass);
+                        }
+                        wgpuRenderPassEncoderEnd(pass);
+                        wgpuRenderPassEncoderRelease(pass);
+                    });
+                add_effect_passes(fb, scene, EffectCallback::PreOpaque, &at, ssao, ssr,
+                                  scene_world_res, depth_res, prepass_normals_res, has_normals);
+            }
+            fb->graph.add_pass(
+                {.name = is_ssr_prime ? "ssr_prime_opaque" : "color_opaque",
+                 .kind = GraphPassKind::Render,
+                 .reads = color_reads(pre_opaque_fx, pre_opaque_fx),
+                 .writes = {scene_world_res, depth_res}},
+                [this, fb, &scene, &at, scene_world_res, depth_res, pre_opaque_fx, forward_sky,
+                 clustered, draw_sky_pass, make_desc, is_ssr_prime, ssao,
+                 ssr](const detail::GraphContext&) {
+                    WGPURenderPassColorAttachment color{};
+                    WGPURenderPassDepthStencilAttachment depth{};
+                    const WGPURenderPassDescriptor descriptor = make_desc(
+                        color, depth, fb->view(scene_world_res), fb->view(depth_res),
+                        pre_opaque_fx ? WGPULoadOp_Load : WGPULoadOp_Clear, world_clear(scene),
+                        pre_opaque_fx ? WGPULoadOp_Load : WGPULoadOp_Clear, WGPUStoreOp_Store);
+                    WGPURenderPassEncoder pass =
+                        wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                    if (!pre_opaque_fx && !forward_sky) {
+                        draw_sky_pass(pass);
+                    }
+                    if (clustered) {
+                        wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+                    }
+                    encode_mesh_draws(pass, at, MeshDraws::Opaque, ssao, !is_ssr_prime && ssr);
+                    wgpuRenderPassEncoderEnd(pass);
+                    wgpuRenderPassEncoderRelease(pass);
+                });
+            if (need_hzb_split) {
+                add_hzb_commit(*fb, at, *at.hzb, depth_res);
+            }
+            if (subsurface) {
+                add_subsurface_passes(
+                    fb, *subsurface_at, scene_world_res, depth_res,
+                    [this, fb, &at, depth_res, clustered, ssao, ssr, is_ssr_prime,
+                     make_desc](WGPUTextureView light_view) {
+                        WGPURenderPassColorAttachment light{};
+                        WGPURenderPassDepthStencilAttachment kept{};
+                        const WGPURenderPassDescriptor lit = make_desc(
+                            light, kept, light_view, fb->view(depth_res), WGPULoadOp_Clear,
+                            {0.0, 0.0, 0.0, 0.0}, WGPULoadOp_Load, WGPUStoreOp_Store);
+                        WGPURenderPassEncoder draw =
+                            wgpuCommandEncoderBeginRenderPass(fb->encoder, &lit);
+                        if (clustered) {
+                            wgpuRenderPassEncoderSetBindGroup(draw, 0, cluster_group_, 0, nullptr);
+                        }
+                        encode_mesh_draws(draw, at, MeshDraws::Subsurface, ssao,
+                                          !is_ssr_prime && ssr);
+                        wgpuRenderPassEncoderEnd(draw);
+                        wgpuRenderPassEncoderRelease(draw);
+                    });
+            }
+            if (blending) {
+                add_mesh_blend_passes(
+                    fb, scene, *at.mesh_blend, scene_world_res, depth_res,
+                    [this, fb, &at, depth_res, ssao, ssr, is_ssr_prime,
+                     make_desc](WGPUTextureView slot_view) {
+                        WGPURenderPassColorAttachment target{};
+                        WGPURenderPassDepthStencilAttachment kept{};
+                        const WGPURenderPassDescriptor drawn = make_desc(
+                            target, kept, slot_view, fb->view(depth_res), WGPULoadOp_Clear,
+                            {0.0, 0.0, 0.0, 0.0}, WGPULoadOp_Load, WGPUStoreOp_Store);
+                        WGPURenderPassEncoder draw =
+                            wgpuCommandEncoderBeginRenderPass(fb->encoder, &drawn);
+                        encode_mesh_draws(draw, at, MeshDraws::MeshBlend, ssao,
+                                          !is_ssr_prime && ssr);
+                        wgpuRenderPassEncoderEnd(draw);
+                        wgpuRenderPassEncoderRelease(draw);
+                    });
+            }
+            if (effect) {
+                add_effect_passes(fb, scene, EffectCallback::PostOpaque, &at, ssao, ssr,
+                                  scene_world_res, depth_res, prepass_normals_res, has_normals);
+            }
+            const bool post_sky_effects =
+                effect && (detail::has_effect_step(scene, EffectCallback::PostSky) ||
+                           detail::has_effect_step(scene, EffectCallback::PreTransparent));
+            const WGPUStoreOp blended_depth_store = effect ? WGPUStoreOp_Store : base_depth_store;
+            if (forward_sky && post_sky_effects) {
+                fb->graph.add_pass(
+                    {.name = "sky",
+                     .kind = GraphPassKind::Render,
+                     .reads = fb->sky_reads(scene_world_res, depth_res),
+                     .writes = {scene_world_res, depth_res}},
+                    [this, fb, &scene, scene_world_res, depth_res, draw_sky_pass,
+                     make_desc](const detail::GraphContext&) {
+                        WGPURenderPassColorAttachment color{};
+                        WGPURenderPassDepthStencilAttachment sky_depth{};
+                        const WGPURenderPassDescriptor descriptor =
+                            make_desc(color, sky_depth, fb->view(scene_world_res),
+                                      fb->view(depth_res), WGPULoadOp_Load, world_clear(scene),
+                                      WGPULoadOp_Load, WGPUStoreOp_Store);
+                        WGPURenderPassEncoder pass =
+                            wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                        draw_sky_pass(pass);
+                        wgpuRenderPassEncoderEnd(pass);
+                        wgpuRenderPassEncoderRelease(pass);
+                    });
+                add_effect_passes(fb, scene, EffectCallback::PostSky, &at, ssao, ssr,
+                                  scene_world_res, depth_res, prepass_normals_res, has_normals);
+                add_effect_passes(fb, scene, EffectCallback::PreTransparent, &at, ssao, ssr,
+                                  scene_world_res, depth_res, prepass_normals_res, has_normals);
+                fb->graph.add_pass(
+                    {.name = "color_blended",
+                     .kind = GraphPassKind::Render,
+                     .reads = color_reads(true, true),
+                     .writes = {scene_world_res, depth_res}},
+                    [this, fb, &scene, &at, scene_world_res, depth_res, blended_depth_store,
+                     clustered, make_desc, ssao, ssr, is_ssr_prime](const detail::GraphContext&) {
+                        WGPURenderPassColorAttachment color{};
+                        WGPURenderPassDepthStencilAttachment kept{};
+                        const WGPURenderPassDescriptor descriptor =
+                            make_desc(color, kept, fb->view(scene_world_res), fb->view(depth_res),
+                                      WGPULoadOp_Load, world_clear(scene), WGPULoadOp_Load,
+                                      blended_depth_store);
+                        WGPURenderPassEncoder pass =
+                            wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                        if (clustered) {
+                            wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+                        }
+                        encode_mesh_draws(pass, at, MeshDraws::Blended, ssao, !is_ssr_prime && ssr);
+                        wgpuRenderPassEncoderEnd(pass);
+                        wgpuRenderPassEncoderRelease(pass);
+                    });
             } else {
-                depth.depthStoreOp = depth_store;
-                pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-                draw_sky_pass(pass);
-                if (clustered) {
-                    wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+                if (effect) {
+                    add_effect_passes(fb, scene, EffectCallback::PostSky, &at, ssao, ssr,
+                                      scene_world_res, depth_res, prepass_normals_res, has_normals);
+                    add_effect_passes(fb, scene, EffectCallback::PreTransparent, &at, ssao, ssr,
+                                      scene_world_res, depth_res, prepass_normals_res, has_normals);
                 }
+                fb->graph.add_pass(
+                    {.name = "color_blended",
+                     .kind = GraphPassKind::Render,
+                     .reads = color_reads(true, true),
+                     .writes = {scene_world_res, depth_res}},
+                    [this, fb, &scene, &at, scene_world_res, depth_res, blended_depth_store,
+                     forward_sky, clustered, draw_sky_pass, make_desc, ssao, ssr,
+                     is_ssr_prime](const detail::GraphContext&) {
+                        WGPURenderPassColorAttachment color{};
+                        WGPURenderPassDepthStencilAttachment kept{};
+                        const WGPURenderPassDescriptor descriptor =
+                            make_desc(color, kept, fb->view(scene_world_res), fb->view(depth_res),
+                                      WGPULoadOp_Load, world_clear(scene), WGPULoadOp_Load,
+                                      blended_depth_store);
+                        WGPURenderPassEncoder pass =
+                            wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                        if (forward_sky) {
+                            draw_sky_pass(pass);
+                        }
+                        if (clustered) {
+                            wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+                        }
+                        encode_mesh_draws(pass, at, MeshDraws::Blended, ssao, !is_ssr_prime && ssr);
+                        wgpuRenderPassEncoderEnd(pass);
+                        wgpuRenderPassEncoderRelease(pass);
+                    });
             }
-        } else {
-            for (const EffectCallback point :
-                 {EffectCallback::PostSky, EffectCallback::PreTransparent}) {
-                if (runs(point)) {
-                    encode_effects(encoder, point, &at, ssao, ssr);
-                }
+            if (effect) {
+                add_effect_passes(fb, scene, EffectCallback::PostTransparent, &at, ssao, ssr,
+                                  scene_world_res, depth_res, prepass_normals_res, has_normals);
             }
-            depth.depthStoreOp = depth_store;
-            pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-            if (clustered) {
-                wgpuRenderPassEncoderSetBindGroup(pass, 0, cluster_group_, 0, nullptr);
+        };
+
+        if (!ssr) {
+            add_color_passes(true, false);
+            if (taa != nullptr) {
+                add_taa_passes(fb, *taa, multiply(scene.projection, scene.camera), scene_world_res,
+                               prepass_depth_res, motion_res);
             }
+            if (fsr2 != nullptr) {
+                add_fsr2_passes(fb, scene, *fsr2, jitter, scene_world_res, depth_res,
+                                fsr_velocity_res, upscale_world_res);
+            }
+            return {};
         }
-        encode_mesh_draws(pass, at, MeshDraws::Blended, ssao, ssr);
-        wgpuRenderPassEncoderEnd(pass);
-        wgpuRenderPassEncoderRelease(pass);
-        if (post_transparent) {
-            encode_effects(encoder, EffectCallback::PostTransparent, &at, ssao, ssr);
+
+        SsrHistory& history = ssr_history(frame_.target);
+        const SsrCamera seen = ssr_camera(scene);
+        const GraphResource ssr_history_res = fb->import("ssr_history", history.texture);
+        const std::uint32_t last_frame_at = uniforms_.add(gpu_ssr_uniforms(ssr_uniforms(
+            scene.ssr, ssr_last_frame_step(), seen, seen, scene_width_, scene_height_)));
+        if (!history.primed) {
+            add_color_passes(false, true);
+            const SsrStep prime_step = ssr_last_frame_step();
+            fb->graph.add_pass({.name = "ssr_prime_keep",
+                                .kind = GraphPassKind::Render,
+                                .reads = {scene_world_res},
+                                .writes = {ssr_history_res}},
+                               [this, fb, prime_step, last_frame_at, &history, seen,
+                                scene_world_res](const detail::GraphContext&) {
+                                   encode_ssr_step(fb->encoder, prime_step, last_frame_at, history,
+                                                   {}, fb->view(scene_world_res));
+                                   history.camera = seen;
+                                   history.primed = true;
+                               });
         }
+        const SsrCamera prev_camera = history.primed ? history.camera : seen;
+        add_ssr_passes(fb, scene, seen, history, prev_camera, prepass_depth_res,
+                       prepass_normals_res, screen_res, ssr_history_res, scene_world_res);
+        add_color_passes(true, false);
+        if (taa != nullptr) {
+            add_taa_passes(fb, *taa, multiply(scene.projection, scene.camera), scene_world_res,
+                           prepass_depth_res, motion_res);
+        }
+        if (fsr2 != nullptr) {
+            add_fsr2_passes(fb, scene, *fsr2, jitter, scene_world_res, depth_res, fsr_velocity_res,
+                            upscale_world_res);
+        }
+        const SsrStep keep_step = ssr_last_frame_step();
+        fb->graph.add_pass({.name = "ssr_keep_last_frame",
+                            .kind = GraphPassKind::Render,
+                            .reads = {scene_world_res},
+                            .writes = {ssr_history_res}},
+                           [this, fb, keep_step, last_frame_at, &history, seen,
+                            scene_world_res](const detail::GraphContext&) {
+                               encode_ssr_step(fb->encoder, keep_step, last_frame_at, history, {},
+                                               fb->view(scene_world_res));
+                               history.camera = seen;
+                               history.primed = true;
+                           });
+        return {};
     }
 
     struct EffectPipelineKey {
@@ -7749,26 +8397,26 @@ private:
     };
 
     struct EffectsFrame {
-        detail::FrameGraph graph;
-        detail::CompiledGraph compiled;
-        std::vector<EffectCallback> pass_callbacks;
+        std::vector<detail::GraphResource> texture_resources;
         std::vector<std::array<std::uint32_t, 2>> texture_sizes;
         std::vector<WGPUTextureFormat> texture_formats;
         std::vector<GpuTexture> transient_handles;
         std::vector<bool> transient_written;
+        std::vector<bool> planned_written;
+        std::vector<bool> transient_storage;
         std::vector<std::int32_t> texture_slots;
+        std::vector<std::int32_t> screen_copy_resources;
         std::vector<std::int32_t> screen_copy_slots;
+        std::vector<std::array<std::int32_t, kMaxCompositorOutputs>> staging_resources;
         std::vector<std::array<std::int32_t, kMaxCompositorOutputs>> staging_slots;
         std::vector<CompositorHistoryEntry*> history_entries;
         WGPUCommandEncoder active_encoder = nullptr;
-        WGPUComputePassEncoder active_compute_pass = nullptr;
         const Scene3D* active_scene = nullptr;
         const MeshUniforms* active_mesh_uniforms = nullptr;
         bool active_ssao = false;
         bool active_ssr = false;
         EffectCallback active_point = EffectCallback::PreOpaque;
         bool active_normals = false;
-        bool prepared = false;
     };
 
     bool is_compositor_compute(ShaderId shader) const {
@@ -7815,10 +8463,20 @@ private:
         compositor_histories_.erase(it);
     }
 
-    CompositorHistoryEntry& prepare_compositor_history_entry(CompositorHistory& history,
-                                                             const CompositorTextureDesc& desc,
-                                                             std::uint32_t width,
-                                                             std::uint32_t height) {
+    static Error missing_effect_binding(std::string_view name) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "missing compositor binding for " + std::string(name));
+    }
+
+    Result<CompositorHistoryEntry*>
+    prepare_compositor_history_entry(CompositorHistory& history, const CompositorTextureDesc& desc,
+                                     std::uint32_t width, std::uint32_t height) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (GpuGraphProbe* probe = active_graph_probe();
+            probe != nullptr && probe->reject(GpuGraphProbe::Failure::History)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected compositor history");
+        }
+#endif
         auto it = history.entries.find(desc.name);
         if (it == history.entries.end()) {
             it = history.entries.try_emplace(desc.name).first;
@@ -7826,9 +8484,7 @@ private:
         CompositorHistoryEntry* found = &it->second;
         if (found->width != width || found->height != height || found->format != desc.format ||
             found->textures[0].texture == nullptr || found->textures[1].texture == nullptr) {
-            for (GpuTexture& texture : found->textures) {
-                release_pass_texture(texture);
-            }
+            std::array<GpuTexture, 2> created{};
             WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
             info.usage =
                 WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
@@ -7837,26 +8493,47 @@ private:
                                                                  : WGPUTextureUsage_None);
             info.size = {.width = width, .height = height, .depthOrArrayLayers = 1};
             info.format = compositor_gpu_format(desc.format);
-            for (GpuTexture& slice : found->textures) {
+            for (GpuTexture& slice : created) {
                 WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
+                WGPUTextureView view =
+                    texture != nullptr ? wgpuTextureCreateView(texture, nullptr) : nullptr;
+                if (texture == nullptr || view == nullptr) {
+                    if (view != nullptr) {
+                        wgpuTextureViewRelease(view);
+                    }
+                    if (texture != nullptr) {
+                        wgpuTextureDestroy(texture);
+                        wgpuTextureRelease(texture);
+                    }
+                    for (const GpuTexture& made : created) {
+                        destroy_gpu_texture(made);
+                    }
+                    return make_error(ErrorCode::PlatformFailure,
+                                      "creating a " + std::to_string(width) + "x" +
+                                          std::to_string(height) +
+                                          " compositor history texture failed");
+                }
                 slice =
                     GpuTexture{.texture = texture,
-                               .view = wgpuTextureCreateView(texture, nullptr),
+                               .view = view,
                                .filter = desc.filter == CompositorFilter::Nearest ? Filter::Nearest
                                                                                   : Filter::Linear};
             }
+            for (GpuTexture& texture : found->textures) {
+                release_pass_texture(texture);
+            }
+            found->textures = created;
             found->width = width;
             found->height = height;
             found->format = desc.format;
             found->front = 0;
             found->needs_clear = true;
         }
-        return *found;
+        return found;
     }
 
     struct EffectScreenInfo {
-        WGPUTexture texture = nullptr;
-        WGPUTextureView view = nullptr;
+        GpuTexture target;
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         WGPUTextureFormat format = kHdrFormat;
@@ -7864,56 +8541,40 @@ private:
 
     EffectScreenInfo effect_screen_for(const Scene3D& scene, EffectCallback point) const {
         if (point == EffectCallback::PostTonemap) {
-            return {.texture = forward_targets_.ldr.texture,
-                    .view = forward_targets_.ldr.view,
+            return {.target = active_targets_.ldr,
                     .width = frame_width_,
                     .height = frame_height_,
                     .format = frame_format_};
         }
         if (point == EffectCallback::PostUpscale) {
-            return {.texture = scene.method == RenderMethod::ForwardPlus
-                                   ? forward_targets_.world.texture
-                                   : post_targets_.world.texture,
-                    .view = scene.method == RenderMethod::ForwardPlus ? forward_targets_.world.view
-                                                                      : post_targets_.world.view,
+            return {.target = scene.method == RenderMethod::ForwardPlus
+                                  ? active_targets_.world
+                                  : active_targets_.post_world,
                     .width = frame_width_,
                     .height = frame_height_,
                     .format = world_format(scene, frame_format_)};
         }
-        return {.texture = scene.method == RenderMethod::ForwardPlus
-                               ? (uses_fsr2(scene) ? fsr2_textures_.color.texture
-                                                   : forward_targets_.world.texture)
-                               : post_targets_.world.texture,
-                .view = world_view(scene),
+        return {.target = world_texture(scene),
                 .width = scene_width_,
                 .height = scene_height_,
                 .format = world_format(scene, frame_format_)};
     }
 
-    void prepare_effects_frame(WGPUCommandEncoder encoder, const Scene3D& scene) {
-        using detail::GraphPassKind;
-        using detail::GraphResource;
+    Result<void> prepare_effects_resources(const Scene3D& scene, FrameBindings& fb) {
         auto fx = std::make_unique<EffectsFrame>();
         const std::size_t tex_count = scene.effect_textures.size();
+        fx->texture_resources.assign(tex_count, kNoResource);
         fx->texture_sizes.resize(tex_count);
         fx->texture_formats.resize(tex_count);
         fx->texture_slots.assign(tex_count, -1);
+        fx->screen_copy_resources.assign(scene.effects.size(), -1);
         fx->screen_copy_slots.assign(scene.effects.size(), -1);
+        fx->staging_resources.assign(scene.effects.size(), {-1, -1, -1, -1});
         fx->staging_slots.assign(scene.effects.size(), {-1, -1, -1, -1});
         fx->history_entries.assign(tex_count, nullptr);
-
-        const GraphResource scene_screen = fx->graph.import("effect scene");
-        const GraphResource upscale_screen = fx->graph.import("effect upscale");
-        const GraphResource tonemap_screen = fx->graph.import("effect tonemap");
-        const auto screen_resource_for = [&](EffectCallback point) {
-            if (point == EffectCallback::PostTonemap) {
-                return tonemap_screen;
-            }
-            if (point == EffectCallback::PostUpscale) {
-                return upscale_screen;
-            }
-            return scene_screen;
-        };
+        fx->transient_written.assign(tex_count, false);
+        fx->planned_written.assign(tex_count, false);
+        fx->transient_storage.assign(tex_count, false);
 
         const bool any_history = std::ranges::any_of(
             scene.effect_textures, [](const CompositorTextureDesc& desc) { return desc.history; });
@@ -7936,7 +8597,6 @@ private:
             forget_compositor_history(frame_.target);
         }
 
-        std::vector<bool> transient_storage(tex_count, false);
         for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
             if (step.kind == detail::EffectStep::Kind::MeshPass) {
                 continue;
@@ -7951,13 +8611,12 @@ private:
                     const auto tex_idx = static_cast<std::size_t>(out_target);
                     const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
                     if (!desc.history && desc.format == CompositorTextureFormat::Rgba16f) {
-                        transient_storage[tex_idx] = true;
+                        fx->transient_storage[tex_idx] = true;
                     }
                 }
             }
         }
 
-        std::vector<GraphResource> tex_resources(tex_count);
         for (std::size_t i = 0; i < tex_count; ++i) {
             const CompositorTextureDesc& desc = scene.effect_textures[i];
             const std::array<std::uint32_t, 2> size = detail::compositor_texture_size(
@@ -7966,32 +8625,57 @@ private:
             fx->texture_sizes[i] = size;
             fx->texture_formats[i] = gpu_format;
             if (desc.history) {
-                tex_resources[i] = fx->graph.import(desc.name);
-                CompositorHistoryEntry& entry =
+                Result<CompositorHistoryEntry*> entry =
                     prepare_compositor_history_entry(*history, desc, size[0], size[1]);
-                fx->history_entries[i] = &entry;
-                if (entry.needs_clear) {
-                    for (const GpuTexture& slice : entry.textures) {
-                        clear_texture(encoder, slice.view, 0.0);
-                    }
-                    entry.needs_clear = false;
+                if (!entry) {
+                    return entry.error();
                 }
+                fx->history_entries[i] = entry.value();
+                fx->texture_resources[i] = fb.import(desc.name, entry.value()->textures[0]);
             } else {
-                const detail::GraphShape shape =
-                    color_shape(gpu_format, {.width = size[0], .height = size[1]},
-                                detail::compositor_format_bytes(desc.format), transient_storage[i]);
-                tex_resources[i] = fx->graph.transient(desc.name, shape);
+                const detail::GraphShape shape = color_shape(
+                    gpu_format, {.width = size[0], .height = size[1]},
+                    detail::compositor_format_bytes(desc.format), fx->transient_storage[i]);
+                fx->texture_resources[i] = fb.transient(desc.name, shape);
             }
         }
+        effects_frame_ = std::move(fx);
+        return {};
+    }
 
-        std::vector<std::int32_t> screen_copy_resources(scene.effects.size(), -1);
-        std::vector<std::array<std::int32_t, kMaxCompositorOutputs>> staging_resources(
-            scene.effects.size(), {-1, -1, -1, -1});
-        std::vector<bool> planned_written(tex_count, false);
+    void add_effect_passes(FrameBindings* fb, const Scene3D& scene, EffectCallback point,
+                           const MeshUniforms* mesh_uniforms, bool ssao, bool ssr,
+                           detail::GraphResource screen_res, detail::GraphResource depth_res,
+                           detail::GraphResource prepass_normals_res, bool has_prepass_normals) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        if (!effects_frame_) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const EffectScreenInfo screen = [&]() -> EffectScreenInfo {
+            if (point == EffectCallback::PostTonemap) {
+                return {.target = {},
+                        .width = frame_width_,
+                        .height = frame_height_,
+                        .format = frame_format_};
+            }
+            if (point == EffectCallback::PostUpscale) {
+                return {.target = {},
+                        .width = frame_width_,
+                        .height = frame_height_,
+                        .format = world_format(scene, frame_format_)};
+            }
+            return {.target = {},
+                    .width = scene_width_,
+                    .height = scene_height_,
+                    .format = world_format(scene, frame_format_)};
+        }();
+        const bool has_depth = detail::effect_point_has_depth(point);
         for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
-            const EffectCallback point = step.callback;
-            const EffectScreenInfo screen = effect_screen_for(scene, point);
-            const GraphResource screen_res = screen_resource_for(point);
+            if (step.callback != point) {
+                continue;
+            }
             if (step.kind == detail::EffectStep::Kind::MeshPass) {
                 const std::size_t idx = step.index;
                 const MeshPass3D& mesh_pass = scene.mesh_passes[idx];
@@ -7999,6 +8683,18 @@ private:
                 pass.name = "mesh_pass_" + std::to_string(idx);
                 pass.kind = GraphPassKind::Render;
                 pass.side_effects = mesh_pass.depth_write;
+                const bool full_size =
+                    mesh_pass.output == kCompositorOutputScreen ||
+                    fx.texture_sizes.at(static_cast<std::size_t>(mesh_pass.output)) ==
+                        std::array{scene_width_, scene_height_};
+                pass.reads = fb->mesh_reads(full_size);
+                if (has_depth && (mesh_pass.depth_test || mesh_pass.depth_write) &&
+                    depth_res != kNoResource) {
+                    pass.reads.push_back(depth_res);
+                    if (mesh_pass.depth_write) {
+                        pass.writes.push_back(depth_res);
+                    }
+                }
                 if (mesh_pass.output == kCompositorOutputScreen) {
                     if (!mesh_pass.clear_output) {
                         pass.reads.push_back(screen_res);
@@ -8007,21 +8703,27 @@ private:
                 } else {
                     const auto tex_idx = static_cast<std::size_t>(mesh_pass.output);
                     const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
-                    const GraphResource res = tex_resources.at(tex_idx);
-                    if (!desc.history && !mesh_pass.clear_output && planned_written[tex_idx]) {
+                    const GraphResource res = fx.texture_resources.at(tex_idx);
+                    if (!mesh_pass.clear_output && (desc.history || fx.planned_written[tex_idx])) {
                         pass.reads.push_back(res);
                     }
                     pass.writes.push_back(res);
-                    planned_written[tex_idx] = true;
+                    fx.planned_written[tex_idx] = true;
                 }
-                const std::uint32_t render_pass =
-                    fx->graph.add_pass(std::move(pass), [this, idx](const detail::GraphContext&) {
-                        run_mesh_pass(idx);
-                    });
-                if (fx->pass_callbacks.size() <= render_pass) {
-                    fx->pass_callbacks.resize(static_cast<std::size_t>(render_pass) + 1);
-                }
-                fx->pass_callbacks[render_pass] = point;
+                fb->graph.add_pass(std::move(pass), [this, fb, &scene, mesh_uniforms, ssao, ssr,
+                                                     point, idx](const detail::GraphContext&) {
+                    effects_frame_->active_encoder = fb->encoder;
+                    effects_frame_->active_scene = &scene;
+                    effects_frame_->active_mesh_uniforms = mesh_uniforms;
+                    effects_frame_->active_ssao = ssao;
+                    effects_frame_->active_ssr = ssr;
+                    effects_frame_->active_point = point;
+                    effects_frame_->active_normals = false;
+                    fb->status = run_mesh_pass(idx);
+                    effects_frame_->active_encoder = nullptr;
+                    effects_frame_->active_scene = nullptr;
+                    effects_frame_->active_mesh_uniforms = nullptr;
+                });
                 continue;
             }
             const std::size_t idx = step.index;
@@ -8037,31 +8739,42 @@ private:
             detail::GraphPassDesc pass;
             pass.name = "compositor_" + std::to_string(idx);
             pass.kind = compute ? GraphPassKind::Compute : GraphPassKind::Render;
+            if (has_depth && depth_res != kNoResource) {
+                pass.reads.push_back(depth_res);
+            }
+            const bool active_normals = has_depth && has_prepass_normals &&
+                                        effect.normal_roughness &&
+                                        prepass_normals_res != kNoResource;
+            if (active_normals) {
+                pass.reads.push_back(prepass_normals_res);
+            }
             if (writes_screen) {
-                const std::uint64_t texel_bytes = screen.format == kHdrFormat ? 8 : 4;
-                const detail::GraphShape shape = color_shape(
-                    screen.format, {.width = screen.width, .height = screen.height}, texel_bytes);
-                const GraphResource copy_res = fx->graph.transient("effect screen", shape);
-                screen_copy_resources[idx] = static_cast<std::int32_t>(copy_res);
-                const std::uint32_t copy_pass =
-                    fx->graph.add_pass({.name = "effect screen",
-                                        .kind = GraphPassKind::Copy,
-                                        .reads = {screen_res},
-                                        .writes = {copy_res}},
-                                       [this, idx, copy_res](const detail::GraphContext& ctx) {
-                                           run_effect_copy(idx, ctx.slot(copy_res));
-                                       });
-                if (fx->pass_callbacks.size() <= copy_pass) {
-                    fx->pass_callbacks.resize(static_cast<std::size_t>(copy_pass) + 1);
-                }
-                fx->pass_callbacks[copy_pass] = point;
+                const detail::GraphShape shape =
+                    color_shape(screen.format, {.width = screen.width, .height = screen.height},
+                                wgpu_format_bytes(screen.format));
+                const GraphResource copy_res = fb->transient("effect screen", shape);
+                fx.screen_copy_resources[idx] = static_cast<std::int32_t>(copy_res);
+                fb->graph.add_pass(
+                    {.name = "effect copy",
+                     .kind = GraphPassKind::Copy,
+                     .reads = {screen_res},
+                     .writes = {copy_res}},
+                    [this, fb, &scene, point, idx, copy_res](const detail::GraphContext& ctx) {
+                        effects_frame_->active_encoder = fb->encoder;
+                        effects_frame_->active_scene = &scene;
+                        effects_frame_->active_point = point;
+                        fb->status = run_effect_copy(idx, ctx.slot(copy_res));
+                        effects_frame_->active_encoder = nullptr;
+                        effects_frame_->active_scene = nullptr;
+                    });
                 pass.reads.push_back(copy_res);
             } else {
                 pass.reads.push_back(screen_res);
             }
             for (const std::int32_t named : effect.named_textures) {
                 if (named >= 0) {
-                    const GraphResource res = tex_resources.at(static_cast<std::size_t>(named));
+                    const GraphResource res =
+                        fx.texture_resources.at(static_cast<std::size_t>(named));
                     if (std::ranges::find(pass.reads, res) == pass.reads.end()) {
                         pass.reads.push_back(res);
                     }
@@ -8073,7 +8786,7 @@ private:
                 const GraphResource target_res =
                     out_target == kCompositorOutputScreen
                         ? screen_res
-                        : tex_resources.at(static_cast<std::size_t>(out_target));
+                        : fx.texture_resources.at(static_cast<std::size_t>(out_target));
                 const bool target_has_storage =
                     out_target == kCompositorOutputScreen
                         ? (point != EffectCallback::PostTonemap && screen.format == kHdrFormat)
@@ -8083,126 +8796,99 @@ private:
                     const std::uint32_t stage_w =
                         out_target == kCompositorOutputScreen
                             ? screen.width
-                            : fx->texture_sizes.at(static_cast<std::size_t>(out_target))[0];
+                            : fx.texture_sizes.at(static_cast<std::size_t>(out_target))[0];
                     const std::uint32_t stage_h =
                         out_target == kCompositorOutputScreen
                             ? screen.height
-                            : fx->texture_sizes.at(static_cast<std::size_t>(out_target))[1];
+                            : fx.texture_sizes.at(static_cast<std::size_t>(out_target))[1];
                     const detail::GraphShape stage_shape = color_shape(
                         kHdrFormat, {.width = stage_w, .height = stage_h}, 8, /*storage*/ true);
-                    const GraphResource stage_res =
-                        fx->graph.transient("compositor stage", stage_shape);
-                    staging_resources[idx].at(o) = static_cast<std::int32_t>(stage_res);
+                    const GraphResource stage_res = fb->transient("compositor stage", stage_shape);
+                    fx.staging_resources[idx].at(o) = static_cast<std::int32_t>(stage_res);
                     pass.writes.push_back(stage_res);
                     staged_copies.emplace_back(o, stage_res, target_res);
                 } else if (std::ranges::find(pass.writes, target_res) == pass.writes.end()) {
                     pass.writes.push_back(target_res);
                 }
                 if (out_target >= 0) {
-                    planned_written[static_cast<std::size_t>(out_target)] = true;
+                    fx.planned_written[static_cast<std::size_t>(out_target)] = true;
                 }
             }
-            const std::uint32_t render_pass =
-                fx->graph.add_pass(std::move(pass), [this, idx](const detail::GraphContext&) {
-                    run_effect_pass(idx);
-                });
-            if (fx->pass_callbacks.size() <= render_pass) {
-                fx->pass_callbacks.resize(static_cast<std::size_t>(render_pass) + 1);
-            }
-            fx->pass_callbacks[render_pass] = point;
+            fb->graph.add_pass(std::move(pass), [this, fb, &scene, point, idx,
+                                                 active_normals](const detail::GraphContext&) {
+                effects_frame_->active_encoder = fb->encoder;
+                effects_frame_->active_scene = &scene;
+                effects_frame_->active_point = point;
+                effects_frame_->active_normals = active_normals;
+                fb->status = run_effect_pass(idx, *fb);
+                effects_frame_->active_encoder = nullptr;
+                effects_frame_->active_scene = nullptr;
+            });
             for (const auto& [o, stage_res, target_res] : staged_copies) {
-                const std::uint32_t blit_pass =
-                    fx->graph.add_pass({.name = "compositor stage copy",
-                                        .kind = GraphPassKind::Render,
-                                        .reads = {stage_res},
-                                        .writes = {target_res}},
-                                       [this, idx, o, stage_res](const detail::GraphContext& ctx) {
-                                           run_effect_stage_copy(idx, o, ctx.slot(stage_res));
-                                       });
-                if (fx->pass_callbacks.size() <= blit_pass) {
-                    fx->pass_callbacks.resize(static_cast<std::size_t>(blit_pass) + 1);
-                }
-                fx->pass_callbacks[blit_pass] = point;
+                fb->graph.add_pass(
+                    {.name = "compositor stage copy",
+                     .kind = GraphPassKind::Render,
+                     .reads = {stage_res},
+                     .writes = {target_res}},
+                    [this, fb, &scene, point, idx, o, stage_res](const detail::GraphContext& ctx) {
+                        effects_frame_->active_encoder = fb->encoder;
+                        effects_frame_->active_scene = &scene;
+                        effects_frame_->active_point = point;
+                        fb->status = run_effect_stage_copy(idx, o, ctx.slot(stage_res));
+                        effects_frame_->active_encoder = nullptr;
+                        effects_frame_->active_scene = nullptr;
+                    });
             }
         }
+    }
 
-        Result<detail::CompiledGraph> compiled = fx->graph.compile();
-        if (!compiled) {
-            log::error("compiling the compositor effects frame graph failed",
-                       {{"error", compiled.error().message}});
-            effects_frame_ = std::move(fx);
+    void bind_effects_frame(const detail::FrameGraph& graph, const detail::CompiledGraph& compiled,
+                            const std::vector<GpuTexture>& handles, const Scene3D& scene) {
+        if (!effects_frame_) {
             return;
         }
-        Result<std::vector<GpuTexture>> handles = effects_pool_.acquire(
-            compiled.value(),
-            [this](const detail::GraphShape& shape) -> Result<GpuTexture> {
-                WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
-                const bool storage = (shape.key >> 56U) != 0U;
-                info.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
-                             WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
-                             (storage ? WGPUTextureUsage_StorageBinding : WGPUTextureUsage_None);
-                info.size = {.width = static_cast<std::uint32_t>((shape.key >> 24U) & 0xFFFFFFU),
-                             .height = static_cast<std::uint32_t>(shape.key & 0xFFFFFFU),
-                             .depthOrArrayLayers = 1};
-                info.format = static_cast<WGPUTextureFormat>((shape.key >> 48U) & 0xFFU);
-                WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
-                return GpuTexture{.texture = texture,
-                                  .view = wgpuTextureCreateView(texture, nullptr),
-                                  .filter = Filter::Linear};
-            },
-            [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
-        if (!handles) {
-            log::error("making textures for the compositor effects frame graph failed",
-                       {{"error", handles.error().message}});
-            effects_frame_ = std::move(fx);
-            return;
-        }
-        fx->compiled = std::move(compiled).value();
-        fx->transient_handles = std::move(handles).value();
-        fx->transient_written.assign(tex_count, false);
+        EffectsFrame& fx = *effects_frame_;
+        fx.transient_handles = handles;
+        const std::size_t tex_count = scene.effect_textures.size();
         for (std::size_t i = 0; i < tex_count; ++i) {
             if (!scene.effect_textures[i].history) {
-                const std::uint32_t slot = fx->compiled.slots[tex_resources[i]];
-                if (slot < fx->transient_handles.size()) {
-                    fx->texture_slots[i] = static_cast<std::int32_t>(slot);
+                const detail::GraphResource res = fx.texture_resources[i];
+                if (graph.is_transient(res) && compiled.slots[res] < handles.size()) {
+                    fx.texture_slots[i] = static_cast<std::int32_t>(compiled.slots[res]);
                 }
             }
         }
         for (std::size_t idx = 0; idx < scene.effects.size(); ++idx) {
-            if (screen_copy_resources[idx] >= 0) {
-                const std::uint32_t slot =
-                    fx->compiled.slots[static_cast<std::size_t>(screen_copy_resources[idx])];
-                if (slot < fx->transient_handles.size()) {
-                    fx->screen_copy_slots[idx] = static_cast<std::int32_t>(slot);
+            if (fx.screen_copy_resources[idx] >= 0) {
+                const auto res = static_cast<detail::GraphResource>(fx.screen_copy_resources[idx]);
+                if (graph.is_transient(res) && compiled.slots[res] < handles.size()) {
+                    fx.screen_copy_slots[idx] = static_cast<std::int32_t>(compiled.slots[res]);
                 }
             }
             for (std::uint32_t o = 0; o < kMaxCompositorOutputs; ++o) {
-                if (staging_resources[idx].at(o) >= 0) {
-                    const std::uint32_t slot =
-                        fx->compiled.slots[static_cast<std::size_t>(staging_resources[idx].at(o))];
-                    if (slot < fx->transient_handles.size()) {
-                        fx->staging_slots[idx].at(o) = static_cast<std::int32_t>(slot);
+                if (fx.staging_resources[idx].at(o) >= 0) {
+                    const auto res =
+                        static_cast<detail::GraphResource>(fx.staging_resources[idx].at(o));
+                    if (graph.is_transient(res) && compiled.slots[res] < handles.size()) {
+                        fx.staging_slots[idx].at(o) =
+                            static_cast<std::int32_t>(compiled.slots[res]);
                     }
                 }
             }
         }
-        graph_report_.add(fx->graph.report(fx->compiled));
-        graph_report_.allocated_bytes = transient_pool_.frame_bytes() + effects_pool_.frame_bytes();
-        fx->prepared = true;
-        effects_frame_ = std::move(fx);
     }
 
-    void run_mesh_pass(std::size_t pass_index) {
+    Result<void> run_mesh_pass(std::size_t pass_index) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
             effects_frame_->active_encoder == nullptr) {
-            return;
+            return missing_effect_binding("mesh pass");
         }
         EffectsFrame& fx = *effects_frame_;
         const Scene3D& scene = *fx.active_scene;
         const MeshPass3D& mesh_pass = scene.mesh_passes.at(pass_index);
         const EffectScreenInfo screen = effect_screen_for(scene, fx.active_point);
-        if (screen.view == nullptr) {
-            return;
+        if (screen.target.view == nullptr) {
+            return missing_effect_binding("mesh pass screen");
         }
         WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.storeOp = WGPUStoreOp_Store;
@@ -8210,7 +8896,7 @@ private:
         std::uint32_t target_h = screen.height;
         CompositorHistoryEntry* flip_entry = nullptr;
         if (mesh_pass.output == kCompositorOutputScreen) {
-            color.view = screen.view;
+            color.view = screen.target.view;
             color.loadOp = mesh_pass.clear_output ? WGPULoadOp_Clear : WGPULoadOp_Load;
             color.clearValue = {.r = mesh_pass.clear_color.r,
                                 .g = mesh_pass.clear_color.g,
@@ -8226,7 +8912,7 @@ private:
             if (desc.history) {
                 CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
                 if (entry == nullptr) {
-                    return;
+                    return missing_effect_binding("mesh pass history");
                 }
                 const auto back = static_cast<std::uint8_t>(1U - entry->front);
                 color.view = entry->textures.at(back).view;
@@ -8243,7 +8929,7 @@ private:
             } else {
                 const std::int32_t alloc = fx.texture_slots.at(tex_idx);
                 if (alloc < 0 || static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
-                    return;
+                    return missing_effect_binding(desc.name);
                 }
                 color.view = fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
                 if (!fx.transient_written[tex_idx]) {
@@ -8258,8 +8944,11 @@ private:
                                 .a = mesh_pass.clear_color.a};
         }
         const bool has_depth = mesh_pass.depth_test || mesh_pass.depth_write;
+        if (has_depth && active_targets_.depth.view == nullptr) {
+            return missing_effect_binding("mesh pass depth");
+        }
         WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view = depth_.view;
+        depth.view = active_targets_.depth.view;
         depth.depthLoadOp = WGPULoadOp_Load;
         depth.depthStoreOp = WGPUStoreOp_Store;
         depth.depthClearValue = 0.0F;
@@ -8374,38 +9063,40 @@ private:
         if (flip_entry != nullptr) {
             flip_entry->front = static_cast<std::uint8_t>(1U - flip_entry->front);
         }
+        return {};
     }
 
-    void run_effect_copy(std::size_t /*effect_index*/, std::uint32_t slot) {
+    Result<void> run_effect_copy(std::size_t /*effect_index*/, std::uint32_t slot) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
             effects_frame_->active_encoder == nullptr) {
-            return;
+            return missing_effect_binding("effect copy");
         }
         EffectsFrame& fx = *effects_frame_;
         const EffectScreenInfo screen = effect_screen_for(*fx.active_scene, fx.active_point);
-        if (screen.texture == nullptr || slot >= fx.transient_handles.size()) {
-            return;
+        if (screen.target.texture == nullptr || slot >= fx.transient_handles.size()) {
+            return missing_effect_binding("effect screen copy");
         }
         WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-        from.texture = screen.texture;
+        from.texture = screen.target.texture;
         WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
         to.texture = fx.transient_handles.at(slot).texture;
         const WGPUExtent3D extent{
             .width = screen.width, .height = screen.height, .depthOrArrayLayers = 1};
         wgpuCommandEncoderCopyTextureToTexture(fx.active_encoder, &from, &to, &extent);
+        return {};
     }
 
-    void run_effect_stage_copy(std::size_t effect_index, std::uint32_t output_index,
-                               std::uint32_t stage_slot) {
+    Result<void> run_effect_stage_copy(std::size_t effect_index, std::uint32_t output_index,
+                                       std::uint32_t stage_slot) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
             effects_frame_->active_encoder == nullptr) {
-            return;
+            return missing_effect_binding("stage copy");
         }
         EffectsFrame& fx = *effects_frame_;
         const Scene3D& scene = *fx.active_scene;
         const CompositorEffect3D& effect = scene.effects.at(effect_index);
         if (stage_slot >= fx.transient_handles.size()) {
-            return;
+            return missing_effect_binding("compute stage copy");
         }
         const EffectScreenInfo screen = effect_screen_for(scene, fx.active_point);
         const std::int32_t out_target = effect.outputs.at(output_index);
@@ -8413,7 +9104,7 @@ private:
         WGPUTextureFormat dest_format = kHdrFormat;
         CompositorHistoryEntry* flip_entry = nullptr;
         if (out_target == kCompositorOutputScreen) {
-            dest_view = screen.view;
+            dest_view = screen.target.view;
             dest_format = screen.format;
         } else {
             const auto tex_idx = static_cast<std::size_t>(out_target);
@@ -8421,14 +9112,14 @@ private:
             if (desc.history) {
                 CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
                 if (entry == nullptr) {
-                    return;
+                    return missing_effect_binding("stage copy history");
                 }
                 dest_view = entry->textures.at(static_cast<std::uint8_t>(1U - entry->front)).view;
                 flip_entry = entry;
             } else {
                 const std::int32_t alloc = fx.texture_slots.at(tex_idx);
                 if (alloc < 0 || static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
-                    return;
+                    return missing_effect_binding(desc.name);
                 }
                 dest_view = fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
                 fx.transient_written[tex_idx] = true;
@@ -8436,39 +9127,63 @@ private:
             dest_format = fx.texture_formats.at(tex_idx);
         }
         if (dest_view == nullptr) {
-            return;
+            return missing_effect_binding("stage copy target");
         }
-        encode_copy(fx.active_encoder, fx.transient_handles.at(stage_slot).view, dest_view,
-                    dest_format);
+        if (auto copied = encode_copy(fx.active_encoder, fx.transient_handles.at(stage_slot).view,
+                                      dest_view, dest_format);
+            !copied) {
+            return copied.error();
+        }
         if (flip_entry != nullptr) {
             flip_entry->front = static_cast<std::uint8_t>(1U - flip_entry->front);
         }
+        return {};
     }
 
-    void run_effect_pass(std::size_t effect_index) {
+    Result<void> run_effect_pass(std::size_t effect_index, FrameBindings& fb) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr ||
             effects_frame_->active_encoder == nullptr) {
-            return;
+            return missing_effect_binding("effect");
         }
         EffectsFrame& fx = *effects_frame_;
         const Scene3D& scene = *fx.active_scene;
         const CompositorEffect3D& effect = scene.effects.at(effect_index);
         const EffectScreenInfo screen = effect_screen_for(scene, fx.active_point);
-        if (screen.view == nullptr) {
-            return;
+        if (screen.target.view == nullptr) {
+            return missing_effect_binding("screen");
         }
+        const bool has_depth = detail::effect_point_has_depth(fx.active_point);
         const std::int32_t copy_slot = fx.screen_copy_slots.at(effect_index);
-        WGPUTextureView screen_input =
-            (copy_slot >= 0 && static_cast<std::size_t>(copy_slot) < fx.transient_handles.size())
-                ? fx.transient_handles.at(static_cast<std::size_t>(copy_slot)).view
-                : screen.view;
+        WGPUTextureView screen_input = screen.target.view;
+        if (fx.screen_copy_resources.at(effect_index) >= 0) {
+            if (copy_slot < 0 ||
+                static_cast<std::size_t>(copy_slot) >= fx.transient_handles.size()) {
+                return missing_effect_binding("screen input");
+            }
+            screen_input = fx.transient_handles.at(static_cast<std::size_t>(copy_slot)).view;
+        }
         WGPUSampler nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         WGPUSampler linear = sampler_for({.filter = Filter::Linear, .repeat = false});
         std::array<WGPUBindGroupEntry,
                    cpu_compositor::kFirstParamBinding + (2 * kCompositorTextures)>
             entries{};
         const std::array<WGPUTextureView, cpu_compositor::kFirstParamBinding> screens{
-            screen_input, depth_.view, fx.active_normals ? prepass_.normals.view : white_.view};
+            screen_input,
+            has_depth && active_targets_.depth.view != nullptr ? active_targets_.depth.view
+                                                               : white_.view,
+            fx.active_normals && active_targets_.prepass_normals.view != nullptr
+                ? active_targets_.prepass_normals.view
+                : white_.view};
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (GpuGraphProbe* probe = active_graph_probe(); probe != nullptr) {
+            if (screens[cpu_compositor::kDepthBinding] != white_.view) {
+                ++probe->depth_bindings;
+            }
+            if (screens[cpu_compositor::kNormalBinding] != white_.view) {
+                ++probe->normal_bindings;
+            }
+        }
+#endif
         for (std::uint32_t slot = 0; slot < cpu_compositor::kFirstParamBinding; ++slot) {
             entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
             entries.at(slot).binding = slot;
@@ -8484,15 +9199,17 @@ private:
                 const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
                 if (desc.history) {
                     CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
-                    if (entry != nullptr) {
-                        view = entry->textures.at(entry->front).view;
+                    if (entry == nullptr) {
+                        return missing_effect_binding(desc.name);
                     }
+                    view = entry->textures.at(entry->front).view;
                 } else {
                     const std::int32_t alloc = fx.texture_slots.at(tex_idx);
-                    if (alloc >= 0 &&
-                        static_cast<std::size_t>(alloc) < fx.transient_handles.size()) {
-                        view = fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
+                    if (alloc < 0 ||
+                        static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
+                        return missing_effect_binding(desc.name);
                     }
+                    view = fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
                 }
                 sampler = desc.filter == CompositorFilter::Nearest ? nearest : linear;
             } else {
@@ -8511,7 +9228,8 @@ private:
         const auto shader_it = game_shaders_.find(effect.shader);
         if (shader_it != game_shaders_.end() && shader_it->second.compositor_compute) {
             if (shader_it->second.compute_pipeline == nullptr) {
-                return;
+                return make_error(ErrorCode::PlatformFailure,
+                                  "the compositor compute pipeline is missing");
             }
             std::uint32_t target_w = screen.width;
             std::uint32_t target_h = screen.height;
@@ -8525,21 +9243,24 @@ private:
             for (std::uint32_t o = 0; o < effect.output_count; ++o) {
                 WGPUTextureView target_view = nullptr;
                 const std::int32_t stage_slot = fx.staging_slots.at(effect_index).at(o);
-                if (stage_slot >= 0 &&
-                    static_cast<std::size_t>(stage_slot) < fx.transient_handles.size()) {
+                if (fx.staging_resources.at(effect_index).at(o) >= 0) {
+                    if (stage_slot < 0 ||
+                        static_cast<std::size_t>(stage_slot) >= fx.transient_handles.size()) {
+                        return missing_effect_binding("compute stage");
+                    }
                     target_view =
                         fx.transient_handles.at(static_cast<std::size_t>(stage_slot)).view;
                 } else {
                     const std::int32_t out_target = effect.outputs.at(o);
                     if (out_target == kCompositorOutputScreen) {
-                        target_view = screen.view;
+                        target_view = screen.target.view;
                     } else {
                         const auto tex_idx = static_cast<std::size_t>(out_target);
                         const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
                         if (desc.history) {
                             CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
                             if (entry == nullptr) {
-                                return;
+                                return missing_effect_binding("compute history");
                             }
                             const auto back = static_cast<std::uint8_t>(1U - entry->front);
                             target_view = entry->textures.at(back).view;
@@ -8548,7 +9269,7 @@ private:
                             const std::int32_t alloc = fx.texture_slots.at(tex_idx);
                             if (alloc < 0 ||
                                 static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
-                                return;
+                                return missing_effect_binding("compute output");
                             }
                             target_view =
                                 fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
@@ -8565,10 +9286,7 @@ private:
                 compositor_compute_output_layouts_.at(
                     static_cast<std::size_t>(effect.output_count - 1U)),
                 std::span<const WGPUBindGroupEntry>(output_entries.data(), effect.output_count));
-            const bool owns_pass = fx.active_compute_pass == nullptr;
-            WGPUComputePassEncoder compute =
-                owns_pass ? wgpuCommandEncoderBeginComputePass(fx.active_encoder, nullptr)
-                          : fx.active_compute_pass;
+            WGPUComputePassEncoder compute = fb.ensure_compute_pass();
             wgpuComputePassEncoderSetPipeline(compute, shader_it->second.compute_pipeline);
             wgpuComputePassEncoderSetBindGroup(compute, 0, tex_group, 0, nullptr);
             wgpuComputePassEncoderSetBindGroup(compute, 1, out_group, 0, nullptr);
@@ -8576,16 +9294,12 @@ private:
                                                &effect_uniforms_at_.at(effect_index));
             wgpuComputePassEncoderDispatchWorkgroups(compute, (target_w + 7U) / 8U,
                                                      (target_h + 7U) / 8U, 1U);
-            if (owns_pass) {
-                wgpuComputePassEncoderEnd(compute);
-                wgpuComputePassEncoderRelease(compute);
-            }
             wgpuBindGroupRelease(out_group);
             wgpuBindGroupRelease(tex_group);
             for (CompositorHistoryEntry* entry : flip_history) {
                 entry->front = static_cast<std::uint8_t>(1U - entry->front);
             }
-            return;
+            return {};
         }
         EffectPipelineKey key{.output_count = effect.output_count};
         std::array<WGPURenderPassColorAttachment, kMaxCompositorOutputs> colors{};
@@ -8596,7 +9310,7 @@ private:
             color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
             color.storeOp = WGPUStoreOp_Store;
             if (out_target == kCompositorOutputScreen) {
-                color.view = screen.view;
+                color.view = screen.target.view;
                 color.loadOp = WGPULoadOp_Load;
                 key.formats.at(o) = screen.format;
             } else {
@@ -8605,7 +9319,7 @@ private:
                 if (desc.history) {
                     CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
                     if (entry == nullptr) {
-                        return;
+                        return missing_effect_binding("fragment history");
                     }
                     const auto back = static_cast<std::uint8_t>(1U - entry->front);
                     color.view = entry->textures.at(back).view;
@@ -8614,7 +9328,7 @@ private:
                     const std::int32_t alloc = fx.texture_slots.at(tex_idx);
                     if (alloc < 0 ||
                         static_cast<std::size_t>(alloc) >= fx.transient_handles.size()) {
-                        return;
+                        return missing_effect_binding("fragment output");
                     }
                     color.view = fx.transient_handles.at(static_cast<std::size_t>(alloc)).view;
                     fx.transient_written[tex_idx] = true;
@@ -8624,9 +9338,9 @@ private:
                 key.formats.at(o) = fx.texture_formats.at(tex_idx);
             }
         }
-        WGPURenderPipeline pipeline = effect_pipeline(effect.shader, key);
-        if (pipeline == nullptr) {
-            return;
+        auto pipeline = effect_pipeline(effect.shader, key);
+        if (!pipeline) {
+            return pipeline.error();
         }
         WGPUBindGroup group = bind_group(compositor_textures_layout_, entries);
         WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
@@ -8634,7 +9348,7 @@ private:
         descriptor.colorAttachments = colors.data();
         WGPURenderPassEncoder draw =
             wgpuCommandEncoderBeginRenderPass(fx.active_encoder, &descriptor);
-        wgpuRenderPassEncoderSetPipeline(draw, pipeline);
+        wgpuRenderPassEncoderSetPipeline(draw, pipeline.value());
         wgpuRenderPassEncoderSetBindGroup(draw, 2, group, 0, nullptr);
         wgpuRenderPassEncoderSetBindGroup(draw, 3, compositor_uniforms_group_, 1,
                                           &effect_uniforms_at_.at(effect_index));
@@ -8645,54 +9359,16 @@ private:
         for (CompositorHistoryEntry* entry : flip_history) {
             entry->front = static_cast<std::uint8_t>(1U - entry->front);
         }
+        return {};
     }
 
-    void encode_effects(WGPUCommandEncoder encoder, EffectCallback point,
-                        const MeshUniforms* mesh_uniforms = nullptr, bool ssao = false,
-                        bool ssr = false) {
-        const Scene3D& scene = *frame_.scene;
-        if (!detail::uses_effects(scene)) {
-            return;
+    Result<WGPURenderPipeline> effect_pipeline(ShaderId shader, const EffectPipelineKey& key) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (GpuGraphProbe* probe = active_graph_probe();
+            probe != nullptr && probe->reject(GpuGraphProbe::Failure::Effect)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected compositor pipeline");
         }
-        if (!effects_frame_) {
-            prepare_effects_frame(encoder, scene);
-        }
-        if (!effects_frame_ || !effects_frame_->prepared) {
-            return;
-        }
-        EffectsFrame& fx = *effects_frame_;
-        const bool has_depth = detail::effect_point_has_depth(point);
-        fx.active_encoder = encoder;
-        fx.active_scene = &scene;
-        fx.active_mesh_uniforms = mesh_uniforms;
-        fx.active_ssao = ssao;
-        fx.active_ssr = ssr;
-        fx.active_point = point;
-        fx.active_normals = has_depth && prepass_.normals.texture != nullptr &&
-                            !mesh_draws_.empty() && detail::effects_need_normals(scene);
-        fx.graph.execute_if(
-            fx.compiled,
-            [&](std::uint32_t pass) {
-                return pass < fx.pass_callbacks.size() && fx.pass_callbacks[pass] == point;
-            },
-            [&](std::uint32_t /*group*/) {
-                if (fx.active_compute_pass == nullptr) {
-                    fx.active_compute_pass = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
-                }
-            },
-            [&](std::uint32_t /*group*/) {
-                if (fx.active_compute_pass != nullptr) {
-                    wgpuComputePassEncoderEnd(fx.active_compute_pass);
-                    wgpuComputePassEncoderRelease(fx.active_compute_pass);
-                    fx.active_compute_pass = nullptr;
-                }
-            });
-        fx.active_encoder = nullptr;
-        fx.active_scene = nullptr;
-        fx.active_mesh_uniforms = nullptr;
-    }
-
-    WGPURenderPipeline effect_pipeline(ShaderId shader, const EffectPipelineKey& key) {
+#endif
         for (const EffectPipeline& made : effect_pipelines_) {
             if (made.shader == shader && made.key == key) {
                 return made.pipeline;
@@ -8717,40 +9393,41 @@ private:
         info.primitive.cullMode = WGPUCullMode_None;
         info.fragment = &fragment;
         WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
-        if (pipeline != nullptr) {
-            effect_pipelines_.push_back({.shader = shader, .key = key, .pipeline = pipeline});
+        if (pipeline == nullptr) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "creating a compositor effect's pipeline failed");
         }
+        effect_pipelines_.push_back({.shader = shader, .key = key, .pipeline = pipeline});
         return pipeline;
     }
 
     template <typename DrawLight>
-    void encode_subsurface(WGPUCommandEncoder encoder, const std::array<std::uint32_t, 2>& at,
-                           const DrawLight& draw_light) {
+    void add_subsurface_passes(FrameBindings* fb, const std::array<std::uint32_t, 2>& at,
+                               detail::GraphResource world_res, detail::GraphResource depth_res,
+                               const DrawLight& draw_light) {
         using detail::GraphPassKind;
         using detail::GraphResource;
-        detail::FrameGraph graph;
         const detail::GraphShape shape =
             color_shape(kHdrFormat, {.width = scene_width_, .height = scene_height_}, 8);
-        const GraphResource light = graph.transient("subsurface light", shape);
-        const GraphResource blurred = graph.transient("subsurface across", shape);
-        const GraphResource world = graph.import("world");
-        std::vector<WGPUTextureView> bound(graph.resource_count(), nullptr);
-        bound.at(world) = world_view(*frame_.scene);
-        graph.add_pass({.name = "subsurface light",
-                        .kind = GraphPassKind::Render,
-                        .reads = {},
-                        .writes = {light}},
-                       [&](const detail::GraphContext&) { draw_light(bound.at(light)); });
+        const GraphResource light = fb->transient("subsurface light", shape);
+        const GraphResource blurred = fb->transient("subsurface across", shape);
+        fb->graph.add_pass(
+            {.name = "subsurface light",
+             .kind = GraphPassKind::Render,
+             .reads = fb->mesh_reads(true, depth_res),
+             .writes = {light}},
+            [fb, light, draw_light](const detail::GraphContext&) { draw_light(fb->view(light)); });
         for (const bool second : {false, true}) {
-            graph.add_pass(
+            fb->graph.add_pass(
                 {.name = second ? "subsurface down" : "subsurface across",
                  .kind = GraphPassKind::Render,
-                 .reads = second ? std::vector<GraphResource>{blurred, light}
-                                 : std::vector<GraphResource>{light},
-                 .writes = {second ? world : blurred}},
-                [&, second](const detail::GraphContext&) {
-                    const std::array<WGPUTextureView, 3> views{bound.at(second ? blurred : light),
-                                                               depth_.view, bound.at(light)};
+                 .reads = second ? std::vector<GraphResource>{blurred, light, depth_res, world_res}
+                                 : std::vector<GraphResource>{light, depth_res},
+                 .writes = {second ? world_res : blurred}},
+                [this, fb, at, second, blurred, light, depth_res,
+                 world_res](const detail::GraphContext&) {
+                    const std::array<WGPUTextureView, 3> views{
+                        fb->view(second ? blurred : light), fb->view(depth_res), fb->view(light)};
                     std::array<WGPUBindGroupEntry, 3> entries{};
                     for (std::uint32_t slot = 0; slot < entries.size(); ++slot) {
                         entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
@@ -8759,14 +9436,14 @@ private:
                     }
                     WGPUBindGroup textures = bind_group(subsurface_textures_layout_, entries);
                     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-                    color.view = bound.at(second ? world : blurred);
+                    color.view = fb->view(second ? world_res : blurred);
                     color.loadOp = second ? WGPULoadOp_Load : WGPULoadOp_Clear;
                     color.storeOp = WGPUStoreOp_Store;
                     WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
                     descriptor.colorAttachmentCount = 1;
                     descriptor.colorAttachments = &color;
                     WGPURenderPassEncoder draw =
-                        wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+                        wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
                     wgpuRenderPassEncoderSetPipeline(draw, subsurface_pipeline(second));
                     wgpuRenderPassEncoderSetBindGroup(draw, 2, textures, 0, nullptr);
                     wgpuRenderPassEncoderSetBindGroup(draw, 3, subsurface_uniforms_group_, 1,
@@ -8777,7 +9454,6 @@ private:
                     wgpuBindGroupRelease(textures);
                 });
         }
-        run_graph(graph, bound, "subsurface scattering");
     }
 
     WGPURenderPipeline subsurface_pipeline(bool add) {
@@ -8809,10 +9485,6 @@ private:
         info.fragment = &fragment;
         made = wgpuDeviceCreateRenderPipeline(device_, &info);
         return made;
-    }
-
-    void prepare_subsurface(std::uint32_t width, std::uint32_t height) {
-        make_depth_target(width, height);
     }
 
     void prepare_mesh_blend(MeshUniforms& at, std::span<const MeshSurfaceUniforms> surfaces) {
@@ -8929,81 +9601,76 @@ private:
     }
 
     template <typename DrawSlots>
-    void encode_mesh_blend(WGPUCommandEncoder encoder, const std::array<std::uint32_t, 2>& at,
-                           const DrawSlots& draw_slots) {
+    void add_mesh_blend_passes(FrameBindings* fb, const Scene3D& scene,
+                               const std::array<std::uint32_t, 2>& at,
+                               detail::GraphResource world_res, detail::GraphResource depth_res,
+                               const DrawSlots& draw_slots) {
         using detail::GraphPassKind;
         using detail::GraphResource;
-        const Scene3D& scene = *frame_.scene;
         const WGPUTextureFormat format = world_format(scene, frame_format_);
         WGPURenderPipeline pipeline = mesh_blend_pipeline(format);
         if (pipeline == nullptr) {
             return;
         }
-        detail::FrameGraph graph;
         const PostSize size{.width = scene_width_, .height = scene_height_};
         const GraphResource slots =
-            graph.transient("mesh blend slots", color_shape(kMeshBlendSlotFormat, size, 4));
+            fb->transient("mesh blend slots", color_shape(kMeshBlendSlotFormat, size, 4));
         const GraphResource screen =
-            graph.transient("mesh blend world", color_shape(format, size, 8));
-        const GraphResource world = graph.import("world");
-        std::vector<WGPUTextureView> bound(graph.resource_count(), nullptr);
-        std::vector<WGPUTexture> textures;
-        bound.at(world) = world_view(scene);
-        WGPUTexture world_texture =
-            uses_fsr2(scene) ? fsr2_textures_.color.texture : forward_targets_.world.texture;
-        graph.add_pass({.name = "mesh blend slots",
-                        .kind = GraphPassKind::Render,
-                        .reads = {},
-                        .writes = {slots}},
-                       [&](const detail::GraphContext&) { draw_slots(bound.at(slots)); });
-        graph.add_pass({.name = "mesh blend copy",
-                        .kind = GraphPassKind::Copy,
-                        .reads = {world},
-                        .writes = {screen}},
-                       [&](const detail::GraphContext&) {
-                           WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-                           from.texture = world_texture;
-                           WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-                           to.texture = textures.at(screen);
-                           const WGPUExtent3D extent{.width = scene_width_,
-                                                     .height = scene_height_,
-                                                     .depthOrArrayLayers = 1};
-                           wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &extent);
-                       });
-        graph.add_pass({.name = "mesh blend",
-                        .kind = GraphPassKind::Render,
-                        .reads = {screen, slots},
-                        .writes = {world}},
-                       [&](const detail::GraphContext&) {
-                           const std::array<WGPUTextureView, 3> views{bound.at(screen), depth_.view,
-                                                                      bound.at(slots)};
-                           std::array<WGPUBindGroupEntry, 3> entries{};
-                           for (std::uint32_t slot = 0; slot < entries.size(); ++slot) {
-                               entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
-                               entries.at(slot).binding = slot;
-                               entries.at(slot).textureView = views.at(slot);
-                           }
-                           WGPUBindGroup group = bind_group(subsurface_textures_layout_, entries);
-                           WGPURenderPassColorAttachment color =
-                               WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-                           color.view = bound.at(world);
-                           color.loadOp = WGPULoadOp_Load;
-                           color.storeOp = WGPUStoreOp_Store;
-                           WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-                           descriptor.colorAttachmentCount = 1;
-                           descriptor.colorAttachments = &color;
-                           WGPURenderPassEncoder draw =
-                               wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-                           wgpuRenderPassEncoderSetPipeline(draw, pipeline);
-                           wgpuRenderPassEncoderSetBindGroup(draw, 2, group, 0, nullptr);
-                           wgpuRenderPassEncoderSetBindGroup(draw, 3, mesh_blend_uniforms_group_, 2,
-                                                             at.data());
-                           wgpuRenderPassEncoderDraw(draw, 3, 1, 0, 0);
-                           wgpuRenderPassEncoderEnd(draw);
-                           wgpuRenderPassEncoderRelease(draw);
-                           wgpuBindGroupRelease(group);
-                       });
-        run_graph(graph, bound, "mesh blending", &textures);
+            fb->transient("mesh blend world", color_shape(format, size, wgpu_format_bytes(format)));
+        fb->graph.add_pass(
+            {.name = "mesh blend slots",
+             .kind = GraphPassKind::Render,
+             .reads = fb->mesh_reads(false, depth_res),
+             .writes = {slots}},
+            [fb, slots, draw_slots](const detail::GraphContext&) { draw_slots(fb->view(slots)); });
+        fb->graph.add_pass(
+            {.name = "mesh blend copy",
+             .kind = GraphPassKind::Copy,
+             .reads = {world_res},
+             .writes = {screen}},
+            [fb, world_res, screen, size](const detail::GraphContext&) {
+                WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                from.texture = fb->tex(world_res).texture;
+                WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                to.texture = fb->tex(screen).texture;
+                const WGPUExtent3D extent{
+                    .width = size.width, .height = size.height, .depthOrArrayLayers = 1};
+                wgpuCommandEncoderCopyTextureToTexture(fb->encoder, &from, &to, &extent);
+            });
+        fb->graph.add_pass(
+            {.name = "mesh blend",
+             .kind = GraphPassKind::Render,
+             .reads = {screen, slots, depth_res, world_res},
+             .writes = {world_res}},
+            [this, fb, at, pipeline, screen, depth_res, slots,
+             world_res](const detail::GraphContext&) {
+                const std::array<WGPUTextureView, 3> views{fb->view(screen), fb->view(depth_res),
+                                                           fb->view(slots)};
+                std::array<WGPUBindGroupEntry, 3> entries{};
+                for (std::uint32_t slot = 0; slot < entries.size(); ++slot) {
+                    entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
+                    entries.at(slot).binding = slot;
+                    entries.at(slot).textureView = views.at(slot);
+                }
+                WGPUBindGroup group = bind_group(subsurface_textures_layout_, entries);
+                WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+                color.view = fb->view(world_res);
+                color.loadOp = WGPULoadOp_Load;
+                color.storeOp = WGPUStoreOp_Store;
+                WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+                descriptor.colorAttachmentCount = 1;
+                descriptor.colorAttachments = &color;
+                WGPURenderPassEncoder draw =
+                    wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                wgpuRenderPassEncoderSetPipeline(draw, pipeline);
+                wgpuRenderPassEncoderSetBindGroup(draw, 2, group, 0, nullptr);
+                wgpuRenderPassEncoderSetBindGroup(draw, 3, mesh_blend_uniforms_group_, 2,
+                                                  at.data());
+                wgpuRenderPassEncoderDraw(draw, 3, 1, 0, 0);
+                wgpuRenderPassEncoderEnd(draw);
+                wgpuRenderPassEncoderRelease(draw);
+                wgpuBindGroupRelease(group);
+            });
     }
 
     WGPURenderPipeline subsurface_pipeline_for(CullMode cull) {
@@ -10914,26 +11581,8 @@ private:
         }
     }
 
-    void prepare_prepass(std::uint32_t width, std::uint32_t height) {
-        if (prepass_.normals.texture != nullptr && prepass_.width == width &&
-            prepass_.height == height) {
-            return;
-        }
-        release_prepass();
-        prepass_.normals = pass_texture(width, height, kNormalFormat);
-        prepass_.depth = pass_texture(width, height, kDepthFormat);
-        prepass_.width = width;
-        prepass_.height = height;
-    }
-
-    void release_prepass() {
-        release_pass_texture(prepass_.normals);
-        release_pass_texture(prepass_.depth);
-        prepass_.width = 0;
-        prepass_.height = 0;
-    }
-
     void encode_prepass(WGPUCommandEncoder encoder, const MeshUniforms& at,
+                        WGPUTextureView normals_view, WGPUTextureView depth_view,
                         WGPUTextureView velocity, bool invalid_motion) {
         std::array<WGPURenderPassColorAttachment, 2> colors{};
         for (WGPURenderPassColorAttachment& color : colors) {
@@ -10942,13 +11591,13 @@ private:
             color.storeOp = WGPUStoreOp_Store;
             color.clearValue = {.r = 0.0, .g = 0.0, .b = 0.0, .a = 0.0};
         }
-        colors[0].view = prepass_.normals.view;
+        colors[0].view = normals_view;
         colors[1].view = velocity;
         if (invalid_motion) {
             colors[1].clearValue = {.r = kInvalidMotion, .g = kInvalidMotion, .b = 0.0, .a = 0.0};
         }
         WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view = prepass_.depth.view;
+        depth.view = depth_view;
         depth.depthLoadOp = WGPULoadOp_Clear;
         depth.depthStoreOp = WGPUStoreOp_Store;
         depth.depthClearValue = 0.0F;
@@ -10992,57 +11641,63 @@ private:
         return 4;
     }
 
-    void encode_ssao(WGPUCommandEncoder encoder, const SsaoPlan& plan,
-                     std::span<const std::uint32_t> uniforms) {
+    void add_ssao_passes(FrameBindings* fb, const Scene3D& scene,
+                         detail::GraphResource prepass_depth_res,
+                         detail::GraphResource prepass_normals_res,
+                         detail::GraphResource screen_res) {
         using detail::GraphPassKind;
         using detail::GraphResource;
-        detail::FrameGraph graph;
-        constexpr GraphResource kNone = std::numeric_limits<GraphResource>::max();
+        const SsaoPlan plan = ssao_plan(scene.ssao.settings, scene_width_, scene_height_);
         std::array<GraphResource, kSsaoTextures> made{};
-        made.fill(kNone);
+        made.fill(kNoResource);
         for (std::uint32_t i = 0; i < kSsaoTextures; ++i) {
             const PostSize size = plan.sizes.at(i);
             if (size.width != 0 && i != kSsaoFinal) {
                 const SsaoFormat format = ssao_format(i);
-                made.at(i) = graph.transient(
+                made.at(i) = fb->transient(
                     "ssao " + std::to_string(i),
                     color_shape(ssao_gpu_format(format), size, ssao_texel_bytes(format)));
             }
         }
-        made.at(kSsaoFinal) = graph.import("screen");
-        std::vector<WGPUTextureView> bound(graph.resource_count(), nullptr);
-        bound.at(made.at(kSsaoFinal)) = screen_.layers[0];
-        const auto view_of = [this, &bound](GraphResource resource) {
-            WGPUTextureView view = bound.at(resource);
-            return view != nullptr ? view : white_.view;
-        };
+        made.at(kSsaoFinal) = screen_res;
         std::array<bool, kSsaoTextures> written{};
-        for (std::size_t i = 0; i < plan.steps.size(); ++i) {
-            const SsaoStep& step = plan.steps[i];
+        for (const SsaoStep& step : plan.steps) {
+            const std::uint32_t offset = uniforms_.add(
+                ssao_uniforms(scene.ssao, step, scene.projection, scene_width_, scene_height_));
             std::vector<GraphResource> reads;
             for (const std::uint32_t index : step.slots) {
-                if (index < kSsaoTextures && written.at(index) &&
-                    std::ranges::find(reads, made.at(index)) == reads.end()) {
-                    reads.push_back(made.at(index));
+                GraphResource res = kNoResource;
+                if (index == kSsaoDepthBuffer) {
+                    res = prepass_depth_res;
+                } else if (index == kSsaoNormals) {
+                    res = prepass_normals_res;
+                } else if (index < kSsaoTextures && written.at(index)) {
+                    res = made.at(index);
+                }
+                if (res != kNoResource && std::ranges::find(reads, res) == reads.end()) {
+                    reads.push_back(res);
                 }
             }
             written.at(step.target) = true;
-            graph.add_pass(
+            const GraphResource target_res = made.at(step.target);
+            fb->graph.add_pass(
                 {.name = "ssao " + std::string(ssao_pass_name(step.pass)),
                  .kind = GraphPassKind::Render,
                  .reads = std::move(reads),
-                 .writes = {made.at(step.target)}},
-                [&, step, offset = uniforms[i]](const detail::GraphContext&) {
+                 .writes = {target_res}},
+                [this, fb, made, step, offset, target_res, prepass_depth_res,
+                 prepass_normals_res](const detail::GraphContext&) {
                     std::array<WGPUBindGroupEntry, kSsaoSlots> entries{};
                     for (std::uint32_t slot = 0; slot < kSsaoSlots; ++slot) {
                         const std::uint32_t index = step.slots.at(slot);
                         WGPUTextureView view = white_.view;
                         if (index == kSsaoDepthBuffer) {
-                            view = prepass_.depth.view;
+                            view = fb->view(prepass_depth_res);
                         } else if (index == kSsaoNormals) {
-                            view = prepass_.normals.view;
-                        } else if (index < kSsaoTextures && made.at(index) != kNone) {
-                            view = view_of(made.at(index));
+                            view = fb->view(prepass_normals_res);
+                        } else if (index < kSsaoTextures && made.at(index) != kNoResource) {
+                            WGPUTextureView found = fb->view(made.at(index));
+                            view = found != nullptr ? found : white_.view;
                         }
                         entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
                         entries.at(slot).binding = slot;
@@ -11051,14 +11706,14 @@ private:
                     WGPUBindGroup textures = bind_group(ssao_textures_layout_, entries);
                     const bool last = step.target == kSsaoFinal;
                     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-                    color.view = view_of(made.at(step.target));
+                    color.view = last ? screen_.layers[0] : fb->view(target_res);
                     color.loadOp = WGPULoadOp_Clear;
                     color.storeOp = WGPUStoreOp_Store;
                     WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
                     descriptor.colorAttachmentCount = 1;
                     descriptor.colorAttachments = &color;
                     WGPURenderPassEncoder draw =
-                        wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+                        wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
                     wgpuRenderPassEncoderSetPipeline(
                         draw, ssao_pipeline_for(last ? kHdrFormat
                                                      : ssao_gpu_format(ssao_format(step.target))));
@@ -11070,7 +11725,6 @@ private:
                     wgpuBindGroupRelease(textures);
                 });
         }
-        run_graph(graph, bound, "SSAO");
     }
 
     static SsrUniforms gpu_ssr_uniforms(SsrUniforms uniforms) {
@@ -11256,48 +11910,95 @@ private:
         return taa_pipeline_;
     }
 
-    void encode_taa(WGPUCommandEncoder encoder, TaaHistory& history, std::uint32_t uniforms,
-                    const Mat4& view_projection) {
+    void add_taa_passes(FrameBindings* fb, TaaHistory& history, const Mat4& view_projection,
+                        detail::GraphResource world_res, detail::GraphResource prepass_depth_res,
+                        detail::GraphResource vel_next_res) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
         const std::size_t next = 1 - history.last;
-        const GpuTexture& resolved = history.color.at(next);
-        if (history.primed) {
-            const std::array<WGPUTextureView, kTaaSlots> views{
-                forward_targets_.world.view, prepass_.depth.view, history.velocity.at(next).view,
-                history.velocity.at(history.last).view, history.color.at(history.last).view};
-            std::array<WGPUBindGroupEntry, kTaaSlots> entries{};
-            for (std::uint32_t slot = 0; slot < kTaaSlots; ++slot) {
-                entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
-                entries.at(slot).binding = slot;
-                entries.at(slot).textureView = views.at(slot);
-            }
-            WGPUBindGroup textures = bind_group(taa_textures_layout_, entries);
-            WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-            color.view = resolved.view;
-            color.loadOp = WGPULoadOp_Clear;
-            color.storeOp = WGPUStoreOp_Store;
-            WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-            descriptor.colorAttachmentCount = 1;
-            descriptor.colorAttachments = &color;
-            WGPURenderPassEncoder draw = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-            wgpuRenderPassEncoderSetPipeline(draw, taa_pipeline());
-            wgpuRenderPassEncoderSetBindGroup(draw, 2, textures, 0, nullptr);
-            wgpuRenderPassEncoderSetBindGroup(draw, 3, taa_uniforms_group_, 1, &uniforms);
-            wgpuRenderPassEncoderDraw(draw, 3, 1, 0, 0);
-            wgpuRenderPassEncoderEnd(draw);
-            wgpuRenderPassEncoderRelease(draw);
-            wgpuBindGroupRelease(textures);
+        const GraphResource color_last =
+            fb->import("taa_color_last", history.color.at(history.last));
+        const GraphResource color_next = fb->import("taa_color_next", history.color.at(next));
+        const GraphResource vel_last =
+            fb->import("taa_vel_last", history.velocity.at(history.last));
+        const bool primed = history.primed;
+        const std::uint32_t sw = scene_width_;
+        const std::uint32_t sh = scene_height_;
+        const std::uint32_t uniforms =
+            primed ? uniforms_.add(taa_uniforms(frame_width_, frame_height_)) : 0;
+        if (primed) {
+            fb->graph.add_pass(
+                {.name = "taa resolve",
+                 .kind = GraphPassKind::Render,
+                 .reads = {world_res, prepass_depth_res, vel_next_res, vel_last, color_last},
+                 .writes = {color_next}},
+                [this, fb, world_res, prepass_depth_res, vel_next_res, vel_last, color_last,
+                 color_next, uniforms](const detail::GraphContext&) {
+                    const std::array<WGPUTextureView, kTaaSlots> views{
+                        fb->view(world_res), fb->view(prepass_depth_res), fb->view(vel_next_res),
+                        fb->view(vel_last), fb->view(color_last)};
+                    std::array<WGPUBindGroupEntry, kTaaSlots> entries{};
+                    for (std::uint32_t slot = 0; slot < kTaaSlots; ++slot) {
+                        entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
+                        entries.at(slot).binding = slot;
+                        entries.at(slot).textureView = views.at(slot);
+                    }
+                    WGPUBindGroup textures = bind_group(taa_textures_layout_, entries);
+                    WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+                    color.view = fb->view(color_next);
+                    color.loadOp = WGPULoadOp_Clear;
+                    color.storeOp = WGPUStoreOp_Store;
+                    WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+                    descriptor.colorAttachmentCount = 1;
+                    descriptor.colorAttachments = &color;
+                    WGPURenderPassEncoder draw =
+                        wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                    wgpuRenderPassEncoderSetPipeline(draw, taa_pipeline());
+                    wgpuRenderPassEncoderSetBindGroup(draw, 2, textures, 0, nullptr);
+                    wgpuRenderPassEncoderSetBindGroup(draw, 3, taa_uniforms_group_, 1, &uniforms);
+                    wgpuRenderPassEncoderDraw(draw, 3, 1, 0, 0);
+                    wgpuRenderPassEncoderEnd(draw);
+                    wgpuRenderPassEncoderRelease(draw);
+                    wgpuBindGroupRelease(textures);
+                });
+            fb->graph.add_pass(
+                {.name = "taa copy",
+                 .kind = GraphPassKind::Copy,
+                 .reads = {color_next},
+                 .writes = {world_res}},
+                [fb, &history, next, view_projection, color_next, world_res, sw,
+                 sh](const detail::GraphContext&) {
+                    WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                    from.texture = fb->tex(color_next).texture;
+                    WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                    to.texture = fb->tex(world_res).texture;
+                    const WGPUExtent3D extent{.width = sw, .height = sh, .depthOrArrayLayers = 1};
+                    wgpuCommandEncoderCopyTextureToTexture(fb->encoder, &from, &to, &extent);
+                    history.last = next;
+                    history.view_projection = view_projection;
+                    history.primed = true;
+                    ++history.frames;
+                });
+        } else {
+            fb->graph.add_pass(
+                {.name = "taa prime",
+                 .kind = GraphPassKind::Copy,
+                 .reads = {world_res},
+                 .writes = {color_next}},
+                [fb, &history, next, view_projection, world_res, color_next, sw,
+                 sh](const detail::GraphContext&) {
+                    WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                    from.texture = fb->tex(world_res).texture;
+                    WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                    to.texture = fb->tex(color_next).texture;
+                    const WGPUExtent3D extent{.width = sw, .height = sh, .depthOrArrayLayers = 1};
+                    wgpuCommandEncoderCopyTextureToTexture(fb->encoder, &from, &to, &extent);
+                    history.last = next;
+                    history.view_projection = view_projection;
+                    history.primed = true;
+                    ++history.frames;
+                });
         }
-        WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-        from.texture = history.primed ? resolved.texture : forward_targets_.world.texture;
-        WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-        to.texture = history.primed ? forward_targets_.world.texture : resolved.texture;
-        const WGPUExtent3D extent{
-            .width = frame_width_, .height = frame_height_, .depthOrArrayLayers = 1};
-        wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &extent);
-        history.last = next;
-        history.view_projection = view_projection;
-        history.primed = true;
-        ++history.frames;
     }
 
     static std::array<std::uint32_t, 2> scene_size(const Frame& frame, std::uint32_t width,
@@ -11314,41 +12015,8 @@ private:
         const std::uint32_t width = sizes[2];
         const std::uint32_t height = sizes[3];
         Fsr2Textures& t = fsr2_textures_;
-        if (t.color.texture == nullptr || t.sizes != sizes || t.fsr3 != fsr3) {
+        if (t.reconstructed == nullptr || t.sizes != sizes || t.fsr3 != fsr3) {
             release_fsr2_textures();
-            t.color = pass_texture(render_width, render_height, kHdrFormat,
-                                   WGPUTextureUsage_CopySrc | WGPUTextureUsage_StorageBinding);
-            t.velocity = pass_texture(render_width, render_height, kVelocityFormat);
-            if (fsr3) {
-                const auto [half_width, half_height] = fsr3_half_size(render_width, render_height);
-                t.dilated_depth = pass_texture(render_width, render_height, kFsr3PrepareTargets[0]);
-                t.dilated_motion =
-                    pass_texture(render_width, render_height, kFsr3PrepareTargets[1]);
-                t.farthest_depth =
-                    pass_texture(render_width, render_height, kFsr3PrepareTargets[2]);
-                t.farthest_half = pass_texture(half_width, half_height, kFsr3PyramidTargets[0]);
-                for (std::uint32_t level = 0; level < kFsr3ShadingLevels; ++level) {
-                    const auto [level_width, level_height] =
-                        fsr3_level_size(render_width, render_height, level);
-                    t.levels.at(level) =
-                        pass_texture(level_width, level_height, kFsr3ReduceTargets[0]);
-                }
-                t.shading_change =
-                    pass_texture(half_width, half_height, kFsr3ShadingChangeTargets[0]);
-                t.masks = pass_texture(render_width, render_height, kFsr3ReactivityTargets[0]);
-                t.instability =
-                    pass_texture(render_width, render_height, kFsr3InstabilityTargets[1]);
-                t.new_locks = pass_texture(width, height, kFsr3LockTargets[0]);
-            } else {
-                const auto [mip_width, mip_height] =
-                    fsr2_luma_mip_size(render_width, render_height);
-                t.luma_mip = pass_texture(mip_width, mip_height, kFsr2LumaTargets[0]);
-                t.dilated_depth = pass_texture(render_width, render_height, kFsr2DilateTargets[0]);
-                t.lock_luma = pass_texture(render_width, render_height, kFsr2DilateTargets[2]);
-                t.prepared = pass_texture(render_width, render_height, kFsr2DepthClipTargets[0]);
-                t.reactive = pass_texture(render_width, render_height, kFsr2DepthClipTargets[1]);
-                t.new_locks = pass_texture(width, height, kFsr2LockTargets[0]);
-            }
             t.reconstructed_bytes = std::uint64_t{render_width} * render_height * 4;
             t.reconstructed = create_buffer(WGPUBufferUsage_Storage, t.reconstructed_bytes);
             t.sizes = sizes;
@@ -11451,24 +12119,6 @@ private:
         }
         MotionBlurFrames* frames = find_motion_blur_frames(frame_.target);
         return frames != nullptr && frames->velocity.view != nullptr ? frames : nullptr;
-    }
-
-    WGPUTextureView prepass_motion() {
-        if (!frame_.scene || mesh_draws_.empty()) {
-            return nullptr;
-        }
-        if (uses_taa(*frame_.scene)) {
-            const TaaHistory* taa = find_taa_history(frame_.target);
-            return taa != nullptr ? taa->velocity.at(1 - taa->last).view : nullptr;
-        }
-        if (uses_fsr2(*frame_.scene)) {
-            return fsr2_textures_.velocity.view;
-        }
-        if (const GenerationFrames* generation = generation_frames_drawn(); generation != nullptr) {
-            return generation->velocity.view;
-        }
-        const MotionBlurFrames* blur = motion_blur_frames_drawn();
-        return blur != nullptr ? blur->velocity.view : nullptr;
     }
 
     void forget_motion_blur_frames(TextureId target) {
@@ -11817,7 +12467,8 @@ private:
         return true;
     }
 
-    void encode_sdfgi(WGPUCommandEncoder encoder, const SdfgiWork& work) {
+    void encode_sdfgi(WGPUCommandEncoder encoder, const SdfgiWork& work,
+                      WGPUTextureView prepass_depth_view, WGPUTextureView prepass_normals_view) {
         const std::array<WGPUBuffer, 5>& buffers = work.frames->buffers;
         const auto at = [&](SdfgiBuffer buffer) {
             return buffers.at(static_cast<std::size_t>(buffer));
@@ -11918,8 +12569,8 @@ private:
             prepass.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
             prepass.at(slot).binding = slot;
         }
-        prepass[0].textureView = prepass_.depth.view;
-        prepass[1].textureView = prepass_.normals.view;
+        prepass[0].textureView = prepass_depth_view;
+        prepass[1].textureView = prepass_normals_view;
         WGPUBindGroup textures = bind_group(sdfgi_gather_textures_layout_, prepass);
         std::array<WGPURenderPassColorAttachment, 2> colors{};
         for (std::size_t i = 0; i < colors.size(); ++i) {
@@ -12162,16 +12813,10 @@ private:
 
     void release_fsr2_textures() {
         Fsr2Textures& t = fsr2_textures_;
-        for (GpuTexture* texture :
-             {&t.color, &t.velocity, &t.luma_mip, &t.dilated_depth, &t.lock_luma, &t.prepared,
-              &t.reactive, &t.new_locks, &t.dilated_motion, &t.farthest_depth, &t.farthest_half,
-              &t.levels[0], &t.levels[1], &t.levels[2], &t.shading_change, &t.masks,
-              &t.instability}) {
-            release_pass_texture(*texture);
-        }
         retire_buffer(std::exchange(t.reconstructed, nullptr));
         t.reconstructed_bytes = 0;
         t.sizes = {};
+        t.fsr3 = false;
     }
 
     WGPURenderPipeline fsr2_pipeline(Fsr2Pass which) {
@@ -12214,13 +12859,12 @@ private:
         return fsr2_reconstruct_;
     }
 
-    static void clear_texture(WGPUCommandEncoder encoder, WGPUTextureView view,
-                              double value = 0.0) {
+    static void clear_texture(WGPUCommandEncoder encoder, WGPUTextureView view, WGPUColor value) {
         WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view = view;
         color.loadOp = WGPULoadOp_Clear;
         color.storeOp = WGPUStoreOp_Store;
-        color.clearValue = {.r = value, .g = value, .b = 0.0, .a = 0.0};
+        color.clearValue = value;
         WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         descriptor.colorAttachmentCount = 1;
         descriptor.colorAttachments = &color;
@@ -12229,108 +12873,213 @@ private:
         wgpuRenderPassEncoderRelease(pass);
     }
 
-    void encode_fsr2(WGPUCommandEncoder encoder, Fsr2Frames& frames,
-                     const std::array<std::uint32_t, 5>& uniforms, const Mat4& view_projection,
-                     const std::array<float, 2>& jitter) {
+    static void clear_texture(WGPUCommandEncoder encoder, WGPUTextureView view,
+                              double value = 0.0) {
+        clear_texture(encoder, view, {.r = value, .g = value, .b = 0.0, .a = 0.0});
+    }
+
+    void add_fsr2_passes(FrameBindings* fb, const Scene3D& scene, Fsr2Frames& frames,
+                         const std::array<float, 2>& jitter, detail::GraphResource color_res,
+                         detail::GraphResource depth_res, detail::GraphResource velocity_res,
+                         detail::GraphResource out_res) {
         if (frames.fsr3) {
-            encode_fsr3(encoder, frames, uniforms, view_projection, jitter);
+            add_fsr3_passes(fb, scene, frames, jitter, color_res, depth_res, velocity_res, out_res);
             return;
         }
+        using detail::GraphPassKind;
+        using detail::GraphResource;
         const std::size_t last = frames.last;
         const std::size_t next = 1 - last;
-        if (frames.clock.frames == 0) {
-            for (const GpuTexture* texture :
-                 {&frames.color.at(last), &frames.lock_status.at(last),
-                  &frames.luma_history.at(last), &frames.dilated_motion.at(last)}) {
-                clear_texture(encoder, texture->view);
-            }
+        const Mat4 view_projection = multiply(scene.projection, scene.camera);
+        Fsr2Uniforms uniforms = fsr2_uniforms(
+            {.render_width = scene_width_,
+             .render_height = scene_height_,
+             .display_width = frame_width_,
+             .display_height = frame_height_,
+             .jitter = jitter,
+             .projection = scene.projection,
+             .view_projection = view_projection,
+             .previous = frames.clock.frames == 0 ? view_projection : frames.view_projection,
+             .sharpness = scene.fsr2.value_or(Fsr2Scaling{}).sharpness,
+             .frame_index = frames.clock.frames,
+             .phases = frames.clock.phases});
+        std::array<std::uint32_t, 3> uniform_offsets{};
+        uniform_offsets[0] = uniforms_.add(uniforms);
+        for (const std::int32_t step : {0, 1}) {
+            uniforms.options[2] = step;
+            uniform_offsets.at(static_cast<std::size_t>(1 + step)) = uniforms_.add(uniforms);
         }
-        const Fsr2Textures& t = fsr2_textures_;
-        const std::array reconstructed{buffer_entry(0, t.reconstructed, t.reconstructed_bytes)};
-        const auto pass = [&](Fsr2Pass which, std::initializer_list<WGPUTextureView> targets,
-                              std::initializer_list<WGPUTextureView> sources) {
-            const auto index = static_cast<std::size_t>(which);
-            std::array<WGPUBindGroupEntry, 8> entries{};
-            std::size_t bound = 0;
-            for (WGPUTextureView source : sources) {
-                WGPUBindGroupEntry& entry = entries.at(bound);
-                entry = WGPU_BIND_GROUP_ENTRY_INIT;
-                entry.binding = static_cast<std::uint32_t>(bound++);
-                entry.textureView = source;
-            }
-            WGPUBindGroup textures =
-                bind_group(fsr2_textures_layouts_.at(index),
-                           std::span<const WGPUBindGroupEntry>(entries.data(), bound));
-            std::array<WGPURenderPassColorAttachment, 3> colors{};
-            std::size_t count = 0;
-            for (WGPUTextureView target : targets) {
-                WGPURenderPassColorAttachment& color = colors.at(count++);
-                color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-                color.view = target;
-                color.loadOp = WGPULoadOp_Clear;
-                color.storeOp = WGPUStoreOp_Store;
-            }
-            WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-            descriptor.colorAttachmentCount = count;
-            descriptor.colorAttachments = colors.data();
-            WGPURenderPassEncoder draw = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-            wgpuRenderPassEncoderSetPipeline(draw, fsr2_pipeline(which));
-            WGPUBindGroup storage = nullptr;
-            if (which == Fsr2Pass::DepthClip) {
-                storage = bind_group(fsr2_storage_layout_, reconstructed);
-                wgpuRenderPassEncoderSetBindGroup(draw, 0, storage, 0, nullptr);
-            }
-            wgpuRenderPassEncoderSetBindGroup(draw, 2, textures, 0, nullptr);
-            wgpuRenderPassEncoderSetBindGroup(draw, 3, fsr2_uniforms_group_, 1, uniforms.data());
-            wgpuRenderPassEncoderDraw(draw, 3, 1, 0, 0);
-            wgpuRenderPassEncoderEnd(draw);
-            wgpuRenderPassEncoderRelease(draw);
-            wgpuBindGroupRelease(textures);
-            if (storage != nullptr) {
-                wgpuBindGroupRelease(storage);
-            }
+        const PostSize render_size{.width = scene_width_, .height = scene_height_};
+        const PostSize display_size{.width = frame_width_, .height = frame_height_};
+        const auto [mip_w, mip_h] = fsr2_luma_mip_size(scene_width_, scene_height_);
+        const auto shape = [](WGPUTextureFormat fmt, PostSize sz) {
+            return color_shape(fmt, sz, wgpu_format_bytes(fmt));
         };
-        pass(Fsr2Pass::Luma, {t.luma_mip.view}, {t.color.view});
-        pass(Fsr2Pass::Dilate,
-             {t.dilated_depth.view, frames.dilated_motion.at(next).view, t.lock_luma.view},
-             {depth_.view, t.velocity.view, t.color.view});
-        std::array<WGPUBindGroupEntry, 2> dilated{};
-        for (std::uint32_t slot = 0; slot < dilated.size(); ++slot) {
-            dilated.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
-            dilated.at(slot).binding = slot;
+        const GraphResource luma_mip =
+            fb->transient("fsr2_luma_mip", shape(kFsr2LumaTargets[0], {mip_w, mip_h}));
+        const GraphResource dilated_depth =
+            fb->transient("fsr2_dilated_depth", shape(kFsr2DilateTargets[0], render_size));
+        const GraphResource lock_luma =
+            fb->transient("fsr2_lock_luma", shape(kFsr2DilateTargets[2], render_size));
+        const GraphResource prepared =
+            fb->transient("fsr2_prepared", shape(kFsr2DepthClipTargets[0], render_size));
+        const GraphResource reactive =
+            fb->transient("fsr2_reactive", shape(kFsr2DepthClipTargets[1], render_size));
+        const GraphResource new_locks =
+            fb->transient("fsr2_new_locks", shape(kFsr2LockTargets[0], display_size));
+        const GraphResource hist_color_last =
+            fb->import("fsr2_hist_color_last", frames.color.at(last));
+        const GraphResource hist_color_next =
+            fb->import("fsr2_hist_color_next", frames.color.at(next));
+        const GraphResource hist_lock_last =
+            fb->import("fsr2_hist_lock_last", frames.lock_status.at(last));
+        const GraphResource hist_lock_next =
+            fb->import("fsr2_hist_lock_next", frames.lock_status.at(next));
+        const GraphResource hist_luma_last =
+            fb->import("fsr2_hist_luma_last", frames.luma_history.at(last));
+        const GraphResource hist_luma_next =
+            fb->import("fsr2_hist_luma_next", frames.luma_history.at(next));
+        const GraphResource hist_motion_last =
+            fb->import("fsr2_hist_motion_last", frames.dilated_motion.at(last));
+        const GraphResource hist_motion_next =
+            fb->import("fsr2_hist_motion_next", frames.dilated_motion.at(next));
+        const GraphResource reconstructed = fb->import("fsr_reconstructed", {});
+        WGPUBuffer recon_buf = fsr2_textures_.reconstructed;
+        const std::uint64_t recon_bytes = fsr2_textures_.reconstructed_bytes;
+        if (frames.clock.frames == 0) {
+            fb->graph.add_pass(
+                {.name = "fsr2_clear_history",
+                 .kind = GraphPassKind::Render,
+                 .reads = {},
+                 .writes = {hist_color_last, hist_lock_last, hist_luma_last, hist_motion_last}},
+                [fb, hist_color_last, hist_lock_last, hist_luma_last,
+                 hist_motion_last](const detail::GraphContext&) {
+                    for (const GraphResource r :
+                         {hist_color_last, hist_lock_last, hist_luma_last, hist_motion_last}) {
+                        clear_texture(fb->encoder, fb->view(r));
+                    }
+                });
         }
-        dilated[0].textureView = t.dilated_depth.view;
-        dilated[1].textureView = frames.dilated_motion.at(next).view;
-        WGPUBindGroup inputs = bind_group(fsr2_compute_textures_layout_, dilated);
-        WGPUBindGroup outputs = bind_group(fsr2_compute_storage_layout_, reconstructed);
-        WGPUComputePassEncoder compute = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
-        wgpuComputePassEncoderSetPipeline(compute, fsr2_reconstruct_pipeline());
-        wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
-        wgpuComputePassEncoderSetBindGroup(compute, 1, outputs, 0, nullptr);
-        for (std::size_t step = 0; step < 2; ++step) {
-            wgpuComputePassEncoderSetBindGroup(compute, 2, fsr2_compute_uniforms_group_, 1,
-                                               &uniforms.at(1 + step));
-            wgpuComputePassEncoderDispatchWorkgroups(
-                compute, (scene_width_ + kFsr2Threads - 1) / kFsr2Threads,
-                (scene_height_ + kFsr2Threads - 1) / kFsr2Threads, 1);
+        const auto add_draw = [&](std::string_view name, Fsr2Pass which,
+                                  std::vector<GraphResource> reads,
+                                  const std::vector<GraphResource>& writes,
+                                  std::vector<GraphResource> sources, bool with_storage = false,
+                                  bool commit = false) {
+            const auto index = static_cast<std::size_t>(which);
+            const std::uint32_t offset = uniform_offsets[0];
+            fb->graph.add_pass(
+                {.name = std::string(name),
+                 .kind = GraphPassKind::Render,
+                 .reads = std::move(reads),
+                 .writes = writes},
+                [this, fb, &frames, index, which, offset, recon_buf, recon_bytes, with_storage,
+                 commit, next, view_projection, writes,
+                 sources = std::move(sources)](const detail::GraphContext&) {
+                    std::array<WGPUBindGroupEntry, 8> entries{};
+                    std::size_t bound = 0;
+                    for (const GraphResource source : sources) {
+                        WGPUBindGroupEntry& entry = entries.at(bound);
+                        entry = WGPU_BIND_GROUP_ENTRY_INIT;
+                        entry.binding = static_cast<std::uint32_t>(bound++);
+                        entry.textureView = fb->view(source);
+                    }
+                    WGPUBindGroup textures =
+                        bind_group(fsr2_textures_layouts_.at(index),
+                                   std::span<const WGPUBindGroupEntry>(entries.data(), bound));
+                    std::array<WGPURenderPassColorAttachment, 3> colors{};
+                    std::size_t count = 0;
+                    for (const GraphResource target : writes) {
+                        WGPURenderPassColorAttachment& color = colors.at(count++);
+                        color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+                        color.view = fb->view(target);
+                        color.loadOp = WGPULoadOp_Clear;
+                        color.storeOp = WGPUStoreOp_Store;
+                    }
+                    WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+                    descriptor.colorAttachmentCount = count;
+                    descriptor.colorAttachments = colors.data();
+                    WGPURenderPassEncoder draw =
+                        wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                    wgpuRenderPassEncoderSetPipeline(draw, fsr2_pipeline(which));
+                    WGPUBindGroup storage = nullptr;
+                    if (with_storage) {
+                        const std::array recon_entries{buffer_entry(0, recon_buf, recon_bytes)};
+                        storage = bind_group(fsr2_storage_layout_, recon_entries);
+                        wgpuRenderPassEncoderSetBindGroup(draw, 0, storage, 0, nullptr);
+                    }
+                    wgpuRenderPassEncoderSetBindGroup(draw, 2, textures, 0, nullptr);
+                    wgpuRenderPassEncoderSetBindGroup(draw, 3, fsr2_uniforms_group_, 1, &offset);
+                    wgpuRenderPassEncoderDraw(draw, 3, 1, 0, 0);
+                    wgpuRenderPassEncoderEnd(draw);
+                    wgpuRenderPassEncoderRelease(draw);
+                    wgpuBindGroupRelease(textures);
+                    if (storage != nullptr) {
+                        wgpuBindGroupRelease(storage);
+                    }
+                    if (commit) {
+                        frames.last = next;
+                        frames.view_projection = view_projection;
+                    }
+                });
+        };
+        add_draw("fsr2_luma", Fsr2Pass::Luma, {color_res}, {luma_mip}, {color_res});
+        add_draw("fsr2_dilate", Fsr2Pass::Dilate, {depth_res, velocity_res, color_res},
+                 {dilated_depth, hist_motion_next, lock_luma},
+                 {depth_res, velocity_res, color_res});
+        const std::uint32_t sw = scene_width_;
+        const std::uint32_t sh = scene_height_;
+        for (const std::int32_t step : {0, 1}) {
+            const std::uint32_t offset = uniform_offsets.at(static_cast<std::size_t>(1 + step));
+            fb->graph.add_pass(
+                {.name = step == 0 ? "fsr2_reconstruct_clear" : "fsr2_reconstruct_scatter",
+                 .kind = GraphPassKind::Compute,
+                 .reads = {dilated_depth, hist_motion_next},
+                 .writes = {reconstructed}},
+                [this, fb, dilated_depth, hist_motion_next, recon_buf, recon_bytes, offset, sw,
+                 sh](const detail::GraphContext&) {
+                    fb->end_compute_pass();
+                    std::array<WGPUBindGroupEntry, 2> dilated{};
+                    for (std::uint32_t slot = 0; slot < dilated.size(); ++slot) {
+                        dilated.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
+                        dilated.at(slot).binding = slot;
+                    }
+                    dilated[0].textureView = fb->view(dilated_depth);
+                    dilated[1].textureView = fb->view(hist_motion_next);
+                    const std::array recon_entries{buffer_entry(0, recon_buf, recon_bytes)};
+                    WGPUBindGroup inputs = bind_group(fsr2_compute_textures_layout_, dilated);
+                    WGPUBindGroup outputs = bind_group(fsr2_compute_storage_layout_, recon_entries);
+                    WGPUComputePassEncoder compute =
+                        wgpuCommandEncoderBeginComputePass(fb->encoder, nullptr);
+                    wgpuComputePassEncoderSetPipeline(compute, fsr2_reconstruct_pipeline());
+                    wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
+                    wgpuComputePassEncoderSetBindGroup(compute, 1, outputs, 0, nullptr);
+                    wgpuComputePassEncoderSetBindGroup(compute, 2, fsr2_compute_uniforms_group_, 1,
+                                                       &offset);
+                    wgpuComputePassEncoderDispatchWorkgroups(
+                        compute, (sw + kFsr2Threads - 1) / kFsr2Threads,
+                        (sh + kFsr2Threads - 1) / kFsr2Threads, 1);
+                    wgpuComputePassEncoderEnd(compute);
+                    wgpuComputePassEncoderRelease(compute);
+                    wgpuBindGroupRelease(inputs);
+                    wgpuBindGroupRelease(outputs);
+                });
         }
-        wgpuComputePassEncoderEnd(compute);
-        wgpuComputePassEncoderRelease(compute);
-        wgpuBindGroupRelease(inputs);
-        wgpuBindGroupRelease(outputs);
-        pass(Fsr2Pass::DepthClip, {t.prepared.view, t.reactive.view},
-             {frames.dilated_motion.at(next).view, t.dilated_depth.view, t.color.view,
-              frames.dilated_motion.at(last).view, t.velocity.view, depth_.view});
-        pass(Fsr2Pass::Lock, {t.new_locks.view}, {t.lock_luma.view});
-        pass(Fsr2Pass::Accumulate,
-             {frames.color.at(next).view, frames.lock_status.at(next).view,
-              frames.luma_history.at(next).view},
-             {frames.dilated_motion.at(next).view, t.prepared.view, t.reactive.view,
-              frames.color.at(last).view, frames.lock_status.at(last).view, t.new_locks.view,
-              t.luma_mip.view, frames.luma_history.at(last).view});
-        pass(Fsr2Pass::Rcas, {forward_targets_.world.view}, {frames.color.at(next).view});
-        frames.last = next;
-        frames.view_projection = view_projection;
+        add_draw(
+            "fsr2_depth_clip", Fsr2Pass::DepthClip,
+            {hist_motion_next, dilated_depth, color_res, hist_motion_last, velocity_res, depth_res,
+             reconstructed},
+            {prepared, reactive},
+            {hist_motion_next, dilated_depth, color_res, hist_motion_last, velocity_res, depth_res},
+            true);
+        add_draw("fsr2_lock", Fsr2Pass::Lock, {lock_luma}, {new_locks}, {lock_luma});
+        add_draw("fsr2_accumulate", Fsr2Pass::Accumulate,
+                 {hist_motion_next, prepared, reactive, hist_color_last, hist_lock_last, new_locks,
+                  luma_mip, hist_luma_last},
+                 {hist_color_next, hist_lock_next, hist_luma_next},
+                 {hist_motion_next, prepared, reactive, hist_color_last, hist_lock_last, new_locks,
+                  luma_mip, hist_luma_last});
+        add_draw("fsr2_rcas", Fsr2Pass::Rcas, {hist_color_next}, {out_res}, {hist_color_next},
+                 false, true);
     }
 
     WGPURenderPipeline fsr3_pipeline(Fsr3Pass which) {
@@ -12373,178 +13122,292 @@ private:
         return fsr3_reconstruct_;
     }
 
-    void encode_fsr3(WGPUCommandEncoder encoder, Fsr2Frames& frames,
-                     const std::array<std::uint32_t, 5>& uniforms, const Mat4& view_projection,
-                     const std::array<float, 2>& jitter) {
-        const std::size_t last = frames.last;
-        const std::size_t next = 1 - last;
-        if (frames.clock.frames == 0) {
-            for (const GpuTexture* texture :
-                 {&frames.color.at(last), &frames.luma.at(last), &frames.accumulation.at(last),
-                  &frames.lumas.at(last)}) {
-                clear_texture(encoder, texture->view);
-            }
-        }
-        const Fsr2Textures& t = fsr2_textures_;
-        const std::array reconstructed{buffer_entry(0, t.reconstructed, t.reconstructed_bytes)};
-        const auto draw = [&](WGPURenderPipeline pipeline, WGPUBindGroupLayout layout,
-                              WGPUBindGroup uniforms_group, std::uint32_t offset,
-                              std::initializer_list<WGPUTextureView> targets,
-                              std::initializer_list<WGPUTextureView> sources, bool storage) {
-            std::array<WGPUBindGroupEntry, 8> entries{};
-            std::size_t bound = 0;
-            for (WGPUTextureView source : sources) {
-                WGPUBindGroupEntry& entry = entries.at(bound);
-                entry = WGPU_BIND_GROUP_ENTRY_INIT;
-                entry.binding = static_cast<std::uint32_t>(bound++);
-                entry.textureView = source;
-            }
-            WGPUBindGroup textures =
-                bind_group(layout, std::span<const WGPUBindGroupEntry>(entries.data(), bound));
-            std::array<WGPURenderPassColorAttachment, 4> colors{};
-            std::size_t count = 0;
-            for (WGPUTextureView target : targets) {
-                WGPURenderPassColorAttachment& color = colors.at(count++);
-                color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-                color.view = target;
-                color.loadOp = WGPULoadOp_Clear;
-                color.storeOp = WGPUStoreOp_Store;
-            }
-            WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-            descriptor.colorAttachmentCount = count;
-            descriptor.colorAttachments = colors.data();
-            WGPURenderPassEncoder render = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-            wgpuRenderPassEncoderSetPipeline(render, pipeline);
-            WGPUBindGroup storage_group = nullptr;
-            if (storage) {
-                storage_group = bind_group(fsr2_storage_layout_, reconstructed);
-                wgpuRenderPassEncoderSetBindGroup(render, 0, storage_group, 0, nullptr);
-            }
-            wgpuRenderPassEncoderSetBindGroup(render, 2, textures, 0, nullptr);
-            wgpuRenderPassEncoderSetBindGroup(render, 3, uniforms_group, 1, &offset);
-            wgpuRenderPassEncoderDraw(render, 3, 1, 0, 0);
-            wgpuRenderPassEncoderEnd(render);
-            wgpuRenderPassEncoderRelease(render);
-            wgpuBindGroupRelease(textures);
-            if (storage_group != nullptr) {
-                wgpuBindGroupRelease(storage_group);
-            }
-        };
-        const auto pass = [&](Fsr3Pass which, std::initializer_list<WGPUTextureView> targets,
-                              std::initializer_list<WGPUTextureView> sources,
-                              std::uint32_t offset) {
-            draw(fsr3_pipeline(which), fsr3_textures_layouts_.at(static_cast<std::size_t>(which)),
-                 fsr3_uniforms_group_, offset, targets, sources, which == Fsr3Pass::Reactivity);
-        };
-        pass(Fsr3Pass::Prepare,
-             {t.dilated_depth.view, t.dilated_motion.view, t.farthest_depth.view,
-              frames.luma.at(next).view},
-             {depth_.view, t.velocity.view, t.color.view}, uniforms[0]);
-        std::array<WGPUBindGroupEntry, 2> dilated{};
-        for (std::uint32_t slot = 0; slot < dilated.size(); ++slot) {
-            dilated.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
-            dilated.at(slot).binding = slot;
-        }
-        dilated[0].textureView = t.dilated_depth.view;
-        dilated[1].textureView = t.dilated_motion.view;
-        WGPUBindGroup inputs = bind_group(fsr2_compute_textures_layout_, dilated);
-        WGPUBindGroup outputs = bind_group(fsr2_compute_storage_layout_, reconstructed);
-        WGPUComputePassEncoder compute = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
-        wgpuComputePassEncoderSetPipeline(compute, fsr3_reconstruct_pipeline());
-        wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
-        wgpuComputePassEncoderSetBindGroup(compute, 1, outputs, 0, nullptr);
-        for (std::size_t step = 0; step < 2; ++step) {
-            wgpuComputePassEncoderSetBindGroup(compute, 2, fsr3_compute_uniforms_group_, 1,
-                                               &uniforms.at(1 + step));
-            wgpuComputePassEncoderDispatchWorkgroups(
-                compute, (scene_width_ + kFsr2Threads - 1) / kFsr2Threads,
-                (scene_height_ + kFsr2Threads - 1) / kFsr2Threads, 1);
-        }
-        wgpuComputePassEncoderEnd(compute);
-        wgpuComputePassEncoderRelease(compute);
-        wgpuBindGroupRelease(inputs);
-        wgpuBindGroupRelease(outputs);
-        pass(Fsr3Pass::Pyramid, {t.farthest_half.view, t.levels[0].view},
-             {t.farthest_depth.view, t.dilated_motion.view, frames.luma.at(next).view,
-              frames.luma.at(last).view},
-             uniforms[0]);
-        pass(Fsr3Pass::Reduce, {t.levels[1].view}, {t.levels[0].view}, uniforms[3]);
-        pass(Fsr3Pass::Reduce, {t.levels[2].view}, {t.levels[1].view}, uniforms[4]);
-        pass(Fsr3Pass::ShadingChange, {t.shading_change.view},
-             {t.levels[0].view, t.levels[1].view, t.levels[2].view}, uniforms[0]);
-        pass(Fsr3Pass::Reactivity, {t.masks.view, frames.accumulation.at(next).view},
-             {t.dilated_motion.view, t.dilated_depth.view, t.shading_change.view,
-              frames.accumulation.at(last).view},
-             uniforms[0]);
-        pass(Fsr3Pass::Lock, {t.new_locks.view}, {frames.luma.at(next).view}, uniforms[0]);
-        pass(Fsr3Pass::Instability, {frames.lumas.at(next).view, t.instability.view},
-             {t.dilated_motion.view, t.masks.view, frames.luma.at(next).view,
-              frames.lumas.at(last).view},
-             uniforms[0]);
-        pass(Fsr3Pass::Accumulate, {frames.color.at(next).view},
-             {t.color.view, t.dilated_motion.view, t.instability.view, t.farthest_half.view,
-              t.masks.view, frames.color.at(last).view, t.new_locks.view},
-             uniforms[0]);
-        draw(fsr2_pipeline(Fsr2Pass::Rcas),
-             fsr2_textures_layouts_.at(static_cast<std::size_t>(Fsr2Pass::Rcas)),
-             fsr2_uniforms_group_, uniforms[0], {forward_targets_.world.view},
-             {frames.color.at(next).view}, false);
-        frames.last = next;
-        frames.view_projection = view_projection;
-        frames.jitter = jitter;
-    }
-
-    void encode_ssr(WGPUCommandEncoder encoder, const SsrPlan& plan,
-                    std::span<const std::uint32_t> uniforms, const SsrHistory& history) {
+    void add_fsr3_passes(FrameBindings* fb, const Scene3D& scene, Fsr2Frames& frames,
+                         const std::array<float, 2>& jitter, detail::GraphResource color_res,
+                         detail::GraphResource depth_res, detail::GraphResource velocity_res,
+                         detail::GraphResource out_res) {
         using detail::GraphPassKind;
         using detail::GraphResource;
-        detail::FrameGraph graph;
-        constexpr GraphResource kNone = std::numeric_limits<GraphResource>::max();
+        const std::size_t last = frames.last;
+        const std::size_t next = 1 - last;
+        const Mat4 view_projection = multiply(scene.projection, scene.camera);
+        Fsr3Uniforms uniforms = fsr3_uniforms(
+            {.render_width = scene_width_,
+             .render_height = scene_height_,
+             .display_width = frame_width_,
+             .display_height = frame_height_,
+             .jitter = jitter,
+             .projection = scene.projection,
+             .view_projection = view_projection,
+             .previous = frames.clock.frames == 0 ? view_projection : frames.view_projection,
+             .sharpness = scene.fsr2.value_or(Fsr2Scaling{}).sharpness,
+             .frame_index = frames.clock.frames,
+             .phases = frames.clock.phases},
+            frames.jitter);
+        std::array<std::uint32_t, 5> uniform_offsets{};
+        uniform_offsets[0] = uniforms_.add(uniforms);
+        for (const std::int32_t step : {0, 1}) {
+            uniforms.fsr2.options[2] = step;
+            uniform_offsets.at(static_cast<std::size_t>(1 + step)) = uniforms_.add(uniforms);
+        }
+        uniforms.fsr2.options[2] = 0;
+        for (const std::int32_t level : {1, 2}) {
+            uniforms.fsr2.options[0] = level;
+            uniform_offsets.at(static_cast<std::size_t>(2 + level)) = uniforms_.add(uniforms);
+        }
+        const PostSize render_size{.width = scene_width_, .height = scene_height_};
+        const PostSize display_size{.width = frame_width_, .height = frame_height_};
+        const auto [half_w, half_h] = fsr3_half_size(scene_width_, scene_height_);
+        const PostSize half_size{.width = half_w, .height = half_h};
+        const auto shape = [](WGPUTextureFormat fmt, PostSize sz) {
+            return color_shape(fmt, sz, wgpu_format_bytes(fmt));
+        };
+        const GraphResource dilated_depth =
+            fb->transient("fsr3_dilated_depth", shape(kFsr3PrepareTargets[0], render_size));
+        const GraphResource dilated_motion =
+            fb->transient("fsr3_dilated_motion", shape(kFsr3PrepareTargets[1], render_size));
+        const GraphResource farthest_depth =
+            fb->transient("fsr3_farthest_depth", shape(kFsr3PrepareTargets[2], render_size));
+        const GraphResource farthest_half =
+            fb->transient("fsr3_farthest_half", shape(kFsr3PyramidTargets[0], half_size));
+        const GraphResource shading_change =
+            fb->transient("fsr3_shading_change", shape(kFsr3ShadingChangeTargets[0], half_size));
+        const GraphResource masks =
+            fb->transient("fsr3_masks", shape(kFsr3ReactivityTargets[0], render_size));
+        const GraphResource instability =
+            fb->transient("fsr3_instability", shape(kFsr3InstabilityTargets[1], render_size));
+        const GraphResource new_locks =
+            fb->transient("fsr3_new_locks", shape(kFsr3LockTargets[0], display_size));
+        std::array<GraphResource, kFsr3ShadingLevels> levels{};
+        for (std::uint32_t level = 0; level < kFsr3ShadingLevels; ++level) {
+            const auto [lw, lh] = fsr3_level_size(scene_width_, scene_height_, level);
+            levels.at(level) = fb->transient("fsr3_level_" + std::to_string(level),
+                                             shape(kFsr3ReduceTargets[0], {lw, lh}));
+        }
+        const GraphResource hist_color_last =
+            fb->import("fsr3_hist_color_last", frames.color.at(last));
+        const GraphResource hist_color_next =
+            fb->import("fsr3_hist_color_next", frames.color.at(next));
+        const GraphResource hist_luma_last =
+            fb->import("fsr3_hist_luma_last", frames.luma.at(last));
+        const GraphResource hist_luma_next =
+            fb->import("fsr3_hist_luma_next", frames.luma.at(next));
+        const GraphResource hist_accum_last =
+            fb->import("fsr3_hist_accum_last", frames.accumulation.at(last));
+        const GraphResource hist_accum_next =
+            fb->import("fsr3_hist_accum_next", frames.accumulation.at(next));
+        const GraphResource hist_lumas_last =
+            fb->import("fsr3_hist_lumas_last", frames.lumas.at(last));
+        const GraphResource hist_lumas_next =
+            fb->import("fsr3_hist_lumas_next", frames.lumas.at(next));
+        const GraphResource reconstructed = fb->import("fsr_reconstructed", {});
+        WGPUBuffer recon_buf = fsr2_textures_.reconstructed;
+        const std::uint64_t recon_bytes = fsr2_textures_.reconstructed_bytes;
+        if (frames.clock.frames == 0) {
+            fb->graph.add_pass(
+                {.name = "fsr3_clear_history",
+                 .kind = GraphPassKind::Render,
+                 .reads = {},
+                 .writes = {hist_color_last, hist_luma_last, hist_accum_last, hist_lumas_last}},
+                [fb, hist_color_last, hist_luma_last, hist_accum_last,
+                 hist_lumas_last](const detail::GraphContext&) {
+                    for (const GraphResource r :
+                         {hist_color_last, hist_luma_last, hist_accum_last, hist_lumas_last}) {
+                        clear_texture(fb->encoder, fb->view(r));
+                    }
+                });
+        }
+        const auto add_draw = [&](std::string_view name, bool is_rcas, std::size_t which,
+                                  WGPUBindGroupLayout layout, std::uint32_t offset,
+                                  const std::vector<GraphResource>& reads,
+                                  const std::vector<GraphResource>& writes,
+                                  std::vector<GraphResource> sources, bool with_storage,
+                                  bool commit = false) {
+            fb->graph.add_pass(
+                {.name = std::string(name),
+                 .kind = GraphPassKind::Render,
+                 .reads = reads,
+                 .writes = writes},
+                [this, fb, &frames, is_rcas, which, layout, offset, recon_buf, recon_bytes,
+                 with_storage, commit, next, view_projection, jitter, writes,
+                 sources = std::move(sources)](const detail::GraphContext&) {
+                    std::array<WGPUBindGroupEntry, 8> entries{};
+                    std::size_t bound = 0;
+                    for (const GraphResource source : sources) {
+                        WGPUBindGroupEntry& entry = entries.at(bound);
+                        entry = WGPU_BIND_GROUP_ENTRY_INIT;
+                        entry.binding = static_cast<std::uint32_t>(bound++);
+                        entry.textureView = fb->view(source);
+                    }
+                    WGPUBindGroup textures = bind_group(
+                        layout, std::span<const WGPUBindGroupEntry>(entries.data(), bound));
+                    std::array<WGPURenderPassColorAttachment, 4> colors{};
+                    std::size_t count = 0;
+                    for (const GraphResource target : writes) {
+                        WGPURenderPassColorAttachment& color = colors.at(count++);
+                        color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+                        color.view = fb->view(target);
+                        color.loadOp = WGPULoadOp_Clear;
+                        color.storeOp = WGPUStoreOp_Store;
+                    }
+                    WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+                    descriptor.colorAttachmentCount = count;
+                    descriptor.colorAttachments = colors.data();
+                    WGPURenderPassEncoder render =
+                        wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+                    WGPURenderPipeline pipe = is_rcas ? fsr2_pipeline(Fsr2Pass::Rcas)
+                                                      : fsr3_pipeline(static_cast<Fsr3Pass>(which));
+                    wgpuRenderPassEncoderSetPipeline(render, pipe);
+                    WGPUBindGroup storage_group = nullptr;
+                    if (with_storage) {
+                        const std::array recon_entries{buffer_entry(0, recon_buf, recon_bytes)};
+                        storage_group = bind_group(fsr2_storage_layout_, recon_entries);
+                        wgpuRenderPassEncoderSetBindGroup(render, 0, storage_group, 0, nullptr);
+                    }
+                    wgpuRenderPassEncoderSetBindGroup(render, 2, textures, 0, nullptr);
+                    wgpuRenderPassEncoderSetBindGroup(
+                        render, 3, is_rcas ? fsr2_uniforms_group_ : fsr3_uniforms_group_, 1,
+                        &offset);
+                    wgpuRenderPassEncoderDraw(render, 3, 1, 0, 0);
+                    wgpuRenderPassEncoderEnd(render);
+                    wgpuRenderPassEncoderRelease(render);
+                    wgpuBindGroupRelease(textures);
+                    if (storage_group != nullptr) {
+                        wgpuBindGroupRelease(storage_group);
+                    }
+                    if (commit) {
+                        frames.last = next;
+                        frames.view_projection = view_projection;
+                        frames.jitter = jitter;
+                    }
+                });
+        };
+        const auto add_fsr3 = [&](std::string_view name, Fsr3Pass which,
+                                  const std::vector<GraphResource>& reads,
+                                  const std::vector<GraphResource>& writes,
+                                  std::vector<GraphResource> sources, std::uint32_t offset) {
+            const auto index = static_cast<std::size_t>(which);
+            add_draw(name, false, index, fsr3_textures_layouts_.at(index), offset, reads, writes,
+                     std::move(sources), which == Fsr3Pass::Reactivity);
+        };
+        add_fsr3("fsr3_prepare", Fsr3Pass::Prepare, {depth_res, velocity_res, color_res},
+                 {dilated_depth, dilated_motion, farthest_depth, hist_luma_next},
+                 {depth_res, velocity_res, color_res}, uniform_offsets[0]);
+        const std::uint32_t sw = scene_width_;
+        const std::uint32_t sh = scene_height_;
+        for (const std::int32_t step : {0, 1}) {
+            const std::uint32_t offset = uniform_offsets.at(static_cast<std::size_t>(1 + step));
+            fb->graph.add_pass(
+                {.name = step == 0 ? "fsr3_reconstruct_clear" : "fsr3_reconstruct_scatter",
+                 .kind = GraphPassKind::Compute,
+                 .reads = {dilated_depth, dilated_motion},
+                 .writes = {reconstructed}},
+                [this, fb, dilated_depth, dilated_motion, recon_buf, recon_bytes, offset, sw,
+                 sh](const detail::GraphContext&) {
+                    fb->end_compute_pass();
+                    std::array<WGPUBindGroupEntry, 2> dilated{};
+                    for (std::uint32_t slot = 0; slot < dilated.size(); ++slot) {
+                        dilated.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
+                        dilated.at(slot).binding = slot;
+                    }
+                    dilated[0].textureView = fb->view(dilated_depth);
+                    dilated[1].textureView = fb->view(dilated_motion);
+                    const std::array recon_entries{buffer_entry(0, recon_buf, recon_bytes)};
+                    WGPUBindGroup inputs = bind_group(fsr2_compute_textures_layout_, dilated);
+                    WGPUBindGroup outputs = bind_group(fsr2_compute_storage_layout_, recon_entries);
+                    WGPUComputePassEncoder compute =
+                        wgpuCommandEncoderBeginComputePass(fb->encoder, nullptr);
+                    wgpuComputePassEncoderSetPipeline(compute, fsr3_reconstruct_pipeline());
+                    wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
+                    wgpuComputePassEncoderSetBindGroup(compute, 1, outputs, 0, nullptr);
+                    wgpuComputePassEncoderSetBindGroup(compute, 2, fsr3_compute_uniforms_group_, 1,
+                                                       &offset);
+                    wgpuComputePassEncoderDispatchWorkgroups(
+                        compute, (sw + kFsr2Threads - 1) / kFsr2Threads,
+                        (sh + kFsr2Threads - 1) / kFsr2Threads, 1);
+                    wgpuComputePassEncoderEnd(compute);
+                    wgpuComputePassEncoderRelease(compute);
+                    wgpuBindGroupRelease(inputs);
+                    wgpuBindGroupRelease(outputs);
+                });
+        }
+        add_fsr3("fsr3_pyramid", Fsr3Pass::Pyramid,
+                 {farthest_depth, dilated_motion, hist_luma_next, hist_luma_last},
+                 {farthest_half, levels[0]},
+                 {farthest_depth, dilated_motion, hist_luma_next, hist_luma_last},
+                 uniform_offsets[0]);
+        for (std::uint32_t level = 1; level < kFsr3ShadingLevels; ++level) {
+            add_fsr3("fsr3_reduce_" + std::to_string(level), Fsr3Pass::Reduce,
+                     {levels.at(level - 1)}, {levels.at(level)}, {levels.at(level - 1)},
+                     uniform_offsets.at(static_cast<std::size_t>(2 + level)));
+        }
+        add_fsr3("fsr3_shading_change", Fsr3Pass::ShadingChange, {levels[0], levels[1], levels[2]},
+                 {shading_change}, {levels[0], levels[1], levels[2]}, uniform_offsets[0]);
+        add_fsr3("fsr3_reactivity", Fsr3Pass::Reactivity,
+                 {dilated_motion, dilated_depth, shading_change, hist_accum_last, reconstructed},
+                 {masks, hist_accum_next},
+                 {dilated_motion, dilated_depth, shading_change, hist_accum_last},
+                 uniform_offsets[0]);
+        add_fsr3("fsr3_lock", Fsr3Pass::Lock, {hist_luma_next}, {new_locks}, {hist_luma_next},
+                 uniform_offsets[0]);
+        add_fsr3("fsr3_instability", Fsr3Pass::Instability,
+                 {dilated_motion, masks, hist_luma_next, hist_lumas_last},
+                 {hist_lumas_next, instability},
+                 {dilated_motion, masks, hist_luma_next, hist_lumas_last}, uniform_offsets[0]);
+        add_fsr3("fsr3_accumulate", Fsr3Pass::Accumulate,
+                 {color_res, dilated_motion, instability, farthest_half, masks, hist_color_last,
+                  new_locks},
+                 {hist_color_next},
+                 {color_res, dilated_motion, instability, farthest_half, masks, hist_color_last,
+                  new_locks},
+                 uniform_offsets[0]);
+        const auto rcas_idx = static_cast<std::size_t>(Fsr2Pass::Rcas);
+        add_draw("fsr3_rcas", true, rcas_idx, fsr2_textures_layouts_.at(rcas_idx),
+                 uniform_offsets[0], {hist_color_next}, {out_res}, {hist_color_next}, false, true);
+    }
+
+    void add_ssr_passes(FrameBindings* fb, const Scene3D& scene, const SsrCamera& camera,
+                        const SsrHistory& history, const SsrCamera& prev_camera,
+                        detail::GraphResource prepass_depth_res,
+                        detail::GraphResource prepass_normals_res, detail::GraphResource screen_res,
+                        detail::GraphResource ssr_history_res, detail::GraphResource world_res) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        const SsrPlan plan = ssr_plan(scene.ssr.settings, scene_width_, scene_height_);
         std::array<GraphResource, kSsrTextures> made{};
-        made.fill(kNone);
+        made.fill(kNoResource);
         for (std::uint32_t i = 0; i < kSsrTextures; ++i) {
             const PostSize size = plan.sizes.at(i);
             if (size.width != 0 && i != kSsrFinal) {
                 const SsrFormat format = ssr_format(i);
-                made.at(i) = graph.transient(
+                made.at(i) = fb->transient(
                     "ssr " + std::to_string(i),
                     color_shape(ssr_gpu_format(format), size, ssr_texel_bytes(format)));
             }
         }
-        made.at(kSsrFinal) = graph.import("screen");
-        const GraphResource hiz_mips = graph.import("ssr hiz mips");
-        const GraphResource color_mips = graph.import("ssr color mips");
-        std::vector<WGPUTextureView> bound(graph.resource_count(), nullptr);
-        bound.at(made.at(kSsrFinal)) = screen_.layers[1];
-        bound.at(hiz_mips) = ssr_targets_.hiz_mips.view;
-        bound.at(color_mips) = ssr_targets_.color_mips.view;
-        std::vector<WGPUTexture> made_textures;
-        std::array<WGPUTextureView, kSsrTextures> views{};
-        const auto gather = [&] {
-            for (std::uint32_t i = 0; i < kSsrTextures; ++i) {
-                views.at(i) = made.at(i) != kNone ? bound.at(made.at(i)) : nullptr;
-            }
-        };
+        made.at(kSsrFinal) = screen_res;
+        const GraphResource hiz_mips = fb->import("ssr hiz mips", ssr_targets_.hiz_mips);
+        const GraphResource color_mips = fb->import("ssr color mips", ssr_targets_.color_mips);
         std::array<bool, kSsrTextures> written{};
-        for (std::size_t i = 0; i < plan.steps.size(); ++i) {
-            const SsrStep& step = plan.steps[i];
+        for (const SsrStep& step : plan.steps) {
             if (step.pass == SsrPass::CopyLevels) {
                 const bool hiz = step.target == kSsrHizMips;
                 std::vector<GraphResource> reads;
                 for (std::uint32_t level = 0; level < plan.levels; ++level) {
                     reads.push_back(made.at((hiz ? kSsrHiz : kSsrColor) + level));
                 }
-                graph.add_pass(
+                const GraphResource dst_res = hiz ? hiz_mips : color_mips;
+                fb->graph.add_pass(
                     {.name = hiz ? "ssr copy hiz levels" : "ssr copy color levels",
                      .kind = GraphPassKind::Copy,
                      .reads = std::move(reads),
-                     .writes = {hiz ? hiz_mips : color_mips}},
-                    [&, hiz](const detail::GraphContext&) {
+                     .writes = {dst_res}},
+                    [this, fb, made, plan, hiz](const detail::GraphContext&) {
                         for (std::uint32_t level = 0; level < plan.levels; ++level) {
                             const std::uint32_t index = (hiz ? kSsrHiz : kSsrColor) + level;
                             const PostSize size = plan.sizes.at(index);
                             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-                            from.texture = made_textures.at(made.at(index));
+                            from.texture = fb->tex(made.at(index)).texture;
                             WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
                             to.texture = hiz ? ssr_targets_.hiz_mips.texture
                                              : ssr_targets_.color_mips.texture;
@@ -12552,22 +13415,33 @@ private:
                             const WGPUExtent3D extent{.width = size.width,
                                                       .height = size.height,
                                                       .depthOrArrayLayers = 1};
-                            wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &extent);
+                            wgpuCommandEncoderCopyTextureToTexture(fb->encoder, &from, &to,
+                                                                   &extent);
                         }
                     });
                 continue;
             }
+            const std::uint32_t offset = uniforms_.add(gpu_ssr_uniforms(
+                ssr_uniforms(scene.ssr, step, camera, prev_camera, scene_width_, scene_height_)));
             std::vector<GraphResource> reads;
             for (const std::uint32_t index : step.slots) {
-                GraphResource resource = kNone;
-                if (index < kSsrTextures && written.at(index)) {
+                GraphResource resource = kNoResource;
+                if (index == kSsrDepthBuffer) {
+                    resource = prepass_depth_res;
+                } else if (index == kSsrNormals) {
+                    resource = prepass_normals_res;
+                } else if (index == kSsrLastFrame) {
+                    resource = ssr_history_res;
+                } else if (index == kSsrWorld) {
+                    resource = world_res;
+                } else if (index < kSsrTextures && written.at(index)) {
                     resource = made.at(index);
                 } else if (index == kSsrHizMips) {
                     resource = hiz_mips;
                 } else if (index == kSsrColorMips) {
                     resource = color_mips;
                 }
-                if (resource != kNone && std::ranges::find(reads, resource) == reads.end()) {
+                if (resource != kNoResource && std::ranges::find(reads, resource) == reads.end()) {
                     reads.push_back(resource);
                 }
             }
@@ -12577,29 +13451,37 @@ private:
                 writes.push_back(made.at(kSsrMipLevel));
                 written.at(kSsrMipLevel) = true;
             }
-            graph.add_pass({.name = "ssr " + std::string(ssr_pass_name(step.pass)),
-                            .kind = GraphPassKind::Render,
-                            .reads = std::move(reads),
-                            .writes = std::move(writes)},
-                           [&, step, offset = uniforms[i]](const detail::GraphContext&) {
-                               gather();
-                               encode_ssr_step(encoder, step, offset, history, views);
-                           });
+            fb->graph.add_pass(
+                {.name = "ssr " + std::string(ssr_pass_name(step.pass)),
+                 .kind = GraphPassKind::Render,
+                 .reads = std::move(reads),
+                 .writes = std::move(writes)},
+                [this, fb, made, step, offset, &history, world_res, prepass_depth_res,
+                 prepass_normals_res](const detail::GraphContext&) {
+                    std::array<WGPUTextureView, kSsrTextures> views{};
+                    for (std::uint32_t i = 0; i < kSsrTextures; ++i) {
+                        views.at(i) = made.at(i) != kNoResource ? fb->view(made.at(i)) : nullptr;
+                    }
+                    encode_ssr_step(fb->encoder, step, offset, history, views, fb->view(world_res),
+                                    fb->view(prepass_depth_res), fb->view(prepass_normals_res));
+                });
         }
-        run_graph(graph, bound, "SSR", &made_textures);
     }
 
     void encode_ssr_step(WGPUCommandEncoder encoder, const SsrStep& step, std::uint32_t uniforms,
                          const SsrHistory& history,
-                         const std::array<WGPUTextureView, kSsrTextures>& views) {
+                         const std::array<WGPUTextureView, kSsrTextures>& views,
+                         WGPUTextureView world_target = nullptr,
+                         WGPUTextureView prepass_depth_view = nullptr,
+                         WGPUTextureView prepass_normals_view = nullptr) {
         std::array<WGPUBindGroupEntry, kSsrSlots> entries{};
         for (std::uint32_t slot = 0; slot < kSsrSlots; ++slot) {
             const std::uint32_t index = step.slots.at(slot);
             WGPUTextureView view = white_.view;
             if (index == kSsrDepthBuffer) {
-                view = prepass_.depth.view;
+                view = prepass_depth_view != nullptr ? prepass_depth_view : white_.view;
             } else if (index == kSsrNormals) {
-                view = prepass_.normals.view;
+                view = prepass_normals_view != nullptr ? prepass_normals_view : white_.view;
             } else if (index == kSsrHizMips) {
                 view = ssr_targets_.hiz_mips.view;
             } else if (index == kSsrColorMips) {
@@ -12607,7 +13489,7 @@ private:
             } else if (index == kSsrLastFrame) {
                 view = history.texture.view;
             } else if (index == kSsrWorld) {
-                view = world_view(*frame_.scene);
+                view = world_target != nullptr ? world_target : white_.view;
             } else if (index < kSsrTextures && views.at(index) != nullptr) {
                 view = views.at(index);
             }
@@ -12642,30 +13524,6 @@ private:
         wgpuBindGroupRelease(textures);
     }
 
-    void prepare_post(std::uint32_t width, std::uint32_t height) {
-        if (post_targets_.world.texture != nullptr && post_targets_.width == width &&
-            post_targets_.height == height) {
-            return;
-        }
-        release_post_targets();
-        const auto made = [&](std::uint32_t w, std::uint32_t h) {
-            return create_gpu_texture(
-                {.width = w, .height = h, .filter = Filter::Linear, .render_target = true},
-                TextureFormat::Rgba8);
-        };
-        post_targets_.world = made(width, height);
-        post_targets_.width = width;
-        post_targets_.height = height;
-    }
-
-    void release_post_targets() {
-        if (post_targets_.world.texture != nullptr) {
-            pending_textures_.push_back(std::exchange(post_targets_.world, {}));
-        }
-        post_targets_.width = 0;
-        post_targets_.height = 0;
-    }
-
     static WGPUTextureFormat world_format(const Scene3D& scene, WGPUTextureFormat frame) {
         if (scene.method == RenderMethod::ForwardPlus) {
             return kHdrFormat;
@@ -12673,17 +13531,16 @@ private:
         return (post_processes(scene.post) || detail::uses_effects(scene)) ? kTextureFormat : frame;
     }
 
-    [[nodiscard]] WGPUTextureView world_view(const Scene3D& scene) const {
-        if (scene.capture) {
-            return probe_raw_.faces.at(scene.capture->face);
-        }
+    [[nodiscard]] GpuTexture world_texture(const Scene3D& scene) const {
         if (scene.method == RenderMethod::ForwardPlus) {
-            return uses_fsr2(scene) ? fsr2_textures_.color.view : forward_targets_.world.view;
+            return uses_fsr2(scene) ? active_targets_.fsr_color : active_targets_.world;
         }
         return (post_processes(scene.post) || detail::uses_effects(scene))
-                   ? post_targets_.world.view
-                   : frame_view_;
+                   ? active_targets_.post_world
+                   : GpuTexture{
+                         .texture = frame_texture_, .view = frame_view_, .filter = Filter::Nearest};
     }
+
     [[nodiscard]] WGPUColor world_clear(const Scene3D& scene) const {
         if (scene.method == RenderMethod::ForwardPlus) {
             const Float4 clear = forward_clear(frame_.clear);
@@ -12692,62 +13549,45 @@ private:
         return {.r = frame_.clear.r, .g = frame_.clear.g, .b = frame_.clear.b, .a = frame_.clear.a};
     }
 
-    void prepare_forward(std::uint32_t width, std::uint32_t height, bool auto_exposure) {
-        const auto made = [&](std::uint32_t w, std::uint32_t h,
-                              WGPUTextureFormat format = kHdrFormat,
-                              WGPUTextureUsage copies = WGPUTextureUsage_None) {
-            WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
-            info.usage =
-                WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment | copies;
-            info.size = {.width = w, .height = h, .depthOrArrayLayers = 1};
-            info.format = format;
-            WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
-            return GpuTexture{.texture = texture,
-                              .view = wgpuTextureCreateView(texture, nullptr),
-                              .filter = Filter::Linear};
-        };
-        if (forward_targets_.world.texture == nullptr || forward_targets_.width != width ||
-            forward_targets_.height != height) {
-            release_forward_targets();
-            forward_targets_.world = made(width, height, kHdrFormat,
-                                          WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
-                                              WGPUTextureUsage_StorageBinding);
-            forward_targets_.width = width;
-            forward_targets_.height = height;
+    void prepare_exposure(TextureId target, std::uint32_t width, std::uint32_t height) {
+        auto& exposure = exposure_histories_[target];
+        if (exposure.width != width || exposure.height != height) {
+            exposure.measured = false;
+            exposure.width = width;
+            exposure.height = height;
         }
-        if (auto_exposure && forward_targets_.brightness.texture == nullptr) {
-            for (const PostSize size : luminance_plan(width, height)) {
-                forward_targets_.luminance.push_back(
-                    made(size.width, size.height, kLuminanceFormat));
+        if (exposure.brightness[0].texture == nullptr) {
+            for (GpuTexture& slot : exposure.brightness) {
+                slot = pass_texture(1, 1, kLuminanceFormat);
             }
-            forward_targets_.brightness = made(1, 1, kLuminanceFormat);
-            forward_targets_.measured = false;
+            exposure.brightness_last = 0;
+            exposure.measured = false;
         }
     }
 
-    void prepare_forward_ldr(WGPUTextureFormat format, std::uint32_t width, std::uint32_t height) {
-        if (forward_targets_.ldr.texture != nullptr && forward_targets_.ldr_format == format &&
-            forward_targets_.ldr_width == width && forward_targets_.ldr_height == height) {
+    void release_exposure(ExposureHistory& exposure) {
+        for (GpuTexture& slot : exposure.brightness) {
+            release_pass_texture(slot);
+        }
+        exposure = {};
+    }
+
+    void forget_exposure(TextureId target) {
+        const auto found = exposure_histories_.find(target);
+        if (found == exposure_histories_.end()) {
             return;
         }
-        if (forward_targets_.ldr.texture != nullptr) {
-            pending_textures_.push_back(std::exchange(forward_targets_.ldr, {}));
-        }
-        WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
-        info.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
-                     WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
-        info.size = {.width = width, .height = height, .depthOrArrayLayers = 1};
-        info.format = format;
-        WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
-        forward_targets_.ldr = GpuTexture{.texture = texture,
-                                          .view = wgpuTextureCreateView(texture, nullptr),
-                                          .filter = Filter::Nearest};
-        forward_targets_.ldr_format = format;
-        forward_targets_.ldr_width = width;
-        forward_targets_.ldr_height = height;
+        release_exposure(found->second);
+        exposure_histories_.erase(found);
     }
 
-    WGPURenderPipeline copy_pipeline_for(WGPUTextureFormat format) {
+    Result<WGPURenderPipeline> copy_pipeline_for(WGPUTextureFormat format) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (GpuGraphProbe* probe = active_graph_probe();
+            probe != nullptr && probe->reject(GpuGraphProbe::Failure::StageCopy)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected compositor stage copy");
+        }
+#endif
         for (const auto& [made, pipeline] : copy_pipelines_) {
             if (made == format) {
                 return pipeline;
@@ -12780,12 +13620,19 @@ private:
         info.primitive.cullMode = WGPUCullMode_None;
         info.fragment = &fragment;
         WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+        if (pipeline == nullptr) {
+            return make_error(ErrorCode::PlatformFailure, "creating a copy pipeline failed");
+        }
         copy_pipelines_.emplace_back(format, pipeline);
         return pipeline;
     }
 
-    void encode_copy(WGPUCommandEncoder encoder, WGPUTextureView source, WGPUTextureView target,
-                     WGPUTextureFormat format) {
+    Result<void> encode_copy(WGPUCommandEncoder encoder, WGPUTextureView source,
+                             WGPUTextureView target, WGPUTextureFormat format) {
+        auto pipeline = copy_pipeline_for(format);
+        if (!pipeline) {
+            return pipeline.error();
+        }
         WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
         entry.binding = 0;
         entry.textureView = source;
@@ -12798,36 +13645,13 @@ private:
         descriptor.colorAttachmentCount = 1;
         descriptor.colorAttachments = &color;
         WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-        wgpuRenderPassEncoderSetPipeline(pass, copy_pipeline_for(format));
+        wgpuRenderPassEncoderSetPipeline(pass, pipeline.value());
         wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, nullptr);
         wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
         wgpuRenderPassEncoderEnd(pass);
         wgpuRenderPassEncoderRelease(pass);
         wgpuBindGroupRelease(group);
-    }
-
-    void release_forward_targets() {
-        const auto release = [this](GpuTexture& texture) {
-            if (texture.texture != nullptr) {
-                pending_textures_.push_back(std::exchange(texture, {}));
-            }
-        };
-        release(forward_targets_.world);
-        release(forward_targets_.ldr);
-        forward_targets_.ldr_width = 0;
-        forward_targets_.ldr_height = 0;
-        transient_pool_.clear(
-            [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
-        effects_pool_.clear(
-            [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
-        for (GpuTexture& texture : forward_targets_.luminance) {
-            release(texture);
-        }
-        forward_targets_.luminance.clear();
-        release(forward_targets_.brightness);
-        forward_targets_.measured = false;
-        forward_targets_.width = 0;
-        forward_targets_.height = 0;
+        return {};
     }
 
     WGPURenderPipeline forward_pipeline_for(WGPUTextureFormat format) {
@@ -12859,123 +13683,155 @@ private:
 
     static detail::GraphShape color_shape(WGPUTextureFormat format, PostSize size,
                                           std::uint64_t texel_bytes, bool storage = false) {
-        return {.key = (static_cast<std::uint64_t>(storage ? 1U : 0U) << 56U) |
-                       (static_cast<std::uint64_t>(format) << 48U) |
-                       (static_cast<std::uint64_t>(size.width) << 24U) | size.height,
-                .bytes = std::uint64_t{size.width} * size.height * texel_bytes};
+        static_assert(static_cast<unsigned>(WGPUTextureFormat_ASTC12x12UnormSrgb) < 256U);
+        return detail::graph_texture_shape(
+            static_cast<std::uint8_t>(format), size.width, size.height, texel_bytes,
+            storage ? detail::GraphTextureUsage::Storage : detail::GraphTextureUsage::Color);
     }
 
-    bool run_graph(const detail::FrameGraph& graph, std::vector<WGPUTextureView>& bound,
-                   std::string_view what, std::vector<WGPUTexture>* textures = nullptr) {
-        Result<detail::CompiledGraph> compiled = graph.compile();
-        if (!compiled) {
-            log::error("compiling a frame graph failed",
-                       {{"graph", std::string(what)}, {"error", compiled.error().message}});
-            return false;
+    static detail::GraphShape depth_shape(WGPUTextureFormat format, PostSize size) {
+        static_assert(static_cast<unsigned>(WGPUTextureFormat_Depth32Float) < 256U);
+        return detail::graph_texture_shape(static_cast<std::uint8_t>(format), size.width,
+                                           size.height, 4U, detail::GraphTextureUsage::Depth);
+    }
+
+    void retire_graph_texture(const GpuTexture& texture) {
+        if (texture.texture != nullptr) {
+            forget_texture_groups(texture.view);
+            pending_textures_.push_back(texture);
         }
-        Result<std::vector<GpuTexture>> handles = transient_pool_.acquire(
-            compiled.value(),
-            [this](const detail::GraphShape& shape) -> Result<GpuTexture> {
-                WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
-                const bool storage = (shape.key >> 56U) != 0U;
-                info.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
-                             WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
-                             (storage ? WGPUTextureUsage_StorageBinding : WGPUTextureUsage_None);
-                info.size = {.width = static_cast<std::uint32_t>((shape.key >> 24U) & 0xFFFFFFU),
-                             .height = static_cast<std::uint32_t>(shape.key & 0xFFFFFFU),
-                             .depthOrArrayLayers = 1};
-                info.format = static_cast<WGPUTextureFormat>((shape.key >> 48U) & 0xFFU);
-                WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
-                return GpuTexture{.texture = texture,
-                                  .view = wgpuTextureCreateView(texture, nullptr),
-                                  .filter = Filter::Linear};
-            },
-            [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
-        if (!handles) {
-            log::error("making a frame graph's textures failed",
-                       {{"graph", std::string(what)}, {"error", handles.error().message}});
-            return false;
-        }
-        const std::vector<std::uint32_t>& slots = compiled.value().slots;
-        bound.resize(graph.resource_count(), nullptr);
-        if (textures != nullptr) {
-            textures->assign(graph.resource_count(), nullptr);
-        }
-        for (detail::GraphResource resource = 0; resource < bound.size(); ++resource) {
-            if (graph.is_transient(resource) && slots.at(resource) < handles.value().size()) {
-                bound.at(resource) = handles.value().at(slots.at(resource)).view;
-                if (textures != nullptr) {
-                    textures->at(resource) = handles.value().at(slots.at(resource)).texture;
-                }
+    }
+
+    Result<GpuTexture> make_graph_texture(const detail::GraphShape& shape) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (GpuGraphProbe* probe = active_graph_probe(); probe != nullptr) {
+            if (probe->reject(GpuGraphProbe::Failure::Allocation)) {
+                return make_error(ErrorCode::PlatformFailure, "rejected graph texture allocation");
             }
+            ++probe->texture_creations;
         }
-        graph.execute(compiled.value());
-        graph_report_.add(graph.report(compiled.value()));
-        graph_report_.allocated_bytes = transient_pool_.frame_bytes() + effects_pool_.frame_bytes();
-        return true;
+#endif
+        WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        const bool depth = ((shape.key >> 57U) & 1U) != 0U;
+        const bool storage = ((shape.key >> 56U) & 1U) != 0U;
+        info.usage = depth ? (WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding)
+                           : (WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
+                              WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
+                              (storage ? WGPUTextureUsage_StorageBinding : WGPUTextureUsage_None));
+        info.size = {.width = static_cast<std::uint32_t>((shape.key >> 24U) & 0xFFFFFFU),
+                     .height = static_cast<std::uint32_t>(shape.key & 0xFFFFFFU),
+                     .depthOrArrayLayers = 1};
+        info.format = static_cast<WGPUTextureFormat>((shape.key >> 48U) & 0xFFU);
+        WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
+        if (texture == nullptr) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "creating a " + std::to_string(info.size.width) + "x" +
+                                  std::to_string(info.size.height) +
+                                  " texture for the frame graph failed");
+        }
+        WGPUTextureView view = wgpuTextureCreateView(texture, nullptr);
+        if (view == nullptr) {
+            wgpuTextureDestroy(texture);
+            wgpuTextureRelease(texture);
+            return make_error(ErrorCode::PlatformFailure,
+                              "creating a view for a frame graph texture failed");
+        }
+        return GpuTexture{.texture = texture, .view = view, .filter = Filter::Linear};
     }
 
-    std::vector<PostDraw> forward_draws_for(const Scene3D& scene) {
+    void add_forward_post_passes(FrameBindings* fb, const Scene3D& scene, bool clear,
+                                 detail::GraphResource world_res, detail::GraphResource depth_res,
+                                 detail::GraphResource motion_res, detail::GraphResource frame_res,
+                                 detail::GraphResource ldr_res,
+                                 std::optional<PendingExposure>& pending_exposure,
+                                 std::optional<PendingMotionBlur>& pending_motion_blur) {
         using detail::GraphPassKind;
         using detail::GraphResource;
         const PostProcess& post = scene.post;
-        std::vector<PostDraw> draws;
-        detail::FrameGraph graph;
-        std::vector<WGPUTextureView> bound;
-        const auto imported = [&](std::string_view name, WGPUTextureView view) {
-            const GraphResource resource = graph.import(name);
-            bound.resize(resource + 1, nullptr);
-            bound[resource] = view;
-            return resource;
-        };
-        const auto transient = [&](std::string_view name, PostSize size) {
-            const GraphResource resource = graph.transient(name, color_shape(kHdrFormat, size, 8));
-            bound.resize(resource + 1, nullptr);
-            return resource;
-        };
-        constexpr GraphResource kNoResource = std::numeric_limits<GraphResource>::max();
-        const auto view_of = [&](GraphResource resource) -> WGPUTextureView {
-            return resource == kNoResource ? nullptr : bound.at(resource);
-        };
+        if (clear) {
+            const WGPUColor clear_val = world_clear(scene);
+            fb->graph.add_pass({.name = "forward_clear",
+                                .kind = GraphPassKind::Render,
+                                .reads = {},
+                                .writes = {world_res}},
+                               [fb, world_res, clear_val](const detail::GraphContext&) {
+                                   clear_texture(fb->encoder, fb->view(world_res), clear_val);
+                               });
+        }
+        if (detail::uses_effects(scene)) {
+            add_effect_passes(fb, scene, EffectCallback::PostUpscale, nullptr, false, false,
+                              world_res, kNoResource, kNoResource, false);
+        }
         const bool post_tonemap = !detail::effects_at(scene, EffectCallback::PostTonemap).empty() &&
-                                  forward_targets_.ldr.view != nullptr;
-        WGPUTextureView tonemap_view = post_tonemap ? forward_targets_.ldr.view : frame_view_;
-        const GraphResource world = imported("world", forward_targets_.world.view);
-        const GraphResource frame = imported("frame", tonemap_view);
-        std::array<GraphResource, kMaxGlowLevels> glow_levels{};
-        glow_levels.fill(kNoResource);
-        GraphResource scene_world = world;
-        const auto add = [&](WGPUTextureView target, WGPUTextureFormat format,
-                             const ForwardPostUniforms& uniforms, WGPUTextureView source,
-                             bool levels, WGPUTextureView lut, WGPUTextureView measured = nullptr,
-                             WGPUTextureView depth = nullptr, WGPUTextureView dof_world = nullptr,
-                             bool from_level = false) {
-            std::vector<WGPUTextureView> textures(kForwardPostTextures, white_.view);
-            textures.front() = from_level ? view_of(scene_world) : source;
+                                  ldr_res != kNoResource;
+        const GraphResource tonemap_target_res = post_tonemap ? ldr_res : frame_res;
+        WGPUSampler sampler = sampler_for({.filter = Filter::Linear, .repeat = false});
+        const auto transient = [&](std::string_view name, PostSize size,
+                                   WGPUTextureFormat fmt = kHdrFormat) {
+            return fb->transient(name, color_shape(fmt, size, wgpu_format_bytes(fmt)));
+        };
+        auto glow_levels = std::make_shared<std::array<GraphResource, kMaxGlowLevels>>();
+        glow_levels->fill(kNoResource);
+        GraphResource scene_world = world_res;
+        const auto emit_pass = [this, fb, sampler,
+                                glow_levels](GraphResource target_res, WGPUTextureFormat format,
+                                             std::uint32_t uniform_offset, GraphResource source_res,
+                                             bool levels, WGPUTextureView lut,
+                                             GraphResource measured_res = kNoResource,
+                                             GraphResource depth_r = kNoResource,
+                                             GraphResource dof_world_r = kNoResource,
+                                             GraphResource level_base_res = kNoResource) {
+            const bool from_level = level_base_res != kNoResource;
+            std::array<WGPUTextureView, kForwardPostTextures> views{};
+            views.fill(white_.view);
+            views[0] = from_level ? fb->view(level_base_res) : fb->view(source_res);
             for (std::size_t i = 0; i < kMaxGlowLevels; ++i) {
-                if (WGPUTextureView level = levels ? view_of(glow_levels.at(i)) : nullptr;
-                    level != nullptr) {
-                    textures.at(1 + i) = level;
+                if (levels && glow_levels->at(i) != kNoResource) {
+                    views.at(1 + i) = fb->view(glow_levels->at(i));
                 }
             }
-            textures.at(1 + kMaxGlowLevels) = lut;
-            if (measured != nullptr) {
-                textures.at(kBrightnessSlot) = measured;
+            views.at(1 + kMaxGlowLevels) = lut;
+            if (measured_res != kNoResource) {
+                views.at(kBrightnessSlot) = fb->view(measured_res);
             }
             if (from_level) {
-                textures.at(kLuminanceSourceSlot) = source;
+                views.at(kLuminanceSourceSlot) = fb->view(source_res);
             }
-            if (depth != nullptr) {
-                textures.at(kDepthSlot) = depth;
-                textures.at(kDofWorldSlot) = dof_world;
+            if (depth_r != kNoResource) {
+                views.at(kDepthSlot) = fb->view(depth_r);
+                views.at(kDofWorldSlot) =
+                    dof_world_r != kNoResource ? fb->view(dof_world_r) : white_.view;
             }
-            draws.push_back({.target = target,
-                             .pipeline = forward_pipeline_for(format),
-                             .textures = std::move(textures),
-                             .uniforms = uniforms_.add(uniforms)});
+            std::array<WGPUBindGroupEntry, kForwardPostTextures * 2> entries{};
+            for (std::uint32_t slot = 0; slot < kForwardPostTextures; ++slot) {
+                WGPUBindGroupEntry& texture = entries.at(slot);
+                texture = WGPU_BIND_GROUP_ENTRY_INIT;
+                texture.binding = slot;
+                texture.textureView = views.at(slot);
+                WGPUBindGroupEntry& bound_sampler = entries.at(kForwardPostTextures + slot);
+                bound_sampler = WGPU_BIND_GROUP_ENTRY_INIT;
+                bound_sampler.binding = kMeshSamplerBinding + slot;
+                bound_sampler.sampler = sampler;
+            }
+            WGPUBindGroup textures = bind_group(forward_textures_layout_, entries);
+            WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            color.view = fb->view(target_res);
+            color.loadOp = WGPULoadOp_Clear;
+            color.storeOp = WGPUStoreOp_Store;
+            WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+            descriptor.colorAttachmentCount = 1;
+            descriptor.colorAttachments = &color;
+            WGPURenderPassEncoder pass =
+                wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+            wgpuRenderPassEncoderSetPipeline(pass, forward_pipeline_for(format));
+            wgpuRenderPassEncoderSetBindGroup(pass, 2, textures, 0, nullptr);
+            wgpuRenderPassEncoderSetBindGroup(pass, 3, forward_uniforms_group_, 1, &uniform_offset);
+            wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+            wgpuRenderPassEncoderEnd(pass);
+            wgpuRenderPassEncoderRelease(pass);
+            wgpuBindGroupRelease(textures);
         };
         if (uses_dof(post)) {
-            const GraphResource depth = imported("depth", depth_.view);
             static constexpr std::array<std::string_view, 5> kDofNames{
                 "dof_sized", "dof_secondary", "dof_half0", "dof_half1", "dof_out"};
             const PostSize half{.width = std::max(frame_width_ >> 1U, 1U),
@@ -12988,7 +13844,7 @@ private:
                                                                       .height = frame_height_});
             }
             const auto resource = [&](DofTexture which) {
-                return which == DofTexture::World ? world
+                return which == DofTexture::World ? world_res
                                                   : dof.at(static_cast<std::size_t>(which) - 1);
             };
             const PostSize depth_size =
@@ -12997,17 +13853,17 @@ private:
             for (const DofStep& step : dof_plan(post, frame_width_, frame_height_)) {
                 const GraphResource target = resource(step.target);
                 const GraphResource source = resource(step.source);
-                const ForwardPostUniforms uniforms =
-                    dof_uniforms(post, step, scene.projection, depth_size);
-                graph.add_pass({.name = "dof",
-                                .kind = GraphPassKind::Render,
-                                .reads = {source, depth, world},
-                                .writes = {target}},
-                               [&, uniforms, target, source](const detail::GraphContext&) {
-                                   add(view_of(target), kHdrFormat, uniforms, view_of(source),
-                                       false, white_.view, nullptr, depth_.view,
-                                       forward_targets_.world.view);
-                               });
+                const std::uint32_t offset =
+                    uniforms_.add(dof_uniforms(post, step, scene.projection, depth_size));
+                fb->graph.add_pass({.name = "dof",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = {source, depth_res, world_res},
+                                    .writes = {target}},
+                                   [this, emit_pass, target, source, depth_res, world_res,
+                                    offset](const detail::GraphContext&) {
+                                       emit_pass(target, kHdrFormat, offset, source, false,
+                                                 white_.view, kNoResource, depth_res, world_res);
+                                   });
             }
             scene_world = resource(DofTexture::Out);
         }
@@ -13016,98 +13872,115 @@ private:
             blur != nullptr) {
             const Mat4 view_projection = multiply(scene.projection, scene.camera);
             const Mat4 previous = blur->primed ? blur->view_projection : view_projection;
-            blur->view_projection = view_projection;
-            blur->primed = true;
+            pending_motion_blur =
+                PendingMotionBlur{.target = frame_.target, .view_projection = view_projection};
             const PostSize depth_size =
                 uses_fsr2(scene) ? PostSize{.width = scene_width_, .height = scene_height_}
                                  : PostSize{};
-            WGPUTextureView motion = prepass_motion();
-            const ForwardPostUniforms uniforms = motion_blur_uniforms(
+            const std::uint32_t offset = uniforms_.add(motion_blur_uniforms(
                 post, frame_width_, frame_height_, reprojection(view_projection, previous),
-                depth_size, motion == nullptr);
-            const GraphResource depth = imported("depth", depth_.view);
-            std::vector<GraphResource> reads{scene_world, depth};
-            if (motion != nullptr) {
-                reads.push_back(imported("motion", motion));
+                depth_size, motion_res == kNoResource));
+            std::vector<GraphResource> reads{scene_world, depth_res};
+            if (motion_res != kNoResource) {
+                reads.push_back(motion_res);
             }
             const GraphResource source = scene_world;
             const GraphResource target =
                 transient("motion_blur", {.width = frame_width_, .height = frame_height_});
-            graph.add_pass({.name = "motion_blur",
-                            .kind = GraphPassKind::Render,
-                            .reads = std::move(reads),
-                            .writes = {target}},
-                           [&, uniforms, source, target, motion](const detail::GraphContext&) {
-                               add(view_of(target), kHdrFormat, uniforms, view_of(source), false,
-                                   white_.view, nullptr, depth_.view,
-                                   motion != nullptr ? motion : white_.view);
-                           });
+            fb->graph.add_pass({.name = "motion_blur",
+                                .kind = GraphPassKind::Render,
+                                .reads = std::move(reads),
+                                .writes = {target}},
+                               [this, emit_pass, offset, source, target, depth_res,
+                                motion_res](const detail::GraphContext&) {
+                                   emit_pass(target, kHdrFormat, offset, source, false, white_.view,
+                                             kNoResource, depth_res, motion_res);
+                               });
             scene_world = target;
         }
         GraphResource brightness = kNoResource;
-        const bool luminance = post.auto_exposure && !forward_targets_.luminance.empty();
-        if (luminance) {
-            const bool set = !forward_targets_.measured ||
-                             forward_targets_.version != post.auto_exposure_version;
-            const std::vector<GpuTexture>& levels = forward_targets_.luminance;
+        if (const auto found = exposure_histories_.find(frame_.target);
+            post.auto_exposure && found != exposure_histories_.end()) {
+            const ExposureHistory& exposure = found->second;
+            const bool set = !exposure.measured || exposure.version != post.auto_exposure_version;
             const std::vector<PostSize> plan = luminance_plan(frame_width_, frame_height_);
-            const GraphResource last = imported("brightness", forward_targets_.brightness.view);
+            const std::uint8_t cur_idx = exposure.brightness_last;
+            const auto next_idx = static_cast<std::uint8_t>(1U - cur_idx);
+            const GraphResource last =
+                fb->import("brightness_prev", exposure.brightness.at(cur_idx));
+            const GraphResource next_b =
+                fb->import("brightness_next", exposure.brightness.at(next_idx));
             PostSize source_size{.width = frame_width_, .height = frame_height_};
             GraphResource source = scene_world;
-            for (std::size_t i = 0; i < levels.size(); ++i) {
+            const GraphResource base_world = scene_world;
+            for (std::size_t i = 0; i < plan.size(); ++i) {
                 ForwardPass kind = i == 0 ? ForwardPass::LuminanceFirst : ForwardPass::Luminance;
-                if (i > 0 && i + 1 == levels.size() && !set) {
+                if (i > 0 && i + 1 == plan.size() && !set) {
                     kind = ForwardPass::LuminanceFinal;
                 }
-                const GraphResource level = imported("luminance", levels.at(i).view);
-                const ForwardPostUniforms uniforms =
-                    luminance_uniforms(post, kind, source_size, plan.at(i), i + 1 == levels.size());
-                graph.add_pass({.name = "luminance",
-                                .kind = GraphPassKind::Render,
-                                .reads = {source, last},
-                                .writes = {level}},
-                               [&, uniforms, level, source, last, i](const detail::GraphContext&) {
-                                   add(view_of(level), kLuminanceFormat, uniforms, view_of(source),
-                                       false, white_.view, view_of(last), nullptr, nullptr, i > 0);
-                               });
+                const bool is_last = i + 1 == plan.size();
+                const GraphResource level = is_last ? next_b
+                                                    : transient("luminance_" + std::to_string(i),
+                                                                plan.at(i), kLuminanceFormat);
+                const std::uint32_t offset =
+                    uniforms_.add(luminance_uniforms(post, kind, source_size, plan.at(i), is_last));
+                const GraphResource level_base = i > 0 ? base_world : kNoResource;
+                std::vector<GraphResource> reads{source, last};
+                if (level_base != kNoResource) {
+                    reads.push_back(level_base);
+                }
+                fb->graph.add_pass({.name = "luminance",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = std::move(reads),
+                                    .writes = {level}},
+                                   [this, emit_pass, offset, level, source, last,
+                                    level_base](const detail::GraphContext&) {
+                                       emit_pass(level, kLuminanceFormat, offset, source, false,
+                                                 white_.view, last, kNoResource, kNoResource,
+                                                 level_base);
+                                   });
                 source_size = plan.at(i);
                 source = level;
             }
-            brightness = source;
+            brightness = next_b;
+            pending_exposure = PendingExposure{.target = frame_.target,
+                                               .next_idx = next_idx,
+                                               .version = post.auto_exposure_version};
         }
         if (post.glow) {
             const GlowPlan plan = forward_glow_plan(post, frame_width_, frame_height_);
             for (std::size_t i = 0; i < plan.count; ++i) {
                 const PostSize size = plan.sizes.at(i);
                 const ForwardPass kind = i == 0 ? ForwardPass::GlowFirst : ForwardPass::GlowNext;
-                const GraphResource source = i == 0 ? scene_world : glow_levels.at(i - 1);
+                const GraphResource source = i == 0 ? scene_world : glow_levels->at(i - 1);
                 const GraphResource horizontal = transient("glow_h", size);
-                glow_levels.at(i) = transient("glow", size);
-                const GraphResource target = glow_levels.at(i);
-                const ForwardPostUniforms h_uniforms = forward_post_uniforms(
-                    post, kind, size.width, size.height, frame_width_, frame_height_, 0, 0, true);
-                graph.add_pass({.name = "glow_h",
-                                .kind = GraphPassKind::Render,
-                                .reads = {source},
-                                .writes = {horizontal}},
-                               [&, h_uniforms, source, horizontal](const detail::GraphContext&) {
-                                   add(view_of(horizontal), kHdrFormat, h_uniforms, view_of(source),
-                                       false, white_.view);
-                               });
+                glow_levels->at(i) = transient("glow", size);
+                const GraphResource target = glow_levels->at(i);
+                const std::uint32_t h_offset = uniforms_.add(forward_post_uniforms(
+                    post, kind, size.width, size.height, frame_width_, frame_height_, 0, 0, true));
+                fb->graph.add_pass(
+                    {.name = "glow_h",
+                     .kind = GraphPassKind::Render,
+                     .reads = {source},
+                     .writes = {horizontal}},
+                    [this, emit_pass, h_offset, source, horizontal](const detail::GraphContext&) {
+                        emit_pass(horizontal, kHdrFormat, h_offset, source, false, white_.view);
+                    });
                 std::vector<GraphResource> reads{horizontal};
                 if (brightness != kNoResource) {
                     reads.push_back(brightness);
                 }
-                const ForwardPostUniforms v_uniforms = forward_post_uniforms(
-                    post, kind, size.width, size.height, frame_width_, frame_height_, 0, 0, false);
-                graph.add_pass({.name = "glow",
-                                .kind = GraphPassKind::Render,
-                                .reads = std::move(reads),
-                                .writes = {target}},
-                               [&, v_uniforms, horizontal, target](const detail::GraphContext&) {
-                                   add(view_of(target), kHdrFormat, v_uniforms, view_of(horizontal),
-                                       false, white_.view, view_of(brightness));
-                               });
+                const std::uint32_t v_offset = uniforms_.add(forward_post_uniforms(
+                    post, kind, size.width, size.height, frame_width_, frame_height_, 0, 0, false));
+                fb->graph.add_pass({.name = "glow",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = std::move(reads),
+                                    .writes = {target}},
+                                   [this, emit_pass, v_offset, horizontal, target,
+                                    brightness](const detail::GraphContext&) {
+                                       emit_pass(target, kHdrFormat, v_offset, horizontal, false,
+                                                 white_.view, brightness);
+                                   });
             }
         }
         WGPUTextureView lut = white_.view;
@@ -13119,7 +13992,7 @@ private:
         }
         {
             std::vector<GraphResource> reads{scene_world};
-            for (const GraphResource level : glow_levels) {
+            for (const GraphResource level : *glow_levels) {
                 if (level != kNoResource) {
                     reads.push_back(level);
                 }
@@ -13127,27 +14000,34 @@ private:
             if (brightness != kNoResource) {
                 reads.push_back(brightness);
             }
-            const ForwardPostUniforms uniforms =
-                forward_post_uniforms(post, ForwardPass::Tonemap, frame_width_, frame_height_,
-                                      frame_width_, frame_height_, lut_desc.width, lut_desc.height);
-            graph.add_pass({.name = "tonemap",
-                            .kind = GraphPassKind::Render,
-                            .reads = std::move(reads),
-                            .writes = {frame}},
-                           [&, uniforms, tonemap_view](const detail::GraphContext&) {
-                               add(tonemap_view, frame_format_, uniforms, view_of(scene_world),
-                                   post.glow, lut, view_of(brightness));
-                           });
+            const std::uint32_t offset = uniforms_.add(forward_post_uniforms(
+                post, ForwardPass::Tonemap, frame_width_, frame_height_, frame_width_,
+                frame_height_, lut_desc.width, lut_desc.height));
+            const WGPUTextureFormat tonemap_format = frame_format_;
+            fb->graph.add_pass({.name = "tonemap",
+                                .kind = GraphPassKind::Render,
+                                .reads = std::move(reads),
+                                .writes = {tonemap_target_res}},
+                               [emit_pass, tonemap_target_res, tonemap_format, offset, scene_world,
+                                post_glow = post.glow, lut,
+                                brightness](const detail::GraphContext&) {
+                                   emit_pass(tonemap_target_res, tonemap_format, offset,
+                                             scene_world, post_glow, lut, brightness);
+                               });
         }
-        if (!run_graph(graph, bound, "The clustered renderer's post passes")) {
-            return draws;
+        if (post_tonemap) {
+            add_effect_passes(fb, scene, EffectCallback::PostTonemap, nullptr, false, false,
+                              ldr_res, kNoResource, kNoResource, false);
+            const WGPUTextureFormat fmt = frame_format_;
+            fb->graph.add_pass({.name = "tonemap_blit",
+                                .kind = GraphPassKind::Copy,
+                                .reads = {ldr_res},
+                                .writes = {frame_res}},
+                               [this, fb, ldr_res, fmt](const detail::GraphContext&) {
+                                   fb->status = encode_copy(fb->encoder, fb->view(ldr_res),
+                                                            frame_view_, fmt);
+                               });
         }
-        if (luminance) {
-            std::swap(forward_targets_.brightness, forward_targets_.luminance.back());
-            forward_targets_.measured = true;
-            forward_targets_.version = post.auto_exposure_version;
-        }
-        return draws;
     }
 
     WGPURenderPipeline sky_pipeline_for(WGPUTextureFormat format) {
@@ -13205,26 +14085,65 @@ private:
         return pipeline;
     }
 
-    std::vector<PostDraw> post_draws_for(const PostProcess& post, bool to_ldr = false) {
+    void add_compat_post_passes(FrameBindings* fb, const PostProcess& post, bool clear,
+                                detail::GraphResource world_res, detail::GraphResource dest_res) {
         using detail::GraphPassKind;
         using detail::GraphResource;
-        std::vector<PostDraw> draws;
-        const auto add = [&](WGPUTextureView target, WGPUTextureFormat format,
-                             const PostUniforms& uniforms,
-                             std::array<WGPUTextureView, kPostTextures> textures) {
-            draws.push_back({.target = target,
-                             .pipeline = post_pipeline_for(format),
-                             .textures = {textures.begin(), textures.end()},
-                             .uniforms = uniforms_.add(uniforms)});
+        if (clear) {
+            const Color clear_color = frame_.clear;
+            fb->graph.add_pass({.name = "compat_clear",
+                                .kind = GraphPassKind::Render,
+                                .reads = {},
+                                .writes = {world_res}},
+                               [fb, world_res, clear_color](const detail::GraphContext&) {
+                                   clear_texture(fb->encoder, fb->view(world_res),
+                                                 {.r = clear_color.r,
+                                                  .g = clear_color.g,
+                                                  .b = clear_color.b,
+                                                  .a = clear_color.a});
+                               });
+        }
+        WGPUSampler sampler = sampler_for({.filter = Filter::Linear, .repeat = false});
+        const auto emit_pass = [this, fb,
+                                sampler](GraphResource target_res, WGPUTextureFormat format,
+                                         std::uint32_t uniform_offset, GraphResource source_res,
+                                         GraphResource glow_res, WGPUTextureView lut) {
+            const std::array<WGPUTextureView, kPostTextures> views{
+                fb->view(source_res), glow_res != kNoResource ? fb->view(glow_res) : white_.view,
+                lut};
+            std::array<WGPUBindGroupEntry, kPostTextures * 2> entries{};
+            for (std::uint32_t slot = 0; slot < kPostTextures; ++slot) {
+                WGPUBindGroupEntry& texture = entries.at(slot);
+                texture = WGPU_BIND_GROUP_ENTRY_INIT;
+                texture.binding = slot;
+                texture.textureView = views.at(slot);
+                WGPUBindGroupEntry& bound_sampler = entries.at(kPostTextures + slot);
+                bound_sampler = WGPU_BIND_GROUP_ENTRY_INIT;
+                bound_sampler.binding = kSamplerBinding + slot;
+                bound_sampler.sampler = sampler;
+            }
+            WGPUBindGroup textures = bind_group(post_textures_layout_, entries);
+            WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            color.view = fb->view(target_res);
+            color.loadOp = WGPULoadOp_Clear;
+            color.storeOp = WGPUStoreOp_Store;
+            WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+            descriptor.colorAttachmentCount = 1;
+            descriptor.colorAttachments = &color;
+            WGPURenderPassEncoder pass =
+                wgpuCommandEncoderBeginRenderPass(fb->encoder, &descriptor);
+            wgpuRenderPassEncoderSetPipeline(pass, post_pipeline_for(format));
+            wgpuRenderPassEncoderSetBindGroup(pass, 2, textures, 0, nullptr);
+            wgpuRenderPassEncoderSetBindGroup(pass, 3, post_uniforms_group_, 1, &uniform_offset);
+            wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+            wgpuRenderPassEncoderEnd(pass);
+            wgpuRenderPassEncoderRelease(pass);
+            wgpuBindGroupRelease(textures);
         };
-        detail::FrameGraph graph;
-        std::vector<WGPUTextureView> bound;
-        const GraphResource world = graph.import("world");
-        const GraphResource frame = graph.import("frame");
         const std::array<PostSize, kGlowLevels> sizes = glow_sizes(frame_width_, frame_height_);
         const auto level = [&](std::size_t i, const char* way) {
-            return graph.transient(std::string("glow ") + way + " " + std::to_string(i),
-                                   color_shape(kTextureFormat, sizes.at(i), 4));
+            return fb->transient(std::string("glow ") + way + " " + std::to_string(i),
+                                 color_shape(kTextureFormat, sizes.at(i), 4));
         };
         const auto glow_pass = [&](PostPass kind, GraphResource from, std::size_t to,
                                    GraphResource into) {
@@ -13234,19 +14153,19 @@ private:
             } else if (kind == PostPass::GlowDownsample) {
                 name = "glow downsample";
             }
-            graph.add_pass(
+            const std::uint32_t offset =
+                uniforms_.add(post_uniforms(post, kind, sizes.at(to).width, sizes.at(to).height));
+            fb->graph.add_pass(
                 {.name = name, .kind = GraphPassKind::Render, .reads = {from}, .writes = {into}},
-                [&, kind, from, to, into](const detail::GraphContext&) {
-                    add(bound.at(into), kTextureFormat,
-                        post_uniforms(post, kind, sizes.at(to).width, sizes.at(to).height),
-                        {bound.at(from), white_.view, white_.view});
+                [this, emit_pass, into, offset, from](const detail::GraphContext&) {
+                    emit_pass(into, kTextureFormat, offset, from, kNoResource, white_.view);
                 });
         };
-        GraphResource glowed = world;
+        GraphResource glowed = kNoResource;
         if (post.glow) {
             std::array<GraphResource, kGlowLevels> down{};
             down[0] = level(0, "down");
-            glow_pass(PostPass::GlowFilter, world, 0, down[0]);
+            glow_pass(PostPass::GlowFilter, world_res, 0, down[0]);
             for (std::size_t i = 1; i < kGlowLevels; ++i) {
                 down.at(i) = level(i, "down");
                 glow_pass(PostPass::GlowDownsample, down.at(i - 1), i, down.at(i));
@@ -13265,78 +14184,21 @@ private:
             lut = found.gpu.view;
             lut_desc = found.desc;
         }
-        std::vector<GraphResource> reads{world};
+        std::vector<GraphResource> reads{world_res};
         if (post.glow) {
             reads.push_back(glowed);
         }
-        WGPUTextureView destination = to_ldr ? forward_targets_.ldr.view : frame_view_;
-        graph.add_pass({.name = "post",
-                        .kind = GraphPassKind::Render,
-                        .reads = std::move(reads),
-                        .writes = {frame}},
-                       [&](const detail::GraphContext&) {
-                           add(destination, frame_format_,
-                               post_uniforms(post, PostPass::Post, frame_width_, frame_height_,
-                                             lut_desc.width, lut_desc.height),
-                               {bound.at(world), post.glow ? bound.at(glowed) : white_.view, lut});
-                       });
-        bound.assign(graph.resource_count(), nullptr);
-        bound.at(world) = post_targets_.world.view;
-        bound.at(frame) = destination;
-        run_graph(graph, bound, "post-processing");
-        return draws;
-    }
-
-    void encode_post(WGPUCommandEncoder encoder, std::span<const PostDraw> draws) {
-        const auto begin = [&](WGPUTextureView target, WGPULoadOp load) {
-            WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-            color.view = target;
-            color.loadOp = load;
-            color.storeOp = WGPUStoreOp_Store;
-            color.clearValue = world_clear(*frame_.scene);
-            WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-            descriptor.colorAttachmentCount = 1;
-            descriptor.colorAttachments = &color;
-            return wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-        };
-        if (mesh_draws_.empty() && !sky_draws(*frame_.scene) &&
-            !detail::uses_effects(*frame_.scene) &&
-            !(frame_.scene->method == RenderMethod::ForwardPlus &&
-              (detail::uses_dof(frame_.scene->post) || detail::uses_fsr2(*frame_.scene) ||
-               detail::uses_motion_blur(*frame_.scene)))) {
-            WGPURenderPassEncoder pass = begin(world_view(*frame_.scene), WGPULoadOp_Clear);
-            wgpuRenderPassEncoderEnd(pass);
-            wgpuRenderPassEncoderRelease(pass);
-        }
-        WGPUSampler sampler = sampler_for({.filter = Filter::Linear, .repeat = false});
-        for (const PostDraw& draw : draws) {
-            const bool forward = draw.textures.size() == kForwardPostTextures;
-            const auto count = static_cast<std::uint32_t>(draw.textures.size());
-            const std::uint32_t samplers = forward ? kMeshSamplerBinding : kSamplerBinding;
-            std::vector<WGPUBindGroupEntry> entries(std::size_t{count} * 2);
-            for (std::uint32_t slot = 0; slot < count; ++slot) {
-                WGPUBindGroupEntry& texture = entries.at(slot);
-                texture = WGPU_BIND_GROUP_ENTRY_INIT;
-                texture.binding = slot;
-                texture.textureView = draw.textures.at(slot);
-                WGPUBindGroupEntry& bound = entries.at(count + slot);
-                bound = WGPU_BIND_GROUP_ENTRY_INIT;
-                bound.binding = samplers + slot;
-                bound.sampler = sampler;
-            }
-            WGPUBindGroup textures =
-                bind_group(forward ? forward_textures_layout_ : post_textures_layout_, entries);
-            WGPURenderPassEncoder pass = begin(draw.target, WGPULoadOp_Clear);
-            wgpuRenderPassEncoderSetPipeline(pass, draw.pipeline);
-            wgpuRenderPassEncoderSetBindGroup(pass, 2, textures, 0, nullptr);
-            wgpuRenderPassEncoderSetBindGroup(
-                pass, 3, forward ? forward_uniforms_group_ : post_uniforms_group_, 1,
-                &draw.uniforms);
-            wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
-            wgpuRenderPassEncoderEnd(pass);
-            wgpuRenderPassEncoderRelease(pass);
-            wgpuBindGroupRelease(textures);
-        }
+        const std::uint32_t offset = uniforms_.add(post_uniforms(
+            post, PostPass::Post, frame_width_, frame_height_, lut_desc.width, lut_desc.height));
+        const WGPUTextureFormat format = frame_format_;
+        fb->graph.add_pass({.name = "post",
+                            .kind = GraphPassKind::Render,
+                            .reads = std::move(reads),
+                            .writes = {dest_res}},
+                           [emit_pass, dest_res, format, offset, world_res, glowed,
+                            lut](const detail::GraphContext&) {
+                               emit_pass(dest_res, format, offset, world_res, glowed, lut);
+                           });
     }
 
     GpuTexture create_gpu_texture(const TextureDesc& desc, TextureFormat stored) {
@@ -13487,11 +14349,10 @@ private:
         in_frame_ = true;
         frame_ = frame;
         graph_report_ = {};
+        active_targets_ = {};
         effects_frame_.reset();
         transient_pool_.next_frame(
-            [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
-        effects_pool_.next_frame(
-            [this](const GpuTexture& texture) { pending_textures_.push_back(texture); });
+            [this](const GpuTexture& texture) { retire_graph_texture(texture); });
         frame_view_ = view;
         frame_width_ = width;
         frame_height_ = height;
@@ -13514,16 +14375,50 @@ private:
         particle_vertices_ = 0;
     }
 
-    void finish_frame() {
-        sdfgi_work_.reset();
-        effects_frame_.reset();
-        if (frame_.scene && uses_motion_vectors(*frame_.scene)) {
+    void invalidate_failed_frame() {
+        if (!frame_.scene || frame_.scene->capture) {
+            return;
+        }
+        const TextureId target = frame_.target;
+        if (TaaHistory* history = find_taa_history(target)) {
+            history->frames = 0;
+            history->last = 0;
+            history->primed = false;
+        }
+        if (Fsr2Frames* frames = find_fsr2_frames(target)) {
+            frames->clock = {};
+            frames->last = 0;
+            frames->jitter = {};
+            frames->view_projection = {};
+        }
+        if (MotionBlurFrames* blur = find_motion_blur_frames(target)) {
+            blur->primed = false;
+        }
+        forget_ssr_history(target);
+        forget_hzb_history(target);
+        forget_generation_frames(target);
+        forget_compositor_history(target);
+        forget_fog_frames(target);
+        forget_sdfgi_frames(target);
+        forget_exposure(target);
+    }
+
+    void finish_frame(bool success = true) {
+        if (!success) {
+            if (radiance_draws_) {
+                radiance_.key.reset();
+            }
+            invalidate_failed_frame();
+        } else if (frame_.scene && uses_motion_vectors(*frame_.scene)) {
             for (const MeshDraw& draw : mesh_draws_) {
                 if (const auto found = meshes_.find(draw.mesh); found != meshes_.end()) {
                     found->second.moved = false;
                 }
             }
         }
+        sdfgi_work_.reset();
+        active_targets_ = {};
+        effects_frame_.reset();
         if (frame_texture_ != nullptr) {
             wgpuTextureViewRelease(frame_view_);
             wgpuTextureRelease(frame_texture_);
@@ -13531,7 +14426,6 @@ private:
         frame_texture_ = nullptr;
         frame_view_ = nullptr;
         frame_drawn_ = false;
-        hzb_committed_ = false;
         vertices_.clear();
         batches_.clear();
         mesh_draws_.clear();
@@ -14053,9 +14947,6 @@ private:
         std::array<WGPUBuffer, 8> buffers{};
     };
     std::vector<TargetClusters> mesh_pass_clusters_;
-    GpuTexture depth_;
-    std::uint32_t depth_width_ = 0;
-    std::uint32_t depth_height_ = 0;
     std::optional<ShadowPlan> shadow_plan_;
     std::array<ShadowAtlasTexture, 2> shadow_atlases_{};
     GpuTexture no_shadows_;
@@ -14079,18 +14970,12 @@ private:
     std::unordered_map<TextureBindings, WGPUBindGroup, BindingsHash> game_shadow_groups_;
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> post_pipelines_;
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> sky_pipelines_;
-    PostTargets post_targets_;
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> forward_pipelines_;
-    ForwardTargets forward_targets_;
+    std::unordered_map<TextureId, ExposureHistory> exposure_histories_;
+    ExposureHistory retired_exposure_;
+    std::size_t render_target_count_ = 0;
     detail::TransientPool<GpuTexture> transient_pool_;
-    detail::TransientPool<GpuTexture> effects_pool_;
     detail::FrameGraphReport graph_report_;
-    struct PrepassTargets {
-        GpuTexture normals;
-        GpuTexture depth;
-        std::uint32_t width = 0;
-        std::uint32_t height = 0;
-    };
     struct SsrTargets {
         GpuTexture hiz_mips;
         GpuTexture color_mips;
@@ -14099,7 +14984,6 @@ private:
         SsrSettings settings;
     };
     std::array<WGPURenderPipeline, 3> normal_pipelines_{};
-    PrepassTargets prepass_;
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> ssao_pipelines_;
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> ssr_pipelines_;
     WGPURenderPipeline ssr_trace_pipeline_ = nullptr;
@@ -14114,26 +14998,12 @@ private:
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> mesh_blend_pipelines_;
     std::vector<std::pair<TextureId, TaaHistory>> taa_histories_;
     struct Fsr2Textures {
-        GpuTexture color;
-        GpuTexture velocity;
-        GpuTexture luma_mip;
-        GpuTexture dilated_depth;
-        GpuTexture lock_luma;
-        GpuTexture prepared;
-        GpuTexture reactive;
-        GpuTexture new_locks;
-        GpuTexture dilated_motion;
-        GpuTexture farthest_depth;
-        GpuTexture farthest_half;
-        std::array<GpuTexture, kFsr3ShadingLevels> levels{};
-        GpuTexture shading_change;
-        GpuTexture masks;
-        GpuTexture instability;
         WGPUBuffer reconstructed = nullptr;
         std::uint64_t reconstructed_bytes = 0;
         std::array<std::uint32_t, 4> sizes{};
         bool fsr3 = false;
     };
+    ActiveTargets active_targets_{};
     std::array<WGPURenderPipeline, kFsr2Passes> fsr2_pipelines_{};
     WGPUComputePipeline fsr2_reconstruct_ = nullptr;
     std::array<WGPURenderPipeline, kFsr3Passes> fsr3_pipelines_{};
@@ -14304,7 +15174,6 @@ private:
     std::shared_ptr<AsyncClusterPipeline> hzb_async_;
     WGPUComputePipeline hzb_pipeline_ = nullptr;
     bool hzb_pipeline_failed_ = false;
-    bool hzb_committed_ = false;
     std::vector<std::pair<TextureId, std::unique_ptr<HzbHistory>>> hzb_histories_;
     WGPUBindGroup hzb_uniforms_group_ = nullptr;
     StorageBuffer cluster_scratch_;

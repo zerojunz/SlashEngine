@@ -785,20 +785,35 @@ shared by the shaders. `src/post_shading.hpp` holds the uniforms, the checks and
 (`tonemap`, `run_post_pass`) the software device draws with; `tests/test_post.cpp` holds every
 device to its pixels. `examples/post-processing-3d` is a lantern glowing at night.
 
-The GPU and WebGPU devices record their screen-space passes as a frame graph, as Unity's render
-graph does (`src/frame_graph.hpp`): each pass names the resources it reads and writes,
-`FrameGraph::compile` leaves out those whose results nothing kept reads, gives each transient
-texture (`transient`, by its `GraphShape`) an allocation from a `TransientPool` that textures whose
-uses don't overlap share, and puts compute passes next to each other that touch nothing another
-writes in one device pass; `import` names what lives outside the frame (the world, the target,
-histories). The compatibility renderer's post passes, the clustered renderer's (depth of field,
-luminance, glow and tonemap), the compositor's effects across all seven callback points, mesh
-blending, SSAO, SSR and subsurface scattering run that way (`run_graph` in each device; the
-compositor keeps one `FrameGraph` and one `TransientPool` per frame so named transient textures
-survive across callback points and alias across non-overlapping lifetimes, while dead passes are
-culled), each feature in a graph of its own, the pool keeping its textures from frame to frame, and
+The GPU and WebGPU devices record each frame's 3D, temporal, post-processing, and compositor passes
+in one unified per-frame frame graph, as Unity's render graph does (`src/frame_graph.hpp`), while
+`SoftwareDevice` compiles and reports the same logical per-frame plan over its CPU routines and
+scratch images: each pass names the resources it reads and writes, `FrameGraph::compile` leaves out
+those whose results nothing kept reads, gives each transient texture (`transient`, by its
+`GraphShape`) an allocation from a single `TransientPool` shared across features so compatible
+non-overlapping lifetimes alias, and puts compute passes next to each other that touch nothing
+another writes in one device pass; `import` names what lives outside the frame (the frame target,
+the shared lighting screen texture, shadow atlases, radiance cube, volumetric fog history, cluster
+buffers, probe capture face and atlas, the FSR reconstruction storage buffer, and per-target
+histories for TAA, FSR 2/FSR 3, SSR, HZB, compositor history slices, motion blur, and auto
+exposure). `GraphShape::key` packs height (bits `0..23`), width (bits `24..47`), backend texture
+format (bits `48..55`), storage-write usage (bit `56`), and depth usage (bit `57`): depth textures
+use `DEPTH_STENCIL_TARGET | SAMPLER` on `GpuDevice` and `RenderAttachment | TextureBinding` on
+`WebGpuDevice`, never alias color textures, and alias `prepass_depth` with `scene_depth` whenever
+their lifetimes do not overlap (such as SSAO without primed TAA). FSR 2 and FSR 3 keep
+`reconstruct_clear` and `reconstruct_scatter` as separate compute passes writing the same imported
+reconstruction buffer so `FrameGraph::compile` places them in distinct groups with a barrier
+between them. On `GpuDevice` and `WebGpuDevice`, `FrameGraph::execute_if` stops dependent work on
+any preparation or pass failure, rolls back affected temporal histories, resets pending radiance
+keys (published only after encoding), and on `WebGpuDevice` releases the unsubmitted command
+encoder. `WebGpuDevice` also stages all dynamic uniforms before `upload_frame()`, compiles and
+acquires from `transient_pool_` once per frame, clears borrowed target links on exit, and calls
+`forget_texture_groups` whenever `transient_pool_` retires or clears a texture. Auto-exposure
+histories are tracked per render target and transfer only on a same-size sole-target recreation
+(including default version `0`, consuming the retired entry even on size mismatch).
 `render::Stats` and `perf.stats`' `frame_graph` report what the last frame's graph did.
-`tests/test_frame_graph.cpp` checks the graph, and each feature's test the pool it shares.
+`tests/test_frame_graph.cpp` checks the graph, ordering, aliasing, failure rollback, history
+isolation, and cross-device parity, and each feature's test checks the shared pool.
 
 Pipeline files set a frame's passes and effects: a `.pipeline.json` file (`$cli schema pipeline`;
 `slash/scene3d/pipeline.hpp`, `src/pipeline.cpp`) that the current `Camera3D`'s `compositor`, else
@@ -823,15 +838,16 @@ drawing them with a warning. In the GPU and WebGPU devices, `GraphShape::key` en
 (bit 56) so compute-writable `Rgba16f` transients never alias render-target-only transients while
 disjoint compute transients alias cleanly. Non-`Rgba16f` targets (`rgba8`, `rg16f`, `r16f`, `r8`,
 and `post_tonemap`'s LDR screen target) stage compute output into an `Rgba16f` storage-writable
-transient and copy it into the destination via a fullscreen graphics pass. On WebGPU, consecutive
-independent `GraphPassKind::Compute` passes in the same `FrameGraph` group share one
-`WGPUComputePassEncoder` via `FrameGraph::execute_if`'s group callbacks. Up to 16 named textures (`Scene3D::effect_textures`,
+transient and copy it into the destination via a fullscreen graphics pass. On WebGPU, consecutive independent compute compositor effects in the same `FrameGraph` group share
+one `WGPUComputePassEncoder` via `FrameGraph::execute_if`'s group callbacks, while self-contained
+compute passes (cluster culling, HZB, volumetric fog, frame generation, SDFGI, and FSR
+reconstruction) end the shared encoder and run their own compute passes. Up to 16 named textures (`Scene3D::effect_textures`,
 `CompositorTextureDesc`) can be declared in `rgba16f`, `rgba8`, `rg16f`, `r16f`, or `r8` format at
 scaled scene/output resolution or fixed `(width, height)` with `linear` or `nearest` clamp-to-edge
-filtering. Non-history named textures are transients in the single per-frame effects `FrameGraph`
-(executed per callback point with `FrameGraph::execute_if`), so they persist across callback
-points, alias via the effects `TransientPool` when lifetimes do not overlap, and dead passes that
-write only unread transients are culled. History textures (`"history": true`) are double-buffered
+filtering. Non-history named textures are transients in the unified per-frame `FrameGraph` (executed through
+`FrameGraph::execute_if`), so they persist across callback points, alias via the single
+`TransientPool` when lifetimes do not overlap, and dead passes that write only unread transients are
+culled. History textures (`"history": true`) are double-buffered
 per render target (`TextureId::None` for swapchain), cleared to `(0, 0, 0, 0)` on creation, resize,
 or format change (1- and 2-channel textures sample `.a == 1.0`), readable before write and in the
 same pass that writes them, flipped only when written, and released on `destroy_texture`, when
