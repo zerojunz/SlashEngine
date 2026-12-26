@@ -2013,14 +2013,24 @@ struct SmallTriangleDisableGuard {
     SmallTriangleDisableGuard& operator=(SmallTriangleDisableGuard&&) = delete;
 };
 
-void add_tri(Geometry& g, Float3 a, Float3 b, Float3 c, Float3 normal = {0.0F, 0.0F, 1.0F}) {
+void add_tri(Geometry& g, Float3 a, Float3 b, Float3 c, Float3 normal = {0.0F, 0.0F, 1.0F},
+             std::array<std::uint8_t, 4> rgba = {255, 255, 255, 255}) {
     const auto base = static_cast<std::uint32_t>(g.vertices.size());
-    g.vertices.push_back(
-        {.position = a, .normal = normal, .tangent = {1.0F, 0.0F, 0.0F, 1.0F}, .uv = {0.0F, 0.0F}});
-    g.vertices.push_back(
-        {.position = b, .normal = normal, .tangent = {1.0F, 0.0F, 0.0F, 1.0F}, .uv = {1.0F, 0.0F}});
-    g.vertices.push_back(
-        {.position = c, .normal = normal, .tangent = {1.0F, 0.0F, 0.0F, 1.0F}, .uv = {0.0F, 1.0F}});
+    g.vertices.push_back({.position = a,
+                          .normal = normal,
+                          .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                          .uv = {0.0F, 0.0F},
+                          .rgba = rgba});
+    g.vertices.push_back({.position = b,
+                          .normal = normal,
+                          .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                          .uv = {1.0F, 0.0F},
+                          .rgba = rgba});
+    g.vertices.push_back({.position = c,
+                          .normal = normal,
+                          .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                          .uv = {0.0F, 1.0F},
+                          .rgba = rgba});
     g.indices.push_back(base);
     g.indices.push_back(base + 1U);
     g.indices.push_back(base + 2U);
@@ -2188,9 +2198,30 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
                                .color = {1.0F, 1.0F, 1.0F},
                                .energy = 1.0F,
                                .direction = {0.0F, 0.0F, -1.0F}}};
+        const auto back_project = [&](float sx, float sy, float w) -> Float3 {
+            const float ndc_x = ((2.0F * sx) / static_cast<float>(kSize)) - 1.0F;
+            const float ndc_y = 1.0F - ((2.0F * sy) / static_cast<float>(kSize));
+            return {(ndc_x * w) / persp_scene.projection[0],
+                    (ndc_y * w) / persp_scene.projection[5], -w};
+        };
+        const Float3 u0 = back_project(20.0F, 10.0F, 16.0F);
+        const Float3 u1 = back_project(23.0F, 10.0F, 0.002F);
+        const Float3 u2 = back_project(20.0F, 13.0F, 16.0F);
+        const auto project_clip = [&](const Float3& p) -> Float4 {
+            const Mat4& m = persp_scene.projection;
+            return {(m[0] * p[0]) + (m[4] * p[1]) + (m[8] * p[2]) + m[12],
+                    (m[1] * p[0]) + (m[5] * p[1]) + (m[9] * p[2]) + m[13],
+                    (m[2] * p[0]) + (m[6] * p[1]) + (m[10] * p[2]) + m[14],
+                    (m[3] * p[0]) + (m[7] * p[1]) + (m[11] * p[2]) + m[15]};
+        };
+        const detail::SmallTriangleSetup unsafe_setup =
+            detail::classify_small_triangle({project_clip(u0), project_clip(u1), project_clip(u2)},
+                                            kSize, kSize, render::CullMode::Back);
+        REQUIRE(unsafe_setup.status == detail::SmallTriangleStatus::UnsafeDecoder);
+
         Geometry persp_geom;
         add_tri(persp_geom, {-0.12F, 0.0F, -2.0F}, {0.12F, 0.0F, -2.0F}, {-0.12F, -0.24F, -2.0F});
-        add_tri(persp_geom, {0.2F, 0.2F, -2.0F}, {0.35F, 0.2F, -0.002F}, {0.2F, 0.05F, -2.0F});
+        add_tri(persp_geom, u0, u1, u2);
         add_tri(persp_geom, {-0.8F, 0.8F, -2.0F}, {0.8F, 0.8F, -2.0F}, {-0.8F, -0.8F, -2.0F});
         finalize_single_cluster(persp_geom);
         const auto run_persp = [&]() {
@@ -2210,6 +2241,16 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
         require_exact_parity(persp_en, persp_dis, "mixed perspective");
         CHECK(persp_en.stats.visibility_draws == 1U);
         CHECK(persp_en.stats.small_triangle_draws == 1U);
+        int unsafe_lit = 0;
+        for (std::uint32_t y = 10U; y < 14U; ++y) {
+            for (std::uint32_t x = 20U; x < 24U; ++x) {
+                const auto p = pixel(persp_en.image, x, y);
+                if (p[0] > p[2]) {
+                    ++unsafe_lit;
+                }
+            }
+        }
+        CHECK(unsafe_lit >= 2);
     }
 
     SUBCASE("opposite equal-depth orders for clustered-clustered, mixed-same-draw, and ordinary") {
@@ -2269,18 +2310,23 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
             }
         }
 
+        const std::array<std::uint8_t, 4> red_vc{255U, 25U, 25U, 255U};
+        const std::array<std::uint8_t, 4> blue_vc{25U, 50U, 255U, 255U};
+        render::Material3D vc_mat = unshaded_ish({1.0F, 1.0F, 1.0F});
+        vc_mat.vertex_color_use_as_albedo = true;
+
         Geometry small_plus_large_small_first;
         add_tri(small_plus_large_small_first, {-1.0F, 1.0F, -5.0F}, {2.0F, 1.0F, -5.0F},
-                {-1.0F, -2.0F, -5.0F});
+                {-1.0F, -2.0F, -5.0F}, {0.0F, 0.0F, 1.0F}, red_vc);
         add_tri(small_plus_large_small_first, {-6.0F, 6.0F, -5.0F}, {6.0F, 6.0F, -5.0F},
-                {-6.0F, -6.0F, -5.0F});
+                {-6.0F, -6.0F, -5.0F}, {0.0F, 0.0F, 1.0F}, blue_vc);
         finalize_single_cluster(small_plus_large_small_first);
 
         Geometry small_plus_large_large_first;
         add_tri(small_plus_large_large_first, {-6.0F, 6.0F, -5.0F}, {6.0F, 6.0F, -5.0F},
-                {-6.0F, -6.0F, -5.0F});
+                {-6.0F, -6.0F, -5.0F}, {0.0F, 0.0F, 1.0F}, red_vc);
         add_tri(small_plus_large_large_first, {-1.0F, 1.0F, -5.0F}, {2.0F, 1.0F, -5.0F},
-                {-1.0F, -2.0F, -5.0F});
+                {-1.0F, -2.0F, -5.0F}, {0.0F, 0.0F, 1.0F}, blue_vc);
         finalize_single_cluster(small_plus_large_large_first);
 
         for (const bool large_first : {false, true}) {
@@ -2293,8 +2339,9 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
                 const render::ClusterMeshId cm =
                     device->create_cluster_mesh(g.cluster_desc()).value();
                 REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
-                REQUIRE(device->draw_cluster_mesh(cm, kIdentity, red, default_cluster_view(false))
-                            .ok());
+                REQUIRE(
+                    device->draw_cluster_mesh(cm, kIdentity, vc_mat, default_cluster_view(false))
+                        .ok());
                 REQUIRE(device->end_frame().ok());
                 return SwRunResult{.image = device->read_texture(target).value(),
                                    .stats = device->stats()};
@@ -2376,12 +2423,18 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
     }
 
     SUBCASE("adjacent reverse-Z depths win independent of draw order") {
-        const render::Scene3D scene = ortho_scene(32.0F, 1.0F, 0.0F, 10.0F);
-        const float z_far = -5.0F;
-        const float ndc_far = (z_far + 10.0F) / 10.0F;
+        constexpr float kFar = 8.0F;
+        const render::Scene3D scene = ortho_scene(32.0F, 1.0F, 0.0F, kFar);
+        const float z_far = -3.25F;
+        const float ndc_far = (z_far + kFar) / kFar;
         const float ndc_near = std::nextafter(ndc_far, 1.0F);
-        const float z_near = (ndc_near * 10.0F) - 10.0F;
+        const float z_near = (ndc_near * kFar) - kFar;
+        REQUIRE(ndc_far == 0x1.3p-1F);
+        REQUIRE(ndc_near == 0x1.300002p-1F);
         REQUIRE(z_near > z_far);
+        const int far_layer = static_cast<int>(std::floor(-z_far * 16.0F / kFar));
+        const int near_layer = static_cast<int>(std::floor(-z_near * 16.0F / kFar));
+        REQUIRE(far_layer == near_layer);
 
         Geometry g_far;
         add_tri(g_far, {-1.0F, 1.0F, z_far}, {2.0F, 1.0F, z_far}, {-1.0F, -2.0F, z_far});
@@ -2577,59 +2630,139 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
         CHECK(dis_frames.back().stats.small_triangle_draws == 0U);
     }
 
+    SUBCASE("invalid first sort depth falls back instead of dropping visibility draws") {
+        render::Scene3D scene = base_scene();
+        scene.camera = kIdentity;
+        scene.projection = {1.0F, 0.0F, 0.0F, 0.0F,  0.0F, 1.0F, 0.0F, 0.0F,
+                            0.0F, 0.0F, 0.0F, -1.0F, 0.0F, 0.0F, 0.5F, 0.0F};
+        scene.lights = {{.type = render::LightType::Directional,
+                         .color = {1.0F, 1.0F, 1.0F},
+                         .energy = 1.0F,
+                         .direction = {0.0F, 0.0F, -1.0F}}};
+
+        Geometry geom;
+        add_tri(geom, {-0.25F, 0.25F, -1.0F}, {0.5F, 0.25F, -1.0F}, {-0.25F, -0.5F, -1.0F});
+        finalize_single_cluster(geom);
+
+        render::ClusterMeshDesc overflow_desc = geom.cluster_desc();
+        overflow_desc.low = {-1.0F, -1.0F, -1.0F};
+        overflow_desc.high = {1.0F, 1.0F, std::numeric_limits<float>::max()};
+        const render::ClusterMeshDesc natural_desc = geom.cluster_desc();
+
+        const Mat4 scale_z4{1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F,
+                            0.0F, 0.0F, 4.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F};
+        const Mat4 scale_z4_tx1{1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F,
+                                0.0F, 0.0F, 4.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F};
+        const render::Material3D red = unshaded_ish({0.95F, 0.1F, 0.1F});
+
+        for (const bool invalid_first : {true, false}) {
+            CAPTURE(invalid_first);
+            const auto run_overflow = [&]() {
+                auto device = render::create_software_device();
+                const render::TextureId target = make_target(*device, kSize, kSize);
+                const render::ClusterMeshId cm_overflow =
+                    device->create_cluster_mesh(overflow_desc).value();
+                const render::ClusterMeshId cm_valid =
+                    device->create_cluster_mesh(natural_desc).value();
+                REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                if (invalid_first) {
+                    REQUIRE(device
+                                ->draw_cluster_mesh(cm_overflow, scale_z4, red,
+                                                    default_cluster_view(false))
+                                .ok());
+                    REQUIRE(device
+                                ->draw_cluster_mesh(cm_valid, scale_z4_tx1, red,
+                                                    default_cluster_view(false))
+                                .ok());
+                } else {
+                    REQUIRE(device
+                                ->draw_cluster_mesh(cm_valid, scale_z4_tx1, red,
+                                                    default_cluster_view(false))
+                                .ok());
+                    REQUIRE(device
+                                ->draw_cluster_mesh(cm_overflow, scale_z4, red,
+                                                    default_cluster_view(false))
+                                .ok());
+                }
+                REQUIRE(device->end_frame().ok());
+                return SwRunResult{.image = device->read_texture(target).value(),
+                                   .stats = device->stats()};
+            };
+            const auto [en, dis] = compare_small_triangle_modes(run_overflow);
+            require_exact_parity(en, dis, "invalid sort depth fallback");
+            CHECK(en.stats.visibility_draws == 2U);
+            CHECK(en.stats.small_triangle_draws == 0U);
+            const auto p0 = pixel(en.image, 15U, 15U);
+            const auto p1 = pixel(en.image, 19U, 15U);
+            CHECK(p0[0] > p0[2]);
+            CHECK(p1[0] > p1[2]);
+        }
+    }
+
     SUBCASE("HZB full replay with multi-cluster tri_ranks and mixed triangles") {
         Geometry multi;
         add_tri(multi, {-10.0F, 4.0F, -5.0F}, {-7.0F, 4.0F, -5.0F}, {-10.0F, 1.0F, -5.0F});
         add_tri(multi, {-12.0F, 6.0F, -5.0F}, {-4.0F, 6.0F, -5.0F}, {-12.0F, -2.0F, -5.0F});
-        add_tri(multi, {4.0F, 3.0F, -5.0F}, {7.0F, 3.0F, -5.0F}, {4.0F, 0.0F, -5.0F});
-        add_tri(multi, {4.0F, 3.0F, -5.0F}, {11.0F, 3.0F, -5.0F}, {4.0F, -4.0F, -5.0F});
-        finalize_multi_cluster(multi, {{0U, 6U}, {6U, 6U}});
+        add_tri(multi, {4.0F, 3.0F, -8.0F}, {7.0F, 3.0F, -8.0F}, {4.0F, 0.0F, -8.0F});
+        add_tri(multi, {4.0F, 3.0F, -8.0F}, {11.0F, 3.0F, -8.0F}, {4.0F, -4.0F, -8.0F});
+        finalize_multi_cluster(multi, {{6U, 6U}, {0U, 6U}});
 
         Geometry occluder;
-        add_tri(occluder, {1.0F, 8.0F, -2.0F}, {14.0F, 8.0F, -2.0F}, {1.0F, -8.0F, -2.0F});
-        add_tri(occluder, {14.0F, 8.0F, -2.0F}, {14.0F, -8.0F, -2.0F}, {1.0F, -8.0F, -2.0F});
+        add_tri(occluder, {0.0F, 8.0F, -2.0F}, {16.0F, 8.0F, -2.0F}, {0.0F, -8.0F, -2.0F});
+        add_tri(occluder, {16.0F, 8.0F, -2.0F}, {16.0F, -8.0F, -2.0F}, {0.0F, -8.0F, -2.0F});
         finalize_single_cluster(occluder);
 
-        const render::Scene3D scene = ortho_scene(32.0F);
         const render::Material3D occ_mat = unshaded_ish({0.25F, 0.25F, 0.3F});
         const render::Material3D tgt_mat = unshaded_ish({0.95F, 0.7F, 0.1F});
         const render::ClusterDrawView view = default_cluster_view(true);
 
-        const auto run_hzb = [&](bool disabled) {
-            SmallTriangleDisableGuard guard(disabled);
-            auto device = render::create_software_device();
-            const render::TextureId target = make_target(*device, kSize, kSize);
-            const render::MeshId occ_m =
-                device->create_mesh(occluder.vertices, occluder.indices).value();
-            const render::ClusterMeshId tgt_cm =
-                device->create_cluster_mesh(multi.cluster_desc()).value();
-            std::vector<SwRunResult> frames;
-            for (int f = 0; f < 2; ++f) {
-                const Mat4 occ_model = translation(f == 0 ? 0.0F : 32.0F, 0.0F, 0.0F);
-                REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
-                REQUIRE(device->draw_mesh(occ_m, occ_model, occ_mat).ok());
-                REQUIRE(device
-                            ->draw_cluster_mesh(tgt_cm, kIdentity, tgt_mat, view, 1U,
-                                                render::ShadowCasting::On, kIdentity)
-                            .ok());
-                REQUIRE(device->end_frame().ok());
-                frames.push_back(
-                    {.image = device->read_texture(target).value(), .stats = device->stats()});
+        for (const bool with_ssao : {false, true}) {
+            CAPTURE(with_ssao);
+            render::Scene3D scene = ortho_scene(32.0F);
+            if (with_ssao) {
+                scene.ssao.enabled = true;
+                scene.ssao.radius = 2.0F;
+                scene.ssao.intensity = 1.5F;
             }
-            return frames;
-        };
-        const std::vector<SwRunResult> en_frames = run_hzb(false);
-        const std::vector<SwRunResult> dis_frames = run_hzb(true);
-        for (std::size_t i = 0; i < 2U; ++i) {
-            CAPTURE(i);
-            require_exact_parity(en_frames[i], dis_frames[i], "HZB replay");
+            const auto run_hzb = [&](bool disabled) {
+                SmallTriangleDisableGuard guard(disabled);
+                auto device = render::create_software_device();
+                const render::TextureId target = make_target(*device, kSize, kSize);
+                const render::MeshId occ_m =
+                    device->create_mesh(occluder.vertices, occluder.indices).value();
+                const render::ClusterMeshId tgt_cm =
+                    device->create_cluster_mesh(multi.cluster_desc()).value();
+                std::vector<SwRunResult> frames;
+                for (int f = 0; f < 2; ++f) {
+                    const Mat4 occ_model = translation(f == 0 ? 0.0F : 32.0F, 0.0F, 0.0F);
+                    REQUIRE(
+                        device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                    REQUIRE(device->draw_mesh(occ_m, occ_model, occ_mat).ok());
+                    REQUIRE(device
+                                ->draw_cluster_mesh(tgt_cm, kIdentity, tgt_mat, view, 1U,
+                                                    render::ShadowCasting::On, kIdentity)
+                                .ok());
+                    REQUIRE(device->end_frame().ok());
+                    frames.push_back(
+                        {.image = device->read_texture(target).value(), .stats = device->stats()});
+                }
+                return frames;
+            };
+            const std::vector<SwRunResult> en_frames = run_hzb(false);
+            const std::vector<SwRunResult> dis_frames = run_hzb(true);
+            for (std::size_t i = 0; i < 2U; ++i) {
+                CAPTURE(i);
+                require_exact_parity(en_frames[i], dis_frames[i], "HZB replay");
+            }
+            CHECK(en_frames[0].stats.visibility_draws == 1U);
+            CHECK(en_frames[0].stats.small_triangle_draws == 1U);
+            CHECK(en_frames[1].stats.visibility_draws == 2U);
+            CHECK(en_frames[1].stats.small_triangle_draws == 2U);
+            CHECK(en_frames[1].stats.draws == en_frames[0].stats.draws + 4U);
+            CHECK(dis_frames[1].stats.draws == dis_frames[0].stats.draws + 4U);
+            const auto disocc_px = pixel(en_frames[1].image, 21U, 14U);
+            CHECK(disocc_px[0] > disocc_px[2]);
         }
-        CHECK(en_frames[0].stats.visibility_draws == 1U);
-        CHECK(en_frames[0].stats.small_triangle_draws == 1U);
-        CHECK(en_frames[1].stats.visibility_draws == 2U);
-        CHECK(en_frames[1].stats.small_triangle_draws == 2U);
-        const auto disocc_px = pixel(en_frames[1].image, 21U, 14U);
-        CHECK(disocc_px[0] > disocc_px[2]);
     }
 
     SUBCASE("active prepass with SSAO, TAA, and moving small+large clustered geometry") {
