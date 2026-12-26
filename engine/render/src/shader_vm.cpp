@@ -1473,7 +1473,7 @@ Result<void> ShaderVm::Module::load(std::span<const std::uint32_t> words) {
             return bad("the shader uses a memory barrier (OpMemoryBarrier), which the CPU "
                        "compute VM rejects");
         }
-        if ((op >= 227 && op <= 244) || (op >= 345 && op <= 347)) {
+        if ((op >= 227 && op <= 244) || (op >= 318 && op <= 319) || op == 6035) {
             return bad("the shader uses an atomic operation (SPIR-V opcode " + std::to_string(op) +
                        "), which the CPU compute VM rejects");
         }
@@ -2912,11 +2912,13 @@ void ShaderVm::Module::run(Lanes& run_lanes,
             }
         }
         if (variable.storage == spv::Input) {
-            if (variable.builtin && *variable.builtin == 28 && compute_ids != nullptr) {
-                for (std::uint32_t w = 0; w < variable.words && w < 3; ++w) {
-                    for (std::size_t lane = 0; lane < count; ++lane) {
-                        memory[((std::size_t{variable.base} + w) * kLanes) + lane] =
-                            compute_ids->at(lane).at(w);
+            if (variable.builtin) {
+                if (*variable.builtin == 28 && compute_ids != nullptr) {
+                    for (std::uint32_t w = 0; w < variable.words && w < 3; ++w) {
+                        for (std::size_t lane = 0; lane < count; ++lane) {
+                            memory[((std::size_t{variable.base} + w) * kLanes) + lane] =
+                                compute_ids->at(lane).at(w);
+                        }
                     }
                 }
             } else {

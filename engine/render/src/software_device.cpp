@@ -1925,7 +1925,9 @@ private:
                     return {1, 1};
                 }
                 return {image->width, image->height};
-            }};
+            },
+            .storage_size = {},
+            .store = {}};
     }
 
     [[nodiscard]] detail::HdrImage cleared_world(std::uint32_t width, std::uint32_t height) const {

@@ -762,7 +762,7 @@ public:
     void read_compositor() {
         if (doc_.find("shader") == nullptr) {
             fail("/shader_type", "a compositor material needs a shader: an .hlsl file with a "
-                                 "fragment() that gives COLOR");
+                                 "fragment() or compute() that gives COLOR");
         }
         for (const char* key : {"blend", "light_mode", "render_mode"}) {
             if (doc_.find(key) != nullptr) {
@@ -2176,7 +2176,9 @@ Result<std::vector<std::array<float, 4>>> evaluate(const MaterialInstance& insta
                     return {1, 1};
                 }
                 return {image->width, image->height};
-            }};
+            },
+            .storage_size = {},
+            .store = {}};
         namespace cpu = render::cpu_shader;
         for (std::size_t first = 0; first < uvs.size(); first += render::ShaderVm::kLanes) {
             render::ShaderVm::Lanes lanes;

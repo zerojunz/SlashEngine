@@ -4123,8 +4123,9 @@ pixel. `DIFFUSE_LIGHT`, `LIGHT` and the rest of `light()`'s own built-ins are re
 
 #### Compositor shaders and pipeline files
 
-A material with `"shader_type": "compositor"` is a screen pass: its `fragment()` runs once a
-pixel over the 3D world drawn so far and writes the world's new color. A `.pipeline.json` file
+A material with `"shader_type": "compositor"` is a screen pass: its `fragment()` or `compute()`
+runs once a pixel over the 3D world drawn so far and writes the world's new color. Defining both
+`fragment()` and `compute()` in one shader is an error. A `.pipeline.json` file
 (`$cli schema pipeline`) lists such effects and the passes it turns off;
 a `Environment3D`'s `compositor` names one, and a current `Camera3D`'s `compositor` takes its
 place. [examples/compositor-effects](../../examples/compositor-effects/) inks outlines and
@@ -4201,12 +4202,14 @@ volume problems while `volumetric_fog` is, nor sky texture problems while `sky` 
 pass. Reflection probes' captures are copied from the frame before that, so they leave out decals,
 shadows, sky, volumetric fog and ray tracing a pipeline turns off too.
 
-In a compositor shader's `fragment()`:
+In a compositor shader's `fragment()` or `compute()`:
 
 | Built-in | Type | Value |
 | --- | --- | --- |
-| `COLOR` | float4 | In and out: initialized to the active screen color at `SCREEN_UV` (linear HDR before tonemap, LDR at `post_tonemap`; bilinearly sampled when the target size differs from the screen size) and written to `SV_Target0` (`outputs[0]`) |
-| `COLOR1`..`COLOR3` | float4 | Optional extra outputs (`SV_Target1`..`SV_Target3`), initialized to `(0, 0, 0, 0)`; referencing `COLORn` selects `n + 1` outputs |
+| `COLOR` | float4 | In and out: initialized to the active screen color at `SCREEN_UV` (linear HDR before tonemap, LDR at `post_tonemap`; bilinearly sampled when the target size differs from the screen size) and written to `SV_Target0` / `compositor_out0` (`outputs[0]`) |
+| `COLOR1`..`COLOR3` | float4 | Optional extra outputs (`SV_Target1`..`SV_Target3` / `compositor_out1`..`compositor_out3`), initialized to `(0, 0, 0, 0)`; referencing `COLORn` selects `n + 1` outputs |
+| `PIXEL` | uint2 | `compute()` only: integer texel coordinates `(x, y)` (`SV_DispatchThreadID.xy`) |
+| `TARGET_SIZE` | uint2 | `compute()` only: active output target width and height in pixels |
 | `FRAGCOORD` | float4 | The pixel's center, in pixels from the top left of the active output target |
 | `SCREEN_UV` | float2 | From 0 to 1 across the active output target |
 | `SCREEN_PIXEL_SIZE` | float2 | One over the active output target's width and height |
@@ -4215,6 +4218,17 @@ In a compositor shader's `fragment()`:
 | `screen_texture(uv)` | float4 | The world as drawn so far, filtered linearly |
 | `depth_texture(uv)` | float | The nearest pixel's reversed depth, 1 near and 0 at the far plane (0 before the meshes draw) |
 | `normal_roughness_texture(uv)` | float4 | The decoded view-space normal and the roughness, or `(0, 0, 1, 1)` without `needs_normal_roughness` |
+
+- `compute()` shaders dispatch `[numthreads(8, 8, 1)]` with one writer per texel (bounds-checked
+  to `TARGET_SIZE`) and reject `groupshared`, memory/control barriers (`GroupMemoryBarrier*`,
+  `AllMemoryBarrier*`, `DeviceMemoryBarrier*`), `Interlocked*` atomics, `discard`/`clip`, and
+  fragment derivatives (`ddx`, `ddy`, `fwidth`).
+- Compute effects run on software (`ShaderVm` `GLCompute`), Vulkan, Metal, Direct3D 12, and
+  WebGPU (merging consecutive independent compute passes into one compute pass encoder).
+  `Rgba16f` transients keep a storage-write usage bit in `FrameGraph` pooling so they never alias
+  render-target-only transients; non-`Rgba16f` targets and `post_tonemap` stage through an
+  `Rgba16f` storage transient followed by a fullscreen copy pass. OpenGL accepts compute
+  compositor shaders and skips drawing them.
 
 - Effects draw only in the clustered renderer, as the compatibility renderer has none: the
   OpenGL devices draw none, nor do reflection probes' captures or path-traced frames. A frame

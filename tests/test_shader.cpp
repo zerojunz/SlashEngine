@@ -227,7 +227,8 @@ TEST_CASE("shader errors name the game's file and line") {
     const std::string wrong = error_of(
         {.path = "shaders/bad.hlsl", .code = "void fragment(float4 c) {\n}\n", .params = {}});
     CHECK(wrong.starts_with("shaders/bad.hlsl: "));
-    CHECK(wrong.find("fragment() and vertex() take nothing and return void") != std::string::npos);
+    CHECK(wrong.find("fragment(), compute(), and vertex() take nothing and return void") !=
+          std::string::npos);
     CHECK(error_of({.path = "a.hlsl",
                     .code = "void fragment() {\n\n    COLOR = amount.xyzw;\n}\n",
                     .params = {{.name = "amount", .components = 1, .slot = 0}}})
@@ -952,7 +953,7 @@ TEST_CASE(
     uniforms.screen = {1.0F / 6.0F, 1.0F / 4.0F, 6.0F, 4.0F};
     uniforms.target = {1.0F / 6.0F, 1.0F / 4.0F, 6.0F, 4.0F};
     const std::array<std::span<const std::byte>, 1> buffers{std::as_bytes(std::span(&uniforms, 1))};
-    std::vector<std::array<float, 4>> out(6U * 4U, {-1.0F, -1.0F, -1.0F, -1.0F});
+    std::vector<std::array<float, 4>> out(std::size_t{6} * 4U, {-1.0F, -1.0F, -1.0F, -1.0F});
     std::size_t writes = 0;
     render::ShaderVm::Textures textures;
     textures.fetch = [](std::uint32_t, std::int32_t, std::int32_t) -> Color {
@@ -1029,4 +1030,93 @@ TEST_CASE(
     const auto at = render::ShaderVm::load(minimal_compute_spv(234U, false));
     CHECK_FALSE(at.ok());
     CHECK(at.error().message.find("atomic") != std::string::npos);
+    const auto af_test = render::ShaderVm::load(minimal_compute_spv(318U, false));
+    CHECK_FALSE(af_test.ok());
+    CHECK(af_test.error().message.find("atomic") != std::string::npos);
+    const auto af_clear = render::ShaderVm::load(minimal_compute_spv(319U, false));
+    CHECK_FALSE(af_clear.ok());
+    CHECK(af_clear.error().message.find("atomic") != std::string::npos);
+    const auto af_add = render::ShaderVm::load(minimal_compute_spv(6035U, false));
+    CHECK_FALSE(af_add.ok());
+    CHECK(af_add.error().message.find("atomic") != std::string::npos);
+}
+
+TEST_CASE("compute compositor allows lookalike identifiers, divergent returns, and loops") {
+    const render::CompiledShader safe_names = compiled({.path = "shaders/cs_safe_names.hlsl",
+                                                        .code = R"(void compute() {
+    float discard_count = 0.25;
+    float my_clip = 0.5;
+    float ddx_factor = 0.1;
+    float fwidth_scale = 0.2;
+    float groupshared_flag = 0.0;
+    if (PIXEL.x == 0u) {
+        COLOR = float4(discard_count, my_clip, ddx_factor + fwidth_scale, 1.0);
+        return;
+    }
+    float acc = groupshared_flag;
+    for (uint i = 0u; i < PIXEL.x; ++i) {
+        acc += 0.1;
+    }
+    COLOR = float4(acc, my_clip, discard_count, 1.0);
+}
+)",
+                                                        .type = render::ShaderType::Compositor,
+                                                        .params = {}});
+    REQUIRE(safe_names.compositor_compute);
+    const render::CompiledShader other = compiled({.path = "shaders/cs_other.hlsl",
+                                                   .code = R"(void compute() {
+    COLOR = float4(1.0, 0.0, 0.0, 1.0);
+}
+)",
+                                                   .type = render::ShaderType::Compositor,
+                                                   .params = {}});
+    CHECK(render::shader_hash(safe_names) != render::shader_hash(other));
+
+    auto vm_res = render::ShaderVm::load(safe_names.cpu_compute);
+    REQUIRE_MESSAGE(vm_res.ok(), (vm_res.ok() ? "" : vm_res.error().message));
+    render::ShaderVm vm = std::move(vm_res).value();
+    render::CompositorUniforms uniforms{};
+    uniforms.screen = {0.25F, 1.0F, 4.0F, 1.0F};
+    uniforms.target = {0.25F, 1.0F, 4.0F, 1.0F};
+    const std::array<std::span<const std::byte>, 1> buffers{std::as_bytes(std::span(&uniforms, 1))};
+    std::array<Color, 4> out{};
+    render::ShaderVm::Textures textures;
+    textures.fetch = [](std::uint32_t, std::int32_t, std::int32_t) -> Color {
+        return {0.0F, 0.0F, 0.0F, 1.0F};
+    };
+    textures.size = [](std::uint32_t) -> std::array<std::uint32_t, 2> { return {4U, 1U}; };
+    textures.storage_size = [](std::uint32_t) -> std::array<std::uint32_t, 2> { return {4U, 1U}; };
+    textures.store = [&](std::uint32_t, std::int32_t x, std::int32_t, const Color& v) {
+        out.at(static_cast<std::size_t>(x)) = v;
+    };
+    const std::array<std::array<std::uint32_t, 3>, render::ShaderVm::kLanes> ids{
+        {{0U, 0U, 0U}, {1U, 0U, 0U}, {2U, 0U, 0U}, {3U, 0U, 0U}}};
+    vm.run_compute(ids, 4U, buffers, textures);
+    CHECK(out[0][0] == doctest::Approx(0.25F));
+    CHECK(out[0][1] == doctest::Approx(0.5F));
+    CHECK(out[0][2] == doctest::Approx(0.3F));
+    CHECK(out[1][0] == doctest::Approx(0.1F));
+    CHECK(out[2][0] == doctest::Approx(0.2F));
+    CHECK(out[3][0] == doctest::Approx(0.3F));
+
+    if (auto gl_dev = slash::test::gl_device(); gl_dev != nullptr) {
+        auto shader_id = gl_dev->create_shader(safe_names);
+        REQUIRE(shader_id.ok());
+        auto target = gl_dev->create_texture(
+            {.width = 16, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.camera = render::look_at({0.0F, 0.0F, 3.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+        scene.effects = {
+            {.shader = shader_id.value(), .callback = render::EffectCallback::PostOpaque}};
+        CHECK(gl_dev
+                  ->begin_frame(
+                      {.target = target.value(), .clear = {0.2F, 0.4F, 0.6F, 1.0F}, .scene = scene})
+                  .ok());
+        CHECK(gl_dev->end_frame().ok());
+        gl_dev->destroy_texture(target.value());
+        gl_dev->destroy_shader(shader_id.value());
+    }
 }

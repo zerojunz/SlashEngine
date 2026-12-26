@@ -937,13 +937,18 @@ std::string compositor_compute_declarations(const render::ShaderSource& source, 
             out += "[[spv::format_rgba16f]] [[spv::nonreadable]] ";
         }
         if (msl) {
-            out += "RWTexture2D<float4> compositor_out" + idx + " : register(u" +
-                   std::to_string(render::cpu_compositor::kFirstParamBinding +
-                                  render::kCompositorTextures + i) +
-                   ");\n";
+            out += "RWTexture2D<float4> compositor_out";
+            out += idx;
+            out += " : register(u";
+            out += std::to_string(render::cpu_compositor::kFirstParamBinding +
+                                  render::kCompositorTextures + i);
+            out += ");\n";
         } else {
-            out +=
-                "RWTexture2D<float4> compositor_out" + idx + " : register(u" + idx + ", space1);\n";
+            out += "RWTexture2D<float4> compositor_out";
+            out += idx;
+            out += " : register(u";
+            out += idx;
+            out += ", space1);\n";
         }
     }
     out += "static uint2 PIXEL;\n"
@@ -1085,8 +1090,8 @@ void read_log(std::string_view log, const std::string& path, std::vector<std::st
             const std::size_t message = rest.find(": ", kWrapperName.size() + 1);
             error = path + ": ";
             error += message == std::string::npos ? rest : rest.substr(message + 2);
-            error += " (in the code around the shader: fragment() and vertex() take nothing and "
-                     "return void, and the built-in names are taken)";
+            error += " (in the code around the shader: fragment(), compute(), and vertex() take "
+                     "nothing and return void, and the built-in names are taken)";
         } else if (rest.starts_with(path + ":")) {
             error = rest;
         } else {
@@ -1465,7 +1470,11 @@ Parts compositor_compute_parts(const render::ShaderSource& source, const Scan& f
                    "    compositor_out0[id.xy] = COLOR;\n";
     for (std::uint8_t i = 1; i < found.compositor_outputs; ++i) {
         const std::string index = std::to_string(i);
-        parts.after += "    compositor_out" + index + "[id.xy] = COLOR" + index + ";\n";
+        parts.after += "    compositor_out";
+        parts.after += index;
+        parts.after += "[id.xy] = COLOR";
+        parts.after += index;
+        parts.after += ";\n";
     }
     parts.after += "}\n";
     return parts;

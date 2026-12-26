@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "params": {
+    "tint": {
+      "type": "color",
+      "value": [0.9, 1.0, 0.78]
+    },
+    "vignette": {
+      "type": "float",
+      "value": 1.6
+    }
+  },
+  "shader": "shaders/compute_grade.hlsl",
+  "shader_type": "compositor"
+}

@@ -794,12 +794,23 @@ TAA's or motion blur's previous transforms, so none is gathered or kept for a pa
 `pipeline_pass_off` being the one test; `apply_pipeline_passes`, after `CanvasRenderer`'s
 `apply_settings`, is the final say; reflection probes' faces take their scene from before it, so
 they too leave out the decals, shadows, sky, volumetric fog and ray tracing a pipeline turns off) and lists effects. An effect is a material with
-`"shader_type": "compositor"`, whose `fragment()` reads `SCREEN_TEXTURE` through `screen_texture()`,
-`depth_texture()` and `normal_roughness_texture()` and writes `COLOR` (plus optional `COLOR1`
-through `COLOR3` for multiple render-target outputs, `SV_Target0`..`SV_Target3`)
+`"shader_type": "compositor"`, whose `fragment()` (or `compute()` — one or the other, not both)
+reads `SCREEN_TEXTURE` through `screen_texture()`, `depth_texture()` and `normal_roughness_texture()`
+and writes `COLOR` (plus optional `COLOR1` through `COLOR3` for multiple render-target outputs,
+`SV_Target0`..`SV_Target3` for fragment shaders or `RWTexture2D<float4>` `compositor_out0`..`compositor_out3`
+for `[numthreads(8, 8, 1)]` compute shaders)
 (`ShaderType::Compositor`, `compile_compositor` in `tools/shader_compiler`), drawn at one of the
 callback points (`render::EffectCallback`, `Scene3D::effects`, `slash/render/compositor.hpp`), in
-the file's order within a point. Up to 16 named textures (`Scene3D::effect_textures`,
+the file's order within a point. Compute compositor shaders enforce one writer per texel (rejecting
+`groupshared`, barriers, atomics, `discard`/`clip`, and derivatives) and run on software (`ShaderVm`
+`GLCompute` execution), Vulkan, Metal, Direct3D 12, and WebGPU; OpenGL accepts them and skips
+drawing them. In the GPU and WebGPU devices, `GraphShape::key` encodes a storage-write usage bit
+(bit 56) so compute-writable `Rgba16f` transients never alias render-target-only transients while
+disjoint compute transients alias cleanly. Non-`Rgba16f` targets (`rgba8`, `rg16f`, `r16f`, `r8`,
+and `post_tonemap`'s LDR screen target) stage compute output into an `Rgba16f` storage-writable
+transient and copy it into the destination via a fullscreen graphics pass. On WebGPU, consecutive
+independent `GraphPassKind::Compute` passes in the same `FrameGraph` group share one
+`WGPUComputePassEncoder` via `FrameGraph::execute_if`'s group callbacks. Up to 16 named textures (`Scene3D::effect_textures`,
 `CompositorTextureDesc`) can be declared in `rgba16f`, `rgba8`, `rg16f`, `r16f`, or `r8` format at
 scaled scene/output resolution or fixed `(width, height)` with `linear` or `nearest` clamp-to-edge
 filtering. Non-history named textures are transients in the single per-frame effects `FrameGraph`
