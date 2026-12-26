@@ -93,7 +93,6 @@
 #include "vis_mesh_blend_shaders.hpp"
 #include "vis_resolve_motion_shaders.hpp"
 #include "vis_resolve_shaders.hpp"
-#include "vis_subsurface_shaders.hpp"
 #include "vis_write_shaders.hpp"
 #include "visibility.hpp"
 #include "volumetric_fog.hpp"
@@ -4770,6 +4769,7 @@ private:
         std::uint32_t job_id = 0;
         std::uint32_t write_uniform_at = 0;
         std::uint32_t pass_uniform_at = 0;
+        std::uint32_t subsurface_uniform_at = 0;
         std::uint32_t mesh_blend_uniform_at = 0;
     };
 
@@ -7789,7 +7789,8 @@ private:
                 wgpuRenderPassEncoderEnd(draw);
                 wgpuRenderPassEncoderRelease(draw);
                 if (has_vis) {
-                    encode_vis_shaded(encoder, at, view, vis_subsurface_pipeline_, ssao, ssr, true);
+                    encode_vis_shaded(encoder, at, view, vis_material_pipeline_for(kHdrFormat),
+                                      ssao, ssr, true);
                 }
             });
         }
@@ -11095,8 +11096,7 @@ private:
         }
         vis_material_pipelines_.clear();
         for (WGPURenderPipeline* pipeline :
-             {&vis_resolve_pipeline_, &vis_resolve_motion_pipeline_, &vis_subsurface_pipeline_,
-              &vis_mesh_blend_pipeline_}) {
+             {&vis_resolve_pipeline_, &vis_resolve_motion_pipeline_, &vis_mesh_blend_pipeline_}) {
             if (*pipeline != nullptr) {
                 wgpuRenderPipelineRelease(std::exchange(*pipeline, nullptr));
             }
@@ -11237,20 +11237,6 @@ private:
         return pipeline;
     }
 
-    WGPURenderPipeline vis_subsurface_pipeline_for() {
-        if (vis_subsurface_pipeline_ != nullptr) {
-            return vis_subsurface_pipeline_;
-        }
-        WGPUShaderModule fs =
-            module(kVisSubsurfaceFragmentModule, joined(shaders::kVisSubsurfaceFragmentWgsl));
-        WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
-        color.format = kHdrFormat;
-        vis_subsurface_pipeline_ =
-            make_vis_fullscreen_pipeline(pipeline_layouts_.at(kVisMaterialLayout), fs,
-                                         std::span<const WGPUColorTargetState>(&color, 1));
-        return vis_subsurface_pipeline_;
-    }
-
     WGPURenderPipeline vis_mesh_blend_pipeline_for() {
         if (vis_mesh_blend_pipeline_ != nullptr) {
             return vis_mesh_blend_pipeline_;
@@ -11301,7 +11287,7 @@ private:
         if (ready && std::ranges::any_of(at.vis_draws, [&](const VisDrawEntry& entry) {
                 return mesh_batches_[entry.draw_index].subsurface_pipeline != nullptr;
             })) {
-            ready = vis_subsurface_pipeline_for() != nullptr;
+            ready = vis_material_pipeline_for(kHdrFormat) != nullptr;
         }
         if (ready && std::ranges::any_of(at.vis_draws, [&](const VisDrawEntry& entry) {
                 return mesh_batches_[entry.draw_index].blend_slot != 0;
@@ -11326,9 +11312,14 @@ private:
             instance.previous_model = transposed(instance.previous_model);
             entry.write_uniform_at = uniforms_.add(
                 detail::make_vis_write_uniforms(entry.job_id, job.vis_index_base, 0U));
-            entry.pass_uniform_at = uniforms_.add(
+            auto pass_uniforms =
                 detail::make_vis_pass_uniforms(at.camera_uniforms, instance, entry.job_id,
-                                               job.vis_index_base, scene_width_, scene_height_));
+                                               job.vis_index_base, scene_width_, scene_height_);
+            entry.pass_uniform_at = uniforms_.add(pass_uniforms);
+            if (batch.subsurface_pipeline != nullptr) {
+                pass_uniforms.extra[1] = 1U;
+                entry.subsurface_uniform_at = uniforms_.add(pass_uniforms);
+            }
             if (batch.blend_slot != 0) {
                 entry.mesh_blend_uniform_at = uniforms_.add(detail::make_vis_pass_uniforms(
                     at.camera_uniforms, instance, entry.job_id, job.vis_index_base, scene_width_,
@@ -11523,7 +11514,8 @@ private:
             wgpuRenderPassEncoderSetBindGroup(pass, 0, storage, 0, nullptr);
             wgpuRenderPassEncoderSetBindGroup(pass, 2, textures, 0, nullptr);
             const std::array<std::uint32_t, 4> uniform_offsets{
-                at.draws[entry.draw_index].second, scene_at, at.shadows, entry.pass_uniform_at};
+                at.draws[entry.draw_index].second, scene_at, at.shadows,
+                subsurface_only ? entry.subsurface_uniform_at : entry.pass_uniform_at};
             wgpuRenderPassEncoderSetBindGroup(pass, 3, vis_pass_uniforms_group_,
                                               uniform_offsets.size(), uniform_offsets.data());
             wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
@@ -14290,8 +14282,7 @@ private:
     static constexpr std::size_t kVisResolveFragmentModule = kVisResolveVertexModule + 1;
     static constexpr std::size_t kVisResolveMotionFragmentModule = kVisResolveFragmentModule + 1;
     static constexpr std::size_t kVisMaterialFragmentModule = kVisResolveMotionFragmentModule + 1;
-    static constexpr std::size_t kVisSubsurfaceFragmentModule = kVisMaterialFragmentModule + 1;
-    static constexpr std::size_t kVisMeshBlendFragmentModule = kVisSubsurfaceFragmentModule + 1;
+    static constexpr std::size_t kVisMeshBlendFragmentModule = kVisMaterialFragmentModule + 1;
     static constexpr std::size_t kSpriteLayout = 0;
     static constexpr std::size_t kMaterialLayout = 1;
     static constexpr std::size_t kProcessLayout = 2;
@@ -14685,7 +14676,6 @@ private:
     WGPURenderPipeline vis_resolve_pipeline_ = nullptr;
     WGPURenderPipeline vis_resolve_motion_pipeline_ = nullptr;
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> vis_material_pipelines_;
-    WGPURenderPipeline vis_subsurface_pipeline_ = nullptr;
     WGPURenderPipeline vis_mesh_blend_pipeline_ = nullptr;
     WGPUBindGroup compositor_uniforms_group_ = nullptr;
     WGPUBindGroup compositor_compute_uniforms_group_ = nullptr;

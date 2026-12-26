@@ -277,8 +277,10 @@ On Forward+ frames, eligible clustered draws (`detail::is_visibility_eligible`) 
   `VisWriteUniforms` supplies `first_vertex_offset` (`job.vis_index_base` on Direct3D 12 where
   `SV_VertexID` starts at `0`, `0` on Metal/Vulkan/WebGPU where it includes `firstVertex`).
   Cluster vertex buffers carry storage-read usage on both creation and `update_cluster_mesh_pages`
-  recreations, and `cluster_indices_` carries storage-read usage on every backend. On Direct3D 12,
-  the visibility buffer uses `SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ` for `Load(...)` reads.
+  recreations, and `cluster_indices_` carries storage-read usage on every backend. SDL_GPU binds
+  the integer visibility image as a read-only storage texture at slot 15. The probe atlas occupies
+  slot 6 on that path. WebGPU loads the unsigned visibility texture at binding 6 and keeps the
+  probe atlas at binding 15.
 - **Analytic barycentrics and `SampleGrad`.** Fullscreen resolve and shading passes reconstruct the
   triangle from `cluster_indices_` and the cluster vertex buffer, compute perspective-correct
   barycentrics and analytic screen-space derivatives `(dUV/dx, dUV/dy)` (matching the `-ffp-contract=off`
@@ -298,7 +300,8 @@ On Forward+ frames, eligible clustered draws (`detail::is_visibility_eligible`) 
   - **Shading, subsurface & mesh blending.** `vis_material.hlsl` shades pixels matching
     `job_id_plus_1` into the scene color target (`LOAD`) with full PBR, decals, SSAO, SSR (including
     unprimed SSR priming), volumetric fog, reflection probes, shadows, and two-sided normal flips.
-    `vis_subsurface` writes subsurface lighting into `light_texture`, and `vis_mesh_blend` writes
+    A second draw with the same material pipeline writes subsurface lighting and the signed
+    scattering strength into `light_texture`. The `vis_mesh_blend` pass writes
     blend slot IDs into `slot_texture` with zero storage buffers.
 - **Stats and bypasses.** `RenderDevice::Stats::visibility_draws` increments once per frame for
   each draw routed through the visibility buffer (avoiding double-counting on unprimed SSR frames).
@@ -312,10 +315,11 @@ On Forward+ frames, eligible clustered draws (`detail::is_visibility_eligible`) 
 ## Not done yet
 
 This is a spike to measure the idea. Selection, frustum culling, backface cone culling, and
-two-pass reverse-Z HZB occlusion culling run on the GPU on Vulkan, Metal, Direct3D 12, and WebGPU
-(`hzb.hlsl` + `cluster_cull.hlsl`), and opaque Forward+ clustered draws shade through the
+two-pass reverse-Z HZB occlusion culling run in compute on Vulkan, Metal and WebGPU
+(`hzb.hlsl` and `cluster_cull.hlsl`). Direct3D 12 selects and culls clusters on the CPU and
+uploads the compacted draw arguments. Opaque Forward+ clustered draws shade through the
 `R32G32_UINT` visibility buffer and material pass (`vis_write`, `vis_resolve`, `vis_material`,
-`vis_subsurface`, `vis_mesh_blend`). Selection, frustum, and cone math are bit-exact fixed-point
+`vis_mesh_blend`). Selection, frustum, and cone math are bit-exact fixed-point
 across CPU and GPU; HZB projection and reductions use conservative IEEE-754 floating-point
 interval bounds. Direct `draw_cluster_mesh` calls on `SoftwareDevice` run the CPU twin, while
 `scene3d` software scenes, `frame.capture`, and OpenGL use the CPU cut path. It still does these

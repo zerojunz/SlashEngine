@@ -19473,7 +19473,11 @@ Texture2D<float4> normal_texture : register(t4, space2);
 #endif
 Texture2D<float4> ground_texture_2 : register(t5, space2);
 #ifdef VIS_BUFFER
+#ifdef SLASH_WGSL
 Texture2D<uint2> vis_buffer : register(t6, space2);
+#else
+Texture2D<uint2> vis_buffer : register(t15, space2);
+#endif
 #else
 Texture2D<float4> ground_texture_3 : register(t6, space2);
 #endif
@@ -19500,9 +19504,9 @@ Texture2D directional_atlas : register(t11, space2);
 Texture2D positional_atlas : register(t12, space2);
 SamplerComparisonState directional_sampler : register(s11, space2);
 SamplerComparisonState positional_sampler : register(s12, space2);
-TextureCube<float4> radiance_map : register(t13, space2);
 )hlsl",
-R"hlsl(SamplerState radiance_sampler : register(s13, space2);
+R"hlsl(TextureCube<float4> radiance_map : register(t13, space2);
+SamplerState radiance_sampler : register(s13, space2);
 
 static const uint kUnshaded = 1u;
 static const uint kVertexColorAlbedo = 2u;
@@ -19669,9 +19673,14 @@ cbuffer VisPass : register(b3, space3) {
 
 #ifdef CLUSTERED
 Texture2DArray<float4> screen_texture : register(t14, space2);
-TextureCubeArray<float4> probe_atlas : register(t15, space2);
 SamplerState screen_sampler : register(s14, space2);
+#if defined(VIS_BUFFER) && !defined(SLASH_WGSL)
+TextureCubeArray<float4> probe_atlas : register(t6, space2);
+SamplerState probe_sampler : register(s6, space2);
+#else
+TextureCubeArray<float4> probe_atlas : register(t15, space2);
 SamplerState probe_sampler : register(s15, space2);
+#endif
 struct Probe {
     float4 rows[3];
     float4 extents;
@@ -19834,7 +19843,8 @@ bool decode_vis_fragment(float4 position, out VertexOutput output, out bool fron
         mul(previous_view_projection, mul(previous_model, float4(obj_pos, 1.0)));
 #endif
     output.position = position;
-    uv_dx = uv0 * bary.db_dx.x + uv1_t * bary.db_dx.y + uv2_t * bary.db_dx.z;
+)hlsl",
+R"hlsl(    uv_dx = uv0 * bary.db_dx.x + uv1_t * bary.db_dx.y + uv2_t * bary.db_dx.z;
     uv_dy = uv0 * bary.db_dy.x + uv1_t * bary.db_dy.y + uv2_t * bary.db_dy.z;
     front = bary.front;
     return true;
@@ -19842,8 +19852,7 @@ bool decode_vis_fragment(float4 position, out VertexOutput output, out bool fron
 #endif
 
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-)hlsl",
-R"hlsl(// Color conversions and tonemappers, which mesh.hlsl and post.hlsl share. Keep it in step with
+// Color conversions and tonemappers, which mesh.hlsl and post.hlsl share. Keep it in step with
 // tonemap in src/post.cpp, its CPU twin.
 
 float3 srgb_to_linear(float3 color) {
@@ -20026,6 +20035,9 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         float4 fogged = fog_process(world);
         color = lerp(color, fogged.rgb, fogged.a);
     }
+#ifdef VIS_BUFFER
+    return float4(color, alpha);
+#else
     [branch] if (tonemap.w == 2.0) {
         return float4(color, alpha);
     }
@@ -20034,6 +20046,7 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         color = apply_tonemapping(color, tonemap.y, (uint)tonemap.z);
     }
     return float4(linear_to_srgb(color), alpha);
+#endif
 }
 
 float schlick_fresnel(float u) {
@@ -20130,7 +20143,8 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
         float fd_v = 1.0 + fd90_minus_1 * schlick_fresnel(c_n_dot_v);
         float fd_l = 1.0 + fd90_minus_1 * schlick_fresnel(c_n_dot_l);
         float diffuse_brdf_nl = (1.0 / kPi) * fd_v * fd_l * c_n_dot_l;
-        diffuse_light += light_color * diffuse_brdf_nl * attenuation;
+)hlsl",
+R"hlsl(        diffuse_light += light_color * diffuse_brdf_nl * attenuation;
     }
     if (roughness > 0.0) {
         float alpha_ggx = roughness * roughness;
@@ -20140,8 +20154,7 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
             float aspect = sqrt(1.0 - layers.anisotropy * 0.9);
             float ax = alpha_ggx / aspect;
             float ay = alpha_ggx * aspect;
-)hlsl",
-R"hlsl(            float3 t = layers.tangent;
+            float3 t = layers.tangent;
             float3 b = layers.binormal;
             d = d_ggx_anisotropic(c_n_dot_h, ax, ay, dot(t, h), dot(b, h));
             g = v_ggx_anisotropic(ax, ay, dot(t, v), dot(t, l), dot(b, v), dot(b, l), c_n_dot_v,
@@ -20430,7 +20443,8 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
         } else
 #endif
         {
-            float3 p = world - geometry * (directional_shadows[slot].options.z * range);
+)hlsl",
+R"hlsl(            float3 p = world - geometry * (directional_shadows[slot].options.z * range);
             float4 at = mul(m, float4(p, 1.0));
             uv = at.xy / at.w;
             reference = at.z / at.w;
@@ -20439,8 +20453,7 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
         return (reference - caster) * range;
     }
     if (!(positional_shadows[slot].params.y > 0.001)) {
-)hlsl",
-R"hlsl(        return fallback;
+        return fallback;
     }
     float3 p = world - normal * positional_shadows[slot].light[3].x;
     uint face = 0u;
@@ -20518,8 +20531,8 @@ float4 decal_level(uint level, float2 uv, bool linear_filter, bool srgb) {
     uint atlas_width = (uint)decal_info.z;
     uint atlas_height = (uint)decal_info.w;
     uint offset = 0u;
-    for (uint i = 0u; i < level; ++i) {
-        offset += max(atlas_width >> i, 1u) * max(atlas_height >> i, 1u);
+    for (uint mip = 0u; mip < level; ++mip) {
+        offset += max(atlas_width >> mip, 1u) * max(atlas_height >> mip, 1u);
     }
     uint width = max(atlas_width >> level, 1u);
     uint height = max(atlas_height >> level, 1u);
@@ -20740,7 +20753,8 @@ void apply_decal(Decal decal, float3 world, float3 geometry, float3 dx, float3 d
         if (has_rect(decal.rects[1])) {
             float3 n = texels[1].xyz;
             n.xy = n.xy * float2(2.0, -2.0) - float2(1.0, -1.0);
-            n.z = sqrt(max(0.0, 1.0 - dot(n.xy, n.xy)));
+)hlsl",
+R"hlsl(            n.z = sqrt(max(0.0, 1.0 - dot(n.xy, n.xy)));
             float3 turned = float3(dot(decal.normal_rows[0].xyz, n.xzy),
                                    dot(decal.normal_rows[1].xyz, n.xzy),
                                    dot(decal.normal_rows[2].xyz, n.xzy));
@@ -20748,8 +20762,7 @@ void apply_decal(Decal decal, float3 world, float3 geometry, float3 dx, float3 d
         }
         if (has_rect(decal.rects[2])) {
             float3 orm = texels[2].xyz;
-)hlsl",
-R"hlsl(            ao = lerp(ao, orm.r, albedo.a);
+            ao = lerp(ao, orm.r, albedo.a);
             roughness = lerp(roughness, orm.g, albedo.a);
             metallic = lerp(metallic, orm.b, albedo.a);
         }
@@ -21003,7 +21016,8 @@ void trace_voxel_gis(float3 world, float3 normal, float3 view, float roughness,
     float3 reflection = normalize(reflect(-view, normal));
     roughness *= roughness;
     float3 v0 = abs(normal.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
-    float3 tangent = normalize(cross(v0, normal));
+)hlsl",
+R"hlsl(    float3 tangent = normalize(cross(v0, normal));
     float3 bitangent = normalize(cross(tangent, normal));
     ambient_accum = (float4)0.0;
     reflection_accum = (float4)0.0;
@@ -21013,8 +21027,7 @@ void trace_voxel_gis(float3 world, float3 normal, float3 view, float roughness,
         voxel_gi_compute(i, world, normal, reflection, tangent, bitangent, roughness,
                          ambient_accum, reflection_accum, blend_accum);
     }
-)hlsl",
-R"hlsl(    if (blend_accum > 0.0) {
+    if (blend_accum > 0.0) {
         ambient_accum /= blend_accum;
         reflection_accum /= blend_accum;
     }
@@ -21270,7 +21283,8 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         reflected *= occlusion;
         float4 faded = ssr * smoothstep(0.0, 1.0, 1.0 - saturate((roughness - 0.6) / 0.1));
         reflected = reflected * (1.0 - faded.a) + faded.rgb;
-        reflected *= env.x * f0 + env.y * clamp(50.0 * f0.g, metallic, 1.0);
+)hlsl",
+R"hlsl(        reflected *= env.x * f0 + env.y * clamp(50.0 * f0.g, metallic, 1.0);
     }
 
     ambient_light *= base * (1.0 - metallic);
@@ -21282,8 +21296,7 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
 
 #if defined(VIS_BUFFER) && defined(VIS_MESH_BLEND)
 float4 fs_main(float4 position : SV_Position) : SV_Target0 {
-)hlsl",
-R"hlsl(    uint2 vis = vis_buffer.Load(int3((int2)position.xy, 0));
+    uint2 vis = vis_buffer.Load(int3((int2)position.xy, 0));
     if (vis.x != vis_params.x) {
         discard;
     }
@@ -21543,7 +21556,8 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
             normal, input.tangent * mapped.x + input.binormal * mapped.y + normal * mapped.z,
             surface.w));
     } else {
-        normal = normalize(normal);
+)hlsl",
+R"hlsl(        normal = normalize(normal);
     }
 #endif
 #ifdef NORMAL_ROUGHNESS
@@ -21553,8 +21567,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float4 normal_roughness = float4(view_normal * 0.5 + 0.5, roughness * (127.0 / 255.0));
 #ifdef MOTION_VECTORS
     float2 position_uv = input.motion_clip.xy / input.motion_clip.w * 0.5;
-)hlsl",
-R"hlsl(    float2 previous_uv = input.previous_clip.xy / input.previous_clip.w * 0.5;
+    float2 previous_uv = input.previous_clip.xy / input.previous_clip.w * 0.5;
     float2 motion = previous_uv - position_uv;
     PrepassOutput output;
     output.normal_roughness = normal_roughness;
@@ -21630,7 +21643,11 @@ R"hlsl(    float2 previous_uv = input.previous_clip.xy / input.previous_clip.w *
         alpha = ALPHA;
     }
 #endif
-#ifdef SUBSURFACE
+#ifdef VIS_BUFFER
+    bool scatter = vis_extra.y != 0u;
+    return finish(scatter ? subsurface_light : lit, scatter ? sss_params.x : alpha,
+                  input.world, input.position.xy);
+#elif defined(SUBSURFACE)
     return float4(finish(subsurface_light, 1.0, input.world, input.position.xy).rgb,
                   sss_params.x);
 #else

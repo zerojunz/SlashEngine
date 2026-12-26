@@ -864,7 +864,7 @@ appending per-pass `CullRun`s referencing `pass = 0` (appending extra `CullRecor
 `lightmap.uv_rect`), and protect matching cluster meshes from HZB/backface/cluster culling across
 both CPU (`scene3d::Renderer::cull_clusters`) and GPU (`draw_cluster_mesh` / `SoftwareDevice`)
 paths. In the Forward+ renderer, eligible opaque clustered draws shade through an `R32G32_UINT`
-visibility buffer and material pass (`vis_write`, `vis_resolve`, `vis_material`, `vis_subsurface`,
+visibility buffer and material pass (`vis_write`, `vis_resolve`, `vis_material`,
 `vis_mesh_blend`) using analytic barycentric `SampleGrad` shading across `SoftwareDevice`,
 `GpuDevice`, and `WebGpuDevice`, counted in `RenderDevice::Stats::visibility_draws`
 ([virtualized-geometry.md](virtualized-geometry.md#visibility-buffer-and-material-pass-forward));
@@ -1276,7 +1276,8 @@ and null devices make no pipelines, so they list and warm none
 
 Shaders are HLSL in `engine/render/shaders/`. Their SPIR-V, MSL, GLSL ES and WGSL are committed
 in `engine/render/src/*_shaders.hpp`, so only someone changing a shader needs glslang,
-SPIRV-Cross (`glslang-tools` and `spirv-cross` on Debian and Ubuntu, `glslang` and `spirv-cross`
+SPIRV-Cross and the SPIRV-Tools optimizer (`glslang-tools`, `spirv-cross` and `spirv-tools` on
+Debian and Ubuntu, `glslang`, `spirv-cross` and `spirv-tools`
 in Homebrew) and Tint (Dawn's `tint` tool, built with `TINT_BUILD_CMD_TOOLS` and passed as
 `-DSLASH_TINT=<path>`; games' own shaders compile with the copies built as libraries from
 `cmake/dependencies.json`). The FSR shaders are written as games' shaders are, and

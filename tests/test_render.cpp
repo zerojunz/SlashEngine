@@ -44,7 +44,6 @@
 #include "../engine/render/src/vis_mesh_blend_shaders.hpp"
 #include "../engine/render/src/vis_resolve_motion_shaders.hpp"
 #include "../engine/render/src/vis_resolve_shaders.hpp"
-#include "../engine/render/src/vis_subsurface_shaders.hpp"
 #include "../engine/render/src/vis_write_shaders.hpp"
 #endif
 #ifdef SLASH_RENDER_TEST_HOOKS
@@ -914,7 +913,6 @@ TEST_CASE("every shader compiles with Windows' HLSL compiler") {
           std::pair{"vis_resolve_motion",
                     slash::render::detail::joined(shaders::kVisResolveMotionHlsl)},
           std::pair{"vis_material", slash::render::detail::joined(shaders::kVisMaterialHlsl)},
-          std::pair{"vis_subsurface", slash::render::detail::joined(shaders::kVisSubsurfaceHlsl)},
           std::pair{"vis_mesh_blend", slash::render::detail::joined(shaders::kVisMeshBlendHlsl)}}) {
         const auto compiled = slash::render::detail::compile_hlsl(hlsl, "fs_main", "ps_5_1");
         CHECK_MESSAGE(compiled.ok(), name,

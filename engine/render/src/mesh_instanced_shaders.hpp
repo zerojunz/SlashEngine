@@ -1095,7 +1095,11 @@ Texture2D<float4> normal_texture : register(t4, space2);
 #endif
 Texture2D<float4> ground_texture_2 : register(t5, space2);
 #ifdef VIS_BUFFER
+#ifdef SLASH_WGSL
 Texture2D<uint2> vis_buffer : register(t6, space2);
+#else
+Texture2D<uint2> vis_buffer : register(t15, space2);
+#endif
 #else
 Texture2D<float4> ground_texture_3 : register(t6, space2);
 #endif
@@ -1134,10 +1138,10 @@ static const uint kSideCheck = 32u;
 static const uint kHasAlpha = 64u;
 static const uint kDisableFog = 128u;
 static const uint kLightmap = 256u;
-static const uint kLightmapCapture = 512u;
-static const uint kAlphaHash = 1024u;
 )hlsl",
-R"hlsl(static const uint kAlbedoTextureSrgb = 2048u;
+R"hlsl(static const uint kLightmapCapture = 512u;
+static const uint kAlphaHash = 1024u;
+static const uint kAlbedoTextureSrgb = 2048u;
 static const uint kEmissionTextureSrgb = 4096u;
 static const uint kAlbedoTexture = 8192u;
 static const uint kMetallicTexture = 16384u;
@@ -1291,9 +1295,14 @@ cbuffer VisPass : register(b3, space3) {
 
 #ifdef CLUSTERED
 Texture2DArray<float4> screen_texture : register(t14, space2);
-TextureCubeArray<float4> probe_atlas : register(t15, space2);
 SamplerState screen_sampler : register(s14, space2);
+#if defined(VIS_BUFFER) && !defined(SLASH_WGSL)
+TextureCubeArray<float4> probe_atlas : register(t6, space2);
+SamplerState probe_sampler : register(s6, space2);
+#else
+TextureCubeArray<float4> probe_atlas : register(t15, space2);
 SamplerState probe_sampler : register(s15, space2);
+#endif
 struct Probe {
     float4 rows[3];
     float4 extents;
@@ -1468,7 +1477,8 @@ bool decode_vis_fragment(float4 position, out VertexOutput output, out bool fron
 // tonemap in src/post.cpp, its CPU twin.
 
 float3 srgb_to_linear(float3 color) {
-    return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);
+)hlsl",
+R"hlsl(    return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
 float3 linear_to_srgb(float3 color) {
@@ -1477,8 +1487,7 @@ float3 linear_to_srgb(float3 color) {
 
 static const uint kTonemapLinear = 0u;
 static const uint kTonemapReinhard = 1u;
-)hlsl",
-R"hlsl(static const uint kTonemapFilmic = 2u;
+static const uint kTonemapFilmic = 2u;
 static const uint kTonemapAces = 3u;
 
 // Reinhard's extended formula, equation 4 in https://doi.org/cjbgrt.
@@ -1648,6 +1657,9 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         float4 fogged = fog_process(world);
         color = lerp(color, fogged.rgb, fogged.a);
     }
+#ifdef VIS_BUFFER
+    return float4(color, alpha);
+#else
     [branch] if (tonemap.w == 2.0) {
         return float4(color, alpha);
     }
@@ -1656,6 +1668,7 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         color = apply_tonemapping(color, tonemap.y, (uint)tonemap.z);
     }
     return float4(linear_to_srgb(color), alpha);
+#endif
 }
 
 float schlick_fresnel(float u) {
@@ -1764,15 +1777,15 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
             float ay = alpha_ggx * aspect;
             float3 t = layers.tangent;
             float3 b = layers.binormal;
-            d = d_ggx_anisotropic(c_n_dot_h, ax, ay, dot(t, h), dot(b, h));
+)hlsl",
+R"hlsl(            d = d_ggx_anisotropic(c_n_dot_h, ax, ay, dot(t, h), dot(b, h));
             g = v_ggx_anisotropic(ax, ay, dot(t, v), dot(t, l), dot(b, v), dot(b, l), c_n_dot_v,
                                   c_n_dot_l);
         } else {
             d = d_ggx(c_n_dot_h, alpha_ggx);
             g = v_ggx(c_n_dot_l, c_n_dot_v, alpha_ggx);
         }
-)hlsl",
-R"hlsl(        float c_l_dot_h5 = schlick_fresnel(c_l_dot_h);
+        float c_l_dot_h5 = schlick_fresnel(c_l_dot_h);
         float f90 = clamp(50.0 * f0.g, 0.0, 1.0);
         float3 f = f0 + (f90 - f0) * c_l_dot_h5;
         float3 specular_brdf_nl = c_n_dot_l * d * f * g;
@@ -2063,7 +2076,8 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
     if (!(positional_shadows[slot].params.y > 0.001)) {
         return fallback;
     }
-    float3 p = world - normal * positional_shadows[slot].light[3].x;
+)hlsl",
+R"hlsl(    float3 p = world - normal * positional_shadows[slot].light[3].x;
     uint face = 0u;
     if (positional_shadows[slot].params.w > 1.5) {
         float3 local = mul(positional_shadows[slot].light, float4(p, 1.0)).xyz;
@@ -2071,8 +2085,7 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
         if (a.x >= a.y && a.x >= a.z) {
             face = local.x > 0.0 ? 0u : 1u;
         } else if (a.y >= a.z) {
-)hlsl",
-R"hlsl(            face = local.y < 0.0 ? 2u : 3u;
+            face = local.y < 0.0 ? 2u : 3u;
         } else {
             face = local.z > 0.0 ? 4u : 5u;
         }
@@ -2140,8 +2153,8 @@ float4 decal_level(uint level, float2 uv, bool linear_filter, bool srgb) {
     uint atlas_width = (uint)decal_info.z;
     uint atlas_height = (uint)decal_info.w;
     uint offset = 0u;
-    for (uint i = 0u; i < level; ++i) {
-        offset += max(atlas_width >> i, 1u) * max(atlas_height >> i, 1u);
+    for (uint mip = 0u; mip < level; ++mip) {
+        offset += max(atlas_width >> mip, 1u) * max(atlas_height >> mip, 1u);
     }
     uint width = max(atlas_width >> level, 1u);
     uint height = max(atlas_height >> level, 1u);
@@ -2370,7 +2383,8 @@ void apply_decal(Decal decal, float3 world, float3 geometry, float3 dx, float3 d
         }
         if (has_rect(decal.rects[2])) {
             float3 orm = texels[2].xyz;
-            ao = lerp(ao, orm.r, albedo.a);
+)hlsl",
+R"hlsl(            ao = lerp(ao, orm.r, albedo.a);
             roughness = lerp(roughness, orm.g, albedo.a);
             metallic = lerp(metallic, orm.b, albedo.a);
         }
@@ -2381,8 +2395,7 @@ void apply_decal(Decal decal, float3 world, float3 geometry, float3 dx, float3 d
 }
 
 void apply_decals(VertexOutput input, float3 geometry, inout float3 base, inout float3 normal,
-)hlsl",
-R"hlsl(                  inout float ao, inout float roughness, inout float metallic,
+                  inout float ao, inout float roughness, inout float metallic,
                   inout float3 emitted) {
     uint2 tile = (uint2)input.position.xy / kClusterSize;
     uint words = (uint)cluster.y;
@@ -2635,7 +2648,8 @@ void trace_voxel_gis(float3 world, float3 normal, float3 view, float roughness,
         voxel_gi_compute(i, world, normal, reflection, tangent, bitangent, roughness,
                          ambient_accum, reflection_accum, blend_accum);
     }
-    if (blend_accum > 0.0) {
+)hlsl",
+R"hlsl(    if (blend_accum > 0.0) {
         ambient_accum /= blend_accum;
         reflection_accum /= blend_accum;
     }
@@ -2651,8 +2665,7 @@ float bicubic_w1(float a) {
 float bicubic_w2(float a) {
     return (1.0 / 6.0) * (a * (a * (-3.0 * a + 3.0) + 3.0) + 1.0);
 }
-)hlsl",
-R"hlsl(float bicubic_w3(float a) {
+float bicubic_w3(float a) {
     return (1.0 / 6.0) * (a * a * a);
 }
 
@@ -2904,7 +2917,8 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
 
 #if defined(VIS_BUFFER) && defined(VIS_MESH_BLEND)
 float4 fs_main(float4 position : SV_Position) : SV_Target0 {
-    uint2 vis = vis_buffer.Load(int3((int2)position.xy, 0));
+)hlsl",
+R"hlsl(    uint2 vis = vis_buffer.Load(int3((int2)position.xy, 0));
     if (vis.x != vis_params.x) {
         discard;
     }
@@ -2917,8 +2931,7 @@ struct PrepassOutput {
     float4 normal_roughness : SV_Target0;
     float4 motion : SV_Target1;
 };
-)hlsl",
-R"hlsl(PrepassOutput fs_main(float4 position : SV_Position) {
+PrepassOutput fs_main(float4 position : SV_Position) {
     VertexOutput input;
     bool front;
     float2 uv_dx;
@@ -3175,7 +3188,8 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float4 normal_roughness = float4(view_normal * 0.5 + 0.5, roughness * (127.0 / 255.0));
 #ifdef MOTION_VECTORS
     float2 position_uv = input.motion_clip.xy / input.motion_clip.w * 0.5;
-    float2 previous_uv = input.previous_clip.xy / input.previous_clip.w * 0.5;
+)hlsl",
+R"hlsl(    float2 previous_uv = input.previous_clip.xy / input.previous_clip.w * 0.5;
     float2 motion = previous_uv - position_uv;
     PrepassOutput output;
     output.normal_roughness = normal_roughness;
@@ -3189,8 +3203,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
 #ifdef GAME_SHADER
     if ((flags & kUnshaded) == 0u) {
         emitted = game.emission.rgb;
-)hlsl",
-R"hlsl(    }
+    }
 #else
     if ((flags & kUnshaded) == 0u) {
         if ((flags & kEmissionTextureSrgb) != 0u) {
@@ -3252,7 +3265,11 @@ R"hlsl(    }
         alpha = ALPHA;
     }
 #endif
-#ifdef SUBSURFACE
+#ifdef VIS_BUFFER
+    bool scatter = vis_extra.y != 0u;
+    return finish(scatter ? subsurface_light : lit, scatter ? sss_params.x : alpha,
+                  input.world, input.position.xy);
+#elif defined(SUBSURFACE)
     return float4(finish(subsurface_light, 1.0, input.world, input.position.xy).rgb,
                   sss_params.x);
 #else

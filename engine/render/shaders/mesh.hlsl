@@ -206,7 +206,11 @@ Texture2D<float4> normal_texture : register(t4, space2);
 #endif
 Texture2D<float4> ground_texture_2 : register(t5, space2);
 #ifdef VIS_BUFFER
+#ifdef SLASH_WGSL
 Texture2D<uint2> vis_buffer : register(t6, space2);
+#else
+Texture2D<uint2> vis_buffer : register(t15, space2);
+#endif
 #else
 Texture2D<float4> ground_texture_3 : register(t6, space2);
 #endif
@@ -401,9 +405,14 @@ cbuffer VisPass : register(b3, space3) {
 
 #ifdef CLUSTERED
 Texture2DArray<float4> screen_texture : register(t14, space2);
-TextureCubeArray<float4> probe_atlas : register(t15, space2);
 SamplerState screen_sampler : register(s14, space2);
+#if defined(VIS_BUFFER) && !defined(SLASH_WGSL)
+TextureCubeArray<float4> probe_atlas : register(t6, space2);
+SamplerState probe_sampler : register(s6, space2);
+#else
+TextureCubeArray<float4> probe_atlas : register(t15, space2);
 SamplerState probe_sampler : register(s15, space2);
+#endif
 struct Probe {
     float4 rows[3];
     float4 extents;
@@ -653,6 +662,9 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         float4 fogged = fog_process(world);
         color = lerp(color, fogged.rgb, fogged.a);
     }
+#ifdef VIS_BUFFER
+    return float4(color, alpha);
+#else
     [branch] if (tonemap.w == 2.0) {
         return float4(color, alpha);
     }
@@ -661,6 +673,7 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         color = apply_tonemapping(color, tonemap.y, (uint)tonemap.z);
     }
     return float4(linear_to_srgb(color), alpha);
+#endif
 }
 
 float schlick_fresnel(float u) {
@@ -1143,8 +1156,8 @@ float4 decal_level(uint level, float2 uv, bool linear_filter, bool srgb) {
     uint atlas_width = (uint)decal_info.z;
     uint atlas_height = (uint)decal_info.w;
     uint offset = 0u;
-    for (uint i = 0u; i < level; ++i) {
-        offset += max(atlas_width >> i, 1u) * max(atlas_height >> i, 1u);
+    for (uint mip = 0u; mip < level; ++mip) {
+        offset += max(atlas_width >> mip, 1u) * max(atlas_height >> mip, 1u);
     }
     uint width = max(atlas_width >> level, 1u);
     uint height = max(atlas_height >> level, 1u);
@@ -2251,7 +2264,11 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         alpha = ALPHA;
     }
 #endif
-#ifdef SUBSURFACE
+#ifdef VIS_BUFFER
+    bool scatter = vis_extra.y != 0u;
+    return finish(scatter ? subsurface_light : lit, scatter ? sss_params.x : alpha,
+                  input.world, input.position.xy);
+#elif defined(SUBSURFACE)
     return float4(finish(subsurface_light, 1.0, input.world, input.position.xy).rgb,
                   sss_params.x);
 #else

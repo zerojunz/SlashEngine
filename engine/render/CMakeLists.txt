@@ -177,7 +177,6 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     vis_write:VisWrite:vis_write vis_resolve:VisResolve:vis_resolve
     vis_resolve_motion:VisResolveMotion:vis_fragment
     vis_material:VisMaterial:vis_fragment
-    vis_subsurface:VisSubsurface:vis_fragment
     vis_mesh_blend:VisMeshBlend:vis_fragment
     mesh_plain:MeshPlain:3d_plain shadow_plain:ShadowPlain:depth_plain
     shadow_instanced:ShadowInstanced:depth_instanced

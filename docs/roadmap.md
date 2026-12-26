@@ -1083,8 +1083,9 @@ launch rows and the after-launch features above.
   built with meshoptimizer's cluster LOD builder, crack-free, behind `Model3D.virtualized`, with
   fixed-point cluster selection and culling (frustum planes and backface cones) plus two-pass
   reverse-Z HZB occlusion (conservative floating-point interval bounds via `hzb.hlsl` and
-  `cluster_cull.hlsl`) run in compute shaders with indirect draws on Vulkan, Metal, Direct3D 12 and
-  WebGPU, with a CPU twin for direct `SoftwareDevice::draw_cluster_mesh` calls while software
+  `cluster_cull.hlsl`) run in compute shaders with indirect draws on Vulkan, Metal and WebGPU.
+  Direct3D 12 uses CPU cluster selection and culling with indirect draws. The CPU twin also
+  handles direct `SoftwareDevice::draw_cluster_mesh` calls while software
   `scene3d` draws, `frame.capture`, and OpenGL use the CPU cut path, and pages compressed with
   meshoptimizer (`SLCP` v2, paging per-cluster local vertices and indices) streamed within a shared
   global `ClusterStreamPool` driven by zero-atomic GPU feedback (`read_cluster_feedback` and paged
@@ -1714,7 +1715,7 @@ are in [design.md](design.md#feature-coverage).
 | Cloth and soft bodies | Jolt soft bodies | After launch | Done: `SoftBody3D` on Jolt, with pins, attachments and pressure |
 | Destruction | Fracture and debris on Jolt | After launch | Done: Voronoi fracture of `Destructible3D` bodies, impact breaking, debris lifetimes and `physics.break` |
 | Mesh blending | Screen-space seam blending between any meshes, by per-entity profiles | After launch | Done: `MeshBlend3D` and `rendering.mesh_blend` on the software, GPU and WebGPU devices |
-| Virtualized geometry | Meshlet rendering research | Research | Research: cluster hierarchies behind `Model3D.virtualized`, with fixed-point selection/frustum/cone culling and conservative float two-pass reverse-Z HZB occlusion (`hzb.hlsl` + `cluster_cull.hlsl`) on GPU (Vulkan, Metal, Direct3D 12, WebGPU), CPU twin for direct `SoftwareDevice::draw_cluster_mesh`, CPU cut path on software `scene3d`/`frame.capture`/OpenGL, compressed `SLCP` v2 page streaming with zero-atomic GPU feedback (`ClusterStreamPool`, `read_cluster_feedback`, `update_cluster_mesh_pages`), and Forward+ `R32G32_UINT` visibility buffer and material pass (`vis_write`, `vis_resolve`, `vis_material`, `vis_subsurface`, `vis_mesh_blend`) with analytic barycentric `SampleGrad` across `SoftwareDevice`, `GpuDevice`, and `WebGpuDevice`; software rasterizer and per-light cuts/VSM remain |
+| Virtualized geometry | Meshlet rendering research | Research | Research: cluster hierarchies behind `Model3D.virtualized`, with fixed-point selection/frustum/cone culling and conservative float two-pass reverse-Z HZB occlusion (`hzb.hlsl` + `cluster_cull.hlsl`) on GPU (Vulkan, Metal, WebGPU), CPU cluster selection and culling for Direct3D 12 and direct `SoftwareDevice::draw_cluster_mesh`, CPU cut path on software `scene3d`/`frame.capture`/OpenGL, compressed `SLCP` v2 page streaming with zero-atomic GPU feedback (`ClusterStreamPool`, `read_cluster_feedback`, `update_cluster_mesh_pages`), and Forward+ `R32G32_UINT` visibility buffer and material pass (`vis_write`, `vis_resolve`, `vis_material`, `vis_mesh_blend`) with analytic barycentric `SampleGrad` across `SoftwareDevice`, `GpuDevice`, and `WebGpuDevice`; software rasterizer and per-light cuts/VSM remain |
 | Fully dynamic GI at UE quality | Research after probe GI ships | Research | Research: field lighting on the CPU, the GPU device and WebGPU (`Environment3D.field_lighting_enabled`) |
 | Digital humans | Research; out of scope for releases | Research | Research |
 

@@ -1124,8 +1124,10 @@ TEST_CASE("GpuDevice visibility buffer matches SoftwareDevice across Forward+ fe
         }
         REQUIRE(device.end_frame().ok());
         const std::uint64_t vis_delta = device.stats().visibility_draws - before;
+        CAPTURE(clustered);
+        CAPTURE(vis_delta);
         auto img = device.read_texture(target);
-        REQUIRE(img.ok());
+        REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
         return {std::move(img).value(), vis_delta};
     };
 
@@ -1136,6 +1138,7 @@ TEST_CASE("GpuDevice visibility buffer matches SoftwareDevice across Forward+ fe
             const std::optional<Mat4>& previous,
             const std::vector<std::pair<Geometry, std::pair<Mat4, render::Material3D>>>& extras,
             int tolerance, const char* label, int self_tolerance = 2) {
+            INFO("scene: " << label);
             auto sw = render::create_software_device();
             REQUIRE(sw != nullptr);
             const auto [sw_img, sw_vis] =
@@ -1379,7 +1382,7 @@ void fragment() {
             }
             REQUIRE(device.end_frame().ok());
             auto read = device.read_texture(target);
-            REQUIRE(read.ok());
+            REQUIRE_MESSAGE(read.ok(), (read.ok() ? "" : read.error().message));
             return std::pair{std::move(read).value(), device.stats().visibility_draws - before};
         };
 
@@ -1572,7 +1575,7 @@ void fragment() {
                     .ok());
             REQUIRE(device.end_frame().ok());
             auto read = device.read_texture(target);
-            REQUIRE(read.ok());
+            REQUIRE_MESSAGE(read.ok(), (read.ok() ? "" : read.error().message));
             return std::pair{std::move(read).value(), device.stats().visibility_draws - before};
         };
 
