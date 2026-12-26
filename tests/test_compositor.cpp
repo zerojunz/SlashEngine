@@ -5831,7 +5831,7 @@ TEST_CASE("compute compositor matches SoftwareDevice across all GPU backends") {
 
         std::vector<std::pair<std::string, render::Image>> out;
 
-        for (const auto [name, cb] : std::array<std::pair<const char*, EffectCallback>, 5>{{
+        for (const auto& [name, cb] : std::array<std::pair<const char*, EffectCallback>, 5>{{
                  {"post_opaque", EffectCallback::PostOpaque},
                  {"post_sky", EffectCallback::PostSky},
                  {"post_transparent", EffectCallback::PostTransparent},
