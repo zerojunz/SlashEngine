@@ -80,6 +80,7 @@
 #include "skin_shaders.hpp"
 #include "sky_shaders.hpp"
 #include "sky_shading.hpp"
+#include "small_triangle_support.hpp"
 #include "sprite_shaders.hpp"
 #include "ssao.hpp"
 #include "ssao_shaders.hpp"
@@ -14940,6 +14941,15 @@ SDL_GPUDevice* create_sdl_device(const DeviceOptions& options) {
                                rays.options());
         if (SDL_GPUSupportsProperties(props)) {
             device = SDL_CreateGPUDeviceWithProperties(props);
+        }
+    }
+    if (device == nullptr) {
+        if (void* fallback = small_triangle_vulkan_options(); fallback != nullptr) {
+            SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER,
+                                   fallback);
+            if (SDL_GPUSupportsProperties(props)) {
+                device = SDL_CreateGPUDeviceWithProperties(props);
+            }
         }
     }
     SDL_DestroyProperties(props);

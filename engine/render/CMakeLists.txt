@@ -81,6 +81,7 @@ add_library(slash_render
     src/shader_vm.cpp
     src/shadow.cpp
     src/sky.cpp
+    src/small_triangle_support.cpp
     src/software_device.cpp
     src/ssao.cpp
     src/reflection.cpp
@@ -121,9 +122,12 @@ else()
 endif()
 
 if(APPLE)
-    target_sources(slash_render PRIVATE src/native_copy_metal.mm)
-    set_source_files_properties(src/native_copy_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_sources(slash_render PRIVATE src/native_copy_metal.mm src/small_triangle_support_metal.mm)
+    set_source_files_properties(src/native_copy_metal.mm src/small_triangle_support_metal.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(slash_render PRIVATE "-framework Metal")
+else()
+    target_sources(slash_render PRIVATE src/small_triangle_support_none.cpp)
 endif()
 
 if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")

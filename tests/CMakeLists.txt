@@ -24,6 +24,7 @@ if(EMSCRIPTEN)
         test_sdfgi.cpp
         test_shadow.cpp
         test_sky.cpp
+        test_small_triangle_support.cpp
         test_ssao.cpp
         test_ssr.cpp
         test_mesh_blend.cpp
@@ -111,6 +112,7 @@ add_executable(slash_tests
     test_godot_pack.cpp
     test_gpu_particles.cpp
     test_gpu_particles_2d.cpp
+    test_small_triangle_support.cpp
     test_gridmap.cpp
     test_terrain.cpp
     test_import_godot.cpp
