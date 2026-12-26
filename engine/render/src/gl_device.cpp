@@ -1495,11 +1495,14 @@ public:
 
     Result<MeshId> create_mesh(std::span<const Vertex3D> vertices,
                                std::span<const std::uint32_t> indices,
-                               std::span<const std::span<const std::uint32_t>> lods) override {
-        if (auto checked = check_mesh(vertices, indices, lods); !checked) {
+                               std::span<const std::span<const std::uint32_t>> lods,
+                               std::span<const float> lod_distances) override {
+        if (auto checked = check_mesh(vertices, indices, lods, lod_distances); !checked) {
             return checked.error();
         }
-        GlMesh mesh{.vertex_count = vertices.size(), .bounds = mesh_bounds(vertices)};
+        GlMesh mesh{.vertex_count = vertices.size(),
+                    .bounds = mesh_bounds(vertices),
+                    .lod_distances = {lod_distances.begin(), lod_distances.end()}};
         const std::vector<std::uint32_t> all =
             mesh_index_buffer(vertices.size(), indices, lods, mesh.ranges);
         indices = all;
@@ -1590,6 +1593,7 @@ public:
         }
         found.index_capacity = capacity;
         found.ranges = {{.first = 0, .count = static_cast<std::uint32_t>(indices.size())}};
+        found.lod_distances.clear();
         return {};
     }
 
@@ -1689,7 +1693,8 @@ public:
                                       .previous_transforms = previous,
                                       .layers = desc.layers,
                                       .shadows = desc.shadows,
-                                      .lod = desc.lod});
+                                      .lod = desc.lod,
+                                      .lod_bias = desc.lod_bias});
     }
 
     Result<void> update_mesh_instance(MeshInstanceId id, const MeshInstanceDesc& desc) override {
@@ -1704,7 +1709,8 @@ public:
                                           .previous_transforms = previous,
                                           .layers = desc.layers,
                                           .shadows = desc.shadows,
-                                          .lod = desc.lod});
+                                          .lod = desc.lod,
+                                          .lod_bias = desc.lod_bias});
     }
 
     Result<MeshInstanceId> create_mesh_instances(const MultiMeshInstanceDesc& desc) override {
@@ -1719,6 +1725,9 @@ public:
             return unknown_material(desc.material);
         }
         if (auto checked = check_lod(desc.lod, mesh_it->second.ranges.size() - 1); !checked) {
+            return checked.error();
+        }
+        if (auto checked = check_lod_bias(desc.lod_bias); !checked) {
             return checked.error();
         }
         if (auto checked = check_transforms_and_previous(desc.transforms, desc.previous_transforms);
@@ -1739,6 +1748,7 @@ public:
         inst.layers = desc.layers;
         inst.shadows = desc.shadows;
         inst.lod = desc.lod;
+        inst.lod_bias = desc.lod_bias;
         inst.transforms.assign(desc.transforms.begin(), desc.transforms.end());
         if (!desc.previous_transforms.empty()) {
             inst.previous.assign(desc.previous_transforms.begin(), desc.previous_transforms.end());
@@ -1769,6 +1779,9 @@ public:
         if (auto checked = check_lod(desc.lod, mesh_it->second.ranges.size() - 1); !checked) {
             return checked;
         }
+        if (auto checked = check_lod_bias(desc.lod_bias); !checked) {
+            return checked;
+        }
         if (auto checked = check_transforms_and_previous(desc.transforms, desc.previous_transforms);
             !checked) {
             return checked;
@@ -1789,6 +1802,7 @@ public:
         inst.layers = desc.layers;
         inst.shadows = desc.shadows;
         inst.lod = desc.lod;
+        inst.lod_bias = desc.lod_bias;
         inst.transforms.assign(desc.transforms.begin(), desc.transforms.end());
         if (!desc.previous_transforms.empty()) {
             inst.previous.assign(desc.previous_transforms.begin(), desc.previous_transforms.end());
@@ -1889,7 +1903,7 @@ public:
         }
         MeshBatch batch{.vertex_array = mesh_it->second.vertex_array,
                         .bounds = mesh_it->second.bounds,
-                        .range = mesh_it->second.ranges[lod],
+                        .range = mesh_it->second.ranges[0],
                         .units = {}};
         const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(mat.material);
         for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
@@ -1904,7 +1918,17 @@ public:
         }
         const std::uint32_t layers = draw.layers.value_or(inst.layers);
         const ShadowCasting shadows = draw.shadows.value_or(inst.shadows);
+        const LodView lod_view =
+            make_lod_view(frame_.scene->camera, frame_.scene->projection,
+                          static_cast<float>(frame_width_), frame_.scene->mesh_lod_threshold);
+        std::uint64_t triangles = 0;
         for (std::size_t i = 0; i < inst.transforms.size(); ++i) {
+            const std::uint32_t picked = pick_mesh_lod(
+                lod_view, inst.transforms[i], mesh_it->second.bounds.low,
+                mesh_it->second.bounds.high, mesh_it->second.lod_distances, inst.lod_bias, lod,
+                static_cast<std::uint32_t>(mesh_it->second.ranges.size()));
+            MeshBatch item_batch = batch;
+            item_batch.range = mesh_it->second.ranges[picked];
             mesh_draws_.push_back(
                 {.mesh = inst.mesh,
                  .transform = inst.transforms[i],
@@ -1912,11 +1936,12 @@ public:
                  .layers = layers,
                  .shadows = shadows,
                  .previous = draw.ignore_previous ? inst.transforms[i] : inst.previous[i],
-                 .lod = lod});
-            mesh_batches_.push_back(batch);
+                 .lod = picked});
+            mesh_batches_.push_back(item_batch);
+            triangles += item_batch.range.count / 3;
         }
         ++stats_.draws;
-        stats_.triangles += std::uint64_t{inst.slot_count} * (batch.range.count / 3);
+        stats_.triangles += triangles;
         return {};
     }
 
@@ -2109,7 +2134,8 @@ public:
 
     Result<void> draw_mesh(MeshId mesh, const Mat4& transform, const Material3D& given,
                            std::uint32_t layers, ShadowCasting shadows,
-                           const std::optional<Mat4>& previous, std::uint32_t lod) override {
+                           const std::optional<Mat4>& previous, std::uint32_t lod,
+                           float lod_bias) override {
         if (!in_frame_) {
             return no_frame("draw_mesh");
         }
@@ -2125,6 +2151,9 @@ public:
             return checked;
         }
         if (auto checked = check_lod(lod, it->second.ranges.size() - 1); !checked) {
+            return checked;
+        }
+        if (auto checked = check_lod_bias(lod_bias); !checked) {
             return checked;
         }
         if (material.shader != ShaderId::None && !spatial_programs_.contains(material.shader)) {
@@ -2160,9 +2189,16 @@ public:
         if (auto ready = prepare_radiance(*frame_.scene); !ready) {
             return ready;
         }
+        const LodView lod_view =
+            make_lod_view(frame_.scene->camera, frame_.scene->projection,
+                          static_cast<float>(frame_width_), frame_.scene->mesh_lod_threshold);
+        const std::uint32_t picked =
+            pick_mesh_lod(lod_view, transform, it->second.bounds.low, it->second.bounds.high,
+                          it->second.lod_distances, lod_bias, lod,
+                          static_cast<std::uint32_t>(it->second.ranges.size()));
         MeshBatch batch{.vertex_array = it->second.vertex_array,
                         .bounds = it->second.bounds,
-                        .range = it->second.ranges[lod],
+                        .range = it->second.ranges[picked],
                         .units = {}};
         const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(material);
         for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
@@ -2181,7 +2217,7 @@ public:
                                .layers = layers,
                                .shadows = shadows,
                                .previous = previous.value_or(transform),
-                               .lod = lod});
+                               .lod = picked});
         mesh_batches_.push_back(batch);
         ++stats_.draws;
         stats_.triangles += std::uint64_t{batch.range.count / 3};
@@ -2707,7 +2743,8 @@ private:
         GLuint indices = 0;
         std::size_t vertex_count = 0;
         Bounds bounds;
-        std::vector<IndexRange> ranges{}; // NOLINT(readability-redundant-member-init)
+        std::vector<IndexRange> ranges{};   // NOLINT(readability-redundant-member-init)
+        std::vector<float> lod_distances{}; // NOLINT(readability-redundant-member-init)
         std::size_t index_capacity = 0;
     };
 
@@ -4162,6 +4199,7 @@ private:
         std::uint32_t layers = 1;
         ShadowCasting shadows = ShadowCasting::On;
         std::uint32_t lod = 0;
+        float lod_bias = 1.0F;
         std::vector<Mat4> transforms;
         std::vector<Mat4> previous;
         bool dirty_uv = false;

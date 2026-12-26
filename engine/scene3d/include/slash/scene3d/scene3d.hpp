@@ -356,6 +356,7 @@ private:
         std::uint32_t layers = 1;
         render::ShadowCasting shadows = render::ShadowCasting::On;
         std::uint32_t lod = 0;
+        float lod_bias = 1.0F;
 
         render::MeshInstanceId shadow_instance_id = render::MeshInstanceId::None;
         render::MeshId shadow_mesh = render::MeshId::None;
@@ -364,6 +365,7 @@ private:
         bool shadow_had_previous = false;
         std::uint32_t shadow_layers = 1;
         std::uint32_t shadow_lod = 0;
+        float shadow_lod_bias = 1.0F;
     };
     struct Draw {
         DrawKey key;
@@ -398,8 +400,9 @@ private:
     void sync_persistent_draw(Draw& draw, bool sync_final_state);
     void sync_persistent_draws(bool sync_final_state, bool prune);
     void sync_persistent_material(const Draw& draw);
-    void pick_lods(const Vec3& camera_position, const std::array<float, 16>& projection,
-                   bool orthogonal, float width, float threshold_pixels, bool cut = true,
+    void pick_lods(const Vec3& camera_position, const std::array<float, 16>& camera,
+                   const std::array<float, 16>& projection, float width, float threshold_pixels,
+                   float cluster_threshold_pixels, bool cut = true,
                    const CameraView* culled = nullptr, bool allow_gpu_clusters = true,
                    std::uint32_t non_less_depth_layers = 0, std::uint32_t keep_all_faces_layers = 0,
                    std::uint32_t keep_all_clusters_layers = 0);

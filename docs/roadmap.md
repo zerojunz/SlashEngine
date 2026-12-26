@@ -1115,14 +1115,18 @@ launch rows and the after-launch features above.
   `ModelInstances3D` instances on the GPU between frames with delta span uploads in `GpuDevice` and
   `WebGpuDevice`, split persistent/per-frame cull buffers in `mesh_cull.hlsl`, `scene3d::Renderer`
   entity-keyed handles with `previous` settling and double-precision `render_origin_` rebasing, and
-  one draw per `ModelInstances3D` surface), and a frame
+  one draw per `ModelInstances3D` surface), LOD picks in compute (done: `mesh_cull.hlsl` and its
+  division-free, FMA-free fixed-point CPU twin `pick_mesh_lod` pick per-instance LODs from
+  `kAutoLod`, `lod_distances`, `lod_bias` and `Scene3D::mesh_lod_threshold` while grouping camera
+  and shadow runs by mesh and material rather than index range, so camera moves trigger zero
+  persistent uploads, every `ModelInstances3D` instance picks its own LOD in one run, and shadow
+  maps reuse the camera's LOD even for camera-frustum-culled casters), and a frame
   graph over the devices' passes (done: what each reads and writes, passes nothing uses left out,
   transient textures of the same shape sharing memory within one feature's graph, for the
   post-processing, compositor effect points, SSAO, SSR, subsurface and mesh blending passes on the
   GPU and WebGPU devices; the graph merges independent compute work so it shares barriers, but only
   `FrameGraph` and its test have such a pass, since no device graph has a compute pass yet; FSR's
-  and the mesh passes' own textures stay theirs for now). What remains: LOD picks in compute (while
-  the CPU hands every draw over only on change, LOD picks still run on the CPU per frame);
+  and the mesh passes' own textures stay theirs for now). What remains:
   occlusion culling of ordinary draws on the GPU; FSR's and the mesh
   passes' textures in the frame graph; and, optionally, instancing on OpenGL
 - Scriptable pipelines on that frame graph, in the style of Unity's SRP: a `.pipeline.json` file an

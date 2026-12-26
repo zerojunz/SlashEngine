@@ -221,12 +221,11 @@ std::vector<std::uint8_t> cutout_pixels() {
     return out;
 }
 
-TEST_CASE(
-    "a draw's record is its model matrix, its box and its indices; kept draws turn inside out") {
+TEST_CASE("a draw's record is its model matrix, its box, its lod bias and its lod flags") {
     std::vector<std::uint32_t> records;
     const Mat4 transform = translation(1.0F, 2.0F, 3.0F);
     render::detail::push_cull_record(records, transform, {.low = {-1, -2, -3}, .high = {4, 5, 6}},
-                                     {.first = 12, .count = 36}, false);
+                                     1.5F, 2U, false);
     REQUIRE(records.size() == render::detail::kCullRecordWords);
     for (std::size_t k = 0; k < 16; ++k) {
         CHECK(records.at(k) == word(transform.at(k)));
@@ -235,43 +234,55 @@ TEST_CASE(
     CHECK(records.at(18) == word(-3.0F));
     CHECK(records.at(19) == word(4.0F));
     CHECK(records.at(21) == word(6.0F));
-    CHECK(records.at(22) == 12);
-    CHECK(records.at(23) == 36);
+    CHECK(records.at(22) == word(1.5F));
+    CHECK(records.at(23) == 2U);
 
     render::detail::push_cull_record(records, transform, {.low = {-1, -2, -3}, .high = {4, 5, 6}},
-                                     {.first = 0, .count = 6}, true);
+                                     0.75F, render::kAutoLod, true);
     REQUIRE(records.size() == 2 * render::detail::kCullRecordWords);
-    CHECK(records.at(24 + 16) == word(1.0F));
-    CHECK(records.at(24 + 19) == word(-1.0F));
+    CHECK(records.at(24 + 16) == word(-1.0F));
+    CHECK(records.at(24 + 19) == word(4.0F));
+    CHECK(records.at(24 + 22) == word(0.75F));
+    CHECK(records.at(24 + 23) ==
+          (render::detail::kCullRecordKeepBit | render::detail::kCullRecordAutoLod));
 }
 
 TEST_CASE("culling lists each run's draws in view and gives it as many instances") {
     std::vector<std::uint32_t> records;
     const render::detail::Bounds unit{.low = {-0.5F, -0.5F, -0.5F}, .high = {0.5F, 0.5F, 0.5F}};
-    render::detail::push_cull_record(records, translation(0, 0, 0), unit, {.first = 6, .count = 30},
-                                     false);
-    render::detail::push_cull_record(records, translation(9, 0, 0), unit,
-                                     {.first = 36, .count = 12}, false);
-    render::detail::push_cull_record(records, translation(9, 0, 0), unit, {.first = 6, .count = 30},
-                                     false);
-    render::detail::push_cull_record(records, translation(0, 9, 0), unit, {.first = 6, .count = 30},
-                                     true);
+    render::detail::push_cull_record(records, translation(0, 0, 0), unit, 1.0F, 0U, false);
+    render::detail::push_cull_record(records, translation(9, 0, 0), unit, 1.0F, 0U, false);
+    render::detail::push_cull_record(records, translation(9, 0, 0), unit, 1.0F, 0U, false);
+    render::detail::push_cull_record(records, translation(0, 9, 0), unit, 1.0F, 0U, true);
     std::vector<std::uint32_t> frame_data;
     render::detail::push_cull_pass(frame_data, view_projection(), false);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 6, .count = 30}, 0.0F);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 36, .count = 12}, 0.0F);
     const std::vector<std::size_t> order{3, 2, 0, 1};
     const std::vector<std::uint32_t> active_slots{0, 1, 2, 3};
-    const std::vector<render::detail::CullRun> runs = render::detail::cull_runs(
+    const std::vector<std::array<std::uint32_t, 2>> meta{{0U, 1U}, {1U, 1U}, {0U, 1U}, {0U, 1U}};
+    std::vector<render::detail::CullRun> runs = render::detail::cull_runs(
         std::span<const std::size_t>(order),
         [](std::size_t a, std::size_t b) { return (a == 1) == (b == 1); });
     REQUIRE(runs.size() == 2);
+    runs[0].lod_offset = 0U;
+    runs[0].lod_count = 1U;
+    runs[0].arg_offset = 0U;
+    runs[0].list_offset = 0U;
+    runs[1].lod_offset = 1U;
+    runs[1].lod_count = 1U;
+    runs[1].arg_offset = 1U;
+    runs[1].list_offset = 3U;
     CHECK(runs[0].first == 0);
     CHECK(runs[0].count == 3);
     CHECK(runs[0].pass == 0);
     CHECK(runs[1].first == 3);
     CHECK(runs[1].count == 1);
-    render::detail::push_cull_runs(frame_data, runs, active_slots, order);
+    render::detail::push_cull_runs(frame_data, runs, active_slots, meta, order);
+    const render::detail::CullUniforms uniforms{
+        .counts = {4U, 2U, 1U, 0U}, .offsets = {2U, 2U, 0U, 0U}, .camera = {}};
     const std::vector<std::uint32_t> out =
-        render::detail::cull_meshes(records, frame_data, 4, 1, 2);
+        render::detail::cull_meshes(records, frame_data, uniforms, 4U);
     REQUIRE(out.size() == render::detail::cull_output_words(4, 1, 2, 4));
     CHECK(std::vector<std::uint32_t>(out.begin(), out.begin() + 10) ==
           std::vector<std::uint32_t>{30, 2, 6, 0, 0, 12, 0, 36, 0, 0});
@@ -280,7 +291,7 @@ TEST_CASE("culling lists each run's draws in view and gives it as many instances
     CHECK(out.at(render::detail::cull_list_at(4, 1, 2)) == 3);
     CHECK(out.at(render::detail::cull_list_at(4, 1, 2) + 1) == 0);
     const std::vector<std::uint32_t> kept =
-        render::detail::cull_meshes(records, frame_data, 4, 1, 2, true);
+        render::detail::cull_meshes(records, frame_data, uniforms, 4U, true);
     CHECK(kept.at(1) == 3);
     CHECK(kept.at(6) == 1);
     CHECK(kept.at(render::detail::cull_list_at(4, 1, 2) + 1) == 2);
@@ -312,26 +323,46 @@ TEST_CASE("multi-pass culling applies camera margin and near plane while shadow 
     std::vector<std::uint32_t> records;
     render::detail::push_cull_record(
         records, translation(0.0F, 0.0F, 3.95F),
-        {.low = {-0.01F, -0.01F, -0.01F}, .high = {0.01F, 0.01F, 0.01F}}, {.first = 0, .count = 6},
-        false);
+        {.low = {-0.01F, -0.01F, -0.01F}, .high = {0.01F, 0.01F, 0.01F}}, 1.0F, 0U, false);
     render::detail::push_cull_record(records, translation(edge + 0.5F, 0.0F, 0.0F),
                                      {.low = {-0.48F, -0.5F, 0.0F}, .high = {0.5F, 0.5F, 0.0F}},
-                                     {.first = 6, .count = 12}, false);
-    render::detail::push_cull_record(records, translation(0.0F, 0.0F, 0.0F), unit,
-                                     {.first = 12, .count = 18}, false);
+                                     1.0F, 0U, false);
+    render::detail::push_cull_record(records, translation(0.0F, 0.0F, 0.0F), unit, 1.0F, 0U, false);
     std::vector<std::uint32_t> frame_data;
     render::detail::push_cull_pass(frame_data, vp, false);
     render::detail::push_cull_pass(frame_data, vp, true);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 0, .count = 6}, 0.0F);
     const std::vector<std::size_t> order{0, 1, 2, 0, 1, 2};
     const std::vector<std::uint32_t> active_slots{0, 1, 2};
+    const std::vector<std::array<std::uint32_t, 2>> meta{{0U, 1U}, {0U, 1U}, {0U, 1U}};
     const std::vector<render::detail::CullRun> runs{
-        {.first = 0, .count = 3, .pass = 0},
-        {.first = 3, .count = 3, .pass = 1},
-        {.first = 6, .count = 0, .pass = 1},
+        {.first = 0,
+         .count = 3,
+         .pass = 0,
+         .lod_offset = 0,
+         .lod_count = 1,
+         .arg_offset = 0,
+         .list_offset = 0},
+        {.first = 3,
+         .count = 3,
+         .pass = 1,
+         .lod_offset = 0,
+         .lod_count = 1,
+         .arg_offset = 1,
+         .list_offset = 3},
+        {.first = 6,
+         .count = 0,
+         .pass = 1,
+         .lod_offset = 0,
+         .lod_count = 1,
+         .arg_offset = 2,
+         .list_offset = 6},
     };
-    render::detail::push_cull_runs(frame_data, runs, active_slots, order);
+    render::detail::push_cull_runs(frame_data, runs, active_slots, meta, order);
+    const render::detail::CullUniforms uniforms{
+        .counts = {3U, 3U, 2U, 0U}, .offsets = {1U, 3U, 0U, 0U}, .camera = {}};
     const std::vector<std::uint32_t> out =
-        render::detail::cull_meshes(records, frame_data, 3, 2, 3);
+        render::detail::cull_meshes(records, frame_data, uniforms, 6U);
     REQUIRE(out.size() == render::detail::cull_output_words(3, 2, 3, 6));
     const std::uint32_t flags = render::detail::cull_flags_at(3);
     CHECK(out.at(flags + 0) == 0);
@@ -342,7 +373,7 @@ TEST_CASE("multi-pass culling applies camera margin and near plane while shadow 
     CHECK(out.at(flags + 5) == 1);
     CHECK(out.at(1) == 2);
     CHECK(out.at(6) == 2);
-    CHECK(out.at(10) == 0);
+    CHECK(out.at(10) == 6);
     CHECK(out.at(11) == 0);
     const std::uint32_t list = render::detail::cull_list_at(3, 2, 3);
     CHECK(out.at(list + 0) == 1);
@@ -387,10 +418,11 @@ TEST_CASE("multi-pass shadow culling matches shadow_pass_draws across directiona
     }
     std::vector<std::uint32_t> records;
     std::vector<std::uint32_t> active_slots;
+    std::vector<std::array<std::uint32_t, 2>> meta;
     for (std::size_t i = 0; i < draws.size(); ++i) {
-        render::detail::push_cull_record(records, draws[i].transform, unit,
-                                         {.first = 0, .count = 36}, false);
+        render::detail::push_cull_record(records, draws[i].transform, unit, 1.0F, 0U, false);
         active_slots.push_back(static_cast<std::uint32_t>(i));
+        meta.push_back({0U, 1U});
     }
     std::vector<std::uint32_t> frame_data;
     render::detail::push_cull_pass(frame_data, render::multiply(scene.projection, scene.camera),
@@ -399,6 +431,7 @@ TEST_CASE("multi-pass shadow culling matches shadow_pass_draws across directiona
         render::detail::push_cull_pass(
             frame_data, render::multiply(pass.uniforms.projection, pass.uniforms.view), true);
     }
+    render::detail::push_cull_lod_entry(frame_data, {.first = 0, .count = 36}, 0.0F);
     const auto num_draws = static_cast<std::uint32_t>(draws.size());
     const auto num_passes = static_cast<std::uint32_t>(1 + plan.passes.size());
     std::vector<std::size_t> order;
@@ -408,13 +441,22 @@ TEST_CASE("multi-pass shadow culling matches shadow_pass_draws across directiona
         for (std::uint32_t i = 0; i < num_draws; ++i) {
             order.push_back(i);
         }
-        runs.push_back({.first = first, .count = num_draws, .pass = p});
+        runs.push_back({.first = first,
+                        .count = num_draws,
+                        .pass = p,
+                        .lod_offset = 0U,
+                        .lod_count = 1U,
+                        .arg_offset = p,
+                        .list_offset = first});
     }
-    render::detail::push_cull_runs(frame_data, runs, active_slots, order);
+    render::detail::push_cull_runs(frame_data, runs, active_slots, meta, order);
+    const auto num_runs = static_cast<std::uint32_t>(runs.size());
+    const render::detail::CullUniforms uniforms{.counts = {num_draws, num_runs, num_passes, 0U},
+                                                .offsets = {1U, num_runs, 0U, 0U},
+                                                .camera = {}};
     const std::vector<std::uint32_t> out = render::detail::cull_meshes(
-        records, frame_data, num_draws, num_passes, static_cast<std::uint32_t>(runs.size()));
-    const std::uint32_t flags =
-        render::detail::cull_flags_at(static_cast<std::uint32_t>(runs.size()));
+        records, frame_data, uniforms, static_cast<std::uint32_t>(order.size()));
+    const std::uint32_t flags = render::detail::cull_flags_at(num_runs);
     for (std::size_t s = 0; s < plan.passes.size(); ++s) {
         const std::uint32_t p = static_cast<std::uint32_t>(1 + s);
         for (std::uint32_t i = 0; i < num_draws; ++i) {
@@ -472,12 +514,12 @@ TEST_CASE("a culling dispatch runs a thread a draw, 64 to a group") {
     CHECK(cull_groups(65) == 2);
     CHECK(cull_groups(1000) == 16);
     CHECK(cull_groups(UINT32_MAX) == 67108864U);
-    CHECK(cull_dispatch_fits(12000, 365, 1000, 12000 * 365));
-    CHECK_FALSE(cull_dispatch_fits(100, render::detail::kCullMaxGroups + 1U, 100, 100));
-    CHECK_FALSE(cull_dispatch_fits((render::detail::kCullMaxGroups * 64U) + 1U, 1, 1, 1));
-    CHECK_FALSE(cull_dispatch_fits(1, 1, (render::detail::kCullMaxGroups * 64U) + 1U, 1));
-    CHECK_FALSE(cull_dispatch_fits(1000000U, 2000U, 1, 1));
-    CHECK_FALSE(cull_dispatch_fits(1, 1, 1, 1, (std::size_t{UINT32_MAX} / 4U) + 1U));
+    CHECK(cull_dispatch_fits(12000, 365, 1000, 1000, 12000 * 365));
+    CHECK_FALSE(cull_dispatch_fits(100, render::detail::kCullMaxGroups + 1U, 100, 100, 100));
+    CHECK_FALSE(cull_dispatch_fits((render::detail::kCullMaxGroups * 64U) + 1U, 1, 1, 1, 1));
+    CHECK_FALSE(cull_dispatch_fits(1, 1, (render::detail::kCullMaxGroups * 64U) + 1U, 1, 1));
+    CHECK_FALSE(cull_dispatch_fits(1000000U, 2000U, 1, 1, 1));
+    CHECK_FALSE(cull_dispatch_fits(1, 1, 1, 1, 1, (std::size_t{UINT32_MAX} / 4U) + 1U));
 }
 
 TEST_CASE("every device draws the meshes culling leaves as the software device does") {
@@ -1275,22 +1317,28 @@ TEST_CASE("dirty span tracker merges overlapping spans and clips to high water")
 TEST_CASE("split cull buffer maps dense draw indices through active_slots into places") {
     std::vector<std::uint32_t> records;
     const render::detail::Bounds unit{.low = {-0.5F, -0.5F, -0.5F}, .high = {0.5F, 0.5F, 0.5F}};
-    render::detail::push_cull_record(records, translation(50, 0, 0), unit, {.first = 0, .count = 6},
-                                     false);
-    render::detail::push_cull_record(records, translation(0, 0, 0), unit,
-                                     {.first = 12, .count = 18}, false);
-    render::detail::push_cull_record(records, translation(1, 0, 0), unit,
-                                     {.first = 12, .count = 18}, false);
-    render::detail::push_cull_record(records, translation(60, 0, 0), unit, {.first = 0, .count = 6},
-                                     false);
+    render::detail::push_cull_record(records, translation(50, 0, 0), unit, 1.0F, 0U, false);
+    render::detail::push_cull_record(records, translation(0, 0, 0), unit, 1.0F, 0U, false);
+    render::detail::push_cull_record(records, translation(1, 0, 0), unit, 1.0F, 0U, false);
+    render::detail::push_cull_record(records, translation(60, 0, 0), unit, 1.0F, 0U, false);
     std::vector<std::uint32_t> frame_data;
     render::detail::push_cull_pass(frame_data, view_projection(), false);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 12, .count = 18}, 0.0F);
     const std::vector<std::uint32_t> active_slots{2, 0, 1};
+    const std::vector<std::array<std::uint32_t, 2>> meta{{0U, 1U}, {0U, 1U}, {0U, 1U}};
     const std::vector<std::size_t> order{0, 1, 2};
-    const std::vector<render::detail::CullRun> runs{{.first = 0, .count = 3, .pass = 0}};
-    render::detail::push_cull_runs(frame_data, runs, active_slots, order);
+    const std::vector<render::detail::CullRun> runs{{.first = 0,
+                                                     .count = 3,
+                                                     .pass = 0,
+                                                     .lod_offset = 0U,
+                                                     .lod_count = 1U,
+                                                     .arg_offset = 0U,
+                                                     .list_offset = 0U}};
+    render::detail::push_cull_runs(frame_data, runs, active_slots, meta, order);
+    const render::detail::CullUniforms uniforms{
+        .counts = {3U, 1U, 1U, 0U}, .offsets = {1U, 1U, 0U, 0U}, .camera = {}};
     const std::vector<std::uint32_t> out =
-        render::detail::cull_meshes(records, frame_data, 3, 1, 1);
+        render::detail::cull_meshes(records, frame_data, uniforms, 3U);
     CHECK(out.at(0) == 18U);
     CHECK(out.at(1) == 2U);
     CHECK(out.at(2) == 12U);
@@ -2762,6 +2810,874 @@ TEST_CASE("persistent slot allocator coalesces tail and bridge frees cleanly") {
 
     device->destroy_material(mat.value());
     device->destroy_mesh(mesh.value());
+}
+
+TEST_CASE("fixed-point pick_mesh_lod handles distances, orthogonal, bias, extremes and guards") {
+    const Mat4 cam = render::look_at({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+    const Mat4 persp = render::perspective(90.0F, 1.0F, 0.1F, 500.0F);
+    const Mat4 ortho = render::orthogonal(10.0F, 1.0F, 0.1F, 100.0F);
+    const render::LodView view = render::make_lod_view(cam, persp, 100.0F, 1.0F);
+    const render::LodView ortho_view = render::make_lod_view(cam, ortho, 100.0F, 1.0F);
+    const render::LodView off_view = render::make_lod_view(cam, persp, 100.0F, 0.0F);
+    const std::array<float, 3> low{-0.5F, -0.5F, -0.5F};
+    const std::array<float, 3> high{0.5F, 0.5F, 0.5F};
+    const std::array<float, 2> dists{0.1F, 0.5F};
+
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -4.0F), low, high, dists, 1.0F,
+                                render::kAutoLod, 3U) == 0U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -15.0F), low, high, dists, 1.0F,
+                                render::kAutoLod, 3U) == 1U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, dists, 1.0F,
+                                render::kAutoLod, 3U) == 2U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, dists, 0.0F,
+                                render::kAutoLod, 3U) == 2U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, dists, 100.0F,
+                                render::kAutoLod, 3U) == 0U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, 0.0F), low, high, dists, 1.0F,
+                                render::kAutoLod, 3U) == 0U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, 0.0F), low, high, dists, 0.0F,
+                                render::kAutoLod, 3U) == 2U);
+    CHECK(render::pick_mesh_lod(off_view, translation(0.0F, 0.0F, -40.0F), low, high, dists, 1.0F,
+                                render::kAutoLod, 3U) == 0U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, dists, 1.0F, 1U,
+                                3U) == 1U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, {}, 1.0F,
+                                render::kAutoLod, 3U) == 0U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, {}, 0.0F,
+                                render::kAutoLod, 3U) == 0U);
+    const std::array<float, 1> neg_sentinel{-1.0F};
+    const std::array<float, 1> nan_sentinel{std::numeric_limits<float>::quiet_NaN()};
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, neg_sentinel,
+                                0.0F, render::kAutoLod, 2U) == 0U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, nan_sentinel,
+                                0.0F, render::kAutoLod, 2U) == 0U);
+    const std::array<float, render::kMaxMeshLods> many_dists{0.1F, 0.2F, 0.3F, 0.4F, 0.5F, 0.6F,
+                                                             0.7F, 0.8F, 0.9F, 1.0F, 1.1F, 1.2F,
+                                                             1.3F, 1.4F, 1.5F, 1.6F};
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, many_dists, 0.0F,
+                                render::kAutoLod,
+                                render::kMaxMeshLods + 4U) == render::kMaxMeshLods - 1U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -40.0F), low, high, dists, 0.0F,
+                                render::kAutoLod, 8U) == 2U);
+
+    const std::array<float, 2> ortho_dists{0.05F, 0.2F};
+    CHECK(render::pick_mesh_lod(ortho_view, translation(0.0F, 0.0F, -5.0F), low, high, ortho_dists,
+                                1.0F, render::kAutoLod, 3U) == 1U);
+    CHECK(render::pick_mesh_lod(ortho_view, translation(0.0F, 0.0F, -50.0F), low, high, ortho_dists,
+                                1.0F, render::kAutoLod, 3U) == 1U);
+
+    Mat4 zero_scale{};
+    zero_scale[15] = 1.0F;
+    CHECK(render::pick_mesh_lod(view, zero_scale, low, high, dists, 1.0F, render::kAutoLod, 3U) ==
+          2U);
+    CHECK(render::pick_mesh_lod(view, zero_scale, low, high, {}, 1.0F, render::kAutoLod, 3U) == 0U);
+    CHECK(render::pick_mesh_lod(view, zero_scale, low, high, neg_sentinel, 1.0F, render::kAutoLod,
+                                2U) == 0U);
+
+    Mat4 subnormal_x = translation(0.0F, 0.0F, -4.0F);
+    subnormal_x[0] = 1e-38F;
+    const std::array<float, 1> daz_dist{0.09F};
+    CHECK(render::pick_mesh_lod(view, subnormal_x, {3e38F, 0.0F, 0.0F}, {3e38F, 0.0F, 0.0F},
+                                daz_dist, 1.0F, render::kAutoLod, 2U) == 0U);
+
+    Mat4 huge_scale{};
+    huge_scale[0] = 1e30F;
+    huge_scale[5] = 1e30F;
+    huge_scale[10] = 1e30F;
+    huge_scale[14] = -30.0F;
+    huge_scale[15] = 1.0F;
+    const std::array<float, 2> huge_dists{0.1F, 1.0F};
+    CHECK(render::pick_mesh_lod(view, huge_scale, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F},
+                                huge_dists, 1e-30F, render::kAutoLod, 3U) == 1U);
+
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -200.0F), low, high, dists,
+                                std::numeric_limits<float>::quiet_NaN(), render::kAutoLod,
+                                3U) == 0U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -200.0F), low, high, dists, -1.0F,
+                                render::kAutoLod, 3U) == 0U);
+    CHECK(render::pick_mesh_lod(view, translation(0.0F, 0.0F, -200.0F), low, high, dists,
+                                std::numeric_limits<float>::infinity(), render::kAutoLod,
+                                3U) == 0U);
+}
+
+TEST_CASE("multi-LOD detail::cull_meshes compacts per-instance LODs and reuses camera LOD for "
+          "shadows") {
+    std::vector<std::uint32_t> records;
+    const render::detail::Bounds unit{.low = {-0.5F, -0.5F, -0.5F}, .high = {0.5F, 0.5F, 0.5F}};
+    render::detail::push_cull_record(records, translation(0.0F, 0.0F, -5.0F), unit, 1.0F,
+                                     render::kAutoLod, false);
+    render::detail::push_cull_record(records, translation(0.0F, 0.0F, -40.0F), unit, 1.0F,
+                                     render::kAutoLod, false);
+    render::detail::push_cull_record(records, translation(0.0F, 0.0F, 50.0F), unit, 1.0F,
+                                     render::kAutoLod, false);
+    render::detail::push_cull_record(records, translation(0.0F, 0.0F, -40.0F), unit, 1.0F, 0U,
+                                     false);
+    const Mat4 cam = render::look_at({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+    const Mat4 persp = render::perspective(90.0F, 1.0F, 0.1F, 500.0F);
+    const render::LodView view = render::make_lod_view(cam, persp, 100.0F, 1.0F);
+    std::vector<std::uint32_t> frame_data;
+    render::detail::push_cull_pass(frame_data, render::multiply(persp, cam), false);
+    render::detail::push_cull_pass(frame_data, render::orthogonal(120.0F, 1.0F, -100.0F, 100.0F),
+                                   true);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 0U, .count = 36U}, 0.0F);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 36U, .count = 12U}, 0.5F);
+    const std::vector<std::uint32_t> active_slots{0U, 1U, 2U, 3U};
+    const std::vector<std::array<std::uint32_t, 2>> meta{{0U, 2U}, {0U, 2U}, {0U, 2U}, {0U, 2U}};
+    const std::vector<std::size_t> order{0U, 1U, 2U, 3U, 0U, 1U, 2U, 3U};
+    const std::vector<render::detail::CullRun> runs{
+        {.first = 0U,
+         .count = 4U,
+         .pass = 0U,
+         .lod_offset = 0U,
+         .lod_count = 2U,
+         .arg_offset = 0U,
+         .list_offset = 0U},
+        {.first = 4U,
+         .count = 4U,
+         .pass = 1U,
+         .lod_offset = 0U,
+         .lod_count = 2U,
+         .arg_offset = 2U,
+         .list_offset = 8U},
+        {.first = 8U,
+         .count = 0U,
+         .pass = 1U,
+         .lod_offset = 0U,
+         .lod_count = 2U,
+         .arg_offset = 4U,
+         .list_offset = 16U},
+    };
+    render::detail::push_cull_runs(frame_data, runs, active_slots, meta, order);
+    const render::detail::CullUniforms uniforms{
+        .counts = {4U, 3U, 2U, 0U},
+        .offsets = {2U, 6U, 0U, 0U},
+        .camera = {view.camera_pos[0], view.camera_pos[1], view.camera_pos[2], view.lod_scale}};
+    const std::vector<std::uint32_t> out =
+        render::detail::cull_meshes(records, frame_data, uniforms, 16U);
+    REQUIRE(out.size() == render::detail::cull_output_words(4U, 2U, 6U, 16U));
+    const std::uint32_t picked_at = render::detail::cull_picked_at(4U, 2U, 6U);
+    CHECK(out.at(picked_at + 0U) == 0U);
+    CHECK(out.at(picked_at + 1U) == 1U);
+    CHECK(out.at(picked_at + 2U) == 1U);
+    CHECK(out.at(picked_at + 3U) == 0U);
+    CHECK(out.at(0U * 5U + 1U) == 2U);
+    CHECK(out.at(1U * 5U + 1U) == 1U);
+    CHECK(out.at(2U * 5U + 1U) == 2U);
+    CHECK(out.at(3U * 5U + 1U) == 2U);
+    CHECK(out.at(4U * 5U + 1U) == 0U);
+    CHECK(out.at(5U * 5U + 1U) == 0U);
+}
+
+TEST_CASE("create_mesh validates lod_distances and kMaxMeshLods and MultiMesh picks per-instance "
+          "LODs") {
+    const std::vector<Vertex3D> verts = square();
+    const std::array<std::uint32_t, 3> lod1{0U, 1U, 2U};
+    const std::array<std::span<const std::uint32_t>, 1> one_lod{lod1};
+    const std::array<float, 1> good_dist{0.5F};
+    const std::array<float, 2> wrong_count{0.5F, 0.1F};
+    const std::array<float, 1> neg_dist{-0.1F};
+    std::vector<std::span<const std::uint32_t>> too_many(render::kMaxMeshLods, lod1);
+
+    std::vector<std::unique_ptr<RenderDevice>> devices;
+    devices.push_back(render::create_null_device());
+    for (auto& device : slash::test::drawing_devices()) {
+        devices.push_back(std::move(device));
+    }
+    for (auto& device : devices) {
+        CAPTURE(render::backend_name(device->backend()));
+        CHECK_FALSE(device->create_mesh(verts, kSquareIndices, too_many).ok());
+        CHECK_FALSE(device->create_mesh(verts, kSquareIndices, one_lod, wrong_count).ok());
+        CHECK_FALSE(device->create_mesh(verts, kSquareIndices, one_lod, neg_dist).ok());
+        auto mesh = device->create_mesh(verts, kSquareIndices, one_lod, good_dist);
+        REQUIRE(mesh.ok());
+        auto mat = device->create_material({});
+        REQUIRE(mat.ok());
+        auto target = device->create_texture({.width = 64, .height = 64, .render_target = true});
+        REQUIRE(target.ok());
+        const std::array<Mat4, 2> xforms{translation(0.0F, 0.0F, -5.0F),
+                                         translation(0.0F, 0.0F, -200.0F)};
+        CHECK_FALSE(device
+                        ->create_mesh_instances({.mesh = mesh.value(),
+                                                 .material = mat.value(),
+                                                 .transforms = xforms,
+                                                 .lod = render::kAutoLod,
+                                                 .lod_bias = -1.0F})
+                        .ok());
+        auto inst = device->create_mesh_instances({.mesh = mesh.value(),
+                                                   .material = mat.value(),
+                                                   .transforms = xforms,
+                                                   .lod = render::kAutoLod,
+                                                   .lod_bias = 1.0F});
+        REQUIRE(inst.ok());
+        const std::uint64_t before_tris = device->stats().triangles;
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(90.0F, 1.0F, 0.1F, 500.0F);
+        scene.mesh_lod_threshold = 1.0F;
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        REQUIRE(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().triangles - before_tris == 3U);
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("detail::cull_meshes returns LOD 0 for negative sentinel distances even when bias or "
+          "scale is zero") {
+    const render::detail::Bounds unit{.low = {-0.5F, -0.5F, -0.5F}, .high = {0.5F, 0.5F, 0.5F}};
+    Mat4 zero_scale{};
+    zero_scale[14] = -40.0F;
+    zero_scale[15] = 1.0F;
+    std::vector<std::uint32_t> records;
+    render::detail::push_cull_record(records, translation(0.0F, 0.0F, -40.0F), unit, 0.0F,
+                                     render::kAutoLod, false);
+    render::detail::push_cull_record(records, zero_scale, unit, 1.0F, render::kAutoLod, false);
+    const Mat4 cam = render::look_at({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+    const Mat4 persp = render::perspective(90.0F, 1.0F, 0.1F, 500.0F);
+    const render::LodView view = render::make_lod_view(cam, persp, 100.0F, 1.0F);
+    std::vector<std::uint32_t> frame_data;
+    render::detail::push_cull_pass(frame_data, render::multiply(persp, cam), false);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 0U, .count = 6U}, 0.0F);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 6U, .count = 3U}, -1.0F);
+    const std::vector<std::uint32_t> active_slots{0U, 1U};
+    const std::vector<std::array<std::uint32_t, 2>> meta{{0U, 2U}, {0U, 2U}};
+    const std::vector<std::size_t> order{0U, 1U};
+    const std::vector<render::detail::CullRun> runs{{.first = 0U,
+                                                     .count = 2U,
+                                                     .pass = 0U,
+                                                     .lod_offset = 0U,
+                                                     .lod_count = 2U,
+                                                     .arg_offset = 0U,
+                                                     .list_offset = 0U}};
+    render::detail::push_cull_runs(frame_data, runs, active_slots, meta, order);
+    const render::detail::CullUniforms uniforms{
+        .counts = {2U, 1U, 1U, 0U},
+        .offsets = {2U, 2U, 0U, 0U},
+        .camera = {view.camera_pos[0], view.camera_pos[1], view.camera_pos[2], view.lod_scale}};
+    const std::vector<std::uint32_t> out =
+        render::detail::cull_meshes(records, frame_data, uniforms, 4U);
+    const std::uint32_t picked_at = render::detail::cull_picked_at(2U, 1U, 2U);
+    CHECK(out.at(picked_at + 0U) == 0U);
+    CHECK(out.at(picked_at + 1U) == 0U);
+}
+
+TEST_CASE("auto LOD uses target frame_width_ under FSR2 across draw_mesh and draw_mesh_instance") {
+    const std::vector<Vertex3D> verts = square();
+    const std::array<std::uint32_t, 3> lod1{0U, 1U, 2U};
+    const std::array<std::span<const std::uint32_t>, 1> one_lod{lod1};
+    const std::array<float, 1> dist{0.3F};
+    std::vector<std::unique_ptr<RenderDevice>> devices;
+    devices.push_back(render::create_null_device());
+    for (auto& device : slash::test::drawing_devices()) {
+        devices.push_back(std::move(device));
+    }
+    for (auto& device : devices) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto mesh = device->create_mesh(verts, kSquareIndices, one_lod, dist);
+        auto mat = device->create_material({});
+        auto target = device->create_texture({.width = 100, .height = 100, .render_target = true});
+        REQUIRE(mesh.ok());
+        REQUIRE(mat.ok());
+        REQUIRE(target.ok());
+        const Mat4 xf = translation(0.0F, 0.0F, -10.5F);
+        auto inst = device->create_mesh_instance({.mesh = mesh.value(),
+                                                  .material = mat.value(),
+                                                  .transform = xf,
+                                                  .lod = render::kAutoLod,
+                                                  .lod_bias = 1.0F});
+        REQUIRE(inst.ok());
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.camera = render::look_at({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(90.0F, 1.0F, 0.1F, 500.0F);
+        scene.mesh_lod_threshold = 1.0F;
+        scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F};
+        const std::uint64_t before_draw = device->stats().triangles;
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        REQUIRE(device
+                    ->draw_mesh(mesh.value(), xf, {}, 1U, render::ShadowCasting::On, std::nullopt,
+                                render::kAutoLod, 1.0F)
+                    .ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().triangles - before_draw == 2U);
+
+        const std::uint64_t before_inst = device->stats().triangles;
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        REQUIRE(device->draw_mesh_instance(inst.value()).ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().triangles - before_inst == 2U);
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+namespace {
+
+std::vector<Vertex3D> multi_lod_verts() {
+    const auto make_v = [](float x, float y, float z) {
+        return Vertex3D{.position = {x, y, z},
+                        .normal = {0.0F, 0.0F, 1.0F},
+                        .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+                        .uv = {x + 0.5F, 0.5F - y},
+                        .rgba = {255, 255, 255, 255}};
+    };
+    return {
+        make_v(-0.5F, -0.5F, 0.0F), make_v(0.5F, -0.5F, 0.0F),   make_v(-0.5F, 0.5F, 0.0F),
+        make_v(0.5F, 0.5F, 0.0F),   make_v(-0.5F, -0.18F, 0.0F), make_v(0.5F, -0.18F, 0.0F),
+        make_v(-0.5F, 0.18F, 0.0F), make_v(0.5F, 0.18F, 0.0F),   make_v(-0.18F, -0.5F, 0.0F),
+        make_v(0.18F, -0.5F, 0.0F), make_v(0.0F, 0.5F, 0.0F),
+    };
+}
+
+const std::vector<std::uint32_t> kLod0Full{0U, 1U, 2U, 2U, 1U, 3U};
+const std::vector<std::uint32_t> kLod1Bar{4U, 5U, 6U, 6U, 5U, 7U};
+const std::vector<std::uint32_t> kLod2Sliver{8U, 9U, 10U};
+
+}
+
+TEST_CASE("multi-LOD MultiMeshInstanceDesc renders distinct per-instance LODs in one run with "
+          "zero camera-move uploads") {
+    const std::vector<Vertex3D> verts = multi_lod_verts();
+    const std::array<std::span<const std::uint32_t>, 2> lods{kLod1Bar, kLod2Sliver};
+    const std::array<float, 2> dists{0.10F, 0.25F};
+    const std::array<Mat4, 3> xforms{translation(-1.4F, 0.0F, -2.5F),
+                                     translation(0.0F, 0.0F, -7.0F),
+                                     translation(3.2F, 0.0F, -20.0F)};
+    const render::Material3D mat_desc{.albedo = {0.95F, 0.35F, 0.15F, 1.0F},
+                                      .roughness = 0.6F,
+                                      .cull = render::CullMode::Disabled};
+    const Mat4 proj = render::perspective(70.0F, 2.0F, 0.1F, 100.0F);
+    const Mat4 cam0 = render::look_at({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+    const Mat4 cam1 = render::look_at({0.0F, 0.0F, 4.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+    const Mat4 cam2 = render::look_at({0.0F, 0.0F, 15.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+
+    const auto expected_tris = [&](const Mat4& cam) {
+        const render::LodView view = render::make_lod_view(cam, proj, 128.0F, 1.0F);
+        std::array<std::uint32_t, 3> picked{};
+        std::uint64_t total = 0;
+        for (std::size_t i = 0; i < xforms.size(); ++i) {
+            picked.at(i) =
+                render::pick_mesh_lod(view, xforms.at(i), {-0.5F, -0.5F, 0.0F}, {0.5F, 0.5F, 0.0F},
+                                      dists, 1.0F, render::kAutoLod, 3U);
+            total += picked.at(i) == 2U ? 1U : 2U;
+        }
+        return std::pair{picked, total};
+    };
+    const auto [p0, t0] = expected_tris(cam0);
+    REQUIRE(p0[0] == 0U);
+    REQUIRE(p0[1] == 1U);
+    REQUIRE(p0[2] == 2U);
+
+    std::optional<Image> sw_img;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto mesh = device->create_mesh(verts, kLod0Full, lods, dists);
+        auto mat = device->create_material(mat_desc);
+        auto target = device->create_texture({.width = 128, .height = 64, .render_target = true});
+        REQUIRE(mesh.ok());
+        REQUIRE(mat.ok());
+        REQUIRE(target.ok());
+        auto inst = device->create_mesh_instances({.mesh = mesh.value(),
+                                                   .material = mat.value(),
+                                                   .transforms = xforms,
+                                                   .lod = render::kAutoLod,
+                                                   .lod_bias = 1.0F});
+        REQUIRE(inst.ok());
+
+        const auto render_cam = [&](const Mat4& cam, std::optional<std::uint32_t> override_lod) {
+            render::Scene3D scene;
+            scene.camera = cam;
+            scene.projection = proj;
+            scene.ambient = {0.5F, 0.5F, 0.5F};
+            scene.lights = {{.type = render::LightType::Directional,
+                             .color = {1.0F, 1.0F, 1.0F},
+                             .direction = {0.0F, 0.0F, -1.0F}}};
+            scene.mesh_lod_threshold = 1.0F;
+            const auto before_uploads = device->stats().scene_instance_uploads;
+            const auto before_draws = device->stats().draws;
+            const auto before_tris = device->stats().triangles;
+            REQUIRE(
+                device
+                    ->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            REQUIRE(device->draw_mesh_instance(inst.value(), {.lod = override_lod}).ok());
+            REQUIRE(device->end_frame().ok());
+            const auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            return std::tuple{img.value(), device->stats().scene_instance_uploads - before_uploads,
+                              device->stats().draws - before_draws,
+                              device->stats().triangles - before_tris};
+        };
+
+        const auto [auto0, up0, dr0, tr0] = render_cam(cam0, std::nullopt);
+        CHECK(dr0 == 1U);
+        CHECK(tr0 == t0);
+        if (!sw_img) {
+            sw_img = auto0;
+            CHECK(lit(*sw_img) > 100);
+            const auto [pin0, up_p0, dr_p0, tr_p0] = render_cam(cam0, 0U);
+            const auto [pin1, up_p1, dr_p1, tr_p1] = render_cam(cam0, 1U);
+            const auto [pin2, up_p2, dr_p2, tr_p2] = render_cam(cam0, 2U);
+            (void)up_p0;
+            (void)dr_p0;
+            (void)tr_p0;
+            (void)up_p1;
+            (void)dr_p1;
+            (void)tr_p1;
+            (void)up_p2;
+            (void)dr_p2;
+            (void)tr_p2;
+            CHECK(differing(auto0, pin0) > 0);
+            CHECK(differing(auto0, pin1) > 0);
+            CHECK(differing(auto0, pin2) > 0);
+        } else {
+            CHECK(differing(auto0, *sw_img) <= 12);
+        }
+
+        const auto [auto1, up1, dr1, tr1] = render_cam(cam1, std::nullopt);
+        const auto [auto2, up2, dr2, tr2] = render_cam(cam2, std::nullopt);
+        (void)auto1;
+        (void)auto2;
+        (void)up0;
+        CHECK(dr1 == 1U);
+        CHECK(dr2 == 1U);
+        CHECK(tr1 == expected_tris(cam1).second);
+        CHECK(tr2 == expected_tris(cam2).second);
+        if (device->gpu_culling()) {
+            CHECK(up1 == 0U);
+            CHECK(up2 == 0U);
+        }
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("same mesh draws at different distances share one run across camera, shadow, ortho, "
+          "and lod_bias") {
+    const std::vector<Vertex3D> verts = multi_lod_verts();
+    const std::vector<Vertex3D> floor_verts = square();
+    const std::array<std::span<const std::uint32_t>, 2> lods{kLod1Bar, kLod2Sliver};
+    const std::array<float, 2> dists{0.11F, 0.22F};
+    const render::Material3D mat_desc{
+        .albedo = {0.3F, 0.7F, 0.95F, 1.0F}, .roughness = 0.6F, .cull = render::CullMode::Disabled};
+    const render::Material3D floor_desc{.albedo = {0.85F, 0.85F, 0.85F, 1.0F}, .roughness = 0.9F};
+
+    const Mat4 near_xf = translation(-1.2F, 0.7F, -2.5F);
+    const Mat4 mid_xf = translation(0.2F, 0.7F, -7.0F);
+    const Mat4 bias0_xf = translation(1.5F, 0.7F, -2.5F);
+    const Mat4 bias_big_xf = translation(-0.2F, 1.4F, -12.0F);
+    const Mat4 behind_xf = translation(0.0F, 2.5F, 9.0F);
+
+    render::Scene3D persp_scene;
+    persp_scene.camera =
+        render::look_at({0.0F, 2.0F, 2.0F}, {0.0F, 0.3F, -4.0F}, {0.0F, 1.0F, 0.0F});
+    persp_scene.projection = render::perspective(65.0F, 1.0F, 0.1F, 80.0F);
+    persp_scene.ambient = {0.2F, 0.2F, 0.2F};
+    persp_scene.mesh_lod_threshold = 1.0F;
+    persp_scene.shadows.directional_quality = render::ShadowQuality::Hard;
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.color = {1.0F, 1.0F, 1.0F};
+    sun.energy = 1.5F;
+    sun.direction = {0.0F, -0.212F, -0.977F};
+    sun.shadow = true;
+    sun.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+    persp_scene.lights = {sun};
+
+    const render::LodView view = render::make_lod_view(persp_scene.camera, persp_scene.projection,
+                                                       64.0F, persp_scene.mesh_lod_threshold);
+    const std::uint32_t behind_lod =
+        render::pick_mesh_lod(view, behind_xf, {-0.5F, -0.5F, 0.0F}, {0.5F, 0.5F, 0.0F}, dists,
+                              1.0F, render::kAutoLod, 3U);
+    REQUIRE(behind_lod > 0U);
+    REQUIRE_FALSE(render::detail::box_in_view(
+        render::multiply(render::multiply(persp_scene.projection, persp_scene.camera), behind_xf),
+        {-0.5F, -0.5F, 0.0F}, {0.5F, 0.5F, 0.0F}, false));
+
+    std::optional<Image> expected_persp;
+    std::optional<Image> expected_ortho;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto mesh = device->create_mesh(verts, kLod0Full, lods, dists);
+        auto floor_mesh = device->create_mesh(floor_verts, kSquareIndices);
+        auto mat = device->create_material(mat_desc);
+        auto floor_mat = device->create_material(floor_desc);
+        auto target = device->create_texture({.width = 64, .height = 64, .render_target = true});
+        REQUIRE(mesh.ok());
+        REQUIRE(floor_mesh.ok());
+        REQUIRE(mat.ok());
+        REQUIRE(floor_mat.ok());
+        REQUIRE(target.ok());
+
+        auto i_floor = device->create_mesh_instance({.mesh = floor_mesh.value(),
+                                                     .material = floor_mat.value(),
+                                                     .transform = floor_transform(),
+                                                     .shadows = render::ShadowCasting::Off});
+        auto i_near = device->create_mesh_instance({.mesh = mesh.value(),
+                                                    .material = mat.value(),
+                                                    .transform = near_xf,
+                                                    .lod = render::kAutoLod,
+                                                    .lod_bias = 1.0F});
+        auto i_mid = device->create_mesh_instance({.mesh = mesh.value(),
+                                                   .material = mat.value(),
+                                                   .transform = mid_xf,
+                                                   .lod = render::kAutoLod,
+                                                   .lod_bias = 1.0F});
+        auto i_bias0 = device->create_mesh_instance({.mesh = mesh.value(),
+                                                     .material = mat.value(),
+                                                     .transform = bias0_xf,
+                                                     .lod = render::kAutoLod,
+                                                     .lod_bias = 0.0F});
+        auto i_bias_big = device->create_mesh_instance({.mesh = mesh.value(),
+                                                        .material = mat.value(),
+                                                        .transform = bias_big_xf,
+                                                        .lod = render::kAutoLod,
+                                                        .lod_bias = 100.0F});
+        auto i_behind = device->create_mesh_instance({.mesh = mesh.value(),
+                                                      .material = mat.value(),
+                                                      .transform = behind_xf,
+                                                      .lod = render::kAutoLod,
+                                                      .lod_bias = 1.0F});
+        REQUIRE(i_floor.ok());
+        REQUIRE(i_near.ok());
+        REQUIRE(i_mid.ok());
+        REQUIRE(i_bias0.ok());
+        REQUIRE(i_bias_big.ok());
+        REQUIRE(i_behind.ok());
+
+        const auto run_scene = [&](const render::Scene3D& scene, bool with_behind,
+                                   std::optional<std::uint32_t> behind_override) {
+            REQUIRE(
+                device
+                    ->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            REQUIRE(device->draw_mesh_instance(i_floor.value()).ok());
+            REQUIRE(device->draw_mesh_instance(i_near.value()).ok());
+            REQUIRE(device->draw_mesh_instance(i_mid.value()).ok());
+            REQUIRE(device->draw_mesh_instance(i_bias0.value()).ok());
+            REQUIRE(device->draw_mesh_instance(i_bias_big.value()).ok());
+            if (with_behind) {
+                REQUIRE(
+                    device->draw_mesh_instance(i_behind.value(), {.lod = behind_override}).ok());
+            }
+            REQUIRE(device->end_frame().ok());
+            auto img = device->read_texture(target.value());
+            REQUIRE(img.ok());
+            return img.value();
+        };
+
+        const Image p_auto = run_scene(persp_scene, true, std::nullopt);
+        const Image p_pin = run_scene(persp_scene, true, behind_lod);
+        const Image p_no_behind = run_scene(persp_scene, false, std::nullopt);
+        CHECK(differing(p_auto, p_pin) == 0);
+        CHECK(differing(p_auto, p_no_behind) > 0);
+        if (!expected_persp) {
+            expected_persp = p_auto;
+            CHECK(lit(*expected_persp) > 200);
+        } else {
+            CHECK(differing(p_auto, *expected_persp) <= 24);
+        }
+
+        render::Scene3D ortho_scene = persp_scene;
+        ortho_scene.camera =
+            render::look_at({0.0F, 4.0F, 12.0F}, {0.0F, 0.3F, -2.0F}, {0.0F, 1.0F, 0.0F});
+        ortho_scene.projection = render::orthogonal(8.0F, 1.0F, 0.1F, 80.0F);
+        const render::LodView o_view = render::make_lod_view(
+            ortho_scene.camera, ortho_scene.projection, 64.0F, ortho_scene.mesh_lod_threshold);
+        const auto pick_o = [&](const Mat4& xf, float bias) {
+            return render::pick_mesh_lod(o_view, xf, {-0.5F, -0.5F, 0.0F}, {0.5F, 0.5F, 0.0F},
+                                         dists, bias, render::kAutoLod, 3U);
+        };
+        const Image o_auto = run_scene(ortho_scene, true, std::nullopt);
+        REQUIRE(device
+                    ->begin_frame(
+                        {.target = target.value(), .clear = {0, 0, 0, 1}, .scene = ortho_scene})
+                    .ok());
+        REQUIRE(device->draw_mesh_instance(i_floor.value()).ok());
+        REQUIRE(device->draw_mesh_instance(i_near.value(), {.lod = pick_o(near_xf, 1.0F)}).ok());
+        REQUIRE(device->draw_mesh_instance(i_mid.value(), {.lod = pick_o(mid_xf, 1.0F)}).ok());
+        REQUIRE(device->draw_mesh_instance(i_bias0.value(), {.lod = pick_o(bias0_xf, 0.0F)}).ok());
+        REQUIRE(device->draw_mesh_instance(i_bias_big.value(), {.lod = pick_o(bias_big_xf, 100.0F)})
+                    .ok());
+        REQUIRE(
+            device->draw_mesh_instance(i_behind.value(), {.lod = pick_o(behind_xf, 1.0F)}).ok());
+        REQUIRE(device->end_frame().ok());
+        const auto o_pin = device->read_texture(target.value());
+        REQUIRE(o_pin.ok());
+        CHECK(differing(o_auto, o_pin.value()) == 0);
+        if (!expected_ortho) {
+            expected_ortho = o_auto;
+            CHECK(lit(*expected_ortho) > 200);
+        } else {
+            CHECK(differing(o_auto, *expected_ortho) <= 24);
+        }
+
+        device->destroy_mesh_instance(i_floor.value());
+        device->destroy_mesh_instance(i_near.value());
+        device->destroy_mesh_instance(i_mid.value());
+        device->destroy_mesh_instance(i_bias0.value());
+        device->destroy_mesh_instance(i_bias_big.value());
+        device->destroy_mesh_instance(i_behind.value());
+        device->destroy_material(mat.value());
+        device->destroy_material(floor_mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_mesh(floor_mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
+TEST_CASE("pinned draw override, custom spatial vertex shader, SDFGI, and ray shadows agree on "
+          "auto LOD selection") {
+    const std::vector<Vertex3D> verts = multi_lod_verts();
+    const std::vector<Vertex3D> floor_verts = square();
+    const std::array<std::span<const std::uint32_t>, 2> lods{kLod1Bar, kLod2Sliver};
+    const std::array<float, 2> dists{0.08F, 0.25F};
+    const render::Material3D mat_desc{
+        .albedo = {0.9F, 0.7F, 0.2F, 1.0F}, .roughness = 0.5F, .cull = render::CullMode::Disabled};
+    const render::Material3D floor_desc{.albedo = {0.85F, 0.85F, 0.85F, 1.0F}, .roughness = 0.9F};
+
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 1.0F, 0.0F}, {0.0F, 0.3F, -4.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(65.0F, 1.0F, 0.1F, 60.0F);
+    scene.ambient = {0.25F, 0.25F, 0.25F};
+    scene.mesh_lod_threshold = 1.0F;
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.color = {1.0F, 1.0F, 1.0F};
+    sun.energy = 1.5F;
+    sun.direction = {0.3F, -1.0F, -0.3F};
+    sun.shadow = true;
+    sun.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+    scene.lights = {sun};
+
+#ifndef __EMSCRIPTEN__
+    render::ShaderSource source;
+    source.code = R"(
+void vertex() {
+    VERTEX.y += 0.05;
+}
+void fragment() {
+    ALBEDO = float3(0.2, 0.9, 0.4);
+}
+)";
+    source.type = render::ShaderType::Spatial;
+    auto compiled = slash::shader_compiler::compile(source);
+    REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
+#endif
+
+    const Mat4 xf_far = translation(0.0F, 0.5F, -6.0F);
+    const render::LodView view =
+        render::make_lod_view(scene.camera, scene.projection, 48.0F, scene.mesh_lod_threshold);
+    const std::uint32_t expected_lod = render::pick_mesh_lod(
+        view, xf_far, {-0.5F, -0.5F, 0.0F}, {0.5F, 0.5F, 0.0F}, dists, 1.0F, render::kAutoLod, 3U);
+    REQUIRE(expected_lod > 0U);
+
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto mesh = device->create_mesh(verts, kLod0Full, lods, dists);
+        auto floor_mesh = device->create_mesh(floor_verts, kSquareIndices);
+        auto mat = device->create_material(mat_desc);
+        auto target_a = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        auto target_b = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        REQUIRE(mesh.ok());
+        REQUIRE(floor_mesh.ok());
+        REQUIRE(mat.ok());
+        REQUIRE(target_a.ok());
+        REQUIRE(target_b.ok());
+
+        auto inst = device->create_mesh_instance({.mesh = mesh.value(),
+                                                  .material = mat.value(),
+                                                  .transform = xf_far,
+                                                  .lod = render::kAutoLod,
+                                                  .lod_bias = 1.0F});
+        REQUIRE(inst.ok());
+
+        const auto compare_auto_vs_pin = [&](const render::Scene3D& s, int frames) {
+            for (int f = 0; f < frames; ++f) {
+                REQUIRE(device
+                            ->begin_frame(
+                                {.target = target_a.value(), .clear = {0, 0, 0, 1}, .scene = s})
+                            .ok());
+                REQUIRE(device
+                            ->draw_mesh(floor_mesh.value(), floor_transform(), floor_desc, 1U,
+                                        render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(device->draw_mesh_instance(inst.value()).ok());
+                REQUIRE(device->end_frame().ok());
+
+                REQUIRE(device
+                            ->begin_frame(
+                                {.target = target_b.value(), .clear = {0, 0, 0, 1}, .scene = s})
+                            .ok());
+                REQUIRE(device
+                            ->draw_mesh(floor_mesh.value(), floor_transform(), floor_desc, 1U,
+                                        render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(device->draw_mesh_instance(inst.value(), {.lod = expected_lod}).ok());
+                REQUIRE(device->end_frame().ok());
+            }
+            auto img_a = device->read_texture(target_a.value());
+            auto img_b = device->read_texture(target_b.value());
+            REQUIRE(img_a.ok());
+            REQUIRE(img_b.ok());
+            CHECK(differing(img_a.value(), img_b.value()) == 0);
+        };
+
+        compare_auto_vs_pin(scene, 1);
+
+        render::Scene3D sdfgi_scene = scene;
+        sdfgi_scene.sdfgi.enabled = true;
+        sdfgi_scene.sdfgi.cascades = 1;
+        sdfgi_scene.sdfgi.cascade_size = 32;
+        sdfgi_scene.sdfgi.min_cell_size = 0.5F;
+        sdfgi_scene.sdfgi.frames_to_converge = 2;
+        sdfgi_scene.sdfgi.read_sky_light = false;
+        compare_auto_vs_pin(sdfgi_scene, 2);
+
+        render::Scene3D ray_scene = scene;
+        ray_scene.ray_tracing.shadows = true;
+        compare_auto_vs_pin(ray_scene, 1);
+
+#ifndef __EMSCRIPTEN__
+        auto shader = device->create_shader(compiled.value());
+        REQUIRE(shader.ok());
+        render::Material3D game_mat;
+        game_mat.shader = shader.value();
+        game_mat.cull = render::CullMode::Disabled;
+        REQUIRE(
+            device->begin_frame({.target = target_a.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        REQUIRE(device
+                    ->draw_mesh(mesh.value(), xf_far, game_mat, 1U, render::ShadowCasting::On,
+                                std::nullopt, render::kAutoLod, 1.0F)
+                    .ok());
+        REQUIRE(device->end_frame().ok());
+        REQUIRE(
+            device->begin_frame({.target = target_b.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        REQUIRE(device
+                    ->draw_mesh(mesh.value(), xf_far, game_mat, 1U, render::ShadowCasting::On,
+                                std::nullopt, expected_lod, 1.0F)
+                    .ok());
+        REQUIRE(device->end_frame().ok());
+        auto game_a = device->read_texture(target_a.value());
+        auto game_b = device->read_texture(target_b.value());
+        REQUIRE(game_a.ok());
+        REQUIRE(game_b.ok());
+        CHECK(differing(game_a.value(), game_b.value()) == 0);
+        device->destroy_shader(shader.value());
+#endif
+
+        device->destroy_mesh_instance(inst.value());
+        device->destroy_material(mat.value());
+        device->destroy_mesh(mesh.value());
+        device->destroy_mesh(floor_mesh.value());
+        device->destroy_texture(target_a.value());
+        device->destroy_texture(target_b.value());
+    }
+}
+
+TEST_CASE("destroying a multi-LOD mesh mid-frame preserves distinct LOD draws and shadows") {
+    const std::vector<Vertex3D> verts = multi_lod_verts();
+    const std::vector<Vertex3D> floor_verts = square();
+    const std::array<std::span<const std::uint32_t>, 2> lods{kLod1Bar, kLod2Sliver};
+    const std::array<float, 2> dists{0.08F, 0.25F};
+    const render::Material3D mat_desc{
+        .albedo = {0.9F, 0.3F, 0.2F, 1.0F}, .roughness = 0.6F, .cull = render::CullMode::Disabled};
+    const render::Material3D floor_desc{.albedo = {0.85F, 0.85F, 0.85F, 1.0F}, .roughness = 0.9F};
+
+    render::Scene3D scene;
+    scene.camera = render::look_at({0.0F, 0.8F, 3.2F}, {0.0F, 0.3F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.projection = render::perspective(55.0F, 1.0F, 0.1F, 40.0F);
+    scene.ambient = {0.25F, 0.25F, 0.25F};
+    render::Light3D sun;
+    sun.type = render::LightType::Directional;
+    sun.color = {1.0F, 1.0F, 1.0F};
+    sun.energy = 1.5F;
+    sun.direction = {0.25F, -1.0F, -0.35F};
+    sun.shadow = true;
+    sun.shadow_mode = render::DirectionalShadowMode::Orthogonal;
+    scene.lights = {sun};
+
+    const Mat4 xf_left = translation(-0.9F, 0.5F, 0.0F);
+    const Mat4 xf_mid = translation(0.0F, 0.5F, 0.0F);
+    const Mat4 xf_right = translation(0.9F, 0.5F, 0.0F);
+
+    std::vector<std::unique_ptr<RenderDevice>> devices = slash::test::drawing_devices();
+    REQUIRE(!devices.empty());
+    std::optional<Image> expected_software;
+    for (auto& device : devices) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture({.width = 64, .height = 64, .render_target = true});
+        auto floor_mesh = device->create_mesh(floor_verts, kSquareIndices);
+        REQUIRE(target.ok());
+        REQUIRE(floor_mesh.ok());
+
+        const auto render_case = [&](std::uint32_t mid_lod, bool destroy_before_end) {
+            auto mesh = device->create_mesh(verts, kLod0Full, lods, dists);
+            REQUIRE(mesh.ok());
+            REQUIRE(
+                device
+                    ->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            REQUIRE(device
+                        ->draw_mesh(floor_mesh.value(), floor_transform(), floor_desc, 1U,
+                                    render::ShadowCasting::Off)
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(mesh.value(), xf_left, mat_desc, 1U, render::ShadowCasting::On,
+                                    std::nullopt, 0U)
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(mesh.value(), xf_mid, mat_desc, 1U, render::ShadowCasting::On,
+                                    std::nullopt, mid_lod)
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(mesh.value(), xf_right, mat_desc, 1U, render::ShadowCasting::On,
+                                    std::nullopt, 0U)
+                        .ok());
+            if (destroy_before_end) {
+                device->destroy_mesh(mesh.value());
+            }
+            REQUIRE(device->end_frame().ok());
+            if (!destroy_before_end) {
+                device->destroy_mesh(mesh.value());
+            }
+            auto image = device->read_texture(target.value());
+            REQUIRE(image.ok());
+            return image.value();
+        };
+
+        const Image alive = render_case(1U, false);
+        const Image all_lod0 = render_case(0U, false);
+        const Image destroyed = render_case(1U, true);
+        CHECK(differing(destroyed, alive) == 0);
+        CHECK(differing(destroyed, all_lod0) > 20);
+        if (!expected_software) {
+            expected_software = destroyed;
+        } else {
+            CHECK(differing(destroyed, *expected_software) <= 16);
+        }
+
+        device->destroy_mesh(floor_mesh.value());
+        device->destroy_texture(target.value());
+    }
 }
 
 TEST_CASE("every device isolates camera_layer_mask and runs layer-filtered mesh passes") {
