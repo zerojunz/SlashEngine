@@ -25,6 +25,42 @@
 // Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it. It
 // leaves a runtime virtual texture's ground out too: those devices blend a terrain's layers.
 
+#ifdef VIS_BUFFER
+#include "vis_common.hlsl"
+struct VertexInput {
+    float3 position;
+    float3 normal;
+    float4 tangent;
+    float2 uv;
+    float4 color;
+    float2 uv2;
+};
+
+struct VertexOutput {
+    float3 world;
+    float3 normal;
+    float3 tangent;
+    float3 binormal;
+    float2 uv;
+    float4 color;
+    float2 uv2;
+#ifndef NO_ALPHA_HASH
+    float3 object;
+#endif
+#ifdef MOTION_VECTORS
+    float4 motion_clip;
+    float4 previous_clip;
+#endif
+    float4 position;
+};
+
+#if defined(NORMAL_ROUGHNESS) && !defined(MOTION_VECTORS) && !defined(VIS_MESH_BLEND)
+float4 vs_main(uint id : SV_VertexID) : SV_Position {
+    float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));
+    return float4(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+#endif
+#else
 cbuffer Camera : register(b0, space1) {
     float4x4 view_projection;
     float4x4 previous_view_projection;
@@ -159,6 +195,7 @@ VertexOutput vs_main(VertexInput input) {
 #endif
     return output;
 }
+#endif
 
 #ifndef GAME_SHADER
 Texture2D<float4> albedo_texture : register(t0, space2);
@@ -168,7 +205,11 @@ Texture2D<float4> emission_texture : register(t3, space2);
 Texture2D<float4> normal_texture : register(t4, space2);
 #endif
 Texture2D<float4> ground_texture_2 : register(t5, space2);
+#ifdef VIS_BUFFER
+Texture2D<uint2> vis_buffer : register(t6, space2);
+#else
 Texture2D<float4> ground_texture_3 : register(t6, space2);
+#endif
 Texture2D<float4> ground_normal_0 : register(t7, space2);
 Texture2D<float4> ground_normal_1 : register(t8, space2);
 Texture2D<float4> ground_normal_2 : register(t9, space2);
@@ -181,7 +222,9 @@ SamplerState emission_sampler : register(s3, space2);
 SamplerState normal_sampler : register(s4, space2);
 #endif
 SamplerState ground_sampler_2 : register(s5, space2);
+#ifndef VIS_BUFFER
 SamplerState ground_sampler_3 : register(s6, space2);
+#endif
 SamplerState ground_normal_sampler_0 : register(s7, space2);
 SamplerState ground_normal_sampler_1 : register(s8, space2);
 SamplerState ground_normal_sampler_2 : register(s9, space2);
@@ -340,6 +383,22 @@ cbuffer Shadows : register(b2, space3) {
     uint4 virtual_first[4];
 };
 
+#ifdef VIS_BUFFER
+cbuffer VisPass : register(b3, space3) {
+    float4x4 view_projection;
+    float4x4 previous_view_projection;
+    float4 jitter;
+    float4x4 model;
+    float4x4 normal_model;
+    float4 uv1;
+    float4 lightmap_uv;
+    float4x4 previous_model;
+    uint4 vis_params;
+    float4 vis_viewport;
+    uint4 vis_extra;
+};
+#endif
+
 #ifdef CLUSTERED
 Texture2DArray<float4> screen_texture : register(t14, space2);
 TextureCubeArray<float4> probe_atlas : register(t15, space2);
@@ -368,6 +427,15 @@ StructuredBuffer<Probe> probes : register(t6, space2);
 StructuredBuffer<Decal> decals : register(t7, space2);
 StructuredBuffer<uint> decal_atlas : register(t8, space2);
 StructuredBuffer<float4> fog_froxels : register(t9, space2);
+#elif defined(SLASH_MSL) && defined(VIS_BUFFER)
+StructuredBuffer<Light> clustered_lights : register(t4, space2);
+StructuredBuffer<uint> clusters : register(t5, space2);
+StructuredBuffer<Probe> probes : register(t6, space2);
+StructuredBuffer<Decal> decals : register(t7, space2);
+StructuredBuffer<uint> decal_atlas : register(t8, space2);
+StructuredBuffer<float4> fog_froxels : register(t9, space2);
+ByteAddressBuffer vis_vertices : register(t10, space2);
+ByteAddressBuffer vis_indices : register(t11, space2);
 #elif defined(SLASH_MSL)
 StructuredBuffer<Light> clustered_lights : register(t3, space2);
 StructuredBuffer<uint> clusters : register(t4, space2);
@@ -382,6 +450,10 @@ StructuredBuffer<Probe> probes : register(t2, space0);
 StructuredBuffer<Decal> decals : register(t3, space0);
 StructuredBuffer<uint> decal_atlas : register(t4, space0);
 StructuredBuffer<float4> fog_froxels : register(t5, space0);
+#ifdef VIS_BUFFER
+ByteAddressBuffer vis_vertices : register(t6, space0);
+ByteAddressBuffer vis_indices : register(t7, space0);
+#endif
 #else
 StructuredBuffer<Light> clustered_lights : register(t16, space2);
 StructuredBuffer<uint> clusters : register(t17, space2);
@@ -389,9 +461,116 @@ StructuredBuffer<Probe> probes : register(t18, space2);
 StructuredBuffer<Decal> decals : register(t19, space2);
 StructuredBuffer<uint> decal_atlas : register(t20, space2);
 StructuredBuffer<float4> fog_froxels : register(t21, space2);
+#ifdef VIS_BUFFER
+ByteAddressBuffer vis_vertices : register(t22, space2);
+ByteAddressBuffer vis_indices : register(t23, space2);
+#endif
 #endif
 static const uint kClusterSize = 32u;
 static const uint kClusterSlices = 32u;
+#elif defined(VIS_BUFFER)
+#if defined(SLASH_MSL)
+ByteAddressBuffer vis_vertices : register(t4, space2);
+ByteAddressBuffer vis_indices : register(t5, space2);
+#elif defined(SLASH_WGSL)
+ByteAddressBuffer vis_vertices : register(t0, space0);
+ByteAddressBuffer vis_indices : register(t1, space0);
+#else
+ByteAddressBuffer vis_vertices : register(t16, space2);
+ByteAddressBuffer vis_indices : register(t17, space2);
+#endif
+#endif
+
+#ifdef VIS_BUFFER
+VertexInput load_vis_vertex(uint vertex_index) {
+    uint base = vertex_index * 60u;
+    uint4 w0 = vis_vertices.Load4(base + 0u);
+    uint4 w1 = vis_vertices.Load4(base + 16u);
+    uint4 w2 = vis_vertices.Load4(base + 32u);
+    uint3 w3 = vis_vertices.Load3(base + 48u);
+    VertexInput v;
+    v.position = asfloat(w0.xyz);
+    v.normal = asfloat(uint3(w0.w, w1.x, w1.y));
+    v.tangent = asfloat(uint4(w1.z, w1.w, w2.x, w2.y));
+    v.uv = asfloat(w2.zw);
+    uint rgba = w3.x;
+    v.color = float4((float)(rgba & 0xFFu), (float)((rgba >> 8u) & 0xFFu),
+                     (float)((rgba >> 16u) & 0xFFu), (float)(rgba >> 24u)) *
+              (1.0 / 255.0);
+    v.uv2 = asfloat(w3.yz);
+    return v;
+}
+
+bool decode_vis_fragment(float4 position, out VertexOutput output, out bool front,
+                         out float2 uv_dx, out float2 uv_dy) {
+    output = (VertexOutput)0;
+    front = true;
+    uv_dx = (float2)0.0;
+    uv_dy = (float2)0.0;
+    uint2 vis = vis_buffer.Load(int3((int2)position.xy, 0));
+    if (vis.x != vis_params.x) {
+        return false;
+    }
+    uint tri_base = vis_params.y + vis.y * 3u;
+    uint i0 = vis_indices.Load(tri_base * 4u);
+    uint i1 = vis_indices.Load((tri_base + 1u) * 4u);
+    uint i2 = vis_indices.Load((tri_base + 2u) * 4u);
+    VertexInput v0 = load_vis_vertex(i0);
+    VertexInput v1 = load_vis_vertex(i1);
+    VertexInput v2 = load_vis_vertex(i2);
+    float4 w0 = mul(model, float4(v0.position, 1.0));
+    float4 w1 = mul(model, float4(v1.position, 1.0));
+    float4 w2 = mul(model, float4(v2.position, 1.0));
+    float4 c0 = mul(view_projection, w0);
+    float4 c1 = mul(view_projection, w1);
+    float4 c2 = mul(view_projection, w2);
+    VisBarycentrics bary = eval_vis_barycentrics(c0, c1, c2, position.xy, vis_viewport.xy);
+    if (!bary.valid) {
+        return false;
+    }
+    float3 b = bary.b;
+    float3 n0 = normalize(mul((float3x3)normal_model, v0.normal));
+    float3 n1 = normalize(mul((float3x3)normal_model, v1.normal));
+    float3 n2 = normalize(mul((float3x3)normal_model, v2.normal));
+    float3 t0 = normalize(mul((float3x3)normal_model, v0.tangent.xyz));
+    float3 t1 = normalize(mul((float3x3)normal_model, v1.tangent.xyz));
+    float3 t2 = normalize(mul((float3x3)normal_model, v2.tangent.xyz));
+    float3 b0 = normalize(
+        mul((float3x3)normal_model, normalize(cross(v0.normal, v0.tangent.xyz) * v0.tangent.w)));
+    float3 b1 = normalize(
+        mul((float3x3)normal_model, normalize(cross(v1.normal, v1.tangent.xyz) * v1.tangent.w)));
+    float3 b2 = normalize(
+        mul((float3x3)normal_model, normalize(cross(v2.normal, v2.tangent.xyz) * v2.tangent.w)));
+    float2 uv0 = v0.uv * uv1.xy + uv1.zw;
+    float2 uv1_t = v1.uv * uv1.xy + uv1.zw;
+    float2 uv2_t = v2.uv * uv1.xy + uv1.zw;
+    output.world = w0.xyz * b.x + w1.xyz * b.y + w2.xyz * b.z;
+    output.normal = n0 * b.x + n1 * b.y + n2 * b.z;
+    output.tangent = t0 * b.x + t1 * b.y + t2 * b.z;
+    output.binormal = b0 * b.x + b1 * b.y + b2 * b.z;
+    output.uv = uv0 * b.x + uv1_t * b.y + uv2_t * b.z;
+    output.color = v0.color * b.x + v1.color * b.y + v2.color * b.z;
+    float2 lm0 = v0.uv2 * lightmap_uv.zw + lightmap_uv.xy;
+    float2 lm1 = v1.uv2 * lightmap_uv.zw + lightmap_uv.xy;
+    float2 lm2 = v2.uv2 * lightmap_uv.zw + lightmap_uv.xy;
+    output.uv2 = lm0 * b.x + lm1 * b.y + lm2 * b.z;
+    float3 obj_pos = v0.position * b.x + v1.position * b.y + v2.position * b.z;
+#ifndef NO_ALPHA_HASH
+    output.object = obj_pos;
+#endif
+#ifdef MOTION_VECTORS
+    float4 cur_clip = c0 * b.x + c1 * b.y + c2 * b.z;
+    output.motion_clip = cur_clip;
+    output.motion_clip.xy -= jitter.xy * cur_clip.w;
+    output.previous_clip =
+        mul(previous_view_projection, mul(previous_model, float4(obj_pos, 1.0)));
+#endif
+    output.position = position;
+    uv_dx = uv0 * bary.db_dx.x + uv1_t * bary.db_dx.y + uv2_t * bary.db_dx.z;
+    uv_dy = uv0 * bary.db_dy.x + uv1_t * bary.db_dy.y + uv2_t * bary.db_dy.z;
+    front = bary.front;
+    return true;
+}
 #endif
 
 #include "tonemap.hlsl"
@@ -1724,7 +1903,29 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
     return diffuse_light + specular_light + reflected + emitted + ambient_light;
 }
 
-#ifdef MOTION_VECTORS
+#if defined(VIS_BUFFER) && defined(MOTION_VECTORS)
+struct PrepassOutput {
+    float4 normal_roughness : SV_Target0;
+    float4 motion : SV_Target1;
+};
+PrepassOutput fs_main(float4 position : SV_Position) {
+    VertexOutput input;
+    bool front;
+    float2 uv_dx;
+    float2 uv_dy;
+    if (!decode_vis_fragment(position, input, front, uv_dx, uv_dy)) {
+        discard;
+    }
+#elif defined(VIS_BUFFER)
+float4 fs_main(float4 position : SV_Position) : SV_Target0 {
+    VertexOutput input;
+    bool front;
+    float2 uv_dx;
+    float2 uv_dy;
+    if (!decode_vis_fragment(position, input, front, uv_dx, uv_dy)) {
+        discard;
+    }
+#elif defined(MOTION_VECTORS)
 struct PrepassOutput {
     float4 normal_roughness : SV_Target0;
     float4 motion : SV_Target1;
@@ -1733,6 +1934,10 @@ PrepassOutput fs_main(VertexOutput input, bool front : SV_IsFrontFace) {
 #else
 float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
 #endif
+#ifdef VIS_MESH_BLEND
+    uint slot = vis_extra.x;
+    return float4((float)(slot & 255u) / 255.0, (float)((slot >> 8u) & 255u) / 255.0, 0.0, 1.0);
+#else
 #ifdef GAME_SHADER
     uint flags = options.x;
     GameSurface game =
@@ -1753,6 +1958,37 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float3 shape = (float3)0.0;
     float3 normal = game.normal.xyz;
     game_specular = game.material.z;
+#else
+#ifdef VIS_BUFFER
+    bool terrain = false;
+    uint flags = options.x;
+    float4 texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 metallic_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 roughness_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 emission_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 mapped_texel = float4(1.0, 1.0, 1.0, 1.0);
+    float4 ground_2 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 ground_3 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_0 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_1 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_2 = float4(1.0, 1.0, 1.0, 1.0);
+    float4 normal_3 = float4(1.0, 1.0, 1.0, 1.0);
+    bool virtual_ground = false;
+    if ((flags & kAlbedoTexture) != 0u) {
+        texel = albedo_texture.SampleGrad(albedo_sampler, input.uv, uv_dx, uv_dy);
+    }
+    if ((flags & kMetallicTexture) != 0u) {
+        metallic_texel = metallic_texture.SampleGrad(metallic_sampler, input.uv, uv_dx, uv_dy);
+    }
+    if ((flags & kRoughnessTexture) != 0u) {
+        roughness_texel = roughness_texture.SampleGrad(roughness_sampler, input.uv, uv_dx, uv_dy);
+    }
+    if ((flags & kEmissionTexture) != 0u) {
+        emission_texel = emission_texture.SampleGrad(emission_sampler, input.uv, uv_dx, uv_dy);
+    }
+    if ((flags & kNormalMap) != 0u) {
+        mapped_texel = normal_texture.SampleGrad(normal_sampler, input.uv, uv_dx, uv_dy);
+    }
 #else
     bool terrain = (options.w & kTerrain) != 0u;
 #ifdef SLASH_GLSL
@@ -1835,6 +2071,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         }
     }
 #endif
+#endif
 
     float4 color = albedo * texel;
     if ((flags & kVertexColorAlbedo) != 0u) {
@@ -1843,7 +2080,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float alpha = (flags & kHasAlpha) != 0u ? color.a : 1.0;
     if ((flags & kAlphaScissor) != 0u) {
         float threshold = asfloat(options.y);
-#ifndef NO_ALPHA_HASH
+#if !defined(NO_ALPHA_HASH) && !defined(VIS_BUFFER)
         if ((flags & kAlphaHash) != 0u) {
             threshold = alpha_hash_threshold(input.object, ddx(input.object), ddy(input.object),
                                              threshold);
@@ -2013,6 +2250,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
                   sss_params.x);
 #else
     return finish(lit, alpha, input.world, input.position.xy);
+#endif
 #endif
 #endif
 }

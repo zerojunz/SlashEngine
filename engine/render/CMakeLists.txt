@@ -91,6 +91,7 @@ add_library(slash_render
     src/texture_graph.cpp
     src/uniforms.cpp
     src/upscaler.cpp
+    src/visibility.cpp
     src/volumetric_fog.cpp
     src/voxel_gi.cpp
     src/vulkan_rays.cpp
@@ -160,6 +161,7 @@ set_source_files_properties(src/cluster_cull.cpp src/clusters.cpp src/compositor
     src/post.cpp src/resize.cpp src/shader_vm.cpp src/shadow.cpp src/reflection.cpp src/sky.cpp
     src/light.cpp src/sdfgi.cpp src/software_device.cpp
     src/ssao.cpp src/ssr.cpp src/subsurface.cpp src/taa.cpp src/upscaler.cpp
+    src/visibility.cpp
     src/volumetric_fog.cpp src/voxel_gi.cpp
     PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
@@ -172,6 +174,11 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     mesh_clustered:MeshClustered:clustered mesh_normal:MeshNormal:normal
     mesh_motion:MeshMotion:motion mesh_subsurface:MeshSubsurface:clustered
     mesh_blend_id:MeshBlendId:normal_alone shadow:Shadow:depth
+    vis_write:VisWrite:vis_write vis_resolve:VisResolve:vis_resolve
+    vis_resolve_motion:VisResolveMotion:vis_fragment
+    vis_material:VisMaterial:vis_fragment
+    vis_subsurface:VisSubsurface:vis_fragment
+    vis_mesh_blend:VisMeshBlend:vis_fragment
     mesh_plain:MeshPlain:3d_plain shadow_plain:ShadowPlain:depth_plain
     shadow_instanced:ShadowInstanced:depth_instanced
     mesh_instanced:MeshInstanced:instanced
@@ -302,6 +309,20 @@ foreach(entry IN LISTS slash_shaders)
             elseif(kind STREQUAL "normal_alone")
                 set(fragment_only ON)
                 set(no_glsl ON)
+            elseif(kind STREQUAL "vis_write")
+                set(include vis_write)
+                set(interface v_vis)
+                set(fixup OFF)
+                set(pieces OFF)
+                set(storage_buffers ON)
+                set(no_glsl ON)
+            elseif(kind STREQUAL "vis_resolve")
+                set(storage_buffers ON)
+                set(no_glsl ON)
+            elseif(kind STREQUAL "vis_fragment")
+                set(fragment_only ON)
+                set(storage_buffers ON)
+                set(no_glsl ON)
             elseif(kind STREQUAL "motion")
                 set(interface ${interface},v_motion_clip,v_previous_clip)
             elseif(kind STREQUAL "instanced")
@@ -331,7 +352,7 @@ foreach(entry IN LISTS slash_shaders)
         DEPENDS shaders/${shader}.hlsl shaders/${include}.hlsl shaders/material_ops.hlsl
             shaders/fast_noise_lite.hlsl shaders/texture_graph_common.hlsl
             shaders/texture_graph_ops.hlsl
-            shaders/tonemap.hlsl
+            shaders/tonemap.hlsl shaders/vis_common.hlsl
             ${PROJECT_SOURCE_DIR}/cmake/compile_shaders.cmake
         COMMENT "Compiling ${shader}.hlsl"
         VERBATIM)
