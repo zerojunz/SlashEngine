@@ -11735,11 +11735,10 @@ private:
         }
         WGPUShaderModule vs = create_vis_module_sync(
             kVisWriteVertexModule, shaders::kVisWriteVertexWgsl, "visibility write vertex");
-        WGPUShaderModule fs =
-            vs != nullptr ? create_vis_module_sync(kVisWriteFragmentModule,
-                                                   shaders::kVisWriteFragmentWgsl,
-                                                   "visibility write fragment")
-                          : nullptr;
+        WGPUShaderModule fs = vs != nullptr ? create_vis_module_sync(kVisWriteFragmentModule,
+                                                                     shaders::kVisWriteFragmentWgsl,
+                                                                     "visibility write fragment")
+                                            : nullptr;
         if (vs == nullptr || fs == nullptr) {
             return VisSetupState::Failed;
         }
@@ -11787,10 +11786,11 @@ private:
         return VisSetupState::Ready;
     }
 
-    WGPURenderPipeline make_vis_fullscreen_pipeline_sync(
-        WGPUPipelineLayout layout, std::size_t fragment_module_index,
-        std::string_view fragment_wgsl, std::span<const WGPUColorTargetState> colors,
-        std::string_view label) {
+    WGPURenderPipeline
+    make_vis_fullscreen_pipeline_sync(WGPUPipelineLayout layout, std::size_t fragment_module_index,
+                                      std::string_view fragment_wgsl,
+                                      std::span<const WGPUColorTargetState> colors,
+                                      std::string_view label) {
         WGPUShaderModule vs = create_vis_module_sync(
             kVisResolveVertexModule, joined(shaders::kVisResolveVertexWgsl), "visibility vertex");
         WGPUShaderModule fs =
@@ -11875,11 +11875,11 @@ private:
         color.format = format;
         const std::string fs_wgsl = joined(shaders::kVisMaterialFragmentWgsl);
         if (!can_wait_) {
-            return start_vis_pipeline_async(
-                VisPipelineKind::Material, format, pipeline_layouts_.at(kVisMaterialLayout),
-                joined(shaders::kVisResolveVertexWgsl), fs_wgsl,
-                std::span<const WGPUColorTargetState>(&color, 1), false,
-                "visibility material pipeline");
+            return start_vis_pipeline_async(VisPipelineKind::Material, format,
+                                            pipeline_layouts_.at(kVisMaterialLayout),
+                                            joined(shaders::kVisResolveVertexWgsl), fs_wgsl,
+                                            std::span<const WGPUColorTargetState>(&color, 1), false,
+                                            "visibility material pipeline");
         }
         WGPURenderPipeline pipeline = make_vis_fullscreen_pipeline_sync(
             pipeline_layouts_.at(kVisMaterialLayout), kVisMaterialFragmentModule, fs_wgsl,
@@ -11899,11 +11899,11 @@ private:
         color.format = kMeshBlendSlotFormat;
         const std::string fs_wgsl = joined(shaders::kVisMeshBlendFragmentWgsl);
         if (!can_wait_) {
-            return start_vis_pipeline_async(
-                VisPipelineKind::MeshBlend, WGPUTextureFormat_Undefined,
-                pipeline_layouts_.at(kVisMeshBlendLayout), joined(shaders::kVisResolveVertexWgsl),
-                fs_wgsl, std::span<const WGPUColorTargetState>(&color, 1), false,
-                "visibility mesh blend pipeline");
+            return start_vis_pipeline_async(VisPipelineKind::MeshBlend, WGPUTextureFormat_Undefined,
+                                            pipeline_layouts_.at(kVisMeshBlendLayout),
+                                            joined(shaders::kVisResolveVertexWgsl), fs_wgsl,
+                                            std::span<const WGPUColorTargetState>(&color, 1), false,
+                                            "visibility mesh blend pipeline");
         }
         WGPURenderPipeline pipeline = make_vis_fullscreen_pipeline_sync(
             pipeline_layouts_.at(kVisMeshBlendLayout), kVisMeshBlendFragmentModule, fs_wgsl,
@@ -11935,20 +11935,21 @@ private:
                 !detail::is_visibility_eligible(scene, draw, true)) {
                 continue;
             }
-            candidates.push_back(
-                {.draw_index = i,
-                 .job_index = batch.cluster_job,
-                 .job_id = static_cast<std::uint32_t>(candidates.size() + 1U)});
+            candidates.push_back({.draw_index = i,
+                                  .job_index = batch.cluster_job,
+                                  .job_id = static_cast<std::uint32_t>(candidates.size() + 1U)});
         }
         if (candidates.empty()) {
             return;
         }
-        const bool need_subsurface = std::ranges::any_of(candidates, [&](const VisDrawEntry& entry) {
-            return mesh_batches_[entry.draw_index].subsurface_pipeline != nullptr;
-        });
-        const bool need_mesh_blend = std::ranges::any_of(candidates, [&](const VisDrawEntry& entry) {
-            return mesh_batches_[entry.draw_index].blend_slot != 0;
-        });
+        const bool need_subsurface =
+            std::ranges::any_of(candidates, [&](const VisDrawEntry& entry) {
+                return mesh_batches_[entry.draw_index].subsurface_pipeline != nullptr;
+            });
+        const bool need_mesh_blend =
+            std::ranges::any_of(candidates, [&](const VisDrawEntry& entry) {
+                return mesh_batches_[entry.draw_index].blend_slot != 0;
+            });
         const WGPUTextureFormat scene_format = world_format(scene, frame_format_);
         bool any_pending = false;
         bool any_failed = false;

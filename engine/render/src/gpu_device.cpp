@@ -3768,6 +3768,9 @@ public:
         if (auto ready = prepare_forward(kTextureFormat, size, size, false); !ready) {
             return ready.error();
         }
+        if (auto depth = depth_target(size, size); !depth) {
+            return depth.error();
+        }
         traced_ = traces_rays(scene);
         path_traced_ = false;
         if (traced_) {
@@ -8261,6 +8264,7 @@ private:
                 } else {
                     vis_pipelines_failed_ = true;
                     vis_draws.clear();
+                    release_vis_resources();
                     log::warn("visibility buffer setup failed; using forward clustered path",
                               {{"error", ready.error().message}});
                 }

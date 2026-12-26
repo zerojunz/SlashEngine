@@ -1652,6 +1652,7 @@ void fragment() {
 
 #ifdef __EMSCRIPTEN__
 
+// clang-format off
 EM_JS(void, slash_vis_injector_install, (int mode), {
     const state = Module["slashWebGpu"];
     if (!state || !state.device) {
@@ -1832,6 +1833,7 @@ EM_JS(void, slash_vis_injector_restore, (), {
         globalThis.__slashVisInjector.restore();
     }
 });
+// clang-format on
 
 namespace {
 
@@ -1971,18 +1973,15 @@ TEST_CASE("WebGpuDevice validates visibility resources and evicts them on failur
         REQUIRE(cm.ok());
         REQUIRE(m.ok());
 
-        const auto [v64, v64_vis] =
-            render_frame(*device, t64, scene, true, cm.value(), m.value());
+        const auto [v64, v64_vis] = render_frame(*device, t64, scene, true, cm.value(), m.value());
         (void)v64;
         CHECK(v64_vis == 1U);
         CHECK(slash_vis_injector_stat(2) == 1);
         CHECK(slash_vis_injector_stat(3) == 0);
 
-        const auto [o96, o96_vis] =
-            render_frame(*device, t96, scene, false, cm.value(), m.value());
+        const auto [o96, o96_vis] = render_frame(*device, t96, scene, false, cm.value(), m.value());
         CHECK(o96_vis == 0U);
-        const auto [v96, v96_vis] =
-            render_frame(*device, t96, scene, true, cm.value(), m.value());
+        const auto [v96, v96_vis] = render_frame(*device, t96, scene, true, cm.value(), m.value());
         CHECK(v96_vis == 1U);
         CHECK(slash_vis_injector_stat(2) == 2);
         CHECK(slash_vis_injector_stat(3) == 1);

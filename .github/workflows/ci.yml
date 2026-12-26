@@ -133,6 +133,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--source-file=*test_mesh_cull.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/ci/tests/slash_tests.exe '--test-case=GpuDevice visibility buffer matches SoftwareDevice across Forward+ features,visibility shading reads later*' '--no-intro=true'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe "--test-case=every shader compiles with Windows' HLSL compiler" '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

@@ -3399,17 +3399,83 @@ ByteAddressBuffer vis_vertices : register(t6, space0);
 ByteAddressBuffer vis_indices : register(t7, space0);
 #endif
 #else
+#ifdef SLASH_DXBC
+ByteAddressBuffer clustered_lights : register(t16, space2);
+ByteAddressBuffer clusters : register(t17, space2);
+ByteAddressBuffer probes : register(t18, space2);
+ByteAddressBuffer decals : register(t19, space2);
+ByteAddressBuffer decal_atlas : register(t20, space2);
+ByteAddressBuffer fog_froxels : register(t21, space2);
+#else
 StructuredBuffer<Light> clustered_lights : register(t16, space2);
 StructuredBuffer<uint> clusters : register(t17, space2);
 StructuredBuffer<Probe> probes : register(t18, space2);
 StructuredBuffer<Decal> decals : register(t19, space2);
 StructuredBuffer<uint> decal_atlas : register(t20, space2);
 StructuredBuffer<float4> fog_froxels : register(t21, space2);
+#endif
 #ifdef VIS_BUFFER
 ByteAddressBuffer vis_vertices : register(t22, space2);
 ByteAddressBuffer vis_indices : register(t23, space2);
 #endif
 #endif
+#ifdef SLASH_DXBC
+Light load_cluster_light(uint index) {
+    uint base = index * 80u;
+    Light result;
+    result.position = asfloat(clustered_lights.Load4(base));
+    result.direction = asfloat(clustered_lights.Load4(base + 16u));
+    result.color = asfloat(clustered_lights.Load4(base + 32u));
+    result.params = asfloat(clustered_lights.Load4(base + 48u));
+    result.shadow = asfloat(clustered_lights.Load4(base + 64u));
+    return result;
+}
+
+Probe load_cluster_probe(uint index) {
+    uint base = index * 112u;
+    Probe result;
+    result.rows[0] = asfloat(probes.Load4(base));
+    result.rows[1] = asfloat(probes.Load4(base + 16u));
+    result.rows[2] = asfloat(probes.Load4(base + 32u));
+    result.extents = asfloat(probes.Load4(base + 48u));
+    result.offset = asfloat(probes.Load4(base + 64u));
+    result.ambient = asfloat(probes.Load4(base + 80u));
+    result.options = asfloat(probes.Load4(base + 96u));
+    return result;
+}
+
+Decal load_cluster_decal(uint index) {
+    uint base = index * 224u;
+    Decal result;
+    result.rows[0] = asfloat(decals.Load4(base));
+    result.rows[1] = asfloat(decals.Load4(base + 16u));
+    result.rows[2] = asfloat(decals.Load4(base + 32u));
+    result.rects[0] = asfloat(decals.Load4(base + 48u));
+    result.rects[1] = asfloat(decals.Load4(base + 64u));
+    result.rects[2] = asfloat(decals.Load4(base + 80u));
+    result.rects[3] = asfloat(decals.Load4(base + 96u));
+    result.modulate = asfloat(decals.Load4(base + 112u));
+    result.normal = asfloat(decals.Load4(base + 128u));
+    result.normal_rows[0] = asfloat(decals.Load4(base + 144u));
+    result.normal_rows[1] = asfloat(decals.Load4(base + 160u));
+    result.normal_rows[2] = asfloat(decals.Load4(base + 176u));
+    result.params = asfloat(decals.Load4(base + 192u));
+    result.options = decals.Load4(base + 208u);
+    return result;
+}
+
+#define load_cluster_word(i) clusters.Load((i) * 4u)
+#define load_decal_word(i) decal_atlas.Load((i) * 4u)
+#define load_fog_froxel(i) asfloat(fog_froxels.Load4((i) * 16u))
+#else
+#define load_cluster_light(i) clustered_lights[i]
+#define load_cluster_word(i) clusters[i]
+#define load_cluster_probe(i) probes[i]
+#define load_cluster_decal(i) decals[i]
+#define load_decal_word(i) decal_atlas[i]
+#define load_fog_froxel(i) fog_froxels[i]
+#endif
+
 static const uint kClusterSize = 32u;
 static const uint kClusterSlices = 32u;
 #elif defined(VIS_BUFFER)
@@ -3467,7 +3533,8 @@ bool decode_vis_fragment(float4 position, out VertexOutput output, out bool fron
     float4 w2 = mul(model, float4(v2.position, 1.0));
     float4 c0 = mul(view_projection, w0);
     float4 c1 = mul(view_projection, w1);
-    float4 c2 = mul(view_projection, w2);
+)hlsl",
+R"hlsl(    float4 c2 = mul(view_projection, w2);
     VisBarycentrics bary = eval_vis_barycentrics(c0, c1, c2, position.xy, vis_viewport.xy);
     if (!bary.valid) {
         return false;
@@ -3522,8 +3589,7 @@ bool decode_vis_fragment(float4 position, out VertexOutput output, out bool fron
 // tonemap in src/post.cpp, its CPU twin.
 
 float3 srgb_to_linear(float3 color) {
-)hlsl",
-R"hlsl(    return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);
+    return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
 float3 linear_to_srgb(float3 color) {
@@ -3660,14 +3726,14 @@ float4 sample_fog_froxels(float3 uvw) {
     uint3 low = (uint3)base;
     uint3 high = min(low + 1u, size - 1u);
     float3 t = p - base;
-    float4 a = lerp(fog_froxels[(low.z * size.y + low.y) * size.x + low.x],
-                    fog_froxels[(low.z * size.y + low.y) * size.x + high.x], t.x);
-    float4 b = lerp(fog_froxels[(low.z * size.y + high.y) * size.x + low.x],
-                    fog_froxels[(low.z * size.y + high.y) * size.x + high.x], t.x);
-    float4 c = lerp(fog_froxels[(high.z * size.y + low.y) * size.x + low.x],
-                    fog_froxels[(high.z * size.y + low.y) * size.x + high.x], t.x);
-    float4 d = lerp(fog_froxels[(high.z * size.y + high.y) * size.x + low.x],
-                    fog_froxels[(high.z * size.y + high.y) * size.x + high.x], t.x);
+    float4 a = lerp(load_fog_froxel((low.z * size.y + low.y) * size.x + low.x),
+                    load_fog_froxel((low.z * size.y + low.y) * size.x + high.x), t.x);
+    float4 b = lerp(load_fog_froxel((low.z * size.y + high.y) * size.x + low.x),
+                    load_fog_froxel((low.z * size.y + high.y) * size.x + high.x), t.x);
+    float4 c = lerp(load_fog_froxel((high.z * size.y + low.y) * size.x + low.x),
+                    load_fog_froxel((high.z * size.y + low.y) * size.x + high.x), t.x);
+    float4 d = lerp(load_fog_froxel((high.z * size.y + high.y) * size.x + low.x),
+                    load_fog_froxel((high.z * size.y + high.y) * size.x + high.x), t.x);
     return lerp(lerp(a, b, t.y), lerp(c, d, t.y), t.z);
 }
 
@@ -3770,7 +3836,8 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
                    float transmittance_z, inout float3 diffuse_light,
                    inout float3 specular_light) {
     float n_dot_l = min(dot(n, l), 1.0);
-    float c_n_dot_l = max(n_dot_l, 0.0);
+)hlsl",
+R"hlsl(    float c_n_dot_l = max(n_dot_l, 0.0);
     float c_n_dot_v = max(dot(n, v), 1e-4);
     [branch] if (layers.transmittance) {
         float d = 8.25 / layers.transmittance_depth * abs(transmittance_z);
@@ -3822,8 +3889,7 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
             float ay = alpha_ggx * aspect;
             float3 t = layers.tangent;
             float3 b = layers.binormal;
-)hlsl",
-R"hlsl(            d = d_ggx_anisotropic(c_n_dot_h, ax, ay, dot(t, h), dot(b, h));
+            d = d_ggx_anisotropic(c_n_dot_h, ax, ay, dot(t, h), dot(b, h));
             g = v_ggx_anisotropic(ax, ay, dot(t, v), dot(t, l), dot(b, v), dot(b, l), c_n_dot_v,
                                   c_n_dot_l);
         } else {
@@ -4059,7 +4125,8 @@ float atlas_depth(bool positional, float2 uv, float texel) {
     float4 d;
     [branch] if (positional) {
         d = float4(positional_atlas.Load(int3(low.x, low.y, 0)).r,
-                   positional_atlas.Load(int3(high.x, low.y, 0)).r,
+)hlsl",
+R"hlsl(                   positional_atlas.Load(int3(high.x, low.y, 0)).r,
                    positional_atlas.Load(int3(low.x, high.y, 0)).r,
                    positional_atlas.Load(int3(high.x, high.y, 0)).r);
     } else {
@@ -4121,8 +4188,7 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
     if (!(positional_shadows[slot].params.y > 0.001)) {
         return fallback;
     }
-)hlsl",
-R"hlsl(    float3 p = world - normal * positional_shadows[slot].light[3].x;
+    float3 p = world - normal * positional_shadows[slot].light[3].x;
     uint face = 0u;
     if (positional_shadows[slot].params.w > 1.5) {
         float3 local = mul(positional_shadows[slot].light, float4(p, 1.0)).xyz;
@@ -4184,7 +4250,7 @@ uint cluster_stride() {
 
 float4 decal_texel(uint offset, uint width, uint height, int2 at, bool srgb) {
     at = clamp(at, int2(0, 0), int2((int)width - 1, (int)height - 1));
-    uint word = decal_atlas[offset + (uint)at.y * width + (uint)at.x];
+    uint word = load_decal_word(offset + (uint)at.y * width + (uint)at.x);
     float4 texel = float4((float)(word & 0xFFu), (float)((word >> 8u) & 0xFFu),
                           (float)((word >> 16u) & 0xFFu), (float)(word >> 24u)) /
                    255.0;
@@ -4245,7 +4311,7 @@ float4 decal_sample(float2 uv, float2 dx, float2 dy, bool srgb) {
 }
 
 float3 projector_light(uint projector, bool spot, float3 world) {
-    Decal record = decals[(uint)decal_info.x + projector - 1u];
+    Decal record = load_cluster_decal((uint)decal_info.x + projector - 1u);
     float3 local = float3(dot(record.rows[0], float4(world, 1.0)),
                           dot(record.rows[1], float4(world, 1.0)),
                           dot(record.rows[2], float4(world, 1.0)));
@@ -4366,7 +4432,8 @@ void surface_steps(float3 world, float3 geometry, out float3 dx, out float3 dy) 
     float2 s1 = float2((dot(clip_rows[0].xyz, t1) * w - x * dw1) / (w * w) * (0.5 * screen.x),
                        -((dot(clip_rows[1].xyz, t1) * w - y * dw1) / (w * w)) * (0.5 * screen.y));
     float2 s2 = float2((dot(clip_rows[0].xyz, t2) * w - x * dw2) / (w * w) * (0.5 * screen.x),
-                       -((dot(clip_rows[1].xyz, t2) * w - y * dw2) / (w * w)) * (0.5 * screen.y));
+)hlsl",
+R"hlsl(                       -((dot(clip_rows[1].xyz, t2) * w - y * dw2) / (w * w)) * (0.5 * screen.y));
     float det = s1.x * s2.y - s2.x * s1.y;
     if (!(abs(det) > 1.0e-20)) {
         dx = t1 * 1.0e10;
@@ -4428,8 +4495,7 @@ void apply_decal(Decal decal, float3 world, float3 geometry, float3 dx, float3 d
         }
         if (has_rect(decal.rects[2])) {
             float3 orm = texels[2].xyz;
-)hlsl",
-R"hlsl(            ao = lerp(ao, orm.r, albedo.a);
+            ao = lerp(ao, orm.r, albedo.a);
             roughness = lerp(roughness, orm.g, albedo.a);
             metallic = lerp(metallic, orm.b, albedo.a);
         }
@@ -4448,7 +4514,7 @@ void apply_decals(VertexOutput input, float3 geometry, inout float3 base, inout 
     uint cell = (tile.y * (uint)cluster.x + tile.x) * cluster_stride() + words + kClusterSlices;
     float depth = -(dot(input.world, camera_z.xyz) + camera_z.w);
     uint slice = (uint)clamp(depth * cluster.z, 0.0, (float)(kClusterSlices - 1u));
-    uint range = clusters[cell + decal_words + slice];
+    uint range = load_cluster_word(cell + decal_words + slice);
     uint first = range & 0xFFFFu;
     uint end = range >> 16u;
     float3 geo = normalize(geometry);
@@ -4456,11 +4522,11 @@ void apply_decals(VertexOutput input, float3 geometry, inout float3 base, inout 
     float3 dy;
     surface_steps(input.world, geo, dx, dy);
     for (uint word = first >> 5u; word < (end + 31u) >> 5u; ++word) {
-        uint mask = clusters[cell + word] & range_mask(word, first, end);
+        uint mask = load_cluster_word(cell + word) & range_mask(word, first, end);
         while (mask != 0u) {
             uint bit = firstbithigh(mask);
             mask &= ~(1u << bit);
-            Decal decal = decals[word * 32u + bit];
+            Decal decal = load_cluster_decal(word * 32u + bit);
             if ((decal.options.x & options.z) != 0u) {
                 apply_decal(decal, input.world, geo, dx, dy, base, normal, ao, roughness,
                             metallic, emitted);
@@ -4485,7 +4551,7 @@ void reflect_probes(float3 world, float3 ray, float3 normal, float roughness,
         if (at >= count) {
             continue;
         }
-        Probe probe = probes[at];
+        Probe probe = load_cluster_probe(at);
         if (((uint)probe.options.z & options.z) == 0u) {
             continue;
         }
@@ -4638,7 +4704,8 @@ void voxel_gi_compute(uint index, float3 world, float3 normal, float3 reflection
                                 dot(gi.rows[2].xyz, normal)));
     position += n * gi.params.z;
     float3 bounds = gi.size.xyz;
-    if (any(position < 0.0) || any(position > bounds)) {
+)hlsl",
+R"hlsl(    if (any(position < 0.0) || any(position > bounds)) {
         return;
     }
     float3 blendv = abs(position / bounds * 2.0 - 1.0);
@@ -4693,8 +4760,7 @@ void trace_voxel_gis(float3 world, float3 normal, float3 view, float roughness,
         voxel_gi_compute(i, world, normal, reflection, tangent, bitangent, roughness,
                          ambient_accum, reflection_accum, blend_accum);
     }
-)hlsl",
-R"hlsl(    if (blend_accum > 0.0) {
+    if (blend_accum > 0.0) {
         ambient_accum /= blend_accum;
         reflection_accum /= blend_accum;
     }
@@ -4820,12 +4886,12 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
     uint cell = (tile.y * (uint)cluster.x + tile.x) * cluster_stride();
     float depth = -(dot(input.world, camera_z.xyz) + camera_z.w);
     uint slice = (uint)clamp(depth * cluster.z, 0.0, (float)(kClusterSlices - 1u));
-    uint range = clusters[cell + words + slice];
+    uint range = load_cluster_word(cell + words + slice);
     uint first = range & 0xFFFFu;
     uint end = range >> 16u;
     uint word = first >> 5u;
     uint last_word = (end + 31u) >> 5u;
-    uint mask = word < last_word ? clusters[cell + word] & range_mask(word, first, end) : 0u;
+    uint mask = word < last_word ? load_cluster_word(cell + word) & range_mask(word, first, end) : 0u;
     uint i = 0u;
     [loop] while (true) {
         Light light;
@@ -4835,14 +4901,14 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         } else {
             while (mask == 0u && word + 1u < last_word) {
                 ++word;
-                mask = clusters[cell + word] & range_mask(word, first, end);
+                mask = load_cluster_word(cell + word) & range_mask(word, first, end);
             }
             if (mask == 0u) {
                 break;
             }
             uint bit = firstbitlow(mask);
             mask &= mask - 1u;
-            light = clustered_lights[word * 32u + bit];
+            light = load_cluster_light(word * 32u + bit);
         }
         add_light(light, input.world, normal, geometry, view, f0, roughness, metallic, layers,
                   rays, diffuse_light, specular_light);
@@ -4907,7 +4973,8 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
     if (scene_voxel_gi.x != 0.0 && voxel_gi.x > 0.0 && !lightmapped && !captured) {
         float4 gi_ambient;
         float4 gi_reflection;
-        trace_voxel_gis(input.world, normal, view, roughness, gi_ambient, gi_reflection);
+)hlsl",
+R"hlsl(        trace_voxel_gis(input.world, normal, view, roughness, gi_ambient, gi_reflection);
         ambient_light = lerp(ambient_light, gi_ambient.rgb, gi_ambient.a);
         reflected = lerp(reflected, gi_reflection.rgb, gi_reflection.a);
     }
@@ -4962,8 +5029,7 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
 
 #if defined(VIS_BUFFER) && defined(VIS_MESH_BLEND)
 float4 fs_main(float4 position : SV_Position) : SV_Target0 {
-)hlsl",
-R"hlsl(    uint2 vis = vis_buffer.Load(int3((int2)position.xy, 0));
+    uint2 vis = vis_buffer.Load(int3((int2)position.xy, 0));
     if (vis.x != vis_params.x) {
         discard;
     }
@@ -5176,7 +5242,8 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         float4 bumps = float4(albedo_bump[0].a, albedo_bump[1].a, albedo_bump[2].a,
                               albedo_bump[3].a);
         float4 weights = (terrain_flags & kTerrainDepthBlending) != 0u
-                             ? depth_blended_weights(metallic_texel, bumps)
+)hlsl",
+R"hlsl(                             ? depth_blended_weights(metallic_texel, bumps)
                              : metallic_texel;
         float sum = max(weights.x + weights.y + weights.z + weights.w, 1.0e-6);
         float3 blended = (float3)0.0;
@@ -5233,8 +5300,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float4 normal_roughness = float4(view_normal * 0.5 + 0.5, roughness * (127.0 / 255.0));
 #ifdef MOTION_VECTORS
     float2 position_uv = input.motion_clip.xy / input.motion_clip.w * 0.5;
-)hlsl",
-R"hlsl(    float2 previous_uv = input.previous_clip.xy / input.previous_clip.w * 0.5;
+    float2 previous_uv = input.previous_clip.xy / input.previous_clip.w * 0.5;
     float2 motion = previous_uv - position_uv;
     PrepassOutput output;
     output.normal_roughness = normal_roughness;
