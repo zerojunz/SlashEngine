@@ -1133,9 +1133,15 @@ launch rows and the after-launch features above.
   post-processing, compositor effect points, SSAO, SSR, subsurface and mesh blending passes on the
   GPU and WebGPU devices; the graph merges independent compute work so it shares barriers, but only
   `FrameGraph` and its test have such a pass, since no device graph has a compute pass yet; FSR's
-  and the mesh passes' own textures stay theirs for now). What remains:
-  FSR's and the mesh
-  passes' textures in the frame graph; and, optionally, instancing on OpenGL
+  and the mesh passes' own textures stay theirs for now).
+  FSR and mesh textures still need to move into the frame graph.
+  OpenGL indexed instancing is done (`mesh_plain_gl_instanced.hlsl`,
+  `mesh_gl_instanced.hlsl`, `shadow_plain_gl_instanced.hlsl`, `shadow_gl_instanced.hlsl`,
+  `src/gl_instancing.hpp`, 64-instance 14,336-byte uniform block with compact packing and a single
+  trailing tail, `glDrawElementsInstanced` across camera, compositor-split, layer-filtered
+  `mesh_pass`, and shadow passes with lazy scalar fallback, verified on live OpenGL 4.1: 6->1,
+  8-instance MultiMesh->1, 4 mixed-LOD->2, 67->2 (`[64, 3]`), and 4 `mesh_pass` overrides->1;
+  CPU culling/sorting, contiguous runs only, singletons and custom spatial shaders stay scalar)
 - Scriptable pipelines on that frame graph, in the style of Unity's SRP: a `.pipeline.json` file an
   agent edits that turns built-in passes on and off, reorders them and adds its own compute and
   fragment passes in the game's HLSL at named points, with C++ callbacks for what JSON can't say; no
