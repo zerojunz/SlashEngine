@@ -881,8 +881,9 @@ Skies and fog are the compatibility renderer's too. `Scene3D::sky` (`render::Sky
 procedural, physical or panorama sky, from a `"sky"` background and the sky material on the
 `Environment3D`'s entity) draws as one triangle over the target: in the clustered renderer it and
 volumetric fog over the sky draw between `post_opaque` and `post_sky` with depth comparison `EQUAL`
-against reversed-Z far depth `0` and depth writes off, while in the compatibility renderer, in
-reflection probes' captures and on OpenGL it draws before the meshes (with no depth test on OpenGL):
+against reversed-Z far depth `0` and depth writes off, while in the compatibility renderer and on
+OpenGL when no effects are active, and in reflection probes' captures, it draws before the meshes
+(with no depth test on OpenGL):
 `shaders/sky.hlsl` works out each pixel's view direction and shades it, with the suns of up to
 four `SunLight3D`s. In the clustered renderer (`kSkyLinear`) it works from linear colors and leaves
 the result linear; in the compatibility renderer it works in sRGB and makes the result linear.

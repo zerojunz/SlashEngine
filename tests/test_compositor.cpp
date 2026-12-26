@@ -6442,3 +6442,236 @@ void fragment() {
         }
     }
 }
+
+TEST_CASE("compatibility shadowed effects, AlphaHash override, and cluster mesh pass match "
+          "SoftwareDevice") {
+    const render::CompiledShader tint_fs =
+        compiled({.path = "shaders/compat_shadow_tint.hlsl",
+                  .code = R"(
+void fragment() {
+    float4 base = screen_texture(SCREEN_UV);
+    COLOR = float4(base.rgb * gain.rgb + add.rgb, 1.0);
+}
+)",
+                  .type = render::ShaderType::Compositor,
+                  .params = {{.name = "gain", .components = 4, .slot = 0},
+                             {.name = "add", .components = 4, .slot = 1}}});
+    const render::CompiledShader disp_spatial =
+        compiled({.path = "shaders/compat_cluster_override.hlsl",
+                  .code = R"(
+void vertex() {
+    VERTEX.z += 0.1;
+}
+void fragment() {
+    ALBEDO = float3(0.95, 0.2, 0.15);
+}
+)",
+                  .type = render::ShaderType::Spatial});
+
+    const auto make_shadow_image = [&](render::RenderDevice& device, bool shadows) {
+        const auto s_tint = device.create_shader(tint_fs);
+        REQUIRE(s_tint.ok());
+        const auto floor_mesh =
+            device.create_mesh(quad({0, 0, 0}, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 5.0F), {});
+        const auto box_mesh = device.create_mesh(cube(), {});
+        const auto target =
+            device.create_texture({.width = 64, .height = 64, .render_target = true});
+        REQUIRE(floor_mesh.ok());
+        REQUIRE(box_mesh.ok());
+        REQUIRE(target.ok());
+
+        render::Scene3D scene = lit_scene(render::RenderMethod::Compatibility);
+        scene.lights[0].shadow = shadows;
+        scene.sky.kind = render::SkyKind::Color;
+        scene.sky.color = {0.1F, 0.2F, 0.4F};
+        render::CompositorEffect3D fx;
+        fx.shader = s_tint.value();
+        fx.callback = EffectCallback::PostTransparent;
+        fx.constants[0] = {0.9F, 1.0F, 0.95F, 1.0F};
+        fx.constants[1] = {0.0F, 0.0F, 0.02F, 0.0F};
+        scene.effects = {fx};
+
+        REQUIRE(
+            device
+                .begin_frame(
+                    {.target = target.value(), .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .scene = scene})
+                .ok());
+        render::Material3D floor_mat;
+        floor_mat.albedo = {0.85F, 0.85F, 0.85F, 1.0F};
+        render::Material3D box_mat;
+        box_mat.albedo = {0.9F, 0.3F, 0.2F, 1.0F};
+        REQUIRE(device.draw_mesh(floor_mesh.value(), placed(0, 0, 0, 0), floor_mat, 1U).ok());
+        REQUIRE(device.draw_mesh(box_mesh.value(), placed(0, 0.0F, 0.5F, 0.0F), box_mat, 1U).ok());
+        REQUIRE(device.end_frame().ok());
+        auto out = device.read_texture(target.value());
+        REQUIRE(out.ok());
+
+        device.destroy_texture(target.value());
+        device.destroy_mesh(box_mesh.value());
+        device.destroy_mesh(floor_mesh.value());
+        device.destroy_shader(s_tint.value());
+        return out.value();
+    };
+
+    const auto make_alpha_hash_override = [&](render::RenderDevice& device) {
+        const auto mesh =
+            device.create_mesh(quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 2.0F), {});
+        const auto target =
+            device.create_texture({.width = 32, .height = 32, .render_target = true});
+        REQUIRE(mesh.ok());
+        REQUIRE(target.ok());
+
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::Compatibility;
+        scene.camera = render::look_at({0.0F, 0.0F, 2.5F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+        scene.camera_layer_mask = 1U;
+        render::Material3D override_mat;
+        override_mat.albedo = {0.1F, 0.9F, 0.2F, 1.0F};
+        override_mat.unshaded = true;
+        override_mat.transparency = render::Transparency::AlphaHash;
+        override_mat.alpha_hash_scale = 1.0F;
+        scene.mesh_passes.push_back({.callback = EffectCallback::PostOpaque,
+                                     .layer_mask = 2U,
+                                     .queue = render::MeshPassQueue::Opaque,
+                                     .output = render::kCompositorOutputScreen,
+                                     .depth_test = false,
+                                     .depth_write = false,
+                                     .override_material = override_mat});
+
+        REQUIRE(
+            device
+                .begin_frame(
+                    {.target = target.value(), .clear = {0.05F, 0.05F, 0.1F, 1.0F}, .scene = scene})
+                .ok());
+        render::Material3D opaque_mat;
+        opaque_mat.albedo = {0.8F, 0.1F, 0.1F, 1.0F};
+        opaque_mat.unshaded = true;
+        REQUIRE(device.draw_mesh(mesh.value(), placed(0, 0, 0, 0), opaque_mat, 2U).ok());
+        REQUIRE(device.end_frame().ok());
+        auto out = device.read_texture(target.value());
+        REQUIRE(out.ok());
+
+        device.destroy_texture(target.value());
+        device.destroy_mesh(mesh.value());
+        return out.value();
+    };
+
+    const auto make_cluster_override = [&](render::RenderDevice& device, bool spatial_override) {
+        const auto back_quad = quad({0, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, 0, -1}, 2.0F);
+        const std::vector<std::uint32_t> indices{0, 1, 2, 3, 4, 5};
+        const render::ClusterGroupDesc group{
+            .center = {0, 0, 0}, .radius = 2.0F, .error = std::numeric_limits<float>::max()};
+        const render::ClusterDesc cluster{.first_index = 0,
+                                          .index_count = 6,
+                                          .center = {0, 0, 0},
+                                          .radius = 2.0F,
+                                          .cone_apex = {0, 0, 0},
+                                          .cone_axis = {0, 0, -1},
+                                          .cone_cutoff = 0.25F,
+                                          .refined = -1,
+                                          .group = 0};
+        const auto cmesh = device.create_cluster_mesh({.vertices = back_quad,
+                                                       .indices = indices,
+                                                       .groups = std::span(&group, 1),
+                                                       .clusters = std::span(&cluster, 1),
+                                                       .low = {-1, -1, -0.1F},
+                                                       .high = {1, 1, 0.1F}});
+        const auto target =
+            device.create_texture({.width = 32, .height = 32, .render_target = true});
+        REQUIRE(cmesh.ok());
+        REQUIRE(target.ok());
+
+        render::ShaderId sh = render::ShaderId::None;
+        if (spatial_override) {
+            const auto made = device.create_shader(disp_spatial);
+            REQUIRE(made.ok());
+            sh = made.value();
+        }
+
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::Compatibility;
+        scene.camera = render::look_at({0.0F, 0.0F, 2.5F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+        scene.camera_layer_mask = 1U;
+        render::MeshPass3D mp;
+        mp.callback = EffectCallback::PostOpaque;
+        mp.layer_mask = 2U;
+        mp.queue = render::MeshPassQueue::Opaque;
+        mp.depth_test = false;
+        mp.depth_write = false;
+        mp.output = render::kCompositorOutputScreen;
+        mp.override_cull = render::CullMode::Front;
+        if (spatial_override) {
+            render::Material3D override_mat;
+            override_mat.shader = sh;
+            override_mat.unshaded = true;
+            override_mat.cull = render::CullMode::Front;
+            mp.override_material = override_mat;
+        }
+        scene.mesh_passes = {mp};
+
+        render::ClusterDrawView cull_view;
+        cull_view.camera = {0.0F, 0.0F, 2.5F};
+        cull_view.projection = 16.0F;
+        cull_view.height = 2.0F;
+        cull_view.near = 0.1F;
+        cull_view.scale = 1.0F;
+        cull_view.enable_culling = true;
+        cull_view.cull_back_faces = true;
+
+        REQUIRE(
+            device
+                .begin_frame(
+                    {.target = target.value(), .clear = {0.05F, 0.05F, 0.1F, 1.0F}, .scene = scene})
+                .ok());
+        render::Material3D mat;
+        mat.albedo = {0.1F, 0.3F, 0.9F, 1.0F};
+        mat.unshaded = true;
+        REQUIRE(
+            device.draw_cluster_mesh(cmesh.value(), placed(0, 0, 0, 0), mat, cull_view, 2U).ok());
+        REQUIRE(device.end_frame().ok());
+        auto out = device.read_texture(target.value());
+        REQUIRE(out.ok());
+
+        if (sh != render::ShaderId::None) {
+            device.destroy_shader(sh);
+        }
+        device.destroy_texture(target.value());
+        device.destroy_cluster_mesh(cmesh.value());
+        return out.value();
+    };
+
+    const auto software = render::create_software_device();
+    const render::Image sw_shadowed = make_shadow_image(*software, true);
+    const render::Image sw_unshadowed = make_shadow_image(*software, false);
+    CHECK(differences(sw_shadowed, sw_unshadowed).first > 0);
+    const render::Image sw_alpha_hash = make_alpha_hash_override(*software);
+    CHECK(pixel(sw_alpha_hash, 16, 16)[1] > 180);
+    const render::Image sw_cluster_front = make_cluster_override(*software, false);
+    CHECK(pixel(sw_cluster_front, 16, 16)[2] > 180);
+    const render::Image sw_cluster_spatial = make_cluster_override(*software, true);
+    CHECK(pixel(sw_cluster_spatial, 16, 16)[0] > 180);
+
+    for (auto& device : slash::test::hardware_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const auto [s_diff, s_first] = differences(make_shadow_image(*device, true), sw_shadowed);
+        CAPTURE(s_first);
+        CHECK(s_diff <= 24);
+
+        const auto [h_diff, h_first] =
+            differences(make_alpha_hash_override(*device), sw_alpha_hash);
+        CAPTURE(h_first);
+        CHECK(h_diff <= 24);
+
+        const auto [cf_diff, cf_first] =
+            differences(make_cluster_override(*device, false), sw_cluster_front);
+        CAPTURE(cf_first);
+        CHECK(cf_diff <= 24);
+
+        const auto [cs_diff, cs_first] =
+            differences(make_cluster_override(*device, true), sw_cluster_spatial);
+        CAPTURE(cs_first);
+        CHECK(cs_diff <= 24);
+    }
+}

@@ -2096,11 +2096,15 @@ public:
         }
         const GlClusterMesh& data = it->second;
         ClusterDrawView effective = view;
+        const detail::MeshPassClusterProtection protection =
+            detail::mesh_pass_cluster_protection(*frame_.scene, layers, material.transparency);
         if (shadows == ShadowCasting::ShadowsOnly || shadows == ShadowCasting::DoubleSided ||
-            material.shader != ShaderId::None) {
+            material.shader != ShaderId::None || protection.keep_all_clusters) {
             effective.enable_culling = false;
             effective.cull_back_faces = false;
             effective.plane_count = 0;
+        } else if (protection.keep_all_faces) {
+            effective.cull_back_faces = false;
         }
         const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
         const auto capacity = static_cast<std::uint32_t>(data.indices.size());
@@ -2531,13 +2535,14 @@ public:
             gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, 0,
                                        0);
 
+            const ShadowPlan* shadow_plan = shadow_plan_ ? &*shadow_plan_ : nullptr;
             std::optional<PreparedMeshes> prepared;
-            if (shadow_plan_ && !mesh_draws_.empty()) {
-                prepared = prepare_meshes(scene, *shadow_plan_);
+            if (shadow_plan != nullptr && !mesh_draws_.empty()) {
+                prepared = prepare_meshes(scene, *shadow_plan);
                 upload_mesh_uniforms(*prepared);
-                if (!shadow_plan_->passes.empty()) {
-                    draw_shadows(*shadow_plan_, prepared->pass_uniforms, prepared->placed,
-                                 prepared->shadow_games);
+                if (!shadow_plan->passes.empty()) {
+                    draw_shadows(*shadow_plan, prepared->pass_uniforms, prepared->placed,
+                                 prepared->shadow_games, mesh_uniform_buffer_);
                     gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment,
                                                gl::kTexture2D, 0, 0);
                 }
@@ -2549,8 +2554,8 @@ public:
                 finish_frame();
                 return ran.error();
             }
-            if (prepared_ptr != nullptr) {
-                draw_mesh_phase(scene, *shadow_plan_, *prepared_ptr, false);
+            if (prepared_ptr != nullptr && shadow_plan != nullptr) {
+                draw_mesh_phase(scene, *shadow_plan, *prepared_ptr, false);
             }
             if (auto ran = run_effects_at(scene, EffectCallback::PostOpaque, post_targets_.world,
                                           true, prepared_ptr);
@@ -2573,8 +2578,8 @@ public:
                 finish_frame();
                 return ran.error();
             }
-            if (prepared_ptr != nullptr) {
-                draw_mesh_phase(scene, *shadow_plan_, *prepared_ptr, true);
+            if (prepared_ptr != nullptr && shadow_plan != nullptr) {
+                draw_mesh_phase(scene, *shadow_plan, *prepared_ptr, true);
             }
             if (auto ran = run_effects_at(scene, EffectCallback::PostTransparent,
                                           post_targets_.world, true, prepared_ptr);
@@ -3676,8 +3681,8 @@ private:
 
     void draw_shadows(const ShadowPlan& plan, std::span<const std::size_t> pass_uniforms,
                       std::span<const std::pair<std::size_t, std::size_t>> placed,
-                      std::span<const std::size_t> shadow_games, GLuint buffer = 0) {
-        const GLuint ubo = buffer != 0 ? buffer : uniform_buffer_;
+                      std::span<const std::size_t> shadow_games, GLuint buffer) {
+        const GLuint ubo = buffer;
         gl_.bind_framebuffer(gl::kFramebuffer, shadow_framebuffer_);
         const GLenum none = gl::kNone;
         gl_.draw_buffers(1, &none);
@@ -3968,6 +3973,15 @@ private:
         gl_.depth_func(gl::kGreater);
         gl_.depth_mask(blended_only ? gl::kFalse : gl::kTrue);
         gl_.front_face(gl::kCcw);
+        gl_.bind_buffer_range(gl::kUniformBuffer, kCameraBinding, mesh_uniform_buffer_,
+                              static_cast<GLintptr>(prepared.camera_at),
+                              static_cast<GLsizeiptr>(sizeof(MeshCameraUniforms)));
+        gl_.bind_buffer_range(gl::kUniformBuffer, kSceneBinding, mesh_uniform_buffer_,
+                              static_cast<GLintptr>(prepared.scene_at),
+                              static_cast<GLsizeiptr>(sizeof(MeshSceneUniforms)));
+        gl_.bind_buffer_range(gl::kUniformBuffer, kShadowsBinding, mesh_uniform_buffer_,
+                              static_cast<GLintptr>(prepared.shadows_at),
+                              static_cast<GLsizeiptr>(sizeof(MeshShadowUniforms)));
         GLuint used = 0;
         bind_mesh_env_textures(scene, plan);
         for (const std::size_t i : prepared.order) {
@@ -4031,6 +4045,15 @@ private:
         constexpr GLfloat kFar = 0.0F;
         gl_.clear_bufferfv(gl::kDepth, 0, &kFar);
         gl_.front_face(gl::kCcw);
+        gl_.bind_buffer_range(gl::kUniformBuffer, kCameraBinding, mesh_uniform_buffer_,
+                              static_cast<GLintptr>(prepared.camera_at),
+                              static_cast<GLsizeiptr>(sizeof(MeshCameraUniforms)));
+        gl_.bind_buffer_range(gl::kUniformBuffer, kSceneBinding, mesh_uniform_buffer_,
+                              static_cast<GLintptr>(prepared.scene_at),
+                              static_cast<GLsizeiptr>(sizeof(MeshSceneUniforms)));
+        gl_.bind_buffer_range(gl::kUniformBuffer, kShadowsBinding, mesh_uniform_buffer_,
+                              static_cast<GLintptr>(prepared.shadows_at),
+                              static_cast<GLsizeiptr>(sizeof(MeshShadowUniforms)));
         GLuint used = 0;
         bind_mesh_env_textures(scene, plan);
         for (const std::size_t i : prepared.order) {
@@ -4457,6 +4480,15 @@ private:
             }
             neutral_normal_ = made.value();
         }
+        for (const MeshPass3D& pass : scene.mesh_passes) {
+            if (pass.override_material.has_value() &&
+                alpha_hashed(without_virtual_ground(*pass.override_material))) {
+                if (auto program = hashed_mesh_program(); !program) {
+                    return program.error();
+                }
+                break;
+            }
+        }
         const std::size_t tex_count = scene.effect_textures.size();
         compositor_transient_written_.assign(tex_count, false);
         if (compositor_transients_.size() > tex_count) {
@@ -4568,6 +4600,7 @@ private:
         }
         compositor_screen_copy_ = Texture{.gl = gl.value(), .framebuffer = 0, .desc = desc};
         if (auto fbo = attach(compositor_screen_copy_); !fbo) {
+            delete_texture(std::exchange(compositor_screen_copy_, Texture{}));
             return fbo.error();
         }
         return {};
@@ -4819,7 +4852,8 @@ private:
             gl_.clear_bufferfv(gl::kColor, 0, clear.data());
         }
 
-        if (prepared != nullptr && shadow_plan_ && !mesh_draws_.empty()) {
+        const ShadowPlan* shadow_plan = shadow_plan_ ? &*shadow_plan_ : nullptr;
+        if (prepared != nullptr && shadow_plan != nullptr && !mesh_draws_.empty()) {
             const Mat4 seen_from = multiply(scene.projection, scene.camera);
             std::vector<MeshDraw> matching;
             std::vector<MeshBatch> matching_batches;
@@ -4836,7 +4870,7 @@ private:
                 }
                 MeshDraw effective = draw;
                 if (pass.override_material.has_value()) {
-                    effective.material = *pass.override_material;
+                    effective.material = without_virtual_ground(*pass.override_material);
                 }
                 if (pass.override_cull.has_value()) {
                     effective.material.cull = *pass.override_cull;
@@ -4879,7 +4913,7 @@ private:
                 const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
                 const std::size_t scene_at = place(lights.get(), sizeof(MeshSceneUniforms));
                 const std::size_t shadows_at =
-                    place(shadow_plan_->uniforms.get(), sizeof(MeshShadowUniforms));
+                    place(shadow_plan->uniforms.get(), sizeof(MeshShadowUniforms));
                 std::vector<std::pair<std::size_t, std::size_t>> placed(matching.size());
                 std::vector<std::size_t> games(matching.size());
                 for (std::size_t i = 0; i < matching.size(); ++i) {
@@ -4923,7 +4957,7 @@ private:
                 gl_.depth_mask(pass.depth_write ? gl::kTrue : gl::kFalse);
                 gl_.front_face(gl::kCcw);
                 GLuint used = 0;
-                bind_mesh_env_textures(scene, *shadow_plan_);
+                bind_mesh_env_textures(scene, *shadow_plan);
                 for (const std::size_t idx : draw_order) {
                     const Material3D& material = matching[idx].material;
                     const MeshBatch& batch = matching_batches[idx];
