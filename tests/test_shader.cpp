@@ -951,7 +951,8 @@ void fragment() {
     COLOR2 = float4(0.25, 0.5, 0.75, 1.0);
 }
 )",
-                                   .type = render::ShaderType::Compositor};
+                                   .type = render::ShaderType::Compositor,
+                                   .params = {}};
     const render::CompiledShader mrt_out = compiled(mrt);
     CHECK(mrt_out.compositor_outputs == 3);
     REQUIRE_FALSE(mrt_out.glsl_vertex.empty());

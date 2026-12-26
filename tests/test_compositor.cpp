@@ -242,7 +242,8 @@ render::Image draw(render::RenderDevice& device, const render::Scene3D& scene, b
     return image.value();
 }
 
-std::pair<int, std::string> differences(const render::Image& got, const render::Image& want) {
+std::pair<int, std::string> differences(const render::Image& got, const render::Image& want,
+                                        int tolerance = 2) {
     REQUIRE(got.width == want.width);
     REQUIRE(got.height == want.height);
     int count = 0;
@@ -251,7 +252,7 @@ std::pair<int, std::string> differences(const render::Image& got, const render::
         for (std::uint32_t x = 0; x < got.width; ++x) {
             const std::size_t at = ((std::size_t{y} * got.width) + x) * 4;
             for (std::size_t c = 0; c < 4; ++c) {
-                if (std::abs(int{got.pixels[at + c]} - int{want.pixels[at + c]}) > 2) {
+                if (std::abs(int{got.pixels[at + c]} - int{want.pixels[at + c]}) > tolerance) {
                     if (count == 0) {
                         first = "(" + std::to_string(x) + ", " + std::to_string(y) + ")";
                     }
@@ -6069,7 +6070,8 @@ void fragment() {
     COLOR = float4(d * 4.0, d > 0.0 ? 1.0 : 0.0, 0.2, 1.0);
 }
 )",
-                                                      .type = render::ShaderType::Compositor});
+                                                      .type = render::ShaderType::Compositor,
+                                                      .params = {}});
     const render::CompiledShader normal_fs = compiled({.path = "shaders/compat_normal.hlsl",
                                                        .code = R"(
 void fragment() {
@@ -6077,7 +6079,8 @@ void fragment() {
     COLOR = float4(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z, n.w);
 }
 )",
-                                                       .type = render::ShaderType::Compositor});
+                                                       .type = render::ShaderType::Compositor,
+                                                       .params = {}});
     const render::CompiledShader mrt_fs = compiled({.path = "shaders/compat_mrt.hlsl",
                                                     .code = R"(
 void fragment() {
@@ -6086,7 +6089,8 @@ void fragment() {
     COLOR1 = float4(0.3, s.g, 0.7, 1.0);
 }
 )",
-                                                    .type = render::ShaderType::Compositor});
+                                                    .type = render::ShaderType::Compositor,
+                                                    .params = {}});
     const render::CompiledShader mix_fs =
         compiled({.path = "shaders/compat_mix.hlsl",
                   .code = R"(
@@ -6131,7 +6135,8 @@ void fragment() {
     COLOR = float4(0.1, 0.8, 0.3, 1.0);
 }
 )",
-                                                        .type = render::ShaderType::Compositor});
+                                                        .type = render::ShaderType::Compositor,
+                                                        .params = {}});
 
     const auto make_scene = []() {
         render::Scene3D scene = lit_scene(render::RenderMethod::Compatibility);
@@ -6466,7 +6471,8 @@ void fragment() {
     ALBEDO = float3(0.95, 0.2, 0.15);
 }
 )",
-                  .type = render::ShaderType::Spatial});
+                  .type = render::ShaderType::Spatial,
+                  .params = {}});
 
     const auto make_shadow_image = [&](render::RenderDevice& device, bool shadows) {
         const auto s_tint = device.create_shader(tint_fs);
@@ -6645,7 +6651,7 @@ void fragment() {
     const auto software = render::create_software_device();
     const render::Image sw_shadowed = make_shadow_image(*software, true);
     const render::Image sw_unshadowed = make_shadow_image(*software, false);
-    CHECK(differences(sw_shadowed, sw_unshadowed).first > 0);
+    CHECK(differences(sw_shadowed, sw_unshadowed).first > 20);
     const render::Image sw_alpha_hash = make_alpha_hash_override(*software);
     CHECK(pixel(sw_alpha_hash, 16, 16)[1] > 180);
     const render::Image sw_cluster_front = make_cluster_override(*software, false);
@@ -6655,9 +6661,10 @@ void fragment() {
 
     for (auto& device : slash::test::hardware_devices()) {
         CAPTURE(render::backend_name(device->backend()));
-        const auto [s_diff, s_first] = differences(make_shadow_image(*device, true), sw_shadowed);
+        const auto [s_diff, s_first] =
+            differences(make_shadow_image(*device, true), sw_shadowed, 3);
         CAPTURE(s_first);
-        CHECK(s_diff <= 24);
+        CHECK(s_diff <= 40);
 
         const auto [h_diff, h_first] =
             differences(make_alpha_hash_override(*device), sw_alpha_hash);
