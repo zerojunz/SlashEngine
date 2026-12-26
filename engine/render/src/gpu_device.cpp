@@ -132,6 +132,10 @@
 namespace slash::render::detail {
 namespace {
 
+#ifdef SLASH_RENDER_TEST_HOOKS
+thread_local GpuGraphProbe* graph_probe = nullptr;
+#endif
+
 constexpr SDL_GPUTextureFormat kTextureFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 constexpr SDL_GPUTextureFormat kRadianceFormat = SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM;
 constexpr SDL_GPUTextureFormat kHdrFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
@@ -584,6 +588,7 @@ public:
 
     GpuDevice(SDL_GPUDevice* device, SDL_Window* window, bool owns_video)
         : device_(device), window_(window), owns_video_(owns_video), backend_(backend_of(device)),
+          depth_format_(select_depth_format(device)),
           metalfx_(backend_ == Backend::Metal ? metalfx_support(device) : MetalFxSupport{}) {}
 
     GpuDevice(const GpuDevice&) = delete;
@@ -916,7 +921,6 @@ public:
         if (fsr3_reconstruct_ != nullptr) {
             SDL_ReleaseGPUComputePipeline(device_, fsr3_reconstruct_);
         }
-        release_prepass();
         for (SDL_GPUShader* shader : shadow_shaders_) {
             if (shader != nullptr) {
                 SDL_ReleaseGPUShader(device_, shader);
@@ -979,7 +983,14 @@ public:
         for (const auto& [format, pipeline] : forward_pipelines_) {
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
-        release_forward_targets();
+        while (!exposure_histories_.empty()) {
+            forget_exposure(exposure_histories_.begin()->first);
+        }
+        for (SDL_GPUTexture* texture : retired_exposure_.brightness) {
+            if (texture != nullptr) {
+                SDL_ReleaseGPUTexture(device_, texture);
+            }
+        }
         transient_pool_.clear(
             [this](SDL_GPUTexture* texture) { pending_release_.push_back(texture); });
         for (SDL_GPUShader* shader : sky_shaders_) {
@@ -1476,6 +1487,12 @@ public:
         }
         textures_.erase(it);
         ++texture_epoch_;
+        if (const auto found = exposure_histories_.find(texture);
+            !in_frame_ && exposure_histories_.size() == 1 && found != exposure_histories_.end() &&
+            found->second.measured && found->second.version != 0) {
+            std::swap(retired_exposure_, found->second);
+        }
+        forget_exposure(texture);
         forget_ssr_history(texture);
         forget_compositor_history(texture);
         forget_taa_history(texture);
@@ -2579,7 +2596,6 @@ public:
         if (frame_commands_ == nullptr || inst.slot_count == 0U) {
             return {};
         }
-        ensure_depth_format();
         if (auto ready = prepare_shadows(*frame_.scene); !ready) {
             return ready;
         }
@@ -3549,24 +3565,14 @@ public:
         const auto [scene_width, scene_height] = scene_size(frame, width, height);
         path_traced_ = rays_ != nullptr && frame.scene && frame.scene->path_trace.has_value();
         if (frame.scene && frame.scene->method == RenderMethod::ForwardPlus) {
-            if (auto ready =
-                    prepare_forward(format, width, height, frame.scene->post.auto_exposure);
+            if (auto ready = prepare_forward(format, width, height, frame.scene->post.auto_exposure,
+                                             frame.target);
                 !ready) {
                 SDL_CancelGPUCommandBuffer(commands);
                 return ready.error();
             }
-            if (uses_dof(frame.scene->post) || uses_fsr2(*frame.scene) ||
-                uses_motion_blur(*frame.scene) || uses_effects(*frame.scene)) {
-                ensure_depth_format();
-            }
             traced_ = traces_rays(*frame.scene);
             const bool sdfgi = uses_sdfgi(*frame.scene) && !path_traced_;
-            if (uses_prepass(*frame.scene) || traced_ || path_traced_ || sdfgi) {
-                if (auto ready = prepare_prepass(scene_width, scene_height); !ready) {
-                    SDL_CancelGPUCommandBuffer(commands);
-                    return ready.error();
-                }
-            }
             if (uses_taa(*frame.scene)) {
                 if (auto ready = prepare_taa(frame.target, scene_width, scene_height); !ready) {
                     SDL_CancelGPUCommandBuffer(commands);
@@ -3655,16 +3661,12 @@ public:
                     SDL_CancelGPUCommandBuffer(commands);
                     return ready.error();
                 }
-                ensure_depth_format();
             }
         } else if (frame.scene &&
                    (post_processes(frame.scene->post) || uses_effects(*frame.scene))) {
             if (auto ready = prepare_post(format, width, height); !ready) {
                 SDL_CancelGPUCommandBuffer(commands);
                 return ready.error();
-            }
-            if (uses_effects(*frame.scene)) {
-                ensure_depth_format();
             }
         }
         if (frame.scene && sky_draws(*frame.scene)) {
@@ -3727,14 +3729,15 @@ public:
         scene.post = {};
         captured.lighting = {};
         const std::uint32_t size = textures_.at(capture.atlas).desc.width;
-        if (auto ready = prepare_forward(kTextureFormat, size, size, false); !ready) {
+        if (auto ready = prepare_forward(kTextureFormat, size, size, false, TextureId::None);
+            !ready) {
             return ready.error();
         }
         traced_ = traces_rays(scene);
         path_traced_ = false;
         if (traced_) {
-            for (const auto& ready : {prepare_prepass(size, size), prepare_screen(size, size),
-                                      prepare_ray_shadows(size, size)}) {
+            for (const auto& ready :
+                 {prepare_screen(size, size), prepare_ray_shadows(size, size)}) {
                 if (!ready) {
                     return ready.error();
                 }
@@ -3768,8 +3771,44 @@ public:
         return true;
     }
 
+    static constexpr detail::GraphResource kNoResource =
+        std::numeric_limits<detail::GraphResource>::max();
+
     struct FrameBindings {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        FrameBindings() {
+            if (graph_probe != nullptr) {
+                ++graph_probe->live_frames;
+                graph_probe->prepass_depth = nullptr;
+                graph_probe->scene_depth = nullptr;
+                graph_probe->depth_bindings = 0;
+                graph_probe->normal_bindings = 0;
+            }
+        }
+        ~FrameBindings() {
+            if (graph_probe != nullptr) {
+                --graph_probe->live_frames;
+            }
+        }
+        FrameBindings(const FrameBindings&) = delete;
+        FrameBindings& operator=(const FrameBindings&) = delete;
+        FrameBindings(FrameBindings&&) = delete;
+        FrameBindings& operator=(FrameBindings&&) = delete;
+#endif
         detail::FrameGraph graph;
+        Result<void> status;
+        std::vector<SDL_GPUTexture*> depth_writes;
+        std::vector<detail::GraphResource> mesh_inputs;
+        detail::GraphResource hzb_current = kNoResource;
+        detail::GraphResource cluster_args = kNoResource;
+
+        bool cycle_depth(SDL_GPUTexture* texture) {
+            if (std::ranges::find(depth_writes, texture) != depth_writes.end()) {
+                return false;
+            }
+            depth_writes.push_back(texture);
+            return true;
+        }
         std::vector<SDL_GPUTexture*> bound;
         std::vector<std::pair<detail::GraphResource, SDL_GPUTexture**>> target_links;
 
@@ -3936,7 +3975,6 @@ public:
         if (frame_commands_ == nullptr || !frame_.scene) {
             return {};
         }
-        ensure_depth_format();
         if (auto ready = prepare_shadows(*frame_.scene); !ready) {
             return ready;
         }
@@ -4093,7 +4131,6 @@ public:
             return make_error(ErrorCode::PlatformFailure,
                               "frame cluster culling buffers exceeded storage capacity");
         }
-        ensure_depth_format();
         if (auto ready = prepare_shadows(*frame_.scene); !ready) {
             return ready;
         }
@@ -4204,6 +4241,34 @@ public:
         return {};
     }
 
+    void invalidate_failed_frame() {
+        if (!frame_.scene || frame_.scene->capture) {
+            return;
+        }
+        const auto target = frame_.target;
+        if (TaaHistory* history = find_taa_history(target)) {
+            history->frames = 0;
+            history->last = 0;
+            history->primed = false;
+        }
+        if (Fsr2Frames* frames = find_fsr2_frames(target)) {
+            frames->clock = {};
+            frames->last = 0;
+            frames->jitter = {};
+            frames->view_projection = {};
+        }
+        if (MotionBlurFrames* blur = find_motion_blur_frames(target)) {
+            blur->primed = false;
+        }
+        forget_ssr_history(target);
+        forget_hzb_history(target);
+        forget_generation_frames(target);
+        forget_compositor_history(target);
+        forget_fog_frames(target);
+        forget_sdfgi_frames(target);
+        forget_exposure(target);
+    }
+
     Result<void> end_frame() override {
         if (!in_frame_) {
             return no_frame("end_frame");
@@ -4219,7 +4284,7 @@ public:
         if (!uploaded) {
             particle_jobs_.clear();
             submit_frame_commands(commands);
-            finish_frame();
+            finish_frame(false);
             return uploaded;
         }
         const auto base = static_cast<std::uint32_t>(vertices_.size());
@@ -4235,18 +4300,14 @@ public:
             compat_effects;
         const bool post = !forward && frame_.scene && post_processes(frame_.scene->post);
         const bool run_3d_graph = frame_.scene && (world || forward || compat_effects || post);
-        blur_motion_ = nullptr;
         Result<void> drawn;
         detail::GraphResource graph_motion_res = std::numeric_limits<detail::GraphResource>::max();
-        std::shared_ptr<FrameBindings> fb;
-        bool capture_ok = true;
-        Result<void> captured;
         if (run_3d_graph) {
             using detail::GraphPassKind;
             using detail::GraphResource;
-            constexpr GraphResource kNoResource = std::numeric_limits<GraphResource>::max();
             const Scene3D& scene = *frame_.scene;
-            fb = std::make_shared<FrameBindings>();
+            FrameBindings bindings;
+            auto* const fb = &bindings;
             const GraphResource frame_res = fb->import("frame", frame_texture_);
             const GraphResource screen_res = fb->import("screen", screen_.texture);
             const PostSize render_size{.width = scene_width_, .height = scene_height_};
@@ -4286,12 +4347,10 @@ public:
                 depth_res = fb->transient("scene_depth", depth_shape(depth_format_, render_size),
                                           &active_targets_.depth);
             }
-            const GraphResource scene_world_res =
-                forward ? (has_fsr2 ? fsr_color_res : forward_world_res)
-                        : ((post || compat_effects) ? post_world_res : frame_res);
-            const GraphResource upscale_world_res =
-                forward ? forward_world_res
-                        : ((post || compat_effects) ? post_world_res : frame_res);
+            const GraphResource compat_world_res =
+                (post || compat_effects) ? post_world_res : frame_res;
+            const GraphResource upscale_world_res = forward ? forward_world_res : compat_world_res;
+            const GraphResource scene_world_res = has_fsr2 ? fsr_color_res : upscale_world_res;
             if (uses_effects(scene) && !capture) {
                 prepare_effects_resources(commands, scene, *fb);
             }
@@ -4335,7 +4394,7 @@ public:
                 active_targets_ = {};
                 particle_jobs_.clear();
                 submit_frame_commands(commands);
-                finish_frame();
+                finish_frame(false);
                 return drawn;
             }
             if (!meshes && !capture) {
@@ -4346,20 +4405,22 @@ public:
                     history->primed = false;
                 }
             }
-            if (capture) {
+            if (scene.capture) {
                 const ProbeCapture cap = *scene.capture;
                 const GraphResource probe_raw_res = fb->import("probe_raw", probe_raw_);
-                fb->graph.add_pass(
-                    {.name = "probe_capture",
-                     .kind = GraphPassKind::Copy,
-                     .reads = {forward_world_res},
-                     .writes = {probe_raw_res}},
-                    [this, commands, cap, &captured, &capture_ok](const detail::GraphContext&) {
-                        captured = finish_capture(commands, cap);
-                        if (!captured) {
-                            capture_ok = false;
-                        }
-                    });
+                detail::GraphPassDesc face{.name = "probe_capture",
+                                           .kind = GraphPassKind::Copy,
+                                           .reads = {forward_world_res},
+                                           .writes = {probe_raw_res}};
+                if (cap.face + 1 == kCubeFaces) {
+                    const auto atlas = fb->import("probe_atlas", textures_.at(cap.atlas).gpu);
+                    face.reads.insert(face.reads.end(), {probe_raw_res, atlas});
+                    face.writes.push_back(atlas);
+                }
+                fb->graph.add_pass(std::move(face),
+                                   [this, fb, commands, cap](const detail::GraphContext&) {
+                                       fb->status = finish_capture(commands, cap);
+                                   });
             } else if (forward) {
                 add_forward_post_passes(fb, commands, scene, !world, forward_world_res, depth_res,
                                         graph_motion_res, frame_res, ldr_res);
@@ -4464,27 +4525,33 @@ public:
                     if (effects_frame_) {
                         bind_effects_frame(fb->graph, compiled.value(), handles.value(), scene);
                     }
-                    fb->graph.execute(compiled.value());
+                    fb->graph.execute_if(compiled.value(),
+                                         [fb](std::uint32_t) { return fb->status.ok(); });
+                    drawn = std::move(fb->status);
                     graph_report_ = fb->graph.report(compiled.value());
                     graph_report_.allocated_bytes = transient_pool_.frame_bytes();
+#ifdef SLASH_RENDER_TEST_HOOKS
+                    if (graph_probe != nullptr) {
+                        graph_probe->report = graph_report_;
+                    }
+#endif
                 }
             }
             active_targets_ = {};
             effects_frame_.reset();
-            blur_motion_ = nullptr;
             if (!drawn) {
                 particle_jobs_.clear();
                 submit_frame_commands(commands);
-                finish_frame();
+                finish_frame(false);
                 return drawn;
             }
             if (capture) {
                 const bool submitted = submit_frame_commands(commands);
                 finish_frame();
-                if (capture_ok && !submitted) {
+                if (!submitted) {
                     return sdl_error("sending the frame to the GPU failed");
                 }
-                return captured;
+                return {};
             }
         }
 
@@ -4706,8 +4773,10 @@ public:
                 }
             }
         }
-        ++stats_.frames;
-        finish_frame();
+        if (submitted) {
+            ++stats_.frames;
+        }
+        finish_frame(submitted);
         if (!submitted) {
             return sdl_error("sending the frame to the GPU failed");
         }
@@ -5472,7 +5541,7 @@ private:
         std::vector<CullRun> runs;
         std::uint32_t list_at = 0;
         MeshCameraUniforms camera{};
-        std::unique_ptr<MeshSceneUniforms> lights;
+        std::shared_ptr<MeshSceneUniforms> lights;
         const ShadowPlan* shadow_plan = nullptr;
         std::array<SDL_GPUTextureSamplerBinding, kMeshTextures + 5> samplers{};
         FogFrames* fog = nullptr;
@@ -6360,16 +6429,12 @@ private:
         }
     }
 
-    void ensure_depth_format() {
-        if (depth_format_ != SDL_GPU_TEXTUREFORMAT_INVALID) {
-            return;
-        }
-        depth_format_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
-        if (!SDL_GPUTextureSupportsFormat(device_, depth_format_, SDL_GPU_TEXTURETYPE_2D,
-                                          SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET |
-                                              SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
-            depth_format_ = SDL_GPU_TEXTUREFORMAT_D24_UNORM;
-        }
+    static SDL_GPUTextureFormat select_depth_format(SDL_GPUDevice* device) {
+        return SDL_GPUTextureSupportsFormat(
+                   device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D,
+                   SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)
+                   ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT
+                   : SDL_GPU_TEXTUREFORMAT_D24_UNORM;
     }
 
     Result<void> make_mesh_shaders() {
@@ -7260,20 +7325,10 @@ private:
         }
     }
 
-    Result<void> run_cluster_cull(SDL_GPUCommandBuffer* commands, HzbHistory* hzb) {
-        cluster_cull_ready_ = false;
+    void prepare_cluster_pipeline() {
         if (cluster_jobs_.empty()) {
-            return {};
+            return;
         }
-        constexpr SDL_GPUBufferUsageFlags kScratchUsage =
-            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
-        constexpr SDL_GPUBufferUsageFlags kArgsUsage = SDL_GPU_BUFFERUSAGE_INDIRECT;
-        constexpr SDL_GPUBufferUsageFlags kStageUsage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
-        constexpr SDL_GPUBufferUsageFlags kIndexUsage = SDL_GPU_BUFFERUSAGE_INDEX;
-        const auto scratch_bytes =
-            static_cast<std::uint32_t>(cluster_scratch_words_ * sizeof(std::uint32_t));
-        const auto index_bytes = static_cast<std::uint32_t>(
-            std::max<std::uint32_t>(cluster_out_indices_, 1U) * sizeof(std::uint32_t));
         if (backend_ == Backend::D3D12) {
             cluster_cull_pipeline_failed_ = true;
         }
@@ -7297,6 +7352,22 @@ private:
                           {{"error", made.error().message}});
             }
         }
+    }
+
+    Result<void> run_cluster_cull(SDL_GPUCommandBuffer* commands, HzbHistory* hzb) {
+        cluster_cull_ready_ = false;
+        if (cluster_jobs_.empty()) {
+            return {};
+        }
+        constexpr SDL_GPUBufferUsageFlags kScratchUsage =
+            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+        constexpr SDL_GPUBufferUsageFlags kArgsUsage = SDL_GPU_BUFFERUSAGE_INDIRECT;
+        constexpr SDL_GPUBufferUsageFlags kStageUsage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+        constexpr SDL_GPUBufferUsageFlags kIndexUsage = SDL_GPU_BUFFERUSAGE_INDEX;
+        const auto scratch_bytes =
+            static_cast<std::uint32_t>(cluster_scratch_words_ * sizeof(std::uint32_t));
+        const auto index_bytes = static_cast<std::uint32_t>(
+            std::max<std::uint32_t>(cluster_out_indices_, 1U) * sizeof(std::uint32_t));
         if (cluster_cull_pipeline_ == nullptr) {
             if (hzb != nullptr) {
                 hzb->primed = false;
@@ -7921,13 +7992,257 @@ private:
                                   std::as_bytes(surfaces.subspan(b, 1)));
     }
 
-    Result<void> build_mesh_passes(const std::shared_ptr<FrameBindings>& fb,
-                                   SDL_GPUCommandBuffer* commands, const Scene3D& scene,
-                                   const ShadowPlan* plan, detail::GraphResource scene_world_res,
-                                   detail::GraphResource upscale_world_res,
-                                   detail::GraphResource depth_res,
-                                   detail::GraphResource screen_res,
-                                   detail::GraphResource& out_motion_res) {
+    enum class Draws : std::uint8_t { Prepass, All, Opaque, Blended, Subsurface, MeshBlend };
+    struct MeshGraphState {
+        MeshCameraUniforms camera;
+        std::shared_ptr<MeshSceneUniforms> lights;
+        const ShadowPlan* plan = nullptr;
+        bool clustered = false;
+        std::vector<std::size_t> order;
+        std::vector<CullRun> all_runs;
+        std::vector<MeshSurfaceUniforms> surfaces;
+        std::uint32_t camera_run_count = 0;
+        std::array<SDL_GPUTextureSamplerBinding, kMeshTextures + 5> samplers{};
+        std::uint32_t list_at = 0;
+        FogFrames* fog = nullptr;
+        std::shared_ptr<MeshBlendTable> blend_table;
+        std::array<float, 2> jitter{};
+        Mat4 view_projection{};
+        bool motion = false;
+    };
+
+    void encode_mesh_batches(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                             MeshGraphState& state, SDL_GPURenderPass* pass, Draws draws) {
+        const bool prepass = draws == Draws::Prepass;
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (graph_probe != nullptr && (prepass || draws == Draws::Opaque || draws == Draws::All)) {
+            auto* attachment = prepass ? active_targets_.prepass_depth : active_targets_.depth;
+            void*& native = prepass ? graph_probe->prepass_depth : graph_probe->scene_depth;
+            if (attachment != nullptr) {
+                native = native_texture(device_, attachment, scene_width_, scene_height_).image;
+            }
+        }
+#endif
+        const bool slots = draws == Draws::MeshBlend;
+        SDL_PushGPUVertexUniformData(commands, 0, &state.camera,
+                                     static_cast<std::uint32_t>(sizeof(state.camera)));
+        SDL_PushGPUFragmentUniformData(commands, 1, state.lights.get(),
+                                       static_cast<std::uint32_t>(sizeof(MeshSceneUniforms)));
+        SDL_PushGPUFragmentUniformData(commands, 2, state.plan->uniforms.get(),
+                                       static_cast<std::uint32_t>(sizeof(MeshShadowUniforms)));
+        const std::size_t bound_samplers =
+            state.clustered && !prepass && !slots ? kMeshTextures + 5 : kMeshTextures + 3;
+        SDL_GPUGraphicsPipeline* bound = nullptr;
+        for (std::size_t r = 0; r < state.camera_run_count; ++r) {
+            const std::size_t i = state.order[state.all_runs[r].first];
+            const MeshDraw& draw = mesh_draws_[i];
+            const MeshBatch& batch = mesh_batches_[i];
+            SDL_GPUGraphicsPipeline* pipeline = batch.pipeline;
+            if (prepass) {
+                pipeline = batch.normal_pipeline;
+            } else if (draws == Draws::Subsurface) {
+                pipeline = batch.subsurface_pipeline;
+            } else if (slots) {
+                pipeline = batch.blend_slot != 0 ? batch.blend_pipeline : nullptr;
+            }
+            const bool blended = draw.material.transparency == Transparency::Alpha;
+            const bool clustered_draw = batch.cluster_job != kNoClusterJob;
+            if (draw.shadows == ShadowCasting::ShadowsOnly || pipeline == nullptr ||
+                (clustered_draw && !cluster_cull_ready_) || (draws == Draws::Opaque && blended) ||
+                (draws == Draws::Blended && !blended)) {
+                continue;
+            }
+            if (pipeline != bound) {
+                SDL_BindGPUGraphicsPipeline(pass, pipeline);
+                bound = pipeline;
+            }
+            const CullRun& run = state.all_runs[r];
+            const bool use_game_vertex =
+                game_vertex(draw.material) && draws != Draws::Subsurface && !slots;
+            if (use_game_vertex) {
+                const MeshInstanceUniforms instance =
+                    mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+                SDL_PushGPUVertexUniformData(commands, 1, &instance,
+                                             static_cast<std::uint32_t>(sizeof(instance)));
+            } else {
+                const std::array instances{scene_instances_.buffer, cull_outputs_.buffer};
+                SDL_BindGPUVertexStorageBuffers(pass, 0, instances.data(),
+                                                static_cast<std::uint32_t>(instances.size()));
+            }
+            if (slots) {
+                MeshSurfaceUniforms surface = state.surfaces[i];
+                if (draw.material.shader != ShaderId::None) {
+                    surface.options[0] &= ~(kMeshAlphaScissor | kMeshAlphaHash);
+                    surface.options[3] = 0;
+                }
+                SDL_PushGPUFragmentUniformData(commands, 0, &surface,
+                                               static_cast<std::uint32_t>(sizeof(surface)));
+                const MeshBlendIdUniforms slot{.slot = {batch.blend_slot, 0, 0, 0}};
+                SDL_PushGPUFragmentUniformData(commands, 3, &slot,
+                                               static_cast<std::uint32_t>(sizeof(slot)));
+            } else {
+                SDL_PushGPUFragmentUniformData(
+                    commands, 0, &state.surfaces[i],
+                    static_cast<std::uint32_t>(sizeof(state.surfaces[i])));
+            }
+            if (draw.material.shader != ShaderId::None && !slots) {
+                const SpatialUniforms game =
+                    spatial_uniforms(scene, draw.transform, draw.material, scene_width_,
+                                     scene_height_, draw.previous);
+                SDL_PushGPUFragmentUniformData(commands, 3, &game,
+                                               static_cast<std::uint32_t>(sizeof(game)));
+                if (game_vertex(draw.material)) {
+                    SDL_PushGPUVertexUniformData(commands, 2, &game,
+                                                 static_cast<std::uint32_t>(sizeof(game)));
+                    SDL_BindGPUVertexSamplers(pass, 0, batch.samplers.data(),
+                                              kSpatialShaderTextures);
+                }
+            }
+            const std::array vertices{
+                SDL_GPUBufferBinding{.buffer = batch.vertices, .offset = 0},
+                SDL_GPUBufferBinding{.buffer = batch.previous_vertices, .offset = 0}};
+            SDL_BindGPUVertexBuffers(pass, 0, vertices.data(), prepass && state.motion ? 2 : 1);
+            const SDL_GPUBufferBinding indices{
+                .buffer = clustered_draw ? cluster_indices_.buffer : batch.indices, .offset = 0};
+            SDL_BindGPUIndexBuffer(pass, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+            std::copy(batch.samplers.begin(), batch.samplers.end(), state.samplers.begin());
+            SDL_BindGPUFragmentSamplers(pass, 0, state.samplers.data(),
+                                        static_cast<std::uint32_t>(bound_samplers));
+            if (clustered_draw) {
+                if (!use_game_vertex) {
+                    const InstanceBaseUniforms base{
+                        .base = {state.list_at + run.list_offset, 0, 0, 0}};
+                    SDL_PushGPUVertexUniformData(commands, 1, &base,
+                                                 static_cast<std::uint32_t>(sizeof(base)));
+                }
+                const ClusterCullJob& job = cluster_jobs_[batch.cluster_job];
+                SDL_DrawGPUIndexedPrimitivesIndirect(pass, cluster_args_.buffer,
+                                                     job.vis_args_byte_offset, 1);
+            } else {
+                for (std::uint32_t l = 0; l < run.lod_count; ++l) {
+                    if (!use_game_vertex) {
+                        const InstanceBaseUniforms base{
+                            .base = {state.list_at + run.list_offset + (l * run.count), 0, 0, 0}};
+                        SDL_PushGPUVertexUniformData(commands, 1, &base,
+                                                     static_cast<std::uint32_t>(sizeof(base)));
+                    }
+                    SDL_DrawGPUIndexedPrimitivesIndirect(
+                        pass, cull_outputs_.buffer,
+                        static_cast<std::uint32_t>((std::size_t{run.arg_offset} + l) *
+                                                   kCullArgsWords * sizeof(std::uint32_t)),
+                        1);
+                }
+            }
+        }
+    }
+
+    void add_mesh_inputs(FrameBindings& fb, SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                         const std::shared_ptr<MeshGraphState>& st, HzbHistory* hzb,
+                         std::vector<ShadowRunRange> shadow_ranges,
+                         std::vector<std::vector<std::size_t>> direct_shadow_draws) {
+        if (!cluster_jobs_.empty()) {
+            std::vector<GraphResource> reads{fb.import("cluster_geometry", nullptr)};
+            if (hzb != nullptr && cluster_cull_pipeline_ != nullptr) {
+                fb.hzb_current = fb.import("hzb_current", nullptr);
+                if (hzb->primed) {
+                    reads.push_back(fb.import("hzb_previous", nullptr));
+                }
+            }
+            fb.cluster_args = fb.import("cluster_args", nullptr);
+            fb.mesh_inputs.push_back(fb.cluster_args);
+            fb.graph.add_pass({.name = "cluster_cull",
+                               .kind = cluster_cull_pipeline_ != nullptr ? GraphPassKind::Compute
+                                                                         : GraphPassKind::Copy,
+                               .reads = std::move(reads),
+                               .writes = {fb.cluster_args, fb.import("cluster_feedback", nullptr)}},
+                              [this, &fb, commands, hzb](const GraphContext&) {
+                                  fb.status = run_cluster_cull(commands, hzb);
+                              });
+        }
+        if (active_mesh_passes_.cull_ready) {
+            fb.mesh_inputs.push_back(fb.import("mesh_draws", nullptr));
+        }
+        if (st->plan != nullptr && !st->plan->passes.empty()) {
+            std::vector<GraphResource> atlases;
+            if (st->plan->directional_size != 0) {
+                atlases.push_back(fb.import("directional_shadows", shadow_atlases_[0].texture));
+            }
+            if (st->plan->positional_size != 0) {
+                atlases.push_back(fb.import("positional_shadows", shadow_atlases_[1].texture));
+            }
+            fb.graph.add_pass({.name = "shadows",
+                               .kind = GraphPassKind::Render,
+                               .reads = fb.mesh_inputs,
+                               .writes = atlases},
+                              [this, commands, st, ranges = std::move(shadow_ranges),
+                               direct = std::move(direct_shadow_draws)](const GraphContext&) {
+                                  draw_shadows(commands, *st->plan, ranges, direct, st->order,
+                                               st->all_runs, st->surfaces, st->list_at,
+                                               active_mesh_passes_.cull_ready);
+                              });
+            fb.mesh_inputs.insert(fb.mesh_inputs.end(), atlases.begin(), atlases.end());
+        }
+        if (radiance_used(scene) || radiance_draws_) {
+            const auto filtered = fb.import("radiance", radiance_.filtered);
+            if (radiance_draws_) {
+                const auto raw = fb.import("radiance_raw", radiance_.raw);
+                const auto source =
+                    fb.import("radiance_source", binding(radiance_texture(scene), true).texture);
+                fb.graph.add_pass({.name = "radiance",
+                                   .kind = GraphPassKind::Render,
+                                   .reads = {source, raw, filtered},
+                                   .writes = {raw, filtered}},
+                                  [this, commands, &scene](const GraphContext&) {
+                                      draw_radiance(commands, scene);
+                                  });
+            }
+            fb.mesh_inputs.push_back(filtered);
+        }
+        if (st->fog != nullptr) {
+            const auto history = fb.import("fog_history", nullptr);
+            auto reads = fb.mesh_inputs;
+            reads.push_back(history);
+            fb.graph.add_pass({.name = "volumetric_fog",
+                               .kind = GraphPassKind::Compute,
+                               .reads = std::move(reads),
+                               .writes = {history}},
+                              [this, commands, &scene, st](const GraphContext&) {
+                                  draw_volumetric_fog(commands, scene, *st->lights, *st->plan,
+                                                      *st->fog);
+                              });
+            fb.mesh_inputs.push_back(history);
+        }
+    }
+
+    void add_hzb_retest(FrameBindings& fb, SDL_GPUCommandBuffer* commands, HzbHistory& history,
+                        GraphResource depth, const Mat4& projection) {
+        fb.graph.add_pass({.name = "hzb_retest",
+                           .kind = GraphPassKind::Compute,
+                           .reads = {depth, fb.cluster_args},
+                           .writes = {fb.hzb_current, fb.cluster_args}},
+                          [this, &fb, commands, &history, depth, projection](const GraphContext&) {
+                              run_cluster_cull_pass2(commands, history, fb.tex(depth), projection);
+                          });
+    }
+
+    void add_hzb_commit(FrameBindings& fb, SDL_GPUCommandBuffer* commands, HzbHistory& history,
+                        GraphResource depth, const Mat4& projection, bool cycle) {
+        fb.graph.add_pass(
+            {.name = "hzb_commit",
+             .kind = GraphPassKind::Compute,
+             .reads = {depth},
+             .writes = {fb.hzb_current}},
+            [this, &fb, commands, &history, depth, projection, cycle](const GraphContext&) {
+                commit_hzb(commands, history, fb.tex(depth), projection,
+                           frame_.scene->hzb_origin_revision, cycle);
+            });
+    }
+
+    Result<void>
+    build_mesh_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                      const ShadowPlan* plan, detail::GraphResource scene_world_res,
+                      detail::GraphResource upscale_world_res, detail::GraphResource depth_res,
+                      detail::GraphResource screen_res, detail::GraphResource& out_motion_res) {
         TaaHistory* taa =
             plan != nullptr && uses_taa(scene) ? find_taa_history(frame_.target) : nullptr;
         Fsr2Frames* fsr2 = uses_fsr2(scene) ? find_fsr2_frames(frame_.target) : nullptr;
@@ -7935,9 +8250,9 @@ private:
         std::array<float, 2> jitter{};
         MeshCameraUniforms camera = mesh_camera_uniforms(scene);
         if (taa != nullptr) {
-            camera =
-                taa_camera_uniforms(scene, taa_jitter(taa->frames, scene_width_, scene_height_),
-                                    taa->primed ? taa->view_projection : view_projection);
+            jitter = taa_jitter(taa->frames, scene_width_, scene_height_);
+            camera = taa_camera_uniforms(scene, jitter,
+                                         taa->primed ? taa->view_projection : view_projection);
         } else if (fsr2 != nullptr) {
             const std::uint32_t phases = fsr2_phase_count(scene_width_, frame_width_);
             fsr2->clock.advance(phases);
@@ -8284,26 +8599,17 @@ private:
                     }
                 }
             }
-            if (auto culled = run_cluster_cull(commands, hzb); !culled) {
-                return culled;
-            }
             const auto total_cull_draws =
                 static_cast<std::uint32_t>(mesh_draws_.size() + override_instances.size());
             const auto list_at = cull_list_at(total_cull_draws, pass_count, total_args);
             active_mesh_passes_.list_at = list_at;
             active_mesh_passes_.runs = all_runs;
             active_mesh_passes_.cull_ready = cull_ready;
-            draw_shadows(commands, *plan, shadow_ranges, direct_shadow_draws, order, all_runs,
-                         surfaces, list_at, cull_ready);
         }
-        if (radiance_draws_) {
-            draw_radiance(commands, scene);
-        }
-        const bool any_pass2_ran =
-            hzb != nullptr && std::ranges::any_of(cluster_jobs_, [](const ClusterCullJob& job) {
-                return job.hzb_pass2_ran;
-            });
-        const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
+        prepare_cluster_pipeline();
+        const bool any_pass2_ran = hzb != nullptr && cluster_cull_pipeline_ != nullptr &&
+                                   hzb->primed && hzb->buffers.at(hzb->last) != nullptr;
+        const auto lights = std::make_shared<MeshSceneUniforms>(mesh_scene_uniforms(scene));
         if (clustered) {
             set_cluster_uniforms(*lights, clusters_, &decal_atlas_.atlas(), scene.decals.filter);
         }
@@ -8338,34 +8644,13 @@ private:
                              : nullptr;
         if (fog != nullptr) {
             set_volumetric_fog(*lights, scene, fog->size);
-            draw_volumetric_fog(commands, scene, *lights, *plan, *fog);
         }
         using detail::GraphPassKind;
         using detail::GraphResource;
-        constexpr GraphResource kNoResource = std::numeric_limits<GraphResource>::max();
-        enum class Draws : std::uint8_t { Prepass, All, Opaque, Blended, Subsurface, MeshBlend };
-        struct MeshGraphState {
-            MeshCameraUniforms camera;
-            std::unique_ptr<MeshSceneUniforms> lights;
-            const ShadowPlan* plan = nullptr;
-            bool clustered = false;
-            std::vector<std::size_t> order;
-            std::vector<CullRun> all_runs;
-            std::vector<MeshSurfaceUniforms> surfaces;
-            std::uint32_t camera_run_count = 0;
-            std::array<SDL_GPUTextureSamplerBinding, kMeshTextures + 5> samplers{};
-            std::uint32_t list_at = 0;
-            FogFrames* fog = nullptr;
-            std::shared_ptr<MeshBlendTable> blend_table;
-            std::array<float, 2> jitter{};
-            Mat4 view_projection;
-            bool hzb_committed = false;
-            bool motion = false;
-        };
         auto st = std::make_shared<MeshGraphState>();
         st->camera = camera;
         st->motion = motion;
-        st->lights = std::make_unique<MeshSceneUniforms>(*lights);
+        st->lights = lights;
         st->plan = plan;
         st->clustered = clustered;
         st->order = std::move(order);
@@ -8378,121 +8663,11 @@ private:
         st->blend_table = std::make_shared<MeshBlendTable>(std::move(blend_table));
         st->jitter = jitter;
         st->view_projection = view_projection;
+        add_mesh_inputs(*fb, commands, scene, st, hzb, std::move(shadow_ranges),
+                        std::move(direct_shadow_draws));
         const auto draw_batches = [this, commands, &scene, st](SDL_GPURenderPass* pass,
                                                                Draws draws) {
-            const bool prepass = draws == Draws::Prepass;
-            const bool slots = draws == Draws::MeshBlend;
-            SDL_PushGPUVertexUniformData(commands, 0, &st->camera,
-                                         static_cast<std::uint32_t>(sizeof(st->camera)));
-            SDL_PushGPUFragmentUniformData(commands, 1, st->lights.get(),
-                                           static_cast<std::uint32_t>(sizeof(MeshSceneUniforms)));
-            SDL_PushGPUFragmentUniformData(commands, 2, st->plan->uniforms.get(),
-                                           static_cast<std::uint32_t>(sizeof(MeshShadowUniforms)));
-            const std::size_t bound_samplers =
-                st->clustered && !prepass && !slots ? kMeshTextures + 5 : kMeshTextures + 3;
-            SDL_GPUGraphicsPipeline* bound = nullptr;
-            for (std::size_t r = 0; r < st->camera_run_count; ++r) {
-                const std::size_t i = st->order[st->all_runs[r].first];
-                const MeshDraw& draw = mesh_draws_[i];
-                const MeshBatch& batch = mesh_batches_[i];
-                SDL_GPUGraphicsPipeline* pipeline = batch.pipeline;
-                if (prepass) {
-                    pipeline = batch.normal_pipeline;
-                } else if (draws == Draws::Subsurface) {
-                    pipeline = batch.subsurface_pipeline;
-                } else if (slots) {
-                    pipeline = batch.blend_slot != 0 ? batch.blend_pipeline : nullptr;
-                }
-                const bool blended = draw.material.transparency == Transparency::Alpha;
-                const bool clustered_draw = batch.cluster_job != kNoClusterJob;
-                if (draw.shadows == ShadowCasting::ShadowsOnly || pipeline == nullptr ||
-                    (clustered_draw && !cluster_cull_ready_) ||
-                    (draws == Draws::Opaque && blended) || (draws == Draws::Blended && !blended)) {
-                    continue;
-                }
-                if (pipeline != bound) {
-                    SDL_BindGPUGraphicsPipeline(pass, pipeline);
-                    bound = pipeline;
-                }
-                const CullRun& run = st->all_runs[r];
-                const bool use_game_vertex =
-                    game_vertex(draw.material) && draws != Draws::Subsurface && !slots;
-                if (use_game_vertex) {
-                    const MeshInstanceUniforms instance =
-                        mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
-                    SDL_PushGPUVertexUniformData(commands, 1, &instance,
-                                                 static_cast<std::uint32_t>(sizeof(instance)));
-                } else {
-                    const std::array instances{scene_instances_.buffer, cull_outputs_.buffer};
-                    SDL_BindGPUVertexStorageBuffers(pass, 0, instances.data(),
-                                                    static_cast<std::uint32_t>(instances.size()));
-                }
-                if (slots) {
-                    MeshSurfaceUniforms surface = st->surfaces[i];
-                    if (draw.material.shader != ShaderId::None) {
-                        surface.options[0] &= ~(kMeshAlphaScissor | kMeshAlphaHash);
-                        surface.options[3] = 0;
-                    }
-                    SDL_PushGPUFragmentUniformData(commands, 0, &surface,
-                                                   static_cast<std::uint32_t>(sizeof(surface)));
-                    const MeshBlendIdUniforms slot{.slot = {batch.blend_slot, 0, 0, 0}};
-                    SDL_PushGPUFragmentUniformData(commands, 3, &slot,
-                                                   static_cast<std::uint32_t>(sizeof(slot)));
-                } else {
-                    SDL_PushGPUFragmentUniformData(
-                        commands, 0, &st->surfaces[i],
-                        static_cast<std::uint32_t>(sizeof(st->surfaces[i])));
-                }
-                if (draw.material.shader != ShaderId::None && !slots) {
-                    const SpatialUniforms game =
-                        spatial_uniforms(scene, draw.transform, draw.material, scene_width_,
-                                         scene_height_, draw.previous);
-                    SDL_PushGPUFragmentUniformData(commands, 3, &game,
-                                                   static_cast<std::uint32_t>(sizeof(game)));
-                    if (game_vertex(draw.material)) {
-                        SDL_PushGPUVertexUniformData(commands, 2, &game,
-                                                     static_cast<std::uint32_t>(sizeof(game)));
-                        SDL_BindGPUVertexSamplers(pass, 0, batch.samplers.data(),
-                                                  kSpatialShaderTextures);
-                    }
-                }
-                const std::array vertices{
-                    SDL_GPUBufferBinding{.buffer = batch.vertices, .offset = 0},
-                    SDL_GPUBufferBinding{.buffer = batch.previous_vertices, .offset = 0}};
-                SDL_BindGPUVertexBuffers(pass, 0, vertices.data(), prepass && st->motion ? 2 : 1);
-                const SDL_GPUBufferBinding indices{
-                    .buffer = clustered_draw ? cluster_indices_.buffer : batch.indices,
-                    .offset = 0};
-                SDL_BindGPUIndexBuffer(pass, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-                std::copy(batch.samplers.begin(), batch.samplers.end(), st->samplers.begin());
-                SDL_BindGPUFragmentSamplers(pass, 0, st->samplers.data(),
-                                            static_cast<std::uint32_t>(bound_samplers));
-                if (clustered_draw) {
-                    if (!use_game_vertex) {
-                        const InstanceBaseUniforms base{
-                            .base = {st->list_at + run.list_offset, 0, 0, 0}};
-                        SDL_PushGPUVertexUniformData(commands, 1, &base,
-                                                     static_cast<std::uint32_t>(sizeof(base)));
-                    }
-                    const ClusterCullJob& job = cluster_jobs_[batch.cluster_job];
-                    SDL_DrawGPUIndexedPrimitivesIndirect(pass, cluster_args_.buffer,
-                                                         job.vis_args_byte_offset, 1);
-                } else {
-                    for (std::uint32_t l = 0; l < run.lod_count; ++l) {
-                        if (!use_game_vertex) {
-                            const InstanceBaseUniforms base{
-                                .base = {st->list_at + run.list_offset + (l * run.count), 0, 0, 0}};
-                            SDL_PushGPUVertexUniformData(commands, 1, &base,
-                                                         static_cast<std::uint32_t>(sizeof(base)));
-                        }
-                        SDL_DrawGPUIndexedPrimitivesIndirect(
-                            pass, cull_outputs_.buffer,
-                            static_cast<std::uint32_t>((std::size_t{run.arg_offset} + l) *
-                                                       kCullArgsWords * sizeof(std::uint32_t)),
-                            1);
-                    }
-                }
-            }
+            encode_mesh_batches(commands, scene, *st, pass, draws);
         };
         const bool effect_normals = plan != nullptr && effects_need_normals(scene);
         const bool has_prepass = ssao || ssr || motion || traced || sdfgi || effect_normals;
@@ -8502,11 +8677,9 @@ private:
         GraphResource motion_res = kNoResource;
         GraphResource fsr_velocity_res = kNoResource;
         if (fsr2 != nullptr) {
-            fsr_velocity_res =
-                fb->transient("fsr_velocity",
-                              color_shape(kVelocityFormat, render_size,
-                                          SDL_GPUTextureFormatTexelBlockSize(kVelocityFormat)),
-                              &active_targets_.fsr_velocity);
+            fsr_velocity_res = fb->transient(
+                "fsr_velocity", color_shape(kVelocityFormat, render_size,
+                                            SDL_GPUTextureFormatTexelBlockSize(kVelocityFormat)));
         }
         if (has_prepass) {
             prepass_normals_res =
@@ -8532,68 +8705,75 @@ private:
                 }
             }
             const bool is_fsr2_motion = motion && taa == nullptr && fsr2 != nullptr;
-            fb->graph.add_pass(
-                {.name = "prepass",
-                 .kind = GraphPassKind::Render,
-                 .reads = {},
-                 .writes = std::move(prepass_writes)},
-                [this, fb, commands, &scene, st, draw_batches, prepass_normals_res,
-                 prepass_depth_res, motion_res, motion, is_fsr2_motion, hzb, any_pass2_ran,
-                 generation, previous](const detail::GraphContext&) {
-                    std::array<SDL_GPUColorTargetInfo, 2> targets{};
-                    SDL_GPUColorTargetInfo& normals = targets[0];
-                    normals.texture = fb->tex(prepass_normals_res);
-                    normals.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
-                    normals.load_op = SDL_GPU_LOADOP_CLEAR;
-                    normals.store_op = SDL_GPU_STOREOP_STORE;
-                    if (motion) {
-                        targets[1] = normals;
-                        targets[1].texture = fb->tex(motion_res);
-                        if (is_fsr2_motion) {
-                            targets[1].clear_color = {kInvalidMotion, kInvalidMotion, 0.0F, 0.0F};
-                        }
-                        if (uses_motion_blur(scene)) {
-                            blur_motion_ = targets[1].texture;
-                        }
+            const auto draw_prepass = [fb, commands, draw_batches, prepass_normals_res,
+                                       prepass_depth_res, motion_res, motion,
+                                       is_fsr2_motion](const GraphContext&) {
+                std::array<SDL_GPUColorTargetInfo, 2> targets{};
+                SDL_GPUColorTargetInfo& normals = targets[0];
+                normals.texture = fb->tex(prepass_normals_res);
+                normals.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
+                normals.load_op = SDL_GPU_LOADOP_CLEAR;
+                normals.store_op = SDL_GPU_STOREOP_STORE;
+                if (motion) {
+                    targets[1] = normals;
+                    targets[1].texture = fb->tex(motion_res);
+                    if (is_fsr2_motion) {
+                        targets[1].clear_color = {kInvalidMotion, kInvalidMotion, 0.0F, 0.0F};
                     }
-                    SDL_GPUTexture* pd = fb->tex(prepass_depth_res);
-                    const SDL_GPUDepthStencilTargetInfo prepass_depth = shadow_target(pd);
-                    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(
-                        commands, targets.data(), motion ? 2 : 1, &prepass_depth);
-                    draw_batches(pass, Draws::Prepass);
-                    SDL_EndGPURenderPass(pass);
-                    if (hzb != nullptr && cluster_cull_pipeline_ != nullptr && !st->hzb_committed) {
-                        if (any_pass2_ran) {
-                            run_cluster_cull_pass2(commands, *hzb, pd, st->camera.view_projection);
-                            const SDL_GPUDepthStencilTargetInfo replay_depth = shadow_target(pd);
-                            SDL_GPURenderPass* replay = SDL_BeginGPURenderPass(
-                                commands, targets.data(), motion ? 2 : 1, &replay_depth);
-                            draw_batches(replay, Draws::Prepass);
-                            SDL_EndGPURenderPass(replay);
-                        }
-                        commit_hzb(commands, *hzb, pd, st->camera.view_projection,
-                                   scene.hzb_origin_revision, !any_pass2_ran);
-                        st->hzb_committed = true;
-                    }
-                    if (generation != nullptr) {
+                }
+                SDL_GPUTexture* pd = fb->tex(prepass_depth_res);
+                SDL_GPUDepthStencilTargetInfo prepass_depth = shadow_target(pd);
+                prepass_depth.cycle = fb->cycle_depth(pd);
+                SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, targets.data(),
+                                                                 motion ? 2 : 1, &prepass_depth);
+                draw_batches(pass, Draws::Prepass);
+                SDL_EndGPURenderPass(pass);
+            };
+            fb->graph.add_pass({.name = "prepass",
+                                .kind = GraphPassKind::Render,
+                                .reads = fb->mesh_inputs,
+                                .writes = prepass_writes},
+                               draw_prepass);
+            if (fb->hzb_current != kNoResource) {
+                if (any_pass2_ran) {
+                    add_hzb_retest(*fb, commands, *hzb, prepass_depth_res,
+                                   st->camera.view_projection);
+                    fb->graph.add_pass({.name = "prepass_replay",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = fb->mesh_inputs,
+                                        .writes = std::move(prepass_writes)},
+                                       draw_prepass);
+                }
+                add_hzb_commit(*fb, commands, *hzb, prepass_depth_res, st->camera.view_projection,
+                               !any_pass2_ran);
+            }
+            if (generation != nullptr) {
+                const auto generated = fb->import("generation_history", nullptr);
+                fb->graph.add_pass(
+                    {.name = "generation_prepare",
+                     .kind = GraphPassKind::Compute,
+                     .reads = {prepass_depth_res, motion_res, generated},
+                     .writes = {generated}},
+                    [this, fb, commands, generation, &scene, st, previous, prepass_depth_res,
+                     motion_res](const GraphContext&) {
                         generation->camera = frame_generation_camera(scene.projection);
                         run_generation(commands, *generation,
                                        frame_generation_prepare_plan(
                                            generation->layout,
                                            reprojection(st->view_projection, previous),
                                            generation->camera, false),
-                                       pd, targets[1].texture);
+                                       fb->tex(prepass_depth_res), fb->tex(motion_res));
                         generation->prepared_now = true;
                         if (!scene.frame_generator.empty()) {
                             if (auto kept =
-                                    keep_for_generator(commands, *generation, targets[1].texture);
+                                    keep_for_generator(commands, *generation, fb->tex(motion_res));
                                 !kept) {
                                 log::error("keeping a frame for the frame generator failed",
                                            {{"error", kept.error().message}});
                             }
                         }
-                    }
-                });
+                    });
+            }
             const std::optional<RayOcclusion> occlusion =
                 traced ? ray_occlusion(scene) : std::nullopt;
             if (ssao && !occlusion) {
@@ -8656,7 +8836,7 @@ private:
                                                  {kInvalidMotion, kInvalidMotion, 0.0F, 0.0F});
                                });
         }
-        active_mesh_passes_.lights = std::make_unique<MeshSceneUniforms>(*st->lights);
+        active_mesh_passes_.lights = st->lights;
         active_mesh_passes_.samplers = st->samplers;
         active_mesh_passes_.fog = st->fog;
         const bool subsurface =
@@ -8678,14 +8858,12 @@ private:
                                                   static_cast<std::uint32_t>(storage.size()));
             }
         };
-        const auto draw_sky_pass = [this, commands, &scene, st, taa](SDL_GPURenderPass* to) {
+        const auto draw_sky_pass = [this, commands, &scene, st](SDL_GPURenderPass* to) {
             if (!sky_draws(scene)) {
                 return;
             }
             const SDL_GPUTextureFormat format = world_format(scene, frame_format_);
-            const SkyUniforms sky = sky_uniforms(
-                scene, scene_width_, scene_height_,
-                taa != nullptr ? taa_jitter(taa->frames, scene_width_, scene_height_) : st->jitter);
+            const SkyUniforms sky = sky_uniforms(scene, scene_width_, scene_height_, st->jitter);
             SDL_PushGPUFragmentUniformData(commands, 0, &sky,
                                            static_cast<std::uint32_t>(sizeof(sky)));
             const SDL_GPUTextureSamplerBinding texture = binding(sky_texture(scene.sky), true);
@@ -8706,8 +8884,8 @@ private:
                     (uses_dof(scene.post) || fsr2 != nullptr || uses_motion_blur(scene))
                 ? SDL_GPU_STOREOP_STORE
                 : SDL_GPU_STOREOP_DONT_CARE;
-        const auto make_depth_info = [](SDL_GPUTexture* tex, SDL_GPULoadOp load,
-                                        SDL_GPUStoreOp store, bool cycle) {
+        const auto make_depth_info = [fb](SDL_GPUTexture* tex, SDL_GPULoadOp load,
+                                          SDL_GPUStoreOp store, bool cycle) {
             SDL_GPUDepthStencilTargetInfo d{};
             d.texture = tex;
             d.clear_depth = 0.0F;
@@ -8715,13 +8893,12 @@ private:
             d.store_op = store;
             d.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
             d.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-            d.cycle = cycle;
+            d.cycle = cycle && fb->cycle_depth(tex);
             return d;
         };
         const auto add_color_passes = [&](bool with_effects, bool is_ssr_prime) {
             const bool effect = with_effects && effects;
-            const bool need_hzb_split = !has_prepass && hzb != nullptr &&
-                                        cluster_cull_pipeline_ != nullptr && !st->hzb_committed;
+            const bool need_hzb_split = !has_prepass && fb->hzb_current != kNoResource;
             const bool forward_sky =
                 (scene.method == RenderMethod::ForwardPlus || effect) && sky_draws(scene);
             const SDL_GPUStoreOp depth_store = (subsurface || effect || blending || need_hzb_split)
@@ -8729,7 +8906,7 @@ private:
                                                    : base_depth_store;
             const bool uses_screen = ssao || ssr || traced || sdfgi;
             auto color_reads = [&](bool load_world, bool load_depth) {
-                std::vector<GraphResource> reads;
+                auto reads = fb->mesh_inputs;
                 if (uses_screen) {
                     reads.push_back(screen_res);
                 }
@@ -8842,6 +9019,30 @@ private:
                     });
                 return;
             }
+            if (need_hzb_split && any_pass2_ran) {
+                fb->graph.add_pass(
+                    {.name = "hzb_opaque",
+                     .kind = GraphPassKind::Render,
+                     .reads = color_reads(false, false),
+                     .writes = {scene_world_res, depth_res}},
+                    [this, fb, commands, &scene, scene_world_res, depth_res, make_depth_info,
+                     bind_storage, draw_batches](const detail::GraphContext&) {
+                        SDL_GPUColorTargetInfo color{};
+                        color.texture = fb->tex(scene_world_res);
+                        color.clear_color = world_clear(scene);
+                        color.load_op = SDL_GPU_LOADOP_CLEAR;
+                        color.store_op = SDL_GPU_STOREOP_DONT_CARE;
+                        color.cycle = true;
+                        const SDL_GPUDepthStencilTargetInfo depth = make_depth_info(
+                            fb->tex(depth_res), SDL_GPU_LOADOP_CLEAR, SDL_GPU_STOREOP_STORE, true);
+                        SDL_GPURenderPass* pass =
+                            SDL_BeginGPURenderPass(commands, &color, 1, &depth);
+                        bind_storage(pass);
+                        draw_batches(pass, Draws::Opaque);
+                        SDL_EndGPURenderPass(pass);
+                    });
+                add_hzb_retest(*fb, commands, *hzb, depth_res, st->camera.view_projection);
+            }
             const bool pre_opaque_fx = effect && has_effect_step(scene, EffectCallback::PreOpaque);
             if (pre_opaque_fx) {
                 fb->graph.add_pass({.name = "color_clear",
@@ -8880,8 +9081,8 @@ private:
                  .reads = color_reads(pre_opaque_fx, pre_opaque_fx),
                  .writes = {scene_world_res, depth_res}},
                 [this, fb, commands, &scene, st, scene_world_res, depth_res, pre_opaque_fx,
-                 forward_sky, need_hzb_split, any_pass2_ran, hzb, bind_storage, draw_sky_pass,
-                 draw_batches, make_depth_info, is_ssr_prime, ssr](const detail::GraphContext&) {
+                 forward_sky, bind_storage, draw_sky_pass, draw_batches, make_depth_info,
+                 is_ssr_prime, ssr](const detail::GraphContext&) {
                     if (!pre_opaque_fx) {
                         if (is_ssr_prime) {
                             st->lights->ssao[3] = 0.0F;
@@ -8900,17 +9101,6 @@ private:
                     const SDL_GPUDepthStencilTargetInfo depth = make_depth_info(
                         depth_tex, pre_opaque_fx ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR,
                         SDL_GPU_STOREOP_STORE, !pre_opaque_fx);
-                    if (!pre_opaque_fx && need_hzb_split && any_pass2_ran) {
-                        SDL_GPUColorTargetInfo pass1_color = color;
-                        pass1_color.cycle = true;
-                        SDL_GPURenderPass* pass1 =
-                            SDL_BeginGPURenderPass(commands, &pass1_color, 1, &depth);
-                        bind_storage(pass1);
-                        draw_batches(pass1, Draws::Opaque);
-                        SDL_EndGPURenderPass(pass1);
-                        run_cluster_cull_pass2(commands, *hzb, depth_tex,
-                                               st->camera.view_projection);
-                    }
                     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &color, 1, &depth);
                     if (!pre_opaque_fx && !forward_sky) {
                         draw_sky_pass(pass);
@@ -8918,12 +9108,11 @@ private:
                     bind_storage(pass);
                     draw_batches(pass, Draws::Opaque);
                     SDL_EndGPURenderPass(pass);
-                    if (need_hzb_split && !st->hzb_committed) {
-                        commit_hzb(commands, *hzb, depth_tex, st->camera.view_projection,
-                                   scene.hzb_origin_revision, !any_pass2_ran);
-                        st->hzb_committed = true;
-                    }
                 });
+            if (need_hzb_split) {
+                add_hzb_commit(*fb, commands, *hzb, depth_res, st->camera.view_projection,
+                               !any_pass2_ran);
+            }
             if (subsurface) {
                 add_subsurface_passes(
                     fb, commands, scene, scene_world_res, depth_res,
@@ -9414,7 +9603,7 @@ private:
     }
 
     Result<void> prepare_forward(SDL_GPUTextureFormat format, std::uint32_t width,
-                                 std::uint32_t height, bool auto_exposure) {
+                                 std::uint32_t height, bool auto_exposure, TextureId target) {
         if (forward_shaders_[0] == nullptr) {
             const std::string vertex_msl = joined(shaders::kForwardPostVertexMsl);
             const std::string fragment_msl = joined(shaders::kForwardPostFragmentMsl);
@@ -9442,38 +9631,49 @@ private:
                 return pipeline.error();
             }
         }
-        if (forward_targets_.width != width || forward_targets_.height != height) {
-            forward_targets_.measured = false;
-            forward_targets_.width = width;
-            forward_targets_.height = height;
+        if (!auto_exposure) {
+            return {};
         }
-        if (auto_exposure && forward_targets_.brightness[0] == nullptr) {
-            for (SDL_GPUTexture*& slot : forward_targets_.brightness) {
+        auto& exposure = exposure_histories_[target];
+        if (retired_exposure_.measured) {
+            std::swap(exposure, retired_exposure_);
+            if (target == TextureId::None) {
+                exposure.measured = false;
+            }
+        }
+        if (exposure.width != width || exposure.height != height) {
+            exposure.measured = false;
+            exposure.width = width;
+            exposure.height = height;
+        }
+        if (exposure.brightness[0] == nullptr) {
+            for (SDL_GPUTexture*& slot : exposure.brightness) {
                 auto brightness =
                     pass_texture(1, 1, kLuminanceFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 1,
                                  "the clustered renderer's exposure history");
                 if (!brightness) {
-                    release_forward_targets();
+                    forget_exposure(target);
                     return brightness.error();
                 }
                 slot = brightness.value();
             }
-            forward_targets_.brightness_last = 0;
-            forward_targets_.measured = false;
+            exposure.brightness_last = 0;
+            exposure.measured = false;
         }
         return {};
     }
 
-    void release_forward_targets() {
-        for (SDL_GPUTexture*& texture : forward_targets_.brightness) {
+    void forget_exposure(TextureId target) {
+        auto found = exposure_histories_.find(target);
+        if (found == exposure_histories_.end()) {
+            return;
+        }
+        for (SDL_GPUTexture* texture : found->second.brightness) {
             if (texture != nullptr) {
-                pending_release_.push_back(std::exchange(texture, nullptr));
+                pending_release_.push_back(texture);
             }
         }
-        forward_targets_.brightness_last = 0;
-        forward_targets_.measured = false;
-        forward_targets_.width = 0;
-        forward_targets_.height = 0;
+        exposure_histories_.erase(found);
     }
 
     Result<SDL_GPUTexture*> pass_texture(std::uint32_t width, std::uint32_t height,
@@ -9889,13 +10089,6 @@ private:
         return denoiser_states_.emplace_back(target, DenoiserState{}).second;
     }
 
-    Result<void> prepare_prepass(std::uint32_t /*width*/, std::uint32_t /*height*/) {
-        ensure_depth_format();
-        return {};
-    }
-
-    void release_prepass() {}
-
     Result<void> prepare_ssao(std::uint32_t width, std::uint32_t height,
                               const SsaoSettings& settings) {
         if (ssao_shaders_[0] == nullptr) {
@@ -9968,8 +10161,8 @@ private:
         SDL_EndGPUCopyPass(copy);
     }
 
-    void add_ssao_passes(const std::shared_ptr<FrameBindings>& fb, SDL_GPUCommandBuffer* commands,
-                         const Scene3D& scene, detail::GraphResource prepass_depth_res,
+    void add_ssao_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                         detail::GraphResource prepass_depth_res,
                          detail::GraphResource prepass_normals_res,
                          detail::GraphResource screen_res) {
         using detail::GraphPassKind;
@@ -10215,7 +10408,6 @@ private:
             !pipeline) {
             return pipeline.error();
         }
-        ensure_depth_format();
         return {};
     }
 
@@ -10584,9 +10776,9 @@ private:
         effects_frame_ = std::move(fx);
     }
 
-    void add_effect_passes(const std::shared_ptr<FrameBindings>& fb, SDL_GPUCommandBuffer* commands,
-                           const Scene3D& scene, EffectCallback point,
-                           detail::GraphResource screen_res, detail::GraphResource depth_res,
+    void add_effect_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                           EffectCallback point, detail::GraphResource screen_res,
+                           detail::GraphResource depth_res,
                            detail::GraphResource prepass_normals_res, bool has_prepass_normals) {
         using detail::GraphPassKind;
         using detail::GraphResource;
@@ -10613,7 +10805,6 @@ private:
                     .format = world_format(scene, frame_format_)};
         }();
         const bool has_depth = detail::effect_point_has_depth(point);
-        constexpr GraphResource kNoResource = std::numeric_limits<GraphResource>::max();
         for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
             if (step.callback != point) {
                 continue;
@@ -10625,6 +10816,7 @@ private:
                 pass.name = "mesh_pass_" + std::to_string(idx);
                 pass.kind = GraphPassKind::Render;
                 pass.side_effects = mesh_pass.depth_write;
+                pass.reads = fb->mesh_inputs;
                 if (has_depth && (mesh_pass.depth_test || mesh_pass.depth_write) &&
                     depth_res != kNoResource) {
                     pass.reads.push_back(depth_res);
@@ -10641,7 +10833,7 @@ private:
                     const auto tex_idx = static_cast<std::size_t>(mesh_pass.output);
                     const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
                     const GraphResource res = fx.texture_resources.at(tex_idx);
-                    if (!desc.history && !mesh_pass.clear_output && fx.planned_written[tex_idx]) {
+                    if (!mesh_pass.clear_output && (desc.history || fx.planned_written[tex_idx])) {
                         pass.reads.push_back(res);
                     }
                     pass.writes.push_back(res);
@@ -10678,9 +10870,10 @@ private:
             if (has_depth && depth_res != kNoResource) {
                 pass.reads.push_back(depth_res);
             }
-            const bool active_normals =
-                has_depth && has_prepass_normals && prepass_normals_res != kNoResource;
-            if (active_normals && effect.normal_roughness) {
+            const bool active_normals = has_depth && has_prepass_normals &&
+                                        effect.normal_roughness &&
+                                        prepass_normals_res != kNoResource;
+            if (active_normals) {
                 pass.reads.push_back(prepass_normals_res);
             }
             if (writes_screen) {
@@ -11158,18 +11351,28 @@ private:
                 : screen.texture;
         SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         SDL_GPUSampler* linear = sampler_for({.filter = Filter::Linear, .repeat = false});
-        const CompositorUniforms uniforms = compositor_uniforms(
-            scene, effect, screen.width, screen.height,
-            fx.active_normals && effect.normal_roughness, has_depth, target_w, target_h);
+        const CompositorUniforms uniforms =
+            compositor_uniforms(scene, effect, screen.width, screen.height, fx.active_normals,
+                                has_depth, target_w, target_h);
         std::array<SDL_GPUTextureSamplerBinding,
                    cpu_compositor::kFirstParamBinding + kCompositorTextures>
             bindings{};
         bindings.at(cpu_compositor::kScreenBinding) = {.texture = screen_input, .sampler = nearest};
-        bindings.at(cpu_compositor::kDepthBinding) = {.texture = active_targets_.depth,
-                                                      .sampler = nearest};
+        bindings.at(cpu_compositor::kDepthBinding) = {
+            .texture = has_depth ? active_targets_.depth : white_, .sampler = nearest};
         bindings.at(cpu_compositor::kNormalBinding) = {
             .texture = fx.active_normals ? active_targets_.prepass_normals : white_,
             .sampler = nearest};
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (graph_probe != nullptr) {
+            if (bindings.at(cpu_compositor::kDepthBinding).texture != white_) {
+                ++graph_probe->depth_bindings;
+            }
+            if (bindings.at(cpu_compositor::kNormalBinding).texture != white_) {
+                ++graph_probe->normal_bindings;
+            }
+        }
+#endif
         for (std::uint32_t slot = 0; slot < kCompositorTextures; ++slot) {
             const std::int32_t named = effect.named_textures.at(slot);
             if (named >= 0) {
@@ -11313,10 +11516,9 @@ private:
     }
 
     template <typename DrawLight>
-    void add_subsurface_passes(const std::shared_ptr<FrameBindings>& fb,
-                               SDL_GPUCommandBuffer* commands, const Scene3D& scene,
-                               detail::GraphResource world_res, detail::GraphResource depth_res,
-                               const DrawLight& draw_light) {
+    void add_subsurface_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands,
+                               const Scene3D& scene, detail::GraphResource world_res,
+                               detail::GraphResource depth_res, const DrawLight& draw_light) {
         using detail::GraphPassKind;
         using detail::GraphResource;
         const SDL_GPUTextureFormat format = world_format(scene, frame_format_);
@@ -11484,9 +11686,8 @@ private:
     }
 
     template <typename DrawSlots>
-    void add_mesh_blend_passes(const std::shared_ptr<FrameBindings>& fb,
-                               SDL_GPUCommandBuffer* commands, const Scene3D& scene,
-                               const std::shared_ptr<MeshBlendTable>& table,
+    void add_mesh_blend_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands,
+                               const Scene3D& scene, const std::shared_ptr<MeshBlendTable>& table,
                                detail::GraphResource world_res, detail::GraphResource depth_res,
                                const DrawSlots& draw_slots) {
         using detail::GraphPassKind;
@@ -11648,9 +11849,9 @@ private:
         taa_histories_.erase(it);
     }
 
-    void add_taa_passes(const std::shared_ptr<FrameBindings>& fb, SDL_GPUCommandBuffer* commands,
-                        TaaHistory& history, const Mat4& view_projection,
-                        detail::GraphResource world_res, detail::GraphResource prepass_depth_res,
+    void add_taa_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands, TaaHistory& history,
+                        const Mat4& view_projection, detail::GraphResource world_res,
+                        detail::GraphResource prepass_depth_res,
                         detail::GraphResource vel_next_res) {
         using detail::GraphPassKind;
         using detail::GraphResource;
@@ -12805,11 +13006,10 @@ private:
         SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &color, 1, nullptr));
     }
 
-    void add_fsr2_passes(const std::shared_ptr<FrameBindings>& fb, SDL_GPUCommandBuffer* commands,
-                         const Scene3D& scene, Fsr2Frames& frames,
-                         const std::array<float, 2>& jitter, detail::GraphResource color_res,
-                         detail::GraphResource depth_res, detail::GraphResource velocity_res,
-                         detail::GraphResource out_res) {
+    void add_fsr2_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                         Fsr2Frames& frames, const std::array<float, 2>& jitter,
+                         detail::GraphResource color_res, detail::GraphResource depth_res,
+                         detail::GraphResource velocity_res, detail::GraphResource out_res) {
         if (frames.fsr3) {
             add_fsr3_passes(fb, commands, scene, frames, jitter, color_res, depth_res, velocity_res,
                             out_res);
@@ -12844,23 +13044,17 @@ private:
             return color_shape(fmt, sz, SDL_GPUTextureFormatTexelBlockSize(fmt));
         };
         const GraphResource luma_mip =
-            fb->transient("fsr2_luma_mip", shape(kFsr2LumaTargets[0], {mip_w, mip_h}),
-                          &active_targets_.fsr_luma_mip);
+            fb->transient("fsr2_luma_mip", shape(kFsr2LumaTargets[0], {mip_w, mip_h}));
         const GraphResource dilated_depth =
-            fb->transient("fsr2_dilated_depth", shape(kFsr2DilateTargets[0], render_size),
-                          &active_targets_.fsr_dilated_depth);
+            fb->transient("fsr2_dilated_depth", shape(kFsr2DilateTargets[0], render_size));
         const GraphResource lock_luma =
-            fb->transient("fsr2_lock_luma", shape(kFsr2DilateTargets[2], render_size),
-                          &active_targets_.fsr_lock_luma);
+            fb->transient("fsr2_lock_luma", shape(kFsr2DilateTargets[2], render_size));
         const GraphResource prepared =
-            fb->transient("fsr2_prepared", shape(kFsr2DepthClipTargets[0], render_size),
-                          &active_targets_.fsr_prepared);
+            fb->transient("fsr2_prepared", shape(kFsr2DepthClipTargets[0], render_size));
         const GraphResource reactive =
-            fb->transient("fsr2_reactive", shape(kFsr2DepthClipTargets[1], render_size),
-                          &active_targets_.fsr_reactive);
+            fb->transient("fsr2_reactive", shape(kFsr2DepthClipTargets[1], render_size));
         const GraphResource new_locks =
-            fb->transient("fsr2_new_locks", shape(kFsr2LockTargets[0], display_size),
-                          &active_targets_.fsr_new_locks);
+            fb->transient("fsr2_new_locks", shape(kFsr2LockTargets[0], display_size));
         const GraphResource hist_color_last =
             fb->import("fsr2_hist_color_last", frames.color.at(last));
         const GraphResource hist_color_next =
@@ -12896,7 +13090,7 @@ private:
         }
         const auto add_draw = [&](std::string_view name, Fsr2Pass which,
                                   std::vector<GraphResource> reads,
-                                  std::vector<GraphResource> writes,
+                                  const std::vector<GraphResource>& writes,
                                   std::vector<GraphResource> sources, bool with_storage = false) {
             SDL_GPUGraphicsPipeline* pipe = fsr2_pipelines_.at(static_cast<std::size_t>(which));
             fb->graph.add_pass(
@@ -12990,9 +13184,9 @@ private:
         frames.view_projection = view_projection;
     }
 
-    void add_external_upscale_passes(const std::shared_ptr<FrameBindings>& fb,
-                                     SDL_GPUCommandBuffer* commands, const Scene3D& scene,
-                                     Fsr2Frames& frames, const std::array<float, 2>& jitter,
+    void add_external_upscale_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands,
+                                     const Scene3D& scene, Fsr2Frames& frames,
+                                     const std::array<float, 2>& jitter,
                                      detail::GraphResource color_res,
                                      detail::GraphResource depth_res,
                                      detail::GraphResource velocity_res,
@@ -13019,13 +13213,11 @@ private:
             return color_shape(fmt, sz, SDL_GPUTextureFormatTexelBlockSize(fmt), storage);
         };
         const GraphResource dilated_depth =
-            fb->transient("fsr_ext_dilated_depth", shape(kFsr2DilateTargets[0], render_size),
-                          &active_targets_.fsr_dilated_depth);
+            fb->transient("fsr_ext_dilated_depth", shape(kFsr2DilateTargets[0], render_size));
         const GraphResource lock_luma =
-            fb->transient("fsr_ext_lock_luma", shape(kFsr2DilateTargets[2], render_size),
-                          &active_targets_.fsr_lock_luma);
-        const GraphResource scaled_res = fb->transient(
-            "fsr_ext_scaled", shape(kHdrFormat, display_size, true), &active_targets_.fsr_scaled);
+            fb->transient("fsr_ext_lock_luma", shape(kFsr2DilateTargets[2], render_size));
+        const GraphResource scaled_res =
+            fb->transient("fsr_ext_scaled", shape(kHdrFormat, display_size, true));
         const GraphResource hist_motion_next =
             fb->import("fsr_ext_hist_motion_next", frames.dilated_motion.at(next));
         SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
@@ -13111,6 +13303,7 @@ private:
                                                       .reset = reset});
                 }
                 if (!scaled) {
+                    fb->status = scaled.error();
                     log::error("the temporal upscaler failed",
                                {{"upscaler", frames.temporal != nullptr ? frames.added.c_str()
                                                                         : "metalfx_temporal"},
@@ -13143,11 +13336,10 @@ private:
         frames.view_projection = view_projection;
     }
 
-    void add_fsr3_passes(const std::shared_ptr<FrameBindings>& fb, SDL_GPUCommandBuffer* commands,
-                         const Scene3D& scene, Fsr2Frames& frames,
-                         const std::array<float, 2>& jitter, detail::GraphResource color_res,
-                         detail::GraphResource depth_res, detail::GraphResource velocity_res,
-                         detail::GraphResource out_res) {
+    void add_fsr3_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                         Fsr2Frames& frames, const std::array<float, 2>& jitter,
+                         detail::GraphResource color_res, detail::GraphResource depth_res,
+                         detail::GraphResource velocity_res, detail::GraphResource out_res) {
         using detail::GraphPassKind;
         using detail::GraphResource;
         const std::size_t last = frames.last;
@@ -13174,35 +13366,26 @@ private:
             return color_shape(fmt, sz, SDL_GPUTextureFormatTexelBlockSize(fmt));
         };
         const GraphResource dilated_depth =
-            fb->transient("fsr3_dilated_depth", shape(kFsr3PrepareTargets[0], render_size),
-                          &active_targets_.fsr_dilated_depth);
+            fb->transient("fsr3_dilated_depth", shape(kFsr3PrepareTargets[0], render_size));
         const GraphResource dilated_motion =
-            fb->transient("fsr3_dilated_motion", shape(kFsr3PrepareTargets[1], render_size),
-                          &active_targets_.fsr_dilated_motion);
+            fb->transient("fsr3_dilated_motion", shape(kFsr3PrepareTargets[1], render_size));
         const GraphResource farthest_depth =
-            fb->transient("fsr3_farthest_depth", shape(kFsr3PrepareTargets[2], render_size),
-                          &active_targets_.fsr_farthest_depth);
+            fb->transient("fsr3_farthest_depth", shape(kFsr3PrepareTargets[2], render_size));
         const GraphResource farthest_half =
-            fb->transient("fsr3_farthest_half", shape(kFsr3PyramidTargets[0], half_size),
-                          &active_targets_.fsr_farthest_half);
+            fb->transient("fsr3_farthest_half", shape(kFsr3PyramidTargets[0], half_size));
         const GraphResource shading_change =
-            fb->transient("fsr3_shading_change", shape(kFsr3ShadingChangeTargets[0], half_size),
-                          &active_targets_.fsr_shading_change);
+            fb->transient("fsr3_shading_change", shape(kFsr3ShadingChangeTargets[0], half_size));
         const GraphResource masks =
-            fb->transient("fsr3_masks", shape(kFsr3ReactivityTargets[0], render_size),
-                          &active_targets_.fsr_masks);
+            fb->transient("fsr3_masks", shape(kFsr3ReactivityTargets[0], render_size));
         const GraphResource instability =
-            fb->transient("fsr3_instability", shape(kFsr3InstabilityTargets[1], render_size),
-                          &active_targets_.fsr_instability);
+            fb->transient("fsr3_instability", shape(kFsr3InstabilityTargets[1], render_size));
         const GraphResource new_locks =
-            fb->transient("fsr3_new_locks", shape(kFsr3LockTargets[0], display_size),
-                          &active_targets_.fsr_new_locks);
+            fb->transient("fsr3_new_locks", shape(kFsr3LockTargets[0], display_size));
         std::array<GraphResource, kFsr3ShadingLevels> levels{};
         for (std::uint32_t level = 0; level < kFsr3ShadingLevels; ++level) {
             const auto [lw, lh] = fsr3_level_size(scene_width_, scene_height_, level);
             levels.at(level) = fb->transient("fsr3_level_" + std::to_string(level),
-                                             shape(kFsr3ReduceTargets[0], {lw, lh}),
-                                             &active_targets_.fsr_levels.at(level));
+                                             shape(kFsr3ReduceTargets[0], {lw, lh}));
         }
         const GraphResource hist_color_last =
             fb->import("fsr3_hist_color_last", frames.color.at(last));
@@ -13238,13 +13421,13 @@ private:
                 });
         }
         const auto add_draw = [&](std::string_view name, SDL_GPUGraphicsPipeline* pipe,
-                                  const auto& data, std::vector<GraphResource> reads,
-                                  std::vector<GraphResource> writes,
+                                  const auto& data, const std::vector<GraphResource>& reads,
+                                  const std::vector<GraphResource>& writes,
                                   std::vector<GraphResource> sources, bool with_storage = false) {
             fb->graph.add_pass(
                 {.name = std::string(name),
                  .kind = GraphPassKind::Render,
-                 .reads = std::move(reads),
+                 .reads = reads,
                  .writes = writes},
                 [fb, commands, pipe, data, nearest, recon_buf, with_storage, writes,
                  sources = std::move(sources)](const detail::GraphContext&) {
@@ -13276,12 +13459,11 @@ private:
                 });
         };
         const auto add_fsr3 = [&](std::string_view name, Fsr3Pass which,
-                                  std::vector<GraphResource> reads,
-                                  std::vector<GraphResource> writes,
+                                  const std::vector<GraphResource>& reads,
+                                  const std::vector<GraphResource>& writes,
                                   std::vector<GraphResource> sources, const Fsr3Uniforms& with) {
-            add_draw(name, fsr3_pipelines_.at(static_cast<std::size_t>(which)), with,
-                     std::move(reads), std::move(writes), std::move(sources),
-                     which == Fsr3Pass::Reactivity);
+            add_draw(name, fsr3_pipelines_.at(static_cast<std::size_t>(which)), with, reads, writes,
+                     std::move(sources), which == Fsr3Pass::Reactivity);
         };
         add_fsr3("fsr3_prepare", Fsr3Pass::Prepare, {depth_res, velocity_res, color_res},
                  {dilated_depth, dilated_motion, farthest_depth, hist_luma_next},
@@ -13356,8 +13538,8 @@ private:
         frames.jitter = jitter;
     }
 
-    void add_ssr_passes(const std::shared_ptr<FrameBindings>& fb, SDL_GPUCommandBuffer* commands,
-                        const Scene3D& scene, const SsrCamera& camera, const SsrHistory& history,
+    void add_ssr_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                        const SsrCamera& camera, const SsrHistory& history,
                         const SsrCamera& prev_camera, detail::GraphResource prepass_depth_res,
                         detail::GraphResource prepass_normals_res, detail::GraphResource screen_res,
                         detail::GraphResource ssr_history_res, detail::GraphResource world_res) {
@@ -13523,33 +13705,28 @@ private:
         SDL_EndGPURenderPass(render);
     }
 
-    void keep_last_frame(SDL_GPUCommandBuffer* commands, const Scene3D& scene, SsrHistory& history,
-                         const SsrCamera& camera) {
-        const SsrStep step = ssr_last_frame_step();
-        draw_ssr_step(commands, step,
-                      ssr_uniforms(scene.ssr, step, camera, camera, scene_width_, scene_height_),
-                      history, {});
-        history.camera = camera;
-        history.primed = true;
-    }
-
     static detail::GraphShape color_shape(SDL_GPUTextureFormat format, PostSize size,
                                           std::uint64_t texel_bytes, bool storage = false) {
-        assert(static_cast<std::uint64_t>(format) < 256U);
-        return {.key = (static_cast<std::uint64_t>(storage ? 1U : 0U) << 56U) |
-                       (static_cast<std::uint64_t>(format) << 48U) |
-                       (static_cast<std::uint64_t>(size.width) << 24U) | size.height,
-                .bytes = std::uint64_t{size.width} * size.height * texel_bytes};
+        static_assert(static_cast<unsigned>(SDL_GPU_TEXTUREFORMAT_ASTC_12x12_FLOAT) < 256U);
+        return detail::graph_texture_shape(
+            static_cast<std::uint8_t>(format), size.width, size.height, texel_bytes,
+            storage ? detail::GraphTextureUsage::Storage : detail::GraphTextureUsage::Color);
     }
 
     static detail::GraphShape depth_shape(SDL_GPUTextureFormat format, PostSize size) {
-        assert(static_cast<std::uint64_t>(format) < 256U);
-        return {.key = (std::uint64_t{1U} << 57U) | (static_cast<std::uint64_t>(format) << 48U) |
-                       (static_cast<std::uint64_t>(size.width) << 24U) | size.height,
-                .bytes = std::uint64_t{size.width} * size.height * 4U};
+        return detail::graph_texture_shape(static_cast<std::uint8_t>(format), size.width,
+                                           size.height, 4U, detail::GraphTextureUsage::Depth);
     }
 
     Result<SDL_GPUTexture*> make_graph_texture(const detail::GraphShape& shape) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (graph_probe != nullptr) {
+            if (std::exchange(graph_probe->reject_next_allocation, false)) {
+                return make_error(ErrorCode::PlatformFailure, "rejected graph texture allocation");
+            }
+            ++graph_probe->texture_creations;
+        }
+#endif
         SDL_GPUTextureCreateInfo info{};
         const bool depth = ((shape.key >> 57U) & 1U) != 0U;
         const bool storage = ((shape.key >> 56U) & 1U) != 0U;
@@ -13571,14 +13748,12 @@ private:
         return texture;
     }
 
-    void add_forward_post_passes(const std::shared_ptr<FrameBindings>& fb,
-                                 SDL_GPUCommandBuffer* commands, const Scene3D& scene, bool clear,
-                                 detail::GraphResource world_res, detail::GraphResource depth_res,
-                                 detail::GraphResource motion_res, detail::GraphResource frame_res,
-                                 detail::GraphResource ldr_res) {
+    void add_forward_post_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands,
+                                 const Scene3D& scene, bool clear, detail::GraphResource world_res,
+                                 detail::GraphResource depth_res, detail::GraphResource motion_res,
+                                 detail::GraphResource frame_res, detail::GraphResource ldr_res) {
         using detail::GraphPassKind;
         using detail::GraphResource;
-        constexpr GraphResource kNoResource = std::numeric_limits<GraphResource>::max();
         const PostProcess& post = scene.post;
         if (clear) {
             const Float4 linear = forward_clear(frame_.clear);
@@ -13731,17 +13906,17 @@ private:
             scene_world = target;
         }
         GraphResource brightness = kNoResource;
-        const bool luminance = post.auto_exposure && forward_targets_.brightness[0] != nullptr;
-        if (luminance) {
-            const bool set = !forward_targets_.measured ||
-                             forward_targets_.version != post.auto_exposure_version;
+        if (const auto found = exposure_histories_.find(frame_.target);
+            post.auto_exposure && found != exposure_histories_.end()) {
+            auto& exposure = found->second;
+            const bool set = !exposure.measured || exposure.version != post.auto_exposure_version;
             const std::vector<PostSize> plan = luminance_plan(frame_width_, frame_height_);
-            const std::uint8_t cur_idx = forward_targets_.brightness_last;
-            const std::uint8_t next_idx = static_cast<std::uint8_t>(1U - cur_idx);
+            const std::uint8_t cur_idx = exposure.brightness_last;
+            const auto next_idx = static_cast<std::uint8_t>(1U - cur_idx);
             const GraphResource last =
-                fb->import("brightness_prev", forward_targets_.brightness.at(cur_idx));
+                fb->import("brightness_prev", exposure.brightness.at(cur_idx));
             const GraphResource next_b =
-                fb->import("brightness_next", forward_targets_.brightness.at(next_idx));
+                fb->import("brightness_next", exposure.brightness.at(next_idx));
             PostSize source_size{.width = frame_width_, .height = frame_height_};
             GraphResource source = scene_world;
             const GraphResource base_world = scene_world;
@@ -13775,9 +13950,9 @@ private:
                 source = level;
             }
             brightness = next_b;
-            forward_targets_.brightness_last = next_idx;
-            forward_targets_.measured = true;
-            forward_targets_.version = post.auto_exposure_version;
+            exposure.brightness_last = next_idx;
+            exposure.measured = true;
+            exposure.version = post.auto_exposure_version;
         }
         if (post.glow) {
             const GlowPlan plan = forward_glow_plan(post, frame_width_, frame_height_);
@@ -13901,7 +14076,6 @@ private:
 
     Result<void> prepare_sky(SDL_GPUTextureFormat format, std::uint32_t /*width*/,
                              std::uint32_t /*height*/, std::uint32_t variant) {
-        ensure_depth_format();
         if (auto made = make_sky_shaders(variant); !made) {
             return made;
         }
@@ -14090,8 +14264,8 @@ private:
 
     void release_post_targets() {}
 
-    void add_compat_post_passes(const std::shared_ptr<FrameBindings>& fb,
-                                SDL_GPUCommandBuffer* commands, const PostProcess& post, bool clear,
+    void add_compat_post_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands,
+                                const PostProcess& post, bool clear,
                                 detail::GraphResource world_res, detail::GraphResource dest_res) {
         using detail::GraphPassKind;
         using detail::GraphResource;
@@ -14350,7 +14524,6 @@ private:
                     key.kind == "material" ? ShaderKind::Material : ShaderKind::Sprite;
                 return made_or_error(pipeline_for(format, kind, key.blend, game));
             }
-            choose_depth_format();
             Material3D material;
             material.cull = key.cull;
             material.transparency = key.blended ? Transparency::Alpha : Transparency::Disabled;
@@ -14358,7 +14531,6 @@ private:
             material.shader = game;
             return made_or_error(mesh_pipeline_for(format, material, key.clustered));
         }
-        choose_depth_format();
         if (key.pass == "normal") {
             return made_or_error(normal_pipeline_for(key.cull, game));
         }
@@ -14374,8 +14546,6 @@ private:
         }
         return {};
     }
-
-    void choose_depth_format() { ensure_depth_format(); }
 
     Result<SDL_GPUGraphicsPipeline*> pipeline_for(SDL_GPUTextureFormat format, ShaderKind kind,
                                                   BlendMode blend, ShaderId game = ShaderId::None) {
@@ -14845,8 +15015,10 @@ private:
         particle_vertices_ = 0;
     }
 
-    void finish_frame() {
-        if (frame_.scene && uses_motion_vectors(*frame_.scene)) {
+    void finish_frame(bool success = true) {
+        if (!success) {
+            invalidate_failed_frame();
+        } else if (frame_.scene && uses_motion_vectors(*frame_.scene)) {
             for (const MeshDraw& draw : mesh_draws_) {
                 if (const auto found = meshes_.find(draw.mesh); found != meshes_.end()) {
                     found->second.moved = false;
@@ -15018,7 +15190,7 @@ private:
     SDL_GPUTexture* probe_raw_ = nullptr;
     std::uint32_t probe_raw_size_ = 0;
     SDL_GPUGraphicsPipeline* probe_pipeline_ = nullptr;
-    SDL_GPUTextureFormat depth_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
+    const SDL_GPUTextureFormat depth_format_;
     std::optional<ShadowPlan> shadow_plan_;
     std::array<ShadowAtlasTexture, 2> shadow_atlases_{};
     SDL_GPUTexture* no_shadows_ = nullptr;
@@ -15050,7 +15222,7 @@ private:
     bool yuv_mip_rgba32f_ = false;
     std::vector<std::tuple<SDL_GPUTextureFormat, std::uint32_t, SDL_GPUGraphicsPipeline*>>
         sky_pipelines_;
-    struct ForwardTargets {
+    struct ExposureHistory {
         std::array<SDL_GPUTexture*, 2> brightness{};
         std::uint8_t brightness_last = 0;
         bool measured = false;
@@ -15060,7 +15232,8 @@ private:
     };
     std::array<SDL_GPUShader*, 2> forward_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> forward_pipelines_;
-    ForwardTargets forward_targets_;
+    std::unordered_map<TextureId, ExposureHistory> exposure_histories_;
+    ExposureHistory retired_exposure_;
     detail::TransientPool<SDL_GPUTexture*> transient_pool_;
     detail::FrameGraphReport graph_report_;
     SDL_GPUShader* normal_shader_ = nullptr;
@@ -15115,21 +15288,6 @@ private:
         SDL_GPUTexture* ldr = nullptr;
         SDL_GPUTexture* post_world = nullptr;
         SDL_GPUTexture* fsr_color = nullptr;
-        SDL_GPUTexture* fsr_velocity = nullptr;
-        SDL_GPUTexture* fsr_luma_mip = nullptr;
-        SDL_GPUTexture* fsr_dilated_depth = nullptr;
-        SDL_GPUTexture* fsr_lock_luma = nullptr;
-        SDL_GPUTexture* fsr_prepared = nullptr;
-        SDL_GPUTexture* fsr_reactive = nullptr;
-        SDL_GPUTexture* fsr_new_locks = nullptr;
-        SDL_GPUTexture* fsr_dilated_motion = nullptr;
-        SDL_GPUTexture* fsr_farthest_depth = nullptr;
-        SDL_GPUTexture* fsr_farthest_half = nullptr;
-        std::array<SDL_GPUTexture*, kFsr3ShadingLevels> fsr_levels{};
-        SDL_GPUTexture* fsr_shading_change = nullptr;
-        SDL_GPUTexture* fsr_masks = nullptr;
-        SDL_GPUTexture* fsr_instability = nullptr;
-        SDL_GPUTexture* fsr_scaled = nullptr;
     };
     ActiveTargets active_targets_{};
     std::array<std::array<SDL_GPUShader*, 2>, kFsr2Passes> fsr2_shaders_{};
@@ -15149,7 +15307,6 @@ private:
     std::vector<std::pair<TextureId, GenerationFrames>> generation_frames_;
     std::vector<std::pair<TextureId, DenoiserState>> denoiser_states_;
     std::vector<std::pair<TextureId, MotionBlurFrames>> motion_blur_frames_;
-    SDL_GPUTexture* blur_motion_ = nullptr;
     SDL_GPUComputePipeline* fog_pipeline_ = nullptr;
     SDL_GPUComputePipeline* sdfgi_pipeline_ = nullptr;
     SDL_GPUComputePipeline* sdfgi_voxelize_pipeline_ = nullptr;
@@ -15604,6 +15761,12 @@ Result<std::unique_ptr<RenderDevice>> create_gpu_device(const DeviceOptions& opt
 namespace {
 std::atomic<bool> g_vertex_copy_pass_forced{false};
 std::atomic<bool> g_vertex_stage_alloc_fail{false};
+}
+
+GpuGraphProbe::GpuGraphProbe() noexcept : previous_(std::exchange(graph_probe, this)) {}
+
+GpuGraphProbe::~GpuGraphProbe() {
+    graph_probe = previous_;
 }
 
 void set_vertex_copy_pass_forced_for_test(bool forced) noexcept {

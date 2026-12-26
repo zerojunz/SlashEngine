@@ -21,6 +21,17 @@ struct GraphShape {
     bool operator==(const GraphShape&) const = default;
 };
 
+enum class GraphTextureUsage : std::uint8_t { Color, Storage, Depth };
+
+[[nodiscard]] constexpr GraphShape graph_texture_shape(std::uint8_t format, std::uint32_t width,
+                                                       std::uint32_t height,
+                                                       std::uint64_t texel_bytes,
+                                                       GraphTextureUsage usage) {
+    return {.key = (static_cast<std::uint64_t>(usage) << 56U) | (std::uint64_t{format} << 48U) |
+                   (std::uint64_t{width} << 24U) | height,
+            .bytes = std::uint64_t{width} * height * texel_bytes};
+}
+
 using GraphResource = std::uint32_t;
 
 class FrameGraph;

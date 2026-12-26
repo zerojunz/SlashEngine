@@ -1,5 +1,6 @@
 
 #include "../engine/render/src/frame_graph.hpp"
+#include "../engine/render/src/gpu_device.hpp"
 #include "devices.hpp"
 
 #include "slash/render/device.hpp"
@@ -10,14 +11,18 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using slash::render::detail::FrameGraph;
 using slash::render::detail::GraphContext;
 using slash::render::detail::GraphPassKind;
 using slash::render::detail::GraphShape;
+
+namespace render = slash::render;
 
 namespace {
 
@@ -309,18 +314,21 @@ TEST_CASE("execute_if aliases transient resources across distinct phase callback
 
 TEST_CASE(
     "depth shape keys never alias color shapes and alias only when lifetimes do not overlap") {
-    constexpr std::uint64_t kColorFormat = 40U;
-    constexpr std::uint64_t kDepthFormat = 55U;
-    constexpr std::uint64_t kW = 64U;
-    constexpr std::uint64_t kH = 32U;
-    const GraphShape color_same_fmt{.key = (kDepthFormat << 48U) | (kW << 24U) | kH,
-                                    .bytes = kW * kH * 4U};
-    const GraphShape storage_color{.key = (std::uint64_t{1U} << 56U) | (kColorFormat << 48U) |
-                                          (kW << 24U) | kH,
-                                   .bytes = kW * kH * 4U};
-    const GraphShape depth{.key = (std::uint64_t{1U} << 57U) | (kDepthFormat << 48U) | (kW << 24U) |
-                                  kH,
-                           .bytes = kW * kH * 4U};
+    using slash::render::detail::graph_texture_shape;
+    using slash::render::detail::GraphTextureUsage;
+    constexpr std::uint8_t kFormat = 55U;
+    constexpr std::uint32_t kW = 64U;
+    constexpr std::uint32_t kH = 32U;
+    constexpr auto color_same_fmt =
+        graph_texture_shape(kFormat, kW, kH, 4, GraphTextureUsage::Color);
+    constexpr auto storage_color =
+        graph_texture_shape(kFormat, kW, kH, 4, GraphTextureUsage::Storage);
+    constexpr auto depth = graph_texture_shape(kFormat, kW, kH, 4, GraphTextureUsage::Depth);
+    CHECK(depth.bytes == 8192U);
+    CHECK((depth.key >> 56U) == 2U);
+    CHECK((storage_color.key >> 56U) == 1U);
+    CHECK(color_same_fmt != storage_color);
+    CHECK(color_same_fmt.key == 0x0037000040000020ULL);
     CHECK(depth != color_same_fmt);
     CHECK(depth != storage_color);
 
@@ -409,6 +417,7 @@ TEST_CASE("unified frame graph aliases depth without TAA and keeps two slots wit
         return;
     }
     const auto software = slash::render::create_software_device();
+    slash::render::detail::GpuGraphProbe probe;
     const slash::render::Mat4 kIdentity{1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F,
                                         0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F};
     const auto make_translation = [kIdentity](float x, float y, float z) {
@@ -444,12 +453,22 @@ TEST_CASE("unified frame graph aliases depth without TAA and keeps two slots wit
         slash::render::Material3D mat;
         mat.albedo = {0.8F, 0.3F, 0.2F, 1.0F};
         for (int f = 0; f < frames; ++f) {
+            const auto before = probe.texture_creations;
             REQUIRE(dev.begin_frame({.target = target.value(),
                                      .clear = {0.05F, 0.05F, 0.1F, 1.0F},
                                      .scene = scene})
                         .ok());
             REQUIRE(dev.draw_mesh(mesh.value(), make_translation(0.0F, 0.0F, -2.0F), mat).ok());
             REQUIRE(dev.end_frame().ok());
+            if (&dev == gpu.get()) {
+                CHECK(probe.live_frames == 0U);
+                REQUIRE(probe.prepass_depth != nullptr);
+                REQUIRE(probe.scene_depth != nullptr);
+                CHECK((probe.scene_depth == probe.prepass_depth) == (!with_taa || f == 0));
+                if (f == frames - 1) {
+                    CHECK(probe.texture_creations == before);
+                }
+            }
         }
         const slash::render::Stats stats = dev.stats();
         const auto img = dev.read_texture(target.value());
@@ -476,7 +495,7 @@ TEST_CASE("unified frame graph aliases depth without TAA and keeps two slots wit
     CHECK(gpu_taa_stats.graph_passes == sw_taa_stats.graph_passes);
     CHECK(gpu_taa_stats.transient_bytes == gpu_no_taa_stats.transient_bytes);
     CHECK(gpu_taa_stats.transient_allocated_bytes >=
-          gpu_no_taa_stats.transient_allocated_bytes + (64U * 64U * 4U));
+          gpu_no_taa_stats.transient_allocated_bytes + (64ULL * 64ULL * 4ULL));
     int max_diff_taa = 0;
     for (std::size_t i = 0; i < gpu_taa.pixels.size(); ++i) {
         max_diff_taa = std::max(max_diff_taa, std::abs(static_cast<int>(gpu_taa.pixels[i]) -
@@ -485,19 +504,233 @@ TEST_CASE("unified frame graph aliases depth without TAA and keeps two slots wit
     CHECK(max_diff_taa <= 8);
 }
 
+namespace {
+
+render::MeshId graph_quad(render::RenderDevice& device) {
+    const std::array<render::Vertex3D, 4> vertices{{
+        {.position = {-0.55F, -0.55F, 0.0F}, .normal = {0, 0, 1}},
+        {.position = {0.55F, -0.55F, 0.0F}, .normal = {0, 0, 1}},
+        {.position = {0.55F, 0.55F, 0.0F}, .normal = {0, 0, 1}},
+        {.position = {-0.55F, 0.55F, 0.0F}, .normal = {0, 0, 1}},
+    }};
+    const std::array<std::uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
+    auto mesh = device.create_mesh(vertices, indices);
+    REQUIRE(mesh.ok());
+    return mesh.value();
+}
+
+render::TextureId graph_target(render::RenderDevice& device, std::uint32_t size) {
+    auto target = device.create_texture({.width = size, .height = size, .render_target = true}, {});
+    REQUIRE(target.ok());
+    return target.value();
+}
+
+slash::Result<void> draw_graph_quad(render::RenderDevice& device, render::TextureId target,
+                                    render::MeshId mesh, const render::Scene3D& scene,
+                                    float x = 0.0F) {
+    render::Mat4 model = render::Scene3D{}.camera;
+    model[12] = x;
+    model[14] = -2.0F;
+    render::Material3D material;
+    material.cull = render::CullMode::Disabled;
+    material.unshaded = true;
+    material.albedo = {0.8F, 0.35F, 0.18F, 1.0F};
+    auto begun = device.begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene});
+    REQUIRE(begun.ok());
+    REQUIRE(begun.value());
+    REQUIRE(device.draw_mesh(mesh, model, material).ok());
+    return device.end_frame();
+}
+
+}
+
+TEST_CASE("compositor draws bind depth and normals only while their graph reads are live") {
+    auto gpu = slash::test::gpu_device();
+    if (!gpu) {
+        return;
+    }
+    render::detail::GpuGraphProbe probe;
+    const auto mesh = graph_quad(*gpu);
+    const auto target = graph_target(*gpu, 64);
+    const auto make_effect = [&](const render::ShaderSource& source) {
+        auto compiled = slash::shader_compiler::compile(source);
+        REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
+        auto shader = gpu->create_shader(compiled.value());
+        REQUIRE(shader.ok());
+        return shader.value();
+    };
+    const auto normals =
+        make_effect({.path = "normals.hlsl",
+                     .code = "void fragment() { COLOR = normal_roughness_texture(SCREEN_UV); }",
+                     .type = render::ShaderType::Compositor,
+                     .params = {}});
+    const auto copy =
+        make_effect({.path = "copy.hlsl",
+                     .code = "void fragment() { COLOR = texture(layer_color, SCREEN_UV); }",
+                     .type = render::ShaderType::Compositor,
+                     .params = {{.name = "layer_color", .components = 0, .slot = 0}}});
+    for (const bool compute : {false, true}) {
+        CAPTURE(compute);
+        const auto fill =
+            make_effect({.path = "fill.hlsl",
+                         .code = std::string(compute ? "void compute()" : "void fragment()") +
+                                 " { COLOR = float4(0.0, 0.75, 0.0, 1.0); }",
+                         .type = render::ShaderType::Compositor,
+                         .params = {}});
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+        scene.effect_textures.push_back(
+            {.name = "layer", .format = render::CompositorTextureFormat::Rgba8});
+        scene.effects.push_back({.shader = normals,
+                                 .callback = render::EffectCallback::PostOpaque,
+                                 .normal_roughness = true,
+                                 .outputs = {0, -2, -2, -2}});
+        scene.effects.push_back(
+            {.shader = fill, .callback = render::EffectCallback::PostTransparent});
+        REQUIRE(draw_graph_quad(*gpu, target, mesh, scene).ok());
+        CHECK(gpu->stats().graph_culled >= 2U);
+        CHECK(probe.normal_bindings == 0U);
+        CHECK(probe.depth_bindings == 1U);
+        scene.effects[0].outputs[0] = render::kCompositorOutputScreen;
+        scene.effects[1].outputs[0] = 0;
+        scene.effects.push_back({.shader = copy,
+                                 .callback = render::EffectCallback::PostUpscale,
+                                 .named_textures = {0, -1, -1, -1}});
+        REQUIRE(draw_graph_quad(*gpu, target, mesh, scene).ok());
+        CHECK(probe.normal_bindings == 1U);
+        CHECK(probe.depth_bindings == 2U);
+        const auto result = gpu->read_texture(target);
+        REQUIRE(result.ok());
+        CHECK(result.value().pixels[1] > 150U);
+        CHECK(result.value().pixels[0] == 0U);
+        gpu->destroy_shader(fill);
+    }
+    gpu->destroy_shader(copy);
+    gpu->destroy_shader(normals);
+    gpu->destroy_texture(target);
+    gpu->destroy_mesh(mesh);
+}
+
+TEST_CASE("a failed graph allocation resets only the affected temporal history") {
+    auto gpu = slash::test::gpu_device();
+    if (!gpu) {
+        return;
+    }
+    render::detail::GpuGraphProbe probe;
+    const auto mesh = graph_quad(*gpu);
+    for (const int mode : {0, 2, 3}) {
+        CAPTURE(mode);
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+        if (mode == 0) {
+            scene.use_taa = true;
+        } else {
+            scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .fsr3 = mode == 3};
+        }
+        const auto size = static_cast<std::uint32_t>(72 + mode * 12);
+        const auto target = graph_target(*gpu, size);
+        const auto fresh = graph_target(*gpu, size);
+        for (const bool primed : {false, true}) {
+            CAPTURE(primed);
+            auto rejected = scene;
+            if (primed) {
+                REQUIRE(draw_graph_quad(*gpu, target, mesh, scene, -0.35F).ok());
+                rejected.ssr.enabled = true;
+            }
+            probe.reject_next_allocation = true;
+            const auto failed = draw_graph_quad(*gpu, target, mesh, rejected, 0.25F);
+            REQUIRE_FALSE(failed.ok());
+            CHECK(failed.error().message == "rejected graph texture allocation");
+            CHECK_FALSE(probe.reject_next_allocation);
+            CHECK(probe.live_frames == 0U);
+            REQUIRE(draw_graph_quad(*gpu, target, mesh, scene).ok());
+            const auto retry = gpu->read_texture(target);
+            REQUIRE(retry.ok());
+            const auto passes = gpu->stats().graph_passes;
+            if (!primed) {
+                REQUIRE(draw_graph_quad(*gpu, fresh, mesh, scene).ok());
+                CHECK(passes == gpu->stats().graph_passes);
+            }
+            const auto reference = gpu->read_texture(fresh);
+            REQUIRE(reference.ok());
+            CHECK(retry.value().pixels == reference.value().pixels);
+            CHECK(probe.live_frames == 0U);
+        }
+        gpu->destroy_texture(fresh);
+        gpu->destroy_texture(target);
+    }
+    gpu->destroy_mesh(mesh);
+}
+
+TEST_CASE("panorama and geometry use the same temporal jitter before and after TAA priming") {
+    auto gpu = slash::test::gpu_device();
+    if (!gpu) {
+        return;
+    }
+    auto software = render::create_software_device();
+    const auto frames = [](render::RenderDevice& device) {
+        const auto mesh = graph_quad(device);
+        const auto target = graph_target(device, 64);
+        std::vector<std::uint8_t> stripes;
+        for (int i = 0; i < 128; ++i) {
+            const std::uint8_t value = i % 2 == 0 ? 255 : 0;
+            stripes.insert(stripes.end(), {value, value, value, 255});
+        }
+        const auto panorama = device.create_texture(
+            {.width = 128, .height = 1, .filter = render::Filter::Nearest}, stripes);
+        REQUIRE(panorama.ok());
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+        scene.sky.kind = render::SkyKind::Panorama;
+        scene.sky.panorama.panorama = panorama.value();
+        scene.use_taa = true;
+        std::array<render::Image, 3> results;
+        for (auto& image : results) {
+            REQUIRE(draw_graph_quad(device, target, mesh, scene).ok());
+            auto read = device.read_texture(target);
+            REQUIRE(read.ok());
+            image = std::move(read).value();
+        }
+        device.destroy_texture(panorama.value());
+        device.destroy_texture(target);
+        device.destroy_mesh(mesh);
+        return results;
+    };
+    const auto expected = frames(*software);
+    const auto actual = frames(*gpu);
+    CHECK(expected.front().pixels != expected.back().pixels);
+    for (std::size_t frame = 0; frame < expected.size(); ++frame) {
+        CAPTURE(frame);
+        std::size_t differing = 0;
+        for (std::size_t i = 0; i < expected.at(frame).pixels.size(); i += 4) {
+            const int delta = static_cast<int>(actual.at(frame).pixels[i]) -
+                              static_cast<int>(expected.at(frame).pixels[i]);
+            if (std::abs(delta) > 32) {
+                ++differing;
+            }
+        }
+        CHECK(differing <= 32);
+    }
+}
+
 TEST_CASE("combined Forward+ frame runs in one unified graph with culling, aliasing, and parity") {
     auto gpu = slash::test::gpu_device();
     if (gpu == nullptr) {
         return;
     }
     const auto software = slash::render::create_software_device();
+    slash::render::detail::GpuGraphProbe probe;
     const slash::render::Mat4 kIdentity{1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F,
                                         0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F};
     const slash::render::CompiledShader dead_fx_compiled = [&]() {
         const auto compiled = slash::shader_compiler::compile(slash::render::ShaderSource{
             .path = "shaders/rg_dead_fx.hlsl",
             .code = "void fragment() { COLOR = float4(1.0, 0.0, 1.0, 1.0); }\n",
-            .type = slash::render::ShaderType::Compositor});
+            .type = slash::render::ShaderType::Compositor,
+            .params = {}});
         REQUIRE(compiled.ok());
         return compiled.value();
     }();
@@ -545,14 +778,22 @@ TEST_CASE("combined Forward+ frame runs in one unified graph with culling, alias
                                                       .direction = {0.0F, 0.0F, -1.0F}});
         slash::render::Material3D mat;
         mat.albedo = {0.7F, 0.4F, 0.2F, 1.0F};
+        mat.cull = slash::render::CullMode::Disabled;
         mat.subsurface = 0.5F;
         mat.mesh_blend = {.enabled = true, .id = 1, .size = 0.2F};
+        auto other = mat;
+        other.albedo = {0.2F, 0.6F, 0.75F, 1.0F};
+        other.mesh_blend.id = 2;
+        auto offset = kIdentity;
+        offset[12] = 0.68F;
+        offset[14] = 0.05F;
         for (int f = 0; f < 2; ++f) {
             REQUIRE(dev.begin_frame({.target = target.value(),
                                      .clear = {0.05F, 0.05F, 0.1F, 1.0F},
                                      .scene = scene})
                         .ok());
             REQUIRE(dev.draw_mesh(mesh.value(), kIdentity, mat).ok());
+            REQUIRE(dev.draw_mesh(mesh.value(), offset, other).ok());
             REQUIRE(dev.end_frame().ok());
         }
         const slash::render::Stats stats = dev.stats();
@@ -568,6 +809,26 @@ TEST_CASE("combined Forward+ frame runs in one unified graph with culling, alias
         CAPTURE(use_fsr3);
         const auto [gpu_img, gpu_stats] = run_combined(*gpu, use_fsr3);
         const auto [sw_img, sw_stats] = run_combined(*software, use_fsr3);
+        const auto group = [&](std::string_view name) {
+            const auto it = std::ranges::find_if(probe.report.passes, [&](const auto& pass) {
+                return !pass.culled && pass.name.starts_with(name);
+            });
+            CAPTURE(name);
+            REQUIRE(it != probe.report.passes.end());
+            return it->group;
+        };
+        CHECK(group("ssao ") < group("color_opaque"));
+        CHECK(group("ssr ") < group("color_opaque"));
+        CHECK(group("subsurface light") < group("mesh blend"));
+        CHECK(group("dof") < group("luminance"));
+        CHECK(group("luminance") < group("glow"));
+        CHECK(group("glow") < group("tonemap"));
+        const std::string prefix = use_fsr3 ? "fsr3_" : "fsr2_";
+        CHECK(group(prefix + "reconstruct_clear") < group(prefix + "reconstruct_scatter"));
+        CHECK(std::ranges::any_of(probe.report.passes, [](const auto& pass) {
+            return pass.name == "compositor_0" && pass.culled;
+        }));
+        CHECK(probe.live_frames == 0U);
         CHECK(gpu_stats.graph_culled >= 1);
         CHECK(sw_stats.graph_culled >= 1);
         CHECK(gpu_stats.transient_allocated_bytes < gpu_stats.transient_bytes);

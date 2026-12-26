@@ -598,6 +598,12 @@ public:
         }
         textures_.erase(it);
         ++texture_epoch_;
+        if (const auto found = exposure_histories_.find(texture);
+            !in_frame_ && exposure_histories_.size() == 1 && found != exposure_histories_.end() &&
+            found->second.version != 0) {
+            retired_exposure_ = found->second;
+        }
+        exposure_histories_.erase(texture);
         forget_ssr_history(texture);
         forget_taa_history(texture);
         forget(compositor_histories_, texture);
@@ -2734,9 +2740,6 @@ private:
     }
 
     static constexpr std::uint32_t kGraphShapeWidthShift = 24U;
-    static constexpr std::uint32_t kGraphShapeFormatShift = 48U;
-    static constexpr std::uint32_t kGraphShapeStorageShift = 56U;
-    static constexpr std::uint32_t kGraphShapeDepthShift = 57U;
     static constexpr std::uint64_t kGraphShapeSizeMask = 0xFFFFFFU;
 
     enum class SwFormat : std::uint8_t {
@@ -2793,19 +2796,15 @@ private:
 
     static detail::GraphShape sw_color_shape(SwFormat format, detail::PostSize size,
                                              bool storage = false) {
-        return {.key = (static_cast<std::uint64_t>(storage ? 1U : 0U) << kGraphShapeStorageShift) |
-                       (static_cast<std::uint64_t>(format) << kGraphShapeFormatShift) |
-                       (static_cast<std::uint64_t>(size.width) << kGraphShapeWidthShift) |
-                       size.height,
-                .bytes = std::uint64_t{size.width} * size.height * sw_format_bytes(format)};
+        return detail::graph_texture_shape(
+            static_cast<std::uint8_t>(format), size.width, size.height, sw_format_bytes(format),
+            storage ? detail::GraphTextureUsage::Storage : detail::GraphTextureUsage::Color);
     }
 
     static detail::GraphShape sw_depth_shape(detail::PostSize size) {
-        return {.key = (std::uint64_t{1U} << kGraphShapeDepthShift) |
-                       (static_cast<std::uint64_t>(SwFormat::D32Float) << kGraphShapeFormatShift) |
-                       (static_cast<std::uint64_t>(size.width) << kGraphShapeWidthShift) |
-                       size.height,
-                .bytes = std::uint64_t{size.width} * size.height * 4U};
+        return detail::graph_texture_shape(static_cast<std::uint8_t>(SwFormat::D32Float),
+                                           size.width, size.height, 4U,
+                                           detail::GraphTextureUsage::Depth);
     }
 
     static SwFormat sw_ssao_format(std::uint32_t texture) {
@@ -6136,7 +6135,12 @@ private:
                 }
             }
         }
-        exec.brightness_prev = brightness_;
+        if (const auto found = exposure_histories_.find(frame_.target);
+            found != exposure_histories_.end()) {
+            exec.brightness_prev = found->second;
+        } else if (frame_.target != TextureId::None) {
+            exec.brightness_prev = retired_exposure_;
+        }
         exec.luminance = 1.0F;
 
         const detail::PostSize render_size{.width = exec.scene_w, .height = exec.scene_h};
@@ -6492,8 +6496,10 @@ private:
                 dst.kept_now = true;
             }
         }
-        if (exec.brightness_updated) {
-            brightness_ = exec.brightness_staged;
+        if (exec.brightness_updated &&
+            (frame_.target == TextureId::None || textures_.contains(frame_.target))) {
+            retired_exposure_.reset();
+            exposure_histories_[frame_.target] = exec.brightness_staged;
         }
         return {};
     }
@@ -7724,7 +7730,8 @@ private:
     std::uint64_t texture_epoch_ = 1;
     detail::CpuParticles particles_;
     std::vector<Vertex2D> particle_vertices_;
-    std::optional<Brightness> brightness_;
+    std::unordered_map<TextureId, Brightness> exposure_histories_;
+    std::optional<Brightness> retired_exposure_;
     bool in_frame_ = false;
     Frame frame_;
     std::vector<Vertex2D> vertices_;

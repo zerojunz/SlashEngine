@@ -69,11 +69,8 @@ std::vector<Vertex3D> square() {
             corner(-1, 1), corner(1, -1), corner(-1, -1)};
 }
 
-Image draw_size(RenderDevice& device, const PostProcess& post, const Material3D& material,
-                render::Color clear, std::uint32_t width, std::uint32_t height,
-                RenderMethod method = RenderMethod::ForwardPlus) {
-    auto target = device.create_texture({.width = width, .height = height, .render_target = true});
-    REQUIRE(target.ok());
+Image draw_to(RenderDevice& device, render::TextureId target, const PostProcess& post,
+              const Material3D& material, render::Color clear, RenderMethod method) {
     auto mesh = device.create_mesh(square(), {});
     REQUIRE(mesh.ok());
     render::Scene3D scene;
@@ -81,15 +78,24 @@ Image draw_size(RenderDevice& device, const PostProcess& post, const Material3D&
     scene.camera = render::look_at({0.0F, 0.0F, 5.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
     scene.projection = render::orthogonal(2.0F, 1.0F, 0.1F, 10.0F);
     scene.post = post;
-    REQUIRE(device.begin_frame({.target = target.value(), .clear = clear, .scene = scene}).ok());
+    REQUIRE(device.begin_frame({.target = target, .clear = clear, .scene = scene}).ok());
     constexpr std::array<float, 16> kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     REQUIRE(device.draw_mesh(mesh.value(), kIdentity, material).ok());
     REQUIRE(device.end_frame().ok());
-    auto image = device.read_texture(target.value());
+    auto image = device.read_texture(target);
     REQUIRE(image.ok());
     device.destroy_mesh(mesh.value());
+    return std::move(image).value();
+}
+
+Image draw_size(RenderDevice& device, const PostProcess& post, const Material3D& material,
+                render::Color clear, std::uint32_t width, std::uint32_t height,
+                RenderMethod method = RenderMethod::ForwardPlus) {
+    auto target = device.create_texture({.width = width, .height = height, .render_target = true});
+    REQUIRE(target.ok());
+    auto image = draw_to(device, target.value(), post, material, clear, method);
     device.destroy_texture(target.value());
-    return image.value();
+    return image;
 }
 
 Image draw(RenderDevice& device, const PostProcess& post, const Material3D& material,
@@ -480,6 +486,35 @@ TEST_CASE("log-average auto exposure measures a frame's geometric mean, as Unrea
         const Image second = draw(*device, logged, shining, clear, 48);
         CHECK(pixel(first, 0, 0)[0] < 255);
         CHECK(difference(first, second) <= 1);
+    }
+}
+
+TEST_CASE("two live targets adapt exposure to their own previous views") {
+    for (auto& device : forward_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const auto a = device->create_texture({.width = 32, .height = 32, .render_target = true});
+        const auto b = device->create_texture({.width = 32, .height = 32, .render_target = true});
+        REQUIRE(a.ok());
+        REQUIRE(b.ok());
+        const PostProcess post{.auto_exposure = true,
+                               .auto_exposure_scale = 0.1F,
+                               .auto_exposure_max = 10.0F,
+                               .auto_exposure_adjust = 0.5F,
+                               .auto_exposure_version = 7};
+        const auto red = [&](render::TextureId target, float energy) {
+            const Material3D mat{.albedo = {0.0F, 0.0F, 0.0F, 1.0F},
+                                 .emission = {1.0F, 1.0F, 1.0F},
+                                 .emission_energy = energy};
+            return pixel(
+                draw_to(*device, target, post, mat, {0, 0, 0, 1}, RenderMethod::ForwardPlus),
+                kInside, kInside)[0];
+        };
+        CHECK(std::abs(red(a.value(), 4.0F) - 170) <= 1);
+        CHECK(std::abs(red(b.value(), 0.5F) - 170) <= 1);
+        CHECK(std::abs(red(a.value(), 0.5F) - 84) <= 1);
+        CHECK(std::abs(red(b.value(), 0.5F) - 170) <= 1);
+        device->destroy_texture(a.value());
+        device->destroy_texture(b.value());
     }
 }
 
@@ -877,7 +912,7 @@ TEST_CASE("the GPU device runs the clustered renderer's post passes as a frame g
     const auto levels = render::detail::forward_glow_plan(post, 32, 32).count;
     draw(*gpu, post, kBright);
     stats = gpu->stats();
-    CHECK(stats.graph_passes == steps + (levels * 2) + 2);
+    CHECK(stats.graph_passes == steps + (std::size_t{levels} * 2) + 2);
     CHECK(stats.graph_groups == stats.graph_passes);
     CHECK(stats.transient_bytes > 0);
     CHECK(stats.transient_allocated_bytes < stats.transient_bytes);

@@ -16,6 +16,7 @@
 #include <limits>
 #include <optional>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace render = slash::render;
@@ -1397,10 +1398,20 @@ TEST_CASE("Two-pass HZB occlusion and Pass 2 disocclusion match no-HZB across ba
         REQUIRE(wall_made.ok());
         REQUIRE(back_made.ok());
 
-        for (const bool use_taa : {false, true}) {
+        for (const auto& [use_taa, pre_opaque] : {std::pair{false, false}, std::pair{true, false},
+                                                  std::pair{false, true}, std::pair{true, true}}) {
+            CAPTURE(pre_opaque);
             CAPTURE(use_taa);
             render::Scene3D scene = base_scene();
             scene.use_taa = use_taa;
+            if (pre_opaque) {
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PreOpaque,
+                                             .layer_mask = 2U,
+                                             .clear_output = true,
+                                             .clear_color = {0.0F, 0.0F, 0.5F, 1.0F},
+                                             .depth_test = false,
+                                             .depth_write = false});
+            }
             const render::TextureId t_hzb = make_target(*device, 65, 49);
             const render::TextureId t_ref = make_target(*device, 65, 49);
             const render::ClusterDrawView v_hzb = default_view(49, true);
@@ -1427,6 +1438,9 @@ TEST_CASE("Two-pass HZB occlusion and Pass 2 disocclusion match no-HZB across ba
                                  back_made.value(), back_model, back_model, back_mat, v_ref);
             const std::size_t center = ((std::size_t{24} * 65U) + 32U) * 4U;
             CHECK(dis_hzb.pixels[center] > 100U);
+            if (pre_opaque) {
+                CHECK(dis_hzb.pixels[2] > 32U);
+            }
             CHECK(pixel_diffs_within(dis_hzb, dis_ref, 0) == 0U);
 
             device->destroy_texture(t_hzb);

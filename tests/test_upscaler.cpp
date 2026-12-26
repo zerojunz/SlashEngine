@@ -823,6 +823,8 @@ TEST_CASE("a failing external temporal upscaler propagates the error, isolates p
     CHECK(channel_at(img_a.value(), 32, 32, 0) > 200);
 
     clear_target(*gpu, target_b.value(), clear_blue);
+    const auto original_b = gpu->read_texture(target_b.value());
+    REQUIRE(original_b.ok());
     const slash::render::Fsr2Scaling failing_upscaler{.scale = 0.5F, .upscaler = "scripted_fail"};
     scripted_state().fail_all = true;
 
@@ -836,6 +838,7 @@ TEST_CASE("a failing external temporal upscaler propagates the error, isolates p
     CHECK(scripted_state().calls[0].reset);
     auto after_b1 = gpu->read_texture(target_b.value());
     REQUIRE(after_b1.ok());
+    CHECK(max_channel_diff(after_b1.value(), original_b.value()) == 0);
     CHECK(differing_pixels(after_b1.value(), img_a.value(), 16) == 64U * 64U);
     CHECK(differing_pixels(after_b1.value(), img_c_before.value(), 16) == 64U * 64U);
     CHECK(channel_at(after_b1.value(), 32, 32, 0) < 80);
@@ -850,6 +853,7 @@ TEST_CASE("a failing external temporal upscaler propagates the error, isolates p
     CHECK(scripted_state().calls[1].reset);
     auto after_b2 = gpu->read_texture(target_b.value());
     REQUIRE(after_b2.ok());
+    CHECK(max_channel_diff(after_b2.value(), original_b.value()) == 0);
     CHECK(differing_pixels(after_b2.value(), img_a.value(), 16) == 64U * 64U);
     CHECK(differing_pixels(after_b2.value(), img_c_before.value(), 16) == 64U * 64U);
     CHECK(channel_at(after_b2.value(), 32, 32, 0) < 80);
@@ -912,10 +916,8 @@ TEST_CASE("a failing external temporal upscaler propagates the error, isolates p
     CHECK_FALSE(scripted_state().calls[1].reset);
     auto after_d2 = gpu->read_texture(target_d.value());
     REQUIRE(after_d2.ok());
-    CHECK(differing_pixels(after_d2.value(), img_e.value(), 0) > 0U);
-    if (differing_pixels(before_d2.value(), img_e.value(), 16) == 48U * 48U) {
-        CHECK(differing_pixels(after_d2.value(), img_e.value(), 16) == 48U * 48U);
-    }
+    CHECK(max_channel_diff(after_d2.value(), before_d2.value()) == 0);
+    CHECK(channel_at(img_e.value(), 24, 24, 0) > 200);
 
     REQUIRE(draw_solid_3d(*gpu, target_d.value(), 48, 48, gpu_mesh.value(), clear_green,
                           color_green, failing_upscaler)
@@ -984,14 +986,21 @@ TEST_CASE("the software device isolates a failing external temporal upscaler and
     REQUIRE(ok_b1.ok());
     CHECK(channel_at(ok_b1.value(), 32, 32, 1) > 200);
 
-    (void)draw_solid_3d(*software, target_b.value(), 64, 64, mesh.value(), clear_green, color_green,
-                        scripted);
+    const auto failed = draw_solid_3d(*software, target_b.value(), 64, 64, mesh.value(),
+                                      clear_green, color_green, scripted);
+    REQUIRE_FALSE(failed.ok());
+    CHECK(failed.error().message == "expected upscaler failure");
     REQUIRE(scripted_state().calls.size() == 2U);
     CHECK(scripted_state().calls[1].failed);
     auto after_b2 = software->read_texture(target_b.value());
     REQUIRE(after_b2.ok());
     CHECK(differing_pixels(after_b2.value(), img_a.value(), 16) == 64U * 64U);
     CHECK(channel_at(after_b2.value(), 32, 32, 0) < 80);
+    REQUIRE(draw_solid_3d(*software, target_b.value(), 64, 64, mesh.value(), clear_green,
+                          color_green, scripted)
+                .ok());
+    REQUIRE(scripted_state().calls.size() == 3U);
+    CHECK(scripted_state().calls.back().reset);
 
     REQUIRE(draw_solid_3d(*software, target_c.value(), 64, 64, mesh.value(), clear_dark,
                           color_yellow,
