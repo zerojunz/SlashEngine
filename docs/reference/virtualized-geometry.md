@@ -5,7 +5,7 @@ It follows the approach Brian Karis described for Unreal's Nanite in "Nanite: A 
 Dive" (SIGGRAPH 2021) and builds on meshoptimizer's cluster LOD builder (`demo/clusterlod.h` in
 its MIT source). Read here what it does now, and what it does not do yet.
 
-Status: current · Updated: 2026-12-24
+Status: current · Updated: 2026-12-26
 
 ## What it does
 
@@ -261,11 +261,61 @@ In C++, `slash/scene3d/virtual_geometry.hpp` has the parts:
   non-streaming and v1 index-only hierarchies).
 - `projected_error` gives a group's error in pixels.
 
+## Visibility buffer and material pass (Forward+)
+
+On Forward+ frames, eligible clustered draws (`detail::is_visibility_eligible`) write a compact
+`R32G32_UINT` (`WGPUTextureFormat_RG32Uint`, `SDL_GPU_TEXTUREFORMAT_R32G32_UINT`, and
+`std::array<std::uint32_t, 2>` on `SoftwareDevice`) visibility buffer cleared to `{0, 0}` across
+`SoftwareDevice`, `GpuDevice` (Vulkan, Metal, Direct3D 12), and `WebGpuDevice`:
+
+- **Portable primitive IDs (no `SV_PrimitiveID`).** Each pixel stores `{job_id_plus_1, tri_id}`
+  (`0` = sky, background, or ordinary non-clustered geometry; `1..N` = 1-based index into active
+  visibility-buffered `ClusterCullJob`s, with `tri_id` indexing the compacted `[vis_index_base ..
+  vis_index_base + vis_count)` slice in `cluster_indices_`). The `vis_write.hlsl` pass issues
+  non-indexed indirect draws directly over the first four words of `vis_args`
+  (`vertexCount, instanceCount, firstVertex, firstInstance`) without modifying `cluster_cull.hlsl`.
+  `VisWriteUniforms` supplies `first_vertex_offset` (`job.vis_index_base` on Direct3D 12 where
+  `SV_VertexID` starts at `0`, `0` on Metal/Vulkan/WebGPU where it includes `firstVertex`).
+  Cluster vertex buffers carry storage-read usage on both creation and `update_cluster_mesh_pages`
+  recreations, and `cluster_indices_` carries storage-read usage on every backend. On Direct3D 12,
+  the visibility buffer uses `SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ` for `Load(...)` reads.
+- **Analytic barycentrics and `SampleGrad`.** Fullscreen resolve and shading passes reconstruct the
+  triangle from `cluster_indices_` and the cluster vertex buffer, compute perspective-correct
+  barycentrics and analytic screen-space derivatives `(dUV/dx, dUV/dy)` (matching the `-ffp-contract=off`
+  CPU twin `detail::eval_vis_barycentrics` in `engine/render/src/visibility.cpp`), and sample mipmapped
+  albedo, normal, metallic, roughness, and emission maps with `SampleGrad`.
+- **Forward+ feature integration.**
+  - **Depth sharing & two-pass HZB.** Ordinary opaque and forward-path clustered draws render into
+    depth first, followed by `vis_write` with `LOAD` + reverse-Z `GREATER` + `depth_write = true`.
+    When two-pass HZB rescues clusters, Pass 1 writes depth + visibility, `curr_hzb` is built and
+    Pass 2 rescues clusters, ordinary + `vis_write` replay into cleared depth + visibility to keep
+    exact first-draw-wins depth-tie ordering, and `commit_hzb` finalizes the pyramid.
+    `EffectCallback::PreOpaque` continues to observe cleared `0.0` depth.
+  - **Prepass resolve (`vis_resolve.hlsl`).** When a prepass is active, fullscreen resolve passes
+    (`LOAD`, preserving ordinary draws) write view-space normals/roughness and motion velocity
+    (when active) so `SSAO`, `SSR`, `TAA`, `FSR2`, `FSR3`, `MotionBlur`, `FrameGen`, and
+    compositor effects consume clustered geometry unchanged.
+  - **Shading, subsurface & mesh blending.** `vis_material.hlsl` shades pixels matching
+    `job_id_plus_1` into the scene color target (`LOAD`) with full PBR, decals, SSAO, SSR (including
+    unprimed SSR priming), volumetric fog, reflection probes, shadows, and two-sided normal flips.
+    `vis_subsurface` writes subsurface lighting into `light_texture`, and `vis_mesh_blend` writes
+    blend slot IDs into `slot_texture` with zero storage buffers.
+- **Stats and bypasses.** `RenderDevice::Stats::visibility_draws` increments once per frame for
+  each draw routed through the visibility buffer (avoiding double-counting on unprimed SSR frames).
+  Compatibility frames, OpenGL, `scene.capture` probes, `path_trace`, `sdfgi`, `ray_tracing`,
+  layer-filtered `mesh_passes`, shadow passes, `ShadowCasting::ShadowsOnly`, terrain draws,
+  custom spatial shaders (`material.shader != ShaderId::None`), and transparent/cutout/hashed
+  materials (`Alpha`, `AlphaScissor`, `AlphaHash`) bypass the visibility buffer and use the
+  existing forward path. If visibility buffer or pipeline creation fails on a GPU/WebGPU backend,
+  rendering falls back cleanly to the forward clustered path.
+
 ## Not done yet
 
 This is a spike to measure the idea. Selection, frustum culling, backface cone culling, and
 two-pass reverse-Z HZB occlusion culling run on the GPU on Vulkan, Metal, Direct3D 12, and WebGPU
-(`hzb.hlsl` + `cluster_cull.hlsl`). Selection, frustum, and cone math are bit-exact fixed-point
+(`hzb.hlsl` + `cluster_cull.hlsl`), and opaque Forward+ clustered draws shade through the
+`R32G32_UINT` visibility buffer and material pass (`vis_write`, `vis_resolve`, `vis_material`,
+`vis_subsurface`, `vis_mesh_blend`). Selection, frustum, and cone math are bit-exact fixed-point
 across CPU and GPU; HZB projection and reductions use conservative IEEE-754 floating-point
 interval bounds. Direct `draw_cluster_mesh` calls on `SoftwareDevice` run the CPU twin, while
 `scene3d` software scenes, `frame.capture`, and OpenGL use the CPU cut path. It still does these
@@ -283,7 +333,6 @@ things the simple way:
   pages.
 - **Hierarchies are built when a model first draws virtualized.** They are not stored on disk or
   in exports.
-- **Materials stay per surface.** There is no visibility buffer with deferred materials.
 - **Shadows share the camera's cut.** Per-light cluster cuts and virtual shadow maps are not built
   yet.
 

@@ -863,7 +863,13 @@ appending per-pass `CullRun`s referencing `pass = 0` (appending extra `CullRecor
 `MeshInstanceUniforms` slots when an `override_material` changes `uv1_scale`, `uv1_offset`, or
 `lightmap.uv_rect`), and protect matching cluster meshes from HZB/backface/cluster culling across
 both CPU (`scene3d::Renderer::cull_clusters`) and GPU (`draw_cluster_mesh` / `SoftwareDevice`)
-paths. `Renderer::load_pipeline`
+paths. In the Forward+ renderer, eligible opaque clustered draws shade through an `R32G32_UINT`
+visibility buffer and material pass (`vis_write`, `vis_resolve`, `vis_material`, `vis_subsurface`,
+`vis_mesh_blend`) using analytic barycentric `SampleGrad` shading across `SoftwareDevice`,
+`GpuDevice`, and `WebGpuDevice`, counted in `RenderDevice::Stats::visibility_draws`
+([virtualized-geometry.md](virtualized-geometry.md#visibility-buffer-and-material-pass-forward));
+Compatibility, OpenGL, transparent/cutout/hashed, custom-shader, terrain, shadow, reflection-probe,
+SDFGI, ray-traced, and path-traced draws keep the forward path. `Renderer::load_pipeline`
 loads the file and `Renderer::add_effects` loads the materials through the `ShaderMaterialSource`; each device draws the effects
 as screen passes and mesh passes in the clustered renderer (`src/compositor.cpp` holds the uniforms and the CPU
 twin, `run_compositor`, which `ShaderVm` runs on the software device), and none in the compatibility

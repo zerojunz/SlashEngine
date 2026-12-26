@@ -5,7 +5,9 @@
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
 #include "slash/render/mesh.hpp"
+#ifndef __EMSCRIPTEN__
 #include "slash/shader_compiler/shader_compiler.hpp"
+#endif
 
 #include <doctest/doctest.h>
 
@@ -25,7 +27,9 @@
 
 namespace render = slash::render;
 namespace detail = slash::render::detail;
+#ifndef __EMSCRIPTEN__
 namespace shader_compiler = slash::shader_compiler;
+#endif
 
 namespace {
 
@@ -390,6 +394,7 @@ render::Image render_pair(
     return std::move(img).value();
 }
 
+#ifndef __EMSCRIPTEN__
 render::CompiledShader compile_spatial_shader() {
     render::ShaderSource source;
     source.path = "shaders/vis_bypass_spatial.hlsl";
@@ -420,6 +425,7 @@ void fragment() {
     REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
     return std::move(compiled).value();
 }
+#endif
 
 }
 
@@ -764,6 +770,7 @@ TEST_CASE("SoftwareDevice visibility buffer matches ordinary mesh across Forward
         CHECK_MESSAGE(diff == 0, "FSR2 mismatch count=", diff, " worst=", worst);
     }
 
+#ifndef __EMSCRIPTEN__
     SUBCASE("compositor effects and mesh passes") {
         const Geometry geom = make_quad_geometry(1.0F, 1.0F);
         const render::CompiledShader fx_code = compile_compositor_tint_shader();
@@ -820,6 +827,7 @@ TEST_CASE("SoftwareDevice visibility buffer matches ordinary mesh across Forward
         const auto [diff, worst] = differing(ord, clu, 1);
         CHECK_MESSAGE(diff == 0, "compositor+mesh_passes mismatch count=", diff, " worst=", worst);
     }
+#endif
 
     SUBCASE("two-sided and front-culled lighting") {
         const Geometry geom = make_quad_geometry(1.0F, 1.0F);
@@ -962,6 +970,7 @@ TEST_CASE("SoftwareDevice visibility buffer matches ordinary mesh across Forward
             CHECK(vis == 0U);
         }
 
+#ifndef __EMSCRIPTEN__
         const render::CompiledShader spatial = compile_spatial_shader();
         auto device = render::create_software_device();
         const render::TextureId target = make_target(*device, kSize, kSize);
@@ -977,8 +986,10 @@ TEST_CASE("SoftwareDevice visibility buffer matches ordinary mesh across Forward
                 .ok());
         REQUIRE(device->end_frame().ok());
         CHECK(device->stats().visibility_draws == 0U);
+#endif
     }
 
+#ifndef __EMSCRIPTEN__
     SUBCASE("PreOpaque sees cleared depth and coplanar ordinary meshes keep tie order") {
         const Geometry quad = make_quad_geometry(0.65F, 0.65F);
         render::ShaderSource pre_source;
@@ -1049,6 +1060,7 @@ void fragment() {
         const auto [diff, worst] = differing(ord, clu, 1);
         CHECK_MESSAGE(diff == 0, "PreOpaque/tie mismatch count=", diff, " worst=", worst);
     }
+#endif
 }
 
 TEST_CASE("GpuDevice visibility buffer matches SoftwareDevice across Forward+ features") {
@@ -1305,6 +1317,7 @@ TEST_CASE("GpuDevice visibility buffer matches SoftwareDevice across Forward+ fe
         }
     }
 
+#ifndef __EMSCRIPTEN__
     SUBCASE("compositor effects including PreOpaque and mesh passes") {
         const Geometry geom = make_quad_geometry(1.0F, 1.0F);
         const render::CompiledShader fx_code = compile_compositor_tint_shader();
@@ -1392,6 +1405,7 @@ void fragment() {
                           " worst=", self_worst);
         }
     }
+#endif
 
     SUBCASE("two-sided and front-culled lighting") {
         const Geometry geom = make_quad_geometry(1.0F, 1.0F);
@@ -1580,7 +1594,9 @@ void fragment() {
 
     SUBCASE("bypass keeps visibility_draws zero on GPU backends") {
         const Geometry geom = make_quad_geometry(0.8F, 0.8F);
+#ifndef __EMSCRIPTEN__
         const render::CompiledShader spatial = compile_spatial_shader();
+#endif
         render::Material3D opaque;
         opaque.albedo = {0.7F, 0.3F, 0.2F, 1.0F};
         for (auto& device : slash::test::drawing_devices()) {
@@ -1605,11 +1621,13 @@ void fragment() {
             terrain.terrain.enabled = true;
             CHECK(run_on_device(*device, fwd, geom, kIdentity, terrain, true).second == 0U);
 
+#ifndef __EMSCRIPTEN__
             auto sh = device->create_shader(spatial);
             REQUIRE(sh.ok());
             render::Material3D custom = opaque;
             custom.shader = sh.value();
             CHECK(run_on_device(*device, fwd, geom, kIdentity, custom, true).second == 0U);
+#endif
 
             render::Scene3D sdfgi = fwd;
             sdfgi.sdfgi.enabled = true;
