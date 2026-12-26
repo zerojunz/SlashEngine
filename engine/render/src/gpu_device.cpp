@@ -1552,6 +1552,11 @@ public:
                               .fragment_msl = shader.msl_fragment,
                               .hlsl = shader.hlsl};
         if (shader.type == ShaderType::Compositor) {
+            if (shader.compositor_compute) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "compute compositor shaders are not yet enabled on this GPU "
+                                  "backend");
+            }
             auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
             if (!vertex) {
                 return vertex.error();

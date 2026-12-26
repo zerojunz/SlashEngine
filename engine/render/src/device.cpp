@@ -266,6 +266,29 @@ Result<void> check_compiled_shader(const CompiledShader& shader, Backend backend
         case Backend::Null:
             break;
         }
+    } else if (shader.type == ShaderType::Compositor && shader.compositor_compute) {
+        switch (backend) {
+        case Backend::Vulkan:
+            present = !shader.spirv_compute.empty();
+            break;
+        case Backend::Metal:
+            present = !shader.msl_compute.empty();
+            break;
+        case Backend::D3D12:
+            present = !shader.hlsl.empty();
+            break;
+        case Backend::OpenGl:
+        case Backend::OpenGlEs:
+        case Backend::Null:
+            present = true;
+            break;
+        case Backend::WebGpu:
+            present = !shader.wgsl_compute.empty();
+            break;
+        case Backend::Software:
+            present = !shader.cpu_compute.empty();
+            break;
+        }
     } else {
         switch (backend) {
         case Backend::Vulkan:

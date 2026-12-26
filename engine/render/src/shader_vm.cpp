@@ -81,6 +81,7 @@ enum Op : std::uint16_t {
     ImageSampleImplicitLod = 87,
     ImageSampleExplicitLod = 88,
     ImageFetch = 95,
+    ImageWrite = 99,
     Image = 100,
     ImageQuerySizeLod = 103,
     ImageQuerySize = 104,
@@ -166,6 +167,8 @@ enum Op : std::uint16_t {
     DPdxCoarse = 213,
     DPdyCoarse = 214,
     FwidthCoarse = 215,
+    ControlBarrier = 224,
+    MemoryBarrier = 225,
     Phi = 245,
     LoopMerge = 246,
     SelectionMerge = 247,
@@ -194,6 +197,7 @@ enum Storage : std::uint8_t {
     Input = 1,
     Uniform = 2,
     Output = 3,
+    Workgroup = 4,
     Private = 6,
     FunctionStorage = 7,
 };
@@ -324,6 +328,7 @@ struct TypeInfo {
     std::uint32_t element = 0;
     std::uint32_t count = 0;
     std::uint32_t words = 0;
+    bool storage_image = false;
     std::vector<std::uint32_t> members;
     std::vector<std::uint32_t> member_words;
 };
@@ -349,6 +354,7 @@ struct VariableInfo {
     std::uint32_t base = 0;
     std::uint32_t binding = 0;
     std::optional<std::uint32_t> location;
+    std::optional<std::uint32_t> builtin;
     std::uint32_t initializer = 0;
     std::vector<std::uint32_t> byte_offsets;
 };
@@ -532,6 +538,8 @@ struct ShaderVm::Module {
     std::uint32_t memory_words = 0;
     std::uint32_t entry = 0;
     std::uint32_t glsl = 0;
+    bool is_compute = false;
+    std::array<std::uint32_t, 3> local_size{1, 1, 1};
     std::vector<std::uint32_t> ignored_sets;
 
     struct Frame {
@@ -617,7 +625,8 @@ struct ShaderVm::Module {
     [[nodiscard]] Result<std::uint32_t> flat_offset(std::uint32_t& type, std::uint32_t index) const;
 
     void run(Lanes& run_lanes, std::span<const std::span<const std::byte>> run_uniforms,
-             const Textures& run_textures);
+             const Textures& run_textures,
+             const std::array<std::array<std::uint32_t, 3>, kLanes>* compute_ids = nullptr);
     void execute(Thread thread, std::vector<Thread>& pending);
     void enter_block(Thread& thread, std::uint32_t label);
     bool step(Thread& thread, std::vector<Thread>& pending);
@@ -656,6 +665,7 @@ bool supported_instruction(std::uint16_t op) {
     case spv::ImageSampleImplicitLod:
     case spv::ImageSampleExplicitLod:
     case spv::ImageFetch:
+    case spv::ImageWrite:
     case spv::Image:
     case spv::ImageQuerySizeLod:
     case spv::ImageQuerySize:
@@ -764,6 +774,7 @@ bool has_result(std::uint16_t op) {
     switch (op) {
     case spv::Store:
     case spv::CopyMemory:
+    case spv::ImageWrite:
     case spv::LoopMerge:
     case spv::SelectionMerge:
     case spv::Branch:
@@ -977,11 +988,13 @@ Result<void> ShaderVm::Module::add_type(std::uint16_t op, std::span<const std::u
         if (auto ok = need(8); !ok) {
             return ok;
         }
-        if (ops[2] != 1 || ops[4] != 0 || ops[5] != 0 || ops[6] == 2) {
+        if (ops[2] != 1 || ops[4] != 0 || ops[5] != 0 ||
+            (ops[6] != 0 && ops[6] != 1 && ops[6] != 2)) {
             return bad("the shader uses a texture that isn't a plain Texture2D");
         }
         type.kind = Kind::Image;
         type.words = 1;
+        type.storage_image = ops[6] == 2;
         break;
     case spv::TypeSampler:
         type.kind = Kind::Sampler;
@@ -1119,12 +1132,21 @@ Result<void> ShaderVm::Module::add_variable(std::span<const std::uint32_t> ops) 
     if (variable.words > kPointerMask) {
         return bad("a variable is too big for the CPU to run");
     }
+    if (variable.storage == spv::Workgroup) {
+        return bad("the shader uses workgroup/groupshared memory, which the CPU compute VM "
+                   "rejects");
+    }
     const Decorations& decorated = decorations[id];
     variable.location = decorated.location;
     variable.binding = decorated.binding.value_or(0);
     if (decorated.builtin) {
-        return bad("the shader reads or writes built-in " + std::to_string(*decorated.builtin) +
-                   ", which the CPU doesn't provide");
+        if (is_compute && variable.storage == spv::Input && *decorated.builtin == 28 &&
+            variable.words == 3) {
+            variable.builtin = decorated.builtin;
+        } else {
+            return bad("the shader reads or writes built-in " + std::to_string(*decorated.builtin) +
+                       ", which the CPU doesn't provide");
+        }
     }
     switch (variable.storage) {
     case spv::Private:
@@ -1134,6 +1156,7 @@ Result<void> ShaderVm::Module::add_variable(std::span<const std::uint32_t> ops) 
         variable.base = memory_words;
         memory_words += variable.words;
         if ((variable.storage == spv::Input || variable.storage == spv::Output) &&
+            !variable.builtin &&
             (!variable.location || variable.words > 4 ||
              *variable.location >= ShaderVm::kLocations)) {
             return bad("the shader's inputs and outputs need locations 0 to 7, of 4 words "
@@ -1231,13 +1254,17 @@ Result<void> ShaderVm::Module::load(std::span<const std::uint32_t> words) {
         case spv::NoLine:
         case spv::Extension:
         case spv::MemoryModel:
-        case spv::ExecutionMode:
         case spv::ExecutionModeId:
         case spv::Capability:
         case spv::ModuleProcessed:
         case spv::DecorateId:
         case spv::DecorateString:
         case spv::MemberDecorateString:
+            continue;
+        case spv::ExecutionMode:
+            if (ops.size() >= 5 && ops[1] == 17) {
+                local_size = {std::max(ops[2], 1U), std::max(ops[3], 1U), std::max(ops[4], 1U)};
+            }
             continue;
         case spv::ExtInstImport: {
             if (auto ok = need(1); !ok) {
@@ -1258,8 +1285,11 @@ Result<void> ShaderVm::Module::load(std::span<const std::uint32_t> words) {
             if (auto ok = need(2); !ok) {
                 return ok;
             }
-            if (ops[0] != 0 && ops[0] != 4) {
-                return bad("the CPU runs vertex and fragment entry points only");
+            if (ops[0] != 0 && ops[0] != 4 && ops[0] != 5) {
+                return bad("the CPU runs vertex, fragment, and compute entry points only");
+            }
+            if (ops[0] == 5) {
+                is_compute = true;
             }
             if (entry == 0) {
                 entry = ops[1];
@@ -1434,6 +1464,18 @@ Result<void> ShaderVm::Module::load(std::span<const std::uint32_t> words) {
         if (function == 0) {
             return bad("the module has SPIR-V opcode " + std::to_string(op) +
                        " outside a function, which the CPU can't run");
+        }
+        if (op == spv::ControlBarrier) {
+            return bad("the shader uses a control barrier (OpControlBarrier), which the CPU "
+                       "compute VM rejects");
+        }
+        if (op == spv::MemoryBarrier) {
+            return bad("the shader uses a memory barrier (OpMemoryBarrier), which the CPU "
+                       "compute VM rejects");
+        }
+        if ((op >= 227 && op <= 244) || (op >= 345 && op <= 347)) {
+            return bad("the shader uses an atomic operation (SPIR-V opcode " + std::to_string(op) +
+                       "), which the CPU compute VM rejects");
         }
         if (!supported_instruction(op)) {
             return bad("the shader uses SPIR-V opcode " + std::to_string(op) +
@@ -2450,16 +2492,39 @@ bool ShaderVm::Module::step(Thread& thread, std::vector<Thread>& pending) {
     case spv::ImageFetch:
         sample(inst, o, mask);
         break;
+    case spv::ImageWrite:
+        if (textures != nullptr && textures->store) {
+            each_lane([&](std::size_t lane) {
+                const std::uint32_t binding = reg(o[0], 0, lane);
+                const std::int32_t x = s(o[1], 0, lane);
+                const std::int32_t y = s(o[1], 1, lane);
+                ShaderVm::Float4 value{};
+                const std::uint32_t n = words_of(o[2]);
+                for (std::uint32_t w = 0; w < n && w < 4; ++w) {
+                    value.at(w) = f(o[2], w, lane);
+                }
+                textures->store(binding, x, y, value);
+            });
+        }
+        break;
     case spv::ImageQuerySizeLod:
-    case spv::ImageQuerySize:
+    case spv::ImageQuerySize: {
+        const bool is_storage = inst.op == spv::ImageQuerySize && o[2] < type_of.size() &&
+                                type_of[o[2]] < types.size() && types[type_of[o[2]]].storage_image;
         each_lane([&](std::size_t lane) {
-            const auto size = textures->size ? textures->size(reg(o[2], 0, lane))
-                                             : std::array<std::uint32_t, 2>{1, 1};
+            const std::uint32_t binding = reg(o[2], 0, lane);
+            std::array<std::uint32_t, 2> size{1, 1};
+            if (is_storage && textures != nullptr && textures->storage_size) {
+                size = textures->storage_size(binding);
+            } else if (textures != nullptr && textures->size) {
+                size = textures->size(binding);
+            }
             for (std::uint32_t w = 0; w < words && w < 2; ++w) {
                 reg(result, w, lane) = size.at(w);
             }
         });
         break;
+    }
     case spv::ImageQueryLevels:
         each_lane([&](std::size_t lane) { reg(result, 0, lane) = 1; });
         break;
@@ -2824,11 +2889,15 @@ void ShaderVm::Module::execute(Thread thread, std::vector<Thread>& pending) {
 
 void ShaderVm::Module::run(Lanes& run_lanes,
                            std::span<const std::span<const std::byte>> run_uniforms,
-                           const Textures& run_textures) {
+                           const Textures& run_textures,
+                           const std::array<std::array<std::uint32_t, 3>, kLanes>* compute_ids) {
     lanes = &run_lanes;
     uniforms = run_uniforms;
     textures = &run_textures;
     steps = {};
+    if (run_lanes.count == 0) {
+        return;
+    }
     const std::uint32_t count = std::clamp<std::uint32_t>(run_lanes.count, 1, kLanes);
     run_lanes.discarded = {};
     std::fill(memory.begin(), memory.end(), 0U);
@@ -2843,10 +2912,19 @@ void ShaderVm::Module::run(Lanes& run_lanes,
             }
         }
         if (variable.storage == spv::Input) {
-            for (std::uint32_t w = 0; w < variable.words; ++w) {
-                for (std::size_t lane = 0; lane < count; ++lane) {
-                    memory[((std::size_t{variable.base} + w) * kLanes) + lane] = from_float(
-                        run_lanes.inputs.at(lane).at(variable.location.value_or(0)).at(w));
+            if (variable.builtin && *variable.builtin == 28 && compute_ids != nullptr) {
+                for (std::uint32_t w = 0; w < variable.words && w < 3; ++w) {
+                    for (std::size_t lane = 0; lane < count; ++lane) {
+                        memory[((std::size_t{variable.base} + w) * kLanes) + lane] =
+                            compute_ids->at(lane).at(w);
+                    }
+                }
+            } else {
+                for (std::uint32_t w = 0; w < variable.words; ++w) {
+                    for (std::size_t lane = 0; lane < count; ++lane) {
+                        memory[((std::size_t{variable.base} + w) * kLanes) + lane] = from_float(
+                            run_lanes.inputs.at(lane).at(variable.location.value_or(0)).at(w));
+                    }
                 }
             }
         }
@@ -2910,6 +2988,19 @@ void ShaderVm::run(Lanes& lanes, std::span<const std::span<const std::byte>> uni
     if (module_) {
         module_->run(lanes, uniforms, textures);
     }
+}
+
+void ShaderVm::run_compute(const std::array<std::array<std::uint32_t, 3>, kLanes>& ids,
+                           std::uint32_t count,
+                           std::span<const std::span<const std::byte>> uniforms,
+                           const Textures& textures) {
+    if (!module_ || count == 0) {
+        return;
+    }
+    Lanes lanes;
+    lanes.count = std::min<std::uint32_t>(count, static_cast<std::uint32_t>(kLanes));
+    lanes.quad = false;
+    module_->run(lanes, uniforms, textures, &ids);
 }
 
 }

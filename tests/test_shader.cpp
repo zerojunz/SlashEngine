@@ -819,3 +819,214 @@ void fragment() {
         }
     }
 }
+
+TEST_CASE("compute compositor shaders compile for every backend with expected bindings") {
+    for (const char* name : {"PIXEL", "TARGET_SIZE", "compute", "cs_main", "compositor_out0",
+                             "compositor_out1", "compositor_out2", "compositor_out3"}) {
+        CAPTURE(name);
+        CHECK(render::shader_name_reserved(name, render::ShaderType::Compositor));
+    }
+
+    const render::ShaderSource source{.path = "shaders/compute_tint.hlsl",
+                                      .code =
+                                          R"(// discard groupshared ddx in comment must be ignored
+void compute() {
+    uint w = 0u;
+    uint h = 0u;
+    compositor_out0.GetDimensions(w, h);
+    float2 checker = float2(float(PIXEL.x & 1u), float(PIXEL.y & 1u));
+    float4 p = texture(lut, SCREEN_UV);
+    COLOR = float4(COLOR.rgb * gain.rgb * p.rgb + float3(checker, 0.0) * 0.05, 1.0);
+    COLOR1 = float4(float(PIXEL.x) / max(float(w), 1.0),
+                    float(PIXEL.y) / max(float(h), 1.0),
+                    float(TARGET_SIZE.x > 0u), 1.0);
+}
+)",
+                                      .type = render::ShaderType::Compositor,
+                                      .params = {{.name = "gain", .components = 4, .slot = 0},
+                                                 {.name = "lut", .components = 0, .slot = 0}}};
+    const render::CompiledShader shader = compiled(source);
+    CHECK(shader.type == render::ShaderType::Compositor);
+    CHECK(shader.compositor_compute);
+    CHECK(shader.compositor_outputs == 2);
+    CHECK(shader.spirv_vertex.empty());
+    CHECK(shader.spirv_fragment.empty());
+    CHECK(shader.cpu_fragment.empty());
+    REQUIRE_FALSE(shader.spirv_compute.empty());
+    CHECK(shader.spirv_compute.front() == 0x07230203U);
+    CHECK(shader_compiler::validate_spirv(shader.spirv_compute).empty());
+    REQUIRE_FALSE(shader.cpu_compute.empty());
+    CHECK(shader_compiler::validate_spirv(shader.cpu_compute).empty());
+    CHECK(render::ShaderVm::load(shader.cpu_compute).ok());
+
+    REQUIRE_FALSE(shader.msl_compute.empty());
+    CHECK(shader.msl_compute.find("cs_main") != std::string::npos);
+    CHECK(shader.msl_compute.find("[[texture(7)]]") != std::string::npos);
+    CHECK(shader.msl_compute.find("[[texture(8)]]") != std::string::npos);
+    CHECK(shader.msl_compute.find("[[buffer(0)]]") != std::string::npos);
+
+    REQUIRE_FALSE(shader.wgsl_compute.empty());
+    CHECK(shader.wgsl_compute.find("texture_storage_2d<rgba16float, write>") != std::string::npos);
+    CHECK(shader.wgsl_compute.find("@group(0") != std::string::npos);
+    CHECK(shader.wgsl_compute.find("@group(1") != std::string::npos);
+    CHECK(shader.wgsl_compute.find("@group(2") != std::string::npos);
+
+    REQUIRE_FALSE(shader.hlsl.empty());
+    CHECK(shader.hlsl.find("cs_main") != std::string::npos);
+    CHECK(shader.hlsl.find("RWTexture2D<float4>") != std::string::npos);
+    CHECK(shader.hlsl.find("[[vk::") == std::string::npos);
+    CHECK(shader.hlsl.find("[[spv::") == std::string::npos);
+
+    json::Value doc = parse(
+        R"({"format": 1, "shader_type": "compositor", "shader": "shaders/compute_tint.hlsl"})");
+    doc["compiled"] = canvas::compiled_shader_json(shader);
+    CHECK(canvas::validate_material(doc).empty());
+    const canvas::CanvasMaterial parsed = material(json::write(doc));
+    REQUIRE(parsed.compiled != nullptr);
+    CHECK(*parsed.compiled == shader);
+
+    json::Value msl_only = parse(
+        R"({"format": 1, "shader_type": "compositor", "shader": "shaders/compute_tint.hlsl"})");
+    msl_only["compiled"] = canvas::compiled_shader_json(
+        shader, {.spirv = false, .msl = true, .glsl = false, .wgsl = false, .hlsl = false});
+    CHECK(msl_only.find("compiled")->find("spirv_compute") == nullptr);
+    CHECK(msl_only.find("compiled")->find("wgsl_compute") == nullptr);
+    CHECK(msl_only.find("compiled")->find("msl_compute") != nullptr);
+    CHECK(msl_only.find("compiled")->find("cpu_compute") != nullptr);
+    CHECK(msl_only.find("compiled")->find("compositor_compute")->as_bool());
+    CHECK(canvas::validate_material(msl_only).empty());
+
+    auto null_dev = render::create_null_device();
+    CHECK(null_dev->create_shader(shader).ok());
+    auto sw_dev = render::create_software_device();
+    CHECK(sw_dev->create_shader(shader).ok());
+    if (auto gl_dev = slash::test::gl_device(); gl_dev != nullptr) {
+        CHECK(gl_dev->create_shader(shader).ok());
+    }
+}
+
+TEST_CASE("compute compositor compiler rejects fragment+compute and forbidden constructs") {
+    const auto expect_fail = [](std::string_view code, std::string_view needle) {
+        const std::string err = error_of({.path = "shaders/bad_compute.hlsl",
+                                          .code = std::string(code),
+                                          .type = render::ShaderType::Compositor,
+                                          .params = {}});
+        CAPTURE(code);
+        CAPTURE(err);
+        CHECK(err != "(compiled)");
+        CHECK(err.find(needle) != std::string::npos);
+    };
+    expect_fail("void fragment() {}\nvoid compute() {}\n", "both fragment() and compute()");
+    expect_fail("groupshared float s_val[8];\nvoid compute() { s_val[0] = 1.0; }\n", "groupshared");
+    expect_fail("void compute() { GroupMemoryBarrierWithGroupSync(); }\n", "GroupMemoryBarrier");
+    expect_fail("void compute() { AllMemoryBarrierWithGroupSync(); }\n", "AllMemoryBarrier");
+    expect_fail("void compute() { DeviceMemoryBarrierWithGroupSync(); }\n", "DeviceMemoryBarrier");
+    expect_fail("void compute() { uint x = 0u; InterlockedAdd(x, 1u); }\n", "InterlockedAdd");
+    expect_fail("void compute() { discard; }\n", "discard");
+    expect_fail("void compute() { clip(-1.0); }\n", "clip");
+    expect_fail("void compute() { COLOR.r = ddx(SCREEN_UV.x); }\n", "ddx");
+    expect_fail("void compute() { COLOR.r = ddx_coarse(SCREEN_UV.x); }\n", "ddx_coarse");
+    expect_fail("void compute() { COLOR.r = ddx_fine(SCREEN_UV.x); }\n", "ddx_fine");
+    expect_fail("void compute() { COLOR.r = ddy(SCREEN_UV.y); }\n", "ddy");
+    expect_fail("void compute() { COLOR.r = ddy_coarse(SCREEN_UV.y); }\n", "ddy_coarse");
+    expect_fail("void compute() { COLOR.r = ddy_fine(SCREEN_UV.y); }\n", "ddy_fine");
+    expect_fail("void compute() { COLOR.r = fwidth(SCREEN_UV.x); }\n", "fwidth");
+}
+
+TEST_CASE(
+    "ShaderVm runs compute storage writes, size queries, active lanes, and rejects unsafe SPIR-V") {
+    const render::CompiledShader shader = compiled({.path = "shaders/vm_compute.hlsl",
+                                                    .code = R"(void compute() {
+    uint w = 0u;
+    uint h = 0u;
+    compositor_out0.GetDimensions(w, h);
+    COLOR = float4(float(PIXEL.x), float(PIXEL.y), float(w), float(h));
+}
+)",
+                                                    .type = render::ShaderType::Compositor,
+                                                    .params = {}});
+    auto vm_res = render::ShaderVm::load(shader.cpu_compute);
+    REQUIRE_MESSAGE(vm_res.ok(), (vm_res.ok() ? "" : vm_res.error().message));
+    render::ShaderVm vm = std::move(vm_res).value();
+    render::CompositorUniforms uniforms{};
+    uniforms.screen = {1.0F / 6.0F, 1.0F / 4.0F, 6.0F, 4.0F};
+    uniforms.target = {1.0F / 6.0F, 1.0F / 4.0F, 6.0F, 4.0F};
+    const std::array<std::span<const std::byte>, 1> buffers{std::as_bytes(std::span(&uniforms, 1))};
+    std::vector<std::array<float, 4>> out(6U * 4U, {-1.0F, -1.0F, -1.0F, -1.0F});
+    std::size_t writes = 0;
+    render::ShaderVm::Textures textures;
+    textures.fetch = [](std::uint32_t, std::int32_t, std::int32_t) -> Color {
+        return {0.0F, 0.0F, 0.0F, 1.0F};
+    };
+    textures.size = [](std::uint32_t) -> std::array<std::uint32_t, 2> { return {6U, 4U}; };
+    textures.storage_size = [](std::uint32_t) -> std::array<std::uint32_t, 2> { return {6U, 4U}; };
+    textures.store = [&](std::uint32_t binding, std::int32_t x, std::int32_t y, const Color& v) {
+        CHECK(binding == 0U);
+        REQUIRE(x >= 0);
+        REQUIRE(x < 6);
+        REQUIRE(y >= 0);
+        REQUIRE(y < 4);
+        out[(static_cast<std::size_t>(y) * 6U) + static_cast<std::size_t>(x)] = v;
+        ++writes;
+    };
+    const std::array<std::array<std::uint32_t, 3>, render::ShaderVm::kLanes> ids{
+        {{4U, 2U, 0U}, {5U, 2U, 0U}, {6U, 2U, 0U}, {7U, 2U, 0U}}};
+    vm.run_compute(ids, 2U, buffers, textures);
+    CHECK(writes == 2U);
+    CHECK(out[(2U * 6U) + 4U] == Color{4.0F, 2.0F, 6.0F, 4.0F});
+    CHECK(out[(2U * 6U) + 5U] == Color{5.0F, 2.0F, 6.0F, 4.0F});
+
+    const auto minimal_compute_spv = [](std::uint32_t extra_storage_or_op, bool is_storage) {
+        std::vector<std::uint32_t> m{
+            0x07230203U,
+            0x00010000U,
+            0U,
+            10U,
+            0U,
+            (2U << 16U) | 17U,
+            1U,
+            (3U << 16U) | 14U,
+            0U,
+            1U,
+            (5U << 16U) | 15U,
+            5U,
+            1U,
+            0x6E69616DU,
+            0U,
+            (2U << 16U) | 19U,
+            2U,
+            (3U << 16U) | 33U,
+            3U,
+            2U,
+            (4U << 16U) | 21U,
+            4U,
+            32U,
+            0U,
+            (4U << 16U) | 32U,
+            5U,
+            is_storage ? extra_storage_or_op : 6U,
+            4U,
+        };
+        if (is_storage) {
+            m.insert(m.end(), {(4U << 16U) | 59U, 5U, 6U, extra_storage_or_op});
+        }
+        m.insert(m.end(), {(5U << 16U) | 54U, 2U, 1U, 0U, 3U, (2U << 16U) | 248U, 7U});
+        if (!is_storage) {
+            m.push_back((1U << 16U) | extra_storage_or_op);
+        }
+        m.insert(m.end(), {(1U << 16U) | 253U, (1U << 16U) | 56U});
+        return m;
+    };
+    const auto wg = render::ShaderVm::load(minimal_compute_spv(4U, true));
+    CHECK_FALSE(wg.ok());
+    CHECK(wg.error().message.find("workgroup") != std::string::npos);
+    const auto cb = render::ShaderVm::load(minimal_compute_spv(224U, false));
+    CHECK_FALSE(cb.ok());
+    CHECK(cb.error().message.find("control barrier") != std::string::npos);
+    const auto mb = render::ShaderVm::load(minimal_compute_spv(225U, false));
+    CHECK_FALSE(mb.ok());
+    CHECK(mb.error().message.find("memory barrier") != std::string::npos);
+    const auto at = render::ShaderVm::load(minimal_compute_spv(234U, false));
+    CHECK_FALSE(at.ok());
+    CHECK(at.error().message.find("atomic") != std::string::npos);
+}

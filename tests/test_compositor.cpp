@@ -5392,3 +5392,277 @@ void fragment() {
         }
     }
 }
+
+TEST_CASE("software device runs compute compositor effects across outputs, formats, history, and "
+          "callbacks") {
+    const auto sw = render::create_software_device();
+    auto target = sw->create_texture({.width = 20, .height = 14, .render_target = true});
+    REQUIRE(target.ok());
+
+    const auto same_image = [](const render::Image& a, const render::Image& b, int tol) {
+        if (a.width != b.width || a.height != b.height || a.pixels.size() != b.pixels.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.pixels.size(); ++i) {
+            if (std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i])) > tol) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto make_scene = []() { return lit_scene(render::RenderMethod::ForwardPlus); };
+    const auto mesh = sw->create_mesh(cube(), {});
+    REQUIRE(mesh.ok());
+    const auto render_scene = [&](const render::Scene3D& scene) {
+        render::Material3D mat;
+        mat.albedo = {0.9F, 0.6F, 0.4F, 1.0F};
+        const auto begun = sw->begin_frame({.target = target.value(),
+                                            .clear = {.r = 0.05F, .g = 0.05F, .b = 0.1F, .a = 1.0F},
+                                            .scene = scene});
+        REQUIRE_MESSAGE(begun.ok(), (begun.ok() ? "" : begun.error().message));
+        REQUIRE(sw->draw_mesh(mesh.value(), placed(30, 0.0F, 0.0F, 0.0F), mat).ok());
+        REQUIRE(sw->end_frame().ok());
+        auto img = sw->read_texture(target.value());
+        REQUIRE(img.ok());
+        return img.value();
+    };
+
+    const render::CompiledShader single_cs =
+        compiled({.path = "shaders/cs_single.hlsl",
+                  .code = R"(void compute() {
+    float4 p = texture(lut, SCREEN_UV);
+    COLOR = float4(COLOR.rgb * tint.rgb + p.rgb * 0.25, 1.0);
+}
+)",
+                  .type = render::ShaderType::Compositor,
+                  .params = {{.name = "tint", .components = 4, .slot = 0},
+                             {.name = "lut", .components = 0, .slot = 0}}});
+    const render::CompiledShader single_fs =
+        compiled({.path = "shaders/fs_single.hlsl",
+                  .code = R"(void fragment() {
+    float4 p = texture(lut, SCREEN_UV);
+    COLOR = float4(COLOR.rgb * tint.rgb + p.rgb * 0.25, 1.0);
+}
+)",
+                  .type = render::ShaderType::Compositor,
+                  .params = {{.name = "tint", .components = 4, .slot = 0},
+                             {.name = "lut", .components = 0, .slot = 0}}});
+    auto cs_id = sw->create_shader(single_cs);
+    auto fs_id = sw->create_shader(single_fs);
+    REQUIRE(cs_id.ok());
+    REQUIRE(fs_id.ok());
+    const std::vector<std::uint8_t> lut_px{255, 0, 128, 255, 0, 255, 64, 255};
+    auto lut_tex =
+        sw->create_texture({.width = 2, .height = 1, .filter = render::Filter::Nearest}, lut_px);
+    REQUIRE(lut_tex.ok());
+
+    for (const render::EffectCallback cb :
+         {render::EffectCallback::PreOpaque, render::EffectCallback::PostOpaque,
+          render::EffectCallback::PostSky, render::EffectCallback::PreTransparent,
+          render::EffectCallback::PostTransparent, render::EffectCallback::PostUpscale,
+          render::EffectCallback::PostTonemap}) {
+        CAPTURE(static_cast<int>(cb));
+        render::Scene3D s_cs = make_scene();
+        render::CompositorEffect3D e_cs;
+        e_cs.shader = cs_id.value();
+        e_cs.callback = cb;
+        e_cs.constants[0] = {0.8F, 1.1F, 0.9F, 1.0F};
+        e_cs.textures[0] = lut_tex.value();
+        s_cs.effects = {e_cs};
+
+        render::Scene3D s_fs = s_cs;
+        s_fs.effects[0].shader = fs_id.value();
+        CHECK(same_image(render_scene(s_cs), render_scene(s_fs), 1));
+    }
+
+    const render::CompiledShader depth_nr_cs = compiled({.path = "shaders/cs_depth_nr.hlsl",
+                                                         .code = R"(void compute() {
+    float d = depth_texture(SCREEN_UV);
+    float4 nr = normal_roughness_texture(SCREEN_UV);
+    COLOR = float4(nr.xyz * 0.5 + 0.5, 1.0) * (0.4 + 0.6 * saturate(d * 2.0));
+}
+)",
+                                                         .type = render::ShaderType::Compositor,
+                                                         .params = {}});
+    const render::CompiledShader depth_nr_fs = compiled({.path = "shaders/fs_depth_nr.hlsl",
+                                                         .code = R"(void fragment() {
+    float d = depth_texture(SCREEN_UV);
+    float4 nr = normal_roughness_texture(SCREEN_UV);
+    COLOR = float4(nr.xyz * 0.5 + 0.5, 1.0) * (0.4 + 0.6 * saturate(d * 2.0));
+}
+)",
+                                                         .type = render::ShaderType::Compositor,
+                                                         .params = {}});
+    auto dnr_cs_id = sw->create_shader(depth_nr_cs);
+    auto dnr_fs_id = sw->create_shader(depth_nr_fs);
+    REQUIRE(dnr_cs_id.ok());
+    REQUIRE(dnr_fs_id.ok());
+    {
+        render::Scene3D s_cs = make_scene();
+        render::CompositorEffect3D e;
+        e.shader = dnr_cs_id.value();
+        e.callback = render::EffectCallback::PostOpaque;
+        e.normal_roughness = true;
+        s_cs.effects = {e};
+        render::Scene3D s_fs = s_cs;
+        s_fs.effects[0].shader = dnr_fs_id.value();
+        CHECK(same_image(render_scene(s_cs), render_scene(s_fs), 1));
+    }
+
+    const render::CompiledShader mrt4_cs = compiled({.path = "shaders/cs_mrt4.hlsl",
+                                                     .code = R"(void compute() {
+    COLOR = float4(0.9, 0.2, 0.1, 1.0);
+    COLOR1 = float4(0.2, 0.8, 0.3, 1.0);
+    COLOR2 = float4(0.7, 0.4, 0.0, 1.0);
+    COLOR3 = float4(0.5, 0.0, 0.0, 1.0);
+}
+)",
+                                                     .type = render::ShaderType::Compositor,
+                                                     .params = {}});
+    const render::CompiledShader read4_cs =
+        compiled({.path = "shaders/cs_read4.hlsl",
+                  .code = R"(void compute() {
+    float4 a = texture(t0, SCREEN_UV);
+    float4 b = texture(t1, SCREEN_UV);
+    float4 c = texture(t2, SCREEN_UV);
+    float4 d = texture(t3, SCREEN_UV);
+    COLOR = float4(a.r * 0.5 + b.g * 0.5, c.r, d.r, 1.0);
+}
+)",
+                  .type = render::ShaderType::Compositor,
+                  .params = {{.name = "t0", .components = 0, .slot = 0},
+                             {.name = "t1", .components = 0, .slot = 1},
+                             {.name = "t2", .components = 0, .slot = 2},
+                             {.name = "t3", .components = 0, .slot = 3}}});
+    const render::CompiledShader hist_cs =
+        compiled({.path = "shaders/cs_hist.hlsl",
+                  .code = R"(void compute() {
+    float4 prev = texture(hist, SCREEN_UV);
+    float4 next = float4(min(prev.r + 0.3, 1.0), prev.g, 0.0, 1.0);
+    COLOR = next;
+    COLOR1 = next;
+}
+)",
+                  .type = render::ShaderType::Compositor,
+                  .params = {{.name = "hist", .components = 0, .slot = 0}}});
+    auto mrt4_id = sw->create_shader(mrt4_cs);
+    auto read4_id = sw->create_shader(read4_cs);
+    auto hist_id = sw->create_shader(hist_cs);
+    REQUIRE(mrt4_id.ok());
+    REQUIRE(read4_id.ok());
+    REQUIRE(hist_id.ok());
+    {
+        render::Scene3D s = make_scene();
+        s.effect_textures = {
+            {.name = "a", .format = render::CompositorTextureFormat::Rgba8},
+            {.name = "b", .format = render::CompositorTextureFormat::Rg16f},
+            {.name = "c", .format = render::CompositorTextureFormat::R16f},
+            {.name = "d", .format = render::CompositorTextureFormat::R8},
+        };
+        render::CompositorEffect3D w;
+        w.shader = mrt4_id.value();
+        w.callback = render::EffectCallback::PostOpaque;
+        w.outputs = {0, 1, 2, 3};
+        w.output_count = 4;
+        render::CompositorEffect3D r;
+        r.shader = read4_id.value();
+        r.callback = render::EffectCallback::PostOpaque;
+        r.named_textures = {0, 1, 2, 3};
+        r.outputs = {render::kCompositorOutputScreen, render::kCompositorOutputNone,
+                     render::kCompositorOutputNone, render::kCompositorOutputNone};
+        r.output_count = 1;
+        s.effects = {w, r};
+        const render::Image img = render_scene(s);
+        const auto px = pixel(img, 10, 7);
+        CHECK(px[0] > 180);
+        CHECK(px[1] > 150);
+        CHECK(px[2] > 110);
+    }
+    {
+        render::Scene3D s = make_scene();
+        s.effect_textures = {{.name = "h",
+                              .format = render::CompositorTextureFormat::Rgba16f,
+                              .size_space = render::CompositorSizeSpace::Output,
+                              .scale = 1.0F,
+                              .history = true}};
+        render::CompositorEffect3D e;
+        e.shader = hist_id.value();
+        e.callback = render::EffectCallback::PostTonemap;
+        e.named_textures = {0, -1, -1, -1};
+        e.outputs = {render::kCompositorOutputScreen, 0, render::kCompositorOutputNone,
+                     render::kCompositorOutputNone};
+        e.output_count = 2;
+        s.effects = {e};
+        const render::Image f1 = render_scene(s);
+        const render::Image f2 = render_scene(s);
+        CHECK(pixel(f2, 5, 3)[0] > pixel(f1, 5, 3)[0]);
+    }
+    {
+        render::Scene3D s = make_scene();
+        s.effect_textures = {{.name = "small",
+                              .format = render::CompositorTextureFormat::Rgba16f,
+                              .width = 7,
+                              .height = 5}};
+        render::CompositorEffect3D write_small;
+        write_small.shader = cs_id.value();
+        write_small.callback = render::EffectCallback::PostOpaque;
+        write_small.constants[0] = {1.0F, 1.0F, 1.0F, 1.0F};
+        write_small.textures[0] = lut_tex.value();
+        write_small.outputs = {0, render::kCompositorOutputNone, render::kCompositorOutputNone,
+                               render::kCompositorOutputNone};
+        write_small.output_count = 1;
+        render::CompositorEffect3D read_small;
+        read_small.shader = read4_id.value();
+        read_small.callback = render::EffectCallback::PostOpaque;
+        read_small.order = 1;
+        read_small.named_textures = {0, 0, 0, 0};
+        read_small.outputs = {render::kCompositorOutputScreen, render::kCompositorOutputNone,
+                              render::kCompositorOutputNone, render::kCompositorOutputNone};
+        read_small.output_count = 1;
+        s.effects = {write_small, read_small};
+        const render::Image img = render_scene(s);
+        CHECK(pixel(img, 10, 7) != std::array<int, 3>{0, 0, 0});
+    }
+    {
+        render::Scene3D s = make_scene();
+        s.effect_textures = {{.name = "named", .format = render::CompositorTextureFormat::Rgba16f},
+                             {.name = "alias", .format = render::CompositorTextureFormat::Rgba16f}};
+        render::MeshPass3D mp;
+        mp.callback = render::EffectCallback::PostOpaque;
+        mp.output = 0;
+        mp.clear_output = true;
+        mp.clear_color = {.r = 0.0F, .g = 0.5F, .b = 0.0F, .a = 1.0F};
+        mp.layer_mask = 1U;
+        s.mesh_passes = {mp};
+
+        render::CompositorEffect3D copy_cs;
+        copy_cs.shader = read4_id.value();
+        copy_cs.callback = render::EffectCallback::PostOpaque;
+        copy_cs.order = 1;
+        copy_cs.named_textures = {0, 0, 0, 0};
+        copy_cs.outputs = {1, render::kCompositorOutputNone, render::kCompositorOutputNone,
+                           render::kCompositorOutputNone};
+        copy_cs.output_count = 1;
+
+        render::CompositorEffect3D show_fs;
+        show_fs.shader = fs_id.value();
+        show_fs.callback = render::EffectCallback::PostTransparent;
+        show_fs.constants[0] = {1.0F, 1.0F, 1.0F, 1.0F};
+        show_fs.named_textures = {1, -1, -1, -1};
+        s.effects = {copy_cs, show_fs};
+
+        const render::Image img = render_scene(s);
+        CHECK(pixel(img, 10, 7)[1] > 10);
+    }
+
+    sw->destroy_shader(hist_id.value());
+    sw->destroy_shader(read4_id.value());
+    sw->destroy_shader(mrt4_id.value());
+    sw->destroy_shader(dnr_fs_id.value());
+    sw->destroy_shader(dnr_cs_id.value());
+    sw->destroy_shader(fs_id.value());
+    sw->destroy_shader(cs_id.value());
+    sw->destroy_texture(lut_tex.value());
+    sw->destroy_mesh(mesh.value());
+    sw->destroy_texture(target.value());
+}

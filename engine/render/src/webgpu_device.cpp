@@ -1427,6 +1427,10 @@ public:
         if (auto checked = check_compiled_shader(shader, Backend::WebGpu); !checked) {
             return checked.error();
         }
+        if (shader.type == ShaderType::Compositor && shader.compositor_compute) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "compute compositor shaders are not yet enabled on WebGPU");
+        }
         const bool spatial = shader.type == ShaderType::Spatial;
         GameShader made{.type = shader.type, .compositor_outputs = shader.compositor_outputs};
         if (!spatial) {
