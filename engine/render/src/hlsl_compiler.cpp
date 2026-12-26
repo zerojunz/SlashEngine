@@ -62,8 +62,9 @@ Result<std::vector<std::uint8_t>> compile_hlsl(std::string_view source, const ch
     }
     ID3DBlob* code = nullptr;
     ID3DBlob* errors = nullptr;
+    constexpr D3D_SHADER_MACRO kDefines[] = {{"SLASH_DXBC", "1"}, {nullptr, nullptr}};
     const HRESULT result =
-        compiler.get()(source.data(), source.size(), nullptr, nullptr, nullptr, entry, target,
+        compiler.get()(source.data(), source.size(), nullptr, kDefines, nullptr, entry, target,
                        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
     std::string details = blob_text(errors);
     if (errors != nullptr) {
