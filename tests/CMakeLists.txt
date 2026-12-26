@@ -12,6 +12,7 @@ if(EMSCRIPTEN)
         test_gpu_particles.cpp
         test_gpu_skinning.cpp
         test_hzb_occlusion.cpp
+        test_gl_instancing.cpp
         test_mesh_cull.cpp
         test_light.cpp
         test_particle_compute_3d.cpp
@@ -196,6 +197,7 @@ add_executable(slash_tests
     test_gpu_skinning.cpp
     test_hzb_occlusion.cpp
     test_frame_graph.cpp
+    test_gl_instancing.cpp
     test_mesh_cull.cpp
     test_particle_sim.cpp
     test_particles_3d.cpp
@@ -470,13 +472,13 @@ endforeach()
 
 foreach(shader IN ITEMS sprite material mesh mesh_blend_id mesh_clustered mesh_normal mesh_motion mesh_plain
         mesh_subsurface subsurface
-        shadow shadow_plain shadow_instanced post yuv_to_rgba yuv_mip
+        shadow shadow_plain shadow_instanced shadow_gl_instanced shadow_plain_gl_instanced post yuv_to_rgba yuv_mip
         forward_post ssao ssr ssr_trace sky radiance taa particles_process particles_emit
         particles_draw particles_process_3d particles_sort_3d particles_mesh_3d particles_stages_3d fsr2_luma fsr2_dilate fsr2_reconstruct fsr2_depth_clip fsr2_lock
         fsr2_accumulate fsr2_rcas fsr3_prepare fsr3_reconstruct fsr3_pyramid fsr3_reduce
         fsr3_shading_change fsr3_reactivity fsr3_lock fsr3_instability fsr3_accumulate
         frame_generation frame_generation_draw sdfgi sdfgi_voxelize sdfgi_gather skin cluster_cull hzb mesh_cull
-        mesh_instanced mesh_motion_instanced compositor_copy
+        mesh_instanced mesh_gl_instanced mesh_plain_gl_instanced mesh_motion_instanced compositor_copy
         vis_write vis_resolve vis_resolve_motion vis_material vis_mesh_blend)
     add_test(NAME shaders_up_to_date_${shader}
         COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}/engine/render/shaders/${shader}.hlsl
