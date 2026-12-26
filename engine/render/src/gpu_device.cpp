@@ -93,6 +93,13 @@
 #include "texture_graph_gpu.hpp"
 #include "texture_graph_shaders.hpp"
 #include "uniforms.hpp"
+#include "vis_material_shaders.hpp"
+#include "vis_mesh_blend_shaders.hpp"
+#include "vis_resolve_motion_shaders.hpp"
+#include "vis_resolve_shaders.hpp"
+#include "vis_subsurface_shaders.hpp"
+#include "vis_write_shaders.hpp"
+#include "visibility.hpp"
 #include "volumetric_fog.hpp"
 #include "volumetric_fog_shaders.hpp"
 #include "volumetric_fog_sky_shaders.hpp"
@@ -139,6 +146,7 @@ constexpr SDL_GPUTextureFormat kLuminanceFormat = SDL_GPU_TEXTUREFORMAT_R32_FLOA
 constexpr SDL_GPUTextureFormat kNormalFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 constexpr SDL_GPUTextureFormat kMeshBlendSlotFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 constexpr SDL_GPUTextureFormat kVelocityFormat = SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT;
+constexpr SDL_GPUTextureFormat kVisBufferFormat = SDL_GPU_TEXTUREFORMAT_R32G32_UINT;
 
 constexpr SDL_GPUTextureFormat ssao_gpu_format(SsaoFormat format) {
     switch (format) {
@@ -583,7 +591,10 @@ public:
 
     GpuDevice(SDL_GPUDevice* device, SDL_Window* window, bool owns_video)
         : device_(device), window_(window), owns_video_(owns_video), backend_(backend_of(device)),
-          metalfx_(backend_ == Backend::Metal ? metalfx_support(device) : MetalFxSupport{}) {}
+          metalfx_(backend_ == Backend::Metal ? metalfx_support(device) : MetalFxSupport{}),
+          vis_buffer_supported_(SDL_GPUTextureSupportsFormat(
+              device, kVisBufferFormat, SDL_GPU_TEXTURETYPE_2D,
+              SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)) {}
 
     GpuDevice(const GpuDevice&) = delete;
     GpuDevice& operator=(const GpuDevice&) = delete;
@@ -746,6 +757,7 @@ public:
         for (const auto& [format, pipeline] : mesh_blend_pipelines_) {
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
+        release_vis_resources();
         for (SDL_GPUShader* shader : ssao_shaders_) {
             if (shader != nullptr) {
                 SDL_ReleaseGPUShader(device_, shader);
@@ -2712,7 +2724,9 @@ public:
         const Vertex3D dummy_vertex{};
         const std::span<const Vertex3D> upload_vertices =
             desc.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : desc.vertices;
-        auto vb = make_graph_buffer(std::as_bytes(upload_vertices), SDL_GPU_BUFFERUSAGE_VERTEX,
+        auto vb = make_graph_buffer(std::as_bytes(upload_vertices),
+                                    SDL_GPU_BUFFERUSAGE_VERTEX |
+                                        SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
                                     "a cluster mesh's vertices");
         if (!vb) {
             return vb.error();
@@ -2806,7 +2820,9 @@ public:
                 }
             }
         };
-        auto vb = make_graph_buffer(std::as_bytes(upload_vertices), SDL_GPU_BUFFERUSAGE_VERTEX,
+        auto vb = make_graph_buffer(std::as_bytes(upload_vertices),
+                                    SDL_GPU_BUFFERUSAGE_VERTEX |
+                                        SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
                                     "a cluster mesh's vertices");
         if (!vb) {
             return vb.error();
@@ -4151,6 +4167,7 @@ public:
             .mesh = mesh,
             .page_revision = data.page_revision,
             .group_count = data.group_count,
+            .vertices_buf = data.vertices,
             .groups_buf = data.groups_buf,
             .clusters_buf = data.clusters_buf,
             .source_indices_buf = data.source_indices_buf,
@@ -5001,6 +5018,7 @@ private:
         ClusterMeshId mesh = ClusterMeshId::None;
         std::uint64_t page_revision = 0;
         std::uint32_t group_count = 0;
+        SDL_GPUBuffer* vertices_buf = nullptr;
         SDL_GPUBuffer* groups_buf = nullptr;
         SDL_GPUBuffer* clusters_buf = nullptr;
         SDL_GPUBuffer* source_indices_buf = nullptr;
@@ -5020,6 +5038,7 @@ private:
         bool write_cut = false;
         bool hzb_eligible = false;
         bool hzb_pass2_ran = false;
+        std::uint32_t vis_job_id = 0;
     };
 
     void release_cluster_mesh(GpuClusterMesh& mesh) {
@@ -7052,7 +7071,8 @@ private:
             SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
         constexpr SDL_GPUBufferUsageFlags kArgsUsage = SDL_GPU_BUFFERUSAGE_INDIRECT;
         constexpr SDL_GPUBufferUsageFlags kStageUsage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
-        constexpr SDL_GPUBufferUsageFlags kIndexUsage = SDL_GPU_BUFFERUSAGE_INDEX;
+        constexpr SDL_GPUBufferUsageFlags kIndexUsage =
+            SDL_GPU_BUFFERUSAGE_INDEX | SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
         const auto scratch_bytes =
             static_cast<std::uint32_t>(cluster_scratch_words_ * sizeof(std::uint32_t));
         const auto index_bytes = static_cast<std::uint32_t>(
@@ -7704,8 +7724,8 @@ private:
                                   std::as_bytes(surfaces.subspan(b, 1)));
     }
 
-    Result<void> draw_meshes(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
-                             const ShadowPlan* plan) {
+    Result<void> draw_meshes(SDL_GPUCommandBuffer* commands, // NOLINT(readability-function-size)
+                             const Scene3D& scene, const ShadowPlan* plan) {
         TaaHistory* taa =
             plan != nullptr && uses_taa(scene) ? find_taa_history(frame_.target) : nullptr;
         Fsr2Frames* fsr2 = uses_fsr2(scene) ? find_fsr2_frames(frame_.target) : nullptr;
@@ -8120,6 +8140,272 @@ private:
             draw_volumetric_fog(commands, scene, *lights, *plan, *fog);
         }
         enum class Draws : std::uint8_t { Prepass, All, Opaque, Blended, Subsurface, MeshBlend };
+        struct VisDrawEntry {
+            std::size_t draw_index = 0;
+            std::size_t job_index = 0;
+            std::uint32_t job_id = 0;
+        };
+        std::vector<VisDrawEntry> vis_draws;
+        const bool effect_normals = plan != nullptr && effects_need_normals(scene);
+        const bool has_prepass = ssao || ssr || motion || traced || sdfgi || effect_normals;
+        if (plan != nullptr && vis_buffer_supported_ && !vis_pipelines_failed_ &&
+            cluster_cull_ready_ && clustered && !cluster_jobs_.empty()) {
+            for (std::size_t r = 0; r < camera_run_count; ++r) {
+                const std::size_t i = order[all_runs[r].first];
+                const MeshDraw& draw = mesh_draws_[i];
+                const MeshBatch& batch = mesh_batches_[i];
+                if (batch.cluster_job == kNoClusterJob) {
+                    continue;
+                }
+                if (!detail::is_visibility_eligible(scene, draw, true)) {
+                    continue;
+                }
+                vis_draws.push_back({.draw_index = i,
+                                     .job_index = batch.cluster_job,
+                                     .job_id = static_cast<std::uint32_t>(vis_draws.size() + 1U)});
+            }
+            if (!vis_draws.empty()) {
+                Result<void> ready = ensure_vis_buffer(scene_width_, scene_height_);
+                if (ready) {
+                    ready = ensure_vis_write_pipelines();
+                }
+                if (ready && has_prepass) {
+                    auto rp = vis_resolve_pipeline_for(motion);
+                    if (!rp) {
+                        ready = rp.error();
+                    }
+                }
+                if (ready) {
+                    auto mp = vis_material_pipeline_for(world_format(scene, frame_format_));
+                    if (!mp) {
+                        ready = mp.error();
+                    }
+                }
+                if (ready && std::ranges::any_of(vis_draws, [&](const VisDrawEntry& entry) {
+                        return mesh_batches_[entry.draw_index].subsurface_pipeline != nullptr;
+                    })) {
+                    auto sp = vis_subsurface_pipeline_for();
+                    if (!sp) {
+                        ready = sp.error();
+                    }
+                }
+                if (ready && std::ranges::any_of(vis_draws, [&](const VisDrawEntry& entry) {
+                        return mesh_batches_[entry.draw_index].blend_slot != 0;
+                    })) {
+                    auto bp = vis_mesh_blend_pipeline_for();
+                    if (!bp) {
+                        ready = bp.error();
+                    }
+                }
+                if (ready) {
+                    for (const VisDrawEntry& entry : vis_draws) {
+                        cluster_jobs_[entry.job_index].vis_job_id = entry.job_id;
+                    }
+                    stats_.visibility_draws += vis_draws.size();
+                } else {
+                    vis_pipelines_failed_ = true;
+                    vis_draws.clear();
+                    log::warn("visibility buffer setup failed; using forward clustered path",
+                              {{"error", ready.error().message}});
+                }
+            }
+        }
+        SDL_GPUSampler* const vis_nearest =
+            sampler_for({.filter = Filter::Nearest, .repeat = false});
+        const auto draw_vis_write = [&](SDL_GPUTexture* depth_tex) {
+            if (vis_draws.empty()) {
+                return;
+            }
+            SDL_GPUColorTargetInfo vis_target{};
+            vis_target.texture = vis_buffer_;
+            vis_target.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
+            vis_target.load_op = SDL_GPU_LOADOP_CLEAR;
+            vis_target.store_op = SDL_GPU_STOREOP_STORE;
+            vis_target.cycle = true;
+            SDL_GPUDepthStencilTargetInfo vis_depth{};
+            vis_depth.texture = depth_tex;
+            vis_depth.load_op = SDL_GPU_LOADOP_LOAD;
+            vis_depth.store_op = SDL_GPU_STOREOP_STORE;
+            vis_depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+            vis_depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+            vis_depth.cycle = false;
+            SDL_GPURenderPass* vis_pass =
+                SDL_BeginGPURenderPass(commands, &vis_target, 1, &vis_depth);
+            SDL_PushGPUVertexUniformData(commands, 0, &camera,
+                                         static_cast<std::uint32_t>(sizeof(camera)));
+            SDL_GPUGraphicsPipeline* bound = nullptr;
+            for (const VisDrawEntry& entry : vis_draws) {
+                const MeshDraw& draw = mesh_draws_[entry.draw_index];
+                const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+                SDL_GPUGraphicsPipeline* pipeline =
+                    vis_write_pipelines_.at(static_cast<std::size_t>(draw.material.cull));
+                if (pipeline != bound) {
+                    SDL_BindGPUGraphicsPipeline(vis_pass, pipeline);
+                    bound = pipeline;
+                }
+                const MeshInstanceUniforms instance =
+                    mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+                const std::uint32_t first_vertex_offset =
+                    backend_ == Backend::D3D12 ? job.vis_index_base : 0U;
+                const detail::VisWriteUniforms write_u = detail::make_vis_write_uniforms(
+                    entry.job_id, job.vis_index_base, first_vertex_offset);
+                SDL_PushGPUVertexUniformData(commands, 1, &instance,
+                                             static_cast<std::uint32_t>(sizeof(instance)));
+                SDL_PushGPUVertexUniformData(commands, 2, &write_u,
+                                             static_cast<std::uint32_t>(sizeof(write_u)));
+                const std::array<SDL_GPUBuffer*, 2> storage{job.vertices_buf,
+                                                            cluster_indices_.buffer};
+                SDL_BindGPUVertexStorageBuffers(vis_pass, 0, storage.data(),
+                                                static_cast<std::uint32_t>(storage.size()));
+                SDL_DrawGPUPrimitivesIndirect(vis_pass, cluster_args_.buffer,
+                                              job.vis_args_byte_offset, 1);
+            }
+            SDL_EndGPURenderPass(vis_pass);
+        };
+        const auto draw_vis_resolve = [&](SDL_GPUTexture* normal_tex,
+                                          SDL_GPUTexture* velocity_tex) {
+            if (vis_draws.empty()) {
+                return;
+            }
+            SDL_GPUGraphicsPipeline* pipeline =
+                velocity_tex != nullptr ? vis_resolve_motion_pipeline_ : vis_resolve_pipeline_;
+            if (pipeline == nullptr) {
+                return;
+            }
+            std::array<SDL_GPUColorTargetInfo, 2> out{};
+            out[0].texture = normal_tex;
+            out[0].load_op = SDL_GPU_LOADOP_LOAD;
+            out[0].store_op = SDL_GPU_STOREOP_STORE;
+            if (velocity_tex != nullptr) {
+                out[1].texture = velocity_tex;
+                out[1].load_op = SDL_GPU_LOADOP_LOAD;
+                out[1].store_op = SDL_GPU_STOREOP_STORE;
+            }
+            SDL_GPURenderPass* rpass = SDL_BeginGPURenderPass(
+                commands, out.data(), velocity_tex != nullptr ? 2 : 1, nullptr);
+            SDL_BindGPUGraphicsPipeline(rpass, pipeline);
+            SDL_PushGPUFragmentUniformData(commands, 1, lights.get(),
+                                           static_cast<std::uint32_t>(sizeof(MeshSceneUniforms)));
+            SDL_PushGPUFragmentUniformData(commands, 2, plan->uniforms.get(),
+                                           static_cast<std::uint32_t>(sizeof(MeshShadowUniforms)));
+            std::array<SDL_GPUTextureSamplerBinding, 7> vis_samplers{};
+            for (const VisDrawEntry& entry : vis_draws) {
+                const MeshDraw& draw = mesh_draws_[entry.draw_index];
+                const MeshBatch& batch = mesh_batches_[entry.draw_index];
+                const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+                const MeshInstanceUniforms instance =
+                    mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+                const detail::VisPassUniforms pass_u =
+                    detail::make_vis_pass_uniforms(camera, instance, entry.job_id,
+                                                   job.vis_index_base, scene_width_, scene_height_);
+                SDL_PushGPUFragmentUniformData(commands, 0, &surfaces[entry.draw_index],
+                                               static_cast<std::uint32_t>(sizeof(surfaces[0])));
+                SDL_PushGPUFragmentUniformData(commands, 3, &pass_u,
+                                               static_cast<std::uint32_t>(sizeof(pass_u)));
+                const std::array<SDL_GPUBuffer*, 2> storage{job.vertices_buf,
+                                                            cluster_indices_.buffer};
+                SDL_BindGPUFragmentStorageBuffers(rpass, 0, storage.data(),
+                                                  static_cast<std::uint32_t>(storage.size()));
+                std::copy_n(batch.samplers.begin(), vis_samplers.size(), vis_samplers.begin());
+                vis_samplers[6] = {.texture = vis_buffer_, .sampler = vis_nearest};
+                SDL_BindGPUFragmentSamplers(rpass, 0, vis_samplers.data(),
+                                            static_cast<std::uint32_t>(vis_samplers.size()));
+                SDL_DrawGPUPrimitives(rpass, 3, 1, 0, 0);
+            }
+            SDL_EndGPURenderPass(rpass);
+        };
+        const auto draw_vis_shaded = [&](SDL_GPUTexture* target_tex,
+                                         SDL_GPUGraphicsPipeline* pipeline, bool subsurface_only) {
+            if (vis_draws.empty() || pipeline == nullptr) {
+                return;
+            }
+            SDL_GPUColorTargetInfo out{};
+            out.texture = target_tex;
+            out.load_op = SDL_GPU_LOADOP_LOAD;
+            out.store_op = SDL_GPU_STOREOP_STORE;
+            SDL_GPURenderPass* spass = SDL_BeginGPURenderPass(commands, &out, 1, nullptr);
+            SDL_BindGPUGraphicsPipeline(spass, pipeline);
+            SDL_PushGPUFragmentUniformData(commands, 1, lights.get(),
+                                           static_cast<std::uint32_t>(sizeof(MeshSceneUniforms)));
+            SDL_PushGPUFragmentUniformData(commands, 2, plan->uniforms.get(),
+                                           static_cast<std::uint32_t>(sizeof(MeshShadowUniforms)));
+            auto vis_samplers = samplers;
+            for (const VisDrawEntry& entry : vis_draws) {
+                const MeshDraw& draw = mesh_draws_[entry.draw_index];
+                const MeshBatch& batch = mesh_batches_[entry.draw_index];
+                if (subsurface_only && batch.subsurface_pipeline == nullptr) {
+                    continue;
+                }
+                const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+                const MeshInstanceUniforms instance =
+                    mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+                const detail::VisPassUniforms pass_u =
+                    detail::make_vis_pass_uniforms(camera, instance, entry.job_id,
+                                                   job.vis_index_base, scene_width_, scene_height_);
+                SDL_PushGPUFragmentUniformData(commands, 0, &surfaces[entry.draw_index],
+                                               static_cast<std::uint32_t>(sizeof(surfaces[0])));
+                SDL_PushGPUFragmentUniformData(commands, 3, &pass_u,
+                                               static_cast<std::uint32_t>(sizeof(pass_u)));
+                const std::array<SDL_GPUBuffer*, 8> storage{
+                    cluster_lights_.buffer,     cluster_cells_.buffer,
+                    probe_buffer_.buffer,       decal_buffer_.buffer,
+                    decal_atlas_buffer_.buffer, fog != nullptr ? fog->fog : no_fog_,
+                    job.vertices_buf,           cluster_indices_.buffer};
+                SDL_BindGPUFragmentStorageBuffers(spass, 0, storage.data(),
+                                                  static_cast<std::uint32_t>(storage.size()));
+                std::copy(batch.samplers.begin(), batch.samplers.end(), vis_samplers.begin());
+                vis_samplers[6] = {.texture = vis_buffer_, .sampler = vis_nearest};
+                SDL_BindGPUFragmentSamplers(spass, 0, vis_samplers.data(),
+                                            static_cast<std::uint32_t>(vis_samplers.size()));
+                SDL_DrawGPUPrimitives(spass, 3, 1, 0, 0);
+            }
+            SDL_EndGPURenderPass(spass);
+        };
+        const auto draw_vis_mesh_blend = [&](SDL_GPUTexture* slot_tex) {
+            if (vis_draws.empty() || vis_mesh_blend_pipeline_ == nullptr) {
+                return;
+            }
+            const bool any = std::ranges::any_of(vis_draws, [&](const VisDrawEntry& entry) {
+                return mesh_batches_[entry.draw_index].blend_slot != 0;
+            });
+            if (!any) {
+                return;
+            }
+            SDL_GPUColorTargetInfo out{};
+            out.texture = slot_tex;
+            out.load_op = SDL_GPU_LOADOP_LOAD;
+            out.store_op = SDL_GPU_STOREOP_STORE;
+            SDL_GPURenderPass* bpass = SDL_BeginGPURenderPass(commands, &out, 1, nullptr);
+            SDL_BindGPUGraphicsPipeline(bpass, vis_mesh_blend_pipeline_);
+            SDL_PushGPUFragmentUniformData(commands, 1, lights.get(),
+                                           static_cast<std::uint32_t>(sizeof(MeshSceneUniforms)));
+            SDL_PushGPUFragmentUniformData(commands, 2, plan->uniforms.get(),
+                                           static_cast<std::uint32_t>(sizeof(MeshShadowUniforms)));
+            std::array<SDL_GPUTextureSamplerBinding, 7> vis_samplers{};
+            for (const VisDrawEntry& entry : vis_draws) {
+                const MeshDraw& draw = mesh_draws_[entry.draw_index];
+                const MeshBatch& batch = mesh_batches_[entry.draw_index];
+                if (batch.blend_slot == 0) {
+                    continue;
+                }
+                const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+                const MeshInstanceUniforms instance =
+                    mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+                const detail::VisPassUniforms pass_u = detail::make_vis_pass_uniforms(
+                    camera, instance, entry.job_id, job.vis_index_base, scene_width_, scene_height_,
+                    batch.blend_slot);
+                SDL_PushGPUFragmentUniformData(commands, 0, &surfaces[entry.draw_index],
+                                               static_cast<std::uint32_t>(sizeof(surfaces[0])));
+                SDL_PushGPUFragmentUniformData(commands, 3, &pass_u,
+                                               static_cast<std::uint32_t>(sizeof(pass_u)));
+                std::copy_n(batch.samplers.begin(), vis_samplers.size(), vis_samplers.begin());
+                vis_samplers[6] = {.texture = vis_buffer_, .sampler = vis_nearest};
+                SDL_BindGPUFragmentSamplers(bpass, 0, vis_samplers.data(),
+                                            static_cast<std::uint32_t>(vis_samplers.size()));
+                SDL_DrawGPUPrimitives(bpass, 3, 1, 0, 0);
+            }
+            SDL_EndGPURenderPass(bpass);
+        };
         const auto draw_batches = [&](SDL_GPURenderPass* pass, Draws draws) {
             const bool prepass = draws == Draws::Prepass;
             const bool slots = draws == Draws::MeshBlend;
@@ -8146,8 +8432,12 @@ private:
                 }
                 const bool blended = draw.material.transparency == Transparency::Alpha;
                 const bool clustered_draw = batch.cluster_job != kNoClusterJob;
+                const bool vis_draw = clustered_draw && !vis_draws.empty() &&
+                                      cluster_jobs_[batch.cluster_job].vis_job_id != 0U;
                 if (draw.shadows == ShadowCasting::ShadowsOnly || pipeline == nullptr ||
                     (clustered_draw && !cluster_cull_ready_) ||
+                    (vis_draw && (prepass || draws == Draws::Opaque || draws == Draws::Subsurface ||
+                                  draws == Draws::MeshBlend || draws == Draws::All)) ||
                     (draws == Draws::Opaque && blended) || (draws == Draws::Blended && !blended)) {
                     continue;
                 }
@@ -8234,8 +8524,6 @@ private:
                 }
             }
         };
-        const bool effect_normals = plan != nullptr && effects_need_normals(scene);
-        const bool has_prepass = ssao || ssr || motion || traced || sdfgi || effect_normals;
         if (has_prepass) {
             std::array<SDL_GPUColorTargetInfo, 2> targets{};
             SDL_GPUColorTargetInfo& normals = targets[0];
@@ -8264,6 +8552,9 @@ private:
                 SDL_BeginGPURenderPass(commands, targets.data(), motion ? 2 : 1, &prepass_depth);
             draw_batches(pass, Draws::Prepass);
             SDL_EndGPURenderPass(pass);
+            if (!vis_draws.empty()) {
+                draw_vis_write(prepass_.depth);
+            }
             if (hzb != nullptr && cluster_cull_pipeline_ != nullptr && !hzb_committed) {
                 if (any_pass2_ran) {
                     run_cluster_cull_pass2(commands, *hzb, prepass_.depth, camera.view_projection);
@@ -8273,10 +8564,16 @@ private:
                         commands, targets.data(), motion ? 2 : 1, &replay_depth);
                     draw_batches(replay, Draws::Prepass);
                     SDL_EndGPURenderPass(replay);
+                    if (!vis_draws.empty()) {
+                        draw_vis_write(prepass_.depth);
+                    }
                 }
                 commit_hzb(commands, *hzb, prepass_.depth, camera.view_projection,
                            scene.hzb_origin_revision, !any_pass2_ran);
                 hzb_committed = true;
+            }
+            if (!vis_draws.empty()) {
+                draw_vis_resolve(targets[0].texture, motion ? targets[1].texture : nullptr);
             }
             if (generation != nullptr) {
                 generation->camera = frame_generation_camera(scene.projection);
@@ -8356,7 +8653,7 @@ private:
                     ? SDL_GPU_STOREOP_STORE
                     : SDL_GPU_STOREOP_DONT_CARE;
             const SDL_GPUStoreOp depth_store = depth.store_op;
-            if (subsurface || effect || blending || need_hzb_split) {
+            if (subsurface || effect || blending || need_hzb_split || !vis_draws.empty()) {
                 depth.store_op = SDL_GPU_STOREOP_STORE;
             }
             depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
@@ -8380,6 +8677,9 @@ private:
                 bind_storage(pass1);
                 draw_batches(pass1, Draws::Opaque);
                 SDL_EndGPURenderPass(pass1);
+                if (!vis_draws.empty()) {
+                    draw_vis_write(depth_);
+                }
                 run_cluster_cull_pass2(commands, *hzb, depth_, camera.view_projection);
             }
             SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &color, 1, &depth);
@@ -8438,7 +8738,7 @@ private:
                 return;
             }
             bind_storage(pass);
-            if (!subsurface && !effect && !blending && !need_hzb_split) {
+            if (!subsurface && !effect && !blending && !need_hzb_split && vis_draws.empty()) {
                 if (forward_sky) {
                     draw_batches(pass, Draws::Opaque);
                     draw_sky_pass(pass);
@@ -8460,10 +8760,19 @@ private:
             }
             draw_batches(pass, Draws::Opaque);
             SDL_EndGPURenderPass(pass);
+            if (!vis_draws.empty()) {
+                draw_vis_write(depth_);
+            }
             if (need_hzb_split) {
                 commit_hzb(commands, *hzb, depth_, camera.view_projection,
                            scene.hzb_origin_revision, !any_pass2_ran);
                 hzb_committed = true;
+            }
+            if (!vis_draws.empty()) {
+                const auto mp = vis_material_pipeline_for(world_format(scene, frame_format_));
+                if (mp) {
+                    draw_vis_shaded(color.texture, mp.value(), false);
+                }
             }
             if (subsurface) {
                 draw_subsurface(commands, scene, [&](SDL_GPUTexture* light_texture) {
@@ -8476,6 +8785,9 @@ private:
                     bind_storage(lit);
                     draw_batches(lit, Draws::Subsurface);
                     SDL_EndGPURenderPass(lit);
+                    if (!vis_draws.empty()) {
+                        draw_vis_shaded(light_texture, vis_subsurface_pipeline_, true);
+                    }
                 });
             }
             if (blending) {
@@ -8488,6 +8800,9 @@ private:
                     SDL_GPURenderPass* drawn = SDL_BeginGPURenderPass(commands, &target, 1, &kept);
                     draw_batches(drawn, Draws::MeshBlend);
                     SDL_EndGPURenderPass(drawn);
+                    if (!vis_draws.empty()) {
+                        draw_vis_mesh_blend(slot_texture);
+                    }
                 });
             }
             if (effect) {
@@ -8971,6 +9286,304 @@ private:
         return {};
     }
 
+    void release_vis_buffer() {
+        if (vis_buffer_ != nullptr) {
+            pending_release_.push_back(std::exchange(vis_buffer_, nullptr));
+        }
+        vis_buffer_width_ = 0;
+        vis_buffer_height_ = 0;
+    }
+
+    void release_vis_resources() {
+        release_vis_buffer();
+        for (SDL_GPUGraphicsPipeline*& pipeline : vis_write_pipelines_) {
+            if (pipeline != nullptr) {
+                SDL_ReleaseGPUGraphicsPipeline(device_, std::exchange(pipeline, nullptr));
+            }
+        }
+        vis_write_depth_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
+        for (SDL_GPUShader*& shader : vis_write_shaders_) {
+            if (shader != nullptr) {
+                SDL_ReleaseGPUShader(device_, std::exchange(shader, nullptr));
+            }
+        }
+        for (const auto& [format, pipeline] : vis_material_pipelines_) {
+            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+        }
+        vis_material_pipelines_.clear();
+        for (SDL_GPUGraphicsPipeline** pipeline :
+             {&vis_resolve_pipeline_, &vis_resolve_motion_pipeline_, &vis_subsurface_pipeline_,
+              &vis_mesh_blend_pipeline_}) {
+            if (*pipeline != nullptr) {
+                SDL_ReleaseGPUGraphicsPipeline(device_, std::exchange(*pipeline, nullptr));
+            }
+        }
+        for (SDL_GPUShader** shader :
+             {&vis_fullscreen_vertex_, &vis_resolve_fragment_, &vis_resolve_motion_fragment_,
+              &vis_material_fragment_, &vis_subsurface_fragment_, &vis_mesh_blend_fragment_}) {
+            if (*shader != nullptr) {
+                SDL_ReleaseGPUShader(device_, std::exchange(*shader, nullptr));
+            }
+        }
+    }
+
+    Result<void> ensure_vis_buffer(std::uint32_t width, std::uint32_t height) {
+        if (vis_buffer_ != nullptr && vis_buffer_width_ == width && vis_buffer_height_ == height) {
+            return {};
+        }
+        release_vis_buffer();
+        auto tex = pass_texture(width, height, kVisBufferFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
+                                1, "the visibility buffer");
+        if (!tex) {
+            return tex.error();
+        }
+        vis_buffer_ = tex.value();
+        vis_buffer_width_ = width;
+        vis_buffer_height_ = height;
+        return {};
+    }
+
+    Result<void> ensure_vis_write_pipelines() {
+        if (vis_write_shaders_[0] == nullptr) {
+            const ShaderCode code{.vertex_spirv = shaders::kVisWriteVertexSpirv,
+                                  .fragment_spirv = shaders::kVisWriteFragmentSpirv,
+                                  .vertex_msl = shaders::kVisWriteVertexMsl,
+                                  .fragment_msl = shaders::kVisWriteFragmentMsl,
+                                  .hlsl = shaders::kVisWriteHlsl};
+            auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 3, 2);
+            if (!vertex) {
+                return vertex.error();
+            }
+            auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 0, 0, 0);
+            if (!fragment) {
+                SDL_ReleaseGPUShader(device_, vertex.value());
+                return fragment.error();
+            }
+            vis_write_shaders_ = {vertex.value(), fragment.value()};
+        }
+        if (vis_write_pipelines_[0] != nullptr && vis_write_depth_format_ == depth_format_) {
+            return {};
+        }
+        for (SDL_GPUGraphicsPipeline*& pipeline : vis_write_pipelines_) {
+            if (pipeline != nullptr) {
+                SDL_ReleaseGPUGraphicsPipeline(device_, std::exchange(pipeline, nullptr));
+            }
+        }
+        SDL_GPUColorTargetDescription color{};
+        color.format = kVisBufferFormat;
+        for (const CullMode cull : {CullMode::Back, CullMode::Front, CullMode::Disabled}) {
+            SDL_GPUGraphicsPipelineCreateInfo info{};
+            info.vertex_shader = vis_write_shaders_[0];
+            info.fragment_shader = vis_write_shaders_[1];
+            info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+            info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+            info.rasterizer_state.cull_mode = gpu_cull(cull);
+            info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_CLOCKWISE;
+            info.depth_stencil_state.enable_depth_test = true;
+            info.depth_stencil_state.enable_depth_write = true;
+            info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
+            info.target_info.color_target_descriptions = &color;
+            info.target_info.num_color_targets = 1;
+            info.target_info.has_depth_stencil_target = true;
+            info.target_info.depth_stencil_format = depth_format_;
+            SDL_GPUGraphicsPipeline* pipeline = SDL_CreateGPUGraphicsPipeline(device_, &info);
+            if (pipeline == nullptr) {
+                for (SDL_GPUGraphicsPipeline*& made : vis_write_pipelines_) {
+                    if (made != nullptr) {
+                        SDL_ReleaseGPUGraphicsPipeline(device_, std::exchange(made, nullptr));
+                    }
+                }
+                return sdl_error("creating the visibility write pipeline failed");
+            }
+            vis_write_pipelines_.at(static_cast<std::size_t>(cull)) = pipeline;
+        }
+        vis_write_depth_format_ = depth_format_;
+        return {};
+    }
+
+    Result<void> ensure_vis_fullscreen_vertex() {
+        if (vis_fullscreen_vertex_ != nullptr) {
+            return {};
+        }
+        const std::string vertex_msl = joined(shaders::kVisResolveVertexMsl);
+        const std::string hlsl = joined(shaders::kVisResolveHlsl);
+        const ShaderCode code{.vertex_spirv = shaders::kVisResolveVertexSpirv,
+                              .fragment_spirv = {},
+                              .vertex_msl = vertex_msl,
+                              .fragment_msl = {},
+                              .hlsl = hlsl};
+        auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0, 0);
+        if (!vertex) {
+            return vertex.error();
+        }
+        vis_fullscreen_vertex_ = vertex.value();
+        return {};
+    }
+
+    Result<SDL_GPUGraphicsPipeline*>
+    make_vis_fullscreen_pipeline(SDL_GPUShader* fragment,
+                                 std::span<const SDL_GPUColorTargetDescription> colors,
+                                 const char* what) {
+        SDL_GPUGraphicsPipelineCreateInfo info{};
+        info.vertex_shader = vis_fullscreen_vertex_;
+        info.fragment_shader = fragment;
+        info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        info.target_info.color_target_descriptions = colors.data();
+        info.target_info.num_color_targets = static_cast<std::uint32_t>(colors.size());
+        SDL_GPUGraphicsPipeline* pipeline = SDL_CreateGPUGraphicsPipeline(device_, &info);
+        if (pipeline == nullptr) {
+            return sdl_error(std::string("creating ") + what + " pipeline failed");
+        }
+        return pipeline;
+    }
+
+    Result<SDL_GPUGraphicsPipeline*> vis_resolve_pipeline_for(bool motion) {
+        SDL_GPUGraphicsPipeline*& cached =
+            motion ? vis_resolve_motion_pipeline_ : vis_resolve_pipeline_;
+        if (cached != nullptr) {
+            return cached;
+        }
+        if (auto ready = ensure_vis_fullscreen_vertex(); !ready) {
+            return ready.error();
+        }
+        SDL_GPUShader*& frag = motion ? vis_resolve_motion_fragment_ : vis_resolve_fragment_;
+        if (frag == nullptr) {
+            const std::string fragment_msl = joined(motion ? shaders::kVisResolveMotionFragmentMsl
+                                                           : shaders::kVisResolveFragmentMsl);
+            const std::string hlsl =
+                joined(motion ? shaders::kVisResolveMotionHlsl : shaders::kVisResolveHlsl);
+            const std::span<const unsigned char> fragment_spirv =
+                motion ? std::span<const unsigned char>(shaders::kVisResolveMotionFragmentSpirv)
+                       : std::span<const unsigned char>(shaders::kVisResolveFragmentSpirv);
+            const ShaderCode code{.vertex_spirv = {},
+                                  .fragment_spirv = fragment_spirv,
+                                  .vertex_msl = {},
+                                  .fragment_msl = fragment_msl,
+                                  .hlsl = hlsl};
+            auto made = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 7, 4, 2);
+            if (!made) {
+                return made.error();
+            }
+            frag = made.value();
+        }
+        std::array<SDL_GPUColorTargetDescription, 2> colors{};
+        colors[0].format = kNormalFormat;
+        colors[1].format = kVelocityFormat;
+        auto made = make_vis_fullscreen_pipeline(
+            frag, std::span<const SDL_GPUColorTargetDescription>(colors).first(motion ? 2 : 1),
+            motion ? "visibility resolve motion" : "visibility resolve");
+        if (!made) {
+            return made.error();
+        }
+        cached = made.value();
+        return cached;
+    }
+
+    Result<SDL_GPUGraphicsPipeline*> vis_material_pipeline_for(SDL_GPUTextureFormat format) {
+        for (const auto& [made_format, pipeline] : vis_material_pipelines_) {
+            if (made_format == format) {
+                return pipeline;
+            }
+        }
+        if (auto ready = ensure_vis_fullscreen_vertex(); !ready) {
+            return ready.error();
+        }
+        if (vis_material_fragment_ == nullptr) {
+            const std::string fragment_msl = joined(shaders::kVisMaterialFragmentMsl);
+            const std::string hlsl = joined(shaders::kVisMaterialHlsl);
+            const ShaderCode code{.vertex_spirv = {},
+                                  .fragment_spirv = shaders::kVisMaterialFragmentSpirv,
+                                  .vertex_msl = {},
+                                  .fragment_msl = fragment_msl,
+                                  .hlsl = hlsl};
+            auto made = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code,
+                                        static_cast<std::uint32_t>(kMeshTextures) + 5, 4, 8);
+            if (!made) {
+                return made.error();
+            }
+            vis_material_fragment_ = made.value();
+        }
+        SDL_GPUColorTargetDescription color{};
+        color.format = format;
+        auto made = make_vis_fullscreen_pipeline(
+            vis_material_fragment_, std::span<const SDL_GPUColorTargetDescription>(&color, 1),
+            "visibility material");
+        if (!made) {
+            return made.error();
+        }
+        vis_material_pipelines_.emplace_back(format, made.value());
+        return made.value();
+    }
+
+    Result<SDL_GPUGraphicsPipeline*> vis_subsurface_pipeline_for() {
+        if (vis_subsurface_pipeline_ != nullptr) {
+            return vis_subsurface_pipeline_;
+        }
+        if (auto ready = ensure_vis_fullscreen_vertex(); !ready) {
+            return ready.error();
+        }
+        if (vis_subsurface_fragment_ == nullptr) {
+            const std::string fragment_msl = joined(shaders::kVisSubsurfaceFragmentMsl);
+            const std::string hlsl = joined(shaders::kVisSubsurfaceHlsl);
+            const ShaderCode code{.vertex_spirv = {},
+                                  .fragment_spirv = shaders::kVisSubsurfaceFragmentSpirv,
+                                  .vertex_msl = {},
+                                  .fragment_msl = fragment_msl,
+                                  .hlsl = hlsl};
+            auto made = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code,
+                                        static_cast<std::uint32_t>(kMeshTextures) + 5, 4, 8);
+            if (!made) {
+                return made.error();
+            }
+            vis_subsurface_fragment_ = made.value();
+        }
+        SDL_GPUColorTargetDescription color{};
+        color.format = kHdrFormat;
+        auto made = make_vis_fullscreen_pipeline(
+            vis_subsurface_fragment_, std::span<const SDL_GPUColorTargetDescription>(&color, 1),
+            "visibility subsurface");
+        if (!made) {
+            return made.error();
+        }
+        vis_subsurface_pipeline_ = made.value();
+        return vis_subsurface_pipeline_;
+    }
+
+    Result<SDL_GPUGraphicsPipeline*> vis_mesh_blend_pipeline_for() {
+        if (vis_mesh_blend_pipeline_ != nullptr) {
+            return vis_mesh_blend_pipeline_;
+        }
+        if (auto ready = ensure_vis_fullscreen_vertex(); !ready) {
+            return ready.error();
+        }
+        if (vis_mesh_blend_fragment_ == nullptr) {
+            const std::string fragment_msl = joined(shaders::kVisMeshBlendFragmentMsl);
+            const std::string hlsl = joined(shaders::kVisMeshBlendHlsl);
+            const ShaderCode code{.vertex_spirv = {},
+                                  .fragment_spirv = shaders::kVisMeshBlendFragmentSpirv,
+                                  .vertex_msl = {},
+                                  .fragment_msl = fragment_msl,
+                                  .hlsl = hlsl};
+            auto made = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 7, 4, 0);
+            if (!made) {
+                return made.error();
+            }
+            vis_mesh_blend_fragment_ = made.value();
+        }
+        SDL_GPUColorTargetDescription color{};
+        color.format = kMeshBlendSlotFormat;
+        auto made = make_vis_fullscreen_pipeline(
+            vis_mesh_blend_fragment_, std::span<const SDL_GPUColorTargetDescription>(&color, 1),
+            "visibility mesh blend");
+        if (!made) {
+            return made.error();
+        }
+        vis_mesh_blend_pipeline_ = made.value();
+        return vis_mesh_blend_pipeline_;
+    }
+
     void release_forward_targets() {
         const auto release = [this](SDL_GPUTexture*& texture) {
             if (texture != nullptr) {
@@ -8990,6 +9603,7 @@ private:
         }
         forward_targets_.luminance.clear();
         release(forward_targets_.brightness);
+        release_vis_buffer();
         forward_targets_.measured = false;
         forward_targets_.width = 0;
         forward_targets_.height = 0;
@@ -14704,6 +15318,25 @@ private:
     std::uint32_t cluster_out_indices_ = 0;
     bool cluster_cull_ready_ = false;
     bool cluster_cull_pipeline_failed_ = false;
+    bool vis_buffer_supported_ = false;
+    bool vis_pipelines_failed_ = false;
+    SDL_GPUTexture* vis_buffer_ = nullptr;
+    std::uint32_t vis_buffer_width_ = 0;
+    std::uint32_t vis_buffer_height_ = 0;
+    SDL_GPUTextureFormat vis_write_depth_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
+    std::array<SDL_GPUShader*, 2> vis_write_shaders_{};
+    std::array<SDL_GPUGraphicsPipeline*, 3> vis_write_pipelines_{};
+    SDL_GPUShader* vis_fullscreen_vertex_ = nullptr;
+    SDL_GPUShader* vis_resolve_fragment_ = nullptr;
+    SDL_GPUShader* vis_resolve_motion_fragment_ = nullptr;
+    SDL_GPUShader* vis_material_fragment_ = nullptr;
+    SDL_GPUShader* vis_subsurface_fragment_ = nullptr;
+    SDL_GPUShader* vis_mesh_blend_fragment_ = nullptr;
+    SDL_GPUGraphicsPipeline* vis_resolve_pipeline_ = nullptr;
+    SDL_GPUGraphicsPipeline* vis_resolve_motion_pipeline_ = nullptr;
+    std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> vis_material_pipelines_;
+    SDL_GPUGraphicsPipeline* vis_subsurface_pipeline_ = nullptr;
+    SDL_GPUGraphicsPipeline* vis_mesh_blend_pipeline_ = nullptr;
     SDL_GPUComputePipeline* cluster_cull_pipeline_ = nullptr;
     bool hzb_pipeline_failed_ = false;
     SDL_GPUComputePipeline* hzb_pipeline_ = nullptr;

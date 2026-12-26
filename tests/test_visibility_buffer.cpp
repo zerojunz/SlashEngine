@@ -1050,3 +1050,589 @@ void fragment() {
         CHECK_MESSAGE(diff == 0, "PreOpaque/tie mismatch count=", diff, " worst=", worst);
     }
 }
+
+TEST_CASE("GpuDevice visibility buffer matches SoftwareDevice across Forward+ features") {
+    constexpr std::uint32_t kSize = 64;
+    const auto is_forward_backend = [](render::Backend b) {
+        return b != render::Backend::OpenGl && b != render::Backend::OpenGlEs;
+    };
+
+    const auto run_on_device =
+        [](render::RenderDevice& device, const render::Scene3D& scene, const Geometry& geom,
+           const Mat4& model, render::Material3D mat, bool clustered,
+           const std::function<void(render::RenderDevice&, render::Material3D&)>& setup = {},
+           const std::optional<Mat4>& previous = std::nullopt,
+           const std::vector<std::pair<Geometry, std::pair<Mat4, render::Material3D>>>& extras = {},
+           bool extras_first = false) -> std::pair<render::Image, std::uint64_t> {
+        const render::TextureId target = make_target(device, kSize, kSize);
+        if (setup) {
+            setup(device, mat);
+        }
+        render::MeshId ord_mesh = render::MeshId::None;
+        render::ClusterMeshId clu_mesh = render::ClusterMeshId::None;
+        if (clustered) {
+            auto cm = device.create_cluster_mesh(geom.cluster_desc());
+            REQUIRE_MESSAGE(cm.ok(), (cm.ok() ? "" : cm.error().message));
+            clu_mesh = cm.value();
+        } else {
+            auto mm = device.create_mesh(geom.vertices, geom.indices);
+            REQUIRE_MESSAGE(mm.ok(), (mm.ok() ? "" : mm.error().message));
+            ord_mesh = mm.value();
+        }
+        std::vector<render::MeshId> extra_ids;
+        for (const auto& [eg, _] : extras) {
+            auto em = device.create_mesh(eg.vertices, eg.indices);
+            REQUIRE(em.ok());
+            extra_ids.push_back(em.value());
+        }
+        const render::Color clear{.r = 0.08F, .g = 0.1F, .b = 0.14F, .a = 1.0F};
+        const std::uint64_t before = device.stats().visibility_draws;
+        REQUIRE(device.begin_frame({.target = target, .clear = clear, .scene = scene}).ok());
+        const auto draw_extras = [&] {
+            for (std::size_t i = 0; i < extras.size(); ++i) {
+                REQUIRE(
+                    device.draw_mesh(extra_ids[i], extras[i].second.first, extras[i].second.second)
+                        .ok());
+            }
+        };
+        if (extras_first) {
+            draw_extras();
+        }
+        if (clustered) {
+            REQUIRE(device
+                        .draw_cluster_mesh(clu_mesh, model, mat, default_cluster_view(false), 1U,
+                                           render::ShadowCasting::On, previous)
+                        .ok());
+        } else {
+            REQUIRE(device.draw_mesh(ord_mesh, model, mat, 1U, render::ShadowCasting::On, previous)
+                        .ok());
+        }
+        if (!extras_first) {
+            draw_extras();
+        }
+        REQUIRE(device.end_frame().ok());
+        const std::uint64_t vis_delta = device.stats().visibility_draws - before;
+        auto img = device.read_texture(target);
+        REQUIRE(img.ok());
+        return {std::move(img).value(), vis_delta};
+    };
+
+    const auto check_parity =
+        [&](const render::Scene3D& scene, const Geometry& geom, const Mat4& model,
+            const render::Material3D& base_mat,
+            const std::function<void(render::RenderDevice&, render::Material3D&)>& setup,
+            const std::optional<Mat4>& previous,
+            const std::vector<std::pair<Geometry, std::pair<Mat4, render::Material3D>>>& extras,
+            int tolerance, const char* label, int self_tolerance = 2) {
+            auto sw = render::create_software_device();
+            REQUIRE(sw != nullptr);
+            const auto [sw_img, sw_vis] =
+                run_on_device(*sw, scene, geom, model, base_mat, true, setup, previous, extras);
+            CHECK(sw_vis == 1U);
+            bool saw_gpu = false;
+            for (auto& device : slash::test::drawing_devices()) {
+                if (device->backend() == render::Backend::Software ||
+                    !is_forward_backend(device->backend())) {
+                    continue;
+                }
+                saw_gpu = true;
+                CAPTURE(render::backend_name(device->backend()));
+                const auto [gpu_img, gpu_vis] = run_on_device(*device, scene, geom, model, base_mat,
+                                                              true, setup, previous, extras);
+                CHECK(gpu_vis == 1U);
+                const auto [diff, worst] = differing(sw_img, gpu_img, tolerance);
+                CHECK_MESSAGE(diff == 0, label, " ", render::backend_name(device->backend()),
+                              " vs software diff=", diff, " worst=", worst);
+                const auto [own_ord, own_vis] = run_on_device(*device, scene, geom, model, base_mat,
+                                                              false, setup, previous, extras);
+                CHECK(own_vis == 0U);
+                const auto [self_diff, self_worst] = differing(own_ord, gpu_img, self_tolerance);
+                CHECK_MESSAGE(self_diff == 0, label, " ", render::backend_name(device->backend()),
+                              " vis vs ordinary diff=", self_diff, " worst=", self_worst);
+            }
+            (void)saw_gpu;
+        };
+
+    SUBCASE("textured PBR with mipmaps and normal/roughness maps") {
+        const Geometry geom = make_quad_geometry(1.2F, 1.2F, 3.0F);
+        const Mat4 model = rotation_y(0.45F);
+        const render::Scene3D scene = base_scene();
+        render::Material3D mat;
+        mat.metallic = 0.25F;
+        mat.roughness = 0.85F;
+        mat.normal_scale = 1.0F;
+        const auto setup = [](render::RenderDevice& device, render::Material3D& m) {
+            m.albedo_texture = {.texture = make_checker_texture(device, 64, true), .repeat = true};
+            m.normal_texture = {.texture = make_normal_texture(device, 32), .repeat = true};
+            m.roughness_texture = {.texture = make_roughness_texture(device, 32), .repeat = true};
+        };
+        check_parity(scene, geom, model, mat, setup, std::nullopt, {}, 6, "textured PBR", 24);
+    }
+
+    SUBCASE("decals on visibility-buffered geometry") {
+        const Geometry geom = make_floor_geometry(4.0F, 2.0F);
+        render::Scene3D scene = base_scene();
+        scene.camera = render::look_at({0.0F, 3.2F, 3.2F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        render::Decal3D decal;
+        decal.size = {3.0F, 2.0F, 3.0F};
+        decal.albedo = make_decal_image(32, 32);
+        scene.decals.decals.push_back(decal);
+        render::Material3D mat;
+        mat.albedo = {0.7F, 0.7F, 0.7F, 1.0F};
+        mat.roughness = 0.6F;
+        check_parity(scene, geom, kIdentity, mat, {}, std::nullopt, {}, 4, "decals");
+    }
+
+    SUBCASE("SSAO and unprimed SSR reflections") {
+        const Geometry geom = make_floor_geometry(4.0F, 1.0F);
+        const Geometry box = make_cube_geometry(0.6F);
+        render::Scene3D scene = base_scene();
+        scene.camera = render::look_at({0.0F, 2.2F, 3.5F}, {0.0F, 0.2F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.ssao.enabled = true;
+        scene.ssao.radius = 1.0F;
+        scene.ssao.intensity = 2.0F;
+        scene.ssr.enabled = true;
+        scene.ssr.max_steps = 16;
+        render::Material3D floor_mat;
+        floor_mat.albedo = {0.8F, 0.82F, 0.85F, 1.0F};
+        floor_mat.metallic = 0.5F;
+        floor_mat.roughness = 0.2F;
+        render::Material3D box_mat;
+        box_mat.albedo = {0.9F, 0.2F, 0.15F, 1.0F};
+        box_mat.roughness = 0.5F;
+        const std::vector<std::pair<Geometry, std::pair<Mat4, render::Material3D>>> extras{
+            {box, {translation(0.0F, 0.6F, 0.0F), box_mat}}};
+        check_parity(scene, geom, kIdentity, floor_mat, {}, std::nullopt, extras, 6, "SSAO+SSR");
+    }
+
+    SUBCASE("subsurface scattering") {
+        const Geometry geom = make_cube_geometry(0.8F);
+        render::Scene3D scene = base_scene();
+        scene.subsurface.quality = render::SubsurfaceQuality::Medium;
+        render::Material3D mat;
+        mat.albedo = {0.85F, 0.55F, 0.45F, 1.0F};
+        mat.roughness = 0.6F;
+        mat.subsurface = 0.8F;
+        check_parity(scene, geom, rotation_y(0.35F), mat, {}, std::nullopt, {}, 4, "subsurface");
+    }
+
+    SUBCASE("mesh blending") {
+        const Geometry floor = make_floor_geometry(4.0F, 1.0F);
+        const Geometry box = make_cube_geometry(0.7F);
+        render::Scene3D scene = base_scene();
+        scene.camera = render::look_at({0.0F, 1.8F, 3.0F}, {0.0F, 0.2F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.mesh_blend.quality = render::MeshBlendQuality::Medium;
+        render::Material3D floor_mat;
+        floor_mat.albedo = {0.25F, 0.65F, 0.25F, 1.0F};
+        floor_mat.mesh_blend = {.enabled = true, .id = 1U, .size = 0.25F};
+        render::Material3D box_mat;
+        box_mat.albedo = {0.75F, 0.35F, 0.2F, 1.0F};
+        box_mat.mesh_blend = {.enabled = true, .id = 2U, .size = 0.25F};
+        const std::vector<std::pair<Geometry, std::pair<Mat4, render::Material3D>>> extras{
+            {box, {translation(0.0F, 0.35F, 0.0F), box_mat}}};
+        check_parity(scene, floor, kIdentity, floor_mat, {}, std::nullopt, extras, 4, "mesh blend");
+    }
+
+    SUBCASE("TAA and moving-object motion vectors") {
+        const Geometry geom = make_quad_geometry(0.9F, 0.9F);
+        render::Scene3D scene = base_scene();
+        scene.use_taa = true;
+        render::Material3D mat;
+        mat.albedo = {0.8F, 0.35F, 0.2F, 1.0F};
+        mat.roughness = 0.45F;
+
+        const auto run = [&](render::RenderDevice& device, bool clustered) {
+            const render::TextureId target = make_target(device, kSize, kSize);
+            render::MeshId m{};
+            render::ClusterMeshId cm{};
+            if (clustered) {
+                cm = device.create_cluster_mesh(geom.cluster_desc()).value();
+            } else {
+                m = device.create_mesh(geom.vertices, geom.indices).value();
+            }
+            const std::uint64_t before = device.stats().visibility_draws;
+            render::Image last;
+            for (int f = 0; f < 2; ++f) {
+                const Mat4 cur = translation(static_cast<float>(f) * 0.2F, 0.0F, 0.0F);
+                const Mat4 prev = translation(static_cast<float>(f - 1) * 0.2F, 0.0F, 0.0F);
+                REQUIRE(device.begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                if (clustered) {
+                    REQUIRE(device
+                                .draw_cluster_mesh(cm, cur, mat, default_cluster_view(false), 1U,
+                                                   render::ShadowCasting::On, prev)
+                                .ok());
+                } else {
+                    REQUIRE(
+                        device.draw_mesh(m, cur, mat, 1U, render::ShadowCasting::On, prev).ok());
+                }
+                REQUIRE(device.end_frame().ok());
+                last = device.read_texture(target).value();
+            }
+            return std::pair{last, device.stats().visibility_draws - before};
+        };
+
+        auto sw = render::create_software_device();
+        const auto [sw_img, sw_vis] = run(*sw, true);
+        CHECK(sw_vis == 2U);
+        for (auto& device : slash::test::drawing_devices()) {
+            if (device->backend() == render::Backend::Software ||
+                !is_forward_backend(device->backend())) {
+                continue;
+            }
+            CAPTURE(render::backend_name(device->backend()));
+            const auto [gpu_img, gpu_vis] = run(*device, true);
+            CHECK(gpu_vis == 2U);
+            const auto [diff, worst] = differing(sw_img, gpu_img, 4);
+            CHECK_MESSAGE(diff == 0, "TAA cross-backend diff=", diff, " worst=", worst);
+            const auto [own_ord, own_vis] = run(*device, false);
+            CHECK(own_vis == 0U);
+            const auto [self_diff, self_worst] = differing(own_ord, gpu_img, 2);
+            CHECK_MESSAGE(self_diff == 0, "TAA vis vs ord diff=", self_diff, " worst=", self_worst);
+        }
+    }
+
+    SUBCASE("FSR2 and FSR3 scaling") {
+        const Geometry geom = make_quad_geometry(0.9F, 0.9F);
+        render::Material3D mat;
+        mat.albedo = {0.3F, 0.7F, 0.85F, 1.0F};
+        mat.roughness = 0.4F;
+        for (const bool use_fsr3 : {false, true}) {
+            CAPTURE(use_fsr3);
+            render::Scene3D scene = base_scene();
+            scene.fsr2 = render::Fsr2Scaling{.scale = 0.75F, .sharpness = 0.2F, .fsr3 = use_fsr3};
+            check_parity(scene, geom, kIdentity, mat, {}, translation(-0.1F, 0.0F, 0.0F), {}, 6,
+                         use_fsr3 ? "FSR3" : "FSR2");
+        }
+    }
+
+    SUBCASE("compositor effects including PreOpaque and mesh passes") {
+        const Geometry geom = make_quad_geometry(1.0F, 1.0F);
+        const render::CompiledShader fx_code = compile_compositor_tint_shader();
+        render::ShaderSource pre_source;
+        pre_source.path = "shaders/vis_preopaque_cross_backend.hlsl";
+        pre_source.type = render::ShaderType::Compositor;
+        pre_source.code = R"(
+void fragment() {
+    float d = depth_texture(float2(0.5, 0.5));
+    COLOR = d > 0.0 ? float4(1.0, 0.0, 1.0, 1.0) : float4(0.0, 0.75, 0.2, 1.0);
+}
+)";
+        auto pre_compiled = shader_compiler::compile(pre_source);
+        REQUIRE_MESSAGE(pre_compiled.ok(), (pre_compiled.ok() ? "" : pre_compiled.error().message));
+        render::Material3D mat;
+        mat.albedo = {0.65F, 0.5F, 0.35F, 1.0F};
+        mat.roughness = 0.5F;
+
+        const auto run = [&](render::RenderDevice& device, bool clustered) {
+            const render::TextureId target = make_target(device, kSize, kSize);
+            auto fx_shader = device.create_shader(fx_code);
+            REQUIRE(fx_shader.ok());
+            auto pre_shader = device.create_shader(pre_compiled.value());
+            REQUIRE(pre_shader.ok());
+            render::Scene3D scene = base_scene();
+            scene.effects.push_back(
+                {.shader = pre_shader.value(), .callback = render::EffectCallback::PreOpaque});
+            for (const auto cb :
+                 {render::EffectCallback::PostOpaque, render::EffectCallback::PostSky,
+                  render::EffectCallback::PostTransparent, render::EffectCallback::PostTonemap}) {
+                scene.effects.push_back(
+                    {.shader = fx_shader.value(), .callback = cb, .normal_roughness = true});
+            }
+            render::MeshPass3D pass;
+            pass.callback = render::EffectCallback::PostOpaque;
+            pass.layer_mask = 1U;
+            pass.depth_test = true;
+            pass.depth_write = false;
+            pass.depth_compare = render::DepthCompare::Equal;
+            render::Material3D tint;
+            tint.albedo = {0.2F, 0.85F, 0.3F, 1.0F};
+            pass.override_material = tint;
+            scene.mesh_passes.push_back(pass);
+
+            const std::uint64_t before = device.stats().visibility_draws;
+            if (clustered) {
+                auto cm = device.create_cluster_mesh(geom.cluster_desc());
+                REQUIRE(cm.ok());
+                REQUIRE(device.begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                REQUIRE(
+                    device
+                        .draw_cluster_mesh(cm.value(), kIdentity, mat, default_cluster_view(false))
+                        .ok());
+            } else {
+                auto m = device.create_mesh(geom.vertices, geom.indices);
+                REQUIRE(m.ok());
+                REQUIRE(device.begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                REQUIRE(device.draw_mesh(m.value(), kIdentity, mat).ok());
+            }
+            REQUIRE(device.end_frame().ok());
+            auto read = device.read_texture(target);
+            REQUIRE(read.ok());
+            return std::pair{std::move(read).value(), device.stats().visibility_draws - before};
+        };
+
+        auto sw = render::create_software_device();
+        const auto [sw_img, sw_vis] = run(*sw, true);
+        CHECK(sw_vis == 1U);
+        for (auto& device : slash::test::drawing_devices()) {
+            if (device->backend() == render::Backend::Software ||
+                !is_forward_backend(device->backend())) {
+                continue;
+            }
+            CAPTURE(render::backend_name(device->backend()));
+            const auto [gpu_img, gpu_vis] = run(*device, true);
+            CHECK(gpu_vis == 1U);
+            const auto corner = pixel(gpu_img, 0U, 0U);
+            CHECK(corner[1] > corner[0]);
+            const auto [diff, worst] = differing(sw_img, gpu_img, 4);
+            CHECK_MESSAGE(diff == 0, "compositor cross-backend diff=", diff, " worst=", worst);
+            const auto [own_ord, own_vis] = run(*device, false);
+            CHECK(own_vis == 0U);
+            const auto [self_diff, self_worst] = differing(own_ord, gpu_img, 2);
+            CHECK_MESSAGE(self_diff == 0, "compositor vis vs ord diff=", self_diff,
+                          " worst=", self_worst);
+        }
+    }
+
+    SUBCASE("two-sided and front-culled lighting") {
+        const Geometry geom = make_quad_geometry(1.0F, 1.0F);
+        render::Scene3D scene = base_scene();
+        scene.camera = render::look_at({0.0F, 0.0F, -3.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.lights = {{.type = render::LightType::Directional,
+                         .color = {1.0F, 1.0F, 1.0F},
+                         .energy = 1.5F,
+                         .direction = {0.0F, 0.0F, 1.0F}}};
+        for (const auto cull : {render::CullMode::Disabled, render::CullMode::Front}) {
+            CAPTURE(static_cast<int>(cull));
+            render::Material3D mat;
+            mat.albedo = {0.8F, 0.4F, 0.25F, 1.0F};
+            mat.roughness = 0.5F;
+            mat.cull = cull;
+            check_parity(scene, geom, kIdentity, mat, {}, std::nullopt, {}, 4, "cull");
+        }
+    }
+
+    SUBCASE("mixed ordinary and clustered depth occlusion and depth ties") {
+        const Geometry quad = make_quad_geometry(1.0F, 1.0F);
+        render::Scene3D scene = base_scene();
+        scene.camera = render::look_at({0.0F, 0.0F, 3.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        render::Material3D red;
+        red.albedo = {0.9F, 0.15F, 0.15F, 1.0F};
+        render::Material3D blue;
+        blue.albedo = {0.15F, 0.2F, 0.9F, 1.0F};
+
+        for (const float z_ord : {-0.5F, 0.5F}) {
+            CAPTURE(z_ord);
+            const std::vector<std::pair<Geometry, std::pair<Mat4, render::Material3D>>> extras{
+                {quad, {translation(0.25F, 0.0F, z_ord), blue}}};
+            check_parity(scene, quad, translation(-0.25F, 0.0F, 0.0F), red, {}, std::nullopt,
+                         extras, 4, "mixed depth");
+        }
+
+        render::Material3D red_bypass = red;
+        red_bypass.transparency = render::Transparency::AlphaScissor;
+        red_bypass.alpha_scissor_threshold = 0.0F;
+        const std::vector<std::pair<Geometry, std::pair<Mat4, render::Material3D>>> tie_extras{
+            {quad, {translation(0.25F, 0.0F, 0.0F), blue}}};
+        auto sw = render::create_software_device();
+        REQUIRE(sw != nullptr);
+        const auto [sw_vis_img, sw_vis] =
+            run_on_device(*sw, scene, quad, translation(-0.25F, 0.0F, 0.0F), red, true, {},
+                          std::nullopt, tie_extras, true);
+        CHECK(sw_vis == 1U);
+        for (auto& device : slash::test::drawing_devices()) {
+            if (device->backend() == render::Backend::Software ||
+                !is_forward_backend(device->backend())) {
+                continue;
+            }
+            CAPTURE(render::backend_name(device->backend()));
+            const auto [gpu_bypass, bypass_vis] =
+                run_on_device(*device, scene, quad, translation(-0.25F, 0.0F, 0.0F), red_bypass,
+                              true, {}, std::nullopt, tie_extras, true);
+            const auto [gpu_vis_img, gpu_vis] =
+                run_on_device(*device, scene, quad, translation(-0.25F, 0.0F, 0.0F), red, true, {},
+                              std::nullopt, tie_extras, true);
+            CHECK(bypass_vis == 0U);
+            CHECK(gpu_vis == 1U);
+            const auto [cross_diff, cross_worst] = differing(sw_vis_img, gpu_vis_img, 4);
+            CHECK_MESSAGE(cross_diff == 0, "depth-tie cross-backend diff=", cross_diff,
+                          " worst=", cross_worst);
+            const auto overlap_sw = pixel(sw_vis_img, kSize / 2U, kSize / 2U);
+            const auto overlap_gpu = pixel(gpu_vis_img, kSize / 2U, kSize / 2U);
+            CHECK(overlap_sw[2] > overlap_sw[0]);
+            CHECK(overlap_gpu[2] > overlap_gpu[0]);
+            const auto left_gpu = pixel(gpu_vis_img, kSize / 4U, kSize / 2U);
+            const auto right_gpu = pixel(gpu_vis_img, (3U * kSize) / 4U, kSize / 2U);
+            CHECK(left_gpu[0] > left_gpu[2]);
+            CHECK(right_gpu[2] > right_gpu[0]);
+            const auto [bypass_sw_diff, bypass_sw_worst] = differing(gpu_bypass, sw_vis_img, 4);
+            (void)bypass_sw_diff;
+            (void)bypass_sw_worst;
+        }
+    }
+
+    SUBCASE("two-pass HZB occlusion and sudden disocclusion") {
+        const Geometry occluder = make_quad_geometry(1.5F, 1.5F);
+        const Geometry target_quad = make_quad_geometry(0.6F, 0.6F);
+        render::Scene3D scene = base_scene();
+        scene.camera = render::look_at({0.0F, 0.0F, 3.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        render::Material3D mat_occ;
+        mat_occ.albedo = {0.2F, 0.2F, 0.25F, 1.0F};
+        render::Material3D mat_tgt;
+        mat_tgt.albedo = {0.95F, 0.75F, 0.1F, 1.0F};
+
+        const auto run = [&](render::RenderDevice& device, bool clustered) {
+            const render::TextureId target = make_target(device, kSize, kSize);
+            const render::MeshId occ_m =
+                device.create_mesh(occluder.vertices, occluder.indices).value();
+            render::MeshId tgt_m{};
+            render::ClusterMeshId tgt_cm{};
+            if (clustered) {
+                tgt_cm = device.create_cluster_mesh(target_quad.cluster_desc()).value();
+            } else {
+                tgt_m = device.create_mesh(target_quad.vertices, target_quad.indices).value();
+            }
+            const render::ClusterDrawView view = default_cluster_view(true);
+            const std::uint64_t before = device.stats().visibility_draws;
+            render::Image last;
+            for (int f = 0; f < 2; ++f) {
+                const Mat4 occ_model = translation(f == 0 ? 0.0F : 4.0F, 0.0F, 0.5F);
+                const Mat4 tgt_model = translation(0.0F, 0.0F, -0.5F);
+                REQUIRE(device.begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+                REQUIRE(device.draw_mesh(occ_m, occ_model, mat_occ).ok());
+                if (clustered) {
+                    REQUIRE(device
+                                .draw_cluster_mesh(tgt_cm, tgt_model, mat_tgt, view, 1U,
+                                                   render::ShadowCasting::On, tgt_model)
+                                .ok());
+                } else {
+                    REQUIRE(device.draw_mesh(tgt_m, tgt_model, mat_tgt).ok());
+                }
+                REQUIRE(device.end_frame().ok());
+                last = device.read_texture(target).value();
+            }
+            return std::pair{last, device.stats().visibility_draws - before};
+        };
+
+        auto sw = render::create_software_device();
+        const auto [sw_img, sw_vis] = run(*sw, true);
+        CHECK(sw_vis == 2U);
+        for (auto& device : slash::test::drawing_devices()) {
+            if (device->backend() == render::Backend::Software ||
+                !is_forward_backend(device->backend())) {
+                continue;
+            }
+            CAPTURE(render::backend_name(device->backend()));
+            const auto [gpu_img, gpu_vis] = run(*device, true);
+            CHECK(gpu_vis == 2U);
+            const auto [diff, worst] = differing(sw_img, gpu_img, 4);
+            CHECK_MESSAGE(diff == 0, "HZB cross-backend diff=", diff, " worst=", worst);
+            const auto [own_ord, own_vis] = run(*device, false);
+            CHECK(own_vis == 0U);
+            const auto [self_diff, self_worst] = differing(own_ord, gpu_img, 2);
+            CHECK_MESSAGE(self_diff == 0, "HZB vis vs ord diff=", self_diff, " worst=", self_worst);
+        }
+    }
+
+    SUBCASE("RG-04 update_cluster_mesh_pages renders cleanly through visibility buffer") {
+        const Geometry initial = make_quad_geometry(0.5F, 0.5F);
+        const Geometry updated = make_quad_geometry(1.1F, 1.1F);
+        const render::Scene3D scene = base_scene();
+        render::Material3D mat;
+        mat.albedo = {0.2F, 0.85F, 0.45F, 1.0F};
+        mat.roughness = 0.4F;
+
+        const auto run = [&](render::RenderDevice& device) {
+            const render::TextureId target = make_target(device, kSize, kSize);
+            auto cm = device.create_cluster_mesh(initial.cluster_desc());
+            REQUIRE(cm.ok());
+            const std::uint64_t before = device.stats().visibility_draws;
+            REQUIRE(device.begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+            REQUIRE(
+                device.draw_cluster_mesh(cm.value(), kIdentity, mat, default_cluster_view(false))
+                    .ok());
+            REQUIRE(device.end_frame().ok());
+
+            const std::array<render::ClusterIndexRange, 1> ranges{
+                {{.first_index = 0U,
+                  .index_count = static_cast<std::uint32_t>(updated.indices.size())}}};
+            const std::array<std::uint8_t, 1> resident{1U};
+            const render::ClusterMeshPageUpdate page_update{.vertices = updated.vertices,
+                                                            .indices = updated.indices,
+                                                            .cluster_ranges = ranges,
+                                                            .group_resident = resident};
+            REQUIRE(device.update_cluster_mesh_pages(cm.value(), page_update).ok());
+
+            REQUIRE(device.begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+            REQUIRE(
+                device.draw_cluster_mesh(cm.value(), kIdentity, mat, default_cluster_view(false))
+                    .ok());
+            REQUIRE(device.end_frame().ok());
+            auto read = device.read_texture(target);
+            REQUIRE(read.ok());
+            return std::pair{std::move(read).value(), device.stats().visibility_draws - before};
+        };
+
+        auto sw = render::create_software_device();
+        const auto [sw_img, sw_vis] = run(*sw);
+        CHECK(sw_vis == 2U);
+        for (auto& device : slash::test::drawing_devices()) {
+            if (device->backend() == render::Backend::Software ||
+                !is_forward_backend(device->backend())) {
+                continue;
+            }
+            CAPTURE(render::backend_name(device->backend()));
+            const auto [gpu_img, gpu_vis] = run(*device);
+            CHECK(gpu_vis == 2U);
+            const auto [diff, worst] = differing(sw_img, gpu_img, 4);
+            CHECK_MESSAGE(diff == 0, "page update cross-backend diff=", diff, " worst=", worst);
+        }
+    }
+
+    SUBCASE("bypass keeps visibility_draws zero on GPU backends") {
+        const Geometry geom = make_quad_geometry(0.8F, 0.8F);
+        const render::CompiledShader spatial = compile_spatial_shader();
+        render::Material3D opaque;
+        opaque.albedo = {0.7F, 0.3F, 0.2F, 1.0F};
+        for (auto& device : slash::test::drawing_devices()) {
+            if (device->backend() == render::Backend::Software ||
+                !is_forward_backend(device->backend())) {
+                continue;
+            }
+            CAPTURE(render::backend_name(device->backend()));
+            render::Scene3D compat = base_scene();
+            compat.method = render::RenderMethod::Compatibility;
+            CHECK(run_on_device(*device, compat, geom, kIdentity, opaque, true).second == 0U);
+
+            const render::Scene3D fwd = base_scene();
+            for (const auto mode : {render::Transparency::Alpha, render::Transparency::AlphaScissor,
+                                    render::Transparency::AlphaHash}) {
+                render::Material3D mat = opaque;
+                mat.transparency = mode;
+                CHECK(run_on_device(*device, fwd, geom, kIdentity, mat, true).second == 0U);
+            }
+
+            render::Material3D terrain = opaque;
+            terrain.terrain.enabled = true;
+            CHECK(run_on_device(*device, fwd, geom, kIdentity, terrain, true).second == 0U);
+
+            auto sh = device->create_shader(spatial);
+            REQUIRE(sh.ok());
+            render::Material3D custom = opaque;
+            custom.shader = sh.value();
+            CHECK(run_on_device(*device, fwd, geom, kIdentity, custom, true).second == 0U);
+
+            render::Scene3D sdfgi = fwd;
+            sdfgi.sdfgi.enabled = true;
+            const render::TextureId target = make_target(*device, kSize, kSize);
+            auto cm = device->create_cluster_mesh(geom.cluster_desc());
+            REQUIRE(cm.ok());
+            const std::uint64_t before = device->stats().visibility_draws;
+            REQUIRE(device->begin_frame({.target = target, .clear = {}, .scene = sdfgi}).ok());
+            const auto res = device->draw_cluster_mesh(cm.value(), kIdentity, opaque,
+                                                       default_cluster_view(false));
+            CHECK_FALSE(res.ok());
+            REQUIRE(device->end_frame().ok());
+            CHECK(device->stats().visibility_draws == before);
+        }
+    }
+}
