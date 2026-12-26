@@ -384,7 +384,8 @@ mesh_draw_order(std::span<const MeshDraw> draws, const Scene3D& scene, const Bou
 [[nodiscard]] Result<void> check_mesh_vertices(std::span<const Vertex3D> vertices);
 [[nodiscard]] Result<void> check_mesh(std::span<const Vertex3D> vertices,
                                       std::span<const std::uint32_t> indices,
-                                      std::span<const std::span<const std::uint32_t>> lods = {});
+                                      std::span<const std::span<const std::uint32_t>> lods = {},
+                                      std::span<const float> lod_distances = {});
 struct IndexRange {
     std::uint32_t first = 0;
     std::uint32_t count = 0;
@@ -394,6 +395,7 @@ mesh_index_buffer(std::size_t vertex_count, std::span<const std::uint32_t> indic
                   std::span<const std::span<const std::uint32_t>> lods,
                   std::vector<IndexRange>& ranges);
 [[nodiscard]] Result<void> check_lod(std::uint32_t lod, std::size_t lod_count);
+[[nodiscard]] Result<void> check_lod_bias(float lod_bias);
 [[nodiscard]] Result<void> check_mesh_update(std::span<const Vertex3D> vertices, std::size_t count);
 [[nodiscard]] Result<void> check_mesh_indices(std::span<const std::uint32_t> indices,
                                               std::size_t vertex_count);
@@ -617,9 +619,6 @@ std::vector<std::size_t> mesh_draw_order(std::span<const MeshDraw> draws, const 
         }
         if (draws[a].mesh != draws[b].mesh) {
             return draws[a].mesh < draws[b].mesh;
-        }
-        if (draws[a].lod != draws[b].lod) {
-            return draws[a].lod < draws[b].lod;
         }
         return depth[a] < depth[b];
     });

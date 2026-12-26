@@ -1818,8 +1818,9 @@ public:
     }
     [[nodiscard]] slash::Result<render::MeshId>
     create_mesh(std::span<const render::Vertex3D> vertices, std::span<const std::uint32_t> indices,
-                std::span<const std::span<const std::uint32_t>> lods = {}) override {
-        return inner_->create_mesh(vertices, indices, lods);
+                std::span<const std::span<const std::uint32_t>> lods = {},
+                std::span<const float> lod_distances = {}) override {
+        return inner_->create_mesh(vertices, indices, lods, lod_distances);
     }
     [[nodiscard]] slash::Result<void>
     update_mesh(render::MeshId mesh, std::span<const render::Vertex3D> vertices) override {
@@ -1842,10 +1843,11 @@ public:
     draw_mesh(render::MeshId mesh, const render::Mat4& transform,
               const render::Material3D& material, std::uint32_t layers = 1,
               render::ShadowCasting shadows = render::ShadowCasting::On,
-              const std::optional<render::Mat4>& previous = std::nullopt,
-              std::uint32_t lod = 0) override {
+              const std::optional<render::Mat4>& previous = std::nullopt, std::uint32_t lod = 0,
+              float lod_bias = 1.0F) override {
         ++immediate_draw_calls;
-        return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+        return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod,
+                                 lod_bias);
     }
     [[nodiscard]] slash::Result<void> end_frame() override { return inner_->end_frame(); }
     [[nodiscard]] slash::Result<render::Image> read_texture(render::TextureId texture) override {
@@ -2383,8 +2385,9 @@ TEST_CASE("ReflectionProbe honors mesh_lod_threshold and mesh replacement update
         [[nodiscard]] slash::Result<render::MeshId>
         create_mesh(std::span<const render::Vertex3D> vertices,
                     std::span<const std::uint32_t> indices,
-                    std::span<const std::span<const std::uint32_t>> lods = {}) override {
-            return inner_->create_mesh(vertices, indices, lods);
+                    std::span<const std::span<const std::uint32_t>> lods = {},
+                    std::span<const float> lod_distances = {}) override {
+            return inner_->create_mesh(vertices, indices, lods, lod_distances);
         }
         [[nodiscard]] slash::Result<void>
         update_mesh(render::MeshId mesh, std::span<const render::Vertex3D> vertices) override {
@@ -2460,10 +2463,11 @@ TEST_CASE("ReflectionProbe honors mesh_lod_threshold and mesh replacement update
         draw_mesh(render::MeshId mesh, const render::Mat4& transform,
                   const render::Material3D& material, std::uint32_t layers = 1,
                   render::ShadowCasting shadows = render::ShadowCasting::On,
-                  const std::optional<render::Mat4>& previous = std::nullopt,
-                  std::uint32_t lod = 0) override {
+                  const std::optional<render::Mat4>& previous = std::nullopt, std::uint32_t lod = 0,
+                  float lod_bias = 1.0F) override {
             ++immediate_draw_calls;
-            return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+            return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod,
+                                     lod_bias);
         }
         [[nodiscard]] slash::Result<void> end_frame() override {
             in_probe_capture_ = false;
@@ -2540,13 +2544,14 @@ TEST_CASE("ReflectionProbe honors mesh_lod_threshold and mesh replacement update
     REQUIRE(device.end_frame().ok());
     REQUIRE(device.probe_lods.size() == 6U);
     for (const auto lod : device.probe_lods) {
-        CHECK(lod == std::optional<std::uint32_t>{2U});
+        CHECK_FALSE(lod.has_value());
     }
     REQUIRE(device.main_lods.size() == 1U);
     CHECK_FALSE(device.main_lods[0].has_value());
-    CHECK(device.last_desc_lod == 0U);
+    CHECK(device.last_desc_lod == render::kAutoLod);
     CHECK(device.immediate_draw_calls == 0U);
 
+    const std::uint64_t uploads_after_f1 = device.stats().scene_instance_uploads;
     device.probe_lods.clear();
     device.main_lods.clear();
     auto f2 = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.016, {}, {}, {},
@@ -2558,10 +2563,12 @@ TEST_CASE("ReflectionProbe honors mesh_lod_threshold and mesh replacement update
         device.destroy_texture(target);
         return;
     }
+    REQUIRE(f2->scene.mesh_lod_threshold == 100.0F);
     REQUIRE(device.begin_frame({.target = target, .clear = f2->clear, .scene = f2->scene}).ok());
     REQUIRE(renderer.draw().ok());
     REQUIRE(device.end_frame().ok());
-    CHECK(device.last_desc_lod == 2U);
+    CHECK(device.last_desc_lod == render::kAutoLod);
+    CHECK(device.stats().scene_instance_uploads == uploads_after_f1);
 
     device.probe_lods.clear();
     device.main_lods.clear();
@@ -2683,4 +2690,33 @@ TEST_CASE("ModelInstances3D counts all instances in lods_drawn_ when using a coa
     REQUIRE(frame.has_value());
     CHECK(renderer.meshes() == 3U);
     CHECK(renderer.lods_drawn() == 3U);
+}
+
+TEST_CASE("path-traced frames report zero ordinary-mesh lods_drawn") {
+    auto lod_model =
+        std::make_shared<scene3d::Model>(make_box_model({0.9F, 0.2F, 0.2F, 1.0F}, "unshaded"));
+    auto& surf = lod_model->meshes[0].surfaces[0];
+    surf.lods.push_back(
+        {.distance = 2.0F,
+         .indices = std::vector<std::uint32_t>(surf.indices.begin(), surf.indices.begin() + 6)});
+    const scene3d::ModelSource models =
+        [&](const std::string& path) -> slash::Result<scene3d::SourceModel> {
+        if (path == "lod.model.json") {
+            return scene3d::SourceModel{.model = lod_model, .version = 1};
+        }
+        return slash::make_error(slash::ErrorCode::NotFound, "missing model");
+    };
+    const auto device = render::create_null_device();
+    Scene scene;
+    scene.create("camera", R"({"Camera3D": {"current": true, "fov": 60},
+                               "Transform3D": {"position": [0, 0, 20]}})");
+    scene.create("box", R"({"Model3D": {"mesh": "lod.model.json"},
+                              "Transform3D": {}})");
+    scene3d::Renderer renderer(*device, nullptr, models);
+    auto traced = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, {}, {}, {},
+                                   render::RenderMethod::ForwardPlus, false, false, std::nullopt,
+                                   render::DecalFilter::LinearMipmaps, {}, 100.0F, {}, {}, true);
+    REQUIRE(traced.has_value());
+    CHECK(traced->scene.mesh_lod_threshold == 0.0F);
+    CHECK(renderer.lods_drawn() == 0U);
 }

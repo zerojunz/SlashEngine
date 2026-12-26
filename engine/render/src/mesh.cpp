@@ -1143,7 +1143,29 @@ Result<void> check_mesh_vertices(std::span<const Vertex3D> vertices) {
 }
 
 Result<void> check_mesh(std::span<const Vertex3D> vertices, std::span<const std::uint32_t> indices,
-                        std::span<const std::span<const std::uint32_t>> lods) {
+                        std::span<const std::span<const std::uint32_t>> lods,
+                        std::span<const float> lod_distances) {
+    if (1 + lods.size() > kMaxMeshLods) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a mesh has at most " + std::to_string(kMaxMeshLods) +
+                              " LOD levels including its base mesh, not " +
+                              std::to_string(1 + lods.size()));
+    }
+    if (!lod_distances.empty()) {
+        if (lod_distances.size() != lods.size()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a mesh's lod_distances matches lods' size (" +
+                                  std::to_string(lods.size()) + "), not " +
+                                  std::to_string(lod_distances.size()));
+        }
+        for (std::size_t i = 0; i < lod_distances.size(); ++i) {
+            if (!std::isfinite(lod_distances[i]) || lod_distances[i] < 0.0F) {
+                return make_error(ErrorCode::InvalidArgument, "a mesh's LOD distance " +
+                                                                  std::to_string(i + 1) +
+                                                                  " is finite and at least 0");
+            }
+        }
+    }
     std::size_t all_indices = indices.empty() ? vertices.size() : indices.size();
     for (std::size_t lod = 0; lod < lods.size(); ++lod) {
         const std::span<const std::uint32_t> lod_indices = lods[lod];
@@ -1221,10 +1243,20 @@ std::vector<std::uint32_t> mesh_index_buffer(std::size_t vertex_count,
 }
 
 Result<void> check_lod(std::uint32_t lod, std::size_t lod_count) {
+    if (lod == kAutoLod) {
+        return {};
+    }
     if (lod > lod_count) {
         return make_error(ErrorCode::InvalidArgument, "a mesh with " + std::to_string(lod_count) +
                                                           " LODs has no LOD " +
                                                           std::to_string(lod));
+    }
+    return {};
+}
+
+Result<void> check_lod_bias(float lod_bias) {
+    if (!std::isfinite(lod_bias) || lod_bias < 0.0F) {
+        return make_error(ErrorCode::InvalidArgument, "a mesh's lod_bias is finite and at least 0");
     }
     return {};
 }
@@ -1262,7 +1294,8 @@ Result<void> check_mesh_indices(std::span<const std::uint32_t> indices, std::siz
 
 Result<void> check_scene(const Scene3D& scene) {
     if (!finite(scene.camera) || !finite(scene.projection) ||
-        !finite({scene.ambient[0], scene.ambient[1], scene.ambient[2], scene.ambient_energy})) {
+        !finite({scene.ambient[0], scene.ambient[1], scene.ambient[2], scene.ambient_energy,
+                 scene.mesh_lod_threshold})) {
         return make_error(ErrorCode::InvalidArgument,
                           "a scene's camera, projection and ambient light are finite");
     }

@@ -949,47 +949,66 @@ name; `examples/model-parts` opens a cabinet's door and stands a lamp on it.
 
 Models' surfaces get LODs when they load (`engine/scene3d/src/lod.cpp`: `generate_lods`, on
 meshoptimizer 1.0's simplifier, built with `-ffp-contract=off` so LODs are the same everywhere):
-corners merged, each LOD about half the last, skinned surfaces simplified in their rest pose, and
-lightmapped meshes' LODs made again from their unwrap. `RenderDevice::create_mesh` takes a mesh's
-LOD index lists and `draw_mesh` the LOD to draw, which every device draws from one index buffer
+corners merged, each LOD about half the last (up to `kMaxMeshLods` total levels including base),
+skinned surfaces simplified in their rest pose, and lightmapped meshes' LODs made again from their
+unwrap. `RenderDevice::create_mesh` takes a mesh's LOD index lists and optional `lod_distances`
+(`std::span<const float>`, finite and non-negative), and `draw_mesh`, `MeshInstanceDesc`, and
+`MultiMeshInstanceDesc` accept either an explicit LOD index or `kAutoLod` together with `lod_bias`
+(`float`, finite and non-negative); every device draws all levels from one index buffer
 (`mesh_index_buffer`, `IndexRange`). `RenderDevice::update_mesh_indices` replaces a mesh's
-indices and keeps its vertices and bounds (and drops its LODs), as a virtualized surface's cut
-changes; devices fill the index buffer in place while the new indices fit and make a larger one
-when they don't. `scene3d::Renderer::pick_lods` picks each draw's LOD
-(`pick_lod`), by `Model3D.lod_bias` and project.json's `rendering.lod.threshold_pixels`; shadow maps
-draw the camera's LODs and reflection probes pick their own. `examples/mesh-lods` draws boulders
-near and far.
+indices and keeps its vertices and bounds (and drops its LODs and `lod_distances`), as a virtualized
+surface's cut changes; devices fill the index buffer in place while the new indices fit and make a
+larger one when they don't. `Scene3D::mesh_lod_threshold` enables automatic LOD selection using
+`pick_mesh_lod` (division-free, FMA-free 64-bit fixed-point math compiled with `-ffp-contract=off`
+in `engine/render/src/mesh_cull.cpp`, mirrored bit-for-bit in `shaders/mesh_cull.hlsl`, using
+target `frame_width_` so FSR 2 matches rasterized pixels) by `Model3D.lod_bias` and project.json's
+`rendering.lod.threshold_pixels` (turned off during path tracing). `scene3d::Renderer::pick_lods`
+handles cluster cuts and counts drawn LODs via `pick_mesh_lod` without mutating ordinary draws'
+handles; shadow maps draw the camera's LODs and reflection probes evaluate their own
+`mesh_lod_threshold`. `examples/mesh-lods` draws boulders near and far.
 
-The camera's and shadow maps' mesh draws are culled on the GPU and drawn as instances, as Unity's
-GPU-driven pipeline does: draws next to each other in a pass's order that share a mesh, a
-material and their pipelines form a run (`cull_runs` in `src/mesh_cull.hpp`), each device writes
-one draw-record table (`push_cull_record`: the model transform, local box and index range), a pass
-table (`push_cull_pass`: each pass's view projection and `kCullPassShadow` flag covering the camera
-and every directional cascade, spot light and omnidirectional shadow face), the runs with their pass
-indices and draw order (`push_cull_runs`), and each draw's Instance (`push_instance`). One 2D `(cull_groups(draws), pass_count, 1)` dispatch
+The camera's and shadow maps' mesh draws are culled and LOD-selected on the GPU and drawn as
+instances, as Unity's GPU-driven pipeline does: draws next to each other in a pass's order that
+share a mesh, a material and their pipelines (regardless of which LOD each instance picks) form a
+single run (`cull_runs` in `src/mesh_cull.hpp`). Each device writes a persistent draw-record table
+(`push_cull_record`: 24 words per slot holding the model transform, real local bounds, `lod_bias`
+at word 22, and the keep flag bit plus fixed LOD or `kCullRecordAutoLod` at word 23), a pass table
+(`push_cull_pass`: each pass's view projection and `kCullPassShadow` flag covering the camera and
+every directional cascade, spot light and omnidirectional shadow face), deduplicated mesh
+`lod_entries` (3 words per level: index offset, index count, and transition distance or sentinel
+`-1.0F` when `lod_distances` is empty), the runs with their pass indices, LOD table slice, indirect
+argument offset and list offset (`push_cull_runs`), `active_slots`, `draw_lod_meta`, draw order,
+and each draw's Instance (`push_instance`). One 2D `(cull_groups(draws), pass_count, 1)` dispatch
 of `shaders/mesh_cull.hlsl` (backed by raw `ByteAddressBuffer` / `RWByteAddressBuffer` views for
 Direct3D 12 compatibility) tests each `(pass, draw)` pair in a thread (`counts.w == 0`, with
-`draw = id.x` and `pass = id.y`) — keeping
-the camera's near plane and `1/64` margin while shadow passes follow `shadow_pass_draws` with no near
-plane and no margin — and lists each run's visible draws in a thread of its own (`counts.w == 1`),
-emitting indexed indirect arguments. Camera passes draw with `shaders/mesh_instanced.hlsl` and
-`mesh_motion_instanced.hlsl` (`mesh.hlsl` with `INSTANCED`), and ordinary shadow passes draw with
-`shaders/shadow_instanced.hlsl` (`shadow.hlsl` with `INSTANCED`, where `InstanceBase` gives the
-run's list offset) on the GPU device and WebGPU (`cull_meshes`, `prepare_cull` and `encode_cull`).
-Opaque non-scissor shadow draws group by cull mode, mesh and index range regardless of albedo color
-so differently colored copies share one indirect draw; alpha-scissor and alpha-hash shadow draws
-also group by albedo texture and surface uniforms. Custom spatial shaders and clustered meshes stay
-on their direct shadow draw paths (a draw with a game shader or cluster job keeps an inside-out box
-in its camera cull record so `vertex()` displacement is never culled; the direct shadow path still
-tests `shadow_pass_draws` with the draw's bounds, matching the software and OpenGL devices). `box_in_view` and `detail::cull_meshes` are the
-CPU twin, which the software device and OpenGL skip draws by (`Stats::meshes_culled` counts camera
-culls, leaving out shadows-only draws; the GPU devices cull in compute and report 0). Opaque
-camera draws go in this order (`mesh_draw_order`: by depth in `kMeshDepthLayers` slices of the far
-plane, then mesh, then LOD, then nearest first), so a mesh's copies sit next to each other.
-`RenderDevice::gpu_culling()` says a device culls on the GPU (the GPU device on every backend and
-the WebGPU device); `tests/test_mesh_cull.cpp` holds every device to the software device for both
-camera and multi-pass shadow culling and, on those, gives a mesh a box out of view
-(`fill_particle_mesh`, and `skin_mesh` where `gpu_skinning()`) to show the GPU chose.
+`draw = id.x` and `pass = id.y`) — keeping the camera's near plane and `1/64` margin while shadow
+passes follow `shadow_pass_draws` with no near plane and no margin — and picks each draw's camera
+LOD on `pass == 0` regardless of camera frustum visibility so shadow casters behind the camera
+still reuse the deterministic camera-distance LOD. Step 1 (`counts.w == 1`) compacts each run's
+visible slots per LOD level and emits one indexed indirect argument per LOD in `run.lod_count`.
+Camera passes draw with `shaders/mesh_instanced.hlsl` and `mesh_motion_instanced.hlsl` (`mesh.hlsl`
+with `INSTANCED`), and ordinary shadow passes draw with `shaders/shadow_instanced.hlsl`
+(`shadow.hlsl` with `INSTANCED`, where `InstanceBase` gives the LOD slice's list offset), binding
+pipeline/vertex/index/sampler state once per run and looping `0 .. run.lod_count - 1` on the GPU
+device and WebGPU (`cull_meshes`, `prepare_cull` and `encode_cull`). Opaque non-scissor shadow
+draws group by cull mode and mesh regardless of albedo color or LOD so differently colored copies
+and distances share one run; alpha-scissor and alpha-hash shadow draws also group by albedo texture
+and surface uniforms. Custom spatial shaders and clustered meshes stay on their direct shadow draw
+paths (a draw with a game shader or cluster job sets `kCullRecordKeepBit` in its cull record so
+`vertex()` displacement is never culled while keeping real bounds for LOD distance calculation; the
+direct shadow path still tests `shadow_pass_draws` with the draw's bounds, matching the software
+and OpenGL devices). `box_in_view`, `pick_mesh_lod` and `detail::cull_meshes` are the CPU twin,
+which the software device and OpenGL evaluate per draw and per `MultiMeshInstanceDesc` instance
+(`Stats::meshes_culled` counts camera culls, leaving out shadows-only draws; the GPU devices cull
+in compute and report 0). `GpuDevice::ray_draws()` and SDFGI voxelization also use `pick_mesh_lod`
+with `frame_width_` so ray-traced and voxelized geometry matches rasterized LODs. Opaque camera
+draws go in this order (`mesh_draw_order`: by depth in `kMeshDepthLayers` slices of the far plane,
+then mesh, then nearest first — without splitting by LOD), so a mesh's copies sit next to each
+other. `RenderDevice::gpu_culling()` says a device culls on the GPU (the GPU device on every
+backend and the WebGPU device); `tests/test_mesh_cull.cpp` holds every device to the software
+device for camera culling, multi-pass shadow culling, and per-instance compute LOD selection, and,
+on those, gives a mesh a box out of view (`fill_particle_mesh`, and `skin_mesh` where
+`gpu_skinning()`) to show the GPU chose.
 
 Persistent GPU scene handles let draws stay on the GPU between frames without re-uploading
 unchanged transforms or materials. `RenderDevice` exposes `MaterialId` and `MeshInstanceId`
@@ -998,31 +1017,34 @@ handles (`create_material` / `update_material` / `destroy_material`,
 `update_mesh_instances` for multi-instance draws, `destroy_mesh_instance`, and
 `draw_mesh_instance(id, overrides)` with non-pure defaults so minimal test wrappers keep working
 through immediate `draw_mesh`). `shaders/mesh_cull.hlsl` reads two raw `ByteAddressBuffer` inputs:
-persistent `records` at `t0` (model transform, local bounds and index range) and per-frame
-`frame_data` at `t1` (passes, runs, active slot map and draw order). Pass 1 writes persistent GPU
-slot indices into `places[]`, so `mesh_instanced.hlsl`, `mesh_motion_instanced.hlsl` and
-`shadow_instanced.hlsl` read `scene_instances_` directly without per-frame instance copying.
-`GpuDevice` (`SDL_UploadToGPUBuffer`, `cycle = false`, fenced with `scene_read_fences_`) and
-`WebGpuDevice` (`wgpuQueueWriteBuffer` byte offsets) upload only dirty slot spans, preserving
-existing data on capacity growth and reserving a scratch tail for immediate `draw_mesh` calls and
-`MeshInstanceDraw` overrides whose `lod` or `ignore_previous` differ from the persistent slot.
-`Stats::scene_instance_uploads`, `Stats::scene_material_uploads` and `Stats::persistent_instances`
-report delta upload work and live slot counts.
+persistent `records` at `t0` (model transform, real local bounds, `lod_bias`, keep flag and fixed
+LOD / `kCullRecordAutoLod`) and per-frame `frame_data` at `t1` (passes, deduplicated
+`lod_entries`, runs, active slot map, per-draw LOD metadata and draw order). Step 1 writes
+persistent GPU slot indices into `outputs` per `(run, lod)`, so `mesh_instanced.hlsl`,
+`mesh_motion_instanced.hlsl` and `shadow_instanced.hlsl` read `scene_instances_` directly without
+per-frame instance copying. `GpuDevice` (`SDL_UploadToGPUBuffer`, `cycle = false`, fenced with
+`scene_read_fences_`) and `WebGpuDevice` (`wgpuQueueWriteBuffer` byte offsets) upload only dirty
+slot spans, preserving existing data on capacity growth and reserving a scratch tail for immediate
+`draw_mesh` calls and `MeshInstanceDraw` overrides whose `lod` or `ignore_previous` differ from
+the persistent slot. `Stats::scene_instance_uploads`, `Stats::scene_material_uploads` and
+`Stats::persistent_instances` report delta upload work and live slot counts.
 
 `scene3d::Renderer` keeps entity-keyed persistent `MaterialId` and `MeshInstanceId` handles
 (`DrawKey`), syncing deltas strictly outside `begin_frame()`/`end_frame()` (pre-cleanup before
 unused meshes and textures are destroyed, on-demand for dirty reflection probes, final state after
 `cull_occluded` and `pick_lods`, and material-only deltas in `apply_mesh_blend`). Stationary frames
-perform zero instance and zero material uploads; moving entities settle `previous` to match
-`transform` on the first stationary frame after motion so motion vectors return to zero before
-subsequent frames return to zero uploads. Double-precision `render_origin_` shifts automatically
-rebase both current and `previous` transforms across the 1024-unit grid. Each `ModelInstances3D`
-surface resolves its mesh and material once and submits a single persistent multi-instance handle
-(`stats().draws == 1` per surface) sharing one nearest-instance LOD per surface (until compute LOD
-selection lands), while `Renderer::meshes()` continues to report total visible instance counts.
-Reflection probes submit persistent handles with `{.lod = draw.lod, .ignore_previous = true}`
-(honoring `ReflectionProbe.mesh_lod_threshold`) without mutating main-camera `lod`, `shadows` or
-`previous`. `examples/persistent-scene` exercises persistent scenes and single-draw
+and camera moves across LOD transitions perform zero instance and zero material uploads; moving
+entities settle `previous` to match `transform` on the first stationary frame after motion so
+motion vectors return to zero before subsequent frames return to zero uploads. Double-precision
+`render_origin_` shifts automatically rebase both current and `previous` transforms across the
+1024-unit grid. Each `ModelInstances3D` surface resolves its mesh and material once and submits a
+single persistent multi-instance handle (`stats().draws == 1` per surface) with `lod = kAutoLod`
+so every instance independently picks its own LOD in compute (and in the CPU twin on software and
+OpenGL) within one run, while `Renderer::meshes()` continues to report total visible instance
+counts. Reflection probes submit persistent handles with `{.ignore_previous = true}` (inheriting the
+persistent handle's `lod`, which is `kAutoLod` when the mesh has LODs, without forcing scratch copies
+for single-LOD meshes) and honor `ReflectionProbe.mesh_lod_threshold`, without mutating main-camera
+`lod`, `shadows` or `previous`. `examples/persistent-scene` exercises persistent scenes and single-draw
 `ModelInstances3D` headless.
 
 Occlusion culling is a raycast culler (`slash/scene3d/occlusion.hpp`,
