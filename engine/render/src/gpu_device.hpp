@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace slash::render::detail {
 
@@ -52,6 +53,8 @@ struct GpuGraphProbe {
     std::uint32_t live_frames = 0;
     void* prepass_depth = nullptr;
     void* scene_depth = nullptr;
+    std::vector<void*> world_images;
+    std::vector<void*> visibility_images;
     std::uint32_t depth_bindings = 0;
     std::uint32_t normal_bindings = 0;
     std::uint32_t target_history_maps = 0;

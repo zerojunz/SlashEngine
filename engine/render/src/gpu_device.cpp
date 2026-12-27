@@ -1498,22 +1498,16 @@ public:
         }
         textures_.erase(it);
         ++texture_epoch_;
+        if (in_frame_ && texture == frame_.target) {
+            active_target_destroyed_ = true;
+            return;
+        }
         if (const auto found = exposure_histories_.find(texture);
             !in_frame_ && render_target_count_ == 0 && exposure_histories_.size() == 1 &&
             found != exposure_histories_.end() && found->second.measured) {
             std::swap(retired_exposure_, found->second);
         }
-        forget_exposure(texture);
-        forget_ssr_history(texture);
-        forget_compositor_history(texture);
-        forget_taa_history(texture);
-        forget_hzb_history(texture);
-        forget_fsr2_frames(texture);
-        forget_fog_frames(texture);
-        forget_sdfgi_frames(texture);
-        forget_generation_frames(texture);
-        forget_motion_blur_frames(texture);
-        std::erase_if(denoiser_states_, [&](const auto& entry) { return entry.first == texture; });
+        forget_target_histories(texture);
     }
 
     Result<ShaderId> create_shader(const CompiledShader& shader) override {
@@ -3792,6 +3786,8 @@ public:
                 ++graph_probe->live_frames;
                 graph_probe->prepass_depth = nullptr;
                 graph_probe->scene_depth = nullptr;
+                graph_probe->world_images.clear();
+                graph_probe->visibility_images.clear();
                 graph_probe->depth_bindings = 0;
                 graph_probe->normal_bindings = 0;
             }
@@ -3808,7 +3804,7 @@ public:
 #endif
         detail::FrameGraph graph;
         Result<void> status;
-        std::vector<SDL_GPUTexture*> depth_writes;
+        std::vector<SDL_GPUTexture*> attachment_writes;
         std::vector<detail::GraphResource> mesh_inputs;
         detail::GraphResource hzb_current = kNoResource;
         detail::GraphResource cluster_args = kNoResource;
@@ -3836,11 +3832,11 @@ public:
             return reads;
         }
 
-        bool cycle_depth(SDL_GPUTexture* texture) {
-            if (std::ranges::find(depth_writes, texture) != depth_writes.end()) {
+        bool first_attachment_write(SDL_GPUTexture* texture) {
+            if (std::ranges::find(attachment_writes, texture) != attachment_writes.end()) {
                 return false;
             }
-            depth_writes.push_back(texture);
+            attachment_writes.push_back(texture);
             return true;
         }
         std::vector<SDL_GPUTexture*> bound;
@@ -4273,6 +4269,20 @@ public:
         mesh_batches_.push_back(batch);
         ++stats_.draws;
         return {};
+    }
+
+    void forget_target_histories(TextureId texture) {
+        forget_exposure(texture);
+        forget_ssr_history(texture);
+        forget_compositor_history(texture);
+        forget_taa_history(texture);
+        forget_hzb_history(texture);
+        forget_fsr2_frames(texture);
+        forget_fog_frames(texture);
+        forget_sdfgi_frames(texture);
+        forget_generation_frames(texture);
+        forget_motion_blur_frames(texture);
+        std::erase_if(denoiser_states_, [&](const auto& entry) { return entry.first == texture; });
     }
 
     void invalidate_failed_frame() {
@@ -8064,6 +8074,11 @@ private:
             if (attachment != nullptr) {
                 native = native_texture(device_, attachment, scene_width_, scene_height_).image;
             }
+            if (!prepass && scene.method == RenderMethod::ForwardPlus) {
+                graph_probe->world_images.push_back(
+                    native_texture(device_, world_texture(scene), scene_width_, scene_height_)
+                        .image);
+            }
         }
 #endif
         const bool slots = draws == Draws::MeshBlend;
@@ -8290,6 +8305,12 @@ private:
         TaaHistory* taa =
             plan != nullptr && uses_taa(scene) ? find_taa_history(frame_.target) : nullptr;
         Fsr2Frames* fsr2 = uses_fsr2(scene) ? find_fsr2_frames(frame_.target) : nullptr;
+        if ((plan != nullptr && uses_taa(scene) &&
+             (taa == nullptr || taa->velocity.at(1 - taa->last) == nullptr)) ||
+            (uses_fsr2(scene) && fsr2 == nullptr)) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "missing temporal resources for the active target");
+        }
         const Mat4 view_projection = multiply(scene.projection, scene.camera);
         std::array<float, 2> jitter{};
         MeshCameraUniforms camera = mesh_camera_uniforms(scene);
@@ -8765,7 +8786,7 @@ private:
                 }
                 SDL_GPUTexture* pd = fb->tex(prepass_depth_res);
                 SDL_GPUDepthStencilTargetInfo prepass_depth = shadow_target(pd);
-                prepass_depth.cycle = fb->cycle_depth(pd);
+                prepass_depth.cycle = fb->first_attachment_write(pd);
                 SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, targets.data(),
                                                                  motion ? 2 : 1, &prepass_depth);
                 draw_batches(pass, Draws::Prepass);
@@ -8935,7 +8956,7 @@ private:
             d.store_op = store;
             d.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
             d.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-            d.cycle = cycle && fb->cycle_depth(tex);
+            d.cycle = cycle && fb->first_attachment_write(tex);
             return d;
         };
         const auto add_color_passes = [&](bool with_effects, bool is_ssr_prime) {
@@ -8975,6 +8996,7 @@ private:
                                        color.clear_color = world_clear(scene);
                                        color.load_op = SDL_GPU_LOADOP_CLEAR;
                                        color.store_op = SDL_GPU_STOREOP_STORE;
+                                       color.cycle = fb->first_attachment_write(color.texture);
                                        const SDL_GPUDepthStencilTargetInfo depth =
                                            make_depth_info(fb->tex(depth_res), SDL_GPU_LOADOP_CLEAR,
                                                            depth_store, true);
@@ -9040,6 +9062,7 @@ private:
                         color.clear_color = world_clear(scene);
                         color.load_op = SDL_GPU_LOADOP_CLEAR;
                         color.store_op = SDL_GPU_STOREOP_STORE;
+                        color.cycle = fb->first_attachment_write(color.texture);
                         const SDL_GPUDepthStencilTargetInfo depth = make_depth_info(
                             fb->tex(depth_res), SDL_GPU_LOADOP_CLEAR, depth_store, true);
                         SDL_GPURenderPass* pass =
@@ -9073,7 +9096,7 @@ private:
                         color.clear_color = world_clear(scene);
                         color.load_op = SDL_GPU_LOADOP_CLEAR;
                         color.store_op = SDL_GPU_STOREOP_DONT_CARE;
-                        color.cycle = true;
+                        color.cycle = fb->first_attachment_write(color.texture);
                         const SDL_GPUDepthStencilTargetInfo depth = make_depth_info(
                             fb->tex(depth_res), SDL_GPU_LOADOP_CLEAR, SDL_GPU_STOREOP_STORE, true);
                         SDL_GPURenderPass* pass =
@@ -9103,6 +9126,7 @@ private:
                                        color.clear_color = world_clear(scene);
                                        color.load_op = SDL_GPU_LOADOP_CLEAR;
                                        color.store_op = SDL_GPU_STOREOP_STORE;
+                                       color.cycle = fb->first_attachment_write(color.texture);
                                        const SDL_GPUDepthStencilTargetInfo depth =
                                            make_depth_info(fb->tex(depth_res), SDL_GPU_LOADOP_CLEAR,
                                                            SDL_GPU_STOREOP_STORE, true);
@@ -9138,7 +9162,7 @@ private:
                     color.clear_color = world_clear(scene);
                     color.load_op = pre_opaque_fx ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
                     color.store_op = SDL_GPU_STOREOP_STORE;
-                    color.cycle = !pre_opaque_fx;
+                    color.cycle = !pre_opaque_fx && fb->first_attachment_write(color.texture);
                     const SDL_GPUDepthStencilTargetInfo depth = make_depth_info(
                         depth_tex, pre_opaque_fx ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR,
                         SDL_GPU_STOREOP_STORE, !pre_opaque_fx);
@@ -9293,6 +9317,10 @@ private:
             return {};
         }
         SsrHistory& history = ssr_history(frame_.target);
+        if (history.texture == nullptr) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "missing reflection history for the active target");
+        }
         const SsrCamera seen = ssr_camera(scene);
         const GraphResource ssr_history_res = fb->import("ssr_history", history.texture);
         if (!history.primed) {
@@ -15097,6 +15125,20 @@ private:
         radiance_draws_ = false;
         particle_vertices_ = 0;
         clear_particle_jobs();
+        if (std::exchange(active_target_destroyed_, false)) {
+            forget_target_histories(frame_.target);
+        }
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (graph_probe != nullptr) {
+            graph_probe->compositor_history_maps =
+                static_cast<std::uint32_t>(compositor_histories_.size());
+            graph_probe->target_history_maps = static_cast<std::uint32_t>(
+                exposure_histories_.size() + ssr_histories_.size() + compositor_histories_.size() +
+                taa_histories_.size() + hzb_histories_.size() + fsr2_frames_.size() +
+                fog_frames_.size() + generation_frames_.size() + motion_blur_frames_.size() +
+                sdfgi_frames_.size());
+        }
+#endif
         harvest_cluster_feedback(false);
         release_pending();
         for (const ShaderId shader : std::exchange(retired_shaders_, {})) {
@@ -15628,6 +15670,7 @@ private:
     bool radiance_draws_ = false;
 
     bool in_frame_ = false;
+    bool active_target_destroyed_ = false;
     Frame frame_;
     SDL_GPUCommandBuffer* frame_commands_ = nullptr;
     SDL_GPUTexture* frame_texture_ = nullptr;

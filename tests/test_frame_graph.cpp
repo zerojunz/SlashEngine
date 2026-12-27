@@ -1516,17 +1516,53 @@ TEST_CASE("WebGPU unified graph handles compositor culling, compute merging, spl
     gpu->destroy_mesh(mesh);
 }
 
-TEST_CASE("WebGPU retains active target histories until frame end without leaking or transferring "
-          "exposure") {
-    using Failure = render::detail::GpuGraphProbe::Failure;
+#endif
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("the frame graph reuses one native world image during SSR priming") {
     auto gpu = slash::test::gpu_device();
-    if (gpu == nullptr || gpu->backend() != render::Backend::WebGpu) {
+    if (!gpu) {
         return;
     }
     render::detail::GpuGraphProbe probe;
     const auto mesh = graph_quad(*gpu);
+    const auto target = graph_target(*gpu, 64);
+    render::Scene3D scene;
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+    scene.ssr.enabled = true;
+    REQUIRE(draw_graph_quad(*gpu, target, mesh, scene).ok());
+    REQUIRE(probe.world_images.size() == 2U);
+    REQUIRE(probe.world_images[0] != nullptr);
+    CHECK(probe.world_images[0] == probe.world_images[1]);
+    REQUIRE(draw_graph_quad(*gpu, target, mesh, scene).ok());
+    CHECK(probe.world_images.size() == 1U);
+    gpu->destroy_texture(target);
+    gpu->destroy_mesh(mesh);
+}
+#endif
+
+TEST_CASE("GPU retains active target histories until frame end without leaking or transferring "
+          "exposure") {
+    using Failure = render::detail::GpuGraphProbe::Failure;
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr) {
+        return;
+    }
+    render::detail::GpuGraphProbe probe;
+    const auto mesh = graph_quad(*gpu);
+#ifdef __EMSCRIPTEN__
     const auto color =
         gpu->create_shader(web_comp_frag("    return vec4<f32>(1.0, 0.0, 0.0, 1.0);"));
+#else
+    auto compiled = slash::shader_compiler::compile(
+        {.path = "retirement.hlsl",
+         .code = "void fragment() { COLOR = float4(1.0, 0.0, 0.0, 1.0); }",
+         .type = render::ShaderType::Compositor,
+         .params = {}});
+    REQUIRE(compiled.ok());
+    const auto color = gpu->create_shader(compiled.value());
+#endif
     REQUIRE(color.ok());
     render::Mat4 model = render::Scene3D{}.camera;
     model[14] = -2.0F;
@@ -1617,6 +1653,30 @@ TEST_CASE("WebGPU retains active target histories until frame end without leakin
         CHECK(read.error().message.starts_with("no texture"));
     }
 
+    {
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+        scene.use_taa = true;
+        scene.ssao.enabled = true;
+        const auto survivor = graph_target(*gpu, 64);
+        REQUIRE(draw_graph_quad(*gpu, survivor, mesh, scene).ok());
+        const auto live = probe.target_history_maps;
+        REQUIRE(live > 0U);
+        const auto retired = graph_target(*gpu, 80);
+        REQUIRE(gpu->begin_frame({.target = retired, .clear = {}, .scene = scene}).ok());
+        REQUIRE(gpu->draw_mesh(mesh, model, {.cull = render::CullMode::Disabled}).ok());
+        gpu->destroy_texture(retired);
+        probe.failure = Failure::Allocation;
+        REQUIRE_FALSE(gpu->end_frame().ok());
+        CHECK(probe.failure == Failure::None);
+        CHECK(probe.target_history_maps == live);
+        REQUIRE(draw_graph_quad(*gpu, survivor, mesh, scene).ok());
+        CHECK(probe.target_history_maps == live);
+        CHECK(gpu->read_texture(survivor).ok());
+        gpu->destroy_texture(survivor);
+    }
+
     for (const auto version : {0U, 7U}) {
         CAPTURE(version);
         for (const bool create_before_end : {false, true}) {
@@ -1684,6 +1744,7 @@ TEST_CASE("WebGPU retains active target histories until frame end without leakin
     gpu->destroy_mesh(mesh);
 }
 
+#ifdef __EMSCRIPTEN__
 TEST_CASE(
     "WebGPU rejects failed custom mesh pipelines without clearing history or caching failures") {
     using Failure = render::detail::GpuGraphProbe::Failure;
