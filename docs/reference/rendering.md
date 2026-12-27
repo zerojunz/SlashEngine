@@ -1086,7 +1086,9 @@ through immediate `draw_mesh`). `shaders/mesh_cull.hlsl` reads four raw `ByteAdd
 per-frame `frame_data` at `t1` (passes, deduplicated `lod_entries`, runs, active slot map, per-draw
 LOD metadata including `kCullDrawHzbEligibleBit` in bit 31, and draw order), persistent
 `instances` at `t2` (for `previous_model` at slot offset 40..55), and `hzb` at `t3` (previous or
-current reverse-Z pyramid, or a 4-byte zero placeholder when HZB is inactive).
+current reverse-Z pyramid). When HZB is inactive, mode zero skips pyramid reads. The binding
+uses the first cluster group buffer if there is a cluster job, otherwise the first ordinary
+index buffer. WebGPU binds only the first four bytes of that buffer.
 
 Ordinary mesh draws also run two-pass reverse-Z HZB occlusion culling in `shaders/mesh_cull.hlsl`,
 reusing `shaders/hzb.hlsl` and each target's `HzbHistory` on Vulkan, Metal, Direct3D 12 and WebGPU
@@ -1094,6 +1096,7 @@ alongside a bit-exact CPU twin in `detail::cull_meshes` / `detail::cull_meshes_p
 `SoftwareDevice`. `HzbHistory` stays active whenever either cluster jobs or HZB-eligible ordinary
 draws are present (excluding probe captures, path tracing, ray tracing, SDFGI, and empty frames;
 resizes and `Scene3D::hzb_origin_revision` rebases clear `primed`). A draw is HZB-eligible when it
+overlaps the camera layer mask, matches no compositor mesh pass by layer and transparency queue,
 uses no custom spatial shader and is not a cluster job (`!keep`), has
 `transparency != Transparency::Alpha`, and has neither `ShadowCasting::DoubleSided` nor
 `ShadowCasting::ShadowsOnly`. In Pass 1 (`step = 0`), camera draws (`pass == 0`) compute

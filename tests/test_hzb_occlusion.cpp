@@ -3304,3 +3304,97 @@ TEST_CASE("Ordinary HZB handles FSR2 render-scale transition across backends") {
         device->destroy_mesh(wall.value());
     }
 }
+
+TEST_CASE("PreOpaque depth masks visibility draws after ordinary HZB rescue") {
+    constexpr std::uint32_t kW = 65;
+    constexpr std::uint32_t kH = 49;
+    const QuadClusterMesh wall_src(1.2F, 1.2F);
+    const QuadClusterMesh object_src(0.35F, 0.35F);
+    for (auto& device : slash::test::drawing_devices()) {
+        const auto backend = device->backend();
+        if (backend == render::Backend::OpenGl || backend == render::Backend::OpenGlEs) {
+            continue;
+        }
+        CAPTURE(render::backend_name(backend));
+        const auto wall = device->create_mesh(wall_src.vertices, wall_src.indices);
+        const auto object = device->create_mesh(object_src.vertices, object_src.indices);
+        const auto cluster = device->create_cluster_mesh(object_src.desc());
+        REQUIRE(wall.ok());
+        REQUIRE(object.ok());
+        REQUIRE(cluster.ok());
+        for (bool prepass : {false, true}) {
+            CAPTURE(prepass);
+            auto scene = base_scene();
+            scene.projection = render::perspective(
+                60.0F, static_cast<float>(kW) / static_cast<float>(kH), 0.1F, 100.0F);
+            scene.camera_layer_mask = 1;
+            scene.ssao.enabled = prepass;
+            scene.effect_textures.push_back({.name = "depth_mask"});
+            scene.mesh_passes.push_back({.callback = render::EffectCallback::PreOpaque,
+                                         .layer_mask = 2U,
+                                         .output = 0,
+                                         .clear_output = true,
+                                         .depth_test = true,
+                                         .depth_write = true});
+            const auto target = make_target(*device, kW, kH);
+            const auto draw = [&](float wall_x) {
+                REQUIRE(
+                    device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene})
+                        .ok());
+                REQUIRE(device
+                            ->draw_mesh(object.value(), translation_mat(0.4F, 0, -2),
+                                        solid_material({1, 1, 1, 1}), 2U,
+                                        render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(device
+                            ->draw_mesh(wall.value(), translation_mat(wall_x, 0, -2),
+                                        solid_material({0, 0, 1, 1}), 1U,
+                                        render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(device
+                            ->draw_mesh(object.value(), translation_mat(-0.75F, 0, -6),
+                                        solid_material({1, 0, 0, 1}), 1U,
+                                        render::ShadowCasting::Off)
+                            .ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(cluster.value(), translation_mat(1.2F, 0, -6),
+                                                solid_material({0, 1, 0, 1}),
+                                                default_view(kH, false), 1U,
+                                                render::ShadowCasting::Off)
+                            .ok());
+                const auto end = device->end_frame();
+                REQUIRE_MESSAGE(end.ok(), (end.ok() ? "" : end.error().message));
+                return read_target(*device, target);
+            };
+            const auto vis = device->stats().visibility_draws;
+            draw(0);
+            const auto before = device->stats().meshes_culled;
+            const auto hidden = draw(0);
+            if (backend == render::Backend::Software) {
+                CHECK(device->stats().meshes_culled > before);
+            }
+            const auto rescued = draw(3.2F);
+            ++scene.hzb_origin_revision;
+            const auto fresh = draw(3.2F);
+            CHECK(device->stats().visibility_draws == vis + 4U);
+            CHECK(pixel_diffs_within(rescued, fresh, 0) == 0);
+            constexpr auto kObject = 4U * (24U * kW + 27U);
+            constexpr auto kMask = 4U * (24U * kW + 40U);
+            CHECK(hidden.pixels[kObject] == 0);
+            CHECK(rescued.pixels[kObject] == 255);
+            for (const auto* image : {&rescued, &fresh}) {
+                CHECK(image->pixels[kMask] == 0);
+                CHECK(image->pixels[kMask + 1] == 0);
+                CHECK(image->pixels[kMask + 2] == 0);
+            }
+            scene.mesh_passes.front().depth_write = false;
+            ++scene.hzb_origin_revision;
+            const auto visible = draw(3.2F);
+            CHECK(visible.pixels[kMask + 1] == 255);
+            device->destroy_texture(target);
+        }
+        device->destroy_cluster_mesh(cluster.value());
+        device->destroy_mesh(object.value());
+        device->destroy_mesh(wall.value());
+    }
+}

@@ -4539,9 +4539,14 @@ private:
             if (any_vis_jobs && vis_buffer_resolved) {
                 std::vector<DepthTie> color_ties(pixels);
                 for (std::size_t at = 0; at < pixels; ++at) {
-                    if (vis_buffer[at][0] != 0U && prepass_depth[at] >= buffer[at]) {
+                    if (vis_buffer[at][0] == 0U) {
+                        continue;
+                    }
+                    if (prepass_depth[at] > buffer[at]) {
                         buffer[at] = prepass_depth[at];
                         color_ties[at] = prepass_ties[at];
+                    } else {
+                        vis_buffer[at] = {0U, 0U};
                     }
                 }
                 draw_some(buffer, true, false, shade_color, color_ties, true);
@@ -4550,6 +4555,13 @@ private:
                     update_hzb_history(buffer);
                 }
             } else if (any_vis_jobs) {
+                std::vector<float> pre_opaque_depth;
+                if (need_hzb_split && any_pass2_pending && !pass2_done && effect &&
+                    std::ranges::any_of(scene.mesh_passes, [](const MeshPass3D& pass) {
+                        return pass.callback == EffectCallback::PreOpaque && pass.depth_write;
+                    })) {
+                    pre_opaque_depth.assign(buffer.begin(), buffer.end());
+                }
                 std::vector<DepthTie> color_ties;
                 color_ties.resize(pixels);
                 vis_buffer.assign(pixels, {0U, 0U});
@@ -4559,7 +4571,11 @@ private:
                     const std::vector<std::size_t> pass2_draws = run_hzb_pass2(buffer);
                     if (!pass2_draws.empty()) {
                         merge_hzb_pass2_draws();
-                        std::fill(buffer.begin(), buffer.end(), 0.0F);
+                        if (pre_opaque_depth.empty()) {
+                            std::fill(buffer.begin(), buffer.end(), 0.0F);
+                        } else {
+                            std::ranges::copy(pre_opaque_depth, buffer.begin());
+                        }
                         std::fill(color_ties.begin(), color_ties.end(), DepthTie{});
                         std::fill(vis_buffer.begin(), vis_buffer.end(),
                                   std::array<std::uint32_t, 2>{0U, 0U});
