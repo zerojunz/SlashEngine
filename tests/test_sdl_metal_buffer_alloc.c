@@ -564,7 +564,44 @@ static void test_cycling_failures_reuse_and_retry(void) {
           "null activeBuffer guard avoids dereference");
 }
 
+static void test_transfer_map_retry(MetalRenderer* renderer) {
+    for (int mode = 0; mode < 3; ++mode) {
+        reset_mock();
+        SDL_GPUTransferBuffer* upload =
+            METAL_CreateTransferBuffer(renderer, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 32, NULL);
+        MetalBufferContainer* container = (MetalBufferContainer*)upload;
+        MetalBuffer* bound = container->activeBuffer;
+        void* contents = METAL_MapTransferBuffer(renderer, upload, false);
+        check(contents != NULL, "initial map exposes storage");
+        SDL_SetAtomicInt(&bound->referenceCount, 1);
+        if (mode == 0) {
+            g_mock.fail_new_buffer_at_call = g_mock.new_buffer_calls + 1;
+        } else if (mode == 1) {
+            g_mock.fail_calloc_at_call = g_mock.calloc_calls + 1;
+        } else {
+            g_mock.fail_realloc_at_call = g_mock.realloc_calls + 1;
+        }
+        check(METAL_MapTransferBuffer(renderer, upload, true) == NULL,
+              "failed cycle never exposes bound storage");
+        check(g_mock.set_error_calls > 0, "failed cycle reports a map error");
+        check(container->activeBuffer == bound && container->bufferCount == 1 &&
+                  SDL_GetAtomicInt(&bound->referenceCount) == 1,
+              "failed cycle preserves the busy slot");
+        void* retry = METAL_MapTransferBuffer(renderer, upload, true);
+        check(retry != NULL && retry != contents, "successful retry uses distinct storage");
+        check(container->activeBuffer != bound && container->bufferCount == 2,
+              "retry adds one slot");
+        SDL_SetAtomicInt(&bound->referenceCount, 0);
+        METAL_INTERNAL_DestroyBufferContainer(container);
+        check(g_mock.live_allocs == 0 && g_mock.live_native_buffers == 0,
+              "map retry releases all storage");
+    }
+}
+
 int main(void) {
+    MockMTLDevice device = {0};
+    MetalRenderer renderer = {&device};
+    test_transfer_map_retry(&renderer);
     test_initial_success_and_alignment();
     test_initial_failures_and_retry();
     test_small_triangle_triple_partial_and_growth_failure();

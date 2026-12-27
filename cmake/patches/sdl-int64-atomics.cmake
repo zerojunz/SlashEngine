@@ -191,6 +191,8 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
     const Uint32 slashPhysicalApiVersion = renderer->physicalDeviceProperties.properties.apiVersion;
     if (SLASH_IsVulkanVersionAtLeast(renderer->slashInstanceApiVersion, 1, 2) &&
         SLASH_IsVulkanVersionAtLeast(slashPhysicalApiVersion, 1, 2) &&
+        renderer->physicalDeviceProperties.properties.limits.subPixelPrecisionBits == 8 &&
+        renderer->physicalDeviceProperties.properties.limits.standardSampleLocations == VK_TRUE &&
         haveDeviceFeatures.shaderInt64 == VK_TRUE &&
         renderer->vkGetPhysicalDeviceFeatures2 != NULL) {
         VkPhysicalDeviceVulkan12Features slashSupported12;
@@ -657,6 +659,18 @@ if(NOT text MATCHES "Could not grow buffer container")
 
         container->activeBuffer = newBuffer;
     }
+]=])
+
+    slash_metal_replace_once([=[
+        MetalBuffer *buffer = METAL_INTERNAL_PrepareBufferForWrite(renderer, container, cycle);
+        return [buffer->handle contents];
+]=] [=[
+        MetalBuffer *buffer = METAL_INTERNAL_PrepareBufferForWrite(renderer, container, cycle);
+        if (buffer == NULL || (cycle && SDL_GetAtomicInt(&buffer->referenceCount) > 0)) {
+            SDL_SetError("Could not map an unused Metal transfer buffer");
+            return NULL;
+        }
+        return [buffer->handle contents];
 ]=])
 
     file(WRITE ${file} "${text}")

@@ -471,6 +471,8 @@ mock_vkGetPhysicalDeviceProperties(VkPhysicalDevice physical, VkPhysicalDevicePr
         return;
     }
     props->apiVersion = dev->api_version;
+    props->limits.subPixelPrecisionBits = 8;
+    props->limits.standardSampleLocations = VK_TRUE;
     props->deviceType = dev->type;
 }
 
@@ -998,6 +1000,25 @@ static void test_adapter_ranking_and_bare_opt_in(void) {
     dev.driverData = &r;
     check(SDL_SlashVulkanBufferInt64Atomics(&dev), "non-ray 1.2 vulkan query returns true");
     check(SDL_SlashGPUBufferInt64Atomics(&dev), "non-ray 1.2 gpu query returns true");
+
+    for (int mode = 0; mode < 3; ++mode) {
+        init_renderer(&r, NULL);
+        SDL_zero(f);
+        check(VULKAN_INTERNAL_CreateInstance(&r, &f) == 1, "raster precision instance");
+        check(VULKAN_INTERNAL_DeterminePhysicalDevice(&r, &f) == 1, "raster precision select");
+        VkPhysicalDeviceLimits* limits = &r.physicalDeviceProperties.properties.limits;
+        if (mode == 0) {
+            limits->subPixelPrecisionBits = 4;
+        } else if (mode == 1) {
+            limits->subPixelPrecisionBits = 10;
+        } else {
+            limits->standardSampleLocations = VK_FALSE;
+        }
+        check(VULKAN_INTERNAL_CreateLogicalDevice(&r, &f) == 1, "other raster grids still start");
+        check(!SDL_SlashGPUBufferInt64Atomics(&dev),
+              "a different pixel grid keeps hardware coverage");
+        check(!g_mock.last_buffer_int64_atomics, "incompatible grid skips optional atomics");
+    }
 
     reset_mock();
     g_mock.has_enumerate_instance_version = true;

@@ -172,6 +172,7 @@ static void mock_set_error(const char* message) {
 }
 
 @protocol MTLBuffer <NSObject>
+- (void*)contents;
 @property(nonatomic, copy) NSString* label;
 @property(nonatomic, readonly) NSUInteger length;
 @end
@@ -185,6 +186,10 @@ static void mock_set_error(const char* message) {
 
 @implementation MockMTLBuffer
 @synthesize label = _label;
+
+- (void*)contents {
+    return (__bridge void*)self;
+}
 
 - (instancetype)initWithLength:(NSUInteger)length options:(MTLResourceOptions)options {
     self = [super init];
@@ -259,10 +264,45 @@ typedef struct MetalBufferContainer {
 
 #include "sdl_metal_buffer_alloc_objc_slice.inc"
 
+static void test_transfer_map_retry(MetalRenderer* renderer) {
+    for (int mode = 0; mode < 3; ++mode) {
+        reset_mock();
+        SDL_GPUTransferBuffer* upload =
+            METAL_CreateTransferBuffer(renderer, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 32, NULL);
+        MetalBufferContainer* container = (MetalBufferContainer*)upload;
+        MetalBuffer* bound = container->activeBuffer;
+        void* contents = METAL_MapTransferBuffer(renderer, upload, false);
+        check(contents != NULL, "initial map exposes storage");
+        SDL_SetAtomicInt(&bound->referenceCount, 1);
+        if (mode == 0) {
+            g_mock.fail_new_buffer_at_call = g_mock.new_buffer_calls + 1;
+        } else if (mode == 1) {
+            g_mock.fail_calloc_at_call = g_mock.calloc_calls + 1;
+        } else {
+            g_mock.fail_realloc_at_call = g_mock.realloc_calls + 1;
+        }
+        check(METAL_MapTransferBuffer(renderer, upload, true) == NULL,
+              "failed cycle never exposes bound storage");
+        check(g_mock.set_error_calls > 0, "failed cycle reports a map error");
+        check(container->activeBuffer == bound && container->bufferCount == 1 &&
+                  SDL_GetAtomicInt(&bound->referenceCount) == 1,
+              "failed cycle preserves the busy slot");
+        void* retry = METAL_MapTransferBuffer(renderer, upload, true);
+        check(retry != NULL && retry != contents, "successful retry uses distinct storage");
+        check(container->activeBuffer != bound && container->bufferCount == 2,
+              "retry adds one slot");
+        SDL_SetAtomicInt(&bound->referenceCount, 0);
+        METAL_INTERNAL_DestroyBufferContainer(container);
+        check(g_mock.live_allocs == 0 && g_mock.live_native_buffers == 0,
+              "map retry releases all storage");
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         MockMTLDevice* device = [[MockMTLDevice alloc] init];
         MetalRenderer renderer = {device};
+        test_transfer_map_retry(&renderer);
 
         reset_mock();
         @autoreleasepool {

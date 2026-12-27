@@ -342,8 +342,8 @@ an ordinary surface already at that depth. The renderer never reads back the com
 decide which triangles to send to compute.
 
 - Metal requires a supporting Apple GPU family and the 64-bit atomic maximum operation.
-- Vulkan requires enabled 64-bit integer and buffer atomic features. They are optional when
-  selecting a device.
+- Vulkan requires eight subpixel bits, standard sample locations and enabled 64-bit integer
+  and buffer atomic features. Devices with a different sample grid keep hardware coverage.
 - Direct3D 12 requires Shader Model 6.6, 64-bit shader operations and atomic support for the
   descriptor heap. The raster shader ships as signed DXIL. CPU cluster selection still supplies
   this backend's compact index list.

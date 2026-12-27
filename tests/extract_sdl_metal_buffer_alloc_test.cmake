@@ -67,11 +67,16 @@ extract_between(prepare_slice "${metal_text}"
     "// TransferBuffer Data"
     "METAL_INTERNAL_PrepareBufferForWrite")
 
-set(objc_slice "${align_slice}\n${destroy_slice}\n${create_slice}\n${prepare_slice}\n")
+extract_between(map_slice "${metal_text}"
+    "static void *METAL_MapTransferBuffer("
+    "static void METAL_UnmapTransferBuffer("
+    "METAL_MapTransferBuffer")
+set(objc_slice "${align_slice}\n${destroy_slice}\n${create_slice}\n${prepare_slice}\n${map_slice}\n")
 file(WRITE "${OUT_DIR}/sdl_metal_buffer_alloc_objc_slice.inc" "${objc_slice}")
 
 set(c_slice "${objc_slice}")
-replace_exact_count(c_slice "@autoreleasepool {" "{" 2)
+replace_exact_count(c_slice "@autoreleasepool {" "{" 3)
+replace_exact_count(c_slice "[buffer->handle contents]" "(void *)buffer->handle" 1)
 replace_exact_count(c_slice "id<MTLBuffer>" "MockMTLBuffer *" 1)
 replace_exact_count(c_slice
     "[renderer->device newBufferWithLength:size options:resourceOptions]"
