@@ -2624,9 +2624,9 @@ public:
         batch.vertex_count = static_cast<std::uint32_t>(mesh.vertex_count);
         batch.version = mesh.version;
         batch.material_id = inst.material;
-        if ((uses_prepass(*frame_.scene) || traced_ || uses_sdfgi(*frame_.scene)) &&
+        if ((uses_prepass(*frame_.scene, frame_.target) || traced_ || uses_sdfgi(*frame_.scene)) &&
             mat.material.transparency != Transparency::Alpha) {
-            auto normal = uses_motion_vectors(*frame_.scene)
+            auto normal = uses_motion_vectors(*frame_.scene, frame_.target)
                               ? motion_pipeline_for(mat.material.cull, mat.material.shader)
                               : normal_pipeline_for(mat.material.cull, mat.material.shader);
             if (!normal) {
@@ -3597,7 +3597,7 @@ public:
                     return ready.error();
                 }
             }
-            if (uses_frame_generation(*frame.scene) && frame.target != TextureId::None) {
+            if (uses_frame_generation(*frame.scene, frame.target)) {
                 if (auto ready = prepare_generation(
                         frame.target, {scene_width, scene_height}, {width, height},
                         !uses_taa(*frame.scene) && !uses_fsr2(*frame.scene));
@@ -3607,8 +3607,7 @@ public:
                 }
             }
             if (uses_motion_blur(*frame.scene)) {
-                const bool generated =
-                    uses_frame_generation(*frame.scene) && frame.target != TextureId::None;
+                const bool generated = uses_frame_generation(*frame.scene, frame.target);
                 const bool own = !uses_taa(*frame.scene) && !uses_fsr2(*frame.scene) && !generated;
                 if (auto ready =
                         prepare_motion_blur(frame.target, {scene_width, scene_height}, own);
@@ -4033,9 +4032,9 @@ public:
         batch.version = it->second.version;
         batch.lod_bias = lod_bias;
         batch.fixed_lod = lod;
-        if ((uses_prepass(*frame_.scene) || traced_ || uses_sdfgi(*frame_.scene)) &&
+        if ((uses_prepass(*frame_.scene, frame_.target) || traced_ || uses_sdfgi(*frame_.scene)) &&
             material.transparency != Transparency::Alpha) {
-            auto normal = uses_motion_vectors(*frame_.scene)
+            auto normal = uses_motion_vectors(*frame_.scene, frame_.target)
                               ? motion_pipeline_for(material.cull, material.shader)
                               : normal_pipeline_for(material.cull, material.shader);
             if (!normal) {
@@ -4179,9 +4178,9 @@ public:
                         .pipeline = pipeline.value()};
         batch.previous_vertices = data.vertices;
         batch.vertex_count = static_cast<std::uint32_t>(data.vertex_count);
-        if ((uses_prepass(*frame_.scene) || traced_ || uses_sdfgi(*frame_.scene)) &&
+        if ((uses_prepass(*frame_.scene, frame_.target) || traced_ || uses_sdfgi(*frame_.scene)) &&
             material.transparency != Transparency::Alpha) {
-            auto normal = uses_motion_vectors(*frame_.scene)
+            auto normal = uses_motion_vectors(*frame_.scene, frame_.target)
                               ? motion_pipeline_for(material.cull, material.shader)
                               : normal_pipeline_for(material.cull, material.shader);
             if (!normal) {
@@ -4283,6 +4282,8 @@ public:
         forget_generation_frames(texture);
         forget_motion_blur_frames(texture);
         std::erase_if(denoiser_states_, [&](const auto& entry) { return entry.first == texture; });
+        std::erase_if(path_states_,
+                      [texture](const PathState& state) { return state.target == texture; });
     }
 
     void invalidate_failed_frame() {
@@ -8325,9 +8326,10 @@ private:
             camera = taa_camera_uniforms(
                 scene, jitter, fsr2->clock.frames == 0 ? view_projection : fsr2->view_projection);
         }
-        GenerationFrames* generation = plan != nullptr && uses_frame_generation(scene)
-                                           ? find_generation_frames(frame_.target)
-                                           : nullptr;
+        GenerationFrames* generation =
+            plan != nullptr && uses_frame_generation(scene, frame_.target)
+                ? find_generation_frames(frame_.target)
+                : nullptr;
         MotionBlurFrames* blur = plan != nullptr && uses_motion_blur(scene) && taa == nullptr &&
                                          fsr2 == nullptr && generation == nullptr
                                      ? find_motion_blur_frames(frame_.target)
@@ -15097,7 +15099,7 @@ private:
                 radiance_.key.reset();
             }
             invalidate_failed_frame();
-        } else if (frame_.scene && uses_motion_vectors(*frame_.scene)) {
+        } else if (frame_.scene && uses_motion_vectors(*frame_.scene, frame_.target)) {
             for (const MeshDraw& draw : mesh_draws_) {
                 if (const auto found = meshes_.find(draw.mesh); found != meshes_.end()) {
                     found->second.moved = false;

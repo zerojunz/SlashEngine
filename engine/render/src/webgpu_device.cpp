@@ -2387,10 +2387,10 @@ public:
                         .previous_vertices = mesh.moved ? mesh.previous : mesh.vertices,
                         .version = mesh.version,
                         .material_id = inst.material};
-        if ((uses_prepass(*frame_.scene) || uses_sdfgi(*frame_.scene)) &&
+        if ((uses_prepass(*frame_.scene, frame_.target) || uses_sdfgi(*frame_.scene)) &&
             mat.material.transparency != Transparency::Alpha) {
             batch.normal_pipeline =
-                uses_motion_vectors(*frame_.scene)
+                uses_motion_vectors(*frame_.scene, frame_.target)
                     ? motion_pipeline_for(mat.material.cull, mat.material.shader)
                     : normal_pipeline_for(mat.material.cull, mat.material.shader);
         }
@@ -3269,13 +3269,12 @@ public:
                                        fog_volume_size(frame.scene->volumetric_fog.settings,
                                                        scene_width_, scene_height_));
             }
-            if (uses_frame_generation(*frame.scene) && frame.target != TextureId::None) {
+            if (uses_frame_generation(*frame.scene, frame.target)) {
                 prepare_generation(frame.target, {scene_width_, scene_height_}, {width, height},
                                    !uses_taa(*frame.scene) && !uses_fsr2(*frame.scene));
             }
             if (uses_motion_blur(*frame.scene)) {
-                const bool generated =
-                    uses_frame_generation(*frame.scene) && frame.target != TextureId::None;
+                const bool generated = uses_frame_generation(*frame.scene, frame.target);
                 prepare_motion_blur(frame.target, {scene_width_, scene_height_},
                                     !uses_taa(*frame.scene) && !uses_fsr2(*frame.scene) &&
                                         !generated);
@@ -3458,9 +3457,9 @@ public:
                         .version = it->second.version,
                         .lod_bias = lod_bias,
                         .fixed_lod = lod};
-        if ((uses_prepass(*frame_.scene) || uses_sdfgi(*frame_.scene)) &&
+        if ((uses_prepass(*frame_.scene, frame_.target) || uses_sdfgi(*frame_.scene)) &&
             material.transparency != Transparency::Alpha) {
-            batch.normal_pipeline = uses_motion_vectors(*frame_.scene)
+            batch.normal_pipeline = uses_motion_vectors(*frame_.scene, frame_.target)
                                         ? motion_pipeline_for(material.cull, material.shader)
                                         : normal_pipeline_for(material.cull, material.shader);
         }
@@ -3589,9 +3588,9 @@ public:
                         .previous_vertices = data.vertices,
                         .version = 0,
                         .cluster_job = kNoClusterJob};
-        if ((uses_prepass(*frame_.scene) || uses_sdfgi(*frame_.scene)) &&
+        if ((uses_prepass(*frame_.scene, frame_.target) || uses_sdfgi(*frame_.scene)) &&
             material.transparency != Transparency::Alpha) {
-            batch.normal_pipeline = uses_motion_vectors(*frame_.scene)
+            batch.normal_pipeline = uses_motion_vectors(*frame_.scene, frame_.target)
                                         ? motion_pipeline_for(material.cull, material.shader)
                                         : normal_pipeline_for(material.cull, material.shader);
         }
@@ -9807,7 +9806,7 @@ private:
         const bool slots = draws == MeshDraws::MeshBlend;
         const std::uint32_t scene =
             !prepass && !ssr && uses_ssr(*frame_.scene) ? at.unreflected : at.scene;
-        const bool motion = prepass && uses_motion_vectors(*frame_.scene);
+        const bool motion = prepass && uses_motion_vectors(*frame_.scene, frame_.target);
         if (prepass || slots || frame_.scene->method != RenderMethod::ForwardPlus) {
             wgpuRenderPassEncoderSetBindGroup(pass, 0, mesh_instances_group_, 0, nullptr);
         }
@@ -12153,7 +12152,8 @@ private:
     }
 
     GenerationFrames* generation_frames_drawn() {
-        if (!frame_.scene || mesh_draws_.empty() || !uses_frame_generation(*frame_.scene)) {
+        if (!frame_.scene || mesh_draws_.empty() ||
+            !uses_frame_generation(*frame_.scene, frame_.target)) {
             return nullptr;
         }
         GenerationFrames* frames = find_generation_frames(frame_.target);
@@ -14508,7 +14508,7 @@ private:
                 radiance_.key.reset();
             }
             invalidate_failed_frame();
-        } else if (frame_.scene && uses_motion_vectors(*frame_.scene)) {
+        } else if (frame_.scene && uses_motion_vectors(*frame_.scene, frame_.target)) {
             for (const MeshDraw& draw : mesh_draws_) {
                 if (const auto found = meshes_.find(draw.mesh); found != meshes_.end()) {
                     found->second.moved = false;

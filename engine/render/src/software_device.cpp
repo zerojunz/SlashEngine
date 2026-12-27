@@ -1572,7 +1572,7 @@ public:
         Image& target = drawn.image();
         draw_2d_batches(target);
         count_frame(target);
-        if (detail::uses_motion_vectors(*frame_.scene)) {
+        if (detail::uses_motion_vectors(*frame_.scene, frame_.target)) {
             for (const detail::MeshDraw& draw : mesh_draws_) {
                 if (const auto found = meshes_.find(draw.mesh); found != meshes_.end()) {
                     found->second.moved = false;
@@ -6128,7 +6128,7 @@ private:
         }
 
         exec.has_gen = exec.has_meshes && exec.forward && !exec.capture && !exec.path_traced &&
-                       detail::uses_frame_generation(scene);
+                       detail::uses_frame_generation(scene, frame_.target);
         if (exec.has_gen) {
             if (const FrameGenerationState* existing =
                     find_state(frame_generation_states_, frame_.target);
@@ -6665,7 +6665,7 @@ private:
             }
         }
         if (state == nullptr) {
-            if (!frame_.scene || !detail::uses_frame_generation(*frame_.scene)) {
+            if (!frame_.scene || !detail::uses_frame_generation(*frame_.scene, frame_.target)) {
                 return;
             }
             state = &frame_generation_state(frame_.target);

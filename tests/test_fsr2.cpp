@@ -49,7 +49,7 @@ TEST_CASE("FSR 2 draws at its render size with its jitter phases") {
     scene.use_taa = true;
     CHECK(detail::uses_fsr2(scene));
     CHECK_FALSE(detail::uses_taa(scene));
-    CHECK(detail::uses_motion_vectors(scene));
+    CHECK(detail::uses_motion_vectors(scene, render::TextureId::None));
     scene.fsr2->scale = 1.0F;
     CHECK_FALSE(detail::uses_fsr2(scene));
     CHECK(detail::uses_taa(scene));

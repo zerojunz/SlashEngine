@@ -19,12 +19,12 @@ namespace slash::render::detail {
     return scene.method == RenderMethod::ForwardPlus && scene.use_taa && !scene.capture &&
            !uses_fsr2(scene);
 }
-[[nodiscard]] inline bool uses_frame_generation(const Scene3D& scene) {
-    return scene.frame_generation && scene.method == RenderMethod::ForwardPlus && !scene.capture &&
-           !scene.path_trace;
+[[nodiscard]] inline bool uses_frame_generation(const Scene3D& scene, TextureId target) {
+    return target != TextureId::None && scene.frame_generation &&
+           scene.method == RenderMethod::ForwardPlus && !scene.capture && !scene.path_trace;
 }
-[[nodiscard]] inline bool uses_motion_vectors(const Scene3D& scene) {
-    return uses_taa(scene) || uses_fsr2(scene) || uses_frame_generation(scene) ||
+[[nodiscard]] inline bool uses_motion_vectors(const Scene3D& scene, TextureId target) {
+    return uses_taa(scene) || uses_fsr2(scene) || uses_frame_generation(scene, target) ||
            uses_motion_blur(scene);
 }
 

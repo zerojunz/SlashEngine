@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace render = slash::render;
@@ -429,5 +430,8 @@ TEST_CASE("devices that trace rays path trace as the software device does") {
         const Image twin_moved = twin.draw(render::PathTrace3D{.samples = 8, .bounces = 2});
         CHECK(differing(moved_sun, twin_moved, 3) <= 8);
         CHECK(differing(moved_sun, twin_moved, 40) <= 2);
+        const auto retired = std::exchange(room.target, render::TextureId::None);
+        device->destroy_texture(retired);
+        CHECK(device->path_samples(retired) == 0U);
     }
 }

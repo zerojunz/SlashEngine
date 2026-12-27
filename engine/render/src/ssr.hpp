@@ -20,8 +20,8 @@ namespace slash::render::detail {
     return scene.method == RenderMethod::ForwardPlus && scene.ssr.enabled;
 }
 
-[[nodiscard]] inline bool uses_prepass(const Scene3D& scene) {
-    return uses_ssao(scene) || uses_ssr(scene) || uses_motion_vectors(scene) ||
+[[nodiscard]] inline bool uses_prepass(const Scene3D& scene, TextureId target) {
+    return uses_ssao(scene) || uses_ssr(scene) || uses_motion_vectors(scene, target) ||
            effects_need_normals(scene);
 }
 
