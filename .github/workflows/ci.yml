@@ -76,7 +76,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_SDL_DEPS \
-            mesa-vulkan-drivers libgl1 libgles2 libegl-mesa0 libgl1-mesa-dri at-spi2-core
+            mesa-vulkan-drivers xvfb xauth libgl1 libgles2 libegl-mesa0 libgl1-mesa-dri at-spi2-core
           echo "SLASH_EXPECT_GPU=1" >> "$GITHUB_ENV"
 
       - name: Install tools (Windows)
@@ -117,6 +117,15 @@ jobs:
 
       - name: Build
         run: cmake --build --preset ci
+
+      - name: Verify small-triangle compute on Vulkan (Linux)
+        if: runner.os == 'Linux'
+        env:
+          SDL_GPU_DRIVER: vulkan
+          SDL_VIDEODRIVER: x11
+          SLASH_EXPECT_GPU: "1"
+          SLASH_EXPECT_SMALL_TRIANGLES: "1"
+        run: xvfb-run -a build/ci/tests/slash_tests '--test-case=small GPU triangles*' --no-intro=true
 
       - name: Verify Direct3D 12 skinning, 3D particles, and GPU culling (Windows)
         if: runner.os == 'Windows'

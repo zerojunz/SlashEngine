@@ -9651,8 +9651,8 @@ private:
     void rasterize_small_triangles(SDL_GPUCommandBuffer* commands, const Mat4& view_projection,
                                    std::span<const VisDrawEntry> entries) {
         const std::array<SDL_GPUStorageBufferReadWriteBinding, 2> clear_targets{
-            {{.buffer = small_.keys, .cycle = true, .padding1 = 0, .padding2 = 0, .padding3 = 0},
-             {.buffer = small_.args, .cycle = true, .padding1 = 0, .padding2 = 0, .padding3 = 0}}};
+            {{.buffer = small_.keys, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0},
+             {.buffer = small_.args, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0}}};
         SDL_GPUComputePass* clear =
             SDL_BeginGPUComputePass(commands, nullptr, 0, clear_targets.data(), 2);
         SDL_BindGPUComputePipeline(clear, small_.clear);
@@ -9666,7 +9666,7 @@ private:
         SDL_EndGPUComputePass(clear);
         const std::array<SDL_GPUStorageBufferReadWriteBinding, 3> outputs{
             {{.buffer = small_.keys, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0},
-             {.buffer = small_.flags, .cycle = true, .padding1 = 0, .padding2 = 0, .padding3 = 0},
+             {.buffer = small_.flags, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0},
              {.buffer = small_.args, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0}}};
         SDL_GPUComputePass* compute = SDL_BeginGPUComputePass(
             commands, nullptr, 0, outputs.data(), static_cast<std::uint32_t>(outputs.size()));

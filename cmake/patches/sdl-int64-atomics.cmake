@@ -417,3 +417,247 @@ bool SDL_SlashGPUBufferInt64Atomics(SDL_GPUDevice *device)
 }
 ]=])
 endif()
+
+set(file src/gpu/metal/SDL_gpu_metal.m)
+file(READ ${file} text)
+if(NOT text MATCHES "Could not grow buffer container")
+    function(slash_metal_replace_once original patched)
+        string(FIND "${text}" "${original}" at)
+        if(at EQUAL -1)
+            message(FATAL_ERROR "${file} no longer has the code the Metal buffer allocation patch changes:\n${original}")
+        endif()
+        math(EXPR after_at "${at} + 1")
+        string(SUBSTRING "${text}" ${after_at} -1 rest)
+        string(FIND "${rest}" "${original}" second_at)
+        if(NOT second_at EQUAL -1)
+            message(FATAL_ERROR "${file} matched the Metal buffer allocation patch anchor more than once:\n${original}")
+        endif()
+        string(REPLACE "${original}" "${patched}" changed "${text}")
+        set(text "${changed}" PARENT_SCOPE)
+    endfunction()
+
+    slash_metal_replace_once([=[
+    bufferHandle = [renderer->device newBufferWithLength:size options:resourceOptions];
+    if (bufferHandle == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_GPU, "Could not create buffer");
+        return NULL;
+    }
+
+    metalBuffer = SDL_calloc(1, sizeof(MetalBuffer));
+    metalBuffer->handle = bufferHandle;
+    SDL_SetAtomicInt(&metalBuffer->referenceCount, 0);
+]=] [=[
+    bufferHandle = [renderer->device newBufferWithLength:size options:resourceOptions];
+    if (bufferHandle == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_GPU, "Could not create buffer");
+        SDL_SetError("Could not create buffer");
+        return NULL;
+    }
+
+    metalBuffer = SDL_calloc(1, sizeof(MetalBuffer));
+    if (metalBuffer == NULL) {
+        bufferHandle = nil;
+        SDL_LogError(SDL_LOG_CATEGORY_GPU, "Could not create buffer");
+        SDL_SetError("Could not create buffer");
+        return NULL;
+    }
+    metalBuffer->handle = bufferHandle;
+    SDL_SetAtomicInt(&metalBuffer->referenceCount, 0);
+]=])
+
+    slash_metal_replace_once([=[
+    MetalBufferContainer *container = SDL_calloc(1, sizeof(MetalBufferContainer));
+    MTLResourceOptions resourceOptions;
+
+    container->size = size;
+    container->bufferCapacity = 1;
+    container->bufferCount = 1;
+    container->buffers = SDL_calloc(
+        container->bufferCapacity, sizeof(MetalBuffer *));
+    container->isPrivate = isPrivate;
+    container->isWriteOnly = isWriteOnly;
+    container->debugName = NULL;
+    if (container->debugName != NULL) {
+        container->debugName = SDL_strdup(debugName);
+    }
+
+    if (isPrivate) {
+        resourceOptions = MTLResourceStorageModePrivate;
+    } else {
+        if (isWriteOnly) {
+            resourceOptions = MTLResourceCPUCacheModeWriteCombined;
+        } else {
+            resourceOptions = MTLResourceCPUCacheModeDefaultCache;
+        }
+    }
+
+    container->buffers[0] = METAL_INTERNAL_CreateBuffer(
+        renderer,
+        size,
+        resourceOptions,
+        debugName);
+
+    container->activeBuffer = container->buffers[0];
+
+    return container;
+]=] [=[
+    MetalBufferContainer *container = SDL_calloc(1, sizeof(MetalBufferContainer));
+    MTLResourceOptions resourceOptions;
+    MetalBuffer *buffer;
+
+    if (container == NULL) {
+        SDL_SetError("Could not create buffer");
+        return NULL;
+    }
+
+    container->size = size;
+    container->bufferCapacity = 1;
+    container->bufferCount = 1;
+    container->buffers = SDL_calloc(
+        container->bufferCapacity, sizeof(MetalBuffer *));
+    if (container->buffers == NULL) {
+        SDL_free(container);
+        SDL_SetError("Could not create buffer");
+        return NULL;
+    }
+    container->isPrivate = isPrivate;
+    container->isWriteOnly = isWriteOnly;
+    container->debugName = NULL;
+    if (container->debugName != NULL) {
+        container->debugName = SDL_strdup(debugName);
+    }
+
+    if (isPrivate) {
+        resourceOptions = MTLResourceStorageModePrivate;
+    } else {
+        if (isWriteOnly) {
+            resourceOptions = MTLResourceCPUCacheModeWriteCombined;
+        } else {
+            resourceOptions = MTLResourceCPUCacheModeDefaultCache;
+        }
+    }
+
+    buffer = METAL_INTERNAL_CreateBuffer(
+        renderer,
+        size,
+        resourceOptions,
+        debugName);
+    if (buffer == NULL) {
+        if (container->debugName != NULL) {
+            SDL_free(container->debugName);
+        }
+        SDL_free(container->buffers);
+        SDL_free(container);
+        return NULL;
+    }
+
+    container->buffers[0] = buffer;
+    container->activeBuffer = buffer;
+
+    return container;
+]=])
+
+    slash_metal_replace_once([=[
+    if (cycle && SDL_GetAtomicInt(&container->activeBuffer->referenceCount) > 0) {
+        for (i = 0; i < container->bufferCount; i += 1) {
+            if (SDL_GetAtomicInt(&container->buffers[i]->referenceCount) == 0) {
+                container->activeBuffer = container->buffers[i];
+                return container->activeBuffer;
+            }
+        }
+
+        EXPAND_ARRAY_IF_NEEDED(
+            container->buffers,
+            MetalBuffer *,
+            container->bufferCount + 1,
+            container->bufferCapacity,
+            container->bufferCapacity + 1);
+
+        if (container->isPrivate) {
+            resourceOptions = MTLResourceStorageModePrivate;
+        } else {
+            if (container->isWriteOnly) {
+                resourceOptions = MTLResourceCPUCacheModeWriteCombined;
+            } else {
+                resourceOptions = MTLResourceCPUCacheModeDefaultCache;
+            }
+        }
+
+        container->buffers[container->bufferCount] = METAL_INTERNAL_CreateBuffer(
+            renderer,
+            container->size,
+            resourceOptions,
+            container->debugName);
+        container->bufferCount += 1;
+
+        container->activeBuffer = container->buffers[container->bufferCount - 1];
+    }
+]=] [=[
+    if (cycle && container->activeBuffer != NULL &&
+        SDL_GetAtomicInt(&container->activeBuffer->referenceCount) > 0) {
+        MetalBuffer *newBuffer;
+
+        for (i = 0; i < container->bufferCount; i += 1) {
+            if (SDL_GetAtomicInt(&container->buffers[i]->referenceCount) == 0) {
+                container->activeBuffer = container->buffers[i];
+                return container->activeBuffer;
+            }
+        }
+
+        if (container->isPrivate) {
+            resourceOptions = MTLResourceStorageModePrivate;
+        } else {
+            if (container->isWriteOnly) {
+                resourceOptions = MTLResourceCPUCacheModeWriteCombined;
+            } else {
+                resourceOptions = MTLResourceCPUCacheModeDefaultCache;
+            }
+        }
+
+        newBuffer = METAL_INTERNAL_CreateBuffer(
+            renderer,
+            container->size,
+            resourceOptions,
+            container->debugName);
+        if (newBuffer == NULL) {
+            return container->activeBuffer;
+        }
+
+        if (container->bufferCount >= container->bufferCapacity) {
+            Uint32 newCapacity;
+            MetalBuffer **newBuffers;
+            if (container->bufferCapacity == SDL_MAX_UINT32) {
+                newBuffer->handle = nil;
+                SDL_free(newBuffer);
+                SDL_LogError(SDL_LOG_CATEGORY_GPU, "Could not grow buffer container");
+                return container->activeBuffer;
+            }
+            newCapacity = container->bufferCapacity + 1;
+            if ((size_t)newCapacity > SDL_SIZE_MAX / sizeof(MetalBuffer *)) {
+                newBuffer->handle = nil;
+                SDL_free(newBuffer);
+                SDL_LogError(SDL_LOG_CATEGORY_GPU, "Could not grow buffer container");
+                return container->activeBuffer;
+            }
+            newBuffers = (MetalBuffer **)SDL_realloc(
+                container->buffers,
+                sizeof(MetalBuffer *) * (size_t)newCapacity);
+            if (newBuffers == NULL) {
+                newBuffer->handle = nil;
+                SDL_free(newBuffer);
+                SDL_LogError(SDL_LOG_CATEGORY_GPU, "Could not grow buffer container");
+                return container->activeBuffer;
+            }
+            container->buffers = newBuffers;
+            container->bufferCapacity = newCapacity;
+        }
+
+        container->buffers[container->bufferCount] = newBuffer;
+        container->bufferCount += 1;
+
+        container->activeBuffer = newBuffer;
+    }
+]=])
+
+    file(WRITE ${file} "${text}")
+endif()

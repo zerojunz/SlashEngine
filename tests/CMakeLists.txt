@@ -401,6 +401,43 @@ if(NOT ANDROID AND NOT IOS)
         target_compile_options(slash_sdl_vulkan_int64_atomics_test PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME sdl_vulkan_int64_atomics COMMAND slash_sdl_vulkan_int64_atomics_test)
+
+    set(slash_sdl_metal_slice_dir ${CMAKE_CURRENT_BINARY_DIR}/sdl_metal_buffer_alloc_test)
+    set(slash_sdl_metal_slice ${slash_sdl_metal_slice_dir}/sdl_metal_buffer_alloc_slice.inc)
+    set(slash_sdl_metal_objc_slice ${slash_sdl_metal_slice_dir}/sdl_metal_buffer_alloc_objc_slice.inc)
+    add_custom_command(
+        OUTPUT ${slash_sdl_metal_slice} ${slash_sdl_metal_objc_slice}
+        COMMAND ${CMAKE_COMMAND}
+            -DSDL3_SOURCE_DIR=${SDL3_SOURCE_DIR}
+            -DOUT_DIR=${slash_sdl_metal_slice_dir}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/extract_sdl_metal_buffer_alloc_test.cmake
+        DEPENDS
+            ${CMAKE_CURRENT_SOURCE_DIR}/extract_sdl_metal_buffer_alloc_test.cmake
+            ${SDL3_SOURCE_DIR}/src/gpu/metal/SDL_gpu_metal.m
+        VERBATIM)
+    add_executable(slash_sdl_metal_buffer_alloc_test
+        test_sdl_metal_buffer_alloc.c
+        ${slash_sdl_metal_slice})
+    target_include_directories(slash_sdl_metal_buffer_alloc_test PRIVATE
+        ${slash_sdl_metal_slice_dir})
+    set_target_properties(slash_sdl_metal_buffer_alloc_test PROPERTIES C_STANDARD 11)
+    if(NOT MSVC)
+        target_compile_options(slash_sdl_metal_buffer_alloc_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME sdl_metal_buffer_alloc COMMAND slash_sdl_metal_buffer_alloc_test)
+
+    if(APPLE)
+        add_executable(slash_sdl_metal_buffer_alloc_objc_test
+            test_sdl_metal_buffer_alloc_objc.m
+            ${slash_sdl_metal_objc_slice})
+        target_include_directories(slash_sdl_metal_buffer_alloc_objc_test PRIVATE
+            ${slash_sdl_metal_slice_dir})
+        set_source_files_properties(test_sdl_metal_buffer_alloc_objc.m PROPERTIES
+            COMPILE_OPTIONS "-fobjc-arc;-Wall;-Wextra")
+        target_link_libraries(slash_sdl_metal_buffer_alloc_objc_test PRIVATE
+            "-framework Foundation")
+        add_test(NAME sdl_metal_buffer_alloc_objc COMMAND slash_sdl_metal_buffer_alloc_objc_test)
+    endif()
 endif()
 
 add_executable(fake-butler fake_butler.cpp)

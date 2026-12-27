@@ -315,8 +315,8 @@ On Forward+ frames, eligible clustered draws (`detail::is_visibility_eligible`) 
 ## Small triangles in the visibility buffer
 
 The Forward+ renderer can rasterize small triangles in compute. Larger triangles in the same
-draw still use hardware rasterization. The two paths write the same visibility IDs and depth,
-so the material pass, normals and motion vectors continue to use the original vertices.
+draw still use hardware rasterization. Both paths use the same visibility ID format and depth
+attachment. Material shading, normals and motion vectors use the original vertices.
 
 The native renderer first compares the combined triangle capacity of eligible draws with the
 number of render pixels. It leaves sparse frames on the normal path when the capacity is below
@@ -324,8 +324,11 @@ one triangle per pixel. This estimate uses existing draw metadata and needs no G
 The classifier runs on the compact list after cluster culling, with the current camera jitter.
 It uses 256 subpixels per pixel and tests samples at pixel centers with the top-left rule.
 Both axes of a candidate's bounding box must fit within four pixels. Clipped geometry,
-uncertain winding, extreme perspective and depths too close to a rounding boundary stay on
-the normal path. The CPU reference also checks that every covered sample can be decoded.
+uncertain winding and vertices near a viewport rounding boundary stay on the hardware path.
+For covered samples, native compute requires a constant reverse depth and identical clip W
+values with an exact power-of-two reciprocal. Hardware handles sloped depth and other
+perspective cases so a rounding difference cannot replace an ordinary surface at equal depth.
+The CPU reference handles slopes and checks that every covered sample can be decoded.
 
 For each covered pixel, an unsigned 64-bit atomic maximum chooses the nearest reverse-Z
 depth. The upper word holds the positive float depth bits. The lower word holds the inverted
@@ -348,7 +351,8 @@ decide which triangles to send to compute.
   insufficient rank bits, a depth format other than 32-bit float or a scratch buffer over
   128 MiB also selects the existing path. Winner storage costs eight bytes per render pixel.
   The classification buffer uses one word per candidate plus one count per draw. Each job
-  also needs a 16-byte indirect command.
+  also needs a 16-byte indirect command. The prepass, replay and color pass reuse the same
+  three buffers in command order.
 
 `Stats::small_triangle_draws` counts native draw jobs sent to the classifier, once per frame.
 The GPU classifies triangles without reporting individual results to the CPU. On the software

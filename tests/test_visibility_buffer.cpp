@@ -2555,12 +2555,12 @@ template <typename Fn>
 std::pair<SwRunResult, SwRunResult> compare_small_triangle_modes(Fn&& render_fn) {
     SwRunResult enabled;
     {
-        SmallTriangleDisableGuard guard(false);
+        const SmallTriangleDisableGuard guard(false);
         enabled = render_fn();
     }
     SwRunResult disabled;
     {
-        SmallTriangleDisableGuard guard(true);
+        const SmallTriangleDisableGuard guard(true);
         disabled = render_fn();
     }
     return {enabled, disabled};
@@ -3050,7 +3050,7 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
             {{32U, 32U}, {48U, 20U}, {19U, 13U}, {32U, 32U}}};
 
         const auto run_res = [&](bool disabled) {
-            SmallTriangleDisableGuard guard(disabled);
+            const SmallTriangleDisableGuard guard(disabled);
             auto device = render::create_software_device();
             const render::ClusterMeshId cm =
                 device->create_cluster_mesh(tiny.cluster_desc()).value();
@@ -3179,7 +3179,7 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
                 scene.ssao.intensity = 1.5F;
             }
             const auto run_hzb = [&](bool disabled) {
-                SmallTriangleDisableGuard guard(disabled);
+                const SmallTriangleDisableGuard guard(disabled);
                 auto device = render::create_software_device();
                 const render::TextureId target = make_target(*device, kSize, kSize);
                 const render::MeshId occ_m =
@@ -3243,7 +3243,7 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
         const render::Material3D floor_mat = unshaded_ish({0.6F, 0.65F, 0.7F});
 
         const auto run_prepass = [&](bool disabled) {
-            SmallTriangleDisableGuard guard(disabled);
+            const SmallTriangleDisableGuard guard(disabled);
             auto device = render::create_software_device();
             const render::TextureId target = make_target(*device, kSize, kSize);
             const render::MeshId om =
@@ -3345,7 +3345,7 @@ TEST_CASE("small GPU triangles use compute for dense draws and bypass sparse dra
         CHECK(std::ranges::all_of(probe.keys, [](std::uint64_t key) { return key != 0U; }));
     }
     {
-        SmallTriangleDisableGuard scalar(true);
+        const SmallTriangleDisableGuard scalar(true);
         CHECK(draw(dense.value(), kIdentity).pixels == actual.pixels);
     }
     const auto active = gpu->stats().small_triangle_draws;
@@ -3395,7 +3395,7 @@ TEST_CASE("small GPU triangles share visibility and reverse depth with hardware"
         const auto mesh = device.create_cluster_mesh(geometry(small_first).cluster_desc());
         REQUIRE(mesh.ok());
         const auto draw = [&](bool disabled) {
-            SmallTriangleDisableGuard guard(disabled);
+            const SmallTriangleDisableGuard guard(disabled);
             REQUIRE(
                 device.begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
             REQUIRE(device
@@ -3447,7 +3447,7 @@ TEST_CASE("small GPU triangles share visibility and reverse depth with hardware"
     device.destroy_texture(target);
 }
 
-TEST_CASE("small GPU triangles use precise subpixels, sloped depth and per-job ranks") {
+TEST_CASE("small GPU triangles keep per-job ranks and defer ambiguous subpixels and slopes") {
     auto gpu = slash::test::gpu_device();
     if (!gpu) {
         return;
@@ -3461,12 +3461,13 @@ TEST_CASE("small GPU triangles use precise subpixels, sloped depth and per-job r
     render::Material3D material;
     material.cull = render::CullMode::Disabled;
     material.unshaded = true;
-    const auto run = [&](std::uint32_t w, std::uint32_t h, double x, bool slopes) {
+    const auto run = [&](std::uint32_t w, std::uint32_t h, double x, bool slopes, bool fallback) {
         const auto position = [&](double sx, double sy, float depth) {
             return Float3{static_cast<float>(sx * 2.0 / w - 1.0),
                           static_cast<float>(1.0 - sy * 2.0 / h), -depth};
         };
-        Geometry left, right;
+        Geometry left;
+        Geometry right;
         add_tri(left, position(6, 0, 0.25F), position(9, 0, 0.25F), position(6, 3, 0.25F));
         finalize_single_cluster(left);
         const double span = slopes ? 4.0 : 2.0;
@@ -3479,42 +3480,61 @@ TEST_CASE("small GPU triangles use precise subpixels, sloped depth and per-job r
         REQUIRE(first.ok());
         REQUIRE(second.ok());
         const auto target = make_target(*gpu, w, h);
-        REQUIRE(gpu->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
-        REQUIRE(
-            gpu->draw_cluster_mesh(first.value(), kIdentity, material, default_cluster_view(false))
-                .ok());
-        REQUIRE(
-            gpu->draw_cluster_mesh(second.value(), kIdentity, material, default_cluster_view(false))
-                .ok());
-        const auto ended = gpu->end_frame();
-        REQUIRE_MESSAGE(ended.ok(), (ended.ok() ? "" : ended.error().message));
-        const auto image = gpu->read_texture(target);
-        REQUIRE(image.ok());
+        const auto draw = [&](bool disabled) {
+            const SmallTriangleDisableGuard guard(disabled);
+            REQUIRE(gpu->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
+            REQUIRE(gpu->draw_cluster_mesh(first.value(), kIdentity, material,
+                                           default_cluster_view(false))
+                        .ok());
+            REQUIRE(gpu->draw_cluster_mesh(second.value(), kIdentity, material,
+                                           default_cluster_view(false))
+                        .ok());
+            const auto ended = gpu->end_frame();
+            REQUIRE_MESSAGE(ended.ok(), (ended.ok() ? "" : ended.error().message));
+            const auto image = gpu->read_texture(target);
+            REQUIRE(image.ok());
+            return image.value();
+        };
+        const auto expected = draw(true);
+        const auto actual = draw(false);
+        CHECK(actual.pixels == expected.pixels);
         if (probe.available) {
             REQUIRE(probe.keys.size() == std::size_t{w} * h);
-            REQUIRE(probe.flags == std::vector<std::uint32_t>{1U, 1U, 1U, 1U});
-            const auto sample = detail::decode_small_triangle_key(probe.keys[slopes ? 2U : 12288U]);
+            REQUIRE(probe.flags.size() == 4U);
+            CHECK(probe.flags[0] == 1U);
+            CHECK(probe.flags[1] == 1U);
+            CHECK(probe.flags[2] == 1U);
+            CHECK(probe.flags[3] == (fallback ? 0U : 1U));
             const auto other = detail::decode_small_triangle_key(probe.keys[6U]);
-            REQUIRE(sample.valid);
             REQUIRE(other.valid);
-            CHECK(sample.rank != other.rank);
             CHECK(other.depth == 0.25F);
-            CHECK(slash::bit_cast<std::uint32_t>(sample.depth) ==
-                  (slopes ? 0x3f2570a4U : 0x3f000000U));
-            CHECK(pixel(image.value(), slopes ? 2U : 12288U, 0U)[0] > 200);
-            if (!slopes) {
-                CHECK(probe.keys[12289U] != 0U);
-                CHECK(probe.keys[w + 12288U] != 0U);
+            const std::uint32_t at = w == 16U ? 2U : 12288U;
+            const auto sample = detail::decode_small_triangle_key(probe.keys[at]);
+            REQUIRE(probe.arguments.size() == 8U);
+            CHECK(probe.arguments[4] == (fallback ? 3U : 0U));
+            if (fallback) {
+                CHECK_FALSE(sample.valid);
+                if (slopes) {
+                    CHECK(pixel(actual, at, 0U)[0] > 200);
+                }
+            } else {
+                REQUIRE(sample.valid);
+                CHECK(sample.rank != other.rank);
+                CHECK(sample.depth == 0.5F);
+                CHECK(pixel(actual, at, 0U)[0] > 200);
+                CHECK(probe.keys[at + 1U] != 0U);
+                CHECK(probe.keys[w + at] != 0U);
             }
         }
         gpu->destroy_cluster_mesh(second.value());
         gpu->destroy_cluster_mesh(first.value());
         gpu->destroy_texture(target);
     };
-    run(16, 8, 0.0, true);
+    run(16, 8, 0.0, true, true);
     if (probe.available) {
-        run(16384, 4, 3145856.375 / 256.0, false);
-        run(16, 8, 0.0, true);
+        run(16384, 4, 3145856.375 / 256.0, false, true);
+        run(16384, 4, 12288.5, false, false);
+        run(16, 8, 0.0, true, true);
     }
 }
 
@@ -3583,7 +3603,7 @@ TEST_CASE("small GPU triangles regenerate the winning keys after a disocclusion"
         const auto large = pixel(exposed, 21, 14);
         CHECK(large[0] > large[2]);
         {
-            SmallTriangleDisableGuard hardware_only(true);
+            const SmallTriangleDisableGuard hardware_only(true);
             ++scene.hzb_origin_revision;
             CHECK(draw(32).pixels == exposed.pixels);
         }
@@ -3624,7 +3644,7 @@ TEST_CASE("small GPU triangles preserve moving visibility across TAA and FSR his
             const auto model = translation(static_cast<float>(frame), 0, 0);
             const auto previous = translation(static_cast<float>(std::max(frame - 1, 0)), 0, 0);
             const auto draw = [&](render::TextureId target, bool disabled) {
-                SmallTriangleDisableGuard guard(disabled);
+                const SmallTriangleDisableGuard guard(disabled);
                 REQUIRE(gpu->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
                 REQUIRE(gpu->draw_cluster_mesh(mesh.value(), model, mat,
                                                default_cluster_view(false), 1U,
@@ -3654,5 +3674,172 @@ TEST_CASE("small GPU triangles preserve moving visibility across TAA and FSR his
         gpu->destroy_texture(hardware);
     }
     gpu->destroy_cluster_mesh(mesh.value());
+}
+
+TEST_CASE("small GPU triangles preserve coverage at a mixed seam near a snap boundary") {
+    auto gpu = slash::test::gpu_device();
+    if (!gpu) {
+        return;
+    }
+    SmallTriangleCapture capture;
+    auto& probe = capture.probe;
+    probe.force_sparse = false;
+    constexpr std::uint32_t kWidth = 1920;
+    constexpr std::uint32_t kHeight = 4;
+    auto scene = base_scene();
+    scene.camera = kIdentity;
+    scene.projection = kIdentity;
+    scene.projection[10] = -1.0F;
+    const auto position = [](double x, double y) {
+        return Float3{static_cast<float>(x * 2.0 / kWidth - 1.0),
+                      static_cast<float>(1.0 - y * 2.0 / kHeight), -0.5F};
+    };
+    const auto target = make_target(*gpu, kWidth, kHeight);
+    render::Material3D mat;
+    mat.cull = render::CullMode::Disabled;
+    mat.unshaded = true;
+    mat.vertex_color_use_as_albedo = true;
+    for (const bool small_left : {true, false}) {
+        CAPTURE(small_left);
+        constexpr double kEdge = 1488.5 + 31.0 / 16384.0;
+        Geometry seam;
+        add_tri(seam, position(kEdge, 0), position(kEdge, 4),
+                position(kEdge - (small_left ? 3 : 7), 2), {0, 0, 1}, {255, 0, 0, 255});
+        add_tri(seam, position(kEdge, 4), position(kEdge, 0),
+                position(kEdge + (small_left ? 7 : 3), 2), {0, 0, 1}, {0, 0, 255, 255});
+        add_tri(seam, position(0, 0), position(0.25, 0), position(0, 0.25));
+        for (std::uint32_t i = 3; i < kWidth * kHeight; ++i) {
+            seam.indices.insert(seam.indices.end(), {6U, 7U, 8U});
+        }
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges;
+        for (std::uint32_t first = 0; first < seam.indices.size(); first += 384U) {
+            ranges.emplace_back(first, 384U);
+        }
+        finalize_multi_cluster(seam, ranges);
+        const auto mesh = gpu->create_cluster_mesh(seam.cluster_desc());
+        REQUIRE(mesh.ok());
+        const auto draw = [&](bool disabled) {
+            const SmallTriangleDisableGuard guard(disabled);
+            REQUIRE(
+                gpu->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+            REQUIRE(
+                gpu->draw_cluster_mesh(mesh.value(), kIdentity, mat, default_cluster_view(false))
+                    .ok());
+            REQUIRE(gpu->end_frame().ok());
+            auto read = gpu->read_texture(target);
+            REQUIRE(read.ok());
+            return std::move(read).value();
+        };
+        const auto hardware = draw(true);
+        const auto mixed = draw(false);
+        for (std::uint32_t y = 0; y < kHeight; ++y) {
+            const auto p = pixel(hardware, 1488, y);
+            CHECK(p[0] + p[2] > 200);
+        }
+        CHECK(mixed.pixels == hardware.pixels);
+        if (probe.available) {
+            REQUIRE(probe.flags.size() == 1U + kWidth * kHeight);
+            CHECK(probe.flags[1] == 0U);
+            CHECK(probe.flags[2] == 0U);
+            CHECK(probe.flags[3] == 1U);
+        }
+        gpu->destroy_cluster_mesh(mesh.value());
+    }
+    gpu->destroy_texture(target);
+}
+
+TEST_CASE("small GPU triangles preserve ordinary depth on slopes and perspective overlaps") {
+    auto gpu = slash::test::gpu_device();
+    if (!gpu) {
+        return;
+    }
+    SmallTriangleCapture capture;
+    capture.probe.force_sparse = false;
+    const auto target = make_target(*gpu, 16, 16);
+    for (const bool perspective : {false, true}) {
+        CAPTURE(perspective);
+        auto scene = base_scene();
+        scene.camera = kIdentity;
+        scene.projection = kIdentity;
+        scene.projection[10] = -1.0F;
+        if (perspective) {
+            scene.projection = {};
+            scene.projection[0] = scene.projection[5] = scene.projection[14] = 1;
+            scene.projection[11] = -1;
+        }
+        const auto vertex = [perspective](float x, float y, float depth) {
+            const float w = perspective ? 2.01171875F : 1.0F;
+            return Float3{(x / 8.0F - 1.0F) * w, (1.0F - y / 8.0F) * w, perspective ? -w : -depth};
+        };
+        for (int offset : {-1, 0, 1}) {
+            if (perspective && offset != 0) {
+                continue;
+            }
+            CAPTURE(offset);
+            Geometry ordinary;
+            add_tri(ordinary, vertex(0, 0, 0.25F), vertex(3, 0, 0.75F), vertex(0, 3, 0.25F));
+            Geometry clustered = ordinary;
+            if (offset != 0) {
+                for (auto& v : clustered.vertices) {
+                    v.position[2] = std::nextafter(v.position[2], static_cast<float>(-offset));
+                }
+            }
+            add_tri(clustered, vertex(0, 8, 0.25F), vertex(0.25F, 8, 0.25F),
+                    vertex(0, 8.25F, 0.25F));
+            for (int i = 2; i < 256; ++i) {
+                clustered.indices.insert(clustered.indices.end(), {3U, 4U, 5U});
+            }
+            finalize_multi_cluster(clustered, {{0, 384}, {384, 384}});
+            const auto red = gpu->create_mesh(ordinary.vertices, ordinary.indices);
+            const auto blue = gpu->create_cluster_mesh(clustered.cluster_desc());
+            REQUIRE(red.ok());
+            REQUIRE(blue.ok());
+            for (const bool first : {false, true}) {
+                CAPTURE(first);
+                const auto draw = [&](bool disabled) {
+                    const SmallTriangleDisableGuard guard(disabled);
+                    REQUIRE(
+                        gpu->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene})
+                            .ok());
+                    const auto draw_blue = [&] {
+                        REQUIRE(gpu->draw_cluster_mesh(blue.value(), kIdentity,
+                                                       {.albedo = {0, 0, 1, 1},
+                                                        .unshaded = true,
+                                                        .cull = render::CullMode::Disabled},
+                                                       default_cluster_view(false))
+                                    .ok());
+                    };
+                    if (first) {
+                        draw_blue();
+                    }
+                    REQUIRE(gpu->draw_mesh(red.value(), kIdentity,
+                                           {.albedo = {1, 0, 0, 1},
+                                            .unshaded = true,
+                                            .cull = render::CullMode::Disabled})
+                                .ok());
+                    if (!first) {
+                        draw_blue();
+                    }
+                    REQUIRE(gpu->end_frame().ok());
+                    auto read = gpu->read_texture(target);
+                    REQUIRE(read.ok());
+                    return std::move(read).value();
+                };
+                const auto hardware = draw(true);
+                const auto mixed = draw(false);
+                if (offset == 0) {
+                    CHECK(pixel(hardware, 0, 0)[0] > 200);
+                }
+                CHECK(mixed.pixels == hardware.pixels);
+                if (capture.probe.available) {
+                    REQUIRE(capture.probe.flags.size() == 257U);
+                    CHECK(capture.probe.flags[1] == 0U);
+                }
+            }
+            gpu->destroy_mesh(red.value());
+            gpu->destroy_cluster_mesh(blue.value());
+        }
+    }
+    gpu->destroy_texture(target);
 }
 #endif

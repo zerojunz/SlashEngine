@@ -159,6 +159,7 @@ int main() {
     check(state().vk_atomics_calls == 0 && state().native_calls == 0,
           "unsupported backends do not probe native handles or Vulkan atomics");
 
+    reset_state();
     if (g_failures != 0) {
         std::fprintf(stderr, "%d dispatch test failure(s)\n", g_failures);
         return 1;

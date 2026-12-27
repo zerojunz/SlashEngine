@@ -89,6 +89,11 @@ int screen_subpixel(float coordinate, uint extent) {
     }
     U64 value = U64(significand(bits)) * U64(extent);
     U64 half_unit = U64(1u) << (shift - 1u);
+    U64 fraction = value & ((half_unit << 1u) - U64(1u));
+    U64 gap = fraction < half_unit ? half_unit - fraction : fraction - half_unit;
+    if (fraction != U64(0u) && (gap << 14u) <= U64(extent) * half_unit) {
+        return -1;
+    }
     int delta = int((value + half_unit - U64(bits >> 31u)) >> shift);
     return (bits >> 31u) != 0u ? middle - delta : middle + delta;
 }
@@ -98,37 +103,6 @@ bool usable_clip(float4 v) {
     return w >= 0x00800000u && w < 0x7e800000u &&
            (BITS(v.x) & 0x7fffffffu) <= w && (BITS(v.y) & 0x7fffffffu) <= w &&
            BITS(v.z) >= 0x00800000u && BITS(v.z) <= w;
-}
-
-uint sample_depth(uint3 z, uint3 weight, uint area) {
-    if (z.x == z.y && z.y == z.z) {
-        return z.x;
-    }
-    uint3 e = z >> 23u;
-    uint smallest = min(e.x, min(e.y, e.z));
-    if (max(e.x, max(e.y, e.z)) - smallest > 8u) {
-        return 0u;
-    }
-    U64 n = (U64(significand(z.x)) * U64(weight.x) << (e.x - smallest)) +
-            (U64(significand(z.y)) * U64(weight.y) << (e.y - smallest)) +
-            (U64(significand(z.z)) * U64(weight.z) << (e.z - smallest));
-    uint denominator = area;
-    uint exponent = smallest;
-    while (n >= (U64(denominator) << 24u)) {
-        denominator <<= 1u;
-        ++exponent;
-    }
-    uint digits = uint(n / U64(denominator));
-    uint twice_remainder = uint(n - U64(denominator) * U64(digits)) * 2u;
-    uint gap = max(twice_remainder, denominator) - min(twice_remainder, denominator);
-    if ((area & (area - 1u)) != 0u && gap <= (denominator >> 23u)) {
-        return 0u;
-    }
-    if (twice_remainder > denominator ||
-        (twice_remainder == denominator && (digits & 1u) != 0u)) {
-        ++digits;
-    }
-    return ((exponent - 1u) << 23u) + digits;
 }
 
 #if defined(SLASH_MSL)
@@ -181,6 +155,7 @@ void main(uint3 gid : SV_DispatchThreadID) {
     WRITE(flag, 0u);
     int2 xy[3];
     uint3 z = uint3(0u, 0u, 0u);
+    bool exact_reciprocal = true;
     float min_w = FLOAT(0x7f7fffffu);
     float max_w = 0.0;
     for (uint i = 0u; i < 3u; ++i) {
@@ -208,6 +183,11 @@ void main(uint3 gid : SV_DispatchThreadID) {
         }
         xy[i] = int2(screen_subpixel(ndc.x, params.dims.x),
                      screen_subpixel(-ndc.y, params.dims.y));
+        if (xy[i].x < 0 || xy[i].y < 0) {
+            REQUIRE_DRAW();
+            return;
+        }
+        exact_reciprocal = exact_reciprocal && (BITS(clip_position.w) & 0x007fffffu) == 0u;
         z[i] = BITS(ndc.z);
     }
     int2 a = xy[0], b = xy[1], c = xy[2];
@@ -228,10 +208,8 @@ void main(uint3 gid : SV_DispatchThreadID) {
         return;
     }
     if (area < 0) {
-        area = -area;
         b = xy[2];
         c = xy[1];
-        z = z.xzy;
     }
     int2 start = (low + 127) / 256;
     int2 end_xy = (high + 127) / 256;
@@ -241,47 +219,28 @@ void main(uint3 gid : SV_DispatchThreadID) {
         WRITE(flag, 1u);
         return;
     }
+    if (!exact_reciprocal || min_w != max_w || z.x != z.y || z.x != z.z) {
+        REQUIRE_DRAW();
+        return;
+    }
+    U64 key = (U64(z.x) << 32u) | U64(~rank);
     if (end_xy.x - start.x == 1 && end_xy.y - start.y == 1) {
         int2 p = start * 256 + 128;
         int wa = edge_value(b, c, p), wb = edge_value(c, a, p), wc = edge_value(a, b, p);
         if (wa >= ba && wb >= bb && wc >= bc) {
-            uint depth = sample_depth(z, uint3(wa, wb, wc), uint(area));
-            if (depth == 0u) {
-                REQUIRE_DRAW();
-                return;
-            }
-            U64 key = (U64(depth) << 32u) | U64(~rank);
             CLAIM(uint(start.y) * params.dims.x + uint(start.x), key);
         }
         WRITE(flag, 1u);
         return;
     }
-    uint depths[16];
-    uint hit_mask = 0u;
     for (int y = start.y; y < end_xy.y; ++y) {
         for (int x = start.x; x < end_xy.x; ++x) {
             int2 p = int2(x, y) * 256 + 128;
-            int wa = edge_value(b, c, p), wb = edge_value(c, a, p), wc = edge_value(a, b, p);
-            if (wa < ba || wb < bb || wc < bc) {
-                continue;
+            if (edge_value(b, c, p) >= ba && edge_value(c, a, p) >= bb &&
+                edge_value(a, b, p) >= bc) {
+                CLAIM(uint(y) * params.dims.x + uint(x), key);
             }
-            uint depth = sample_depth(z, uint3(wa, wb, wc), uint(area));
-            if (depth == 0u) {
-                REQUIRE_DRAW();
-                return;
-            }
-            uint lane = uint((y - start.y) * 4 + x - start.x);
-            depths[lane] = depth;
-            hit_mask |= 1u << lane;
         }
     }
     WRITE(flag, 1u);
-    for (uint lane = 0u; lane < 16u; ++lane) {
-        if ((hit_mask & (1u << lane)) != 0u) {
-            uint x = uint(start.x) + (lane & 3u);
-            uint y = uint(start.y) + (lane >> 2u);
-            U64 key = (U64(depths[lane]) << 32u) | U64(~rank);
-            CLAIM(y * params.dims.x + x, key);
-        }
-    }
 }

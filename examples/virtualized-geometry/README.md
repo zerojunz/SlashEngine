@@ -34,7 +34,9 @@ Run the scene with Forward+ on a native GPU supporting 64-bit buffer atomics. To
 the distant moon's fine triangles, set `rendering.lod.threshold_pixels` to `0.25` in a copy of
 [project.json](project.json). At the example's 320 × 180 resolution, inspect
 `RenderDevice::stats().small_triangle_draws` to see how many visibility jobs entered the compute
-classifier. The classifier sends larger and clipped triangles through the hardware rasterizer.
+classifier. The count includes jobs whose triangles all fall back to hardware. The curved
+surfaces in this example usually need hardware depth interpolation. Flat, screen-aligned
+surfaces with constant depth and W of one can exercise compute coverage directly.
 The two paths share one depth and visibility result.
 
 The captured images above use the software scene renderer's CPU cut. They demonstrate the

@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -1245,6 +1246,10 @@ TEST_CASE("small triangles rank packing, unpacking, zero-width, 32-bit shift, an
     CHECK(!detail::make_small_triangle_rank_layout(std::numeric_limits<std::uint32_t>::max(), 2U)
                .valid);
 
+    const auto require_rank = [](const std::optional<detail::SmallTriangleRankId>& rank) {
+        REQUIRE(rank.has_value());
+        return rank.value_or(detail::SmallTriangleRankId{});
+    };
     const auto zero_width_one = detail::make_small_triangle_rank_layout(1U, 1U);
     REQUIRE(zero_width_one.valid);
     CHECK(zero_width_one.triangle_bits == 0U);
@@ -1253,10 +1258,9 @@ TEST_CASE("small triangles rank packing, unpacking, zero-width, 32-bit shift, an
     CHECK(!detail::pack_small_triangle_rank(zero_width_one, 0U, 0U).has_value());
     CHECK(!detail::pack_small_triangle_rank(zero_width_one, 2U, 0U).has_value());
     CHECK(!detail::pack_small_triangle_rank(zero_width_one, 1U, 1U).has_value());
-    const auto unpacked_one = detail::unpack_small_triangle_rank(zero_width_one, 0U);
-    REQUIRE(unpacked_one.has_value());
-    CHECK(unpacked_one->job_id_plus_1 == 1U);
-    CHECK(unpacked_one->triangle_index == 0U);
+    const auto unpacked_one = require_rank(detail::unpack_small_triangle_rank(zero_width_one, 0U));
+    CHECK(unpacked_one.job_id_plus_1 == 1U);
+    CHECK(unpacked_one.triangle_index == 0U);
     CHECK(!detail::unpack_small_triangle_rank(zero_width_one, 1U).has_value());
 
     const auto zero_width_max =
@@ -1266,10 +1270,10 @@ TEST_CASE("small triangles rank packing, unpacking, zero-width, 32-bit shift, an
     const std::uint32_t max_job = std::numeric_limits<std::uint32_t>::max();
     const auto max_job_rank = detail::pack_small_triangle_rank(zero_width_max, max_job, 0U);
     REQUIRE(max_job_rank == max_job - 1U);
-    const auto unpacked_max_job = detail::unpack_small_triangle_rank(zero_width_max, *max_job_rank);
-    REQUIRE(unpacked_max_job.has_value());
-    CHECK(unpacked_max_job->job_id_plus_1 == max_job);
-    CHECK(unpacked_max_job->triangle_index == 0U);
+    const auto unpacked_max_job =
+        require_rank(detail::unpack_small_triangle_rank(zero_width_max, max_job_rank.value_or(0U)));
+    CHECK(unpacked_max_job.job_id_plus_1 == max_job);
+    CHECK(unpacked_max_job.triangle_index == 0U);
     CHECK(!detail::unpack_small_triangle_rank(zero_width_max, max_job).has_value());
 
     const auto bits_31 = detail::make_small_triangle_rank_layout(2U, 0x80000000U);
@@ -1278,10 +1282,10 @@ TEST_CASE("small triangles rank packing, unpacking, zero-width, 32-bit shift, an
     CHECK(bits_31.triangle_mask == 0x7FFFFFFFU);
     const auto r_max31 = detail::pack_small_triangle_rank(bits_31, 2U, 0x7FFFFFFFU);
     REQUIRE(r_max31 == 0xFFFFFFFFU);
-    const auto u_max31 = detail::unpack_small_triangle_rank(bits_31, *r_max31);
-    REQUIRE(u_max31.has_value());
-    CHECK(u_max31->job_id_plus_1 == 2U);
-    CHECK(u_max31->triangle_index == 0x7FFFFFFFU);
+    const auto u_max31 =
+        require_rank(detail::unpack_small_triangle_rank(bits_31, r_max31.value_or(0U)));
+    CHECK(u_max31.job_id_plus_1 == 2U);
+    CHECK(u_max31.triangle_index == 0x7FFFFFFFU);
     CHECK(!detail::pack_small_triangle_rank(bits_31, 2U, 0x80000000U).has_value());
 
     const auto bits_1 = detail::make_small_triangle_rank_layout(0x80000000U, 2U);
@@ -1289,10 +1293,10 @@ TEST_CASE("small triangles rank packing, unpacking, zero-width, 32-bit shift, an
     CHECK(bits_1.triangle_bits == 1U);
     const auto r_bits1 = detail::pack_small_triangle_rank(bits_1, 0x80000000U, 1U);
     REQUIRE(r_bits1 == 0xFFFFFFFFU);
-    const auto u_bits1 = detail::unpack_small_triangle_rank(bits_1, *r_bits1);
-    REQUIRE(u_bits1.has_value());
-    CHECK(u_bits1->job_id_plus_1 == 0x80000000U);
-    CHECK(u_bits1->triangle_index == 1U);
+    const auto u_bits1 =
+        require_rank(detail::unpack_small_triangle_rank(bits_1, r_bits1.value_or(0U)));
+    CHECK(u_bits1.job_id_plus_1 == 0x80000000U);
+    CHECK(u_bits1.triangle_index == 1U);
 
     const auto bits_32 = detail::make_small_triangle_rank_layout(1U, 0x80000001U);
     REQUIRE(bits_32.valid);
@@ -1300,10 +1304,9 @@ TEST_CASE("small triangles rank packing, unpacking, zero-width, 32-bit shift, an
     CHECK(bits_32.triangle_mask == 0xFFFFFFFFU);
     const auto r_32 = detail::pack_small_triangle_rank(bits_32, 1U, 0x80000000U);
     REQUIRE(r_32 == 0x80000000U);
-    const auto u_32 = detail::unpack_small_triangle_rank(bits_32, *r_32);
-    REQUIRE(u_32.has_value());
-    CHECK(u_32->job_id_plus_1 == 1U);
-    CHECK(u_32->triangle_index == 0x80000000U);
+    const auto u_32 = require_rank(detail::unpack_small_triangle_rank(bits_32, r_32.value_or(0U)));
+    CHECK(u_32.job_id_plus_1 == 1U);
+    CHECK(u_32.triangle_index == 0x80000000U);
     CHECK(!detail::pack_small_triangle_rank(bits_32, 2U, 0U).has_value());
     CHECK(!detail::pack_small_triangle_rank(bits_32, 1U, 0x80000001U).has_value());
     CHECK(!detail::unpack_small_triangle_rank(bits_32, 0x80000001U).has_value());
@@ -1329,14 +1332,14 @@ TEST_CASE("small triangles rank packing, unpacking, zero-width, 32-bit shift, an
             const auto packed = detail::pack_small_triangle_rank(mixed, job, tri);
             REQUIRE(packed.has_value());
             if (have_prev) {
-                CHECK(*packed > previous_rank);
+                CHECK(packed.value_or(0U) > previous_rank);
             }
-            previous_rank = *packed;
+            previous_rank = packed.value_or(0U);
             have_prev = true;
-            const auto unpacked = detail::unpack_small_triangle_rank(mixed, *packed);
-            REQUIRE(unpacked.has_value());
-            CHECK(unpacked->job_id_plus_1 == job);
-            CHECK(unpacked->triangle_index == tri);
+            const auto unpacked =
+                require_rank(detail::unpack_small_triangle_rank(mixed, packed.value_or(0U)));
+            CHECK(unpacked.job_id_plus_1 == job);
+            CHECK(unpacked.triangle_index == tri);
         }
     }
 
