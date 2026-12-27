@@ -28,11 +28,19 @@ depths meet with no cracks.
 - Moved 60 meters away, the near moon needs only 12. Each is so coarse that it faces too many
   ways to cull.
 
-This is research with no commitment to ship. On Vulkan, Metal, Direct3D 12, and WebGPU, fixed-point
-cluster selection, frustum culling, and backface cone culling plus two-pass reverse-Z HZB occlusion
-culling (conservative floating-point interval bounds) run on the GPU in `hzb.hlsl` and
-`cluster_cull.hlsl` with indirect draws; direct `SoftwareDevice::draw_cluster_mesh` calls run the
-CPU twin, while OpenGL and `frame.capture` (which renders on the software canvas via `scene3d`)
-keep the CPU cut path. GPU-feedback streaming, a visibility buffer, a software rasterizer, and
-virtual shadow maps are not built yet; [cluster-streaming](../cluster-streaming/) streams the
-moon's pages.
+## Trying the small-triangle path
+
+Run the scene with Forward+ on a native GPU supporting 64-bit buffer atomics. To keep more of
+the distant moon's fine triangles, set `rendering.lod.threshold_pixels` to `0.25` in a copy of
+[project.json](project.json). At the example's 320 × 180 resolution, inspect
+`RenderDevice::stats().small_triangle_draws` to see how many visibility jobs entered the compute
+classifier. The classifier sends larger and clipped triangles through the hardware rasterizer.
+The two paths share one depth and visibility result.
+
+The captured images above use the software scene renderer's CPU cut. They demonstrate the
+geometry selection and culling behavior. The [cluster-streaming example](../cluster-streaming/)
+also demonstrates the moon's compressed pages and residency budget.
+
+On Vulkan, Metal and WebGPU the GPU selects clusters and tests their visibility. Direct3D 12
+uses CPU selection and uploads the compact results. WebGPU keeps the hardware visibility path.
+OpenGL uses CPU cuts and the forward renderer.

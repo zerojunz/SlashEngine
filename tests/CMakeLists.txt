@@ -522,12 +522,18 @@ foreach(shader IN ITEMS sprite material mesh mesh_blend_id mesh_clustered mesh_n
         fsr3_shading_change fsr3_reactivity fsr3_lock fsr3_instability fsr3_accumulate
         frame_generation frame_generation_draw sdfgi sdfgi_voxelize sdfgi_gather skin cluster_cull hzb mesh_cull
         mesh_instanced mesh_gl_instanced mesh_plain_gl_instanced mesh_motion_instanced compositor_copy
-        vis_write vis_resolve vis_resolve_motion vis_material vis_mesh_blend)
+        vis_write vis_resolve vis_resolve_motion vis_material vis_mesh_blend
+        vis_split vis_merge small_clear)
     add_test(NAME shaders_up_to_date_${shader}
         COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}/engine/render/shaders/${shader}.hlsl
             -DOUTPUT=${PROJECT_SOURCE_DIR}/engine/render/src/${shader}_shaders.hpp -DCHECK=ON
             -P ${PROJECT_SOURCE_DIR}/cmake/compile_shaders.cmake)
 endforeach()
+add_test(NAME shaders_up_to_date_small_raster
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}/engine/render/shaders/small_raster.hlsl
+        -DOUTPUT=${PROJECT_SOURCE_DIR}/engine/render/src/small_raster_hlsl.hpp
+        -DDXIL=${PROJECT_SOURCE_DIR}/engine/render/src/small_raster_dxil.hpp
+        -DCHECK=ON -P ${PROJECT_SOURCE_DIR}/cmake/compile_small_raster.cmake)
 foreach(shader IN ITEMS ray_shadows ray_light lightmap_light)
     add_test(NAME shaders_up_to_date_${shader}
         COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}/engine/render/shaders/${shader}.comp

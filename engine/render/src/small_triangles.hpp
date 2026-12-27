@@ -117,30 +117,21 @@ static_assert(offsetof(SmallTriangleKeyWords, depth_bits) == 4);
 static_assert(sizeof(SmallTriangleKeyWords) == sizeof(std::uint64_t));
 
 struct alignas(16) SmallTriangleUniforms {
-    std::array<std::uint32_t, 4> dims{};
-    std::array<std::uint32_t, 4> rank{};
+    Mat4 view_projection;
+    Mat4 model;
+    std::array<std::uint32_t, 4> dims;
+    std::array<std::uint32_t, 4> job;
+    std::array<std::uint32_t, 4> limits;
 };
-static_assert(sizeof(SmallTriangleUniforms) == 32);
+static_assert(sizeof(SmallTriangleUniforms) == 176);
+static_assert(offsetof(SmallTriangleUniforms, dims) == 128);
+static_assert(offsetof(SmallTriangleUniforms, job) == 144);
+static_assert(offsetof(SmallTriangleUniforms, limits) == 160);
 static_assert(alignof(SmallTriangleUniforms) == 16);
 static_assert(std::is_trivially_copyable_v<SmallTriangleUniforms>);
 static_assert(std::is_standard_layout_v<SmallTriangleUniforms>);
-static_assert(offsetof(SmallTriangleUniforms, dims) == 0);
-static_assert(offsetof(SmallTriangleUniforms, rank) == 16);
-
-struct alignas(16) SmallTriangleGpuRecord {
-    std::array<std::int32_t, 4> a{};
-    std::array<std::int32_t, 4> b{};
-    std::array<std::int32_t, 4> c{};
-    std::array<std::uint32_t, 4> info{};
-};
-static_assert(sizeof(SmallTriangleGpuRecord) == 64);
-static_assert(alignof(SmallTriangleGpuRecord) == 16);
-static_assert(std::is_trivially_copyable_v<SmallTriangleGpuRecord>);
-static_assert(std::is_standard_layout_v<SmallTriangleGpuRecord>);
-static_assert(offsetof(SmallTriangleGpuRecord, a) == 0);
-static_assert(offsetof(SmallTriangleGpuRecord, b) == 16);
-static_assert(offsetof(SmallTriangleGpuRecord, c) == 32);
-static_assert(offsetof(SmallTriangleGpuRecord, info) == 48);
+static_assert(offsetof(SmallTriangleUniforms, view_projection) == 0);
+static_assert(offsetof(SmallTriangleUniforms, model) == 64);
 
 struct SmallTriangleDecodedKey {
     bool valid = false;
@@ -245,15 +236,6 @@ void visit_small_triangle_hits(const SmallTriangleSetup& setup, Visitor&& visit)
 [[nodiscard]] SmallTriangleHits rasterize_small_triangle(const std::array<Float4, 3>& clip,
                                                          std::uint32_t width, std::uint32_t height,
                                                          CullMode cull) noexcept;
-
-[[nodiscard]] SmallTriangleGpuRecord
-make_small_triangle_gpu_record(const SmallTriangleSetup& setup, std::uint32_t rank,
-                               std::uint32_t job_id_plus_1, std::uint32_t triangle_index) noexcept;
-
-[[nodiscard]] SmallTriangleUniforms
-make_small_triangle_uniforms(std::uint32_t width, std::uint32_t height,
-                             std::uint32_t triangle_count, std::uint32_t flags,
-                             const SmallTriangleRankLayout& layout) noexcept;
 
 [[nodiscard]] SmallTriangleRankLayout
 make_small_triangle_rank_layout(std::uint32_t job_count,

@@ -208,6 +208,7 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     mesh_motion:MeshMotion:motion mesh_subsurface:MeshSubsurface:clustered
     mesh_blend_id:MeshBlendId:normal_alone shadow:Shadow:depth
     vis_write:VisWrite:vis_write vis_resolve:VisResolve:vis_resolve
+    vis_split:VisSplit:vis_write vis_merge:VisMerge:vis_write small_clear:SmallClear:compute_alone
     vis_resolve_motion:VisResolveMotion:vis_fragment
     vis_material:VisMaterial:vis_fragment
     vis_mesh_blend:VisMeshBlend:vis_fragment
@@ -436,4 +437,17 @@ foreach(entry IN ITEMS ray_shadows:RayShadows ray_light:RayLight lightmap_light:
         VERBATIM)
     list(APPEND slash_shader_headers ${stamp})
 endforeach()
-add_custom_target(shaders DEPENDS ${slash_shader_headers})
+set(raster_stamp ${CMAKE_CURRENT_BINARY_DIR}/shaders/small_raster.stamp)
+add_custom_command(
+    OUTPUT ${raster_stamp}
+    COMMAND ${CMAKE_COMMAND}
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/shaders/small_raster.hlsl
+        -DOUTPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/small_raster_hlsl.hpp
+        -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/shaders
+        -DGLSLANG=${SLASH_GLSLANG}
+        -P ${PROJECT_SOURCE_DIR}/cmake/compile_small_raster.cmake
+    COMMAND ${CMAKE_COMMAND} -E touch ${raster_stamp}
+    DEPENDS shaders/small_raster.hlsl ${PROJECT_SOURCE_DIR}/cmake/compile_small_raster.cmake
+    COMMENT "Compiling small_raster.hlsl"
+    VERBATIM)
+add_custom_target(shaders DEPENDS ${slash_shader_headers} ${raster_stamp})

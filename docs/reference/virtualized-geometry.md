@@ -312,6 +312,50 @@ On Forward+ frames, eligible clustered draws (`detail::is_visibility_eligible`) 
   existing forward path. If visibility buffer or pipeline creation fails on a GPU/WebGPU backend,
   rendering falls back cleanly to the forward clustered path.
 
+## Small triangles in the visibility buffer
+
+The Forward+ renderer can rasterize small triangles in compute. Larger triangles in the same
+draw still use hardware rasterization. The two paths write the same visibility IDs and depth,
+so the material pass, normals and motion vectors continue to use the original vertices.
+
+The native renderer first compares the combined triangle capacity of eligible draws with the
+number of render pixels. It leaves sparse frames on the normal path when the capacity is below
+one triangle per pixel. This estimate uses existing draw metadata and needs no GPU readback.
+The classifier runs on the compact list after cluster culling, with the current camera jitter.
+It uses 256 subpixels per pixel and tests samples at pixel centers with the top-left rule.
+Both axes of a candidate's bounding box must fit within four pixels. Clipped geometry,
+uncertain winding, extreme perspective and depths too close to a rounding boundary stay on
+the normal path. The CPU reference also checks that every covered sample can be decoded.
+
+For each covered pixel, an unsigned 64-bit atomic maximum chooses the nearest reverse-Z
+depth. The upper word holds the positive float depth bits. The lower word holds the inverted
+rank of the draw and triangle. Equal depths therefore favor the earlier primitive regardless of
+thread order. The renderer clears the winners for each view and again for an occlusion replay.
+Each job records the last triangle that needs hardware rasterization. A fully classified job
+has an indirect vertex count of zero. The hardware pass skips classified triangles before that
+cutoff and defers exact ties to an earlier compute winner.
+A fullscreen pass writes the remaining winners with a strict greater-than depth test, preserving
+an ordinary surface already at that depth. The renderer never reads back the compacted list to
+decide which triangles to send to compute.
+
+- Metal requires a supporting Apple GPU family and the 64-bit atomic maximum operation.
+- Vulkan requires enabled 64-bit integer and buffer atomic features. They are optional when
+  selecting a device.
+- Direct3D 12 requires Shader Model 6.6, 64-bit shader operations and atomic support for the
+  descriptor heap. The raster shader ships as signed DXIL. CPU cluster selection still supplies
+  this backend's compact index list.
+- WebGPU, OpenGL and unsupported native devices keep their existing paths. A missing pipeline,
+  insufficient rank bits, a depth format other than 32-bit float or a scratch buffer over
+  128 MiB also selects the existing path. Winner storage costs eight bytes per render pixel.
+  The classification buffer uses one word per candidate plus one count per draw. Each job
+  also needs a 16-byte indirect command.
+
+`Stats::small_triangle_draws` counts native draw jobs sent to the classifier, once per frame.
+The GPU classifies triangles without reporting individual results to the CPU. On the software
+device the counter covers jobs with at least one small triangle that produced samples.
+Use the [two-moon example](../../examples/virtualized-geometry/) to try a close and a distant
+surface in one scene.
+
 ## Not done yet
 
 This is a spike to measure the idea. Selection, frustum culling, backface cone culling, and
@@ -325,8 +369,6 @@ interval bounds. Direct `draw_cluster_mesh` calls on `SoftwareDevice` run the CP
 `scene3d` software scenes, `frame.capture`, and OpenGL use the CPU cut path. It still does these
 things the simple way:
 
-- **No software rasterizer** for triangles smaller than a pixel. They go to the hardware
-  rasterizer like any other.
 - **Streaming reads from memory and runs on the CPU.** The compressed `SLCP` v2 page file (including
   per-cluster local vertices) is written in memory when a surface first draws virtualized, standing
   in for one read from disk, and pages load on the CPU between frames, a frame late, falling back

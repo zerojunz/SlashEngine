@@ -282,36 +282,6 @@ SmallTriangleHits rasterize_small_triangle(const std::array<Float4, 3>& clip, st
     return rasterize_small_triangle(classify_small_triangle(clip, width, height, cull));
 }
 
-SmallTriangleGpuRecord make_small_triangle_gpu_record(const SmallTriangleSetup& setup,
-                                                      std::uint32_t rank,
-                                                      std::uint32_t job_id_plus_1,
-                                                      std::uint32_t triangle_index) noexcept {
-    if (setup.status != SmallTriangleStatus::Eligible || !setup.eligible || setup.area <= 0) {
-        return {};
-    }
-    return SmallTriangleGpuRecord{
-        .a = {setup.vertices[0].x, setup.vertices[0].y,
-              slash::bit_cast<std::int32_t>(setup.vertices[0].z), setup.front ? 1 : 0},
-        .b = {setup.vertices[1].x, setup.vertices[1].y,
-              slash::bit_cast<std::int32_t>(setup.vertices[1].z), setup.constant_depth ? 1 : 0},
-        .c = {setup.vertices[2].x, setup.vertices[2].y,
-              slash::bit_cast<std::int32_t>(setup.vertices[2].z), setup.area},
-        .info = {rank, kSmallTriangleCullDisabled, job_id_plus_1, triangle_index},
-    };
-}
-
-SmallTriangleUniforms make_small_triangle_uniforms(std::uint32_t width, std::uint32_t height,
-                                                   std::uint32_t triangle_count,
-                                                   std::uint32_t flags,
-                                                   const SmallTriangleRankLayout& layout) noexcept {
-    if (!is_valid_small_triangle_rank_layout(layout)) {
-        return {.dims = {width, height, triangle_count, flags}, .rank = {}};
-    }
-    return {.dims = {width, height, triangle_count, flags},
-            .rank = {layout.triangle_bits, layout.triangle_mask, layout.job_count,
-                     layout.max_triangles_per_job}};
-}
-
 SmallTriangleRankLayout
 make_small_triangle_rank_layout(std::uint32_t job_count,
                                 std::uint32_t max_triangles_per_job) noexcept {

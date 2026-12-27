@@ -392,32 +392,18 @@ TEST_CASE("small triangles GPU layouts, cull codes, and key word packing") {
     static_assert(alignof(detail::SmallTriangleKeyWords) == 4);
     static_assert(offsetof(detail::SmallTriangleKeyWords, inverted_rank) == 0);
     static_assert(offsetof(detail::SmallTriangleKeyWords, depth_bits) == 4);
-    static_assert(sizeof(detail::SmallTriangleUniforms) == 32);
+    static_assert(sizeof(detail::SmallTriangleUniforms) == 176);
     static_assert(alignof(detail::SmallTriangleUniforms) == 16);
-    static_assert(offsetof(detail::SmallTriangleUniforms, dims) == 0);
-    static_assert(offsetof(detail::SmallTriangleUniforms, rank) == 16);
-    static_assert(sizeof(detail::SmallTriangleGpuRecord) == 64);
-    static_assert(alignof(detail::SmallTriangleGpuRecord) == 16);
-    static_assert(offsetof(detail::SmallTriangleGpuRecord, a) == 0);
-    static_assert(offsetof(detail::SmallTriangleGpuRecord, b) == 16);
-    static_assert(offsetof(detail::SmallTriangleGpuRecord, c) == 32);
-    static_assert(offsetof(detail::SmallTriangleGpuRecord, info) == 48);
+    static_assert(offsetof(detail::SmallTriangleUniforms, view_projection) == 0);
+    static_assert(offsetof(detail::SmallTriangleUniforms, model) == 64);
+    static_assert(offsetof(detail::SmallTriangleUniforms, dims) == 128);
+    static_assert(offsetof(detail::SmallTriangleUniforms, job) == 144);
+    static_assert(offsetof(detail::SmallTriangleUniforms, limits) == 160);
 
     CHECK(detail::small_triangle_cull_code(CullMode::Disabled) ==
           detail::kSmallTriangleCullDisabled);
     CHECK(detail::small_triangle_cull_code(CullMode::Back) == detail::kSmallTriangleCullBack);
     CHECK(detail::small_triangle_cull_code(CullMode::Front) == detail::kSmallTriangleCullFront);
-
-    const detail::SmallTriangleRankLayout layout = detail::make_small_triangle_rank_layout(4U, 16U);
-    REQUIRE(layout.valid);
-    const detail::SmallTriangleUniforms uniforms =
-        detail::make_small_triangle_uniforms(64U, 32U, 7U, 3U, layout);
-    CHECK(uniforms.dims == std::array<std::uint32_t, 4>{64U, 32U, 7U, 3U});
-    CHECK(uniforms.rank == std::array<std::uint32_t, 4>{4U, 15U, 4U, 16U});
-
-    const detail::SmallTriangleUniforms invalid_uniforms =
-        detail::make_small_triangle_uniforms(64U, 32U, 7U, 3U, {});
-    CHECK(invalid_uniforms.rank == std::array<std::uint32_t, 4>{0U, 0U, 0U, 0U});
 
     const auto clip = clip_from_exact_unit({PointI{128, 128}, PointI{128, 640}, PointI{640, 128}},
                                            {0.25F, 0.5F, 0.75F}, 16U, 16U);
@@ -425,16 +411,14 @@ TEST_CASE("small triangles GPU layouts, cull codes, and key word packing") {
         detail::classify_small_triangle(clip, 16U, 16U, CullMode::Front);
     REQUIRE(setup.status == detail::SmallTriangleStatus::Eligible);
     CHECK(!setup.front);
-    const detail::SmallTriangleGpuRecord record =
-        detail::make_small_triangle_gpu_record(setup, 42U, 2U, 10U);
-    CHECK(record.a ==
-          std::array<std::int32_t, 4>{128, 128, slash::bit_cast<std::int32_t>(0.25F), 0});
-    CHECK(record.b ==
-          std::array<std::int32_t, 4>{640, 128, slash::bit_cast<std::int32_t>(0.75F), 0});
-    CHECK(record.c ==
-          std::array<std::int32_t, 4>{128, 640, slash::bit_cast<std::int32_t>(0.5F), 262144});
-    CHECK(record.info ==
-          std::array<std::uint32_t, 4>{42U, detail::kSmallTriangleCullDisabled, 2U, 10U});
+    CHECK_FALSE(setup.constant_depth);
+    CHECK(setup.area == 262144);
+    const auto point = [](const detail::SmallTriangleVertex& vertex) {
+        return std::array{vertex.x, vertex.y, slash::bit_cast<std::int32_t>(vertex.z)};
+    };
+    CHECK(point(setup.vertices[0]) == std::array{128, 128, slash::bit_cast<std::int32_t>(0.25F)});
+    CHECK(point(setup.vertices[1]) == std::array{640, 128, slash::bit_cast<std::int32_t>(0.75F)});
+    CHECK(point(setup.vertices[2]) == std::array{128, 640, slash::bit_cast<std::int32_t>(0.50F)});
 
     const auto const_cw_clip = clip_from_exact_unit(
         {PointI{128, 128}, PointI{640, 128}, PointI{128, 640}}, {0.625F, 0.625F, 0.625F}, 16U, 16U);
@@ -443,21 +427,15 @@ TEST_CASE("small triangles GPU layouts, cull codes, and key word packing") {
     REQUIRE(const_cw_setup.status == detail::SmallTriangleStatus::Eligible);
     CHECK(const_cw_setup.front);
     CHECK(const_cw_setup.constant_depth);
-    const detail::SmallTriangleGpuRecord const_cw_record =
-        detail::make_small_triangle_gpu_record(const_cw_setup, 9U, 5U, 3U);
-    const auto const_z_bits = slash::bit_cast<std::int32_t>(0.625F);
-    CHECK(const_cw_record.a == std::array<std::int32_t, 4>{128, 128, const_z_bits, 1});
-    CHECK(const_cw_record.b == std::array<std::int32_t, 4>{640, 128, const_z_bits, 1});
-    CHECK(const_cw_record.c == std::array<std::int32_t, 4>{128, 640, const_z_bits, 262144});
-    CHECK(const_cw_record.info ==
-          std::array<std::uint32_t, 4>{9U, detail::kSmallTriangleCullDisabled, 5U, 3U});
+    const auto bits = slash::bit_cast<std::int32_t>(0.625F);
+    CHECK(point(const_cw_setup.vertices[0]) == std::array{128, 128, bits});
+    CHECK(point(const_cw_setup.vertices[1]) == std::array{640, 128, bits});
+    CHECK(point(const_cw_setup.vertices[2]) == std::array{128, 640, bits});
 
     const detail::SmallTriangleSetup culled =
         detail::classify_small_triangle(clip, 16U, 16U, CullMode::Back);
     REQUIRE(culled.status == detail::SmallTriangleStatus::Culled);
-    const detail::SmallTriangleGpuRecord empty_record =
-        detail::make_small_triangle_gpu_record(culled, 42U, 2U, 10U);
-    CHECK(empty_record.info == std::array<std::uint32_t, 4>{0U, 0U, 0U, 0U});
+    CHECK(detail::rasterize_small_triangle(culled).count == 0U);
 
     const std::uint64_t key = detail::encode_small_triangle_key(0.5F, 0x12345678U);
     const detail::SmallTriangleKeyWords words = detail::split_small_triangle_key(key);
