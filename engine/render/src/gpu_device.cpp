@@ -1014,8 +1014,9 @@ public:
         if (probe_pipeline_ != nullptr) {
             SDL_ReleaseGPUGraphicsPipeline(device_, probe_pipeline_);
         }
-        for (SDL_GPUTexture* cube : {radiance_.raw, radiance_.filtered, no_radiance_,
-                                     screen_.texture, no_screen_, no_probes_, probe_raw_}) {
+        for (SDL_GPUTexture* cube :
+             {radiance_.raw, radiance_.filtered, no_radiance_, screen_.texture, no_screen_,
+              no_probes_, probe_raw_, path_background_.texture}) {
             if (cube != nullptr) {
                 SDL_ReleaseGPUTexture(device_, cube);
             }
