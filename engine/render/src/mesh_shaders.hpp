@@ -11369,7 +11369,7 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         float4 fogged = fog_process(world);
         color = lerp(color, fogged.rgb, fogged.a);
     }
-#ifdef VIS_BUFFER
+#if defined(VIS_BUFFER) || (defined(SLASH_DXBC) && defined(CLUSTERED))
     return float4(color, alpha);
 #else
     [branch] if (tonemap.w == 2.0) {
@@ -11437,9 +11437,9 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
                    float transmittance_z, inout float3 diffuse_light,
                    inout float3 specular_light) {
     float n_dot_l = min(dot(n, l), 1.0);
-    float c_n_dot_l = max(n_dot_l, 0.0);
 )hlsl",
-R"hlsl(    float c_n_dot_v = max(dot(n, v), 1e-4);
+R"hlsl(    float c_n_dot_l = max(n_dot_l, 0.0);
+    float c_n_dot_v = max(dot(n, v), 1e-4);
     [branch] if (layers.transmittance) {
         float d = 8.25 / layers.transmittance_depth * abs(transmittance_z);
         float dd = -d * d;

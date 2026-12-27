@@ -20101,7 +20101,7 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         float4 fogged = fog_process(world);
         color = lerp(color, fogged.rgb, fogged.a);
     }
-#ifdef VIS_BUFFER
+#if defined(VIS_BUFFER) || (defined(SLASH_DXBC) && defined(CLUSTERED))
     return float4(color, alpha);
 #else
     [branch] if (tonemap.w == 2.0) {
@@ -20158,10 +20158,10 @@ struct Layers {
     float3 tangent;
     float3 binormal;
     bool transmittance;
-    bool skin;
-    float4 transmittance_color;
 )hlsl",
-R"hlsl(    float transmittance_depth;
+R"hlsl(    bool skin;
+    float4 transmittance_color;
+    float transmittance_depth;
     float transmittance_boost;
 };
 
@@ -20447,9 +20447,9 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
 }
 
 #ifdef CLUSTERED
-float atlas_depth(bool positional, float2 uv, float texel) {
 )hlsl",
-R"hlsl(    float size = round(1.0 / texel);
+R"hlsl(float atlas_depth(bool positional, float2 uv, float texel) {
+    float size = round(1.0 / texel);
     float2 p = clamp(uv, -1.0, 2.0) * size - 0.5;
     float2 base = floor(p);
     float2 f = p - base;
@@ -20757,10 +20757,10 @@ void surface_steps(float3 world, float3 geometry, out float3 dx, out float3 dy) 
     float3 t1 = normalize(cross(helper, geometry));
     float3 t2 = cross(geometry, t1);
     float4 p = float4(world, 1.0);
-    float x = dot(clip_rows[0], p);
-    float y = dot(clip_rows[1], p);
 )hlsl",
-R"hlsl(    float w = dot(clip_rows[2], p);
+R"hlsl(    float x = dot(clip_rows[0], p);
+    float y = dot(clip_rows[1], p);
+    float w = dot(clip_rows[2], p);
     float dw1 = dot(clip_rows[2].xyz, t1);
     float dw2 = dot(clip_rows[2].xyz, t2);
     float2 s1 = float2((dot(clip_rows[0].xyz, t1) * w - x * dw1) / (w * w) * (0.5 * screen.x),
@@ -21029,9 +21029,9 @@ void voxel_gi_compute(uint index, float3 world, float3 normal, float3 reflection
     VoxelLighting3D gi = voxel_gis[index];
     float3 position = float3(dot(gi.rows[0], float4(world, 1.0)),
                              dot(gi.rows[1], float4(world, 1.0)),
-                             dot(gi.rows[2], float4(world, 1.0)));
 )hlsl",
-R"hlsl(    float3 ref_vec = normalize(float3(dot(gi.rows[0].xyz, reflection),
+R"hlsl(                             dot(gi.rows[2], float4(world, 1.0)));
+    float3 ref_vec = normalize(float3(dot(gi.rows[0].xyz, reflection),
                                       dot(gi.rows[1].xyz, reflection),
                                       dot(gi.rows[2].xyz, reflection)));
     float3 n = normalize(float3(dot(gi.rows[0].xyz, normal), dot(gi.rows[1].xyz, normal),
@@ -21298,9 +21298,9 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
 #ifdef CLUSTERED
     if (scene_voxel_gi.z != 0.0 && !lightmapped && !captured &&
         ((options.x & kHasAlpha) == 0u || (options.x & kAlphaScissor) != 0u)) {
-        float4 sdfgi_ambient = screen_texture.Load(int4((int2)input.position.xy, 5, 0));
 )hlsl",
-R"hlsl(        float4 sdfgi_reflection = screen_texture.Load(int4((int2)input.position.xy, 6, 0));
+R"hlsl(        float4 sdfgi_ambient = screen_texture.Load(int4((int2)input.position.xy, 5, 0));
+        float4 sdfgi_reflection = screen_texture.Load(int4((int2)input.position.xy, 6, 0));
         ambient_light = lerp(ambient_light, sdfgi_ambient.rgb, sdfgi_ambient.a);
         reflected = lerp(reflected, sdfgi_reflection.rgb, sdfgi_reflection.a);
     }
@@ -21567,11 +21567,11 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         metallic = surface.x;
         roughness = surface.y * emission_texel.a;
         ground = unpack_ground_normal(normal_0);
-        shape = normalize(roughness_texel.xyz * 2.0 - 1.0);
+)hlsl",
+R"hlsl(        shape = normalize(roughness_texel.xyz * 2.0 - 1.0);
     } else if (terrain) {
         uint terrain_flags = options.w;
-)hlsl",
-R"hlsl(        float4 normal_roughness[4] = {normal_0, normal_1, normal_2, normal_3};
+        float4 normal_roughness[4] = {normal_0, normal_1, normal_2, normal_3};
         float4 albedo_bump[4] = {emission_texel, mapped_texel, ground_2, ground_3};
         float4 bumps = float4(albedo_bump[0].a, albedo_bump[1].a, albedo_bump[2].a,
                               albedo_bump[3].a);
