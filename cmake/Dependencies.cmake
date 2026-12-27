@@ -31,6 +31,11 @@ endmacro()
 file(SHA256 ${CMAKE_CURRENT_LIST_DIR}/patches/sdl-int64-atomics.cmake _slash_sdl_int64_patch_hash)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_LIST_DIR}/patches/sdl-int64-atomics.cmake)
+if(NOT CPM_SOURCE_CACHE)
+    set(_slash_fetch_base "${FETCHCONTENT_BASE_DIR}")
+    string(SUBSTRING "${_slash_sdl_int64_patch_hash}" 0 16 _slash_sdl_patch_id)
+    set(FETCHCONTENT_BASE_DIR "${_slash_fetch_base}/sdl-${_slash_sdl_patch_id}")
+endif()
 slash_add_dependency(SDL3
     SYSTEM TRUE
     PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/sdl-vulkan-uniform-range.cmake
@@ -45,6 +50,11 @@ slash_add_dependency(SDL3
         "SDL_TESTS OFF"
         "SDL_EXAMPLES OFF"
         "SDL_INSTALL OFF")
+if(NOT CPM_SOURCE_CACHE)
+    set(FETCHCONTENT_BASE_DIR "${_slash_fetch_base}")
+    unset(_slash_fetch_base)
+    unset(_slash_sdl_patch_id)
+endif()
 
 if(SLASH_BUILD_TESTS)
     slash_add_dependency(doctest
