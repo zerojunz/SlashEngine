@@ -669,7 +669,6 @@ TEST_CASE("an aborted graph rebuilds its pending radiance on retry") {
     CHECK(green.pixels[center + 1U] > 200U);
     CHECK(retry.pixels == green.pixels);
     CHECK(cached.pixels == green.pixels);
-#ifndef __EMSCRIPTEN__
     scene.sky.color = {1, 0, 0};
     REQUIRE(gpu->begin_frame({.target = next, .clear = {}, .scene = scene}).ok());
     probe.failure = render::detail::GpuGraphProbe::Failure::MeshPipeline;
@@ -679,7 +678,6 @@ TEST_CASE("an aborted graph rebuilds its pending radiance on retry") {
     REQUIRE(gpu->end_frame().ok());
     CHECK(draw({1, 0, 0}).pixels == red.pixels);
     CHECK(draw({1, 0, 0}).pixels == red.pixels);
-#endif
     gpu->destroy_texture(next);
     gpu->destroy_texture(first);
     gpu->destroy_mesh(mesh);
@@ -1515,6 +1513,321 @@ TEST_CASE("WebGPU unified graph handles compositor culling, compute merging, spl
     gpu->destroy_shader(green);
     gpu->destroy_texture(first);
     gpu->destroy_texture(next);
+    gpu->destroy_mesh(mesh);
+}
+
+TEST_CASE("WebGPU retains active target histories until frame end without leaking or transferring "
+          "exposure") {
+    using Failure = render::detail::GpuGraphProbe::Failure;
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr || gpu->backend() != render::Backend::WebGpu) {
+        return;
+    }
+    render::detail::GpuGraphProbe probe;
+    const auto mesh = graph_quad(*gpu);
+    const auto color =
+        gpu->create_shader(web_comp_frag("    return vec4<f32>(1.0, 0.0, 0.0, 1.0);"));
+    REQUIRE(color.ok());
+    render::Mat4 model = render::Scene3D{}.camera;
+    model[14] = -2.0F;
+
+    for (const int mode : {0, 2, 3}) {
+        CAPTURE(mode);
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+        if (mode != 0) {
+            scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .fsr3 = mode == 3};
+        }
+        const auto target = graph_target(*gpu, 64);
+        const std::uint32_t textures = gpu->stats().textures;
+        REQUIRE(gpu->begin_frame({.target = target, .clear = {0, 1, 0, 1}, .scene = scene}).ok());
+        gpu->destroy_texture(target);
+        CHECK(gpu->stats().textures == textures - 1U);
+        const auto result = gpu->end_frame();
+        REQUIRE_MESSAGE(result.ok(), (result.ok() ? "" : result.error().message));
+        CHECK(probe.live_frames == 0U);
+        CHECK(probe.compositor_history_maps == 0U);
+        CHECK(probe.target_history_maps == 0U);
+        const auto read = gpu->read_texture(target);
+        REQUIRE_FALSE(read.ok());
+        CHECK(read.error().message.starts_with("no texture"));
+    }
+
+    for (const int mode : {2, 3, 4, 5, 6, 6, 6}) {
+        CAPTURE(mode);
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+        if (mode == 2 || mode == 3) {
+            scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .fsr3 = mode == 3};
+        } else if (mode == 4) {
+            scene.ssr.enabled = true;
+        } else if (mode == 5) {
+            scene.ssao.enabled = true;
+            scene.use_taa = true;
+        } else {
+            scene.effect_textures.push_back({.name = "kept",
+                                             .format = render::CompositorTextureFormat::Rgba16f,
+                                             .history = true});
+            scene.effects.push_back({.shader = color.value(),
+                                     .callback = render::EffectCallback::PostOpaque,
+                                     .outputs = {0, -2, -2, -2}});
+        }
+        const auto target = graph_target(*gpu, 48);
+        const std::uint32_t textures = gpu->stats().textures;
+        REQUIRE(gpu->begin_frame({.target = target, .clear = {0, 1, 0, 1}, .scene = scene}).ok());
+        REQUIRE(gpu->draw_mesh(mesh, model, {.cull = render::CullMode::Disabled}).ok());
+        gpu->destroy_texture(target);
+        CHECK(gpu->stats().textures == textures - 1U);
+        const auto result = gpu->end_frame();
+        REQUIRE_MESSAGE(result.ok(), (result.ok() ? "" : result.error().message));
+        CHECK(probe.live_frames == 0U);
+        CHECK(probe.compositor_history_maps == 0U);
+        CHECK(probe.target_history_maps == 0U);
+        const auto read = gpu->read_texture(target);
+        REQUIRE_FALSE(read.ok());
+        CHECK(read.error().message.starts_with("no texture"));
+    }
+
+    {
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+        scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F, .fsr3 = true};
+        scene.effect_textures.push_back(
+            {.name = "kept", .format = render::CompositorTextureFormat::Rgba16f, .history = true});
+        scene.effects.push_back({.shader = color.value(),
+                                 .callback = render::EffectCallback::PostOpaque,
+                                 .outputs = {0, -2, -2, -2}});
+        const auto target = graph_target(*gpu, 48);
+        REQUIRE(gpu->begin_frame({.target = target, .clear = {0, 1, 0, 1}, .scene = scene}).ok());
+        REQUIRE(gpu->draw_mesh(mesh, model, {.cull = render::CullMode::Disabled}).ok());
+        gpu->destroy_texture(target);
+        probe.failure = Failure::Allocation;
+        const auto failed = gpu->end_frame();
+        REQUIRE_FALSE(failed.ok());
+        CHECK(failed.error().message == "rejected graph texture allocation");
+        CHECK(probe.failure == Failure::None);
+        CHECK(probe.live_frames == 0U);
+        CHECK(probe.compositor_history_maps == 0U);
+        CHECK(probe.target_history_maps == 0U);
+        const auto read = gpu->read_texture(target);
+        REQUIRE_FALSE(read.ok());
+        CHECK(read.error().message.starts_with("no texture"));
+    }
+
+    for (const auto version : {0U, 7U}) {
+        CAPTURE(version);
+        for (const bool create_before_end : {false, true}) {
+            CAPTURE(create_before_end);
+            auto isolated = slash::test::gpu_device();
+            REQUIRE(isolated != nullptr);
+            render::detail::GpuGraphProbe iso_probe;
+            const auto iso_mesh = graph_quad(*isolated);
+            render::Scene3D scene;
+            scene.method = render::RenderMethod::ForwardPlus;
+            scene.projection = render::orthogonal(0.5F, 1.0F, 0.1F, 10.0F);
+            scene.post = {.auto_exposure = true,
+                          .auto_exposure_scale = 0.1F,
+                          .auto_exposure_max = 10.0F,
+                          .auto_exposure_adjust = 0.5F,
+                          .auto_exposure_version = version};
+            const auto draw_emissive = [&](render::TextureId dst, float energy) {
+                const render::Material3D mat{.albedo = {0.0F, 0.0F, 0.0F, 1.0F},
+                                             .emission = {1.0F, 1.0F, 1.0F},
+                                             .emission_energy = energy,
+                                             .cull = render::CullMode::Disabled};
+                REQUIRE(
+                    isolated->begin_frame({.target = dst, .clear = {0, 0, 0, 1}, .scene = scene})
+                        .ok());
+                REQUIRE(isolated->draw_mesh(iso_mesh, model, mat).ok());
+            };
+            const auto old_target = graph_target(*isolated, 32);
+            draw_emissive(old_target, 4.0F);
+            REQUIRE(isolated->end_frame().ok());
+            const auto warm_read = isolated->read_texture(old_target);
+            REQUIRE(warm_read.ok());
+            const std::size_t mid = 4U * (16U * 32U + 16U);
+            CHECK(std::abs(static_cast<int>(warm_read.value().pixels[mid]) - 89) <= 2);
+
+            draw_emissive(old_target, 4.0F);
+            isolated->destroy_texture(old_target);
+            render::TextureId replacement = render::TextureId::None;
+            if (create_before_end) {
+                replacement = graph_target(*isolated, 32);
+            }
+            REQUIRE(isolated->end_frame().ok());
+            CHECK(iso_probe.live_frames == 0U);
+            CHECK(iso_probe.target_history_maps == 0U);
+            if (!create_before_end) {
+                replacement = graph_target(*isolated, 32);
+            }
+            draw_emissive(replacement, 0.5F);
+            REQUIRE(isolated->end_frame().ok());
+            const auto fresh_read = isolated->read_texture(replacement);
+            REQUIRE(fresh_read.ok());
+            CHECK(std::abs(static_cast<int>(fresh_read.value().pixels[mid]) - 89) <= 2);
+
+            draw_emissive(replacement, 4.0F);
+            REQUIRE(isolated->end_frame().ok());
+            const auto adapted_read = isolated->read_texture(replacement);
+            REQUIRE(adapted_read.ok());
+            CHECK(static_cast<int>(adapted_read.value().pixels[mid]) >
+                  static_cast<int>(fresh_read.value().pixels[mid]) + 20);
+
+            isolated->destroy_texture(replacement);
+            isolated->destroy_mesh(iso_mesh);
+        }
+    }
+
+    gpu->destroy_shader(color.value());
+    gpu->destroy_mesh(mesh);
+}
+
+TEST_CASE(
+    "WebGPU rejects failed custom mesh pipelines without clearing history or caching failures") {
+    using Failure = render::detail::GpuGraphProbe::Failure;
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr || gpu->backend() != render::Backend::WebGpu) {
+        return;
+    }
+    render::detail::GpuGraphProbe probe;
+    const auto mesh = graph_quad(*gpu);
+    const auto sample =
+        gpu->create_shader(web_comp_frag("    return textureSample(layer_tex, layer_smp, uv);"));
+    REQUIRE(sample.ok());
+    const auto discard_half = gpu->create_shader(web_comp_frag(
+        "    if (uv.x < 0.5) { discard; }\n    return vec4<f32>(0.0, 1.0, 0.0, 1.0);"));
+    REQUIRE(discard_half.ok());
+    const auto target = graph_target(*gpu, 64);
+
+    render::Scene3D scene;
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+    scene.effect_textures.push_back(
+        {.name = "drawn", .format = render::CompositorTextureFormat::Rgba8, .history = true});
+    scene.mesh_passes.push_back({.callback = render::EffectCallback::PostOpaque,
+                                 .output = 0,
+                                 .clear_output = true,
+                                 .clear_color = {0, 0, 0, 1},
+                                 .depth_test = false,
+                                 .depth_write = false,
+                                 .override_cull = render::CullMode::Disabled});
+    scene.effects.push_back({.shader = sample.value(),
+                             .callback = render::EffectCallback::PostTransparent,
+                             .named_textures = {0, -1, -1, -1}});
+
+    REQUIRE(draw_graph_quad(*gpu, target, mesh, scene).ok());
+    const auto initial = gpu->read_texture(target);
+    REQUIRE(initial.ok());
+    const std::size_t center = 4U * (32U * 64U + 32U);
+    CHECK(std::abs(static_cast<int>(initial.value().pixels[center]) - 204) <= 2);
+
+    scene.mesh_passes[0].override_cull = render::CullMode::Front;
+    probe.failure = Failure::MeshPipeline;
+    const auto rejected = draw_graph_quad(*gpu, target, mesh, scene);
+    REQUIRE_FALSE(rejected.ok());
+    CHECK(rejected.error().message == "rejected mesh pipeline");
+    CHECK(probe.failure == Failure::None);
+    CHECK(probe.live_frames == 0U);
+    const auto after_reject = gpu->read_texture(target);
+    REQUIRE(after_reject.ok());
+    CHECK(after_reject.value().pixels == initial.value().pixels);
+
+    render::Mat4 model = render::Scene3D{}.camera;
+    model[14] = -2.0F;
+    render::Material3D green_mat;
+    green_mat.cull = render::CullMode::Disabled;
+    green_mat.unshaded = true;
+    green_mat.albedo = {0.2F, 0.9F, 0.1F, 1.0F};
+    REQUIRE(gpu->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+    REQUIRE(gpu->draw_mesh(mesh, model, green_mat).ok());
+    REQUIRE(gpu->end_frame().ok());
+    const auto retried = gpu->read_texture(target);
+    REQUIRE(retried.ok());
+    CHECK(retried.value().pixels[center] < 80U);
+    CHECK(retried.value().pixels[center + 1U] > 200U);
+
+    {
+        render::Scene3D split;
+        split.method = render::RenderMethod::ForwardPlus;
+        split.projection = render::orthogonal(1.5F, 1.0F, 0.1F, 10.0F);
+        split.effects.push_back(
+            {.shader = discard_half.value(), .callback = render::EffectCallback::PostOpaque});
+        REQUIRE(gpu->begin_frame({.target = target, .clear = {1, 0, 0, 1}, .scene = split}).ok());
+        REQUIRE(gpu->end_frame().ok());
+        const auto kept = gpu->read_texture(target);
+        REQUIRE(kept.ok());
+        const std::size_t left = 4U * (32U * 64U + 16U);
+        const std::size_t right = 4U * (32U * 64U + 48U);
+        CHECK(kept.value().pixels[left] > 200U);
+        CHECK(kept.value().pixels[left + 1U] < 20U);
+        CHECK(kept.value().pixels[right] < 20U);
+        CHECK(kept.value().pixels[right + 1U] > 200U);
+    }
+
+    gpu->destroy_texture(target);
+    gpu->destroy_shader(discard_half.value());
+    gpu->destroy_shader(sample.value());
+    gpu->destroy_mesh(mesh);
+}
+
+TEST_CASE("WebGPU rejects failed mesh blend pipelines without caching failures") {
+    using Failure = render::detail::GpuGraphProbe::Failure;
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr || gpu->backend() != render::Backend::WebGpu) {
+        return;
+    }
+    render::detail::GpuGraphProbe probe;
+    const auto mesh = graph_quad(*gpu);
+    const auto target = graph_target(*gpu, 64);
+    REQUIRE(gpu->begin_frame({.target = target, .clear = {0, 0, 1, 1}}).ok());
+    REQUIRE(gpu->end_frame().ok());
+    const auto blue = gpu->read_texture(target);
+    REQUIRE(blue.ok());
+
+    render::Scene3D scene;
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
+    scene.camera = render::look_at({0.0F, 0.0F, 2.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+    scene.mesh_blend.quality = render::MeshBlendQuality::Medium;
+    render::Material3D a;
+    a.albedo = {0.8F, 0.2F, 0.1F, 1.0F};
+    a.unshaded = true;
+    a.cull = render::CullMode::Disabled;
+    a.mesh_blend = {.enabled = true, .id = 1, .size = 0.2F};
+    auto b = a;
+    b.albedo = {0.1F, 0.8F, 0.2F, 1.0F};
+    b.mesh_blend.id = 2;
+    render::Mat4 first = render::Scene3D{}.camera;
+    render::Mat4 second = render::Scene3D{}.camera;
+    second[12] = 0.35F;
+    second[14] = 0.05F;
+
+    probe.failure = Failure::MeshBlendPipeline;
+    REQUIRE(gpu->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+    REQUIRE(gpu->draw_mesh(mesh, first, a).ok());
+    REQUIRE(gpu->draw_mesh(mesh, second, b).ok());
+    const auto rejected = gpu->end_frame();
+    REQUIRE_FALSE(rejected.ok());
+    CHECK(rejected.error().message == "rejected mesh blend pipeline");
+    CHECK(probe.failure == Failure::None);
+    CHECK(probe.live_frames == 0U);
+    const auto kept = gpu->read_texture(target);
+    REQUIRE(kept.ok());
+    CHECK(kept.value().pixels == blue.value().pixels);
+
+    REQUIRE(gpu->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+    REQUIRE(gpu->draw_mesh(mesh, first, a).ok());
+    REQUIRE(gpu->draw_mesh(mesh, second, b).ok());
+    REQUIRE(gpu->end_frame().ok());
+    CHECK(probe.live_frames == 0U);
+    const auto retried = gpu->read_texture(target);
+    REQUIRE(retried.ok());
+    CHECK(retried.value().pixels != blue.value().pixels);
+
+    gpu->destroy_texture(target);
     gpu->destroy_mesh(mesh);
 }
 #endif

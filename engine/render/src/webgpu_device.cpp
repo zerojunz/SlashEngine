@@ -1469,21 +1469,16 @@ public:
         }
         textures_.erase(it);
         ++texture_epoch_;
+        if (in_frame_ && texture == frame_.target) {
+            active_target_destroyed_ = true;
+            return;
+        }
         if (const auto found = exposure_histories_.find(texture);
             !in_frame_ && render_target_count_ == 0 && exposure_histories_.size() == 1 &&
             found != exposure_histories_.end() && found->second.measured) {
             std::swap(retired_exposure_, found->second);
         }
-        forget_exposure(texture);
-        forget_ssr_history(texture);
-        forget_compositor_history(texture);
-        forget_taa_history(texture);
-        forget_hzb_history(texture);
-        forget_fsr2_frames(texture);
-        forget_fog_frames(texture);
-        forget_generation_frames(texture);
-        forget_motion_blur_frames(texture);
-        forget_sdfgi_frames(texture);
+        forget_target_histories(texture);
     }
 
     Result<ShaderId> create_shader(const CompiledShader& shader) override {
@@ -2377,18 +2372,21 @@ public:
         const Mesh& mesh = mesh_it->second;
         const std::uint32_t layers = draw.layers.value_or(inst.layers);
         const ShadowCasting shadows = draw.shadows.value_or(inst.shadows);
-        MeshBatch batch{
-            .vertices = mesh.vertices,
-            .indices = mesh.indices,
-            .range = mesh.ranges[0],
-            .bounds = mesh.bounds,
-            .pipeline = mesh_pipeline_for(world_format(*frame_.scene, frame_format_), mat.material,
-                                          frame_.scene->method == RenderMethod::ForwardPlus),
-            .normal_pipeline = nullptr,
-            .bindings = {},
-            .previous_vertices = mesh.moved ? mesh.previous : mesh.vertices,
-            .version = mesh.version,
-            .material_id = inst.material};
+        auto pipeline = mesh_pipeline_for(world_format(*frame_.scene, frame_format_), mat.material,
+                                          frame_.scene->method == RenderMethod::ForwardPlus);
+        if (!pipeline) {
+            return pipeline.error();
+        }
+        MeshBatch batch{.vertices = mesh.vertices,
+                        .indices = mesh.indices,
+                        .range = mesh.ranges[0],
+                        .bounds = mesh.bounds,
+                        .pipeline = pipeline.value(),
+                        .normal_pipeline = nullptr,
+                        .bindings = {},
+                        .previous_vertices = mesh.moved ? mesh.previous : mesh.vertices,
+                        .version = mesh.version,
+                        .material_id = inst.material};
         if ((uses_prepass(*frame_.scene) || uses_sdfgi(*frame_.scene)) &&
             mat.material.transparency != Transparency::Alpha) {
             batch.normal_pipeline =
@@ -2402,7 +2400,11 @@ public:
         if (uses_mesh_blend(*frame_.scene) && draws_mesh_blend(mat.material) &&
             (mat.material.shader == ShaderId::None ||
              game_shaders_.at(mat.material.shader).vertex == nullptr)) {
-            batch.blend_pipeline = mesh_blend_id_pipeline_for(mat.material.cull);
+            auto blend_pipe = mesh_blend_id_pipeline_for(mat.material.cull);
+            if (!blend_pipe) {
+                return blend_pipe.error();
+            }
+            batch.blend_pipeline = blend_pipe.value();
         }
         const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(mat.material);
         for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
@@ -3439,19 +3441,23 @@ public:
             pick_mesh_lod(lod_view, transform, it->second.bounds.low, it->second.bounds.high,
                           it->second.lod_distances, lod_bias, lod,
                           static_cast<std::uint32_t>(it->second.ranges.size()));
-        MeshBatch batch{
-            .vertices = it->second.vertices,
-            .indices = it->second.indices,
-            .range = it->second.ranges[picked],
-            .bounds = it->second.bounds,
-            .pipeline = mesh_pipeline_for(world_format(*frame_.scene, frame_format_), material,
-                                          frame_.scene->method == RenderMethod::ForwardPlus),
-            .normal_pipeline = nullptr,
-            .bindings = {},
-            .previous_vertices = it->second.moved ? it->second.previous : it->second.vertices,
-            .version = it->second.version,
-            .lod_bias = lod_bias,
-            .fixed_lod = lod};
+        auto pipeline = mesh_pipeline_for(world_format(*frame_.scene, frame_format_), material,
+                                          frame_.scene->method == RenderMethod::ForwardPlus);
+        if (!pipeline) {
+            return pipeline.error();
+        }
+        MeshBatch batch{.vertices = it->second.vertices,
+                        .indices = it->second.indices,
+                        .range = it->second.ranges[picked],
+                        .bounds = it->second.bounds,
+                        .pipeline = pipeline.value(),
+                        .normal_pipeline = nullptr,
+                        .bindings = {},
+                        .previous_vertices =
+                            it->second.moved ? it->second.previous : it->second.vertices,
+                        .version = it->second.version,
+                        .lod_bias = lod_bias,
+                        .fixed_lod = lod};
         if ((uses_prepass(*frame_.scene) || uses_sdfgi(*frame_.scene)) &&
             material.transparency != Transparency::Alpha) {
             batch.normal_pipeline = uses_motion_vectors(*frame_.scene)
@@ -3464,7 +3470,11 @@ public:
         if (uses_mesh_blend(*frame_.scene) && draws_mesh_blend(material) &&
             (material.shader == ShaderId::None ||
              game_shaders_.at(material.shader).vertex == nullptr)) {
-            batch.blend_pipeline = mesh_blend_id_pipeline_for(material.cull);
+            auto blend_pipe = mesh_blend_id_pipeline_for(material.cull);
+            if (!blend_pipe) {
+                return blend_pipe.error();
+            }
+            batch.blend_pipeline = blend_pipe.value();
         }
         const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(material);
         for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
@@ -3564,13 +3574,16 @@ public:
         }
         prepare_shadows(*frame_.scene);
         prepare_radiance(*frame_.scene);
+        auto pipeline = mesh_pipeline_for(world_format(*frame_.scene, frame_format_), material,
+                                          frame_.scene->method == RenderMethod::ForwardPlus);
+        if (!pipeline) {
+            return pipeline.error();
+        }
         MeshBatch batch{.vertices = data.vertices,
                         .indices = nullptr,
                         .range = {.first = 0, .count = data.total_cluster_indices},
                         .bounds = data.bounds,
-                        .pipeline =
-                            mesh_pipeline_for(world_format(*frame_.scene, frame_format_), material,
-                                              frame_.scene->method == RenderMethod::ForwardPlus),
+                        .pipeline = pipeline.value(),
                         .normal_pipeline = nullptr,
                         .bindings = {},
                         .previous_vertices = data.vertices,
@@ -3588,7 +3601,11 @@ public:
         if (uses_mesh_blend(*frame_.scene) && draws_mesh_blend(material) &&
             (material.shader == ShaderId::None ||
              game_shaders_.at(material.shader).vertex == nullptr)) {
-            batch.blend_pipeline = mesh_blend_id_pipeline_for(material.cull);
+            auto blend_pipe = mesh_blend_id_pipeline_for(material.cull);
+            if (!blend_pipe) {
+                return blend_pipe.error();
+            }
+            batch.blend_pipeline = blend_pipe.value();
         }
         const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(material);
         for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
@@ -4401,6 +4418,9 @@ private:
         WGPUCommandEncoder encoder = nullptr;
         WGPUComputePassEncoder active_compute_pass = nullptr;
         std::vector<detail::GraphResource> mesh_inputs;
+        detail::GraphResource cluster_geometry = kNoResource;
+        detail::GraphResource mesh_draws = kNoResource;
+        detail::GraphResource radiance = kNoResource;
         detail::GraphResource hzb_current = kNoResource;
         detail::GraphResource cluster_args = kNoResource;
         detail::GraphResource lighting = kNoResource;
@@ -7206,11 +7226,10 @@ private:
         return WGPUCompareFunction_Greater;
     }
 
-    WGPURenderPipeline mesh_pipeline_for(WGPUTextureFormat format, const Material3D& material,
-                                         bool clustered, bool depth_test = true,
-                                         std::optional<bool> depth_write = std::nullopt,
-                                         DepthCompare depth_compare = DepthCompare::Less,
-                                         bool has_depth = true) {
+    Result<WGPURenderPipeline>
+    mesh_pipeline_for(WGPUTextureFormat format, const Material3D& material, bool clustered,
+                      bool depth_test = true, std::optional<bool> depth_write = std::nullopt,
+                      DepthCompare depth_compare = DepthCompare::Less, bool has_depth = true) {
         const bool blended = material.transparency == Transparency::Alpha;
         const BlendMode blend = blended ? material.blend : BlendMode::Mix;
         const bool write_depth = has_depth && (depth_write.has_value() ? *depth_write : !blended);
@@ -7273,7 +7292,16 @@ private:
         info.primitive.cullMode = gpu_cull(material.cull);
         info.depthStencil = has_depth ? &depth : nullptr;
         info.fragment = &fragment;
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (GpuGraphProbe* probe = active_graph_probe();
+            probe != nullptr && probe->reject(GpuGraphProbe::Failure::MeshPipeline)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected mesh pipeline");
+        }
+#endif
         WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+        if (pipeline == nullptr) {
+            return make_error(ErrorCode::PlatformFailure, "creating the 3D pipeline failed");
+        }
         mesh_pipelines_.push_back({.format = format,
                                    .cull = material.cull,
                                    .blended = blended,
@@ -7650,9 +7678,13 @@ private:
 
     void add_hzb_retest(FrameBindings& fb, const MeshUniforms& at, HzbHistory& history,
                         detail::GraphResource depth_res) {
+        std::vector<detail::GraphResource> reads{depth_res, fb.cluster_args};
+        if (fb.cluster_geometry != kNoResource) {
+            reads.push_back(fb.cluster_geometry);
+        }
         fb.graph.add_pass({.name = "hzb_retest",
                            .kind = detail::GraphPassKind::Compute,
-                           .reads = {depth_res, fb.cluster_args},
+                           .reads = std::move(reads),
                            .writes = {fb.hzb_current, fb.cluster_args}},
                           [this, &fb, &at, &history, depth_res](const detail::GraphContext&) {
                               fb.end_compute_pass();
@@ -7688,7 +7720,8 @@ private:
         using detail::GraphPassKind;
         using detail::GraphResource;
         if (!cluster_jobs_.empty()) {
-            std::vector<GraphResource> reads{fb.import("cluster_geometry", {})};
+            fb.cluster_geometry = fb.import("cluster_geometry", {});
+            std::vector<GraphResource> reads{fb.cluster_geometry};
             if (at.hzb != nullptr && at.hzb_active) {
                 fb.hzb_current = fb.import("hzb_current", {});
                 if (at.hzb->primed) {
@@ -7708,7 +7741,8 @@ private:
                               });
         }
         if (!mesh_draws_.empty()) {
-            fb.mesh_inputs.push_back(fb.import("mesh_draws", {}));
+            fb.mesh_draws = fb.import("mesh_draws", {});
+            fb.mesh_inputs.push_back(fb.mesh_draws);
         }
         if (plan != nullptr && !plan->passes.empty()) {
             std::vector<GraphResource> atlases;
@@ -7731,6 +7765,7 @@ private:
                 fb.import("radiance", {.texture = radiance_.filtered.texture,
                                        .view = radiance_.filtered.view,
                                        .filter = Filter::Linear});
+            fb.radiance = filtered;
             if (radiance_draws_) {
                 const GraphResource raw =
                     fb.import("radiance_raw", {.texture = radiance_.raw.texture,
@@ -7906,10 +7941,18 @@ private:
                 add_ssao_passes(fb, scene, prepass_depth_res, prepass_normals_res, screen_res);
             }
             if (sdfgi) {
+                const GraphResource gi_state = fb->import("sdfgi_state", {});
+                std::vector<GraphResource> reads{prepass_depth_res, prepass_normals_res, gi_state};
+                if (fb->mesh_draws != kNoResource) {
+                    reads.push_back(fb->mesh_draws);
+                }
+                if (sdfgi_work_->radiance && fb->radiance != kNoResource) {
+                    reads.push_back(fb->radiance);
+                }
                 fb->graph.add_pass({.name = "sdfgi",
                                     .kind = GraphPassKind::Compute,
-                                    .reads = {prepass_depth_res, prepass_normals_res},
-                                    .writes = {screen_res}},
+                                    .reads = std::move(reads),
+                                    .writes = {screen_res, gi_state}},
                                    [this, fb, prepass_depth_res,
                                     prepass_normals_res](const detail::GraphContext&) {
                                        fb->end_compute_pass();
@@ -7966,7 +8009,7 @@ private:
             forward && (uses_dof(scene.post) || fsr2 != nullptr || uses_motion_blur(scene))
                 ? WGPUStoreOp_Store
                 : WGPUStoreOp_Discard;
-        const auto add_color_passes = [&](bool with_effects, bool is_ssr_prime) {
+        const auto add_color_passes = [&](bool with_effects, bool is_ssr_prime) -> Result<void> {
             const bool effect = with_effects && effects;
             const bool need_hzb_split = !has_prepass && fb->hzb_current != kNoResource;
             const bool forward_sky = (forward || effect) && sky_uniforms_at.has_value();
@@ -8061,7 +8104,7 @@ private:
                                           depth_res, prepass_normals_res, has_normals);
                     }
                 }
-                return;
+                return {};
             }
             if (!subsurface && !effect && !blending && !need_hzb_split) {
                 fb->graph.add_pass(
@@ -8100,7 +8143,7 @@ private:
                         wgpuRenderPassEncoderEnd(pass);
                         wgpuRenderPassEncoderRelease(pass);
                     });
-                return;
+                return {};
             }
             if (need_hzb_split && at.any_hzb_pass2) {
                 fb->graph.add_pass(
@@ -8206,22 +8249,25 @@ private:
                     });
             }
             if (blending) {
-                add_mesh_blend_passes(
-                    fb, scene, *at.mesh_blend, scene_world_res, depth_res,
-                    [this, fb, &at, depth_res, ssao, ssr, is_ssr_prime,
-                     make_desc](WGPUTextureView slot_view) {
-                        WGPURenderPassColorAttachment target{};
-                        WGPURenderPassDepthStencilAttachment kept{};
-                        const WGPURenderPassDescriptor drawn = make_desc(
-                            target, kept, slot_view, fb->view(depth_res), WGPULoadOp_Clear,
-                            {0.0, 0.0, 0.0, 0.0}, WGPULoadOp_Load, WGPUStoreOp_Store);
-                        WGPURenderPassEncoder draw =
-                            wgpuCommandEncoderBeginRenderPass(fb->encoder, &drawn);
-                        encode_mesh_draws(draw, at, MeshDraws::MeshBlend, ssao,
-                                          !is_ssr_prime && ssr);
-                        wgpuRenderPassEncoderEnd(draw);
-                        wgpuRenderPassEncoderRelease(draw);
-                    });
+                if (auto blended = add_mesh_blend_passes(
+                        fb, scene, *at.mesh_blend, scene_world_res, depth_res,
+                        [this, fb, &at, depth_res, ssao, ssr, is_ssr_prime,
+                         make_desc](WGPUTextureView slot_view) {
+                            WGPURenderPassColorAttachment target{};
+                            WGPURenderPassDepthStencilAttachment kept{};
+                            const WGPURenderPassDescriptor drawn = make_desc(
+                                target, kept, slot_view, fb->view(depth_res), WGPULoadOp_Clear,
+                                {0.0, 0.0, 0.0, 0.0}, WGPULoadOp_Load, WGPUStoreOp_Store);
+                            WGPURenderPassEncoder draw =
+                                wgpuCommandEncoderBeginRenderPass(fb->encoder, &drawn);
+                            encode_mesh_draws(draw, at, MeshDraws::MeshBlend, ssao,
+                                              !is_ssr_prime && ssr);
+                            wgpuRenderPassEncoderEnd(draw);
+                            wgpuRenderPassEncoderRelease(draw);
+                        });
+                    !blended) {
+                    return blended;
+                }
             }
             if (effect) {
                 add_effect_passes(fb, scene, EffectCallback::PostOpaque, &at, ssao, ssr,
@@ -8315,10 +8361,13 @@ private:
                 add_effect_passes(fb, scene, EffectCallback::PostTransparent, &at, ssao, ssr,
                                   scene_world_res, depth_res, prepass_normals_res, has_normals);
             }
+            return {};
         };
 
         if (!ssr) {
-            add_color_passes(true, false);
+            if (auto added = add_color_passes(true, false); !added) {
+                return added;
+            }
             if (taa != nullptr) {
                 add_taa_passes(fb, *taa, multiply(scene.projection, scene.camera), scene_world_res,
                                prepass_depth_res, motion_res);
@@ -8336,7 +8385,9 @@ private:
         const std::uint32_t last_frame_at = uniforms_.add(gpu_ssr_uniforms(ssr_uniforms(
             scene.ssr, ssr_last_frame_step(), seen, seen, scene_width_, scene_height_)));
         if (!history.primed) {
-            add_color_passes(false, true);
+            if (auto added = add_color_passes(false, true); !added) {
+                return added;
+            }
             const SsrStep prime_step = ssr_last_frame_step();
             fb->graph.add_pass({.name = "ssr_prime_keep",
                                 .kind = GraphPassKind::Render,
@@ -8353,7 +8404,9 @@ private:
         const SsrCamera prev_camera = history.primed ? history.camera : seen;
         add_ssr_passes(fb, scene, seen, history, prev_camera, prepass_depth_res,
                        prepass_normals_res, screen_res, ssr_history_res, scene_world_res);
-        add_color_passes(true, false);
+        if (auto added = add_color_passes(true, false); !added) {
+            return added;
+        }
         if (taa != nullptr) {
             add_taa_passes(fb, *taa, multiply(scene.projection, scene.camera), scene_world_res,
                            prepass_depth_res, motion_res);
@@ -8768,6 +8821,9 @@ private:
                         effects_frame_->active_scene = nullptr;
                     });
                 pass.reads.push_back(copy_res);
+                if (!compute && std::ranges::find(pass.reads, screen_res) == pass.reads.end()) {
+                    pass.reads.push_back(screen_res);
+                }
             } else {
                 pass.reads.push_back(screen_res);
             }
@@ -8946,6 +9002,15 @@ private:
         const bool has_depth = mesh_pass.depth_test || mesh_pass.depth_write;
         if (has_depth && active_targets_.depth.view == nullptr) {
             return missing_effect_binding("mesh pass depth");
+        }
+        if (fx.active_mesh_uniforms != nullptr &&
+            pass_index < fx.active_mesh_uniforms->mesh_pass_plans.size() && shadow_plan_) {
+            const MeshPassPlan& pass_plan = fx.active_mesh_uniforms->mesh_pass_plans[pass_index];
+            for (const MeshPassDraw& entry : pass_plan.draws) {
+                if (entry.pipeline == nullptr) {
+                    return make_error(ErrorCode::PlatformFailure, "missing custom mesh pipeline");
+                }
+            }
         }
         WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         depth.view = active_targets_.depth.view;
@@ -9530,7 +9595,7 @@ private:
         }
     }
 
-    WGPURenderPipeline mesh_blend_id_pipeline_for(CullMode cull) {
+    Result<WGPURenderPipeline> mesh_blend_id_pipeline_for(CullMode cull) {
         for (const MeshPipeline& made : mesh_pipelines_) {
             if (made.cull == cull && made.pass == MeshPass::MeshBlend) {
                 return made.pipeline;
@@ -9567,6 +9632,10 @@ private:
         info.depthStencil = &depth;
         info.fragment = &fragment;
         WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+        if (pipeline == nullptr) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "creating the mesh blend ID pipeline failed");
+        }
         mesh_pipelines_.push_back({.format = kMeshBlendSlotFormat,
                                    .cull = cull,
                                    .clustered = false,
@@ -9575,7 +9644,7 @@ private:
         return pipeline;
     }
 
-    WGPURenderPipeline mesh_blend_pipeline(WGPUTextureFormat format) {
+    Result<WGPURenderPipeline> mesh_blend_pipeline(WGPUTextureFormat format) {
         for (const auto& [made_format, pipeline] : mesh_blend_pipelines_) {
             if (made_format == format) {
                 return pipeline;
@@ -9595,23 +9664,34 @@ private:
         info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
         info.primitive.cullMode = WGPUCullMode_None;
         info.fragment = &fragment;
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (GpuGraphProbe* probe = active_graph_probe();
+            probe != nullptr && probe->reject(GpuGraphProbe::Failure::MeshBlendPipeline)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected mesh blend pipeline");
+        }
+#endif
         WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+        if (pipeline == nullptr) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "creating the mesh blend pipeline failed");
+        }
         mesh_blend_pipelines_.emplace_back(format, pipeline);
         return pipeline;
     }
 
     template <typename DrawSlots>
-    void add_mesh_blend_passes(FrameBindings* fb, const Scene3D& scene,
-                               const std::array<std::uint32_t, 2>& at,
-                               detail::GraphResource world_res, detail::GraphResource depth_res,
-                               const DrawSlots& draw_slots) {
+    Result<void>
+    add_mesh_blend_passes(FrameBindings* fb, const Scene3D& scene,
+                          const std::array<std::uint32_t, 2>& at, detail::GraphResource world_res,
+                          detail::GraphResource depth_res, const DrawSlots& draw_slots) {
         using detail::GraphPassKind;
         using detail::GraphResource;
         const WGPUTextureFormat format = world_format(scene, frame_format_);
-        WGPURenderPipeline pipeline = mesh_blend_pipeline(format);
-        if (pipeline == nullptr) {
-            return;
+        auto made_pipeline = mesh_blend_pipeline(format);
+        if (!made_pipeline) {
+            return made_pipeline.error();
         }
+        WGPURenderPipeline pipeline = made_pipeline.value();
         const PostSize size{.width = scene_width_, .height = scene_height_};
         const GraphResource slots =
             fb->transient("mesh blend slots", color_shape(kMeshBlendSlotFormat, size, 4));
@@ -9671,6 +9751,7 @@ private:
                 wgpuRenderPassEncoderRelease(draw);
                 wgpuBindGroupRelease(group);
             });
+        return {};
     }
 
     WGPURenderPipeline subsurface_pipeline_for(CullMode cull) {
@@ -10302,9 +10383,13 @@ private:
                     meta.draw.has_game_vertex =
                         meta.draw.has_game_shader &&
                         game_shaders_.at(effective.material.shader).vertex != nullptr;
-                    meta.draw.pipeline =
+                    auto pipe =
                         mesh_pipeline_for(target_fmt, effective.material, clustered, mp.depth_test,
                                           mp.depth_write, mp.depth_compare, has_depth);
+                    if (!pipe) {
+                        return pipe.error();
+                    }
+                    meta.draw.pipeline = pipe.value();
                     meta.surface = surface_uniforms(effective);
                     meta.draw.surface_at = uniforms_.add(meta.surface);
                     if (meta.draw.has_game_shader) {
@@ -14347,6 +14432,7 @@ private:
     void start_frame(const Frame& frame, WGPUTextureView view, std::uint32_t width,
                      std::uint32_t height, bool drawn) {
         in_frame_ = true;
+        active_target_destroyed_ = false;
         frame_ = frame;
         graph_report_ = {};
         active_targets_ = {};
@@ -14403,6 +14489,19 @@ private:
         forget_exposure(target);
     }
 
+    void forget_target_histories(TextureId target) {
+        forget_exposure(target);
+        forget_ssr_history(target);
+        forget_compositor_history(target);
+        forget_taa_history(target);
+        forget_hzb_history(target);
+        forget_fsr2_frames(target);
+        forget_fog_frames(target);
+        forget_generation_frames(target);
+        forget_motion_blur_frames(target);
+        forget_sdfgi_frames(target);
+    }
+
     void finish_frame(bool success = true) {
         if (!success) {
             if (radiance_draws_) {
@@ -14415,6 +14514,9 @@ private:
                     found->second.moved = false;
                 }
             }
+        }
+        if (std::exchange(active_target_destroyed_, false)) {
+            forget_target_histories(frame_.target);
         }
         sdfgi_work_.reset();
         active_targets_ = {};
@@ -14446,6 +14548,17 @@ private:
         for (const ShaderId shader : std::exchange(retired_shaders_, {})) {
             release_shader(shader);
         }
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (GpuGraphProbe* probe = active_graph_probe(); probe != nullptr) {
+            probe->compositor_history_maps =
+                static_cast<std::uint32_t>(compositor_histories_.size());
+            probe->target_history_maps = static_cast<std::uint32_t>(
+                exposure_histories_.size() + ssr_histories_.size() + compositor_histories_.size() +
+                taa_histories_.size() + hzb_histories_.size() + fsr2_frames_.size() +
+                fog_frames_.size() + generation_frames_.size() + motion_blur_frames_.size() +
+                sdfgi_frames_.size());
+        }
+#endif
     }
 
     void release_pending() {
@@ -15213,6 +15326,7 @@ private:
     bool radiance_draws_ = false;
 
     bool in_frame_ = false;
+    bool active_target_destroyed_ = false;
     bool frame_drawn_ = false;
     Frame frame_;
     WGPUTexture frame_texture_ = nullptr;

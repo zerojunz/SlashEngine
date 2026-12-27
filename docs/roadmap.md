@@ -1126,9 +1126,10 @@ launch rows and the after-launch features above.
   maps reuse the camera's LOD even for camera-frustum-culled casters), and a frame
   graph over the devices' passes (done: one unified per-frame `FrameGraph` and one `TransientPool`
   cover mesh passes, depth (`depth_shape`), prepass, SSAO, SSR, subsurface scattering, mesh
-  blending, compositor effects across all seven points, TAA, FSR 2/FSR 3/external temporal
-  upscalers, forward post-processing, and Compatibility post-processing on `GpuDevice` and
-  `WebGpuDevice`, with `SoftwareDevice` compiling and reporting the same logical per-frame plan;
+  blending, compositor effects across all seven points, TAA, FSR 2/FSR 3, forward post-processing,
+  and Compatibility post-processing on `GpuDevice` and `WebGpuDevice` (plus external temporal
+  upscalers on `GpuDevice`, where registered adapters are supported), with `SoftwareDevice`
+  compiling and reporting the same logical per-frame plan;
   what each pass reads and writes is declared, passes nothing kept reads are left out, compatible
   non-overlapping transients including depth alias in the shared pool, persistent per-target
   histories and the FSR reconstruction buffer are imported so `reconstruct_clear` and

@@ -37,7 +37,8 @@ struct GpuGraphProbe {
         Effect,
         StageCopy,
         History,
-        MeshPipeline
+        MeshPipeline,
+        MeshBlendPipeline
     };
     Failure failure = Failure::None;
     bool reject(Failure point) noexcept {
@@ -53,6 +54,8 @@ struct GpuGraphProbe {
     void* scene_depth = nullptr;
     std::uint32_t depth_bindings = 0;
     std::uint32_t normal_bindings = 0;
+    std::uint32_t target_history_maps = 0;
+    std::uint32_t compositor_history_maps = 0;
     FrameGraphReport report;
 
 private:
