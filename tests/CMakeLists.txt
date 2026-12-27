@@ -31,10 +31,12 @@ if(EMSCRIPTEN)
         test_taa.cpp
         test_texture_graph_gpu.cpp
         test_upscaler.cpp
+        test_visibility_buffer.cpp
         test_volumetric_fog.cpp
         test_websocket_web.cpp)
     target_link_libraries(slash_web_tests PRIVATE slash::core slash::platform slash::render
         slash::texture_encoder slash::net doctest::doctest SDL3::SDL3-static)
+    set_property(SOURCE test_visibility_buffer.cpp APPEND PROPERTY COMPILE_DEFINITIONS SLASH_RENDER_TEST_HOOKS=1)
     target_compile_definitions(slash_web_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
         SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
     slash_target_warnings(slash_web_tests)
@@ -299,6 +301,7 @@ add_executable(slash_tests
     test_ui_scroll.cpp
     test_unity_build.cpp
     test_upscaler.cpp
+    test_visibility_buffer.cpp
     test_volumetric_fog.cpp
     test_voxel_gi.cpp
     test_world.cpp)
@@ -475,7 +478,8 @@ foreach(shader IN ITEMS sprite material mesh mesh_blend_id mesh_clustered mesh_n
         fsr2_accumulate fsr2_rcas fsr3_prepare fsr3_reconstruct fsr3_pyramid fsr3_reduce
         fsr3_shading_change fsr3_reactivity fsr3_lock fsr3_instability fsr3_accumulate
         frame_generation frame_generation_draw sdfgi sdfgi_voxelize sdfgi_gather skin cluster_cull hzb mesh_cull
-        mesh_instanced mesh_gl_instanced mesh_plain_gl_instanced mesh_motion_instanced compositor_copy)
+        mesh_instanced mesh_gl_instanced mesh_plain_gl_instanced mesh_motion_instanced compositor_copy
+        vis_write vis_resolve vis_resolve_motion vis_material vis_mesh_blend)
     add_test(NAME shaders_up_to_date_${shader}
         COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}/engine/render/shaders/${shader}.hlsl
             -DOUTPUT=${PROJECT_SOURCE_DIR}/engine/render/src/${shader}_shaders.hpp -DCHECK=ON

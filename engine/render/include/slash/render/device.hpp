@@ -335,6 +335,7 @@ struct Stats {
     std::uint64_t meshes_culled = 0;
     std::uint64_t clusters_drawn = 0;
     std::uint64_t clusters_culled = 0;
+    std::uint64_t visibility_draws = 0;
     std::uint32_t textures = 0;
     std::uint64_t texture_bytes = 0;
     std::uint32_t graph_passes = 0;

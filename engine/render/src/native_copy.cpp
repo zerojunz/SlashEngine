@@ -5,6 +5,8 @@
 #include <vulkan/vulkan_core.h>
 
 #if defined(_WIN32)
+#include <array>
+#include <cstdio>
 #include <d3d12.h>
 #endif
 
@@ -63,6 +65,20 @@ Result<void> copy_native_vulkan(const NativeDevice& device, void* commands,
          VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT);
     move(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
          VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    return {};
+}
+
+std::string d3d12_removal_reason([[maybe_unused]] const NativeDevice& device) {
+#if defined(_WIN32)
+    if (device.backend == Backend::D3D12 && device.device != nullptr) {
+        const HRESULT hr = static_cast<ID3D12Device*>(device.device)->GetDeviceRemovedReason();
+        if (FAILED(hr)) {
+            std::array<char, 11> code{};
+            std::snprintf(code.data(), code.size(), "0x%08X", static_cast<unsigned>(hr));
+            return std::string(" (D3D12 device removed, ") + code.data() + ")";
+        }
+    }
+#endif
     return {};
 }
 
