@@ -1673,8 +1673,7 @@ TEST_CASE("WebGPU retains active target histories until frame end without leakin
             REQUIRE(isolated->end_frame().ok());
             const auto adapted_read = isolated->read_texture(replacement);
             REQUIRE(adapted_read.ok());
-            CHECK(static_cast<int>(adapted_read.value().pixels[mid]) >
-                  static_cast<int>(fresh_read.value().pixels[mid]) + 20);
+            CHECK(std::abs(static_cast<int>(adapted_read.value().pixels[mid]) - 117) <= 2);
 
             isolated->destroy_texture(replacement);
             isolated->destroy_mesh(iso_mesh);
@@ -1826,6 +1825,15 @@ TEST_CASE("WebGPU rejects failed mesh blend pipelines without caching failures")
     const auto retried = gpu->read_texture(target);
     REQUIRE(retried.ok());
     CHECK(retried.value().pixels != blue.value().pixels);
+    const auto& passes = probe.report.passes;
+    auto next = passes.begin();
+    for (const std::string_view name : {"mesh blend slots", "mesh blend copy", "mesh blend"}) {
+        CAPTURE(name);
+        next = std::find_if(next, passes.end(),
+                            [name](const auto& pass) { return !pass.culled && pass.name == name; });
+        REQUIRE(next != passes.end());
+        ++next;
+    }
 
     gpu->destroy_texture(target);
     gpu->destroy_mesh(mesh);
