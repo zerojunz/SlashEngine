@@ -284,6 +284,23 @@ TEST_CASE("direct light alone path traces as the rasterizer lights it") {
     device->destroy_texture(target.value());
 }
 
+TEST_CASE("software path samples retire when a target is destroyed during drawing") {
+    auto device = render::create_software_device();
+    Room survivor(*device, 16);
+    const render::PathTrace3D paths{.samples = 2, .bounces = 1};
+    static_cast<void>(survivor.draw(paths));
+    REQUIRE(device->path_samples(survivor.target) == 2U);
+    Room active(*device, 16);
+    active.scene.path_trace = paths;
+    const auto retired = std::exchange(active.target, render::TextureId::None);
+    REQUIRE(device->begin_frame({.target = retired, .clear = {}, .scene = active.scene}).ok());
+    REQUIRE(device->draw_mesh(active.floor, moved(0, 0, 0), {}).ok());
+    device->destroy_texture(retired);
+    REQUIRE(device->end_frame().ok());
+    CHECK(device->path_samples(retired) == 0U);
+    CHECK(device->path_samples(survivor.target) == 2U);
+}
+
 TEST_CASE("a path-traced still adds up samples over frames, the same on any number of threads") {
     const auto alone = render::create_software_device();
     slash::jobs::Pool pool(3);

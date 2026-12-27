@@ -294,6 +294,34 @@ TEST_CASE("Frame generation refuses what it can't generate from") {
     CHECK_FALSE(detail::uses_frame_generation(scene, target.value()));
 }
 
+TEST_CASE("a successful window draw advances mesh history without a velocity attachment") {
+    struct Positions {
+        int previous = 1;
+        int current = 2;
+        bool moved = true;
+    };
+    constexpr render::MeshId kMesh{1};
+    constexpr render::MeshId kOther{2};
+    std::map<render::MeshId, Positions> meshes{{kMesh, {}}, {kOther, {}}};
+    std::array<detail::MeshDraw, 1> draws{};
+    draws[0].mesh = kMesh;
+    render::Frame frame;
+    auto& scene = frame.scene.emplace();
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.frame_generation = true;
+    CHECK_FALSE(detail::uses_motion_vectors(scene, frame.target));
+    const auto& mesh = meshes.at(kMesh);
+    detail::advance_mesh_history(frame, false, draws, meshes);
+    CHECK(mesh.moved);
+    detail::advance_mesh_history(frame, true, draws, meshes);
+    CHECK_FALSE(mesh.moved);
+    CHECK(meshes.at(kOther).moved);
+    scene.frame_generation = false;
+    scene.post.motion_blur = 0.5F;
+    CHECK(detail::uses_motion_vectors(scene, frame.target));
+    CHECK((mesh.moved ? mesh.previous : mesh.current) == mesh.current);
+}
+
 TEST_CASE("window draws select a motion attachment only for active temporal features") {
     render::Scene3D scene;
     scene.method = render::RenderMethod::ForwardPlus;

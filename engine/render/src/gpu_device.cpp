@@ -15099,13 +15099,8 @@ private:
                 radiance_.key.reset();
             }
             invalidate_failed_frame();
-        } else if (frame_.scene && uses_motion_vectors(*frame_.scene, frame_.target)) {
-            for (const MeshDraw& draw : mesh_draws_) {
-                if (const auto found = meshes_.find(draw.mesh); found != meshes_.end()) {
-                    found->second.moved = false;
-                }
-            }
         }
+        advance_mesh_history(frame_, success, mesh_draws_, meshes_);
         frame_commands_ = nullptr;
         frame_texture_ = nullptr;
         vertices_.clear();

@@ -1531,6 +1531,7 @@ public:
                 for (const auto& [id, texture] : self->retired_) {
                     (void)texture;
                     forget(self->hzb_histories_, id);
+                    forget(self->path_states_, id);
                 }
                 self->retired_.clear();
                 self->retired_shaders_.clear();
