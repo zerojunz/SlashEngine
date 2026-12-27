@@ -15630,6 +15630,11 @@ SdlVulkanXrHooks sdl_xr_hooks(const XrDeviceHooks& hooks) {
 }
 
 SDL_GPUDevice* create_sdl_device(const DeviceOptions& options) {
+#if defined(_WIN32) && defined(SLASH_RENDER_TEST_HOOKS)
+    if (SDL_GetHintBoolean("SLASH_D3D12_BREADCRUMBS", false)) {
+        detail::enable_d3d12_breadcrumbs();
+    }
+#endif
     if (options.debug) {
         SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_INFO);
         SDL_SetLogOutputFunction(

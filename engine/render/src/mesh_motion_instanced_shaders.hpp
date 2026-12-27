@@ -1951,7 +1951,7 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         float4 fogged = fog_process(world);
         color = lerp(color, fogged.rgb, fogged.a);
     }
-#if defined(VIS_BUFFER) || (defined(SLASH_DXBC) && defined(CLUSTERED))
+#if defined(VIS_BUFFER) || (defined(SLASH_DXBC) && defined(CLUSTERED) && defined(GAME_SHADER))
     return float4(color, alpha);
 #else
     [branch] if (tonemap.w == 2.0) {
@@ -2016,9 +2016,9 @@ struct Layers {
 
 void light_compute(float3 n, float3 l, float3 v, float3 light_color, float attenuation, float3 f0,
                    float roughness, float metallic, float specular_amount, Layers layers,
-                   float transmittance_z, inout float3 diffuse_light,
 )hlsl",
-R"hlsl(                   inout float3 specular_light) {
+R"hlsl(                   float transmittance_z, inout float3 diffuse_light,
+                   inout float3 specular_light) {
     float n_dot_l = min(dot(n, l), 1.0);
     float c_n_dot_l = max(n_dot_l, 0.0);
     float c_n_dot_v = max(dot(n, v), 1e-4);
@@ -2304,11 +2304,11 @@ float atlas_depth(bool positional, float2 uv, float texel) {
     float2 f = p - base;
     int last = (int)size - 1;
     int2 low = clamp((int2)base, int2(0, 0), int2(last, last));
-    int2 high = clamp((int2)base + int2(1, 1), int2(0, 0), int2(last, last));
+)hlsl",
+R"hlsl(    int2 high = clamp((int2)base + int2(1, 1), int2(0, 0), int2(last, last));
     float4 d;
     [branch] if (positional) {
-)hlsl",
-R"hlsl(        d = float4(positional_atlas.Load(int3(low.x, low.y, 0)).r,
+        d = float4(positional_atlas.Load(int3(low.x, low.y, 0)).r,
                    positional_atlas.Load(int3(high.x, low.y, 0)).r,
                    positional_atlas.Load(int3(low.x, high.y, 0)).r,
                    positional_atlas.Load(int3(high.x, high.y, 0)).r);
@@ -2613,9 +2613,9 @@ void surface_steps(float3 world, float3 geometry, out float3 dx, out float3 dy) 
     float dw1 = dot(clip_rows[2].xyz, t1);
     float dw2 = dot(clip_rows[2].xyz, t2);
     float2 s1 = float2((dot(clip_rows[0].xyz, t1) * w - x * dw1) / (w * w) * (0.5 * screen.x),
-                       -((dot(clip_rows[1].xyz, t1) * w - y * dw1) / (w * w)) * (0.5 * screen.y));
 )hlsl",
-R"hlsl(    float2 s2 = float2((dot(clip_rows[0].xyz, t2) * w - x * dw2) / (w * w) * (0.5 * screen.x),
+R"hlsl(                       -((dot(clip_rows[1].xyz, t1) * w - y * dw1) / (w * w)) * (0.5 * screen.y));
+    float2 s2 = float2((dot(clip_rows[0].xyz, t2) * w - x * dw2) / (w * w) * (0.5 * screen.x),
                        -((dot(clip_rows[1].xyz, t2) * w - y * dw2) / (w * w)) * (0.5 * screen.y));
     float det = s1.x * s2.y - s2.x * s1.y;
     if (!(abs(det) > 1.0e-20)) {
@@ -2883,10 +2883,10 @@ void voxel_gi_compute(uint index, float3 world, float3 normal, float3 reflection
     float3 ref_vec = normalize(float3(dot(gi.rows[0].xyz, reflection),
                                       dot(gi.rows[1].xyz, reflection),
                                       dot(gi.rows[2].xyz, reflection)));
-    float3 n = normalize(float3(dot(gi.rows[0].xyz, normal), dot(gi.rows[1].xyz, normal),
-                                dot(gi.rows[2].xyz, normal)));
 )hlsl",
-R"hlsl(    position += n * gi.params.z;
+R"hlsl(    float3 n = normalize(float3(dot(gi.rows[0].xyz, normal), dot(gi.rows[1].xyz, normal),
+                                dot(gi.rows[2].xyz, normal)));
+    position += n * gi.params.z;
     float3 bounds = gi.size.xyz;
     if (any(position < 0.0) || any(position > bounds)) {
         return;
@@ -3151,12 +3151,12 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         float4 sdfgi_ambient = screen_texture.Load(int4((int2)input.position.xy, 5, 0));
         float4 sdfgi_reflection = screen_texture.Load(int4((int2)input.position.xy, 6, 0));
         ambient_light = lerp(ambient_light, sdfgi_ambient.rgb, sdfgi_ambient.a);
-        reflected = lerp(reflected, sdfgi_reflection.rgb, sdfgi_reflection.a);
+)hlsl",
+R"hlsl(        reflected = lerp(reflected, sdfgi_reflection.rgb, sdfgi_reflection.a);
     }
     if (scene_voxel_gi.x != 0.0 && voxel_gi.x > 0.0 && !lightmapped && !captured) {
         float4 gi_ambient;
-)hlsl",
-R"hlsl(        float4 gi_reflection;
+        float4 gi_reflection;
         trace_voxel_gis(input.world, normal, view, roughness, gi_ambient, gi_reflection);
         ambient_light = lerp(ambient_light, gi_ambient.rgb, gi_ambient.a);
         reflected = lerp(reflected, gi_reflection.rgb, gi_reflection.a);
@@ -3422,11 +3422,11 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         uint terrain_flags = options.w;
         float4 normal_roughness[4] = {normal_0, normal_1, normal_2, normal_3};
         float4 albedo_bump[4] = {emission_texel, mapped_texel, ground_2, ground_3};
-        float4 bumps = float4(albedo_bump[0].a, albedo_bump[1].a, albedo_bump[2].a,
+)hlsl",
+R"hlsl(        float4 bumps = float4(albedo_bump[0].a, albedo_bump[1].a, albedo_bump[2].a,
                               albedo_bump[3].a);
         float4 weights = (terrain_flags & kTerrainDepthBlending) != 0u
-)hlsl",
-R"hlsl(                             ? depth_blended_weights(metallic_texel, bumps)
+                             ? depth_blended_weights(metallic_texel, bumps)
                              : metallic_texel;
         float sum = max(weights.x + weights.y + weights.z + weights.w, 1.0e-6);
         float3 blended = (float3)0.0;

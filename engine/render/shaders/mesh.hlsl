@@ -728,7 +728,7 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         float4 fogged = fog_process(world);
         color = lerp(color, fogged.rgb, fogged.a);
     }
-#if defined(VIS_BUFFER) || (defined(SLASH_DXBC) && defined(CLUSTERED))
+#if defined(VIS_BUFFER) || (defined(SLASH_DXBC) && defined(CLUSTERED) && defined(GAME_SHADER))
     return float4(color, alpha);
 #else
     [branch] if (tonemap.w == 2.0) {

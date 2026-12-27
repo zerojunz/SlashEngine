@@ -2976,6 +2976,8 @@ void fragment() {
         custom_mat.shader = shader.value();
         custom_mat.cull = render::CullMode::Disabled;
         const auto draw_displaced = [&](const render::Scene3D& frame_scene) {
+            CAPTURE(frame_scene.lights.size());
+            CAPTURE(frame_scene.hzb_origin_revision);
             REQUIRE(
                 device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = frame_scene})
                     .ok());

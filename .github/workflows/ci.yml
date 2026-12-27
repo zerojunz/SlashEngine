@@ -123,9 +123,11 @@ jobs:
         shell: pwsh
         env:
           SDL_GPU_DRIVER: direct3d12
+          SDL_LOGGING: "gpu=info"
+          SLASH_D3D12_BREADCRUMBS: "1"
           SLASH_EXPECT_GPU: "1"
         run: |
-          build/ci/tests/slash_tests.exe '--source-file=*test_cluster_cull.cpp' '--no-intro=true'
+          build/ci/tests/slash_tests.exe '--source-file=*test_cluster_cull.cpp' '--no-intro=true' '--duration=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--source-file=*test_gpu_skinning.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -135,7 +137,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--test-case=GpuDevice visibility buffer matches SoftwareDevice across Forward+ features,visibility shading reads later*' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:SDL_LOGGING = "gpu=info"
           build/ci/tests/slash_tests.exe "--test-case=every shader compiles with Windows' HLSL compiler,Ordinary HZB bypasses Alpha*" '--no-intro=true' '--duration=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

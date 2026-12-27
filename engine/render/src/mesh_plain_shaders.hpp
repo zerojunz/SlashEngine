@@ -1990,7 +1990,7 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         float4 fogged = fog_process(world);
         color = lerp(color, fogged.rgb, fogged.a);
     }
-#if defined(VIS_BUFFER) || (defined(SLASH_DXBC) && defined(CLUSTERED))
+#if defined(VIS_BUFFER) || (defined(SLASH_DXBC) && defined(CLUSTERED) && defined(GAME_SHADER))
     return float4(color, alpha);
 #else
     [branch] if (tonemap.w == 2.0) {
@@ -2056,9 +2056,9 @@ struct Layers {
 void light_compute(float3 n, float3 l, float3 v, float3 light_color, float attenuation, float3 f0,
                    float roughness, float metallic, float specular_amount, Layers layers,
                    float transmittance_z, inout float3 diffuse_light,
-                   inout float3 specular_light) {
 )hlsl",
-R"hlsl(    float n_dot_l = min(dot(n, l), 1.0);
+R"hlsl(                   inout float3 specular_light) {
+    float n_dot_l = min(dot(n, l), 1.0);
     float c_n_dot_l = max(n_dot_l, 0.0);
     float c_n_dot_v = max(dot(n, v), 1e-4);
     [branch] if (layers.transmittance) {
