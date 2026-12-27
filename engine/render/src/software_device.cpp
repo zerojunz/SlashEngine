@@ -1297,7 +1297,7 @@ public:
                 return checked.error();
             }
             if (auto checked = detail::check_post(
-                    frame.scene->post, [&](TextureId id) { return usable(id); },
+                    frame.scene->post, frame.target, [&](TextureId id) { return usable(id); },
                     [&](TextureId id) {
                         const TextureDesc& desc = textures_.at(id).desc;
                         return std::pair{desc.width, desc.height};

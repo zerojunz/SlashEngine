@@ -3484,7 +3484,7 @@ public:
                 return checked.error();
             }
             if (auto checked = check_post(
-                    frame.scene->post, [&](TextureId id) { return usable(id); },
+                    frame.scene->post, frame.target, [&](TextureId id) { return usable(id); },
                     [&](TextureId id) {
                         const TextureDesc& desc = textures_.at(id).desc;
                         return std::pair{desc.width, desc.height};
@@ -14071,7 +14071,7 @@ private:
         SDL_GPUTexture* lut = white_;
         TextureDesc lut_desc{};
         if (post.adjustments && post.color_correction != TextureId::None) {
-            const Texture& found = textures_.at(post.color_correction);
+            const Texture& found = frame_lut_;
             lut = found.gpu;
             lut_desc = found.desc;
         }
@@ -14433,7 +14433,7 @@ private:
         SDL_GPUTexture* lut = white_;
         TextureDesc lut_desc{};
         if (post.adjustments && post.color_correction != TextureId::None) {
-            const Texture& found = textures_.at(post.color_correction);
+            const Texture& found = frame_lut_;
             lut = found.gpu;
             lut_desc = found.desc;
         }
@@ -15068,6 +15068,11 @@ private:
         transient_pool_.next_frame(
             [this](SDL_GPUTexture* texture) { pending_release_.push_back(texture); });
         frame_ = frame;
+        frame_lut_ = {};
+        if (frame.scene && !frame.scene->capture && frame.scene->post.adjustments &&
+            frame.scene->post.color_correction != TextureId::None) {
+            frame_lut_ = textures_.at(frame.scene->post.color_correction);
+        }
         frame_commands_ = commands;
         frame_texture_ = target;
         frame_width_ = width;
@@ -15669,6 +15674,7 @@ private:
     bool in_frame_ = false;
     bool active_target_destroyed_ = false;
     Frame frame_;
+    Texture frame_lut_{};
     SDL_GPUCommandBuffer* frame_commands_ = nullptr;
     SDL_GPUTexture* frame_texture_ = nullptr;
     SDL_GPUTextureFormat frame_format_ = kTextureFormat;

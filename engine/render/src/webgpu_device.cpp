@@ -3103,7 +3103,7 @@ public:
                 return checked.error();
             }
             if (auto checked = check_post(
-                    frame.scene->post, [&](TextureId id) { return usable(id); },
+                    frame.scene->post, frame.target, [&](TextureId id) { return usable(id); },
                     [&](TextureId id) {
                         const TextureDesc& desc = textures_.at(id).desc;
                         return std::pair{desc.width, desc.height};
@@ -14071,7 +14071,7 @@ private:
         WGPUTextureView lut = white_.view;
         TextureDesc lut_desc{};
         if (post.adjustments && post.color_correction != TextureId::None) {
-            const Texture& found = textures_.at(post.color_correction);
+            const Texture& found = frame_lut_;
             lut = found.gpu.view;
             lut_desc = found.desc;
         }
@@ -14265,7 +14265,7 @@ private:
         WGPUTextureView lut = white_.view;
         TextureDesc lut_desc{};
         if (post.adjustments && post.color_correction != TextureId::None) {
-            const Texture& found = textures_.at(post.color_correction);
+            const Texture& found = frame_lut_;
             lut = found.gpu.view;
             lut_desc = found.desc;
         }
@@ -14434,6 +14434,11 @@ private:
         in_frame_ = true;
         active_target_destroyed_ = false;
         frame_ = frame;
+        frame_lut_ = {};
+        if (frame.scene && !frame.scene->capture && frame.scene->post.adjustments &&
+            frame.scene->post.color_correction != TextureId::None) {
+            frame_lut_ = textures_.at(frame.scene->post.color_correction);
+        }
         graph_report_ = {};
         active_targets_ = {};
         effects_frame_.reset();
@@ -15324,6 +15329,7 @@ private:
     bool active_target_destroyed_ = false;
     bool frame_drawn_ = false;
     Frame frame_;
+    Texture frame_lut_{};
     WGPUTexture frame_texture_ = nullptr;
     WGPUTextureView frame_view_ = nullptr;
     WGPUTextureFormat frame_format_ = kTextureFormat;

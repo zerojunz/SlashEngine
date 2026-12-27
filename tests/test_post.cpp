@@ -310,3 +310,43 @@ TEST_CASE("the GPU device glows as a frame graph whose textures the pool keeps")
     static_cast<void>(draw_post(*gpu, {.adjustments = true}, white));
     CHECK(gpu->stats().graph_passes == 2);
 }
+
+TEST_CASE("color correction retains the selected texture until the frame finishes") {
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const auto target =
+            device->create_texture({.width = 64, .height = 8, .render_target = true});
+        REQUIRE(target.ok());
+        for (const auto method :
+             {render::RenderMethod::Compatibility, render::RenderMethod::ForwardPlus}) {
+            auto scene = facing({.adjustments = true, .color_correction = target.value()});
+            scene.method = method;
+            const auto rejected =
+                device->begin_frame({.target = target.value(), .clear = {}, .scene = scene});
+            REQUIRE_FALSE(rejected.ok());
+            CHECK(rejected.error().message.find("render target") != std::string::npos);
+
+            const auto lut =
+                device->create_texture({.width = 2, .height = 1, .filter = render::Filter::Linear},
+                                       std::vector<std::uint8_t>{0, 255, 0, 255, 0, 255, 0, 255});
+            REQUIRE(lut.ok());
+            scene.post.color_correction = lut.value();
+            REQUIRE(device
+                        ->begin_frame({.target = target.value(),
+                                       .clear = {1.0F, 0.0F, 0.0F, 1.0F},
+                                       .scene = scene})
+                        .ok());
+            device->destroy_texture(lut.value());
+            REQUIRE(device->end_frame().ok());
+            const auto image = device->read_texture(target.value());
+            REQUIRE(image.ok());
+            const auto corrected = pixel(image.value(), 32, 4);
+            CHECK(corrected[0] == 0);
+            CHECK(corrected[1] >= 253);
+            CHECK(corrected[2] == 0);
+            CHECK_FALSE(
+                device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        }
+        device->destroy_texture(target.value());
+    }
+}
