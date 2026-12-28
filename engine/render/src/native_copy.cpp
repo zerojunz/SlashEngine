@@ -5,9 +5,12 @@
 #include <vulkan/vulkan_core.h>
 
 #if defined(_WIN32)
+#include <SDL3/SDL_loadso.h>
+
 #include <array>
 #include <cstdio>
 #include <d3d12.h>
+#include <memory>
 #endif
 
 namespace slash::render::detail {
@@ -68,6 +71,78 @@ Result<void> copy_native_vulkan(const NativeDevice& device, void* commands,
     return {};
 }
 
+#if defined(_WIN32) && defined(SLASH_RENDER_TEST_HOOKS)
+void enable_d3d12_breadcrumbs() {
+#ifdef __ID3D12DeviceRemovedExtendedDataSettings_INTERFACE_DEFINED__
+    static const std::unique_ptr<SDL_SharedObject, decltype(&SDL_UnloadObject)> library(
+        SDL_LoadObject("d3d12.dll"), SDL_UnloadObject);
+    if (!library) {
+        return;
+    }
+    const auto get_debug = reinterpret_cast<decltype(&D3D12GetDebugInterface)>(
+        SDL_LoadFunction(library.get(), "D3D12GetDebugInterface"));
+    if (get_debug == nullptr) {
+        return;
+    }
+    ID3D12DeviceRemovedExtendedDataSettings* settings = nullptr;
+    if (SUCCEEDED(get_debug(IID_PPV_ARGS(&settings)))) {
+        settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+        settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+        settings->Release();
+    }
+#endif
+}
+#endif
+
+#if defined(_WIN32) && defined(__ID3D12DeviceRemovedExtendedData_INTERFACE_DEFINED__)
+namespace {
+
+constexpr std::uint32_t kBreadcrumbCapacity = 65536U;
+
+constexpr bool retains_next_operation(std::uint32_t total, std::uint32_t completed) {
+    return completed < total && total - completed <= kBreadcrumbCapacity;
+}
+
+static_assert(retains_next_operation(65536U, 0U));
+static_assert(!retains_next_operation(65538U, 1U));
+static_assert(retains_next_operation(65538U, 2U));
+static_assert(!retains_next_operation(1U, 1U));
+
+std::string d3d12_breadcrumbs(ID3D12Device* device) {
+    ID3D12DeviceRemovedExtendedData* data = nullptr;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&data)))) {
+        return {};
+    }
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT output{};
+    std::string result;
+    if (SUCCEEDED(data->GetAutoBreadcrumbsOutput(&output))) {
+        for (const auto* node = output.pHeadAutoBreadcrumbNode; node != nullptr;
+             node = node->pNext) {
+            if (node->pLastBreadcrumbValue == nullptr) {
+                continue;
+            }
+            const auto completed = *node->pLastBreadcrumbValue;
+            if (completed >= node->BreadcrumbCount) {
+                continue;
+            }
+            result += " (DRED completed " + std::to_string(completed) + "/" +
+                      std::to_string(node->BreadcrumbCount);
+            if (!retains_next_operation(node->BreadcrumbCount, completed)) {
+                result += ", next operation overwritten";
+            } else if (node->pCommandHistory != nullptr) {
+                const auto op = node->pCommandHistory[completed % kBreadcrumbCapacity];
+                result += ", next operation " + std::to_string(static_cast<unsigned>(op));
+            }
+            result += ")";
+        }
+    }
+    data->Release();
+    return result;
+}
+
+}
+#endif
+
 std::string d3d12_removal_reason([[maybe_unused]] const NativeDevice& device) {
 #if defined(_WIN32)
     if (device.backend == Backend::D3D12 && device.device != nullptr) {
@@ -75,7 +150,11 @@ std::string d3d12_removal_reason([[maybe_unused]] const NativeDevice& device) {
         if (FAILED(hr)) {
             std::array<char, 11> code{};
             std::snprintf(code.data(), code.size(), "0x%08X", static_cast<unsigned>(hr));
-            return std::string(" (D3D12 device removed, ") + code.data() + ")";
+            std::string reason = std::string(" (D3D12 device removed, ") + code.data() + ")";
+#ifdef __ID3D12DeviceRemovedExtendedData_INTERFACE_DEFINED__
+            reason += d3d12_breadcrumbs(static_cast<ID3D12Device*>(device.device));
+#endif
+            return reason;
         }
     }
 #endif

@@ -34,6 +34,9 @@ struct MeshPassClusterProtection {
 [[nodiscard]] MeshPassClusterProtection
 mesh_pass_cluster_protection(const Scene3D& scene, std::uint32_t layers, Transparency transparency);
 
+[[nodiscard]] bool draw_in_mesh_pass(const Scene3D& scene, std::uint32_t layers,
+                                     Transparency transparency);
+
 [[nodiscard]] inline bool mesh_pass_needs_override_instance(const Material3D& source,
                                                             const Material3D& effective,
                                                             bool uses_instance_buffer) noexcept {

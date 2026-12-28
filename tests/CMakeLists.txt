@@ -40,6 +40,7 @@ if(EMSCRIPTEN)
     set_property(SOURCE test_visibility_buffer.cpp APPEND PROPERTY COMPILE_DEFINITIONS SLASH_RENDER_TEST_HOOKS=1)
     target_compile_definitions(slash_web_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
         SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_property(SOURCE test_mesh_cull.cpp APPEND PROPERTY COMPILE_DEFINITIONS SLASH_RENDER_TEST_HOOKS=1)
     slash_target_warnings(slash_web_tests)
     target_link_options(slash_web_tests PRIVATE
         "SHELL:-s MODULARIZE=1"
@@ -528,7 +529,7 @@ if(SLASH_GAMEPLAY_HOSTS)
         SLASH_TEST_CXX_COMPILER="${CMAKE_CXX_COMPILER}")
 endif()
 
-set(unit_shards "a b c d e f g" "h i j k l m n o" "p q r" "sa sb sc sd se sf sg sh"
+set(unit_shards "a b c" "d e f g" "h i j k l m n o" "p q r" "sa sb sc sd se sf sg sh"
     "si sj sk sl sm sn so" "spa" "spl spr sq sr")
 set(unit_args "")
 set(unit_others "")

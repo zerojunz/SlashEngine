@@ -185,6 +185,20 @@ MeshPassClusterProtection mesh_pass_cluster_protection(const Scene3D& scene, std
     return out;
 }
 
+bool draw_in_mesh_pass(const Scene3D& scene, std::uint32_t layers, Transparency transparency) {
+    if (!uses_effects(scene)) {
+        return false;
+    }
+    const bool source_blended = transparency == Transparency::Alpha;
+    return std::ranges::any_of(scene.mesh_passes, [&](const MeshPass3D& mp) {
+        if ((layers & mp.layer_mask) == 0) {
+            return false;
+        }
+        return (mp.queue != MeshPassQueue::Opaque || !source_blended) &&
+               (mp.queue != MeshPassQueue::Transparent || source_blended);
+    });
+}
+
 std::array<std::uint32_t, 2> compositor_texture_size(const CompositorTextureDesc& desc,
                                                      std::uint32_t scene_width,
                                                      std::uint32_t scene_height,
