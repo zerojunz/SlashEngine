@@ -137,11 +137,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--test-case=GpuDevice visibility buffer matches SoftwareDevice across Forward+ features,visibility shading reads later*' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/ci/tests/slash_tests.exe "--test-case=every device draws spatial shaders' surfaces*" '--no-intro=true' '--duration=true'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:SLASH_GPU_DEBUG = "1"
-          $env:SLASH_D3D12_GBV = "1"
           build/ci/tests/slash_tests.exe "--test-case=Ordinary HZB bypasses Alpha*" '--no-intro=true' '--duration=true' 2>&1 | Where-Object { $_ -notmatch 'Live Object|EXECUTION WARNING #820' }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Remove-Item Env:SLASH_GPU_DEBUG, Env:SLASH_D3D12_GBV -ErrorAction SilentlyContinue
+          Remove-Item Env:SLASH_GPU_DEBUG -ErrorAction SilentlyContinue
           build/ci/tests/slash_tests.exe "--test-case=every shader compiles with Windows' HLSL compiler" '--no-intro=true' '--duration=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

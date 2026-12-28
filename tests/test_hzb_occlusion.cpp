@@ -2967,6 +2967,10 @@ void fragment() {
         if (is_sw) {
             CHECK(device->stats().meshes_culled - before == 0U);
         }
+        {
+            INFO("after frame 2 bypass");
+            (void)read_target(*device, target);
+        }
 
 #ifndef __EMSCRIPTEN__
         saw_d3d12 |= device->backend() == render::Backend::D3D12;
@@ -2975,6 +2979,17 @@ void fragment() {
         render::Material3D custom_mat;
         custom_mat.shader = shader.value();
         custom_mat.cull = render::CullMode::Disabled;
+        {
+            INFO("displaced frame solo_custom");
+            REQUIRE(device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene})
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(back.value(), back_hidden, custom_mat, 1U,
+                                    render::ShadowCasting::Off, back_hidden)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            (void)read_target(*device, target);
+        }
         const auto draw_displaced = [&](const char* phase, const render::Scene3D& frame_scene) {
             INFO("displaced frame ", std::string_view(phase));
             CAPTURE(frame_scene.lights.size());
