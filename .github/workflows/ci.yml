@@ -76,7 +76,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_SDL_DEPS \
-            mesa-vulkan-drivers libgl1 libgles2 libegl-mesa0 libgl1-mesa-dri at-spi2-core
+            mesa-vulkan-drivers xvfb xauth libgl1 libgles2 libegl-mesa0 libgl1-mesa-dri at-spi2-core
           echo "SLASH_EXPECT_GPU=1" >> "$GITHUB_ENV"
 
       - name: Install tools (Windows)
@@ -118,14 +118,25 @@ jobs:
       - name: Build
         run: cmake --build --preset ci
 
+      - name: Verify small-triangle compute on Vulkan (Linux)
+        if: runner.os == 'Linux'
+        env:
+          SDL_GPU_DRIVER: vulkan
+          SDL_VIDEODRIVER: x11
+          SLASH_EXPECT_GPU: "1"
+          SLASH_EXPECT_SMALL_TRIANGLES: "1"
+        run: xvfb-run -a build/ci/tests/slash_tests '--test-case=small GPU triangles*' --no-intro=true
+
       - name: Verify Direct3D 12 skinning, 3D particles, and GPU culling (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           SDL_GPU_DRIVER: direct3d12
+          SDL_LOGGING: "gpu=info"
+          SLASH_D3D12_BREADCRUMBS: "1"
           SLASH_EXPECT_GPU: "1"
         run: |
-          build/ci/tests/slash_tests.exe '--source-file=*test_cluster_cull.cpp' '--no-intro=true'
+          build/ci/tests/slash_tests.exe '--source-file=*test_cluster_cull.cpp' '--no-intro=true' '--duration=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--source-file=*test_gpu_skinning.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -133,7 +144,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--source-file=*test_mesh_cull.cpp' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          build/ci/tests/slash_tests.exe "--test-case=every shader compiles with Windows' HLSL compiler" '--no-intro=true'
+          build/ci/tests/slash_tests.exe '--test-case=GpuDevice visibility buffer matches SoftwareDevice across Forward+ features,visibility shading reads later*' '--no-intro=true'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/ci/tests/slash_tests.exe "--test-case=every shader compiles with Windows' HLSL compiler,Ordinary HZB bypasses Alpha*" '--no-intro=true' '--duration=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test
@@ -141,10 +154,15 @@ jobs:
           SLASH_SKIP_GL_TESTS: ${{ runner.os == 'macOS' && '1' || '' }}
         run: ctest --preset ci --parallel ${{ matrix.jobs }}
 
-      - name: Show the slowest unit test cases
+      - name: Show slow tests and failed assertions
         if: always()
         shell: bash
-        run: cat build/ci/tests/unit_*-times.txt 2>/dev/null | sort -rn | head -n 40 || true
+        run: |
+          cat build/ci/tests/unit_*-times.txt 2>/dev/null | sort -rn | head -n 40 || true
+          log=build/ci/Testing/Temporary/LastTest.log
+          if [[ -s build/ci/Testing/Temporary/LastTestsFailed.log && -f "$log" ]]; then
+            grep -a -E -B 5 -A 10 '(: (FATAL )?ERROR:|[[:digit:]]+ - .*\(Failed\)|exited with [1-9]|[Dd]evice (lost|removed))' "$log" | cut -c 1-240 | tail -n 70 || true
+          fi
 
       - name: Upload the engine reference
         if: runner.os == 'Linux' && github.event_name == 'push'

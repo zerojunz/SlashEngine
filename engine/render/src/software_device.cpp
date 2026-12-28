@@ -21,11 +21,13 @@
 #include "restir.hpp"
 #include "sdfgi.hpp"
 #include "sky_shading.hpp"
+#include "small_triangles.hpp"
 #include "splats.hpp"
 #include "ssao.hpp"
 #include "ssr.hpp"
 #include "subsurface.hpp"
 #include "taa.hpp"
+#include "visibility.hpp"
 #include "volumetric_fog.hpp"
 #include "yuv.hpp"
 
@@ -63,6 +65,7 @@ using detail::check_texture_region;
 using detail::check_vertices;
 
 constexpr std::int64_t kSubpixel = 256;
+constexpr std::size_t kSmallTriangleMaxSoftwarePixels = std::size_t{64U} * 1024U * 1024U;
 
 using Float4 = std::array<float, 4>;
 
@@ -138,6 +141,8 @@ struct SoftwareClusterJob {
     MeshId vis_mesh_id = MeshId::None;
     MeshId vis2_mesh_id = MeshId::None;
     bool has_vis_draw = false;
+    bool vis_eligible = false;
+    std::uint32_t vis_job_id = 0;
     detail::ClusterCullUniforms uniforms{};
     std::vector<std::uint32_t> scratch;
     std::vector<std::uint32_t> out_indices;
@@ -153,6 +158,19 @@ struct DepthTie {
     std::uint64_t ordinal = 0;
     std::uint32_t primitive = 0;
 };
+
+bool tie_group_before(const DepthTie& a, const DepthTie& b) noexcept {
+    if (a.layer != b.layer) {
+        return a.layer < b.layer;
+    }
+    if (a.mesh != b.mesh) {
+        return a.mesh < b.mesh;
+    }
+    if (a.depth != b.depth) {
+        return a.depth < b.depth;
+    }
+    return a.ordinal < b.ordinal;
+}
 
 bool depth_tie_before(const DepthTie& a, const DepthTie& b) noexcept {
     if (!b.valid) {
@@ -3499,8 +3517,20 @@ private:
         }
     };
 
+    struct PreparedVisJob {
+        std::uint32_t job_id = 0;
+        std::size_t job_index = 0;
+        const SoftwareMesh* mesh = nullptr;
+        MeshShader shader;
+        std::vector<detail::MeshCorner> corners;
+    };
+
     struct FrameExec {
         std::vector<detail::GraphResource> mesh_inputs;
+        detail::GraphResource mesh_draws_res = std::numeric_limits<detail::GraphResource>::max();
+        detail::GraphResource cluster_args_res = std::numeric_limits<detail::GraphResource>::max();
+        detail::GraphResource hzb_current_res = std::numeric_limits<detail::GraphResource>::max();
+        detail::GraphResource hzb_previous_res = std::numeric_limits<detail::GraphResource>::max();
         detail::GraphResource lighting = std::numeric_limits<detail::GraphResource>::max();
 
         [[nodiscard]] std::vector<detail::GraphResource> mesh_reads(bool with_lighting) const {
@@ -3541,6 +3571,14 @@ private:
         std::vector<float> positional;
         std::vector<detail::MeshProbeUniforms> probes;
         std::vector<std::size_t> order;
+        std::vector<std::size_t> hzb_pass2_ordinary;
+        std::vector<std::uint8_t> hzb_occluded_ordinary;
+        std::vector<std::size_t> pass2_draws;
+        std::vector<std::size_t> vis_jobs;
+        std::unordered_map<MeshId, std::size_t> vis_mesh_to_job;
+        std::vector<std::array<std::uint32_t, 2>> vis_buffer;
+        std::vector<PreparedVisJob> prepared_vis_jobs;
+        std::vector<std::uint8_t> small_tri_counted_jobs;
         std::vector<ClipVertex> corners;
         std::vector<DepthTie> color_ties;
         std::vector<DepthTie> prepass_ties;
@@ -3656,6 +3694,9 @@ private:
         bool any_pass2_pending = false;
         bool pass2_done = false;
         bool pass2_merged = false;
+        bool any_vis_jobs = false;
+        bool vis_buffer_resolved = false;
+        bool vis_stats_counted = false;
         bool rays_built = false;
         bool sss_scattered = false;
         bool blur_was_primed = false;
@@ -4038,6 +4079,9 @@ private:
         for (const std::size_t i : detail::mesh_draw_order(
                  std::span<const detail::MeshDraw>(mesh_draws_), scene,
                  [&](std::size_t at) { return find_mesh(mesh_draws_[at].mesh).bounds; })) {
+            if (i < exec.hzb_occluded_ordinary.size() && exec.hzb_occluded_ordinary[i] != 0U) {
+                continue;
+            }
             const detail::MeshDraw& draw = mesh_draws_[i];
             const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
             if (draw.material.shader != ShaderId::None ||
@@ -4175,13 +4219,14 @@ private:
                         ? cluster_slice_tri_ranks(cut_counts, vis_counts, vis_offsets,
                                                   culled.vis_args[0], capacity)
                         : std::vector<std::uint32_t>{};
-                expanded_draws.emplace_back(
-                    job.ordinal,
-                    make_cluster_draw(
-                        data, culled.out_indices, vis_base, culled.vis_args[0], job,
-                        (any_culled && job.shadows == ShadowCasting::On) ? ShadowCasting::Off
-                                                                         : job.shadows,
-                        vis_id, static_cast<std::uint32_t>(vis_id), std::move(ranks)));
+                const detail::MeshDraw vis_draw = make_cluster_draw(
+                    data, culled.out_indices, vis_base, culled.vis_args[0], job,
+                    (any_culled && job.shadows == ShadowCasting::On) ? ShadowCasting::Off
+                                                                     : job.shadows,
+                    vis_id, static_cast<std::uint32_t>(vis_id), std::move(ranks));
+                job.vis_eligible =
+                    clustered && detail::is_visibility_eligible(scene, vis_draw, true);
+                expanded_draws.emplace_back(job.ordinal, vis_draw);
             }
             if (any_culled && job.shadows == ShadowCasting::On && culled.cut_args[0] > 0U) {
                 const auto cut_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
@@ -4197,9 +4242,42 @@ private:
                 job.vis2_base = vis2_base;
                 job.clusters_pending = culled.clusters_pending;
                 exec.any_pass2_pending = true;
+                if (!job.has_vis_draw) {
+                    const detail::MeshDraw pending_draw{.mesh = job.vis2_mesh_id,
+                                                        .transform = job.transform,
+                                                        .material = job.material,
+                                                        .layers = job.layers,
+                                                        .shadows = job.shadows,
+                                                        .previous = job.previous,
+                                                        .lod = 0};
+                    job.vis_eligible =
+                        clustered && detail::is_visibility_eligible(scene, pending_draw, true);
+                }
             }
         }
         merge_expanded_draws(expanded_draws);
+        exec.vis_jobs.clear();
+        exec.vis_mesh_to_job.clear();
+        for (std::size_t j = 0; j < cluster_jobs_.size(); ++j) {
+            SoftwareClusterJob& job = cluster_jobs_[j];
+            if (!job.vis_eligible || (!job.has_vis_draw && job.clusters_pending == 0U)) {
+                continue;
+            }
+            job.vis_job_id = static_cast<std::uint32_t>(exec.vis_jobs.size() + 1U);
+            exec.vis_jobs.push_back(j);
+            if (job.has_vis_draw) {
+                exec.vis_mesh_to_job[job.vis_mesh_id] = j;
+            }
+            if (job.clusters_pending > 0U) {
+                exec.vis_mesh_to_job[job.vis2_mesh_id] = j;
+            }
+        }
+        exec.any_vis_jobs = !exec.vis_jobs.empty();
+        exec.vis_buffer.clear();
+        exec.vis_buffer_resolved = false;
+        exec.vis_stats_counted = false;
+        exec.small_tri_counted_jobs.clear();
+        exec.prepared_vis_jobs.clear();
 
         exec.shadow_plan = detail::plan_shadows(scene, kMaxTextureSize);
         const detail::ShadowPlan& plan = *exec.shadow_plan;
@@ -4285,6 +4363,8 @@ private:
             exec.maps.probe_cubes = &textures_.at(scene.reflections.atlas).cubes;
         }
         const Mat4 seen_from = multiply(scene.projection, scene.camera);
+        exec.hzb_pass2_ordinary.clear();
+        exec.hzb_occluded_ordinary.assign(mesh_draws_.size(), 0U);
         for (const std::size_t i : detail::mesh_draw_order(
                  std::span<const detail::MeshDraw>(mesh_draws_), scene,
                  [&](std::size_t at) { return find_mesh(mesh_draws_[at].mesh).bounds; })) {
@@ -4292,7 +4372,17 @@ private:
             const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
             if (draw.material.shader != ShaderId::None ||
                 detail::box_in_view(multiply(seen_from, draw.transform), bounds.low, bounds.high)) {
-                exec.order.push_back(i);
+                if (exec.hzb_active && exec.hzb_staged.primed &&
+                    !frame_cluster_meshes_.contains(draw.mesh) &&
+                    detail::ordinary_hzb_eligible(scene, draw, false) &&
+                    detail::hzb_aabb_occluded(draw.previous, exec.hzb_staged.prev_jittered_vp,
+                                              bounds.low, bounds.high, prev_hzb_view)) {
+                    exec.hzb_pass2_ordinary.push_back(i);
+                    exec.hzb_occluded_ordinary[i] = 1U;
+                    exec.any_pass2_pending = true;
+                } else {
+                    exec.order.push_back(i);
+                }
             } else if (draw.shadows != ShadowCasting::ShadowsOnly) {
                 ++stats_.meshes_culled;
             }
@@ -4309,13 +4399,16 @@ private:
     std::vector<std::size_t> run_hzb_pass2(FrameExec& exec, const Scene3D& scene,
                                            std::span<const float> pass1_depth) {
         std::vector<std::size_t> drawn;
-        if (exec.pass2_done || !exec.any_pass2_pending) {
+        if (exec.pass2_done || (!exec.any_pass2_pending && !exec.hzb_active)) {
             return drawn;
         }
         exec.pass2_done = true;
         const std::uint32_t w = exec.scene_w;
         const std::uint32_t h = exec.scene_h;
         detail::build_hzb_cpu(pass1_depth, w, h, exec.curr_hzb_pyramid);
+        if (!exec.any_pass2_pending) {
+            return drawn;
+        }
         const detail::HzbPyramidView curr_hzb{
             .data = exec.curr_hzb_pyramid,
             .width = w,
@@ -4323,6 +4416,17 @@ private:
             .levels = detail::hzb_mip_levels(w, h),
             .offsets = detail::hzb_level_offsets(w, h),
         };
+        for (const std::size_t i : exec.hzb_pass2_ordinary) {
+            const detail::MeshDraw& draw = mesh_draws_[i];
+            const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
+            if (!detail::hzb_aabb_occluded(draw.transform, exec.camera.view_projection, bounds.low,
+                                           bounds.high, curr_hzb)) {
+                exec.hzb_occluded_ordinary[i] = 0U;
+                drawn.push_back(i);
+            } else {
+                ++stats_.meshes_culled;
+            }
+        }
         for (SoftwareClusterJob& job : cluster_jobs_) {
             if (job.clusters_pending == 0U || (job.layers & scene.camera_layer_mask) == 0) {
                 continue;
@@ -4380,6 +4484,7 @@ private:
                     job, ShadowCasting::Off, job.vis2_mesh_id,
                     static_cast<std::uint32_t>(job.vis_mesh_id), std::move(rescued_ranks)));
                 mesh_draw_ordinals_.push_back(job.ordinal);
+                exec.hzb_occluded_ordinary.push_back(0U);
                 drawn.push_back(draw_index);
             }
         }
@@ -4431,16 +4536,21 @@ private:
         if (any_dropped) {
             std::vector<detail::MeshDraw> kept_draws;
             std::vector<std::uint64_t> kept_ordinals;
+            std::vector<std::uint8_t> kept_occluded;
             kept_draws.reserve(mesh_draws_.size());
             kept_ordinals.reserve(mesh_draw_ordinals_.size());
+            kept_occluded.reserve(exec.hzb_occluded_ordinary.size());
             for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
                 if (!drop[i]) {
                     kept_draws.push_back(mesh_draws_[i]);
                     kept_ordinals.push_back(mesh_draw_ordinals_[i]);
+                    kept_occluded.push_back(
+                        i < exec.hzb_occluded_ordinary.size() ? exec.hzb_occluded_ordinary[i] : 0U);
                 }
             }
             mesh_draws_.swap(kept_draws);
             mesh_draw_ordinals_.swap(kept_ordinals);
+            exec.hzb_occluded_ordinary.swap(kept_occluded);
             rebuild_mesh_order(exec, scene);
         }
     }
@@ -4504,7 +4614,8 @@ private:
 
     template <typename Shade>
     void draw_some_exec(FrameExec& exec, const Scene3D& scene, std::span<float> buffer, bool opaque,
-                        bool transparent, const Shade& shade, std::span<DepthTie> ties = {}) {
+                        bool transparent, const Shade& shade, std::span<DepthTie> ties = {},
+                        bool skip_vis = false, bool depth_write = true, bool equal = false) {
         const WorldTarget target = exec.active_world_target();
         const float tie_far = make_tie_far(scene);
         for (const std::size_t index : exec.order) {
@@ -4512,13 +4623,528 @@ private:
             const bool blended = draw.material.transparency == Transparency::Alpha;
             if (draw.shadows == ShadowCasting::ShadowsOnly ||
                 (draw.layers & scene.camera_layer_mask) == 0 ||
-                (blended ? !transparent : !opaque)) {
+                (blended ? !transparent : !opaque) ||
+                (skip_vis && exec.vis_mesh_to_job.contains(draw.mesh))) {
                 continue;
             }
             const DepthTie tie = !ties.empty() ? make_depth_tie(scene, tie_far, index) : DepthTie{};
             draw_mesh(draw, exec.camera, *exec.lights, exec.maps, buffer, target, shade,
-                      exec.corners, false, ties, tie);
+                      exec.corners, equal, ties, tie, true, depth_write);
         }
+    }
+
+    MeshId active_vis_mesh_id(const SoftwareClusterJob& job) const {
+        if (job.has_vis_draw && frame_cluster_meshes_.contains(job.vis_mesh_id)) {
+            return job.vis_mesh_id;
+        }
+        if (job.clusters_pending > 0U && frame_cluster_meshes_.contains(job.vis2_mesh_id)) {
+            return job.vis2_mesh_id;
+        }
+        return MeshId::None;
+    }
+
+    void prepare_vis_jobs(FrameExec& exec) {
+        exec.prepared_vis_jobs.clear();
+        exec.prepared_vis_jobs.reserve(exec.vis_jobs.size());
+        for (const std::size_t j : exec.vis_jobs) {
+            const SoftwareClusterJob& job = cluster_jobs_[j];
+            const MeshId mesh_id = active_vis_mesh_id(job);
+            if (mesh_id == MeshId::None) {
+                continue;
+            }
+            const SoftwareMesh& mesh = find_mesh(mesh_id);
+            if (mesh.triangles(0).size() < 3) {
+                continue;
+            }
+            PreparedVisJob pv;
+            pv.job_id = job.vis_job_id;
+            pv.job_index = j;
+            pv.mesh = &mesh;
+            pv.shader = MeshShader{.material = &job.material,
+                                   .surface = surface_uniforms(job.material, job.layers),
+                                   .scene = exec.lights.get(),
+                                   .maps = &exec.maps};
+            const std::array<MaterialTexture, detail::kMeshTextures> slots =
+                detail::mesh_texture_slots(job.material);
+            for (std::size_t slot = 0; slot < detail::kMeshTextures; ++slot) {
+                pv.shader.slots.at(slot) = bound(slots.at(slot).texture, slots.at(slot).repeat);
+            }
+            if ((pv.shader.surface.options[0] & detail::kMeshLightmap) != 0) {
+                if (const Texture* found = find(job.material.lightmap.texture); found != nullptr) {
+                    pv.shader.lightmap = &found->floats;
+                }
+            }
+            if (pv.shader.surface.voxel_gi[0] > 0.0F) {
+                pv.shader.voxel_gi = pv.shader.slots[5].level0();
+            }
+            const detail::MeshInstanceUniforms instance =
+                detail::mesh_instance_uniforms(job.transform, job.material, job.previous);
+            const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
+            pv.corners.reserve(mesh_vertices.size());
+            for (const Vertex3D& vertex : mesh_vertices) {
+                pv.corners.push_back(
+                    detail::mesh_vertex(exec.camera, instance, vertex, vertex.position));
+            }
+            exec.prepared_vis_jobs.push_back(std::move(pv));
+        }
+        if (!exec.vis_stats_counted) {
+            exec.vis_stats_counted = true;
+            stats_.visibility_draws += exec.prepared_vis_jobs.size();
+        }
+    }
+
+    static const PreparedVisJob* find_prepared_vis_job(const FrameExec& exec,
+                                                       std::uint32_t job_id) {
+        for (const PreparedVisJob& pv : exec.prepared_vis_jobs) {
+            if (pv.job_id == job_id) {
+                return &pv;
+            }
+        }
+        return nullptr;
+    }
+
+    void build_vis_corners(const detail::MeshCameraUniforms& camera, const detail::MeshDraw& draw,
+                           const SoftwareMesh& mesh, std::vector<ClipVertex>& out_corners) const {
+        const detail::MeshInstanceUniforms instance =
+            detail::mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+        const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
+        out_corners.clear();
+        out_corners.reserve(mesh_vertices.size());
+        for (const Vertex3D& vertex : mesh_vertices) {
+            const detail::MeshCorner corner =
+                detail::mesh_vertex(camera, instance, vertex, vertex.position);
+            ClipVertex& out = out_corners.emplace_back();
+            out.clip = corner.clip;
+            std::size_t at = put_corner_varyings(out, corner);
+            const auto put = [&](std::span<const float> values) {
+                for (const float value : values) {
+                    out.varying.at(at++) = value;
+                }
+            };
+            put(corner.motion_clip);
+            put(corner.previous_clip);
+            put(vertex.position);
+        }
+    }
+
+    void rasterize_vis_jobs(FrameExec& exec, const Scene3D& scene, std::span<float> buffer,
+                            std::span<DepthTie> ties) {
+        const std::uint32_t width = exec.scene_w;
+        const std::uint32_t height = exec.scene_h;
+        const std::size_t pixels = exec.render_pixels;
+        const float tie_far = make_tie_far(scene);
+        const auto run_scalar_all = [&]() {
+            std::vector<ClipVertex> vis_corners;
+            for (const std::size_t index : exec.order) {
+                const detail::MeshDraw& draw = mesh_draws_[index];
+                const auto it = exec.vis_mesh_to_job.find(draw.mesh);
+                if (it == exec.vis_mesh_to_job.end()) {
+                    continue;
+                }
+                if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                    (draw.layers & scene.camera_layer_mask) == 0) {
+                    continue;
+                }
+                const SoftwareClusterJob& job = cluster_jobs_[it->second];
+                const SoftwareMesh& mesh = find_mesh(draw.mesh);
+                build_vis_corners(exec.camera, draw, mesh, vis_corners);
+                const DepthTie tie =
+                    !ties.empty() ? make_depth_tie(scene, tie_far, index) : DepthTie{};
+                MeshRaster raster{.depth = buffer,
+                                  .stride = width,
+                                  .viewport = {.width = width, .height = height},
+                                  .cull = draw.material.cull,
+                                  .game = nullptr,
+                                  .equal = false,
+                                  .depth_test = true,
+                                  .depth_write = true,
+                                  .depth_compare = DepthCompare::Less,
+                                  .hash_scale = 0.0F,
+                                  .ties = ties,
+                                  .draw_tie = tie};
+                std::uint32_t current_tri = 0;
+                const auto write_vis = [&](const MeshFragment&, std::size_t at) {
+                    exec.vis_buffer[at] = {job.vis_job_id, current_tri};
+                    return true;
+                };
+                const std::span<const std::uint32_t> triangles = mesh.triangles(0);
+                for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
+                    const std::size_t tri = i / 3;
+                    current_tri = static_cast<std::uint32_t>(tri);
+                    raster.draw_tie.primitive = tri < mesh.tri_ranks.size()
+                                                    ? mesh.tri_ranks[tri]
+                                                    : static_cast<std::uint32_t>(tri);
+                    clip_and_draw({vis_corners[triangles[i]], vis_corners[triangles[i + 1]],
+                                   vis_corners[triangles[i + 2]]},
+                                  raster, write_vis);
+                }
+            }
+        };
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+        const bool small_triangles_allowed = !detail::small_triangles_disabled_for_test();
+#else
+        const bool small_triangles_allowed = true;
+#endif
+        const bool clustered = scene.method == RenderMethod::ForwardPlus;
+        const bool viewport_ok =
+            width > 0U && height > 0U && width <= detail::kSmallTriangleMaxViewportExtent &&
+            height <= detail::kSmallTriangleMaxViewportExtent && pixels > 0U &&
+            pixels <= kSmallTriangleMaxSoftwarePixels &&
+            pixels <= std::numeric_limits<std::size_t>::max() / sizeof(std::uint64_t);
+        if (!small_triangles_allowed || !clustered || !viewport_ok || ties.empty()) {
+            run_scalar_all();
+            return;
+        }
+
+        const auto has_monotonic_ranks = [](std::span<const std::uint32_t> ranks,
+                                            std::uint32_t tri_count) noexcept {
+            if (ranks.empty()) {
+                return true;
+            }
+            for (std::uint32_t tri = 1U; tri < tri_count; ++tri) {
+                const std::uint32_t prev = (tri - 1U) < ranks.size() ? ranks[tri - 1U] : tri - 1U;
+                const std::uint32_t curr = tri < ranks.size() ? ranks[tri] : tri;
+                if (!(prev < curr)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        struct VisDrawEntry {
+            std::size_t draw_index = 0;
+            std::uint32_t job_id = 0;
+            const SoftwareMesh* mesh = nullptr;
+            DepthTie tie{};
+            std::uint32_t tri_count = 0;
+            bool monotonic_ranks = true;
+            bool used_small_triangles = false;
+        };
+        std::vector<VisDrawEntry> entries;
+        bool tie_ok = true;
+        std::uint32_t max_triangles_per_job = 0U;
+        for (const std::size_t index : exec.order) {
+            const detail::MeshDraw& draw = mesh_draws_[index];
+            const auto it = exec.vis_mesh_to_job.find(draw.mesh);
+            if (it == exec.vis_mesh_to_job.end()) {
+                continue;
+            }
+            if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                (draw.layers & scene.camera_layer_mask) == 0) {
+                continue;
+            }
+            const SoftwareMesh& mesh = find_mesh(draw.mesh);
+            const std::size_t tri_count = mesh.triangles(0).size() / 3U;
+            if (tri_count == 0U) {
+                continue;
+            }
+            if (tri_count > std::numeric_limits<std::uint32_t>::max()) {
+                tie_ok = false;
+                break;
+            }
+            const DepthTie tie = make_depth_tie(scene, tie_far, index);
+            if (!tie.valid || !std::isfinite(tie.depth)) {
+                tie_ok = false;
+                break;
+            }
+            const auto tri_count_u32 = static_cast<std::uint32_t>(tri_count);
+            max_triangles_per_job = std::max(max_triangles_per_job, tri_count_u32);
+            entries.push_back(
+                VisDrawEntry{.draw_index = index,
+                             .job_id = cluster_jobs_[it->second].vis_job_id,
+                             .mesh = &mesh,
+                             .tie = tie,
+                             .tri_count = tri_count_u32,
+                             .monotonic_ranks = has_monotonic_ranks(mesh.tri_ranks, tri_count_u32),
+                             .used_small_triangles = false});
+        }
+        if (!tie_ok || entries.size() > std::numeric_limits<std::uint32_t>::max()) {
+            run_scalar_all();
+            return;
+        }
+        if (entries.empty()) {
+            return;
+        }
+        std::sort(entries.begin(), entries.end(), [](const VisDrawEntry& a, const VisDrawEntry& b) {
+            return tie_group_before(a.tie, b.tie);
+        });
+        for (std::size_t i = 1U; i < entries.size(); ++i) {
+            if (!tie_group_before(entries[i - 1U].tie, entries[i].tie)) {
+                tie_ok = false;
+                break;
+            }
+        }
+        const detail::SmallTriangleRankLayout rank_layout = detail::make_small_triangle_rank_layout(
+            static_cast<std::uint32_t>(entries.size()), max_triangles_per_job);
+        if (!tie_ok || !rank_layout.valid) {
+            run_scalar_all();
+            return;
+        }
+
+        std::vector<std::uint64_t> compute_keys;
+        std::vector<ClipVertex> vis_corners;
+        for (std::size_t entry_idx = 0U; entry_idx < entries.size(); ++entry_idx) {
+            VisDrawEntry& entry = entries[entry_idx];
+            const detail::MeshDraw& draw = mesh_draws_[entry.draw_index];
+            build_vis_corners(exec.camera, draw, *entry.mesh, vis_corners);
+            MeshRaster raster{.depth = buffer,
+                              .stride = width,
+                              .viewport = {.width = width, .height = height},
+                              .cull = draw.material.cull,
+                              .game = nullptr,
+                              .equal = false,
+                              .depth_test = true,
+                              .depth_write = true,
+                              .depth_compare = DepthCompare::Less,
+                              .hash_scale = 0.0F,
+                              .ties = ties,
+                              .draw_tie = entry.tie};
+            std::uint32_t current_tri = 0U;
+            const auto write_vis = [&](const MeshFragment&, std::size_t at) {
+                exec.vis_buffer[at] = {entry.job_id, current_tri};
+                return true;
+            };
+            const std::span<const std::uint32_t> triangles = entry.mesh->triangles(0);
+            const auto draw_scalar_tri = [&](std::uint32_t tri, std::size_t base) {
+                current_tri = tri;
+                raster.draw_tie.primitive =
+                    tri < entry.mesh->tri_ranks.size() ? entry.mesh->tri_ranks[tri] : tri;
+                clip_and_draw({vis_corners[triangles[base]], vis_corners[triangles[base + 1U]],
+                               vis_corners[triangles[base + 2U]]},
+                              raster, write_vis);
+            };
+            const auto draw_pos_plus_1 = static_cast<std::uint32_t>(entry_idx + 1U);
+            for (std::uint32_t tri = 0U; tri < entry.tri_count; ++tri) {
+                const std::size_t base = std::size_t{tri} * 3U;
+                if (!entry.monotonic_ranks) {
+                    draw_scalar_tri(tri, base);
+                    continue;
+                }
+                const std::array<Float4, 3> clip{vis_corners[triangles[base]].clip,
+                                                 vis_corners[triangles[base + 1U]].clip,
+                                                 vis_corners[triangles[base + 2U]].clip};
+                const detail::SmallTriangleSetup setup =
+                    detail::classify_small_triangle(clip, width, height, draw.material.cull);
+                if (setup.eligible && setup.status == detail::SmallTriangleStatus::Culled) {
+                    continue;
+                }
+                if (!setup.eligible || setup.status != detail::SmallTriangleStatus::Eligible) {
+                    draw_scalar_tri(tri, base);
+                    continue;
+                }
+                const detail::SmallTriangleHits hits = detail::rasterize_small_triangle(setup);
+                if (hits.count == 0U) {
+                    continue;
+                }
+                bool all_keys_valid = true;
+                for (const detail::SmallTriangleHit& hit : hits.span()) {
+                    if (detail::encode_small_triangle_key(hit.depth, 0U) ==
+                        detail::kSmallTriangleEmptyKey) {
+                        all_keys_valid = false;
+                        break;
+                    }
+                }
+                const std::optional<std::uint32_t> packed_rank =
+                    all_keys_valid
+                        ? detail::pack_small_triangle_rank(rank_layout, draw_pos_plus_1, tri)
+                        : std::nullopt;
+                if (!packed_rank.has_value()) {
+                    draw_scalar_tri(tri, base);
+                    continue;
+                }
+                if (compute_keys.empty()) {
+                    compute_keys.assign(pixels, detail::kSmallTriangleEmptyKey);
+                }
+                for (const detail::SmallTriangleHit& hit : hits.span()) {
+                    const std::size_t at = (std::size_t{hit.y} * width) + hit.x;
+                    (void)detail::update_small_triangle_key(compute_keys[at], hit.depth,
+                                                            *packed_rank);
+                }
+                entry.used_small_triangles = true;
+            }
+        }
+
+        if (compute_keys.empty()) {
+            return;
+        }
+        if (exec.small_tri_counted_jobs.empty()) {
+            exec.small_tri_counted_jobs.assign(exec.vis_jobs.size(), 0U);
+        }
+        for (const VisDrawEntry& entry : entries) {
+            if (entry.used_small_triangles && entry.job_id > 0U &&
+                entry.job_id <= exec.small_tri_counted_jobs.size() &&
+                exec.small_tri_counted_jobs[entry.job_id - 1U] == 0U) {
+                exec.small_tri_counted_jobs[entry.job_id - 1U] = 1U;
+                ++stats_.small_triangle_draws;
+            }
+        }
+
+        for (std::size_t at = 0U; at < pixels; ++at) {
+            const std::uint64_t key = compute_keys[at];
+            if (key == detail::kSmallTriangleEmptyKey) {
+                continue;
+            }
+            const detail::SmallTriangleDecodedKey decoded = detail::decode_small_triangle_key(key);
+            if (!decoded.valid) {
+                continue;
+            }
+            const std::optional<detail::SmallTriangleRankId> rank_id =
+                detail::unpack_small_triangle_rank(rank_layout, decoded.rank);
+            if (!rank_id.has_value() || rank_id->job_id_plus_1 == 0U ||
+                rank_id->job_id_plus_1 > entries.size()) {
+                continue;
+            }
+            const VisDrawEntry& entry = entries[rank_id->job_id_plus_1 - 1U];
+            const std::uint32_t compact_tri = rank_id->triangle_index;
+            if (!entry.monotonic_ranks || compact_tri >= entry.tri_count) {
+                continue;
+            }
+            DepthTie winner_tie = entry.tie;
+            winner_tie.primitive = compact_tri < entry.mesh->tri_ranks.size()
+                                       ? entry.mesh->tri_ranks[compact_tri]
+                                       : compact_tri;
+            const bool accept =
+                decoded.depth > buffer[at] ||
+                (winner_tie.valid && ties[at].valid && decoded.depth == buffer[at] &&
+                 depth_tie_before(winner_tie, ties[at]));
+            if (accept) {
+                buffer[at] = decoded.depth;
+                ties[at] = winner_tie;
+                exec.vis_buffer[at] = {entry.job_id, compact_tri};
+            }
+        }
+    }
+
+    static bool decode_vis_pixel(const FrameExec& exec, const PreparedVisJob& pv,
+                                 std::uint32_t tri_id, std::uint32_t px, std::uint32_t py,
+                                 detail::MeshPixel& out_pixel, Float4* out_motion_clip = nullptr,
+                                 Float4* out_prev_clip = nullptr) {
+        const std::span<const std::uint32_t> tris = pv.mesh->triangles(0);
+        const std::size_t base = std::size_t{tri_id} * 3U;
+        if (base + 2U >= tris.size()) {
+            return false;
+        }
+        const detail::MeshCorner& k0 = pv.corners[tris[base]];
+        const detail::MeshCorner& k1 = pv.corners[tris[base + 1U]];
+        const detail::MeshCorner& k2 = pv.corners[tris[base + 2U]];
+        const float inv_w = 1.0F / static_cast<float>(exec.scene_w);
+        const float inv_h = 1.0F / static_cast<float>(exec.scene_h);
+        const detail::VisBarycentrics bary =
+            detail::eval_vis_barycentrics(k0.clip, k1.clip, k2.clip, static_cast<float>(px) + 0.5F,
+                                          static_cast<float>(py) + 0.5F, inv_w, inv_h);
+        if (!bary.valid) {
+            return false;
+        }
+        const auto interp3 = [&](const detail::Float3& a, const detail::Float3& b,
+                                 const detail::Float3& c) -> detail::Float3 {
+            return {(a[0] * bary.b[0]) + (b[0] * bary.b[1]) + (c[0] * bary.b[2]),
+                    (a[1] * bary.b[0]) + (b[1] * bary.b[1]) + (c[1] * bary.b[2]),
+                    (a[2] * bary.b[0]) + (b[2] * bary.b[1]) + (c[2] * bary.b[2])};
+        };
+        const auto interp4 = [&](const Float4& a, const Float4& b, const Float4& c) -> Float4 {
+            return {(a[0] * bary.b[0]) + (b[0] * bary.b[1]) + (c[0] * bary.b[2]),
+                    (a[1] * bary.b[0]) + (b[1] * bary.b[1]) + (c[1] * bary.b[2]),
+                    (a[2] * bary.b[0]) + (b[2] * bary.b[1]) + (c[2] * bary.b[2]),
+                    (a[3] * bary.b[0]) + (b[3] * bary.b[1]) + (c[3] * bary.b[2])};
+        };
+        const std::array<float, 2> uv{
+            (k0.uv[0] * bary.b[0]) + (k1.uv[0] * bary.b[1]) + (k2.uv[0] * bary.b[2]),
+            (k0.uv[1] * bary.b[0]) + (k1.uv[1] * bary.b[1]) + (k2.uv[1] * bary.b[2])};
+        const std::array<float, 2> uv2{
+            (k0.uv2[0] * bary.b[0]) + (k1.uv2[0] * bary.b[1]) + (k2.uv2[0] * bary.b[2]),
+            (k0.uv2[1] * bary.b[0]) + (k1.uv2[1] * bary.b[1]) + (k2.uv2[1] * bary.b[2])};
+        const float dudx =
+            (k0.uv[0] * bary.db_dx[0]) + (k1.uv[0] * bary.db_dx[1]) + (k2.uv[0] * bary.db_dx[2]);
+        const float dvdx =
+            (k0.uv[1] * bary.db_dx[0]) + (k1.uv[1] * bary.db_dx[1]) + (k2.uv[1] * bary.db_dx[2]);
+        const float dudy =
+            (k0.uv[0] * bary.db_dy[0]) + (k1.uv[0] * bary.db_dy[1]) + (k2.uv[0] * bary.db_dy[2]);
+        const float dvdy =
+            (k0.uv[1] * bary.db_dy[0]) + (k1.uv[1] * bary.db_dy[1]) + (k2.uv[1] * bary.db_dy[2]);
+        out_pixel = detail::MeshPixel{.x = px,
+                                      .y = py,
+                                      .world = interp3(k0.world, k1.world, k2.world),
+                                      .normal = interp3(k0.normal, k1.normal, k2.normal),
+                                      .tangent = interp3(k0.tangent, k1.tangent, k2.tangent),
+                                      .binormal = interp3(k0.binormal, k1.binormal, k2.binormal),
+                                      .color = interp4(k0.color, k1.color, k2.color),
+                                      .front = bary.front};
+        for (std::size_t slot = 0; slot < detail::kMeshTextures; ++slot) {
+            if (!detail::mesh_texture_needed(pv.shader.surface, slot)) {
+                continue;
+            }
+            const std::array<float, 2> slot_uv =
+                detail::mesh_texture_uv(pv.shader.surface, slot, uv);
+            out_pixel.texels.at(slot) =
+                pv.shader.slots.at(slot).sample(slot_uv[0], slot_uv[1], dudx, dvdx, dudy, dvdy);
+        }
+        if (pv.shader.lightmap != nullptr) {
+            out_pixel.lightmap =
+                detail::lightmap_light(pv.shader.surface, *pv.shader.lightmap, uv2);
+        }
+        out_pixel.voxel_gi = pv.shader.voxel_gi;
+        if (out_motion_clip != nullptr) {
+            *out_motion_clip = interp4(k0.motion_clip, k1.motion_clip, k2.motion_clip);
+        }
+        if (out_prev_clip != nullptr) {
+            *out_prev_clip = interp4(k0.previous_clip, k1.previous_clip, k2.previous_clip);
+        }
+        return true;
+    }
+
+    static void shade_vis_material(FrameExec& exec) {
+        if (!exec.any_vis_jobs) {
+            return;
+        }
+        const WorldTarget target = exec.active_world_target();
+        const std::uint32_t w = exec.scene_w;
+        const std::size_t pixels = exec.render_pixels;
+        for (const PreparedVisJob& pv : exec.prepared_vis_jobs) {
+            for (std::size_t at = 0; at < pixels; ++at) {
+                if (exec.vis_buffer[at][0] != pv.job_id) {
+                    continue;
+                }
+                const auto px = static_cast<std::uint32_t>(at % w);
+                const auto py = static_cast<std::uint32_t>(at / w);
+                detail::MeshPixel pixel;
+                if (!decode_vis_pixel(exec, pv, exec.vis_buffer[at][1], px, py, pixel)) {
+                    continue;
+                }
+                const auto color =
+                    detail::shade_mesh(pv.shader.surface, *pv.shader.scene, *pv.shader.maps, pixel);
+                if (color) {
+                    write_mesh_pixel(*pv.shader.material, false, *color, target, at);
+                }
+            }
+        }
+    }
+
+    template <typename Shade>
+    void run_color_opaque_vis(FrameExec& exec, const Scene3D& scene, std::span<float> buffer,
+                              const Shade& shade_color) {
+        exec.color_ties.assign(exec.render_pixels, DepthTie{});
+        if (exec.vis_buffer_resolved) {
+            for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                if (exec.vis_buffer[at][0] == 0U) {
+                    continue;
+                }
+                if (exec.prepass_depth[at] > buffer[at]) {
+                    buffer[at] = exec.prepass_depth[at];
+                    exec.color_ties[at] = exec.prepass_ties[at];
+                } else {
+                    exec.vis_buffer[at] = {0U, 0U};
+                }
+            }
+            draw_some_exec(exec, scene, buffer, true, false, shade_color, exec.color_ties, true);
+            shade_vis_material(exec);
+            return;
+        }
+        exec.vis_buffer.assign(exec.render_pixels, {0U, 0U});
+        draw_some_exec(exec, scene, buffer, true, false, shade_color, exec.color_ties, true);
+        rasterize_vis_jobs(exec, scene, buffer, exec.color_ties);
+        prepare_vis_jobs(exec);
+        shade_vis_material(exec);
     }
 
     bool shade_color_pixel(FrameExec& exec, const MeshShader& shader, const MeshFragment& fragment,
@@ -4557,7 +5183,35 @@ private:
                                                   exec.scene_h);
     }
 
-    void run_prepass_exec(FrameExec& exec, const Scene3D& scene) {
+    bool shade_prepass_pixel(FrameExec& exec, const MeshShader& shader,
+                             const MeshFragment& fragment, std::size_t at) const {
+        const detail::MeshPixel pixel = mesh_pixel(shader, fragment,
+                                                   {static_cast<std::uint32_t>(at % exec.scene_w),
+                                                    static_cast<std::uint32_t>(at / exec.scene_w)});
+        const std::optional<Float4> value =
+            detail::mesh_normal_roughness(shader.surface, *shader.scene, pixel);
+        if (!value) {
+            return false;
+        }
+        for (std::size_t c = 0; c < 4; ++c) {
+            exec.normals.values[(at * 4) + c] =
+                static_cast<float>(std::lround(std::clamp(value->at(c), 0.0F, 1.0F) * 255.0F)) /
+                255.0F;
+        }
+        if (exec.motion) {
+            const auto varying = [&](std::size_t k) {
+                return fragment.varying(kMotionVaryings + k);
+            };
+            const std::array<float, 2> moved =
+                detail::motion_vector({varying(0), varying(1), varying(2), varying(3)},
+                                      {varying(4), varying(5), varying(6), varying(7)});
+            exec.velocity[at * 2] = detail::round_half(moved[0]);
+            exec.velocity[(at * 2) + 1] = detail::round_half(moved[1]);
+        }
+        return true;
+    }
+
+    void run_prepass_pass1_exec(FrameExec& exec, const Scene3D& scene) {
         init_mesh_exec(exec, scene);
         exec.prepass_ran = true;
         exec.prepass_depth.assign(exec.render_pixels, 0.0F);
@@ -4565,52 +5219,105 @@ private:
             exec.velocity.assign(exec.render_pixels * 2, exec.fsr2 ? detail::kInvalidMotion : 0.0F);
         }
         exec.normals.values.assign(exec.render_pixels * 4, 0.0F);
-        const auto shade_prepass = [&](const MeshShader& shader, const MeshFragment& fragment,
-                                       std::size_t at) {
-            const detail::MeshPixel pixel =
-                mesh_pixel(shader, fragment,
-                           {static_cast<std::uint32_t>(at % exec.scene_w),
-                            static_cast<std::uint32_t>(at / exec.scene_w)});
-            const std::optional<Float4> value =
-                detail::mesh_normal_roughness(shader.surface, *shader.scene, pixel);
-            if (!value) {
-                return false;
-            }
-            for (std::size_t c = 0; c < 4; ++c) {
-                exec.normals.values[(at * 4) + c] =
-                    static_cast<float>(std::lround(std::clamp(value->at(c), 0.0F, 1.0F) * 255.0F)) /
-                    255.0F;
-            }
-            if (exec.motion) {
-                const auto varying = [&](std::size_t k) {
-                    return fragment.varying(kMotionVaryings + k);
-                };
-                const std::array<float, 2> moved =
-                    detail::motion_vector({varying(0), varying(1), varying(2), varying(3)},
-                                          {varying(4), varying(5), varying(6), varying(7)});
-                exec.velocity[at * 2] = detail::round_half(moved[0]);
-                exec.velocity[(at * 2) + 1] = detail::round_half(moved[1]);
-            }
-            return true;
+        const auto shade_prepass = [this, &exec](const MeshShader& shader,
+                                                 const MeshFragment& fragment, std::size_t at) {
+            return shade_prepass_pixel(exec, shader, fragment, at);
         };
-        if (exec.any_pass2_pending) {
+        if (exec.any_pass2_pending || exec.any_vis_jobs) {
             exec.prepass_ties.resize(exec.render_pixels);
         }
-        draw_some_exec(exec, scene, exec.prepass_depth, true, false, shade_prepass,
-                       exec.prepass_ties);
-        const std::vector<std::size_t> pass2_draws = run_hzb_pass2(exec, scene, exec.prepass_depth);
-        const WorldTarget target = exec.active_world_target();
-        const float tie_far = make_tie_far(scene);
-        for (const std::size_t index : pass2_draws) {
-            if ((mesh_draws_[index].layers & scene.camera_layer_mask) == 0) {
-                continue;
-            }
-            const DepthTie tie =
-                !exec.prepass_ties.empty() ? make_depth_tie(scene, tie_far, index) : DepthTie{};
-            draw_mesh(mesh_draws_[index], exec.camera, *exec.lights, exec.maps, exec.prepass_depth,
-                      target, shade_prepass, exec.corners, false, exec.prepass_ties, tie);
+        if (exec.any_vis_jobs) {
+            exec.vis_buffer.assign(exec.render_pixels, {0U, 0U});
+            draw_some_exec(exec, scene, exec.prepass_depth, true, false, shade_prepass,
+                           exec.prepass_ties, true);
+            rasterize_vis_jobs(exec, scene, exec.prepass_depth, exec.prepass_ties);
+        } else {
+            draw_some_exec(exec, scene, exec.prepass_depth, true, false, shade_prepass,
+                           exec.prepass_ties);
         }
-        merge_hzb_pass2_draws(exec, scene);
+    }
+
+    void run_prepass_replay_exec(FrameExec& exec, const Scene3D& scene) {
+        const auto shade_prepass = [this, &exec](const MeshShader& shader,
+                                                 const MeshFragment& fragment, std::size_t at) {
+            return shade_prepass_pixel(exec, shader, fragment, at);
+        };
+        if (exec.any_vis_jobs) {
+            if (!exec.pass2_draws.empty()) {
+                merge_hzb_pass2_draws(exec, scene);
+                std::fill(exec.prepass_depth.begin(), exec.prepass_depth.end(), 0.0F);
+                std::fill(exec.normals.values.begin(), exec.normals.values.end(), 0.0F);
+                if (exec.motion) {
+                    std::fill(exec.velocity.begin(), exec.velocity.end(),
+                              exec.fsr2 ? detail::kInvalidMotion : 0.0F);
+                }
+                std::fill(exec.prepass_ties.begin(), exec.prepass_ties.end(), DepthTie{});
+                std::fill(exec.vis_buffer.begin(), exec.vis_buffer.end(),
+                          std::array<std::uint32_t, 2>{0U, 0U});
+                draw_some_exec(exec, scene, exec.prepass_depth, true, false, shade_prepass,
+                               exec.prepass_ties, true);
+                rasterize_vis_jobs(exec, scene, exec.prepass_depth, exec.prepass_ties);
+            } else {
+                merge_hzb_pass2_draws(exec, scene);
+            }
+        } else {
+            const WorldTarget target = exec.active_world_target();
+            const float tie_far = make_tie_far(scene);
+            for (const std::size_t index : exec.pass2_draws) {
+                if ((mesh_draws_[index].layers & scene.camera_layer_mask) == 0) {
+                    continue;
+                }
+                const DepthTie tie =
+                    !exec.prepass_ties.empty() ? make_depth_tie(scene, tie_far, index) : DepthTie{};
+                draw_mesh(mesh_draws_[index], exec.camera, *exec.lights, exec.maps,
+                          exec.prepass_depth, target, shade_prepass, exec.corners, false,
+                          exec.prepass_ties, tie);
+            }
+            merge_hzb_pass2_draws(exec, scene);
+        }
+    }
+
+    void finish_prepass_resolve_exec(FrameExec& exec, const Scene3D& scene) {
+        if (exec.any_vis_jobs) {
+            prepare_vis_jobs(exec);
+            const std::uint32_t w = exec.scene_w;
+            for (const PreparedVisJob& pv : exec.prepared_vis_jobs) {
+                for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                    if (exec.vis_buffer[at][0] != pv.job_id) {
+                        continue;
+                    }
+                    detail::MeshPixel pixel;
+                    Float4 motion_clip{};
+                    Float4 previous_clip{};
+                    if (!decode_vis_pixel(exec, pv, exec.vis_buffer[at][1],
+                                          static_cast<std::uint32_t>(at % w),
+                                          static_cast<std::uint32_t>(at / w), pixel,
+                                          exec.motion ? &motion_clip : nullptr,
+                                          exec.motion ? &previous_clip : nullptr)) {
+                        continue;
+                    }
+                    const std::optional<Float4> value =
+                        detail::mesh_normal_roughness(pv.shader.surface, *pv.shader.scene, pixel);
+                    if (!value) {
+                        continue;
+                    }
+                    const Float4 normal = *value;
+                    for (std::size_t c = 0; c < 4; ++c) {
+                        exec.normals.values[(at * 4) + c] =
+                            static_cast<float>(
+                                std::lround(std::clamp(normal.at(c), 0.0F, 1.0F) * 255.0F)) /
+                            255.0F;
+                    }
+                    if (exec.motion) {
+                        const std::array<float, 2> moved =
+                            detail::motion_vector(motion_clip, previous_clip);
+                        exec.velocity[at * 2] = detail::round_half(moved[0]);
+                        exec.velocity[(at * 2) + 1] = detail::round_half(moved[1]);
+                    }
+                }
+            }
+            exec.vis_buffer_resolved = true;
+        }
         if (exec.has_blur) {
             exec.blur_motion_staged = exec.velocity;
         }
@@ -4865,13 +5572,58 @@ private:
         }
     }
 
+    void add_hzb_retest_graph_pass(FrameExec& exec, const Scene3D& scene,
+                                   detail::GraphResource depth_res, bool use_prepass_depth,
+                                   bool cluster_pass2_ran, bool ordinary_pass2_ran) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        constexpr GraphResource kNoRes = std::numeric_limits<GraphResource>::max();
+        std::vector<GraphResource> reads{depth_res};
+        std::vector<GraphResource> writes{exec.hzb_current_res};
+        if (cluster_pass2_ran && exec.cluster_args_res != kNoRes) {
+            reads.push_back(exec.cluster_args_res);
+            writes.push_back(exec.cluster_args_res);
+        }
+        if (ordinary_pass2_ran && exec.mesh_draws_res != kNoRes) {
+            reads.push_back(exec.mesh_draws_res);
+            writes.push_back(exec.mesh_draws_res);
+        }
+        exec.graph.add_pass({.name = "hzb_retest",
+                             .kind = GraphPassKind::Compute,
+                             .reads = std::move(reads),
+                             .writes = std::move(writes)},
+                            [this, &exec, &scene, use_prepass_depth](const detail::GraphContext&) {
+                                const std::span<const float> pass1_depth =
+                                    use_prepass_depth
+                                        ? std::span<const float>(exec.prepass_depth)
+                                        : std::span<const float>(exec.active_depth_span());
+                                exec.pass2_draws = run_hzb_pass2(exec, scene, pass1_depth);
+                            });
+    }
+
+    void add_hzb_commit_graph_pass(FrameExec& exec, const Scene3D& scene,
+                                   detail::GraphResource depth_res, bool use_prepass_depth) {
+        exec.graph.add_pass({.name = "hzb_commit",
+                             .kind = detail::GraphPassKind::Compute,
+                             .reads = {depth_res},
+                             .writes = {exec.hzb_current_res}},
+                            [&exec, &scene, use_prepass_depth](const detail::GraphContext&) {
+                                const std::span<const float> hzb_depth =
+                                    use_prepass_depth
+                                        ? std::span<const float>(exec.prepass_depth)
+                                        : std::span<const float>(exec.active_depth_span());
+                                update_hzb_history_staged(exec, scene, hzb_depth);
+                            });
+    }
+
     void add_color_graph_passes(FrameExec& exec, const Scene3D& scene,
                                 detail::GraphResource scene_world_res,
                                 detail::GraphResource depth_res,
                                 detail::GraphResource prepass_normals_res,
+                                detail::GraphResource prepass_depth_res,
                                 detail::GraphResource screen_res,
-                                detail::GraphResource hzb_hist_res, bool with_fx,
-                                bool is_ssr_prime) {
+                                detail::GraphResource hzb_hist_res, bool cluster_pass2_ran,
+                                bool ordinary_pass2_ran, bool with_fx, bool is_ssr_prime) {
         using detail::GraphPassKind;
         using detail::GraphResource;
         constexpr GraphResource kNoRes = std::numeric_limits<GraphResource>::max();
@@ -4882,8 +5634,9 @@ private:
             exec.lighting = screen_res;
         }
         const bool forward_sky = (exec.forward || fx_on) && detail::sky_draws(scene);
-        const bool update_hzb = !is_ssr_prime && exec.hzb_active;
+        const bool update_hzb = !is_ssr_prime && !exec.has_prepass && exec.hzb_active;
         const bool need_hzb_split = update_hzb && hzb_hist_res != kNoRes;
+        const bool any_pass2_ran = cluster_pass2_ran || ordinary_pass2_ran;
         const detail::PostSize render_size{.width = exec.scene_w, .height = exec.scene_h};
         const auto reset_world_and_depth = [this, &exec, is_ssr_prime]() {
             if (exec.forward || exec.capture) {
@@ -4915,8 +5668,39 @@ private:
                 clear_image(*exec.frame_target, frame_.clear);
             }
         };
+        const auto clear_world_and_depth = [this, &exec, is_ssr_prime]() {
+            if (exec.forward || exec.capture) {
+                exec.world = cleared_world(exec.scene_w, exec.scene_h);
+                if (is_ssr_prime) {
+                    exec.ssr_saved_sky = exec.world;
+                    if (exec.lights != nullptr) {
+                        exec.lights->ssao[3] = 0.0F;
+                    }
+                    exec.prime_depth.assign(exec.render_pixels, 0.0F);
+                    exec.using_prime = true;
+                } else {
+                    if (exec.ssr && exec.lights != nullptr) {
+                        exec.lights->ssao[3] = 1.0F;
+                    }
+                    exec.using_prime = false;
+                    exec.depth.assign(exec.render_pixels, 0.0F);
+                }
+            } else if (exec.compat_effects || exec.post) {
+                exec.compat_world.width = exec.display_w;
+                exec.compat_world.height = exec.display_h;
+                exec.compat_world.pixels.resize(std::size_t{exec.display_w} * exec.display_h * 4);
+                clear_image(exec.compat_world, frame_.clear);
+                exec.depth.assign(exec.render_pixels, 0.0F);
+            } else if (exec.frame_target != nullptr) {
+                clear_image(*exec.frame_target, frame_.clear);
+                exec.depth.assign(exec.render_pixels, 0.0F);
+            }
+        };
         const auto color_reads = [&](bool load_world, bool load_depth) {
             auto reads = exec.mesh_reads(true);
+            if (prepass_depth_res != kNoRes && !cluster_jobs_.empty()) {
+                reads.push_back(prepass_depth_res);
+            }
             if (load_world) {
                 reads.push_back(scene_world_res);
             }
@@ -4924,13 +5708,6 @@ private:
                 reads.push_back(depth_res);
             }
             return reads;
-        };
-        const auto color_writes = [&](bool write_hzb) {
-            std::vector<GraphResource> writes{scene_world_res, depth_res};
-            if (write_hzb && hzb_hist_res != kNoRes) {
-                writes.push_back(hzb_hist_res);
-            }
-            return writes;
         };
         const auto run_splats_into = [this, &exec, &scene](std::span<float> buffer) {
             if (!exec.has_splats) {
@@ -5019,7 +5796,7 @@ private:
                 {.name = is_ssr_prime ? "ssr_prime_color" : "color",
                  .kind = GraphPassKind::Render,
                  .reads = color_reads(false, false),
-                 .writes = color_writes(update_hzb)},
+                 .writes = {scene_world_res, depth_res}},
                 [this, &exec, &scene, reset_world_and_depth](const detail::GraphContext&) {
                     reset_world_and_depth();
                     if (!exec.deferred_sky) {
@@ -5032,7 +5809,11 @@ private:
                                                            std::size_t at) {
                         return shade_color_pixel(exec, shader, fragment, at);
                     };
-                    if (exec.deferred_sky && detail::sky_draws(scene)) {
+                    if (exec.any_vis_jobs) {
+                        run_color_opaque_vis(exec, scene, buffer, shade_color);
+                        draw_background_sky_exec(exec, scene, buffer);
+                        draw_some_exec(exec, scene, buffer, false, true, shade_color);
+                    } else if (exec.deferred_sky && detail::sky_draws(scene)) {
                         draw_some_exec(exec, scene, buffer, true, false, shade_color);
                         draw_background_sky_exec(exec, scene, buffer);
                         draw_some_exec(exec, scene, buffer, false, true, shade_color);
@@ -5043,6 +5824,47 @@ private:
             return;
         }
 
+        if (need_hzb_split && any_pass2_ran) {
+            exec.graph.add_pass(
+                {.name = "hzb_opaque",
+                 .kind = GraphPassKind::Render,
+                 .reads = color_reads(false, false),
+                 .writes = {scene_world_res, depth_res}},
+                [this, &exec, &scene, reset_world_and_depth](const detail::GraphContext&) {
+                    reset_world_and_depth();
+                    init_mesh_exec(exec, scene);
+                    const std::span<float> buffer = exec.active_depth_span();
+                    const auto shade_depth = [&exec](const MeshShader& shader,
+                                                     const MeshFragment& fragment, std::size_t at) {
+                        const WorldTarget target = exec.active_world_target();
+                        const std::uint32_t target_w = target.width();
+                        if (target_w == 0U ||
+                            shader.material->transparency == Transparency::Alpha) {
+                            return false;
+                        }
+                        return shade_mesh_pixel(shader, fragment,
+                                                {static_cast<std::uint32_t>(at % target_w),
+                                                 static_cast<std::uint32_t>(at / target_w)})
+                            .has_value();
+                    };
+                    if (exec.any_pass2_pending || exec.any_vis_jobs) {
+                        exec.color_ties.assign(exec.render_pixels, DepthTie{});
+                    } else {
+                        exec.color_ties.clear();
+                    }
+                    if (exec.any_vis_jobs) {
+                        exec.vis_buffer.assign(exec.render_pixels, {0U, 0U});
+                        draw_some_exec(exec, scene, buffer, true, false, shade_depth,
+                                       exec.color_ties, true);
+                        rasterize_vis_jobs(exec, scene, buffer, exec.color_ties);
+                    } else {
+                        draw_some_exec(exec, scene, buffer, true, false, shade_depth,
+                                       exec.color_ties);
+                    }
+                });
+            add_hzb_retest_graph_pass(exec, scene, depth_res, false, cluster_pass2_ran,
+                                      ordinary_pass2_ran);
+        }
         const bool pre_fx = fx_on && detail::has_effect_step(scene, EffectCallback::PreOpaque);
         if (pre_fx) {
             exec.graph.add_pass(
@@ -5050,8 +5872,12 @@ private:
                  .kind = GraphPassKind::Render,
                  .reads = {},
                  .writes = {scene_world_res, depth_res}},
-                [this, &exec, &scene, reset_world_and_depth](const detail::GraphContext&) {
-                    reset_world_and_depth();
+                [this, &exec, &scene, clear_world_and_depth](const detail::GraphContext&) {
+                    clear_world_and_depth();
+                    exec.color_ties.clear();
+                    if (!exec.deferred_sky) {
+                        draw_sky(scene, exec.active_world_target(), exec.sky_jitter);
+                    }
                     init_mesh_exec(exec, scene);
                 });
             add_effect_graph_passes(exec, scene, EffectCallback::PreOpaque, scene_world_res,
@@ -5061,48 +5887,39 @@ private:
             {.name = is_ssr_prime ? "ssr_prime_opaque" : "color_opaque",
              .kind = GraphPassKind::Render,
              .reads = color_reads(pre_fx, pre_fx),
-             .writes = color_writes(update_hzb)},
-            [this, &exec, &scene, pre_fx, update_hzb, need_hzb_split,
-             reset_world_and_depth](const detail::GraphContext&) {
+             .writes = {scene_world_res, depth_res}},
+            [this, &exec, &scene, pre_fx, need_hzb_split, any_pass2_ran, reset_world_and_depth,
+             clear_world_and_depth](const detail::GraphContext&) {
                 if (!pre_fx) {
-                    reset_world_and_depth();
+                    if (need_hzb_split && any_pass2_ran) {
+                        clear_world_and_depth();
+                    } else {
+                        reset_world_and_depth();
+                    }
                     if (!exec.deferred_sky) {
                         draw_sky(scene, exec.active_world_target(), exec.sky_jitter);
                     }
                 }
                 init_mesh_exec(exec, scene);
-                const std::span<float> buffer = exec.active_depth_span();
-                if (need_hzb_split && exec.any_pass2_pending && !exec.pass2_done) {
-                    exec.color_ties.resize(exec.render_pixels);
-                } else {
-                    exec.color_ties.clear();
+                if (need_hzb_split && any_pass2_ran) {
+                    merge_hzb_pass2_draws(exec, scene);
                 }
+                exec.color_ties.clear();
+                const std::span<float> buffer = exec.active_depth_span();
                 const auto shade_color = [this, &exec](const MeshShader& shader,
                                                        const MeshFragment& fragment,
                                                        std::size_t at) {
                     return shade_color_pixel(exec, shader, fragment, at);
                 };
-                draw_some_exec(exec, scene, buffer, true, false, shade_color, exec.color_ties);
-                if (need_hzb_split) {
-                    const std::vector<std::size_t> pass2_draws = run_hzb_pass2(exec, scene, buffer);
-                    const WorldTarget target = exec.active_world_target();
-                    const float tie_far = make_tie_far(scene);
-                    for (const std::size_t index : pass2_draws) {
-                        if ((mesh_draws_[index].layers & scene.camera_layer_mask) == 0) {
-                            continue;
-                        }
-                        const DepthTie tie = !exec.color_ties.empty()
-                                                 ? make_depth_tie(scene, tie_far, index)
-                                                 : DepthTie{};
-                        draw_mesh(mesh_draws_[index], exec.camera, *exec.lights, exec.maps, buffer,
-                                  target, shade_color, exec.corners, false, exec.color_ties, tie);
-                    }
-                    merge_hzb_pass2_draws(exec, scene);
-                    if (update_hzb) {
-                        update_hzb_history_staged(exec, scene, buffer);
-                    }
+                if (exec.any_vis_jobs) {
+                    run_color_opaque_vis(exec, scene, buffer, shade_color);
+                } else {
+                    draw_some_exec(exec, scene, buffer, true, false, shade_color);
                 }
             });
+        if (need_hzb_split) {
+            add_hzb_commit_graph_pass(exec, scene, depth_res, false);
+        }
         if (exec.subsurface) {
             const detail::GraphShape sss_shape = sw_color_shape(SwFormat::Rgba16Float, render_size);
             const GraphResource light = exec.graph.transient("subsurface light", sss_shape);
@@ -5124,6 +5941,41 @@ private:
                         if (draw.shadows == ShadowCasting::ShadowsOnly ||
                             (draw.layers & scene.camera_layer_mask) == 0 ||
                             !detail::draws_subsurface(draw.material)) {
+                            continue;
+                        }
+                        if (const auto vit = exec.vis_mesh_to_job.find(draw.mesh);
+                            vit != exec.vis_mesh_to_job.end()) {
+                            const PreparedVisJob* pv =
+                                find_prepared_vis_job(exec, cluster_jobs_[vit->second].vis_job_id);
+                            if (pv == nullptr) {
+                                continue;
+                            }
+                            exec.sss_scattered = true;
+                            const std::uint32_t w = target.width();
+                            if (w == 0U) {
+                                continue;
+                            }
+                            for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                                if (exec.vis_buffer[at][0] != pv->job_id) {
+                                    continue;
+                                }
+                                detail::MeshPixel pixel;
+                                if (!decode_vis_pixel(exec, *pv, exec.vis_buffer[at][1],
+                                                      static_cast<std::uint32_t>(at % w),
+                                                      static_cast<std::uint32_t>(at / w), pixel)) {
+                                    continue;
+                                }
+                                Float4 diffuse{};
+                                const auto color =
+                                    detail::shade_mesh(pv->shader.surface, *pv->shader.scene,
+                                                       *pv->shader.maps, pixel, &diffuse);
+                                if (color) {
+                                    for (std::size_t c = 0; c < 4; ++c) {
+                                        exec.sss_light[(at * 4) + c] =
+                                            detail::round_half(diffuse.at(c));
+                                    }
+                                }
+                            }
                             continue;
                         }
                         exec.sss_scattered = true;
@@ -5226,6 +6078,23 @@ private:
                         }
                         const detail::MeshDraw& draw = mesh_draws_[exec.blend_at[d]];
                         const detail::Float4 color = detail::mesh_blend_slot_color(slot);
+                        if (const auto vit = exec.vis_mesh_to_job.find(draw.mesh);
+                            vit != exec.vis_mesh_to_job.end()) {
+                            const PreparedVisJob* pv =
+                                find_prepared_vis_job(exec, cluster_jobs_[vit->second].vis_job_id);
+                            if (pv == nullptr) {
+                                continue;
+                            }
+                            for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                                if (exec.vis_buffer[at][0] != pv->job_id) {
+                                    continue;
+                                }
+                                std::copy(color.begin(), color.end(),
+                                          exec.blend_slots.begin() +
+                                              static_cast<std::ptrdiff_t>(at * 4));
+                            }
+                            continue;
+                        }
                         draw_mesh(
                             draw, exec.camera, *exec.lights, exec.maps, buffer, target,
                             [&](const MeshShader& shader, const MeshFragment& fragment,
@@ -6158,8 +7027,25 @@ private:
         exec.blending = exec.has_meshes && exec.forward && detail::uses_mesh_blend(scene) &&
                         scene_has_blend_draw(scene);
         const bool any_rays = exec.has_rays || exec.sdfgi;
+        const bool any_cluster_hzb =
+            std::ranges::any_of(cluster_jobs_, [&](const SoftwareClusterJob& job) {
+                const detail::MeshPassClusterProtection protection =
+                    detail::mesh_pass_cluster_protection(scene, job.layers,
+                                                         job.material.transparency);
+                return !protection.block_hzb && !protection.keep_all_clusters &&
+                       job.view.enable_culling && (job.layers & scene.camera_layer_mask) != 0 &&
+                       job.material.transparency != Transparency::Alpha &&
+                       job.material.shader == ShaderId::None &&
+                       job.shadows != ShadowCasting::DoubleSided &&
+                       job.shadows != ShadowCasting::ShadowsOnly;
+            });
+        const bool any_ordinary_hzb =
+            std::ranges::any_of(mesh_draws_, [&](const detail::MeshDraw& draw) {
+                return detail::ordinary_hzb_eligible(scene, draw, false);
+            });
         exec.hzb_active = !exec.capture && !exec.path_traced && exec.has_meshes && !any_rays &&
-                          !cluster_jobs_.empty() && !retired_.contains(frame_.target);
+                          (any_cluster_hzb || any_ordinary_hzb) &&
+                          !retired_.contains(frame_.target);
         if (exec.hzb_active) {
             if (const HzbHistory* existing = find_state(hzb_histories_, frame_.target);
                 existing != nullptr && existing->width == exec.scene_w &&
@@ -6171,6 +7057,10 @@ private:
                 }
             }
         }
+        const bool cluster_pass2_ran = exec.hzb_active && exec.hzb_staged.primed && any_cluster_hzb;
+        const bool ordinary_pass2_ran =
+            exec.hzb_active && exec.hzb_staged.primed && any_ordinary_hzb;
+        const bool any_pass2_ran = cluster_pass2_ran || ordinary_pass2_ran;
         if (const auto found = exposure_histories_.find(frame_.target);
             found != exposure_histories_.end()) {
             exec.brightness_prev = found->second;
@@ -6181,8 +7071,20 @@ private:
         const detail::PostSize display_size{.width = exec.display_w, .height = exec.display_h};
         const GraphResource frame_res = exec.graph.import("frame");
         const GraphResource screen_res = exec.graph.import("screen");
+        if (exec.hzb_active) {
+            exec.hzb_current_res = exec.graph.import("hzb_current");
+            if (any_pass2_ran) {
+                exec.hzb_previous_res = exec.graph.import("hzb_previous");
+                exec.mesh_inputs.push_back(exec.hzb_previous_res);
+            }
+        }
+        if (!cluster_jobs_.empty()) {
+            exec.cluster_args_res = exec.graph.import("cluster_args");
+            exec.mesh_inputs.push_back(exec.cluster_args_res);
+        }
         if (exec.has_meshes) {
-            exec.mesh_inputs.push_back(exec.graph.import("mesh_draws"));
+            exec.mesh_draws_res = exec.graph.import("mesh_draws");
+            exec.mesh_inputs.push_back(exec.mesh_draws_res);
         }
         const GraphResource forward_world_res =
             exec.forward
@@ -6214,8 +7116,6 @@ private:
             scene_world_res = post_world_res;
             upscale_world_res = post_world_res;
         }
-        const GraphResource hzb_hist_res =
-            exec.hzb_active ? exec.graph.import("hzb_history") : kNoRes;
 
         if (exec.effects) {
             prepare_effects_resources(exec.graph, scene, frame_.target, exec.scene_w, exec.scene_h,
@@ -6269,19 +7169,35 @@ private:
                 if (exec.has_gen) {
                     pre_writes.push_back(exec.graph.import("gen_prepared"));
                 }
-                if (hzb_hist_res != kNoRes) {
-                    pre_writes.push_back(hzb_hist_res);
+                exec.graph.add_pass(
+                    {.name = "prepass",
+                     .kind = GraphPassKind::Render,
+                     .reads = exec.mesh_inputs,
+                     .writes = pre_writes},
+                    [this, &exec, &scene, any_pass2_ran](const detail::GraphContext&) {
+                        if (exec.forward || exec.capture) {
+                            exec.world = cleared_world(exec.scene_w, exec.scene_h);
+                        }
+                        run_prepass_pass1_exec(exec, scene);
+                        if (!any_pass2_ran) {
+                            finish_prepass_resolve_exec(exec, scene);
+                        }
+                    });
+                if (exec.hzb_current_res != kNoRes) {
+                    if (any_pass2_ran) {
+                        add_hzb_retest_graph_pass(exec, scene, prepass_depth_res, true,
+                                                  cluster_pass2_ran, ordinary_pass2_ran);
+                        exec.graph.add_pass({.name = "prepass_replay",
+                                             .kind = GraphPassKind::Render,
+                                             .reads = exec.mesh_inputs,
+                                             .writes = std::move(pre_writes)},
+                                            [this, &exec, &scene](const detail::GraphContext&) {
+                                                run_prepass_replay_exec(exec, scene);
+                                                finish_prepass_resolve_exec(exec, scene);
+                                            });
+                    }
+                    add_hzb_commit_graph_pass(exec, scene, prepass_depth_res, true);
                 }
-                exec.graph.add_pass({.name = "prepass",
-                                     .kind = GraphPassKind::Render,
-                                     .reads = {},
-                                     .writes = std::move(pre_writes)},
-                                    [this, &exec, &scene](const detail::GraphContext&) {
-                                        if (exec.forward || exec.capture) {
-                                            exec.world = cleared_world(exec.scene_w, exec.scene_h);
-                                        }
-                                        run_prepass_exec(exec, scene);
-                                    });
                 if (exec.ssao && !exec.ray_occlusion_opt) {
                     add_ssao_graph_passes(exec, scene, prepass_depth_res, prepass_normals_res,
                                           screen_res);
@@ -6322,7 +7238,8 @@ private:
             if (exec.ssr) {
                 if (!exec.ssr_was_primed) {
                     add_color_graph_passes(exec, scene, scene_world_res, depth_res,
-                                           prepass_normals_res, screen_res, kNoRes, false, true);
+                                           prepass_normals_res, prepass_depth_res, screen_res,
+                                           kNoRes, false, false, false, true);
                     exec.graph.add_pass({.name = "ssr_prime_keep",
                                          .kind = GraphPassKind::Render,
                                          .reads = {scene_world_res},
@@ -6339,7 +7256,9 @@ private:
                                      screen_res, ssr_hist_res, scene_world_res);
             }
             add_color_graph_passes(exec, scene, scene_world_res, depth_res, prepass_normals_res,
-                                   screen_res, hzb_hist_res, true, false);
+                                   prepass_depth_res, screen_res,
+                                   exec.has_prepass ? kNoRes : exec.hzb_current_res,
+                                   cluster_pass2_ran, ordinary_pass2_ran, true, false);
             if (exec.taa) {
                 const GraphResource c_last = exec.graph.import("taa_color_last");
                 const GraphResource c_next = exec.graph.import("taa_color_next");

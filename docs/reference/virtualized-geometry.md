@@ -5,7 +5,7 @@ It follows the approach Brian Karis described for Unreal's Nanite in "Nanite: A 
 Dive" (SIGGRAPH 2021) and builds on meshoptimizer's cluster LOD builder (`demo/clusterlod.h` in
 its MIT source). Read here what it does now, and what it does not do yet.
 
-Status: current · Updated: 2026-12-24
+Status: current · Updated: 2026-12-26
 
 ## What it does
 
@@ -261,18 +261,118 @@ In C++, `slash/scene3d/virtual_geometry.hpp` has the parts:
   non-streaming and v1 index-only hierarchies).
 - `projected_error` gives a group's error in pixels.
 
+## Visibility buffer and material pass (Forward+)
+
+On Forward+ frames, eligible clustered draws (`detail::is_visibility_eligible`) write a compact
+`R32G32_UINT` (`WGPUTextureFormat_RG32Uint`, `SDL_GPU_TEXTUREFORMAT_R32G32_UINT`, and
+`std::array<std::uint32_t, 2>` on `SoftwareDevice`) visibility buffer cleared to `{0, 0}` across
+`SoftwareDevice`, `GpuDevice` (Vulkan, Metal, Direct3D 12), and `WebGpuDevice`:
+
+- **Portable primitive IDs (no `SV_PrimitiveID`).** Each pixel stores `{job_id_plus_1, tri_id}`
+  (`0` = sky, background, or ordinary non-clustered geometry; `1..N` = 1-based index into active
+  visibility-buffered `ClusterCullJob`s, with `tri_id` indexing the compacted `[vis_index_base ..
+  vis_index_base + vis_count)` slice in `cluster_indices_`). The `vis_write.hlsl` pass issues
+  non-indexed indirect draws directly over the first four words of `vis_args`
+  (`vertexCount, instanceCount, firstVertex, firstInstance`) without modifying `cluster_cull.hlsl`.
+  `VisWriteUniforms` supplies `first_vertex_offset` (`job.vis_index_base` on Direct3D 12 where
+  `SV_VertexID` starts at `0`, `0` on Metal/Vulkan/WebGPU where it includes `firstVertex`).
+  Cluster vertex buffers carry storage-read usage on both creation and `update_cluster_mesh_pages`
+  recreations, and `cluster_indices_` carries storage-read usage on every backend. SDL_GPU binds
+  the integer visibility image as a read-only storage texture at slot 15. The probe atlas occupies
+  slot 6 on that path. WebGPU loads the unsigned visibility texture at binding 6 and keeps the
+  probe atlas at binding 15.
+- **Analytic barycentrics and `SampleGrad`.** Fullscreen resolve and shading passes reconstruct the
+  triangle from `cluster_indices_` and the cluster vertex buffer, compute perspective-correct
+  barycentrics and analytic screen-space derivatives `(dUV/dx, dUV/dy)` (matching the `-ffp-contract=off`
+  CPU twin `detail::eval_vis_barycentrics` in `engine/render/src/visibility.cpp`), and sample mipmapped
+  albedo, normal, metallic, roughness, and emission maps with `SampleGrad`.
+- **Forward+ feature integration.**
+  - **Depth sharing & two-pass HZB.** Ordinary opaque and forward-path clustered draws render into
+    depth first, followed by `vis_write` with `LOAD` + reverse-Z `GREATER` + `depth_write = true`.
+    When two-pass HZB rescues clusters, Pass 1 writes depth + visibility, `curr_hzb` is built and
+    Pass 2 rescues clusters, ordinary + `vis_write` replay into cleared depth + visibility to keep
+    exact first-draw-wins depth-tie ordering, and `commit_hzb` finalizes the pyramid.
+    `EffectCallback::PreOpaque` continues to observe cleared `0.0` depth.
+  - **Prepass resolve (`vis_resolve.hlsl`).** When a prepass is active, fullscreen resolve passes
+    (`LOAD`, preserving ordinary draws) write view-space normals/roughness and motion velocity
+    (when active) so `SSAO`, `SSR`, `TAA`, `FSR2`, `FSR3`, `MotionBlur`, `FrameGen`, and
+    compositor effects consume clustered geometry unchanged.
+  - **Shading, subsurface & mesh blending.** `vis_material.hlsl` shades pixels matching
+    `job_id_plus_1` into the scene color target (`LOAD`) with full PBR, decals, SSAO, SSR (including
+    unprimed SSR priming), volumetric fog, reflection probes, shadows, and two-sided normal flips.
+    A second draw with the same material pipeline writes subsurface lighting and the signed
+    scattering strength into `light_texture`. The `vis_mesh_blend` pass writes
+    blend slot IDs into `slot_texture` with zero storage buffers.
+- **Stats and bypasses.** `RenderDevice::Stats::visibility_draws` increments once per frame for
+  each draw routed through the visibility buffer (avoiding double-counting on unprimed SSR frames).
+  Compatibility frames, OpenGL, `scene.capture` probes, `path_trace`, `sdfgi`, `ray_tracing`,
+  layer-filtered `mesh_passes`, shadow passes, `ShadowCasting::ShadowsOnly`, terrain draws,
+  custom spatial shaders (`material.shader != ShaderId::None`), and transparent/cutout/hashed
+  materials (`Alpha`, `AlphaScissor`, `AlphaHash`) bypass the visibility buffer and use the
+  existing forward path. If visibility buffer or pipeline creation fails on a GPU/WebGPU backend,
+  rendering falls back cleanly to the forward clustered path.
+
+## Small triangles in the visibility buffer
+
+The Forward+ renderer can rasterize small triangles in compute. Larger triangles in the same
+draw still use hardware rasterization. Both paths use the same visibility ID format and depth
+attachment. Material shading, normals and motion vectors use the original vertices.
+
+The native renderer first compares the combined triangle capacity of eligible draws with the
+number of render pixels. It leaves sparse frames on the normal path when the capacity is below
+one triangle per pixel. This estimate uses existing draw metadata and needs no GPU readback.
+The classifier runs on the compact list after cluster culling, with the current camera jitter.
+It uses 256 subpixels per pixel and tests samples at pixel centers with the top-left rule.
+Both axes of a candidate's bounding box must fit within four pixels. Clipped geometry,
+uncertain winding and vertices near a viewport rounding boundary stay on the hardware path.
+For covered samples, native compute requires a constant reverse depth and identical clip W
+values with an exact power-of-two reciprocal. Hardware handles sloped depth and other
+perspective cases so a rounding difference cannot replace an ordinary surface at equal depth.
+The CPU reference handles slopes and checks that every covered sample can be decoded.
+
+For each covered pixel, an unsigned 64-bit atomic maximum chooses the nearest reverse-Z
+depth. The upper word holds the positive float depth bits. The lower word holds the inverted
+rank of the draw and triangle. Equal depths therefore favor the earlier primitive regardless of
+thread order. The renderer clears the winners for each view and again for an occlusion replay.
+Each job records the last triangle that needs hardware rasterization. A fully classified job
+has an indirect vertex count of zero. The hardware pass skips classified triangles before that
+cutoff and defers exact ties to an earlier compute winner.
+A fullscreen pass writes the remaining winners with a strict greater-than depth test, preserving
+an ordinary surface already at that depth. The renderer never reads back the compacted list to
+decide which triangles to send to compute.
+
+- Metal requires a supporting Apple GPU family and the 64-bit atomic maximum operation.
+- Vulkan requires eight subpixel bits, standard sample locations and enabled 64-bit integer
+  and buffer atomic features. Devices with a different sample grid keep hardware coverage.
+- Direct3D 12 requires Shader Model 6.6, 64-bit shader operations and atomic support for the
+  descriptor heap. The raster shader ships as signed DXIL. CPU cluster selection still supplies
+  this backend's compact index list.
+- WebGPU, OpenGL and unsupported native devices keep their existing paths. A missing pipeline,
+  insufficient rank bits, a depth format other than 32-bit float or a scratch buffer over
+  128 MiB also selects the existing path. Winner storage costs eight bytes per render pixel.
+  The classification buffer uses one word per candidate plus one count per draw. Each job
+  also needs a 16-byte indirect command. The prepass, replay and color pass reuse the same
+  three buffers in command order.
+
+`Stats::small_triangle_draws` counts native draw jobs sent to the classifier, once per frame.
+The GPU classifies triangles without reporting individual results to the CPU. On the software
+device the counter covers jobs with at least one small triangle that produced samples.
+Use the [two-moon example](../../examples/virtualized-geometry/) to try a close and a distant
+surface in one scene.
+
 ## Not done yet
 
 This is a spike to measure the idea. Selection, frustum culling, backface cone culling, and
-two-pass reverse-Z HZB occlusion culling run on the GPU on Vulkan, Metal, Direct3D 12, and WebGPU
-(`hzb.hlsl` + `cluster_cull.hlsl`). Selection, frustum, and cone math are bit-exact fixed-point
+two-pass reverse-Z HZB occlusion culling run in compute on Vulkan, Metal and WebGPU
+(`hzb.hlsl` and `cluster_cull.hlsl`). Direct3D 12 selects and culls clusters on the CPU and
+uploads the compacted draw arguments. Opaque Forward+ clustered draws shade through the
+`R32G32_UINT` visibility buffer and material pass (`vis_write`, `vis_resolve`, `vis_material`,
+`vis_mesh_blend`). Selection, frustum, and cone math are bit-exact fixed-point
 across CPU and GPU; HZB projection and reductions use conservative IEEE-754 floating-point
 interval bounds. Direct `draw_cluster_mesh` calls on `SoftwareDevice` run the CPU twin, while
 `scene3d` software scenes, `frame.capture`, and OpenGL use the CPU cut path. It still does these
 things the simple way:
 
-- **No software rasterizer** for triangles smaller than a pixel. They go to the hardware
-  rasterizer like any other.
 - **Streaming reads from memory and runs on the CPU.** The compressed `SLCP` v2 page file (including
   per-cluster local vertices) is written in memory when a surface first draws virtualized, standing
   in for one read from disk, and pages load on the CPU between frames, a frame late, falling back
@@ -283,7 +383,6 @@ things the simple way:
   pages.
 - **Hierarchies are built when a model first draws virtualized.** They are not stored on disk or
   in exports.
-- **Materials stay per surface.** There is no visibility buffer with deferred materials.
 - **Shadows share the camera's cut.** Per-light cluster cuts and virtual shadow maps are not built
   yet.
 

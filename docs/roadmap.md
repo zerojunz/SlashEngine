@@ -1083,16 +1083,23 @@ launch rows and the after-launch features above.
   built with meshoptimizer's cluster LOD builder, crack-free, behind `Model3D.virtualized`, with
   fixed-point cluster selection and culling (frustum planes and backface cones) plus two-pass
   reverse-Z HZB occlusion (conservative floating-point interval bounds via `hzb.hlsl` and
-  `cluster_cull.hlsl`) run in compute shaders with indirect draws on Vulkan, Metal, Direct3D 12 and
-  WebGPU, with a CPU twin for direct `SoftwareDevice::draw_cluster_mesh` calls while software
+  `cluster_cull.hlsl`) run in compute shaders with indirect draws on Vulkan, Metal and WebGPU.
+  Direct3D 12 uses CPU cluster selection and culling with indirect draws. The CPU twin also
+  handles direct `SoftwareDevice::draw_cluster_mesh` calls while software
   `scene3d` draws, `frame.capture`, and OpenGL use the CPU cut path, and pages compressed with
   meshoptimizer (`SLCP` v2, paging per-cluster local vertices and indices) streamed within a shared
   global `ClusterStreamPool` driven by zero-atomic GPU feedback (`read_cluster_feedback` and paged
   `update_cluster_mesh_pages`, synchronous for headless captures and optional non-blocking
-  `async_reads` interactively) as cuts need them
-  ([virtualized-geometry.md](reference/virtualized-geometry.md)); what remains: a visibility buffer
-  with a material pass, a software rasterizer for small triangles, and per-light cuts and virtual
-  shadow maps
+  `async_reads` interactively) as cuts need them, plus a Forward+ visibility buffer and material
+  pass (`R32G32_UINT` with portable indirect draws, analytic barycentric `SampleGrad`, prepass
+  normal/roughness/velocity resolve, decals, SSAO, SSR, subsurface, mesh blending, and two-pass
+  HZB integration across `SoftwareDevice`, `GpuDevice`, and `WebGpuDevice`; Compatibility,
+  OpenGL, transparent/cutout/hashed, custom-shader, terrain, probe, shadow, SDFGI, ray-traced,
+  and path-traced draws keep the forward path)
+  and a [small-triangle rasterizer](reference/virtualized-geometry.md#small-triangles-in-the-visibility-buffer)
+  with fixed-point coverage and 64-bit atomic winners on supporting Metal, Vulkan and Direct3D 12
+  devices. Per-light cuts for clustered shadow casters still need integration with the existing
+  shadow atlases and directional virtual shadow maps.
 - Fully dynamic global illumination at Lumen quality, after probe GI ships. Spike: field lighting
   on the CPU (cascades of distance fields that follow the camera, lit cells and
   probes with spherical harmonics history), behind `Environment3D.field_lighting_enabled` on the
@@ -1123,20 +1130,17 @@ launch rows and the after-launch features above.
   `kAutoLod`, `lod_distances`, `lod_bias` and `Scene3D::mesh_lod_threshold` while grouping camera
   and shadow runs by mesh and material rather than index range, so camera moves trigger zero
   persistent uploads, every `ModelInstances3D` instance picks its own LOD in one run, and shadow
-  maps reuse the camera's LOD even for camera-frustum-culled casters), and a frame
-  graph over the devices' passes (done: one unified per-frame `FrameGraph` and one `TransientPool`
-  cover mesh passes, depth (`depth_shape`), prepass, SSAO, SSR, subsurface scattering, mesh
-  blending, compositor effects across all seven points, TAA, FSR 2/FSR 3, forward post-processing,
-  and Compatibility post-processing on `GpuDevice` and `WebGpuDevice` (plus external temporal
-  upscalers on `GpuDevice`, where registered adapters are supported), with `SoftwareDevice`
-  compiling and reporting the same logical per-frame plan;
-  what each pass reads and writes is declared, passes nothing kept reads are left out, compatible
-  non-overlapping transients including depth alias in the shared pool, persistent per-target
-  histories and the FSR reconstruction buffer are imported so `reconstruct_clear` and
-  `reconstruct_scatter` keep distinct compute groups with a barrier between them, failures stop
-  dependent work via `execute_if` without publishing unexecuted radiance or temporal commits, and
-  independent compute work merges into shared groups). What remains:
-  occlusion culling of ordinary draws on the GPU. OpenGL indexed instancing is done (`mesh_plain_gl_instanced.hlsl`,
+  maps reuse the camera's LOD even for camera-frustum-culled casters). Ordinary and clustered
+  draws share a two-pass reverse-Z occlusion pyramid on Vulkan, Metal, Direct3D 12 and WebGPU.
+  A second pass retests hidden geometry against current depth before replaying visible draws.
+  Shadow casters keep their own visibility. The software renderer follows the same culling rules.
+  One frame graph and transient texture pool on each GPU backend cover the mesh passes,
+  prepass, SSAO, SSR, subsurface scattering, mesh blending, all seven compositor callbacks,
+  TAA, FSR 2 and 3, and post-processing. Native devices also support external temporal
+  upscalers. SoftwareDevice records the corresponding logical passes. Compatible textures
+  with disjoint lifetimes share storage. Per-target histories persist across frames, and a
+  barrier separates clearing the FSR reconstruction buffer from scattering into it.
+  OpenGL indexed instancing is done (`mesh_plain_gl_instanced.hlsl`,
   `mesh_gl_instanced.hlsl`, `shadow_plain_gl_instanced.hlsl`, `shadow_gl_instanced.hlsl`,
   `src/gl_instancing.hpp`, 64-instance 14,336-byte uniform block with compact packing and a single
   trailing tail, `glDrawElementsInstanced` across camera, compositor-split, layer-filtered
@@ -1721,7 +1725,7 @@ are in [design.md](design.md#feature-coverage).
 | Cloth and soft bodies | Jolt soft bodies | After launch | Done: `SoftBody3D` on Jolt, with pins, attachments and pressure |
 | Destruction | Fracture and debris on Jolt | After launch | Done: Voronoi fracture of `Destructible3D` bodies, impact breaking, debris lifetimes and `physics.break` |
 | Mesh blending | Screen-space seam blending between any meshes, by per-entity profiles | After launch | Done: `MeshBlend3D` and `rendering.mesh_blend` on the software, GPU and WebGPU devices |
-| Virtualized geometry | Meshlet rendering research | Research | Research: cluster hierarchies behind `Model3D.virtualized`, with fixed-point selection/frustum/cone culling and conservative float two-pass reverse-Z HZB occlusion (`hzb.hlsl` + `cluster_cull.hlsl`) on GPU (Vulkan, Metal, Direct3D 12, WebGPU), CPU twin for direct `SoftwareDevice::draw_cluster_mesh`, CPU cut path on software `scene3d`/`frame.capture`/OpenGL, and compressed `SLCP` v2 CPU page streaming (meshoptimizer vertex/index codecs and per-cluster vertex paging); GPU-feedback streaming, visibility buffer, software rasterizer and per-light cuts/VSM remain |
+| Virtualized geometry | Meshlet rendering research | Research | Research: cluster hierarchies behind `Model3D.virtualized`, with fixed-point selection/frustum/cone culling and conservative float two-pass reverse-Z HZB occlusion (`hzb.hlsl` + `cluster_cull.hlsl`) on GPU (Vulkan, Metal, WebGPU), CPU cluster selection and culling for Direct3D 12 and direct `SoftwareDevice::draw_cluster_mesh`, CPU cut path on software `scene3d`/`frame.capture`/OpenGL, compressed `SLCP` v2 page streaming with zero-atomic GPU feedback (`ClusterStreamPool`, `read_cluster_feedback`, `update_cluster_mesh_pages`), and Forward+ `R32G32_UINT` visibility buffer and material pass (`vis_write`, `vis_resolve`, `vis_material`, `vis_mesh_blend`) with analytic barycentric `SampleGrad` across `SoftwareDevice`, `GpuDevice` and `WebGpuDevice`. Supporting native GPUs rasterize small triangles in compute. Per-light cluster cuts remain. |
 | Fully dynamic GI at UE quality | Research after probe GI ships | Research | Research: field lighting on the CPU, the GPU device and WebGPU (`Environment3D.field_lighting_enabled`) |
 | Digital humans | Research; out of scope for releases | Research | Research |
 

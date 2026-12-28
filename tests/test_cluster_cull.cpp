@@ -314,6 +314,8 @@ TEST_CASE("direct cluster draws cover multi-job, shadow cut_args, and in-frame d
 
         const auto render_mode = [&](render::ShadowCasting mode,
                                      const render::ClusterDrawView& dv) {
+            CAPTURE(static_cast<int>(mode));
+            CAPTURE(dv.enable_culling);
             auto target = device->create_texture({.width = 64,
                                                   .height = 64,
                                                   .filter = render::Filter::Nearest,

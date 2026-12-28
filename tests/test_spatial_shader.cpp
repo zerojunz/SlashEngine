@@ -1176,6 +1176,12 @@ TEST_CASE("spatial material mistakes point at the bad value") {
     CHECK(first_error(R"({"format": 1, "params": {"albedo_texture": {"type": "float"}}, )" +
                       spatial + "}")
               .starts_with("/params/albedo_texture: \"albedo_texture\" is taken"));
+    CHECK(first_error(R"({"format": 1, "params": {"eval_vis_barycentrics": {"type": "float"}}, )" +
+                      spatial + "}")
+              .starts_with("/params/eval_vis_barycentrics: \"eval_vis_barycentrics\" is taken"));
+    CHECK_FALSE(render::shader_name_reserved("vis_buffer", render::ShaderType::Canvas));
+    CHECK_FALSE(render::shader_name_reserved("vis_buffer", render::ShaderType::Compositor));
+    CHECK_FALSE(render::shader_name_reserved("vis_tint", render::ShaderType::Spatial));
     std::string many = R"({"format": 1, "params": {)";
     for (int i = 0; i < 6; ++i) {
         many += (i == 0 ? "" : ", ") + std::string("\"t") + std::to_string(i) +

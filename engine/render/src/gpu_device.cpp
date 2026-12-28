@@ -80,6 +80,11 @@
 #include "skin_shaders.hpp"
 #include "sky_shaders.hpp"
 #include "sky_shading.hpp"
+#include "small_clear_shaders.hpp"
+#include "small_raster_dxil.hpp"
+#include "small_raster_hlsl.hpp"
+#include "small_triangle_support.hpp"
+#include "small_triangles.hpp"
 #include "sprite_shaders.hpp"
 #include "ssao.hpp"
 #include "ssao_shaders.hpp"
@@ -93,6 +98,14 @@
 #include "texture_graph_gpu.hpp"
 #include "texture_graph_shaders.hpp"
 #include "uniforms.hpp"
+#include "vis_material_shaders.hpp"
+#include "vis_merge_shaders.hpp"
+#include "vis_mesh_blend_shaders.hpp"
+#include "vis_resolve_motion_shaders.hpp"
+#include "vis_resolve_shaders.hpp"
+#include "vis_split_shaders.hpp"
+#include "vis_write_shaders.hpp"
+#include "visibility.hpp"
 #include "volumetric_fog.hpp"
 #include "volumetric_fog_shaders.hpp"
 #include "volumetric_fog_sky_shaders.hpp"
@@ -144,6 +157,7 @@ constexpr SDL_GPUTextureFormat kLuminanceFormat = SDL_GPU_TEXTUREFORMAT_R32_FLOA
 constexpr SDL_GPUTextureFormat kNormalFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 constexpr SDL_GPUTextureFormat kMeshBlendSlotFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 constexpr SDL_GPUTextureFormat kVelocityFormat = SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT;
+constexpr SDL_GPUTextureFormat kVisBufferFormat = SDL_GPU_TEXTUREFORMAT_R32G32_UINT;
 
 constexpr SDL_GPUTextureFormat ssao_gpu_format(SsaoFormat format) {
     switch (format) {
@@ -589,7 +603,10 @@ public:
     GpuDevice(SDL_GPUDevice* device, SDL_Window* window, bool owns_video)
         : device_(device), window_(window), owns_video_(owns_video), backend_(backend_of(device)),
           depth_format_(select_depth_format(device)),
-          metalfx_(backend_ == Backend::Metal ? metalfx_support(device) : MetalFxSupport{}) {}
+          metalfx_(backend_ == Backend::Metal ? metalfx_support(device) : MetalFxSupport{}),
+          vis_buffer_supported_(SDL_GPUTextureSupportsFormat(
+              device, kVisBufferFormat, SDL_GPU_TEXTURETYPE_2D,
+              SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ)) {}
 
     GpuDevice(const GpuDevice&) = delete;
     GpuDevice& operator=(const GpuDevice&) = delete;
@@ -749,6 +766,7 @@ public:
         for (const auto& [format, pipeline] : mesh_blend_pipelines_) {
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
+        release_vis_resources();
         for (SDL_GPUShader* shader : ssao_shaders_) {
             if (shader != nullptr) {
                 SDL_ReleaseGPUShader(device_, shader);
@@ -1014,8 +1032,9 @@ public:
         if (probe_pipeline_ != nullptr) {
             SDL_ReleaseGPUGraphicsPipeline(device_, probe_pipeline_);
         }
-        for (SDL_GPUTexture* cube : {radiance_.raw, radiance_.filtered, no_radiance_,
-                                     screen_.texture, no_screen_, no_probes_, probe_raw_}) {
+        for (SDL_GPUTexture* cube :
+             {radiance_.raw, radiance_.filtered, no_radiance_, screen_.texture, no_screen_,
+              no_probes_, probe_raw_, path_background_.texture}) {
             if (cube != nullptr) {
                 SDL_ReleaseGPUTexture(device_, cube);
             }
@@ -2731,7 +2750,10 @@ public:
         const Vertex3D dummy_vertex{};
         const std::span<const Vertex3D> upload_vertices =
             desc.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : desc.vertices;
-        auto vb = make_graph_buffer(std::as_bytes(upload_vertices), SDL_GPU_BUFFERUSAGE_VERTEX,
+        auto vb = make_graph_buffer(std::as_bytes(upload_vertices),
+                                    SDL_GPU_BUFFERUSAGE_VERTEX |
+                                        SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
+                                        SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
                                     "a cluster mesh's vertices");
         if (!vb) {
             return vb.error();
@@ -2825,7 +2847,10 @@ public:
                 }
             }
         };
-        auto vb = make_graph_buffer(std::as_bytes(upload_vertices), SDL_GPU_BUFFERUSAGE_VERTEX,
+        auto vb = make_graph_buffer(std::as_bytes(upload_vertices),
+                                    SDL_GPU_BUFFERUSAGE_VERTEX |
+                                        SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
+                                        SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
                                     "a cluster mesh's vertices");
         if (!vb) {
             return vb.error();
@@ -3110,6 +3135,14 @@ public:
         std::vector<SDL_GPUBuffer*> images;
     };
 
+    [[nodiscard]] Error gpu_operation_error(std::string_view operation) const {
+        Error error = sdl_error(operation);
+        if (backend_ == Backend::D3D12) {
+            error.message += detail::d3d12_removal_reason(native_device());
+        }
+        return error;
+    }
+
     Result<SDL_GPUBuffer*>
     make_graph_buffer(std::span<const std::byte> bytes,
                       SDL_GPUBufferUsageFlags usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
@@ -3131,7 +3164,7 @@ public:
             if (buffer != nullptr) {
                 SDL_ReleaseGPUBuffer(device_, buffer);
             }
-            return sdl_error("making room for " + std::string(what) + " failed");
+            return gpu_operation_error("making room for " + std::string(what) + " failed");
         }
         if (size > 0U) {
             std::memcpy(mapped, bytes.data(), size);
@@ -3140,7 +3173,7 @@ public:
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {
             SDL_ReleaseGPUBuffer(device_, buffer);
-            return sdl_error("uploading " + std::string(what) + " failed");
+            return gpu_operation_error("uploading " + std::string(what) + " failed");
         }
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
         const SDL_GPUTransferBufferLocation source{.transfer_buffer = transfer.get(), .offset = 0};
@@ -3149,7 +3182,7 @@ public:
         SDL_EndGPUCopyPass(copy);
         if (!SDL_SubmitGPUCommandBuffer(commands)) {
             SDL_ReleaseGPUBuffer(device_, buffer);
-            return sdl_error("uploading " + std::string(what) + " failed");
+            return gpu_operation_error("uploading " + std::string(what) + " failed");
         }
         return buffer;
     }
@@ -3806,7 +3839,13 @@ public:
         std::vector<SDL_GPUTexture*> attachment_writes;
         std::vector<detail::GraphResource> mesh_inputs;
         detail::GraphResource hzb_current = kNoResource;
+        detail::GraphResource hzb_previous = kNoResource;
+        detail::GraphResource cluster_geometry = kNoResource;
         detail::GraphResource cluster_args = kNoResource;
+        detail::GraphResource mesh_draws = kNoResource;
+        detail::GraphResource small_keys = kNoResource;
+        detail::GraphResource small_flags = kNoResource;
+        detail::GraphResource small_args = kNoResource;
         detail::GraphResource lighting = kNoResource;
         detail::GraphResource fog = kNoResource;
 
@@ -4230,6 +4269,7 @@ public:
             .mesh = mesh,
             .page_revision = data.page_revision,
             .group_count = data.group_count,
+            .vertices_buf = data.vertices,
             .groups_buf = data.groups_buf,
             .clusters_buf = data.clusters_buf,
             .source_indices_buf = data.source_indices_buf,
@@ -4325,6 +4365,14 @@ public:
             return flushed;
         }
         SDL_GPUCommandBuffer* commands = std::exchange(frame_commands_, nullptr);
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (small_triangle_probe != nullptr) {
+            small_triangle_probe->flag_words = 0;
+            small_triangle_probe->keys.clear();
+            small_triangle_probe->flags.clear();
+            small_triangle_probe->arguments.clear();
+        }
+#endif
         Result<void> uploaded = upload_frame(commands);
         if (!uploaded) {
             particle_jobs_.clear();
@@ -4589,6 +4637,11 @@ public:
             active_targets_ = {};
             effects_frame_.reset();
             if (!drawn) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+                if (small_triangle_probe != nullptr) {
+                    small_triangle_probe->flag_words = 0;
+                }
+#endif
                 particle_jobs_.clear();
                 submit_frame_commands(commands);
                 finish_frame(false);
@@ -4827,8 +4880,33 @@ public:
         }
         finish_frame(submitted);
         if (!submitted) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+            if (small_triangle_probe != nullptr) {
+                small_triangle_probe->flag_words = 0;
+            }
+#endif
             return sdl_error("sending the frame to the GPU failed");
         }
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (small_triangle_probe != nullptr && small_triangle_probe->flag_words != 0) {
+            auto& probe = *small_triangle_probe;
+            probe.flags.resize(probe.flag_words);
+            if (auto result =
+                    download(small_.args, std::as_writable_bytes(std::span(probe.arguments)),
+                             "small triangle draw commands");
+                !result) {
+                return result;
+            }
+            probe.keys.resize(std::size_t{scene_width_} * scene_height_);
+            if (auto result = download(small_.flags, std::as_writable_bytes(std::span(probe.flags)),
+                                       "small triangle flags");
+                !result) {
+                return result;
+            }
+            return download(small_.keys, std::as_writable_bytes(std::span(probe.keys)),
+                            "small triangle winners");
+        }
+#endif
         return {};
     }
 
@@ -4848,11 +4926,11 @@ public:
         const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
                                       static_cast<std::uint32_t>(size));
         if (transfer.get() == nullptr) {
-            return sdl_error("making room to read the texture failed");
+            return gpu_operation_error("creating the texture readback buffer failed");
         }
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {
-            return sdl_error("reading the texture failed");
+            return gpu_operation_error("starting the texture readback failed");
         }
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
         const SDL_GPUTextureRegion region = whole(it->second.gpu, desc);
@@ -4862,17 +4940,17 @@ public:
         SDL_EndGPUCopyPass(copy);
         SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
         if (fence == nullptr) {
-            return sdl_error("reading the texture failed");
+            return gpu_operation_error("submitting the texture readback failed");
         }
         const bool finished = SDL_WaitForGPUFences(device_, true, &fence, 1);
         SDL_ReleaseGPUFence(device_, fence);
         if (!finished) {
-            return sdl_error("waiting for the GPU failed");
+            return gpu_operation_error("waiting for the texture readback fence failed");
         }
         const auto* mapped = static_cast<const std::uint8_t*>(
             SDL_MapGPUTransferBuffer(device_, transfer.get(), false));
         if (mapped == nullptr) {
-            return sdl_error("reading the texture failed");
+            return gpu_operation_error("mapping the texture readback buffer failed");
         }
         Image image{.width = desc.width, .height = desc.height, .pixels = {}};
         image.pixels.assign(mapped, mapped + size);
@@ -5352,6 +5430,7 @@ private:
         ClusterMeshId mesh = ClusterMeshId::None;
         std::uint64_t page_revision = 0;
         std::uint32_t group_count = 0;
+        SDL_GPUBuffer* vertices_buf = nullptr;
         SDL_GPUBuffer* groups_buf = nullptr;
         SDL_GPUBuffer* clusters_buf = nullptr;
         SDL_GPUBuffer* source_indices_buf = nullptr;
@@ -5371,6 +5450,8 @@ private:
         bool write_cut = false;
         bool hzb_eligible = false;
         bool hzb_pass2_ran = false;
+        std::uint32_t vis_job_id = 0;
+        std::uint32_t cpu_visible_indices = 0;
     };
 
     void release_cluster_mesh(GpuClusterMesh& mesh) {
@@ -5978,11 +6059,11 @@ private:
         return slot;
     }
 
-    Result<SDL_GPUComputePipeline*> create_compute_pipeline(SDL_GPUComputePipelineCreateInfo info,
-                                                            std::span<const unsigned char> spirv,
-                                                            std::span<const char* const> pieces,
-                                                            std::string_view hlsl,
-                                                            std::string_view what) {
+    Result<SDL_GPUComputePipeline*>
+    create_compute_pipeline(SDL_GPUComputePipelineCreateInfo info,
+                            std::span<const unsigned char> spirv,
+                            std::span<const char* const> pieces, std::string_view hlsl,
+                            std::string_view what, std::span<const unsigned char> dxil = {}) {
         const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device_);
         std::vector<std::uint8_t> compiled;
         std::string msl;
@@ -5995,6 +6076,10 @@ private:
             info.format = SDL_GPU_SHADERFORMAT_MSL;
             info.code = reinterpret_cast<const std::uint8_t*>(msl.data());
             info.code_size = msl.size();
+        } else if (!dxil.empty() && (formats & SDL_GPU_SHADERFORMAT_DXIL) != 0) {
+            info.format = SDL_GPU_SHADERFORMAT_DXIL;
+            info.code = dxil.data();
+            info.code_size = dxil.size();
         } else if ((formats & SDL_GPU_SHADERFORMAT_DXBC) != 0) {
             const char* entry = info.entrypoint != nullptr ? info.entrypoint : "cs_main";
             auto bytecode = compile_hlsl(hlsl, entry, "cs_5_1");
@@ -7417,7 +7502,9 @@ private:
             SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
         constexpr SDL_GPUBufferUsageFlags kArgsUsage = SDL_GPU_BUFFERUSAGE_INDIRECT;
         constexpr SDL_GPUBufferUsageFlags kStageUsage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
-        constexpr SDL_GPUBufferUsageFlags kIndexUsage = SDL_GPU_BUFFERUSAGE_INDEX;
+        constexpr SDL_GPUBufferUsageFlags kIndexUsage = SDL_GPU_BUFFERUSAGE_INDEX |
+                                                        SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ |
+                                                        SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
         const auto scratch_bytes =
             static_cast<std::uint32_t>(cluster_scratch_words_ * sizeof(std::uint32_t));
         const auto index_bytes = static_cast<std::uint32_t>(
@@ -7443,6 +7530,7 @@ private:
                     detail::cull_clusters(job.fallback->groups, job.fallback->clusters,
                                           job.fallback->source_indices, local_u);
                 job.cpu_feedback = result.group_feedback;
+                job.cpu_visible_indices = result.vis_args[0];
                 stats_.clusters_drawn += result.clusters_drawn;
                 stats_.clusters_culled += result.clusters_culled;
                 stats_.triangles += result.vis_args[0] / 3U;
@@ -7598,13 +7686,25 @@ private:
         return {};
     }
 
+    struct MeshCullPass2State {
+        std::uint32_t draws = 0;
+        std::uint32_t run_count = 0;
+        std::uint32_t pass_count = 1;
+        std::uint32_t lod_entry_count = 0;
+        std::uint32_t total_args = 0;
+        std::uint32_t camera_run_count = 0;
+        bool orthogonal = false;
+        std::array<float, 3> camera_pos{};
+        float lod_scale = 0.0F;
+        bool ran = false;
+    };
+
     void run_cluster_cull_pass2(SDL_GPUCommandBuffer* commands, HzbHistory& hzb,
-                                SDL_GPUTexture* depth_texture, const Mat4& curr_vp) {
+                                const Mat4& curr_vp) {
         if (cluster_cull_pipeline_ == nullptr || !cluster_cull_ready_) {
             return;
         }
         SDL_GPUBuffer* curr_buf = hzb.buffers.at(1 - hzb.last);
-        build_hzb(commands, depth_texture, curr_buf, hzb.width, hzb.height, true);
         for (const ClusterCullJob& job : cluster_jobs_) {
             if (!job.hzb_pass2_ran) {
                 continue;
@@ -7672,6 +7772,60 @@ private:
         SDL_EndGPUCopyPass(copy);
     }
 
+    void run_mesh_cull_pass2(SDL_GPUCommandBuffer* commands, HzbHistory& hzb, const Mat4& curr_vp,
+                             const MeshCullPass2State& state) {
+        if (cull_pipeline_ == nullptr || !state.ran) {
+            return;
+        }
+        SDL_GPUBuffer* curr_buf = hzb.buffers.at(1 - hzb.last);
+        if (curr_buf == nullptr) {
+            return;
+        }
+        const std::array cull_inputs{scene_cull_records_.buffer, cull_frame_data_.buffer,
+                                     scene_instances_.buffer, curr_buf};
+        const CullUniforms uniforms{.counts = {state.draws, state.run_count, state.pass_count, 2U},
+                                    .offsets = {state.lod_entry_count, state.total_args,
+                                                state.camera_run_count, state.orthogonal ? 1U : 0U},
+                                    .camera = {state.camera_pos[0], state.camera_pos[1],
+                                               state.camera_pos[2], state.lod_scale},
+                                    .hzb_vp = curr_vp,
+                                    .hzb_dims = {hzb.width, hzb.height, hzb.levels, 2U},
+                                    .hzb_offsets = hzb.offsets};
+        for (std::uint32_t step = 2U; step < 4U; ++step) {
+            const std::uint32_t groups_x =
+                step == 2U ? cull_groups(state.draws) : cull_groups(state.camera_run_count);
+            if (groups_x == 0U) {
+                continue;
+            }
+            SDL_GPUStorageBufferReadWriteBinding output{};
+            output.buffer = cull_outputs_.buffer;
+            output.cycle = false;
+            SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(commands, nullptr, 0, &output, 1);
+            SDL_BindGPUComputePipeline(pass, cull_pipeline_);
+            SDL_BindGPUComputeStorageBuffers(pass, 0, cull_inputs.data(),
+                                             static_cast<std::uint32_t>(cull_inputs.size()));
+            CullUniforms step_uniforms = uniforms;
+            step_uniforms.counts[3] = step;
+            SDL_PushGPUComputeUniformData(commands, 0, &step_uniforms,
+                                          static_cast<std::uint32_t>(sizeof(step_uniforms)));
+            SDL_DispatchGPUCompute(pass, groups_x, 1, 1);
+            SDL_EndGPUComputePass(pass);
+        }
+    }
+
+    void run_hzb_pass2(SDL_GPUCommandBuffer* commands, HzbHistory& hzb,
+                       SDL_GPUTexture* depth_texture, const Mat4& curr_vp, bool cluster_pass2_ran,
+                       bool ordinary_pass2_ran, const MeshCullPass2State& ordinary_state) {
+        SDL_GPUBuffer* curr_buf = hzb.buffers.at(1 - hzb.last);
+        build_hzb(commands, depth_texture, curr_buf, hzb.width, hzb.height, true);
+        if (cluster_pass2_ran) {
+            run_cluster_cull_pass2(commands, hzb, curr_vp);
+        }
+        if (ordinary_pass2_ran) {
+            run_mesh_cull_pass2(commands, hzb, curr_vp, ordinary_state);
+        }
+    }
+
     void commit_hzb(SDL_GPUCommandBuffer* commands, HzbHistory& hzb, SDL_GPUTexture* depth_texture,
                     const Mat4& curr_vp, std::uint64_t origin_revision, bool cycle_first) {
         SDL_GPUBuffer* curr_buf = hzb.buffers.at(1 - hzb.last);
@@ -7685,9 +7839,17 @@ private:
     Result<void> cull_meshes(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
                              const Mat4& view_projection, const ShadowPlan* plan,
                              std::span<const std::size_t> order, std::span<CullRun> runs,
-                             std::uint32_t& total_args_out,
+                             std::uint32_t camera_run_count, HzbHistory* hzb,
+                             bool any_ordinary_hzb_eligible, std::uint32_t& total_args_out,
+                             MeshCullPass2State& pass2_out,
                              std::span<const MeshPassOverrideInstance> override_instances = {}) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (std::exchange(detail::reject_next_mesh_cull, false)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected mesh culling setup");
+        }
+#endif
         total_args_out = 0;
+        pass2_out = {};
         const std::uint64_t total_draws = mesh_draws_.size() + override_instances.size();
         const std::uint64_t raw_passes =
             std::uint64_t{1} + (plan != nullptr ? plan->passes.size() : std::size_t{0});
@@ -7749,6 +7911,10 @@ private:
                 push_cull_lod_entry(lod_entry_words, batch.range, 0.0F);
                 ++lod_entry_count;
             }
+            if (hzb != nullptr &&
+                detail::ordinary_hzb_eligible(scene, draw, batch.cluster_job != kNoClusterJob)) {
+                meta[1] |= kCullDrawHzbEligibleBit;
+            }
             draw_lod_meta.push_back(meta);
             if (batch.persistent_slot != kNoSlot && batch.persistent_slot < high_water) {
                 active_slots.push_back(batch.persistent_slot);
@@ -7765,7 +7931,9 @@ private:
         for (const MeshPassOverrideInstance& extra : override_instances) {
             const MeshDraw& draw = mesh_draws_[extra.source_index];
             const MeshBatch& batch = mesh_batches_[extra.source_index];
-            draw_lod_meta.push_back(draw_lod_meta[extra.source_index]);
+            std::array<std::uint32_t, 2> extra_meta = draw_lod_meta[extra.source_index];
+            extra_meta[1] &= ~kCullDrawHzbEligibleBit;
+            draw_lod_meta.push_back(extra_meta);
             const auto scratch_slot =
                 high_water + static_cast<std::uint32_t>(scratch_instances.size());
             active_slots.push_back(scratch_slot);
@@ -7782,7 +7950,7 @@ private:
                                                           ? draw_lod_meta[order[run.first]]
                                                           : std::array<std::uint32_t, 2>{0U, 1U};
             run.lod_offset = meta[0];
-            run.lod_count = meta[1];
+            run.lod_count = meta[1] & kCullDrawLodMask;
             run.arg_offset = static_cast<std::uint32_t>(total_args_64);
             run.list_offset = static_cast<std::uint32_t>(total_list_slots_64);
             total_args_64 += run.lod_count;
@@ -7829,7 +7997,7 @@ private:
         if (cull_pipeline_ == nullptr) {
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
-            info.num_readonly_storage_buffers = 2;
+            info.num_readonly_storage_buffers = 4;
             info.num_readwrite_storage_buffers = 1;
             info.num_uniform_buffers = 1;
             info.threadcount_x = kCullThreads;
@@ -7850,7 +8018,8 @@ private:
         const auto rec_needed = static_cast<std::uint32_t>(record_words * sizeof(std::uint32_t));
         bool inst_full = false;
         if (auto room = reserve_persistent_storage(scene_instances_, inst_needed,
-                                                   SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+                                                   SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ |
+                                                       SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
                                                    high_water > 0U, inst_full);
             !room) {
             return room;
@@ -7949,6 +8118,29 @@ private:
             !room) {
             return room;
         }
+        const bool use_prev_hzb = hzb != nullptr && hzb->primed && any_ordinary_hzb_eligible &&
+                                  hzb->buffers[hzb->last] != nullptr;
+        if (use_prev_hzb) {
+            pass2_out = {.draws = draws,
+                         .run_count = run_count,
+                         .pass_count = pass_count,
+                         .lod_entry_count = lod_entry_count,
+                         .total_args = total_args,
+                         .camera_run_count = camera_run_count,
+                         .orthogonal = lod_view.orthogonal,
+                         .camera_pos = lod_view.camera_pos,
+                         .lod_scale = lod_view.lod_scale,
+                         .ran = true};
+        }
+        SDL_GPUBuffer* const inactive = cluster_jobs_.empty() ? mesh_batches_.front().indices
+                                                              : cluster_jobs_.front().groups_buf;
+        SDL_GPUBuffer* const hzb_binding = use_prev_hzb ? hzb->buffers.at(hzb->last) : inactive;
+        if (!detail::valid_cull_pyramid_binding(hzb_binding, scene_cull_records_.buffer,
+                                                cull_frame_data_.buffer, scene_instances_.buffer,
+                                                cull_outputs_.buffer)) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "invalid mesh culling depth pyramid binding");
+        }
         frame_read_scene_buffers_ = true;
         for (std::uint32_t step = 0; step < 2; ++step) {
             const std::uint32_t groups_x = step == 0 ? cull_groups(draws) : cull_groups(run_count);
@@ -7961,14 +8153,20 @@ private:
             output.cycle = step == 0;
             SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(commands, nullptr, 0, &output, 1);
             SDL_BindGPUComputePipeline(pass, cull_pipeline_);
-            const std::array cull_inputs{scene_cull_records_.buffer, cull_frame_data_.buffer};
+            const std::array cull_inputs{scene_cull_records_.buffer, cull_frame_data_.buffer,
+                                         scene_instances_.buffer, hzb_binding};
             SDL_BindGPUComputeStorageBuffers(pass, 0, cull_inputs.data(),
                                              static_cast<std::uint32_t>(cull_inputs.size()));
-            const CullUniforms uniforms{
-                .counts = {draws, run_count, pass_count, step},
-                .offsets = {lod_entry_count, total_args, 0U, lod_view.orthogonal ? 1U : 0U},
-                .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1], lod_view.camera_pos[2],
-                           lod_view.lod_scale}};
+            CullUniforms uniforms{.counts = {draws, run_count, pass_count, step},
+                                  .offsets = {lod_entry_count, total_args, camera_run_count,
+                                              lod_view.orthogonal ? 1U : 0U},
+                                  .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1],
+                                             lod_view.camera_pos[2], lod_view.lod_scale}};
+            if (use_prev_hzb) {
+                uniforms.hzb_vp = hzb->prev_jittered_vp;
+                uniforms.hzb_dims = {hzb->width, hzb->height, hzb->levels, 1U};
+                uniforms.hzb_offsets = hzb->offsets;
+            }
             SDL_PushGPUComputeUniformData(commands, 0, &uniforms,
                                           static_cast<std::uint32_t>(sizeof(uniforms)));
             SDL_DispatchGPUCompute(pass, groups_x, groups_y, 1);
@@ -8046,6 +8244,14 @@ private:
                                   std::as_bytes(surfaces.subspan(b, 1)));
     }
 
+    struct VisDrawEntry {
+        std::size_t draw_index = 0;
+        std::size_t job_index = 0;
+        std::uint32_t job_id = 0;
+        std::uint32_t flag_offset = 0;
+        std::uint32_t rank_base = 0;
+    };
+
     enum class Draws : std::uint8_t { Prepass, All, Opaque, Blended, Subsurface, MeshBlend };
     struct MeshGraphState {
         MeshCameraUniforms camera;
@@ -8063,7 +8269,292 @@ private:
         std::array<float, 2> jitter{};
         Mat4 view_projection{};
         bool motion = false;
+        MeshCullPass2State ordinary_cull_pass2;
+        std::vector<VisDrawEntry> vis_draws;
+        detail::GraphResource vis_buffer_res = kNoResource;
+        SmallTriangleRankLayout small_layout;
+        SDL_GPUGraphicsPipeline* vis_material_pipeline = nullptr;
+        SDL_GPUGraphicsPipeline* vis_subsurface_pipeline = nullptr;
+        bool vis_counted = false;
+        bool small_counted = false;
     };
+
+    void bind_vis_textures(SDL_GPURenderPass* pass, const MeshGraphState& state,
+                           SDL_GPUTexture* vis_tex, const MeshBatch& batch) const {
+        auto bound = state.samplers;
+        std::copy(batch.samplers.begin(), batch.samplers.end(), bound.begin());
+        bound[6] = bound.back();
+        SDL_BindGPUFragmentSamplers(pass, 0, bound.data(), kMeshTextures + 4U);
+        SDL_BindGPUFragmentStorageTextures(pass, 0, &vis_tex, 1);
+    }
+
+    void encode_vis_write(FrameBindings& fb, SDL_GPUCommandBuffer* commands, MeshGraphState& state,
+                          SDL_GPUTexture* vis_tex, SDL_GPUTexture* depth_tex) {
+        if (state.vis_draws.empty() || vis_tex == nullptr || depth_tex == nullptr) {
+            return;
+        }
+        if (!state.vis_counted) {
+            stats_.visibility_draws += state.vis_draws.size();
+            state.vis_counted = true;
+        }
+        if (state.small_layout.valid && !state.small_counted) {
+            stats_.small_triangle_draws += state.vis_draws.size();
+            state.small_counted = true;
+        }
+        const auto& writer = state.small_layout.valid ? small_.writer : vis_writer_;
+        SDL_GPUColorTargetInfo vis_target{};
+        vis_target.texture = vis_tex;
+        vis_target.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
+        vis_target.load_op = SDL_GPU_LOADOP_CLEAR;
+        vis_target.store_op = SDL_GPU_STOREOP_STORE;
+        vis_target.cycle = fb.first_attachment_write(vis_tex);
+        SDL_GPUDepthStencilTargetInfo vis_depth{};
+        vis_depth.texture = depth_tex;
+        vis_depth.load_op = SDL_GPU_LOADOP_LOAD;
+        vis_depth.store_op = SDL_GPU_STOREOP_STORE;
+        vis_depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+        vis_depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+        vis_depth.cycle = false;
+        SDL_GPURenderPass* vis_pass = SDL_BeginGPURenderPass(commands, &vis_target, 1, &vis_depth);
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (graph_probe != nullptr) {
+            graph_probe->visibility_images.push_back(
+                native_texture(device_, vis_tex, scene_width_, scene_height_).image);
+        }
+#endif
+        SDL_PushGPUVertexUniformData(commands, 0, &state.camera,
+                                     static_cast<std::uint32_t>(sizeof(state.camera)));
+        SDL_GPUGraphicsPipeline* bound = nullptr;
+        for (const VisDrawEntry& entry : state.vis_draws) {
+            const MeshDraw& draw = mesh_draws_[entry.draw_index];
+            const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            SDL_GPUGraphicsPipeline* pipeline =
+                writer.pipelines.at(static_cast<std::size_t>(draw.material.cull));
+            if (pipeline != bound) {
+                SDL_BindGPUGraphicsPipeline(vis_pass, pipeline);
+                bound = pipeline;
+            }
+            const MeshInstanceUniforms instance =
+                mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+            const std::uint32_t first_vertex_offset =
+                (state.small_layout.valid || backend_ == Backend::D3D12) ? job.vis_index_base : 0U;
+            const detail::VisWriteUniforms write_u = detail::make_vis_write_uniforms(
+                entry.job_id, job.vis_index_base, first_vertex_offset);
+            SDL_PushGPUVertexUniformData(commands, 1, &instance,
+                                         static_cast<std::uint32_t>(sizeof(instance)));
+            if (state.small_layout.valid) {
+                const std::array<std::array<std::uint32_t, 4>, 2> split{
+                    write_u.params, {entry.flag_offset, entry.rank_base, scene_width_, 0U}};
+                SDL_PushGPUVertexUniformData(commands, 2, split.data(), sizeof(split));
+                SDL_BindGPUFragmentStorageBuffers(vis_pass, 0, &small_.keys, 1);
+            } else {
+                SDL_PushGPUVertexUniformData(commands, 2, &write_u, sizeof(write_u));
+            }
+            const std::array storage{job.vertices_buf, cluster_indices_.buffer, small_.flags};
+            SDL_BindGPUVertexStorageBuffers(vis_pass, 0, storage.data(),
+                                            state.small_layout.valid ? 3U : 2U);
+            if (state.small_layout.valid) {
+                SDL_DrawGPUPrimitivesIndirect(
+                    vis_pass, small_.args,
+                    static_cast<std::uint32_t>((entry.job_id - 1U) *
+                                               sizeof(SDL_GPUIndirectDrawCommand)),
+                    1);
+            } else {
+                SDL_DrawGPUPrimitivesIndirect(vis_pass, cluster_args_.buffer,
+                                              job.vis_args_byte_offset, 1);
+            }
+        }
+        if (state.small_layout.valid) {
+            merge_small_triangles(commands, vis_pass, state.small_layout);
+        }
+        SDL_EndGPURenderPass(vis_pass);
+    }
+
+    void encode_vis_resolve(SDL_GPUCommandBuffer* commands, const MeshGraphState& state,
+                            SDL_GPUTexture* vis_tex, SDL_GPUTexture* normal_tex,
+                            SDL_GPUTexture* velocity_tex) const {
+        if (state.vis_draws.empty() || vis_tex == nullptr || normal_tex == nullptr) {
+            return;
+        }
+        SDL_GPUGraphicsPipeline* pipeline =
+            velocity_tex != nullptr ? vis_resolve_motion_pipeline_ : vis_resolve_pipeline_;
+        if (pipeline == nullptr) {
+            return;
+        }
+        std::array<SDL_GPUColorTargetInfo, 2> out{};
+        out[0].texture = normal_tex;
+        out[0].load_op = SDL_GPU_LOADOP_LOAD;
+        out[0].store_op = SDL_GPU_STOREOP_STORE;
+        if (velocity_tex != nullptr) {
+            out[1].texture = velocity_tex;
+            out[1].load_op = SDL_GPU_LOADOP_LOAD;
+            out[1].store_op = SDL_GPU_STOREOP_STORE;
+        }
+        SDL_GPURenderPass* rpass =
+            SDL_BeginGPURenderPass(commands, out.data(), velocity_tex != nullptr ? 2 : 1, nullptr);
+        SDL_BindGPUGraphicsPipeline(rpass, pipeline);
+        SDL_PushGPUFragmentUniformData(commands, 1, state.lights.get(),
+                                       static_cast<std::uint32_t>(sizeof(MeshSceneUniforms)));
+        SDL_PushGPUFragmentUniformData(commands, 2, state.plan->uniforms.get(),
+                                       static_cast<std::uint32_t>(sizeof(MeshShadowUniforms)));
+        for (const VisDrawEntry& entry : state.vis_draws) {
+            const MeshDraw& draw = mesh_draws_[entry.draw_index];
+            const MeshBatch& batch = mesh_batches_[entry.draw_index];
+            const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            const MeshInstanceUniforms instance =
+                mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+            const detail::VisPassUniforms pass_u =
+                detail::make_vis_pass_uniforms(state.camera, instance, entry.job_id,
+                                               job.vis_index_base, scene_width_, scene_height_);
+            SDL_PushGPUFragmentUniformData(commands, 0, &state.surfaces[entry.draw_index],
+                                           static_cast<std::uint32_t>(sizeof(state.surfaces[0])));
+            SDL_PushGPUFragmentUniformData(commands, 3, &pass_u,
+                                           static_cast<std::uint32_t>(sizeof(pass_u)));
+            const std::array<SDL_GPUBuffer*, 2> storage{job.vertices_buf, cluster_indices_.buffer};
+            SDL_BindGPUFragmentStorageBuffers(rpass, 0, storage.data(),
+                                              static_cast<std::uint32_t>(storage.size()));
+            bind_vis_textures(rpass, state, vis_tex, batch);
+            SDL_DrawGPUPrimitives(rpass, 3, 1, 0, 0);
+        }
+        SDL_EndGPURenderPass(rpass);
+    }
+
+    void encode_vis_shaded(SDL_GPUCommandBuffer* commands, const MeshGraphState& state,
+                           SDL_GPUTexture* vis_tex, SDL_GPUTexture* target_tex,
+                           SDL_GPUGraphicsPipeline* pipeline, bool subsurface_only) const {
+        if (state.vis_draws.empty() || vis_tex == nullptr || target_tex == nullptr ||
+            pipeline == nullptr) {
+            return;
+        }
+        if (subsurface_only &&
+            !std::ranges::any_of(state.vis_draws, [&](const VisDrawEntry& entry) {
+                return mesh_batches_[entry.draw_index].subsurface_pipeline != nullptr;
+            })) {
+            return;
+        }
+        SDL_GPUColorTargetInfo out{};
+        out.texture = target_tex;
+        out.load_op = SDL_GPU_LOADOP_LOAD;
+        out.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_GPURenderPass* spass = SDL_BeginGPURenderPass(commands, &out, 1, nullptr);
+        SDL_BindGPUGraphicsPipeline(spass, pipeline);
+        SDL_PushGPUFragmentUniformData(commands, 1, state.lights.get(),
+                                       static_cast<std::uint32_t>(sizeof(MeshSceneUniforms)));
+        SDL_PushGPUFragmentUniformData(commands, 2, state.plan->uniforms.get(),
+                                       static_cast<std::uint32_t>(sizeof(MeshShadowUniforms)));
+        for (const VisDrawEntry& entry : state.vis_draws) {
+            const MeshDraw& draw = mesh_draws_[entry.draw_index];
+            const MeshBatch& batch = mesh_batches_[entry.draw_index];
+            if (subsurface_only && batch.subsurface_pipeline == nullptr) {
+                continue;
+            }
+            const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            const MeshInstanceUniforms instance =
+                mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+            detail::VisPassUniforms pass_u =
+                detail::make_vis_pass_uniforms(state.camera, instance, entry.job_id,
+                                               job.vis_index_base, scene_width_, scene_height_);
+            pass_u.extra[1] = subsurface_only ? 1U : 0U;
+            SDL_PushGPUFragmentUniformData(commands, 0, &state.surfaces[entry.draw_index],
+                                           static_cast<std::uint32_t>(sizeof(state.surfaces[0])));
+            SDL_PushGPUFragmentUniformData(commands, 3, &pass_u,
+                                           static_cast<std::uint32_t>(sizeof(pass_u)));
+            const std::array<SDL_GPUBuffer*, 8> storage{
+                cluster_lights_.buffer,     cluster_cells_.buffer,
+                probe_buffer_.buffer,       decal_buffer_.buffer,
+                decal_atlas_buffer_.buffer, state.fog != nullptr ? state.fog->fog : no_fog_,
+                job.vertices_buf,           cluster_indices_.buffer};
+            SDL_BindGPUFragmentStorageBuffers(spass, 0, storage.data(),
+                                              static_cast<std::uint32_t>(storage.size()));
+            bind_vis_textures(spass, state, vis_tex, batch);
+            SDL_DrawGPUPrimitives(spass, 3, 1, 0, 0);
+        }
+        SDL_EndGPURenderPass(spass);
+    }
+
+    void encode_vis_mesh_blend(SDL_GPUCommandBuffer* commands, const MeshGraphState& state,
+                               SDL_GPUTexture* vis_tex, SDL_GPUTexture* slot_tex) const {
+        if (state.vis_draws.empty() || vis_tex == nullptr || slot_tex == nullptr ||
+            vis_mesh_blend_pipeline_ == nullptr) {
+            return;
+        }
+        const bool any = std::ranges::any_of(state.vis_draws, [&](const VisDrawEntry& entry) {
+            return mesh_batches_[entry.draw_index].blend_slot != 0;
+        });
+        if (!any) {
+            return;
+        }
+        SDL_GPUColorTargetInfo out{};
+        out.texture = slot_tex;
+        out.load_op = SDL_GPU_LOADOP_LOAD;
+        out.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_GPURenderPass* bpass = SDL_BeginGPURenderPass(commands, &out, 1, nullptr);
+        SDL_BindGPUGraphicsPipeline(bpass, vis_mesh_blend_pipeline_);
+        SDL_PushGPUFragmentUniformData(commands, 1, state.lights.get(),
+                                       static_cast<std::uint32_t>(sizeof(MeshSceneUniforms)));
+        SDL_PushGPUFragmentUniformData(commands, 2, state.plan->uniforms.get(),
+                                       static_cast<std::uint32_t>(sizeof(MeshShadowUniforms)));
+        for (const VisDrawEntry& entry : state.vis_draws) {
+            const MeshDraw& draw = mesh_draws_[entry.draw_index];
+            const MeshBatch& batch = mesh_batches_[entry.draw_index];
+            if (batch.blend_slot == 0) {
+                continue;
+            }
+            const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            const MeshInstanceUniforms instance =
+                mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+            const detail::VisPassUniforms pass_u = detail::make_vis_pass_uniforms(
+                state.camera, instance, entry.job_id, job.vis_index_base, scene_width_,
+                scene_height_, batch.blend_slot);
+            SDL_PushGPUFragmentUniformData(commands, 0, &state.surfaces[entry.draw_index],
+                                           static_cast<std::uint32_t>(sizeof(state.surfaces[0])));
+            SDL_PushGPUFragmentUniformData(commands, 3, &pass_u,
+                                           static_cast<std::uint32_t>(sizeof(pass_u)));
+            bind_vis_textures(bpass, state, vis_tex, batch);
+            SDL_DrawGPUPrimitives(bpass, 3, 1, 0, 0);
+        }
+        SDL_EndGPURenderPass(bpass);
+    }
+
+    void add_vis_write_passes(FrameBindings& fb, SDL_GPUCommandBuffer* commands,
+                              const std::shared_ptr<MeshGraphState>& st,
+                              detail::GraphResource depth_res, const std::string& prefix) {
+        if (st->vis_draws.empty() || st->vis_buffer_res == kNoResource) {
+            return;
+        }
+        if (st->small_layout.valid) {
+            fb.graph.add_pass({.name = prefix + "_small_clear",
+                               .kind = detail::GraphPassKind::Compute,
+                               .reads = {},
+                               .writes = {fb.small_keys, fb.small_args}},
+                              [this, commands, st](const detail::GraphContext&) {
+                                  clear_small_triangles(commands, st->vis_draws);
+                              });
+            fb.graph.add_pass({.name = prefix + "_small_raster",
+                               .kind = detail::GraphPassKind::Compute,
+                               .reads = {fb.cluster_geometry, fb.cluster_args},
+                               .writes = {fb.small_keys, fb.small_flags, fb.small_args}},
+                              [this, commands, st](const detail::GraphContext&) {
+                                  dispatch_small_triangles(commands, st->camera.view_projection,
+                                                           st->vis_draws);
+                              });
+        }
+        std::vector<detail::GraphResource> vis_reads = fb.mesh_inputs;
+        vis_reads.push_back(depth_res);
+        if (st->small_layout.valid) {
+            vis_reads.push_back(fb.small_keys);
+            vis_reads.push_back(fb.small_flags);
+            vis_reads.push_back(fb.small_args);
+        }
+        fb.graph.add_pass({.name = prefix + "_vis_write",
+                           .kind = detail::GraphPassKind::Render,
+                           .reads = std::move(vis_reads),
+                           .writes = {st->vis_buffer_res, depth_res}},
+                          [this, &fb, commands, st, depth_res](const detail::GraphContext&) {
+                              encode_vis_write(fb, commands, *st, fb.tex(st->vis_buffer_res),
+                                               fb.tex(depth_res));
+                          });
+    }
 
     void encode_mesh_batches(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
                              MeshGraphState& state, SDL_GPURenderPass* pass, Draws draws) {
@@ -8106,9 +8597,13 @@ private:
             }
             const bool blended = draw.material.transparency == Transparency::Alpha;
             const bool clustered_draw = batch.cluster_job != kNoClusterJob;
+            const bool vis_draw = clustered_draw && !state.vis_draws.empty() &&
+                                  cluster_jobs_[batch.cluster_job].vis_job_id != 0U;
             if (draw.shadows == ShadowCasting::ShadowsOnly || pipeline == nullptr ||
-                (clustered_draw && !cluster_cull_ready_) || (draws == Draws::Opaque && blended) ||
-                (draws == Draws::Blended && !blended)) {
+                (clustered_draw && !cluster_cull_ready_) ||
+                (vis_draw && (prepass || draws == Draws::Opaque || draws == Draws::Subsurface ||
+                              draws == Draws::MeshBlend || draws == Draws::All)) ||
+                (draws == Draws::Opaque && blended) || (draws == Draws::Blended && !blended)) {
                 continue;
             }
             if (pipeline != bound) {
@@ -8197,15 +8692,19 @@ private:
 
     void add_mesh_inputs(FrameBindings& fb, SDL_GPUCommandBuffer* commands, const Scene3D& scene,
                          const std::shared_ptr<MeshGraphState>& st, HzbHistory* hzb,
+                         bool hzb_can_commit, bool cluster_pass2_ran,
                          std::vector<ShadowRunRange> shadow_ranges,
                          std::vector<std::vector<std::size_t>> direct_shadow_draws) {
+        if (hzb_can_commit) {
+            fb.hzb_current = fb.import("hzb_current", nullptr);
+        }
         if (!cluster_jobs_.empty()) {
-            std::vector<GraphResource> reads{fb.import("cluster_geometry", nullptr)};
-            if (hzb != nullptr && cluster_cull_pipeline_ != nullptr) {
-                fb.hzb_current = fb.import("hzb_current", nullptr);
-                if (hzb->primed) {
-                    reads.push_back(fb.import("hzb_previous", nullptr));
-                }
+            fb.cluster_geometry = fb.import("cluster_geometry", nullptr);
+            fb.mesh_inputs.push_back(fb.cluster_geometry);
+            std::vector<GraphResource> reads{fb.cluster_geometry};
+            if (cluster_pass2_ran && hzb_can_commit) {
+                fb.hzb_previous = fb.import("hzb_previous", nullptr);
+                reads.push_back(fb.hzb_previous);
             }
             fb.cluster_args = fb.import("cluster_args", nullptr);
             fb.mesh_inputs.push_back(fb.cluster_args);
@@ -8219,7 +8718,8 @@ private:
                               });
         }
         if (active_mesh_passes_.cull_ready) {
-            fb.mesh_inputs.push_back(fb.import("mesh_draws", nullptr));
+            fb.mesh_draws = fb.import("mesh_draws", nullptr);
+            fb.mesh_inputs.push_back(fb.mesh_draws);
         }
         if (st->plan != nullptr && !st->plan->passes.empty()) {
             std::vector<GraphResource> atlases;
@@ -8275,13 +8775,27 @@ private:
     }
 
     void add_hzb_retest(FrameBindings& fb, SDL_GPUCommandBuffer* commands, HzbHistory& history,
-                        GraphResource depth, const Mat4& projection) {
+                        GraphResource depth, const Mat4& projection, bool cluster_pass2_ran,
+                        bool ordinary_pass2_ran, const MeshCullPass2State& ordinary_state) {
+        std::vector<GraphResource> reads{depth};
+        std::vector<GraphResource> writes{fb.hzb_current};
+        if (cluster_pass2_ran && fb.cluster_args != kNoResource) {
+            reads.push_back(fb.cluster_geometry);
+            reads.push_back(fb.cluster_args);
+            writes.push_back(fb.cluster_args);
+        }
+        if (ordinary_pass2_ran && fb.mesh_draws != kNoResource) {
+            reads.push_back(fb.mesh_draws);
+            writes.push_back(fb.mesh_draws);
+        }
         fb.graph.add_pass({.name = "hzb_retest",
                            .kind = GraphPassKind::Compute,
-                           .reads = {depth, fb.cluster_args},
-                           .writes = {fb.hzb_current, fb.cluster_args}},
-                          [this, &fb, commands, &history, depth, projection](const GraphContext&) {
-                              run_cluster_cull_pass2(commands, history, fb.tex(depth), projection);
+                           .reads = std::move(reads),
+                           .writes = std::move(writes)},
+                          [this, &fb, commands, &history, depth, projection, cluster_pass2_ran,
+                           ordinary_pass2_ran, ordinary_state](const GraphContext&) {
+                              run_hzb_pass2(commands, history, fb.tex(depth), projection,
+                                            cluster_pass2_ran, ordinary_pass2_ran, ordinary_state);
                           });
     }
 
@@ -8296,6 +8810,222 @@ private:
                 commit_hzb(commands, history, fb.tex(depth), projection,
                            frame_.scene->hzb_origin_revision, cycle);
             });
+    }
+
+    Result<void> prepare_mesh_pass_runs(const Scene3D& scene, bool clustered,
+                                        std::vector<std::size_t>& order,
+                                        std::vector<CullRun>& all_runs,
+                                        std::vector<MeshPassOverrideInstance>& override_instances) {
+        if (uses_effects(scene) && !scene.mesh_passes.empty()) {
+            active_mesh_passes_.plans.resize(scene.mesh_passes.size());
+            const SDL_GPUTextureFormat screen_fmt = world_format(scene, frame_format_);
+            const auto same_pass_draw = [&](const MeshPassDraw& a, const MeshPassDraw& b) {
+                if (a.cluster_job != kNoClusterJob || b.cluster_job != kNoClusterJob ||
+                    a.has_game_shader || b.has_game_shader) {
+                    return false;
+                }
+                const MeshBatch& p = mesh_batches_[a.source_index];
+                const MeshBatch& q = mesh_batches_[b.source_index];
+                const auto same_sampler = [](const SDL_GPUTextureSamplerBinding& u,
+                                             const SDL_GPUTextureSamplerBinding& v) {
+                    return u.texture == v.texture && u.sampler == v.sampler;
+                };
+                return p.vertices == q.vertices && p.indices == q.indices &&
+                       p.range.first == q.range.first && p.range.count == q.range.count &&
+                       a.pipeline == b.pipeline &&
+                       std::ranges::equal(a.samplers, b.samplers, same_sampler) &&
+                       std::ranges::equal(
+                           std::as_bytes(std::span<const MeshSurfaceUniforms>(&a.surface, 1)),
+                           std::as_bytes(std::span<const MeshSurfaceUniforms>(&b.surface, 1)));
+            };
+            for (std::size_t mp_idx = 0; mp_idx < scene.mesh_passes.size(); ++mp_idx) {
+                const MeshPass3D& mp = scene.mesh_passes[mp_idx];
+                const bool has_depth = mp.depth_test || mp.depth_write;
+                const SDL_GPUTextureFormat target_fmt =
+                    mp.output == kCompositorOutputScreen
+                        ? screen_fmt
+                        : compositor_gpu_format(
+                              scene.effect_textures.at(static_cast<std::size_t>(mp.output)).format);
+                std::vector<MeshDraw> effective_draws;
+                std::vector<MeshPassDraw> pass_draws;
+                for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                    const MeshDraw& draw = mesh_draws_[i];
+                    if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                        (draw.layers & mp.layer_mask) == 0) {
+                        continue;
+                    }
+                    const bool source_blended = draw.material.transparency == Transparency::Alpha;
+                    if ((mp.queue == MeshPassQueue::Opaque && source_blended) ||
+                        (mp.queue == MeshPassQueue::Transparent && !source_blended)) {
+                        continue;
+                    }
+                    MeshDraw effective = draw;
+                    if (mp.override_material.has_value()) {
+                        effective.material = *mp.override_material;
+                    }
+                    if (mp.override_cull.has_value()) {
+                        effective.material.cull = *mp.override_cull;
+                    }
+                    auto pipe =
+                        mesh_pipeline_for(target_fmt, effective.material, clustered, mp.depth_test,
+                                          mp.depth_write, mp.depth_compare, has_depth);
+                    if (!pipe) {
+                        return pipe.error();
+                    }
+                    MeshPassDraw entry;
+                    entry.source_index = i;
+                    entry.cluster_job = mesh_batches_[i].cluster_job;
+                    entry.effective_material = effective.material;
+                    entry.surface = surface_uniforms(effective);
+                    entry.pipeline = pipe.value();
+                    entry.has_game_shader = effective.material.shader != ShaderId::None;
+                    entry.has_game_vertex = game_vertex(effective.material);
+                    if (mp.override_material.has_value()) {
+                        const std::array<MaterialTexture, kMeshTextures> slots =
+                            mesh_texture_slots(effective.material);
+                        for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
+                            entry.samplers.at(slot) =
+                                binding(slots.at(slot).texture, slots.at(slot).repeat);
+                        }
+                    } else {
+                        entry.samplers = mesh_batches_[i].samplers;
+                    }
+                    if (mp.override_material.has_value() &&
+                        detail::mesh_pass_needs_override_instance(draw.material, effective.material,
+                                                                  !entry.has_game_vertex)) {
+                        entry.instance_index = mesh_draws_.size() + override_instances.size();
+                        override_instances.push_back(
+                            {.source_index = i, .material = effective.material});
+                    } else {
+                        entry.instance_index = i;
+                    }
+                    effective_draws.push_back(effective);
+                    pass_draws.push_back(entry);
+                }
+                if (pass_draws.empty()) {
+                    continue;
+                }
+                const std::vector<std::size_t> local_order = mesh_draw_order(
+                    std::span<const MeshDraw>(effective_draws), scene, [&](std::size_t at) {
+                        return mesh_batches_[pass_draws[at].source_index].bounds;
+                    });
+                MeshPassPlan& plan_out = active_mesh_passes_.plans[mp_idx];
+                plan_out.draws.reserve(pass_draws.size());
+                plan_out.order.reserve(local_order.size());
+                std::vector<std::size_t> pass_instance_order;
+                pass_instance_order.reserve(local_order.size());
+                for (const std::size_t local : local_order) {
+                    const std::size_t draw_pos = plan_out.draws.size();
+                    pass_instance_order.push_back(pass_draws[local].instance_index);
+                    plan_out.order.push_back(draw_pos);
+                    plan_out.draws.push_back(pass_draws[local]);
+                }
+                const auto base_order = static_cast<std::uint32_t>(order.size());
+                const auto base_run = static_cast<std::uint32_t>(all_runs.size());
+                const std::vector<CullRun> pass_runs = cull_runs(
+                    plan_out.order,
+                    [&](std::size_t a, std::size_t b) {
+                        return same_pass_draw(plan_out.draws[a], plan_out.draws[b]);
+                    },
+                    0);
+                for (CullRun run : pass_runs) {
+                    run.first += base_order;
+                    all_runs.push_back(run);
+                }
+                order.insert(order.end(), pass_instance_order.begin(), pass_instance_order.end());
+                plan_out.run_first = base_run;
+                plan_out.run_count = static_cast<std::uint32_t>(pass_runs.size());
+            }
+        }
+        return {};
+    }
+
+    void prepare_visibility_passes(FrameBindings& fb, MeshGraphState& st, const Scene3D& scene,
+                                   PostSize render_size, bool has_prepass) {
+        if (st.plan != nullptr && vis_buffer_supported_ && !vis_pipelines_failed_ && st.clustered &&
+            !cluster_jobs_.empty()) {
+            for (std::size_t r = 0; r < st.camera_run_count; ++r) {
+                const std::size_t i = st.order[st.all_runs[r].first];
+                const MeshDraw& draw = mesh_draws_[i];
+                const MeshBatch& batch = mesh_batches_[i];
+                if (batch.cluster_job == kNoClusterJob) {
+                    continue;
+                }
+                if (!detail::is_visibility_eligible(scene, draw, true)) {
+                    continue;
+                }
+                st.vis_draws.push_back(
+                    {.draw_index = i,
+                     .job_index = batch.cluster_job,
+                     .job_id = static_cast<std::uint32_t>(st.vis_draws.size() + 1U)});
+            }
+            if (!st.vis_draws.empty()) {
+                Result<void> ready = ensure_vis_write_pipelines(vis_writer_, false);
+                if (ready && has_prepass) {
+                    auto rp = vis_resolve_pipeline_for(st.motion);
+                    if (!rp) {
+                        ready = rp.error();
+                    }
+                }
+                if (ready) {
+                    auto mp = vis_material_pipeline_for(world_format(scene, frame_format_));
+                    if (!mp) {
+                        ready = mp.error();
+                    } else {
+                        st.vis_material_pipeline = mp.value();
+                    }
+                }
+                if (ready && std::ranges::any_of(st.vis_draws, [&](const VisDrawEntry& entry) {
+                        return mesh_batches_[entry.draw_index].subsurface_pipeline != nullptr;
+                    })) {
+                    auto sp = vis_material_pipeline_for(kHdrFormat);
+                    if (!sp) {
+                        ready = sp.error();
+                    } else {
+                        st.vis_subsurface_pipeline = sp.value();
+                    }
+                }
+                if (ready && std::ranges::any_of(st.vis_draws, [&](const VisDrawEntry& entry) {
+                        return mesh_batches_[entry.draw_index].blend_slot != 0;
+                    })) {
+                    auto bp = vis_mesh_blend_pipeline_for();
+                    if (!bp) {
+                        ready = bp.error();
+                    }
+                }
+                const auto shape =
+                    color_shape(kVisBufferFormat, render_size,
+                                SDL_GPUTextureFormatTexelBlockSize(kVisBufferFormat));
+                const bool pipelines_ready = ready.ok();
+                if (pipelines_ready) {
+                    ready = transient_pool_.prepare(shape, [this](const detail::GraphShape& desc) {
+                        return make_graph_texture(desc);
+                    });
+                }
+                if (ready) {
+                    for (const VisDrawEntry& entry : st.vis_draws) {
+                        cluster_jobs_[entry.job_index].vis_job_id = entry.job_id;
+                    }
+                    st.vis_buffer_res = fb.transient("vis_buffer", shape);
+                } else {
+                    vis_pipelines_failed_ = !pipelines_ready;
+                    st.vis_draws.clear();
+                    st.vis_material_pipeline = nullptr;
+                    st.vis_subsurface_pipeline = nullptr;
+                    if (vis_pipelines_failed_) {
+                        release_vis_resources();
+                    }
+                    log::warn("visibility buffer setup failed; using forward clustered path",
+                              {{"error", ready.error().message}});
+                }
+            }
+        }
+        st.small_layout = prepare_small_triangles(st.vis_draws);
+        if (st.small_layout.valid) {
+            fb.small_keys = fb.import("small_triangle_keys", nullptr);
+            fb.small_flags = fb.import("small_triangle_flags", nullptr);
+            fb.small_args = fb.import("small_triangle_args", nullptr);
+        }
     }
 
     Result<void>
@@ -8353,8 +9083,17 @@ private:
                            find_sdfgi_frames(frame_.target) != nullptr;
         const bool target_alive =
             frame_.target == TextureId::None || textures_.contains(frame_.target);
-        const bool any_hzb_eligible = std::ranges::any_of(
+        const bool any_cluster_hzb_eligible = std::ranges::any_of(
             cluster_jobs_, [](const ClusterCullJob& job) { return job.hzb_eligible; });
+        bool any_ordinary_hzb_eligible = false;
+        for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+            if (detail::ordinary_hzb_eligible(scene, mesh_draws_[i],
+                                              mesh_batches_[i].cluster_job != kNoClusterJob)) {
+                any_ordinary_hzb_eligible = true;
+                break;
+            }
+        }
+        const bool any_hzb_eligible = any_cluster_hzb_eligible || any_ordinary_hzb_eligible;
         HzbHistory* hzb = nullptr;
         if (!scene.capture) {
             if (plan == nullptr || path_traced_ || traced || sdfgi || uses_sdfgi(scene) ||
@@ -8383,6 +9122,7 @@ private:
         std::uint32_t pass_count = 1;
         std::uint32_t total_args = 0;
         bool cull_ready = false;
+        MeshCullPass2State ordinary_cull_pass2;
         active_mesh_passes_.plans.clear();
         active_mesh_passes_.runs.clear();
         active_mesh_passes_.cull_ready = false;
@@ -8437,132 +9177,10 @@ private:
                     order, [&](std::size_t a, std::size_t b) { return same_run(a, b, surfaces); },
                     0);
                 camera_run_count = static_cast<std::uint32_t>(all_runs.size());
-                if (uses_effects(scene) && !scene.mesh_passes.empty()) {
-                    active_mesh_passes_.plans.resize(scene.mesh_passes.size());
-                    const SDL_GPUTextureFormat screen_fmt = world_format(scene, frame_format_);
-                    const auto same_pass_draw = [&](const MeshPassDraw& a, const MeshPassDraw& b) {
-                        if (a.cluster_job != kNoClusterJob || b.cluster_job != kNoClusterJob ||
-                            a.has_game_shader || b.has_game_shader) {
-                            return false;
-                        }
-                        const MeshBatch& p = mesh_batches_[a.source_index];
-                        const MeshBatch& q = mesh_batches_[b.source_index];
-                        const auto same_sampler = [](const SDL_GPUTextureSamplerBinding& u,
-                                                     const SDL_GPUTextureSamplerBinding& v) {
-                            return u.texture == v.texture && u.sampler == v.sampler;
-                        };
-                        return p.vertices == q.vertices && p.indices == q.indices &&
-                               p.range.first == q.range.first && p.range.count == q.range.count &&
-                               a.pipeline == b.pipeline &&
-                               std::ranges::equal(a.samplers, b.samplers, same_sampler) &&
-                               std::ranges::equal(
-                                   std::as_bytes(
-                                       std::span<const MeshSurfaceUniforms>(&a.surface, 1)),
-                                   std::as_bytes(
-                                       std::span<const MeshSurfaceUniforms>(&b.surface, 1)));
-                    };
-                    for (std::size_t mp_idx = 0; mp_idx < scene.mesh_passes.size(); ++mp_idx) {
-                        const MeshPass3D& mp = scene.mesh_passes[mp_idx];
-                        const bool has_depth = mp.depth_test || mp.depth_write;
-                        const SDL_GPUTextureFormat target_fmt =
-                            mp.output == kCompositorOutputScreen
-                                ? screen_fmt
-                                : compositor_gpu_format(
-                                      scene.effect_textures.at(static_cast<std::size_t>(mp.output))
-                                          .format);
-                        std::vector<MeshDraw> effective_draws;
-                        std::vector<MeshPassDraw> pass_draws;
-                        for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
-                            const MeshDraw& draw = mesh_draws_[i];
-                            if (draw.shadows == ShadowCasting::ShadowsOnly ||
-                                (draw.layers & mp.layer_mask) == 0) {
-                                continue;
-                            }
-                            const bool source_blended =
-                                draw.material.transparency == Transparency::Alpha;
-                            if ((mp.queue == MeshPassQueue::Opaque && source_blended) ||
-                                (mp.queue == MeshPassQueue::Transparent && !source_blended)) {
-                                continue;
-                            }
-                            MeshDraw effective = draw;
-                            if (mp.override_material.has_value()) {
-                                effective.material = *mp.override_material;
-                            }
-                            if (mp.override_cull.has_value()) {
-                                effective.material.cull = *mp.override_cull;
-                            }
-                            auto pipe = mesh_pipeline_for(target_fmt, effective.material, clustered,
-                                                          mp.depth_test, mp.depth_write,
-                                                          mp.depth_compare, has_depth);
-                            if (!pipe) {
-                                return pipe.error();
-                            }
-                            MeshPassDraw entry;
-                            entry.source_index = i;
-                            entry.cluster_job = mesh_batches_[i].cluster_job;
-                            entry.effective_material = effective.material;
-                            entry.surface = surface_uniforms(effective);
-                            entry.pipeline = pipe.value();
-                            entry.has_game_shader = effective.material.shader != ShaderId::None;
-                            entry.has_game_vertex = game_vertex(effective.material);
-                            if (mp.override_material.has_value()) {
-                                const std::array<MaterialTexture, kMeshTextures> slots =
-                                    mesh_texture_slots(effective.material);
-                                for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
-                                    entry.samplers.at(slot) =
-                                        binding(slots.at(slot).texture, slots.at(slot).repeat);
-                                }
-                            } else {
-                                entry.samplers = mesh_batches_[i].samplers;
-                            }
-                            if (mp.override_material.has_value() &&
-                                detail::mesh_pass_needs_override_instance(
-                                    draw.material, effective.material, !entry.has_game_vertex)) {
-                                entry.instance_index =
-                                    mesh_draws_.size() + override_instances.size();
-                                override_instances.push_back(
-                                    {.source_index = i, .material = effective.material});
-                            } else {
-                                entry.instance_index = i;
-                            }
-                            effective_draws.push_back(effective);
-                            pass_draws.push_back(entry);
-                        }
-                        if (pass_draws.empty()) {
-                            continue;
-                        }
-                        const std::vector<std::size_t> local_order = mesh_draw_order(
-                            std::span<const MeshDraw>(effective_draws), scene, [&](std::size_t at) {
-                                return mesh_batches_[pass_draws[at].source_index].bounds;
-                            });
-                        MeshPassPlan& plan_out = active_mesh_passes_.plans[mp_idx];
-                        plan_out.draws.reserve(pass_draws.size());
-                        plan_out.order.reserve(local_order.size());
-                        std::vector<std::size_t> pass_instance_order;
-                        pass_instance_order.reserve(local_order.size());
-                        for (const std::size_t local : local_order) {
-                            const std::size_t draw_pos = plan_out.draws.size();
-                            pass_instance_order.push_back(pass_draws[local].instance_index);
-                            plan_out.order.push_back(draw_pos);
-                            plan_out.draws.push_back(pass_draws[local]);
-                        }
-                        const auto base_order = static_cast<std::uint32_t>(order.size());
-                        const auto base_run = static_cast<std::uint32_t>(all_runs.size());
-                        const std::vector<CullRun> pass_runs = cull_runs(
-                            plan_out.order,
-                            [&](std::size_t a, std::size_t b) {
-                                return same_pass_draw(plan_out.draws[a], plan_out.draws[b]);
-                            },
-                            0);
-                        for (CullRun run : pass_runs) {
-                            run.first += base_order;
-                            all_runs.push_back(run);
-                        }
-                        order.insert(order.end(), pass_instance_order.begin(),
-                                     pass_instance_order.end());
-                        plan_out.run_first = base_run;
-                        plan_out.run_count = static_cast<std::uint32_t>(pass_runs.size());
-                    }
+                if (auto prepared = prepare_mesh_pass_runs(scene, clustered, order, all_runs,
+                                                           override_instances);
+                    !prepared) {
+                    return prepared;
                 }
                 pass_count = static_cast<std::uint32_t>(1 + plan->passes.size());
                 shadow_ranges.resize(plan->passes.size());
@@ -8650,18 +9268,14 @@ private:
                                         .count = static_cast<std::uint32_t>(pass_runs.size())};
                 }
                 if (!all_runs.empty()) {
-                    if (auto made = cull_meshes(commands, scene, view_projection, plan, order,
-                                                all_runs, total_args, override_instances);
+                    if (auto made =
+                            cull_meshes(commands, scene, view_projection, plan, order, all_runs,
+                                        camera_run_count, hzb, any_ordinary_hzb_eligible,
+                                        total_args, ordinary_cull_pass2, override_instances);
                         !made) {
-                        log::error("drawing the frame's meshes failed",
-                                   {{"error", made.error().message}});
-                        all_runs.clear();
-                        camera_run_count = 0;
-                        active_mesh_passes_.plans.clear();
-                        total_args = 0;
-                    } else {
-                        cull_ready = true;
+                        return made;
                     }
+                    cull_ready = true;
                 }
             }
             const auto total_cull_draws =
@@ -8672,8 +9286,15 @@ private:
             active_mesh_passes_.cull_ready = cull_ready;
         }
         prepare_cluster_pipeline();
-        const bool any_pass2_ran = hzb != nullptr && cluster_cull_pipeline_ != nullptr &&
-                                   hzb->primed && hzb->buffers.at(hzb->last) != nullptr;
+        const bool cluster_pass2_ran = hzb != nullptr && cluster_cull_pipeline_ != nullptr &&
+                                       any_cluster_hzb_eligible && hzb->primed &&
+                                       hzb->buffers.at(hzb->last) != nullptr;
+        const bool ordinary_pass2_ran = hzb != nullptr && ordinary_cull_pass2.ran;
+        const bool any_pass2_ran = cluster_pass2_ran || ordinary_pass2_ran;
+        const bool hzb_can_commit =
+            hzb != nullptr && hzb_pipeline_ != nullptr &&
+            ((cluster_cull_pipeline_ != nullptr && any_cluster_hzb_eligible) ||
+             (cull_ready && cull_pipeline_ != nullptr && any_ordinary_hzb_eligible));
         const auto lights = std::make_shared<MeshSceneUniforms>(mesh_scene_uniforms(scene));
         if (clustered) {
             set_cluster_uniforms(*lights, clusters_, &decal_atlas_.atlas(), scene.decals.filter);
@@ -8728,8 +9349,9 @@ private:
         st->blend_table = std::make_shared<MeshBlendTable>(std::move(blend_table));
         st->jitter = jitter;
         st->view_projection = view_projection;
-        add_mesh_inputs(*fb, commands, scene, st, hzb, std::move(shadow_ranges),
-                        std::move(direct_shadow_draws));
+        st->ordinary_cull_pass2 = ordinary_cull_pass2;
+        add_mesh_inputs(*fb, commands, scene, st, hzb, hzb_can_commit, cluster_pass2_ran,
+                        std::move(shadow_ranges), std::move(direct_shadow_draws));
         const auto draw_batches = [this, commands, &scene, st](SDL_GPURenderPass* pass,
                                                                Draws draws) {
             encode_mesh_batches(commands, scene, *st, pass, draws);
@@ -8737,6 +9359,7 @@ private:
         const bool effect_normals = plan != nullptr && effects_need_normals(scene);
         const bool has_prepass = ssao || ssr || motion || traced || sdfgi || effect_normals;
         const PostSize render_size{.width = scene_width_, .height = scene_height_};
+        prepare_visibility_passes(*fb, *st, scene, render_size, has_prepass);
         GraphResource prepass_depth_res = kNoResource;
         GraphResource prepass_normals_res = kNoResource;
         GraphResource motion_res = kNoResource;
@@ -8799,18 +9422,42 @@ private:
                                 .reads = fb->mesh_inputs,
                                 .writes = prepass_writes},
                                draw_prepass);
+            add_vis_write_passes(*fb, commands, st, prepass_depth_res, "prepass");
             if (fb->hzb_current != kNoResource) {
                 if (any_pass2_ran) {
                     add_hzb_retest(*fb, commands, *hzb, prepass_depth_res,
-                                   st->camera.view_projection);
+                                   st->camera.view_projection, cluster_pass2_ran,
+                                   ordinary_pass2_ran, st->ordinary_cull_pass2);
                     fb->graph.add_pass({.name = "prepass_replay",
                                         .kind = GraphPassKind::Render,
                                         .reads = fb->mesh_inputs,
-                                        .writes = std::move(prepass_writes)},
+                                        .writes = prepass_writes},
                                        draw_prepass);
+                    add_vis_write_passes(*fb, commands, st, prepass_depth_res, "prepass_replay");
                 }
                 add_hzb_commit(*fb, commands, *hzb, prepass_depth_res, st->camera.view_projection,
                                !any_pass2_ran);
+            }
+            if (!st->vis_draws.empty()) {
+                std::vector<GraphResource> resolve_reads = fb->mesh_inputs;
+                resolve_reads.push_back(st->vis_buffer_res);
+                resolve_reads.push_back(prepass_normals_res);
+                std::vector<GraphResource> resolve_writes{prepass_normals_res};
+                if (motion) {
+                    resolve_reads.push_back(motion_res);
+                    resolve_writes.push_back(motion_res);
+                }
+                fb->graph.add_pass({.name = "prepass_vis_resolve",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = std::move(resolve_reads),
+                                    .writes = std::move(resolve_writes)},
+                                   [this, fb, commands, st, prepass_normals_res, motion_res,
+                                    motion](const GraphContext&) {
+                                       encode_vis_resolve(commands, *st,
+                                                          fb->tex(st->vis_buffer_res),
+                                                          fb->tex(prepass_normals_res),
+                                                          motion ? fb->tex(motion_res) : nullptr);
+                                   });
             }
             if (generation != nullptr) {
                 const auto generated = fb->import("generation_history", nullptr);
@@ -8880,11 +9527,14 @@ private:
                     });
             }
             if (sdfgi) {
+                const auto state = fb->import("sdfgi_state", nullptr);
+                auto reads = fb->mesh_inputs;
+                reads.insert(reads.end(), {state, prepass_depth_res, prepass_normals_res});
                 fb->graph.add_pass(
                     {.name = "sdfgi",
                      .kind = GraphPassKind::Compute,
-                     .reads = {prepass_depth_res, prepass_normals_res},
-                     .writes = {screen_res}},
+                     .reads = std::move(reads),
+                     .writes = {screen_res, state}},
                     [this, commands, &scene, st](const detail::GraphContext&) {
                         if (draw_sdfgi(commands, scene, *st->lights, st->camera.view_projection)) {
                             st->lights->voxel_gi[2] = 1.0F;
@@ -9045,7 +9695,9 @@ private:
                 }
                 return;
             }
-            if (!subsurface && !effect && !blending && !need_hzb_split) {
+            const bool has_vis = !st->vis_draws.empty();
+            const std::string pass_prefix = is_ssr_prime ? "ssr_prime" : "color";
+            if (!subsurface && !effect && !blending && !need_hzb_split && !has_vis) {
                 fb->graph.add_pass(
                     {.name = is_ssr_prime ? "ssr_prime_color" : "color",
                      .kind = GraphPassKind::Render,
@@ -9107,7 +9759,9 @@ private:
                         draw_batches(pass, Draws::Opaque);
                         SDL_EndGPURenderPass(pass);
                     });
-                add_hzb_retest(*fb, commands, *hzb, depth_res, st->camera.view_projection);
+                add_vis_write_passes(*fb, commands, st, depth_res, "hzb");
+                add_hzb_retest(*fb, commands, *hzb, depth_res, st->camera.view_projection,
+                               cluster_pass2_ran, ordinary_pass2_ran, st->ordinary_cull_pass2);
             }
             const bool pre_opaque_fx = effect && has_effect_step(scene, EffectCallback::PreOpaque);
             if (pre_opaque_fx) {
@@ -9143,7 +9797,7 @@ private:
                                   depth_res, prepass_normals_res, has_normals);
             }
             fb->graph.add_pass(
-                {.name = is_ssr_prime ? "ssr_prime_opaque" : "color_opaque",
+                {.name = pass_prefix + "_opaque",
                  .kind = GraphPassKind::Render,
                  .reads = color_reads(pre_opaque_fx, pre_opaque_fx),
                  .writes = {scene_world_res, depth_res}},
@@ -9176,14 +9830,30 @@ private:
                     draw_batches(pass, Draws::Opaque);
                     SDL_EndGPURenderPass(pass);
                 });
+            add_vis_write_passes(*fb, commands, st, depth_res, pass_prefix);
             if (need_hzb_split) {
                 add_hzb_commit(*fb, commands, *hzb, depth_res, st->camera.view_projection,
                                !any_pass2_ran);
             }
+            if (has_vis && st->vis_material_pipeline != nullptr) {
+                std::vector<GraphResource> vis_mat_reads = fb->mesh_reads(true);
+                vis_mat_reads.push_back(st->vis_buffer_res);
+                vis_mat_reads.push_back(scene_world_res);
+                fb->graph.add_pass(
+                    {.name = pass_prefix + "_vis_material",
+                     .kind = GraphPassKind::Render,
+                     .reads = std::move(vis_mat_reads),
+                     .writes = {scene_world_res}},
+                    [this, fb, commands, st, scene_world_res](const detail::GraphContext&) {
+                        encode_vis_shaded(commands, *st, fb->tex(st->vis_buffer_res),
+                                          fb->tex(scene_world_res), st->vis_material_pipeline,
+                                          false);
+                    });
+            }
             if (subsurface) {
                 add_subsurface_passes(
                     fb, commands, scene, scene_world_res, depth_res,
-                    [fb, commands, depth_res, bind_storage, draw_batches,
+                    [this, fb, commands, st, depth_res, bind_storage, draw_batches,
                      make_depth_info](SDL_GPUTexture* light_texture) {
                         SDL_GPUColorTargetInfo light{};
                         light.texture = light_texture;
@@ -9196,12 +9866,17 @@ private:
                         bind_storage(lit);
                         draw_batches(lit, Draws::Subsurface);
                         SDL_EndGPURenderPass(lit);
-                    });
+                        if (!st->vis_draws.empty() && st->vis_subsurface_pipeline != nullptr) {
+                            encode_vis_shaded(commands, *st, fb->tex(st->vis_buffer_res),
+                                              light_texture, st->vis_subsurface_pipeline, true);
+                        }
+                    },
+                    st->vis_buffer_res);
             }
             if (blending) {
                 add_mesh_blend_passes(
                     fb, commands, scene, st->blend_table, scene_world_res, depth_res,
-                    [fb, commands, depth_res, draw_batches,
+                    [this, fb, commands, st, depth_res, draw_batches,
                      make_depth_info](SDL_GPUTexture* slot_texture) {
                         SDL_GPUColorTargetInfo target{};
                         target.texture = slot_texture;
@@ -9214,7 +9889,12 @@ private:
                             SDL_BeginGPURenderPass(commands, &target, 1, &kept);
                         draw_batches(drawn, Draws::MeshBlend);
                         SDL_EndGPURenderPass(drawn);
-                    });
+                        if (!st->vis_draws.empty() && vis_mesh_blend_pipeline_ != nullptr) {
+                            encode_vis_mesh_blend(commands, *st, fb->tex(st->vis_buffer_res),
+                                                  slot_texture);
+                        }
+                    },
+                    st->vis_buffer_res);
             }
             if (effect) {
                 add_effect_passes(fb, commands, scene, EffectCallback::PostOpaque, scene_world_res,
@@ -9726,6 +10406,565 @@ private:
             exposure.measured = false;
         }
         return {};
+    }
+
+    struct VisibilityWriter {
+        std::array<SDL_GPUShader*, 2> shaders{};
+        std::array<SDL_GPUGraphicsPipeline*, 3> pipelines{};
+        SDL_GPUTextureFormat depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+    };
+
+    static_assert(sizeof(SDL_GPUIndirectDrawCommand) == 4U * sizeof(std::uint32_t));
+
+    struct SmallTrianglePass {
+        VisibilityWriter writer;
+        SDL_GPUComputePipeline* clear = nullptr;
+        SDL_GPUComputePipeline* raster = nullptr;
+        SDL_GPUGraphicsPipeline* merge = nullptr;
+        SDL_GPUBuffer* keys = nullptr;
+        SDL_GPUBuffer* args = nullptr;
+        std::uint32_t arg_bytes = 0;
+        SDL_GPUBuffer* flags = nullptr;
+        std::uint32_t key_bytes = 0;
+        std::uint32_t flag_bytes = 0;
+        bool unavailable = false;
+    };
+
+    void release_writer(VisibilityWriter& writer) {
+        for (SDL_GPUGraphicsPipeline* pipeline : writer.pipelines) {
+            if (pipeline != nullptr) {
+                SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+            }
+        }
+        for (SDL_GPUShader* shader : writer.shaders) {
+            if (shader != nullptr) {
+                SDL_ReleaseGPUShader(device_, shader);
+            }
+        }
+        writer = {};
+    }
+
+    void release_small_triangle_buffers() {
+        for (SDL_GPUBuffer* buffer : {small_.keys, small_.flags, small_.args}) {
+            if (buffer == nullptr) {
+                continue;
+            }
+            if (in_frame_) {
+                pending_buffers_.push_back(buffer);
+            } else {
+                SDL_ReleaseGPUBuffer(device_, buffer);
+            }
+        }
+        small_.keys = nullptr;
+        small_.flags = nullptr;
+        small_.args = nullptr;
+        small_.arg_bytes = 0;
+        small_.key_bytes = 0;
+        small_.flag_bytes = 0;
+    }
+
+    void release_small_triangles() {
+        release_small_triangle_buffers();
+        release_writer(small_.writer);
+        for (SDL_GPUComputePipeline* pipeline : {small_.clear, small_.raster}) {
+            if (pipeline != nullptr) {
+                SDL_ReleaseGPUComputePipeline(device_, pipeline);
+            }
+        }
+        if (small_.merge != nullptr) {
+            SDL_ReleaseGPUGraphicsPipeline(device_, small_.merge);
+        }
+        small_ = {};
+    }
+
+    Result<void> make_small_pipeline() {
+        SDL_GPUComputePipelineCreateInfo info{};
+        info.entrypoint = "cs_main";
+        info.num_uniform_buffers = 1;
+        info.num_readwrite_storage_buffers = 2;
+        info.threadcount_x = 64;
+        info.threadcount_y = 1;
+        info.threadcount_z = 1;
+        auto clear = create_compute_pipeline(info, shaders::kSmallClearComputeSpirv,
+                                             shaders::kSmallClearComputeMsl,
+                                             shaders::kSmallClearHlsl, "small triangle clear");
+        if (!clear) {
+            return clear.error();
+        }
+        small_.clear = clear.value();
+        info.entrypoint = backend_ == Backend::Metal ? "cs_main" : "main";
+        info.num_readonly_storage_buffers = 3;
+        info.num_readwrite_storage_buffers = 3;
+        info.threadcount_x = 64;
+        info.threadcount_y = 1;
+        const std::array msl{"#define SLASH_MSL 1\n", shaders::kSmallRasterHlsl};
+        auto raster =
+            create_compute_pipeline(info, shaders::kSmallRasterSpirv, msl, {},
+                                    "small triangle raster", shaders::kSmallRasterDxil[0]);
+        if (!raster) {
+            return raster.error();
+        }
+        small_.raster = raster.value();
+        if (auto made = ensure_vis_write_pipelines(small_.writer, true); !made) {
+            return made;
+        }
+        const ShaderCode code{.vertex_spirv = shaders::kVisMergeVertexSpirv,
+                              .fragment_spirv = shaders::kVisMergeFragmentSpirv,
+                              .vertex_msl = shaders::kVisMergeVertexMsl,
+                              .fragment_msl = shaders::kVisMergeFragmentMsl,
+                              .hlsl = shaders::kVisMergeHlsl};
+        auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
+        if (!vertex) {
+            return vertex.error();
+        }
+        auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 0, 1, 2);
+        if (!fragment) {
+            SDL_ReleaseGPUShader(device_, vertex.value());
+            return fragment.error();
+        }
+        small_.merge =
+            make_vis_depth_pipeline(vertex.value(), fragment.value(), CullMode::Disabled);
+        SDL_ReleaseGPUShader(device_, vertex.value());
+        SDL_ReleaseGPUShader(device_, fragment.value());
+        if (small_.merge == nullptr) {
+            return sdl_error("creating the small triangle merge pipeline failed");
+        }
+        return {};
+    }
+
+    bool reserve_small_buffer(SDL_GPUBuffer*& slot, std::uint32_t& capacity, std::uint32_t bytes,
+                              bool indirect = false) {
+        if (capacity >= bytes) {
+            return true;
+        }
+        SDL_GPUBufferCreateInfo info{};
+        info.usage =
+            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE |
+            (indirect ? SDL_GPU_BUFFERUSAGE_INDIRECT : SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
+        info.size = bytes;
+        SDL_GPUBuffer* buffer = SDL_CreateGPUBuffer(device_, &info);
+        if (buffer == nullptr) {
+            return false;
+        }
+        if (slot != nullptr) {
+            if (in_frame_) {
+                pending_buffers_.push_back(slot);
+            } else {
+                SDL_ReleaseGPUBuffer(device_, slot);
+            }
+        }
+        slot = buffer;
+        capacity = bytes;
+        return true;
+    }
+
+    SmallTriangleRankLayout prepare_small_triangles(std::span<VisDrawEntry> entries) {
+        if (entries.empty() || small_.unavailable ||
+            depth_format_ != SDL_GPU_TEXTUREFORMAT_D32_FLOAT || scene_width_ == 0 ||
+            scene_height_ == 0 || scene_width_ > kSmallTriangleMaxViewportExtent ||
+            scene_height_ > kSmallTriangleMaxViewportExtent ||
+            entries.size() > kMaxStorageBytes / sizeof(SDL_GPUIndirectDrawCommand)) {
+            return {};
+        }
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (small_triangles_disabled_for_test()) {
+            return {};
+        }
+#endif
+        const std::uint64_t bytes =
+            std::uint64_t{scene_width_} * scene_height_ * sizeof(std::uint64_t);
+        if (bytes > kMaxStorageBytes) {
+            return {};
+        }
+        const auto count = static_cast<std::uint32_t>(entries.size());
+        std::uint32_t flags = count;
+        std::uint32_t largest = 0;
+        std::uint32_t expected_id = 1;
+        for (VisDrawEntry& entry : entries) {
+            const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            const auto triangles = job.out_index_capacity / 3U;
+            if (entry.job_id != expected_id || triangles == 0U ||
+                triangles > kMaxStorageBytes / 4U - flags ||
+                job.vis_index_base > cluster_out_indices_ ||
+                job.out_index_capacity > cluster_out_indices_ - job.vis_index_base ||
+                job.vertices_buf == nullptr || job.groups_buf == nullptr) {
+                return {};
+            }
+            entry.flag_offset = flags;
+            flags += triangles;
+            largest = std::max(largest, triangles);
+            ++expected_id;
+        }
+        const bool dense = flags - count >= scene_width_ * scene_height_;
+#ifdef SLASH_RENDER_TEST_HOOKS
+        const bool force = small_triangle_probe != nullptr && small_triangle_probe->force_sparse;
+#else
+        constexpr bool force = false;
+#endif
+        if (!dense && !force) {
+            return {};
+        }
+        const auto layout = make_small_triangle_rank_layout(count, largest);
+        if (!layout.valid) {
+            return {};
+        }
+        for (VisDrawEntry& entry : entries) {
+            const auto base = pack_small_triangle_rank(layout, entry.job_id, 0U);
+            if (!base.has_value()) {
+                return {};
+            }
+            entry.rank_base = *base;
+        }
+        if (small_.merge == nullptr) {
+            if (!supports_small_triangle_atomics(device_, backend_)) {
+                small_.unavailable = true;
+                return {};
+            }
+            if (auto made = make_small_pipeline(); !made) {
+                release_small_triangles();
+                small_.unavailable = true;
+                log::warn("small triangle setup failed", {{"error", made.error().message}});
+                return {};
+            }
+        }
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (small_triangle_probe != nullptr) {
+            small_triangle_probe->available = true;
+            if (std::exchange(small_triangle_probe->reject_buffers, false)) {
+                return {};
+            }
+        }
+#endif
+        if (!reserve_small_buffer(small_.keys, small_.key_bytes,
+                                  static_cast<std::uint32_t>(bytes)) ||
+            !reserve_small_buffer(small_.flags, small_.flag_bytes, flags * 4U) ||
+            !reserve_small_buffer(
+                small_.args, small_.arg_bytes,
+                static_cast<std::uint32_t>(count * sizeof(SDL_GPUIndirectDrawCommand)), true)) {
+            release_small_triangle_buffers();
+            return {};
+        }
+        return layout;
+    }
+
+    void clear_small_triangles(SDL_GPUCommandBuffer* commands,
+                               std::span<const VisDrawEntry> entries) {
+        const std::array<SDL_GPUStorageBufferReadWriteBinding, 2> clear_targets{
+            {{.buffer = small_.keys, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0},
+             {.buffer = small_.args, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0}}};
+        SDL_GPUComputePass* clear =
+            SDL_BeginGPUComputePass(commands, nullptr, 0, clear_targets.data(), 2);
+        SDL_BindGPUComputePipeline(clear, small_.clear);
+        const auto count = static_cast<std::uint32_t>(entries.size());
+        const auto size = std::max(scene_width_ * scene_height_, count);
+        const auto cols = std::min(65535U, (size + 63U) / 64U);
+        const auto stride = 64U * cols;
+        const std::array view{scene_width_, scene_height_, count, stride};
+        SDL_PushGPUComputeUniformData(commands, 0, view.data(), sizeof(view));
+        SDL_DispatchGPUCompute(clear, cols, (size + stride - 1U) / stride, 1U);
+        SDL_EndGPUComputePass(clear);
+    }
+
+    void dispatch_small_triangles(SDL_GPUCommandBuffer* commands, const Mat4& view_projection,
+                                  std::span<const VisDrawEntry> entries) {
+        const std::array<SDL_GPUStorageBufferReadWriteBinding, 3> outputs{
+            {{.buffer = small_.keys, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0},
+             {.buffer = small_.flags, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0},
+             {.buffer = small_.args, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0}}};
+        SDL_GPUComputePass* compute = SDL_BeginGPUComputePass(
+            commands, nullptr, 0, outputs.data(), static_cast<std::uint32_t>(outputs.size()));
+        SDL_BindGPUComputePipeline(compute, small_.raster);
+        for (const VisDrawEntry& entry : entries) {
+            const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            const MeshDraw& draw = mesh_draws_[entry.draw_index];
+            const auto triangles = job.out_index_capacity / 3U;
+            const auto groups = std::min((triangles + 63U) / 64U, 65535U);
+            const auto row = groups * 64U;
+            const bool gpu_counts = cluster_cull_pipeline_ != nullptr;
+            const std::array inputs{job.vertices_buf, cluster_indices_.buffer,
+                                    gpu_counts ? cluster_scratch_.buffer : job.groups_buf};
+            SDL_BindGPUComputeStorageBuffers(compute, 0, inputs.data(),
+                                             static_cast<std::uint32_t>(inputs.size()));
+            const SmallTriangleUniforms uniforms{
+                .view_projection = view_projection,
+                .model = draw.transform,
+                .dims = {scene_width_, scene_height_, triangles,
+                         small_triangle_cull_code(draw.material.cull)},
+                .job = {entry.rank_base, entry.job_id, job.vis_index_base,
+                        job.vis_args_byte_offset / 4U},
+                .limits = {entry.flag_offset, mesh_batches_[entry.draw_index].vertex_count,
+                           gpu_counts ? std::numeric_limits<std::uint32_t>::max()
+                                      : job.cpu_visible_indices,
+                           row}};
+            SDL_PushGPUComputeUniformData(commands, 0, &uniforms, sizeof(uniforms));
+            SDL_DispatchGPUCompute(compute, groups, (triangles + row - 1U) / row, 1U);
+        }
+        SDL_EndGPUComputePass(compute);
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (small_triangle_probe != nullptr) {
+            ++small_triangle_probe->dispatches;
+            small_triangle_probe->arguments.resize(entries.size() * 4U);
+            const auto& last = entries.back();
+            small_triangle_probe->flag_words =
+                last.flag_offset + cluster_jobs_[last.job_index].out_index_capacity / 3U;
+        }
+#endif
+    }
+
+    void merge_small_triangles(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass,
+                               const SmallTriangleRankLayout& layout) {
+        SDL_BindGPUGraphicsPipeline(pass, small_.merge);
+        const std::array params{scene_width_, layout.job_count, layout.triangle_bits,
+                                layout.triangle_mask};
+        SDL_PushGPUFragmentUniformData(commands, 0, params.data(), sizeof(params));
+        const std::array storage{small_.keys, small_.flags};
+        SDL_BindGPUFragmentStorageBuffers(pass, 0, storage.data(),
+                                          static_cast<std::uint32_t>(storage.size()));
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    }
+
+    void release_vis_resources() {
+        release_writer(vis_writer_);
+        release_small_triangles();
+        for (const auto& [format, pipeline] : vis_material_pipelines_) {
+            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+        }
+        vis_material_pipelines_.clear();
+        for (SDL_GPUGraphicsPipeline** pipeline :
+             {&vis_resolve_pipeline_, &vis_resolve_motion_pipeline_, &vis_mesh_blend_pipeline_}) {
+            if (*pipeline != nullptr) {
+                SDL_ReleaseGPUGraphicsPipeline(device_, std::exchange(*pipeline, nullptr));
+            }
+        }
+        for (SDL_GPUShader** shader :
+             {&vis_fullscreen_vertex_, &vis_resolve_fragment_, &vis_resolve_motion_fragment_,
+              &vis_material_fragment_, &vis_mesh_blend_fragment_}) {
+            if (*shader != nullptr) {
+                SDL_ReleaseGPUShader(device_, std::exchange(*shader, nullptr));
+            }
+        }
+    }
+
+    SDL_GPUGraphicsPipeline* make_vis_depth_pipeline(SDL_GPUShader* vertex, SDL_GPUShader* fragment,
+                                                     CullMode cull) {
+        SDL_GPUColorTargetDescription color{};
+        color.format = kVisBufferFormat;
+        SDL_GPUGraphicsPipelineCreateInfo info{};
+        info.vertex_shader = vertex;
+        info.fragment_shader = fragment;
+        info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        info.rasterizer_state.cull_mode = gpu_cull(cull);
+        info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_CLOCKWISE;
+        info.depth_stencil_state.enable_depth_test = true;
+        info.depth_stencil_state.enable_depth_write = true;
+        info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
+        info.target_info.color_target_descriptions = &color;
+        info.target_info.num_color_targets = 1;
+        info.target_info.has_depth_stencil_target = true;
+        info.target_info.depth_stencil_format = depth_format_;
+        return SDL_CreateGPUGraphicsPipeline(device_, &info);
+    }
+
+    Result<void> ensure_vis_write_pipelines(VisibilityWriter& writer, bool split) {
+        if (writer.shaders[0] == nullptr) {
+            const ShaderCode code =
+                split ? ShaderCode{.vertex_spirv = shaders::kVisSplitVertexSpirv,
+                                   .fragment_spirv = shaders::kVisSplitFragmentSpirv,
+                                   .vertex_msl = shaders::kVisSplitVertexMsl,
+                                   .fragment_msl = shaders::kVisSplitFragmentMsl,
+                                   .hlsl = shaders::kVisSplitHlsl}
+                      : ShaderCode{.vertex_spirv = shaders::kVisWriteVertexSpirv,
+                                   .fragment_spirv = shaders::kVisWriteFragmentSpirv,
+                                   .vertex_msl = shaders::kVisWriteVertexMsl,
+                                   .fragment_msl = shaders::kVisWriteFragmentMsl,
+                                   .hlsl = shaders::kVisWriteHlsl};
+            auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 3, split ? 3U : 2U);
+            if (!vertex) {
+                return vertex.error();
+            }
+            auto fragment =
+                make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 0, 0, split ? 1U : 0U);
+            if (!fragment) {
+                SDL_ReleaseGPUShader(device_, vertex.value());
+                return fragment.error();
+            }
+            writer.shaders = {vertex.value(), fragment.value()};
+        }
+        if (writer.pipelines[0] != nullptr && writer.depth_format == depth_format_) {
+            return {};
+        }
+        for (SDL_GPUGraphicsPipeline*& pipeline : writer.pipelines) {
+            if (pipeline != nullptr) {
+                SDL_ReleaseGPUGraphicsPipeline(device_, std::exchange(pipeline, nullptr));
+            }
+        }
+        for (const CullMode cull : {CullMode::Back, CullMode::Front, CullMode::Disabled}) {
+            SDL_GPUGraphicsPipeline* pipeline =
+                make_vis_depth_pipeline(writer.shaders[0], writer.shaders[1], cull);
+            if (pipeline == nullptr) {
+                for (SDL_GPUGraphicsPipeline*& made : writer.pipelines) {
+                    if (made != nullptr) {
+                        SDL_ReleaseGPUGraphicsPipeline(device_, std::exchange(made, nullptr));
+                    }
+                }
+                return sdl_error("creating the visibility write pipeline failed");
+            }
+            writer.pipelines.at(static_cast<std::size_t>(cull)) = pipeline;
+        }
+        writer.depth_format = depth_format_;
+        return {};
+    }
+
+    Result<void> ensure_vis_fullscreen_vertex() {
+        if (vis_fullscreen_vertex_ != nullptr) {
+            return {};
+        }
+        const std::string vertex_msl = joined(shaders::kVisResolveVertexMsl);
+        const std::string hlsl = joined(shaders::kVisResolveHlsl);
+        const ShaderCode code{.vertex_spirv = shaders::kVisResolveVertexSpirv,
+                              .fragment_spirv = {},
+                              .vertex_msl = vertex_msl,
+                              .fragment_msl = {},
+                              .hlsl = hlsl};
+        auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0, 0);
+        if (!vertex) {
+            return vertex.error();
+        }
+        vis_fullscreen_vertex_ = vertex.value();
+        return {};
+    }
+
+    Result<SDL_GPUGraphicsPipeline*>
+    make_vis_fullscreen_pipeline(SDL_GPUShader* fragment,
+                                 std::span<const SDL_GPUColorTargetDescription> colors,
+                                 const char* what) {
+        SDL_GPUGraphicsPipelineCreateInfo info{};
+        info.vertex_shader = vis_fullscreen_vertex_;
+        info.fragment_shader = fragment;
+        info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        info.target_info.color_target_descriptions = colors.data();
+        info.target_info.num_color_targets = static_cast<std::uint32_t>(colors.size());
+        SDL_GPUGraphicsPipeline* pipeline = SDL_CreateGPUGraphicsPipeline(device_, &info);
+        if (pipeline == nullptr) {
+            return sdl_error(std::string("creating ") + what + " pipeline failed");
+        }
+        return pipeline;
+    }
+
+    Result<SDL_GPUGraphicsPipeline*> vis_resolve_pipeline_for(bool motion) {
+        SDL_GPUGraphicsPipeline*& cached =
+            motion ? vis_resolve_motion_pipeline_ : vis_resolve_pipeline_;
+        if (cached != nullptr) {
+            return cached;
+        }
+        if (auto ready = ensure_vis_fullscreen_vertex(); !ready) {
+            return ready.error();
+        }
+        SDL_GPUShader*& frag = motion ? vis_resolve_motion_fragment_ : vis_resolve_fragment_;
+        if (frag == nullptr) {
+            const std::string fragment_msl = joined(motion ? shaders::kVisResolveMotionFragmentMsl
+                                                           : shaders::kVisResolveFragmentMsl);
+            const std::string hlsl =
+                joined(motion ? shaders::kVisResolveMotionHlsl : shaders::kVisResolveHlsl);
+            const std::span<const unsigned char> fragment_spirv =
+                motion ? std::span<const unsigned char>(shaders::kVisResolveMotionFragmentSpirv)
+                       : std::span<const unsigned char>(shaders::kVisResolveFragmentSpirv);
+            const ShaderCode code{.vertex_spirv = {},
+                                  .fragment_spirv = fragment_spirv,
+                                  .vertex_msl = {},
+                                  .fragment_msl = fragment_msl,
+                                  .hlsl = hlsl};
+            auto made =
+                make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, kMeshTextures + 4U, 4, 2, 1);
+            if (!made) {
+                return made.error();
+            }
+            frag = made.value();
+        }
+        std::array<SDL_GPUColorTargetDescription, 2> colors{};
+        colors[0].format = kNormalFormat;
+        colors[1].format = kVelocityFormat;
+        auto made = make_vis_fullscreen_pipeline(
+            frag, std::span<const SDL_GPUColorTargetDescription>(colors).first(motion ? 2 : 1),
+            motion ? "visibility resolve motion" : "visibility resolve");
+        if (!made) {
+            return made.error();
+        }
+        cached = made.value();
+        return cached;
+    }
+
+    Result<SDL_GPUGraphicsPipeline*> vis_material_pipeline_for(SDL_GPUTextureFormat format) {
+        for (const auto& [made_format, pipeline] : vis_material_pipelines_) {
+            if (made_format == format) {
+                return pipeline;
+            }
+        }
+        if (auto ready = ensure_vis_fullscreen_vertex(); !ready) {
+            return ready.error();
+        }
+        if (vis_material_fragment_ == nullptr) {
+            const std::string fragment_msl = joined(shaders::kVisMaterialFragmentMsl);
+            const std::string hlsl = joined(shaders::kVisMaterialHlsl);
+            const ShaderCode code{.vertex_spirv = {},
+                                  .fragment_spirv = shaders::kVisMaterialFragmentSpirv,
+                                  .vertex_msl = {},
+                                  .fragment_msl = fragment_msl,
+                                  .hlsl = hlsl};
+            auto made =
+                make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, kMeshTextures + 4U, 4, 8, 1);
+            if (!made) {
+                return made.error();
+            }
+            vis_material_fragment_ = made.value();
+        }
+        SDL_GPUColorTargetDescription color{};
+        color.format = format;
+        auto made = make_vis_fullscreen_pipeline(
+            vis_material_fragment_, std::span<const SDL_GPUColorTargetDescription>(&color, 1),
+            "visibility material");
+        if (!made) {
+            return made.error();
+        }
+        vis_material_pipelines_.emplace_back(format, made.value());
+        return made.value();
+    }
+
+    Result<SDL_GPUGraphicsPipeline*> vis_mesh_blend_pipeline_for() {
+        if (vis_mesh_blend_pipeline_ != nullptr) {
+            return vis_mesh_blend_pipeline_;
+        }
+        if (auto ready = ensure_vis_fullscreen_vertex(); !ready) {
+            return ready.error();
+        }
+        if (vis_mesh_blend_fragment_ == nullptr) {
+            const std::string fragment_msl = joined(shaders::kVisMeshBlendFragmentMsl);
+            const std::string hlsl = joined(shaders::kVisMeshBlendHlsl);
+            const ShaderCode code{.vertex_spirv = {},
+                                  .fragment_spirv = shaders::kVisMeshBlendFragmentSpirv,
+                                  .vertex_msl = {},
+                                  .fragment_msl = fragment_msl,
+                                  .hlsl = hlsl};
+            auto made =
+                make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, kMeshTextures + 4U, 4, 0, 1);
+            if (!made) {
+                return made.error();
+            }
+            vis_mesh_blend_fragment_ = made.value();
+        }
+        SDL_GPUColorTargetDescription color{};
+        color.format = kMeshBlendSlotFormat;
+        auto made = make_vis_fullscreen_pipeline(
+            vis_mesh_blend_fragment_, std::span<const SDL_GPUColorTargetDescription>(&color, 1),
+            "visibility mesh blend");
+        if (!made) {
+            return made.error();
+        }
+        vis_mesh_blend_pipeline_ = made.value();
+        return vis_mesh_blend_pipeline_;
     }
 
     void forget_exposure(TextureId target) {
@@ -10985,7 +12224,8 @@ private:
                                        effects_frame_->active_scene = nullptr;
                                    });
                 pass.reads.push_back(copy_res);
-            } else {
+            }
+            if (!writes_screen || !compute) {
                 pass.reads.push_back(screen_res);
             }
             for (const std::int32_t named : effect.named_textures) {
@@ -11596,7 +12836,8 @@ private:
     template <typename DrawLight>
     void add_subsurface_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands,
                                const Scene3D& scene, detail::GraphResource world_res,
-                               detail::GraphResource depth_res, const DrawLight& draw_light) {
+                               detail::GraphResource depth_res, const DrawLight& draw_light,
+                               detail::GraphResource extra_read = kNoResource) {
         using detail::GraphPassKind;
         using detail::GraphResource;
         const SDL_GPUTextureFormat format = world_format(scene, frame_format_);
@@ -11610,10 +12851,14 @@ private:
                         SDL_GPUTextureFormatTexelBlockSize(kHdrFormat));
         const GraphResource light = fb->transient("subsurface light", shape);
         const GraphResource blurred = fb->transient("subsurface across", shape);
+        auto light_reads = fb->mesh_reads(true, depth_res);
+        if (extra_read != kNoResource) {
+            light_reads.push_back(extra_read);
+        }
         fb->graph.add_pass(
             {.name = "subsurface light",
              .kind = GraphPassKind::Render,
-             .reads = fb->mesh_reads(true, depth_res),
+             .reads = std::move(light_reads),
              .writes = {light}},
             [fb, light, draw_light](const detail::GraphContext&) { draw_light(fb->tex(light)); });
         SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
@@ -11767,7 +13012,8 @@ private:
     void add_mesh_blend_passes(FrameBindings* fb, SDL_GPUCommandBuffer* commands,
                                const Scene3D& scene, const std::shared_ptr<MeshBlendTable>& table,
                                detail::GraphResource world_res, detail::GraphResource depth_res,
-                               const DrawSlots& draw_slots) {
+                               const DrawSlots& draw_slots,
+                               detail::GraphResource extra_read = kNoResource) {
         using detail::GraphPassKind;
         using detail::GraphResource;
         const SDL_GPUTextureFormat format = world_format(scene, frame_format_);
@@ -11785,10 +13031,14 @@ private:
         const GraphResource screen =
             fb->transient("mesh blend world",
                           color_shape(format, size, SDL_GPUTextureFormatTexelBlockSize(format)));
+        auto slot_reads = fb->mesh_reads(false, depth_res);
+        if (extra_read != kNoResource) {
+            slot_reads.push_back(extra_read);
+        }
         fb->graph.add_pass(
             {.name = "mesh blend slots",
              .kind = GraphPassKind::Render,
-             .reads = fb->mesh_reads(false, depth_res),
+             .reads = std::move(slot_reads),
              .writes = {slots}},
             [fb, slots, draw_slots](const detail::GraphContext&) { draw_slots(fb->tex(slots)); });
         fb->graph.add_pass(
@@ -13808,12 +15058,18 @@ private:
         SDL_GPUTextureCreateInfo info{};
         const bool depth = ((shape.key >> 57U) & 1U) != 0U;
         const bool storage = ((shape.key >> 56U) & 1U) != 0U;
+        const auto format = static_cast<SDL_GPUTextureFormat>((shape.key >> 48U) & 0xFFU);
         info.type = SDL_GPU_TEXTURETYPE_2D;
-        info.format = static_cast<SDL_GPUTextureFormat>((shape.key >> 48U) & 0xFFU);
-        info.usage =
-            depth ? (SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)
-                  : (SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
-                     (storage ? SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE : 0U));
+        info.format = format;
+        if (depth) {
+            info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        } else if (!storage && format == kVisBufferFormat) {
+            info.usage =
+                SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+        } else {
+            info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+                         (storage ? SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE : 0U);
+        }
         info.width = static_cast<std::uint32_t>((shape.key >> 24U) & 0xFFFFFFU);
         info.height = static_cast<std::uint32_t>(shape.key & 0xFFFFFFU);
         info.layer_count_or_depth = 1;
@@ -14480,7 +15736,8 @@ private:
 
     Result<SDL_GPUShader*> make_gpu_shader(SDL_GPUShaderStage stage, const ShaderCode& code,
                                            std::uint32_t samplers, std::uint32_t uniforms,
-                                           std::uint32_t storage_buffers = 0) {
+                                           std::uint32_t storage_buffers = 0,
+                                           std::uint32_t storage_textures = 0) {
         const bool vertex = stage == SDL_GPU_SHADERSTAGE_VERTEX;
         SDL_GPUShaderCreateInfo info{};
         info.stage = stage;
@@ -14488,6 +15745,7 @@ private:
         info.num_samplers = samplers;
         info.num_uniform_buffers = uniforms;
         info.num_storage_buffers = storage_buffers;
+        info.num_storage_textures = storage_textures;
         const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device_);
         std::vector<std::uint8_t> compiled;
         if ((formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0) {
@@ -15635,6 +16893,19 @@ private:
     std::uint32_t cluster_out_indices_ = 0;
     bool cluster_cull_ready_ = false;
     bool cluster_cull_pipeline_failed_ = false;
+    bool vis_buffer_supported_ = false;
+    bool vis_pipelines_failed_ = false;
+    VisibilityWriter vis_writer_;
+    SmallTrianglePass small_;
+    SDL_GPUShader* vis_fullscreen_vertex_ = nullptr;
+    SDL_GPUShader* vis_resolve_fragment_ = nullptr;
+    SDL_GPUShader* vis_resolve_motion_fragment_ = nullptr;
+    SDL_GPUShader* vis_material_fragment_ = nullptr;
+    SDL_GPUShader* vis_mesh_blend_fragment_ = nullptr;
+    SDL_GPUGraphicsPipeline* vis_resolve_pipeline_ = nullptr;
+    SDL_GPUGraphicsPipeline* vis_resolve_motion_pipeline_ = nullptr;
+    std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> vis_material_pipelines_;
+    SDL_GPUGraphicsPipeline* vis_mesh_blend_pipeline_ = nullptr;
     SDL_GPUComputePipeline* cluster_cull_pipeline_ = nullptr;
     bool hzb_pipeline_failed_ = false;
     SDL_GPUComputePipeline* hzb_pipeline_ = nullptr;
@@ -15767,6 +17038,11 @@ SdlVulkanXrHooks sdl_xr_hooks(const XrDeviceHooks& hooks) {
 }
 
 SDL_GPUDevice* create_sdl_device(const DeviceOptions& options) {
+#if defined(_WIN32) && defined(SLASH_RENDER_TEST_HOOKS)
+    if (SDL_GetHintBoolean("SLASH_D3D12_BREADCRUMBS", false)) {
+        detail::enable_d3d12_breadcrumbs();
+    }
+#endif
     if (options.debug) {
         SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_INFO);
         SDL_SetLogOutputFunction(

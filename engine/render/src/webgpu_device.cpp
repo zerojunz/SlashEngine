@@ -90,6 +90,12 @@
 #include "texture_graph_gpu.hpp"
 #include "texture_graph_shaders.hpp"
 #include "uniforms.hpp"
+#include "vis_material_shaders.hpp"
+#include "vis_mesh_blend_shaders.hpp"
+#include "vis_resolve_motion_shaders.hpp"
+#include "vis_resolve_shaders.hpp"
+#include "vis_write_shaders.hpp"
+#include "visibility.hpp"
 #include "volumetric_fog.hpp"
 #include "volumetric_fog_shaders.hpp"
 #include "volumetric_fog_sky_shaders.hpp"
@@ -156,6 +162,10 @@ constexpr WGPUTextureFormat kRadianceFormat = WGPUTextureFormat_RGB10A2Unorm;
 constexpr WGPUTextureFormat kDepthFormat = WGPUTextureFormat_Depth32Float;
 constexpr WGPUTextureFormat kNormalFormat = WGPUTextureFormat_RGBA8Unorm;
 constexpr WGPUTextureFormat kVelocityFormat = WGPUTextureFormat_RG16Float;
+constexpr WGPUTextureFormat kVisBufferFormat = WGPUTextureFormat_RG32Uint;
+#ifdef SLASH_RENDER_TEST_HOOKS
+thread_local bool force_async_visibility = false;
+#endif
 
 constexpr std::uint64_t wgpu_format_bytes(WGPUTextureFormat format) {
     switch (format) {
@@ -368,28 +378,31 @@ constexpr std::uint32_t kParticleThreads = 64;
 constexpr std::uint64_t kComputeUniformBytes = std::max(
     {sizeof(ProcessUniforms), sizeof(EmitUniforms), sizeof(DrawUniforms), sizeof(ProcessUniforms3D),
      sizeof(SortUniforms3D), sizeof(MeshUniforms3D), sizeof(StagesUniforms3D)});
-constexpr std::uint64_t kLargestUniforms = std::max<std::uint64_t>({sizeof(Mat4),
-                                                                    sizeof(VertexProgramUniforms),
-                                                                    sizeof(ProgramUniforms),
-                                                                    sizeof(LightsUniforms),
-                                                                    kComputeUniformBytes,
-                                                                    sizeof(MeshInstanceUniforms),
-                                                                    sizeof(MeshSurfaceUniforms),
-                                                                    sizeof(MeshSceneUniforms),
-                                                                    sizeof(MeshShadowUniforms),
-                                                                    sizeof(MeshShadowPassUniforms),
-                                                                    sizeof(PostUniforms),
-                                                                    sizeof(SkyUniforms),
-                                                                    sizeof(RadianceUniforms),
-                                                                    sizeof(SsaoUniforms),
-                                                                    sizeof(SsrUniforms),
-                                                                    sizeof(MeshCameraUniforms),
-                                                                    sizeof(TaaUniforms),
-                                                                    sizeof(Fsr2Uniforms),
-                                                                    sizeof(Fsr3Uniforms),
-                                                                    sizeof(SpatialUniforms),
-                                                                    sizeof(FrameGenerationUniforms),
-                                                                    sizeof(CompositorUniforms)});
+constexpr std::uint64_t kLargestUniforms =
+    std::max<std::uint64_t>({sizeof(Mat4),
+                             sizeof(VertexProgramUniforms),
+                             sizeof(ProgramUniforms),
+                             sizeof(LightsUniforms),
+                             kComputeUniformBytes,
+                             sizeof(MeshInstanceUniforms),
+                             sizeof(MeshSurfaceUniforms),
+                             sizeof(MeshSceneUniforms),
+                             sizeof(MeshShadowUniforms),
+                             sizeof(MeshShadowPassUniforms),
+                             sizeof(PostUniforms),
+                             sizeof(SkyUniforms),
+                             sizeof(RadianceUniforms),
+                             sizeof(SsaoUniforms),
+                             sizeof(SsrUniforms),
+                             sizeof(MeshCameraUniforms),
+                             sizeof(TaaUniforms),
+                             sizeof(Fsr2Uniforms),
+                             sizeof(Fsr3Uniforms),
+                             sizeof(SpatialUniforms),
+                             sizeof(FrameGenerationUniforms),
+                             sizeof(CompositorUniforms),
+                             sizeof(detail::VisWriteUniforms),
+                             sizeof(detail::VisPassUniforms)});
 constexpr std::uint32_t kSamplerBinding = 8;
 constexpr std::uint32_t kMeshSamplerBinding = 16;
 
@@ -560,6 +573,11 @@ public:
     WebGpuDevice& operator=(WebGpuDevice&&) = delete;
 
     ~WebGpuDevice() override {
+        if (can_wait_) {
+            while (!pending_cluster_feedback_.empty()) {
+                harvest_oldest_cluster_feedback();
+            }
+        }
         if (frame_texture_ != nullptr) {
             wgpuTextureViewRelease(frame_view_);
             wgpuTextureRelease(frame_texture_);
@@ -664,6 +682,7 @@ public:
         if (ssr_trace_pipeline_ != nullptr) {
             wgpuRenderPipelineRelease(ssr_trace_pipeline_);
         }
+        release_vis_resources();
         while (!exposure_histories_.empty()) {
             forget_exposure(exposure_histories_.begin()->first);
         }
@@ -932,6 +951,12 @@ public:
                                            cluster_cull_inputs_layout_,
                                            cluster_cull_outputs_layout_,
                                            cluster_cull_uniforms_layout_,
+                                           vis_write_storage_layout_,
+                                           vis_write_uniforms_layout_,
+                                           vis_resolve_storage_layout_,
+                                           vis_material_storage_layout_,
+                                           vis_textures_layout_,
+                                           vis_pass_uniforms_layout_,
                                            hzb_depth_layout_,
                                            hzb_output_layout_,
                                            hzb_uniforms_layout_,
@@ -978,12 +1003,11 @@ public:
         }
         if (can_wait_) {
             for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
-                WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-                callback.mode = WGPUCallbackMode_AllowSpontaneous;
-                callback.callback = [](WGPUPopErrorScopeStatus /*status*/, WGPUErrorType /*type*/,
-                                       WGPUStringView /*text*/, void* /*userdata1*/,
-                                       void* /*userdata2*/) {};
-                wgpuDevicePopErrorScope(device_, callback);
+                const ScopeResult popped = pop_error_scope_sync();
+                if (popped.type != WGPUErrorType_NoError) {
+                    log::warn("WebGPU reported an error during teardown",
+                              {{"error", popped.message}});
+                }
             }
         }
         wgpuQueueRelease(queue_);
@@ -2463,8 +2487,6 @@ public:
         std::vector<std::uint32_t> src_indices(desc.indices.begin(), desc.indices.end());
         const std::uint64_t limit = std::min<std::uint64_t>(
             std::min(max_storage_binding_, max_buffer_), std::numeric_limits<std::size_t>::max());
-        const std::uint64_t max_vertex =
-            std::min<std::uint64_t>(max_buffer_, std::numeric_limits<std::size_t>::max());
         const Vertex3D dummy_vertex{};
         const std::span<const Vertex3D> upload_vertices =
             desc.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : desc.vertices;
@@ -2478,7 +2500,7 @@ public:
         const std::uint64_t clusters_bytes =
             static_cast<std::uint64_t>(clusters.size()) * sizeof(std::uint32_t);
         const std::uint64_t src_indices_bytes = upload_indices.size_bytes();
-        if (vertex_bytes > max_vertex || groups_bytes > limit || clusters_bytes > limit ||
+        if (vertex_bytes > limit || groups_bytes > limit || clusters_bytes > limit ||
             src_indices_bytes > limit) {
             return make_error(ErrorCode::InvalidArgument,
                               "a cluster mesh exceeds WebGPU buffer binding limits");
@@ -2498,8 +2520,7 @@ public:
         mesh.base_bounds = mesh.bounds;
         mesh.max_extent = detail::cluster_mesh_max_extent(desc);
         mesh.feedback.assign(mesh.group_count, 0U);
-        mesh.vertices =
-            create_buffer(WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst, vertex_bytes);
+        mesh.vertices = create_buffer(kMeshVertexUsage, vertex_bytes);
         mesh.groups_buf =
             create_buffer(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, groups_bytes);
         mesh.clusters_buf =
@@ -2578,8 +2599,6 @@ public:
 
         const std::uint64_t limit = std::min<std::uint64_t>(
             std::min(max_storage_binding_, max_buffer_), std::numeric_limits<std::size_t>::max());
-        const std::uint64_t max_vertex =
-            std::min<std::uint64_t>(max_buffer_, std::numeric_limits<std::size_t>::max());
         const Vertex3D dummy_vertex{};
         const std::span<const Vertex3D> upload_vertices =
             update.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : update.vertices;
@@ -2593,7 +2612,7 @@ public:
         const std::uint64_t clusters_bytes =
             static_cast<std::uint64_t>(next_clusters.size()) * sizeof(std::uint32_t);
         const std::uint64_t src_indices_bytes = upload_indices.size_bytes();
-        if (vertex_bytes > max_vertex || groups_bytes > limit || clusters_bytes > limit ||
+        if (vertex_bytes > limit || groups_bytes > limit || clusters_bytes > limit ||
             src_indices_bytes > limit) {
             return make_error(ErrorCode::InvalidArgument,
                               "a cluster mesh page update exceeds WebGPU buffer binding limits");
@@ -2624,8 +2643,7 @@ public:
             destroy_buffer(next_cb);
             destroy_buffer(next_ib);
         };
-        auto vb = create_validated_buffer(WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst,
-                                          vertex_bytes, "cluster mesh vertices");
+        auto vb = create_validated_buffer(kMeshVertexUsage, vertex_bytes, "cluster mesh vertices");
         if (!vb) {
             return vb.error();
         }
@@ -3621,6 +3639,8 @@ public:
             .page_revision = data.page_revision,
             .group_count = data.group_count,
             .input_group = data.input_group,
+            .vertices_buf = data.vertices,
+            .vertices_bytes = std::max<std::size_t>(data.vertex_count, 1) * sizeof(Vertex3D),
             .groups_buf = data.groups_buf,
             .clusters_buf = data.clusters_buf,
             .source_indices_buf = data.source_indices_buf,
@@ -3734,7 +3754,7 @@ public:
         } else if (taa != nullptr) {
             jitter = taa_jitter(taa->frames, scene_width_, scene_height_);
         }
-        const MeshUniforms mesh_uniforms = add_mesh_uniforms(fsr2, taa, jitter);
+        MeshUniforms mesh_uniforms = add_mesh_uniforms(fsr2, taa, jitter);
         if (cluster_cull_error_.has_value()) {
             Error err = std::move(*cluster_cull_error_);
             cluster_cull_error_.reset();
@@ -4001,7 +4021,7 @@ public:
                     }
                     encode_particle_jobs(encoder, job_uniforms);
                     if (!mesh_draws_.empty()) {
-                        encode_cull(encoder, mesh_uniforms);
+                        fb->status = encode_cull(encoder, mesh_uniforms);
                     }
                     fb->graph.execute_if(
                         compiled.value(), [fb](std::uint32_t) { return fb->status.ok(); }, {},
@@ -4417,11 +4437,13 @@ private:
         WGPUCommandEncoder encoder = nullptr;
         WGPUComputePassEncoder active_compute_pass = nullptr;
         std::vector<detail::GraphResource> mesh_inputs;
-        detail::GraphResource cluster_geometry = kNoResource;
         detail::GraphResource mesh_draws = kNoResource;
         detail::GraphResource radiance = kNoResource;
         detail::GraphResource hzb_current = kNoResource;
         detail::GraphResource cluster_args = kNoResource;
+        detail::GraphResource mesh_args = kNoResource;
+        detail::GraphResource cluster_geometry = kNoResource;
+        detail::GraphResource visibility = kNoResource;
         detail::GraphResource lighting = kNoResource;
         detail::GraphResource fog = kNoResource;
         std::vector<GpuTexture> bound;
@@ -4449,6 +4471,10 @@ private:
                 reads.push_back(lighting);
             }
             if (depth != kNoResource) {
+                if (visibility != kNoResource) {
+                    reads.push_back(visibility);
+                    reads.push_back(cluster_geometry);
+                }
                 reads.push_back(depth);
             }
             return reads;
@@ -4608,6 +4634,8 @@ private:
         std::uint64_t page_revision = 0;
         std::uint32_t group_count = 0;
         WGPUBindGroup input_group = nullptr;
+        WGPUBuffer vertices_buf = nullptr;
+        std::uint64_t vertices_bytes = 0;
         WGPUBuffer groups_buf = nullptr;
         WGPUBuffer clusters_buf = nullptr;
         WGPUBuffer source_indices_buf = nullptr;
@@ -4630,6 +4658,7 @@ private:
         bool write_cut = false;
         bool hzb_eligible = false;
         bool hzb_pass2_ran = false;
+        std::uint32_t vis_job_id = 0;
     };
 
     struct AsyncClusterPipeline {
@@ -4907,8 +4936,19 @@ private:
         std::uint32_t count = 0;
     };
 
+    struct VisDrawEntry {
+        std::size_t draw_index = 0;
+        std::size_t job_index = 0;
+        std::uint32_t job_id = 0;
+        std::uint32_t write_uniform_at = 0;
+        std::uint32_t pass_uniform_at = 0;
+        std::uint32_t subsurface_uniform_at = 0;
+        std::uint32_t mesh_blend_uniform_at = 0;
+    };
+
     struct MeshUniforms {
         std::uint32_t camera = 0;
+        MeshCameraUniforms camera_uniforms{};
         std::uint32_t scene = 0;
         std::uint32_t scene_no_screen = 0;
         std::uint32_t unreflected = 0;
@@ -4930,6 +4970,7 @@ private:
         std::vector<MeshPassPlan> mesh_pass_plans;
         std::vector<std::uint32_t> bases;
         std::array<std::uint32_t, 2> cull{};
+        std::array<std::uint32_t, 2> cull_pass2{};
         std::vector<std::array<std::uint32_t, 4>> cluster_cull;
         std::vector<std::array<std::uint32_t, 3>> cluster_cull_pass2;
         std::array<std::uint32_t, detail::kHzbMaxLevels> hzb_uniforms{};
@@ -4937,9 +4978,16 @@ private:
         HzbHistory* hzb = nullptr;
         Mat4 drawn_view_projection{};
         bool hzb_active = false;
+        bool ordinary_hzb_pass2 = false;
+        bool any_cluster_hzb_pass2 = false;
         bool any_hzb_pass2 = false;
         std::vector<std::pair<std::uint32_t, std::uint32_t>> blend_draws;
         std::optional<std::array<std::uint32_t, 2>> mesh_blend;
+        std::vector<VisDrawEntry> vis_draws;
+        WGPURenderPipeline vis_resolve_pipeline = nullptr;
+        WGPURenderPipeline vis_world_pipeline = nullptr;
+        WGPURenderPipeline vis_subsurface_pipeline = nullptr;
+        WGPURenderPipeline vis_mesh_blend_pipeline = nullptr;
     };
 
     struct ShadowAtlasTexture {
@@ -5175,32 +5223,44 @@ private:
         }
     }
 
+    struct ScopeResult {
+        WGPUErrorType type = WGPUErrorType_Unknown;
+        std::string message;
+    };
+
+    ScopeResult pop_error_scope_sync() {
+        auto result = std::make_shared<ScopeResult>();
+        WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+        callback.mode = WGPUCallbackMode_WaitAnyOnly;
+        callback.userdata1 = new std::shared_ptr<ScopeResult>(result);
+        callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                               WGPUStringView text, void* userdata, void* /*unused*/) {
+            const std::unique_ptr<std::shared_ptr<ScopeResult>> holder(
+                static_cast<std::shared_ptr<ScopeResult>*>(userdata));
+            auto& out = **holder;
+            out.type = status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
+            out.message = view_string(text);
+        };
+        WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
+        wait.future = wgpuDevicePopErrorScope(device_, callback);
+        if (wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX) != WGPUWaitStatus_Success) {
+            return {.type = WGPUErrorType_Unknown,
+                    .message = "waiting for WebGPU error scope failed"};
+        }
+        return std::move(*result);
+    }
+
     Result<void> scoped_errors() {
         std::string message;
         for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
-            struct Popped {
-                WGPUErrorType type = WGPUErrorType_Unknown;
-                std::string message;
-            } popped;
-            WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-            callback.mode = WGPUCallbackMode_WaitAnyOnly;
-            callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
-                                   WGPUStringView text, void* userdata, void* /*unused*/) {
-                auto* out = static_cast<Popped*>(userdata);
-                out->type =
-                    status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
-                out->message = view_string(text);
-            };
-            callback.userdata1 = &popped;
-            WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
-            wait.future = wgpuDevicePopErrorScope(device_, callback);
-            if (wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX) != WGPUWaitStatus_Success) {
-                popped.message = "waiting for the device's errors failed";
-            } else if (popped.type == WGPUErrorType_NoError) {
+            const ScopeResult popped = pop_error_scope_sync();
+            if (popped.type == WGPUErrorType_NoError) {
                 continue;
             }
-            log::error("WebGPU reported an error", {{"error", popped.message}});
-            message += (message.empty() ? "" : "; ") + popped.message;
+            const std::string text =
+                popped.message.empty() ? "unknown WebGPU error" : popped.message;
+            log::error("WebGPU reported an error", {{"error", text}});
+            message += (message.empty() ? "" : "; ") + text;
         }
         push_error_scopes();
         if (auto reported = reported_errors(); !reported) {
@@ -5257,36 +5317,13 @@ private:
         wgpuDevicePushErrorScope(device_, WGPUErrorFilter_Validation);
         wgpuDevicePushErrorScope(device_, WGPUErrorFilter_OutOfMemory);
         WGPUBuffer buffer = create_buffer(usage, size);
-        const auto pop_one = [&]() {
-            struct Popped {
-                WGPUErrorType type = WGPUErrorType_Unknown;
-                std::string message;
-            } popped;
-            WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-            callback.mode = WGPUCallbackMode_WaitAnyOnly;
-            callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
-                                   WGPUStringView text, void* userdata, void* /*unused*/) {
-                auto* out = static_cast<Popped*>(userdata);
-                out->type =
-                    status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
-                out->message = view_string(text);
-            };
-            callback.userdata1 = &popped;
-            WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
-            wait.future = wgpuDevicePopErrorScope(device_, callback);
-            if (wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX) != WGPUWaitStatus_Success) {
-                return std::pair{false, std::string("waiting for WebGPU buffer validation failed")};
-            }
-            if (popped.type != WGPUErrorType_NoError) {
-                return std::pair{false, popped.message};
-            }
-            return std::pair{true, std::string{}};
-        };
-        const auto oom = pop_one();
-        const auto validation = pop_one();
-        if (buffer == nullptr || !oom.first || !validation.first) {
+        const ScopeResult oom = pop_error_scope_sync();
+        const ScopeResult validation = pop_error_scope_sync();
+        if (buffer == nullptr || oom.type != WGPUErrorType_NoError ||
+            validation.type != WGPUErrorType_NoError) {
             destroy_raw_buffer(buffer);
-            std::string msg = validation.first ? oom.second : validation.second;
+            std::string msg =
+                validation.type == WGPUErrorType_NoError ? oom.message : validation.message;
             if (msg.empty()) {
                 msg = std::string("allocating ") + std::string(label) + " failed";
             }
@@ -5333,28 +5370,31 @@ private:
             bool done = false;
             WGPUMapAsyncStatus status = WGPUMapAsyncStatus_Error;
             std::string message;
-        } mapping;
+        };
+        auto mapping = std::make_shared<Mapping>();
         WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
         callback.mode = WGPUCallbackMode_WaitAnyOnly;
         callback.callback = [](WGPUMapAsyncStatus status, WGPUStringView message, void* userdata,
                                void* /*unused*/) {
-            auto* result = static_cast<Mapping*>(userdata);
-            result->done = true;
-            result->status = status;
-            result->message = view_string(message);
+            const std::unique_ptr<std::shared_ptr<Mapping>> holder(
+                static_cast<std::shared_ptr<Mapping>*>(userdata));
+            auto& result = **holder;
+            result.done = true;
+            result.status = status;
+            result.message = view_string(message);
         };
-        callback.userdata1 = &mapping;
+        callback.userdata1 = new std::shared_ptr<Mapping>(mapping);
         WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
         wait.future = wgpuBufferMapAsync(buffer, WGPUMapMode_Read, 0, out.size(), callback);
         const WGPUWaitStatus waited = wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX);
         if (auto errors = scoped_errors(); !errors) {
             return errors;
         }
-        if (waited != WGPUWaitStatus_Success || !mapping.done ||
-            mapping.status != WGPUMapAsyncStatus_Success) {
+        if (waited != WGPUWaitStatus_Success || !mapping->done ||
+            mapping->status != WGPUMapAsyncStatus_Success) {
             return make_error(ErrorCode::PlatformFailure,
                               "waiting for the GPU failed" +
-                                  (mapping.message.empty() ? "" : ": " + mapping.message));
+                                  (mapping->message.empty() ? "" : ": " + mapping->message));
         }
         const WGPUStatus read = wgpuBufferReadMappedRange(buffer, 0, out.data(), out.size());
         wgpuBufferUnmap(buffer);
@@ -5757,7 +5797,8 @@ private:
         const std::array grains_entries{
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(detail::GrainsUniforms))};
         grains_uniforms_layout_ = layout(grains_entries);
-        const std::array cull_inputs{storage_entry(0, true), storage_entry(1, true)};
+        const std::array cull_inputs{storage_entry(0, true), storage_entry(1, true),
+                                     storage_entry(2, true), storage_entry(3, true)};
         cull_inputs_layout_ = layout(cull_inputs);
         const std::array cull_entries{
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(CullUniforms))};
@@ -5770,6 +5811,57 @@ private:
         const std::array cluster_cull_entries{
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(detail::ClusterCullUniforms))};
         cluster_cull_uniforms_layout_ = layout(cluster_cull_entries);
+        const std::array vis_write_storage{storage_entry(0, true, WGPUShaderStage_Vertex),
+                                           storage_entry(1, true, WGPUShaderStage_Vertex)};
+        vis_write_storage_layout_ = layout(vis_write_storage);
+        const std::array vis_write_uniforms{
+            uniform_entry(0, WGPUShaderStage_Vertex, sizeof(MeshCameraUniforms)),
+            uniform_entry(1, WGPUShaderStage_Vertex, sizeof(MeshInstanceUniforms)),
+            uniform_entry(2, WGPUShaderStage_Vertex, sizeof(detail::VisWriteUniforms))};
+        vis_write_uniforms_layout_ = layout(vis_write_uniforms);
+        const std::array vis_resolve_storage{storage_entry(0, true, WGPUShaderStage_Fragment),
+                                             storage_entry(1, true, WGPUShaderStage_Fragment)};
+        vis_resolve_storage_layout_ = layout(vis_resolve_storage);
+        const std::array vis_material_storage{storage_entry(0, true, WGPUShaderStage_Fragment),
+                                              storage_entry(1, true, WGPUShaderStage_Fragment),
+                                              storage_entry(2, true, WGPUShaderStage_Fragment),
+                                              storage_entry(3, true, WGPUShaderStage_Fragment),
+                                              storage_entry(4, true, WGPUShaderStage_Fragment),
+                                              storage_entry(5, true, WGPUShaderStage_Fragment),
+                                              storage_entry(6, true, WGPUShaderStage_Fragment),
+                                              storage_entry(7, true, WGPUShaderStage_Fragment)};
+        vis_material_storage_layout_ = layout(vis_material_storage);
+        std::vector<WGPUBindGroupLayoutEntry> vis_textures;
+        vis_textures.reserve(24);
+        for (std::uint32_t slot = 0; slot <= 5; ++slot) {
+            vis_textures.push_back(texture_entry(slot));
+            vis_textures.push_back(sampler_entry(kMeshSamplerBinding + slot));
+        }
+        WGPUBindGroupLayoutEntry vis_buffer_entry = texture_entry(6);
+        vis_buffer_entry.texture.sampleType = WGPUTextureSampleType_Uint;
+        vis_textures.push_back(vis_buffer_entry);
+        vis_textures.push_back(texture_entry(10));
+        vis_textures.push_back(sampler_entry(kMeshSamplerBinding + 10));
+        for (std::uint32_t slot = kMeshTextures; slot < kMeshTextures + 2; ++slot) {
+            vis_textures.push_back(depth_entry(slot));
+            vis_textures.push_back(comparison_entry(kMeshSamplerBinding + slot));
+        }
+        vis_textures.push_back(cube_entry(kMeshTextures + 2));
+        vis_textures.push_back(sampler_entry(kMeshSamplerBinding + kMeshTextures + 2));
+        WGPUBindGroupLayoutEntry vis_screen_entry = texture_entry(kMeshTextures + 3);
+        vis_screen_entry.texture.viewDimension = WGPUTextureViewDimension_2DArray;
+        vis_textures.push_back(vis_screen_entry);
+        WGPUBindGroupLayoutEntry vis_probes_entry = texture_entry(kMeshTextures + 4);
+        vis_probes_entry.texture.viewDimension = WGPUTextureViewDimension_CubeArray;
+        vis_textures.push_back(vis_probes_entry);
+        vis_textures.push_back(sampler_entry(kMeshSamplerBinding + kMeshTextures + 4));
+        vis_textures_layout_ = layout(vis_textures);
+        const std::array vis_pass_uniforms{
+            uniform_entry(0, WGPUShaderStage_Fragment, sizeof(MeshSurfaceUniforms)),
+            uniform_entry(1, WGPUShaderStage_Fragment, sizeof(MeshSceneUniforms)),
+            uniform_entry(2, WGPUShaderStage_Fragment, sizeof(MeshShadowUniforms)),
+            uniform_entry(3, WGPUShaderStage_Fragment, sizeof(detail::VisPassUniforms))};
+        vis_pass_uniforms_layout_ = layout(vis_pass_uniforms);
         WGPUBindGroupLayoutEntry hzb_depth_entry = texture_entry(0);
         hzb_depth_entry.visibility = WGPUShaderStage_Compute;
         hzb_depth_entry.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
@@ -5892,6 +5984,16 @@ private:
         pipeline_layouts_.at(kClusterCullLayout) =
             pipeline_layout({cluster_cull_inputs_layout_, cluster_cull_outputs_layout_,
                              cluster_cull_uniforms_layout_});
+        pipeline_layouts_.at(kVisWriteLayout) =
+            pipeline_layout({vis_write_storage_layout_, vis_write_uniforms_layout_});
+        pipeline_layouts_.at(kVisResolveLayout) =
+            pipeline_layout({vis_resolve_storage_layout_, empty_layout_, vis_textures_layout_,
+                             vis_pass_uniforms_layout_});
+        pipeline_layouts_.at(kVisMaterialLayout) =
+            pipeline_layout({vis_material_storage_layout_, empty_layout_, vis_textures_layout_,
+                             vis_pass_uniforms_layout_});
+        pipeline_layouts_.at(kVisMeshBlendLayout) = pipeline_layout(
+            {empty_layout_, empty_layout_, vis_textures_layout_, vis_pass_uniforms_layout_});
         pipeline_layouts_.at(kHzbLayout) =
             pipeline_layout({hzb_depth_layout_, hzb_output_layout_, hzb_uniforms_layout_});
         pipeline_layouts_.at(kGraphLayout) =
@@ -5909,10 +6011,13 @@ private:
         pipeline_layouts_.at(kCopyLayout) = pipeline_layout({copy_textures_layout_});
     }
 
-    WGPUShaderModule create_module(std::string_view wgsl) {
+    WGPUShaderModule create_module(std::string_view wgsl, std::string_view label = {}) {
         WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
         source.code = text_view(wgsl);
         WGPUShaderModuleDescriptor info = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+        if (!label.empty()) {
+            info.label = text_view(label);
+        }
         info.nextInChain = &source.chain;
         return wgpuDeviceCreateShaderModule(device_, &info);
     }
@@ -6243,6 +6348,17 @@ private:
         const std::array cluster_cull{
             buffer_entry(0, uniform_buffer_, sizeof(detail::ClusterCullUniforms))};
         cluster_cull_uniforms_group_ = bind_group(cluster_cull_uniforms_layout_, cluster_cull);
+        const std::array vis_write{
+            buffer_entry(0, uniform_buffer_, sizeof(MeshCameraUniforms)),
+            buffer_entry(1, uniform_buffer_, sizeof(MeshInstanceUniforms)),
+            buffer_entry(2, uniform_buffer_, sizeof(detail::VisWriteUniforms))};
+        vis_write_uniforms_group_ = bind_group(vis_write_uniforms_layout_, vis_write);
+        const std::array vis_pass{
+            buffer_entry(0, uniform_buffer_, sizeof(MeshSurfaceUniforms)),
+            buffer_entry(1, uniform_buffer_, sizeof(MeshSceneUniforms)),
+            buffer_entry(2, uniform_buffer_, sizeof(MeshShadowUniforms)),
+            buffer_entry(3, uniform_buffer_, sizeof(detail::VisPassUniforms))};
+        vis_pass_uniforms_group_ = bind_group(vis_pass_uniforms_layout_, vis_pass);
         const std::array hzb_uniform{buffer_entry(0, uniform_buffer_, sizeof(detail::HzbUniforms))};
         hzb_uniforms_group_ = bind_group(hzb_uniforms_layout_, hzb_uniform);
         const std::array graph{buffer_entry(0, uniform_buffer_, sizeof(detail::GraphUniforms))};
@@ -6292,6 +6408,8 @@ private:
                                      &skin_uniforms_group_,
                                      &cull_uniforms_group_,
                                      &cluster_cull_uniforms_group_,
+                                     &vis_write_uniforms_group_,
+                                     &vis_pass_uniforms_group_,
                                      &hzb_uniforms_group_,
                                      &graph_uniforms_group_,
                                      &grains_uniforms_group_,
@@ -7366,13 +7484,26 @@ private:
         const Mat4 drawn_view_projection = camera.view_projection;
         camera.view_projection = transposed(camera.view_projection);
         camera.previous_view_projection = transposed(camera.previous_view_projection);
+        at.camera_uniforms = camera;
         at.camera = uniforms_.add(camera);
         at.drawn_view_projection = drawn_view_projection;
         const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
         FogFrames* fog = scene.method == RenderMethod::ForwardPlus && uses_volumetric_fog(scene)
                              ? find_fog_frames(frame_.target)
                              : nullptr;
-        auto instances_grew = prepare_cull(at, view_projection);
+        const bool any_cluster_hzb_eligible = std::ranges::any_of(
+            cluster_jobs_, [](const ClusterCullJob& job) { return job.hzb_eligible; });
+        bool any_ordinary_hzb_eligible = false;
+        for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+            if (detail::ordinary_hzb_eligible(scene, mesh_draws_[i],
+                                              mesh_batches_[i].cluster_job != kNoClusterJob)) {
+                any_ordinary_hzb_eligible = true;
+                break;
+            }
+        }
+        prepare_hzb(at, any_cluster_hzb_eligible, any_ordinary_hzb_eligible);
+        auto instances_grew =
+            prepare_cull(at, view_projection, drawn_view_projection, any_ordinary_hzb_eligible);
         if (!instances_grew) {
             cluster_cull_error_ = instances_grew.error();
             return at;
@@ -7381,6 +7512,7 @@ private:
         if (cluster_cull_error_.has_value()) {
             return at;
         }
+        at.any_hzb_pass2 = at.any_cluster_hzb_pass2 || at.ordinary_hzb_pass2;
         if (scene.method == RenderMethod::ForwardPlus) {
             if (no_fog_ == nullptr) {
                 no_fog_ = create_buffer(WGPUBufferUsage_Storage, sizeof(Float4));
@@ -7677,18 +7809,30 @@ private:
 
     void add_hzb_retest(FrameBindings& fb, const MeshUniforms& at, HzbHistory& history,
                         detail::GraphResource depth_res) {
-        std::vector<detail::GraphResource> reads{depth_res, fb.cluster_args};
-        if (fb.cluster_geometry != kNoResource) {
+        std::vector<detail::GraphResource> reads{depth_res};
+        std::vector<detail::GraphResource> writes{fb.hzb_current};
+        if (at.any_cluster_hzb_pass2) {
             reads.push_back(fb.cluster_geometry);
+            reads.push_back(fb.cluster_args);
+            writes.push_back(fb.cluster_args);
+        }
+        if (at.ordinary_hzb_pass2) {
+            reads.push_back(fb.mesh_args);
+            writes.push_back(fb.mesh_args);
         }
         fb.graph.add_pass({.name = "hzb_retest",
                            .kind = detail::GraphPassKind::Compute,
                            .reads = std::move(reads),
-                           .writes = {fb.hzb_current, fb.cluster_args}},
+                           .writes = std::move(writes)},
                           [this, &fb, &at, &history, depth_res](const detail::GraphContext&) {
                               fb.end_compute_pass();
                               encode_hzb(fb.encoder, at, history, fb.view(depth_res));
-                              encode_cluster_cull_pass2(fb.encoder, at, history);
+                              if (at.any_cluster_hzb_pass2) {
+                                  encode_cluster_cull_pass2(fb.encoder, at, history);
+                              }
+                              if (at.ordinary_hzb_pass2) {
+                                  encode_mesh_cull_pass2(fb.encoder, at, history);
+                              }
                           });
     }
 
@@ -7718,14 +7862,18 @@ private:
                          const RadianceOffsets& radiance_offsets, const ShadowPlan* plan) {
         using detail::GraphPassKind;
         using detail::GraphResource;
+        if (at.hzb != nullptr && at.hzb_active) {
+            fb.hzb_current = fb.import("hzb_current", {});
+        }
+        if (!at.runs.empty()) {
+            fb.mesh_args = fb.import("mesh_args", {});
+            fb.mesh_inputs.push_back(fb.mesh_args);
+        }
         if (!cluster_jobs_.empty()) {
             fb.cluster_geometry = fb.import("cluster_geometry", {});
             std::vector<GraphResource> reads{fb.cluster_geometry};
-            if (at.hzb != nullptr && at.hzb_active) {
-                fb.hzb_current = fb.import("hzb_current", {});
-                if (at.hzb->primed) {
-                    reads.push_back(fb.import("hzb_previous", {}));
-                }
+            if (at.any_cluster_hzb_pass2) {
+                reads.push_back(fb.import("hzb_previous", {}));
             }
             fb.cluster_args = fb.import("cluster_args", {});
             fb.mesh_inputs.push_back(fb.cluster_args);
@@ -7800,7 +7948,7 @@ private:
     }
 
     Result<void>
-    build_mesh_passes(FrameBindings* fb, const Scene3D& scene, const MeshUniforms& at,
+    build_mesh_passes(FrameBindings* fb, const Scene3D& scene, MeshUniforms& at,
                       const RadianceOffsets& radiance_offsets, const ShadowPlan* plan,
                       Fsr2Frames* fsr2, TaaHistory* taa, const std::array<float, 2>& jitter,
                       detail::GraphResource scene_world_res,
@@ -7847,7 +7995,26 @@ private:
         const bool subsurface = subsurface_at.has_value();
         const bool blending = plan != nullptr && at.mesh_blend.has_value();
 
+        if (clustered) {
+            prepare_vis_pass(at, scene, has_prepass, motion);
+        }
         add_mesh_inputs(*fb, scene, at, radiance_offsets, plan);
+        const bool has_vis = !at.vis_draws.empty();
+        if (has_vis) {
+            fb->visibility = fb->import("visibility", vis_buffer_);
+        }
+        const auto add_vis_write = [&](GraphResource depth) {
+            if (!has_vis) {
+                return;
+            }
+            fb->graph.add_pass({.name = "visibility_write",
+                                .kind = GraphPassKind::Render,
+                                .reads = {depth, fb->cluster_args, fb->cluster_geometry},
+                                .writes = {depth, fb->visibility}},
+                               [this, fb, &at, depth](const detail::GraphContext&) {
+                                   encode_vis_write(fb->encoder, at, fb->view(depth));
+                               });
+        };
 
         const PostSize render_size{.width = scene_width_, .height = scene_height_};
         GraphResource prepass_depth_res = kNoResource;
@@ -7895,6 +8062,7 @@ private:
                                 .reads = fb->mesh_inputs,
                                 .writes = prepass_writes},
                                draw_prepass);
+            add_vis_write(prepass_depth_res);
             if (fb->hzb_current != kNoResource) {
                 if (at.any_hzb_pass2) {
                     add_hzb_retest(*fb, at, *at.hzb, prepass_depth_res);
@@ -7903,8 +8071,29 @@ private:
                                         .reads = fb->mesh_inputs,
                                         .writes = std::move(prepass_writes)},
                                        draw_prepass);
+                    add_vis_write(prepass_depth_res);
                 }
                 add_hzb_commit(*fb, at, *at.hzb, prepass_depth_res);
+            }
+            if (has_vis) {
+                std::vector<GraphResource> targets{prepass_normals_res};
+                if (motion) {
+                    targets.push_back(motion_res);
+                }
+                auto reads = fb->mesh_inputs;
+                reads.push_back(fb->visibility);
+                reads.push_back(fb->cluster_geometry);
+                reads.insert(reads.end(), targets.begin(), targets.end());
+                fb->graph.add_pass({.name = "visibility_resolve",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = std::move(reads),
+                                    .writes = std::move(targets)},
+                                   [this, fb, &at, prepass_normals_res, motion,
+                                    motion_res](const detail::GraphContext&) {
+                                       encode_vis_resolve(fb->encoder, at,
+                                                          fb->view(prepass_normals_res),
+                                                          motion ? fb->view(motion_res) : nullptr);
+                                   });
             }
             if (generation != nullptr) {
                 const Mat4 view_projection = multiply(scene.projection, scene.camera);
@@ -8105,7 +8294,7 @@ private:
                 }
                 return {};
             }
-            if (!subsurface && !effect && !blending && !need_hzb_split) {
+            if (!subsurface && !effect && !blending && !need_hzb_split && !has_vis) {
                 fb->graph.add_pass(
                     {.name = is_ssr_prime ? "ssr_prime_color" : "color",
                      .kind = GraphPassKind::Render,
@@ -8168,6 +8357,7 @@ private:
                         wgpuRenderPassEncoderEnd(pass);
                         wgpuRenderPassEncoderRelease(pass);
                     });
+                add_vis_write(depth_res);
                 add_hzb_retest(*fb, at, *at.hzb, depth_res);
             }
             const bool pre_opaque_fx =
@@ -8223,8 +8413,24 @@ private:
                     wgpuRenderPassEncoderEnd(pass);
                     wgpuRenderPassEncoderRelease(pass);
                 });
+            add_vis_write(depth_res);
             if (need_hzb_split) {
                 add_hzb_commit(*fb, at, *at.hzb, depth_res);
+            }
+            if (has_vis) {
+                auto reads = color_reads(true, false);
+                reads.push_back(fb->visibility);
+                reads.push_back(fb->cluster_geometry);
+                fb->graph.add_pass({.name = "visibility_material",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = std::move(reads),
+                                    .writes = {scene_world_res}},
+                                   [this, fb, &at, scene_world_res, ssao, ssr,
+                                    is_ssr_prime](const detail::GraphContext&) {
+                                       encode_vis_shaded(fb->encoder, at, fb->view(scene_world_res),
+                                                         at.vis_world_pipeline, ssao,
+                                                         !is_ssr_prime && ssr, false);
+                                   });
             }
             if (subsurface) {
                 add_subsurface_passes(
@@ -8245,6 +8451,8 @@ private:
                                           !is_ssr_prime && ssr);
                         wgpuRenderPassEncoderEnd(draw);
                         wgpuRenderPassEncoderRelease(draw);
+                        encode_vis_shaded(fb->encoder, at, light_view, at.vis_subsurface_pipeline,
+                                          ssao, !is_ssr_prime && ssr, true);
                     });
             }
             if (blending) {
@@ -8263,6 +8471,7 @@ private:
                                               !is_ssr_prime && ssr);
                             wgpuRenderPassEncoderEnd(draw);
                             wgpuRenderPassEncoderRelease(draw);
+                            encode_vis_mesh_blend(fb->encoder, at, slot_view);
                         });
                     !blended) {
                     return blended;
@@ -9824,8 +10033,13 @@ private:
             }
             const bool blended = mesh_draws_[i].material.transparency == Transparency::Alpha;
             const bool clustered_draw = batch.cluster_job != kNoClusterJob;
+            const bool vis_draw = clustered_draw && !at.vis_draws.empty() &&
+                                  cluster_jobs_[batch.cluster_job].vis_job_id != 0U;
             if (mesh_draws_[i].shadows == ShadowCasting::ShadowsOnly || pipeline == nullptr ||
                 (clustered_draw && !cluster_cull_ready_) ||
+                (vis_draw &&
+                 (prepass || draws == MeshDraws::Opaque || draws == MeshDraws::Subsurface ||
+                  draws == MeshDraws::MeshBlend || draws == MeshDraws::All)) ||
                 (draws == MeshDraws::Opaque && blended) ||
                 (draws == MeshDraws::Blended && !blended)) {
                 continue;
@@ -10285,7 +10499,13 @@ private:
                surfaces[a].options[1] == surfaces[b].options[1];
     }
 
-    Result<bool> prepare_cull(MeshUniforms& at, const Mat4& view_projection) {
+    Result<bool> prepare_cull(MeshUniforms& at, const Mat4& view_projection,
+                              const Mat4& drawn_view_projection, bool any_ordinary_hzb_eligible) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (std::exchange(detail::reject_next_mesh_cull, false)) {
+            return make_error(ErrorCode::PlatformFailure, "rejected mesh culling setup");
+        }
+#endif
         const Scene3D& scene = *frame_.scene;
         std::vector<std::size_t> camera_indices;
         std::vector<MeshDraw> camera_draws;
@@ -10607,6 +10827,10 @@ private:
                 push_cull_lod_entry(lod_entry_words, batch.range, 0.0F);
                 ++lod_entry_count;
             }
+            if (at.hzb_active &&
+                detail::ordinary_hzb_eligible(scene, draw, batch.cluster_job != kNoClusterJob)) {
+                meta[1] |= kCullDrawHzbEligibleBit;
+            }
             draw_lod_meta.push_back(meta);
             if (batch.persistent_slot != kNoSlot && batch.persistent_slot < high_water) {
                 active_slots.push_back(batch.persistent_slot);
@@ -10623,7 +10847,9 @@ private:
         for (const MeshPassOverrideInstance& extra : override_instances) {
             const MeshDraw& draw = mesh_draws_[extra.source_index];
             const MeshBatch& batch = mesh_batches_[extra.source_index];
-            draw_lod_meta.push_back(draw_lod_meta[extra.source_index]);
+            std::array<std::uint32_t, 2> extra_meta = draw_lod_meta[extra.source_index];
+            extra_meta[1] &= ~kCullDrawHzbEligibleBit;
+            draw_lod_meta.push_back(extra_meta);
             const auto scratch_slot =
                 high_water + static_cast<std::uint32_t>(scratch_instances.size());
             active_slots.push_back(scratch_slot);
@@ -10639,7 +10865,7 @@ private:
                                                           ? draw_lod_meta[at.order[run.first]]
                                                           : std::array<std::uint32_t, 2>{0U, 1U};
             run.lod_offset = meta[0];
-            run.lod_count = meta[1];
+            run.lod_count = meta[1] & kCullDrawLodMask;
             run.arg_offset = static_cast<std::uint32_t>(total_args_64);
             run.list_offset = static_cast<std::uint32_t>(total_list_slots_64);
             total_args_64 += run.lod_count;
@@ -10770,12 +10996,36 @@ private:
                     .base = {list + run.list_offset + (l * run.count), 0, 0, 0}}));
             }
         }
+        const bool use_prev_hzb = at.hzb != nullptr && at.hzb_active && any_ordinary_hzb_eligible &&
+                                  at.hzb->primed &&
+                                  at.hzb->buffers.at(at.hzb->last).buffer != nullptr;
+        at.ordinary_hzb_pass2 = use_prev_hzb;
         for (std::uint32_t step = 0; step < at.cull.size(); ++step) {
-            at.cull.at(step) = uniforms_.add(CullUniforms{
-                .counts = {draws, runs, at.cull_passes, step},
-                .offsets = {lod_entry_count, total_args, 0U, lod_view.orthogonal ? 1U : 0U},
-                .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1], lod_view.camera_pos[2],
-                           lod_view.lod_scale}});
+            CullUniforms u{.counts = {draws, runs, at.cull_passes, step},
+                           .offsets = {lod_entry_count, total_args, at.camera_runs,
+                                       lod_view.orthogonal ? 1U : 0U},
+                           .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1],
+                                      lod_view.camera_pos[2], lod_view.lod_scale}};
+            if (use_prev_hzb) {
+                u.hzb_vp = at.hzb->prev_jittered_vp;
+                u.hzb_dims = {at.hzb->width, at.hzb->height, at.hzb->levels, 1U};
+                u.hzb_offsets = at.hzb->offsets;
+            }
+            at.cull.at(step) = uniforms_.add(u);
+        }
+        if (use_prev_hzb) {
+            for (std::uint32_t k = 0; k < at.cull_pass2.size(); ++k) {
+                const CullUniforms u{
+                    .counts = {draws, runs, at.cull_passes, k + 2U},
+                    .offsets = {lod_entry_count, total_args, at.camera_runs,
+                                lod_view.orthogonal ? 1U : 0U},
+                    .camera = {lod_view.camera_pos[0], lod_view.camera_pos[1],
+                               lod_view.camera_pos[2], lod_view.lod_scale},
+                    .hzb_vp = drawn_view_projection,
+                    .hzb_dims = {at.hzb->width, at.hzb->height, at.hzb->levels, 2U},
+                    .hzb_offsets = at.hzb->offsets};
+                at.cull_pass2.at(k) = uniforms_.add(u);
+            }
         }
         return grew;
     }
@@ -11079,24 +11329,8 @@ private:
             info.compute.entryPoint = text_view("cs_main");
             created = wgpuDeviceCreateComputePipeline(device_, &info);
         }
-        struct Popped {
-            WGPUErrorType type = WGPUErrorType_Unknown;
-            std::string message;
-        } popped;
-        WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-        callback.mode = WGPUCallbackMode_WaitAnyOnly;
-        callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
-                               WGPUStringView text, void* userdata, void* /*unused*/) {
-            auto* out = static_cast<Popped*>(userdata);
-            out->type = status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
-            out->message = view_string(text);
-        };
-        callback.userdata1 = &popped;
-        WGPUFutureWaitInfo wait = WGPU_FUTURE_WAIT_INFO_INIT;
-        wait.future = wgpuDevicePopErrorScope(device_, callback);
-        const WGPUWaitStatus waited = wgpuInstanceWaitAny(instance_, 1, &wait, UINT64_MAX);
-        if (mod != nullptr && created != nullptr && waited == WGPUWaitStatus_Success &&
-            popped.type == WGPUErrorType_NoError) {
+        const ScopeResult popped = pop_error_scope_sync();
+        if (mod != nullptr && created != nullptr && popped.type == WGPUErrorType_NoError) {
             pipeline = created;
             wgpuShaderModuleRelease(mod);
         } else {
@@ -11112,19 +11346,67 @@ private:
         }
     }
 
+    void prepare_hzb(MeshUniforms& at, bool any_cluster_hzb_eligible,
+                     bool any_ordinary_hzb_eligible) {
+        at.hzb = nullptr;
+        at.hzb_active = false;
+        at.ordinary_hzb_pass2 = false;
+        at.any_cluster_hzb_pass2 = false;
+        at.any_hzb_pass2 = false;
+        at.hzb_levels = 0;
+        if (!cluster_jobs_.empty()) {
+            ensure_compute_pipeline(cluster_cull_pipeline_, cluster_cull_pipeline_failed_,
+                                    cluster_cull_async_, joined(shaders::kClusterCullComputeWgsl),
+                                    pipeline_layouts_.at(kClusterCullLayout), "cluster cull");
+        }
+        const bool target_alive =
+            frame_.target == TextureId::None || textures_.contains(frame_.target);
+        const bool any_hzb_eligible = any_cluster_hzb_eligible || any_ordinary_hzb_eligible;
+        const bool capture = frame_.scene && frame_.scene->capture;
+        const bool hzb_disallowed = !frame_.scene || capture ||
+                                    frame_.scene->path_trace.has_value() ||
+                                    scene_uses_ray_tracing(*frame_.scene) ||
+                                    uses_sdfgi(*frame_.scene) || !target_alive || !any_hzb_eligible;
+        HzbHistory* hzb = nullptr;
+        if (!capture) {
+            if (hzb_disallowed) {
+                forget_hzb_history(frame_.target);
+            } else {
+                ensure_compute_pipeline(hzb_pipeline_, hzb_pipeline_failed_, hzb_async_,
+                                        joined(shaders::kHzbComputeWgsl),
+                                        pipeline_layouts_.at(kHzbLayout), "hzb pyramid");
+                if (hzb_pipeline_ != nullptr &&
+                    (any_ordinary_hzb_eligible || cluster_cull_pipeline_ != nullptr)) {
+                    hzb = prepare_hzb_history(frame_.target, scene_width_, scene_height_);
+                    if (hzb != nullptr && hzb->primed &&
+                        hzb->origin_revision != frame_.scene->hzb_origin_revision) {
+                        hzb->primed = false;
+                    }
+                }
+            }
+        }
+        const bool hzb_active = hzb != nullptr && hzb_pipeline_ != nullptr;
+        at.hzb = hzb;
+        at.hzb_active = hzb_active;
+        if (hzb_active) {
+            at.hzb_levels = hzb->levels;
+            for (std::uint32_t level = 0; level < hzb->levels; ++level) {
+                const detail::HzbUniforms u =
+                    level == 0U ? detail::make_hzb_copy_uniforms(hzb->width, hzb->height)
+                                : detail::make_hzb_reduce_uniforms(hzb->width, hzb->height,
+                                                                   hzb->offsets, level);
+                at.hzb_uniforms.at(level) = uniforms_.add(u);
+            }
+        }
+    }
+
     void prepare_cluster_cull(MeshUniforms& at, const Mat4& curr_vp) {
         cluster_cull_ready_ = false;
         cluster_cull_error_.reset();
         at.cluster_cull.clear();
         at.cluster_cull_pass2.clear();
-        at.hzb = nullptr;
-        at.hzb_active = false;
-        at.any_hzb_pass2 = false;
-        at.hzb_levels = 0;
+        at.any_cluster_hzb_pass2 = false;
         if (cluster_jobs_.empty()) {
-            if (!frame_.scene || !frame_.scene->capture) {
-                forget_hzb_history(frame_.target);
-            }
             return;
         }
         const std::uint64_t scratch_bytes =
@@ -11146,7 +11428,8 @@ private:
                                        WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc,
                                    "WebGPU cluster scratch buffer"));
         check_room(reserve_storage(cluster_indices_, index_bytes,
-                                   WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst,
+                                   WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst |
+                                       WGPUBufferUsage_Storage,
                                    "WebGPU cluster index buffer"));
         check_room(reserve_storage(cluster_indices_stage_, index_bytes,
                                    WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc,
@@ -11163,48 +11446,17 @@ private:
                                              "allocating WebGPU cluster culling buffers failed");
             return;
         }
-        ensure_compute_pipeline(cluster_cull_pipeline_, cluster_cull_pipeline_failed_,
-                                cluster_cull_async_, joined(shaders::kClusterCullComputeWgsl),
-                                pipeline_layouts_.at(kClusterCullLayout), "cluster cull");
-        const bool target_alive =
-            frame_.target == TextureId::None || textures_.contains(frame_.target);
-        const bool any_hzb_eligible = std::ranges::any_of(
-            cluster_jobs_, [](const ClusterCullJob& job) { return job.hzb_eligible; });
-        const bool capture = frame_.scene && frame_.scene->capture;
-        const bool hzb_disallowed = !frame_.scene || capture ||
-                                    frame_.scene->path_trace.has_value() ||
-                                    scene_uses_ray_tracing(*frame_.scene) ||
-                                    uses_sdfgi(*frame_.scene) || !target_alive || !any_hzb_eligible;
-        HzbHistory* hzb = nullptr;
-        if (!capture) {
-            if (hzb_disallowed) {
-                forget_hzb_history(frame_.target);
-            } else {
-                ensure_compute_pipeline(hzb_pipeline_, hzb_pipeline_failed_, hzb_async_,
-                                        joined(shaders::kHzbComputeWgsl),
-                                        pipeline_layouts_.at(kHzbLayout), "hzb pyramid");
-                if (cluster_cull_pipeline_ != nullptr && hzb_pipeline_ != nullptr) {
-                    hzb = prepare_hzb_history(frame_.target, scene_width_, scene_height_);
-                    if (hzb != nullptr && hzb->primed &&
-                        hzb->origin_revision != frame_.scene->hzb_origin_revision) {
-                        hzb->primed = false;
-                    }
-                }
-            }
-        }
-        const bool hzb_active =
-            hzb != nullptr && cluster_cull_pipeline_ != nullptr && hzb_pipeline_ != nullptr;
+        HzbHistory* hzb = at.hzb;
+        const bool hzb_active = at.hzb_active && cluster_cull_pipeline_ != nullptr;
         const bool use_prev_hzb =
             hzb_active && hzb->primed && hzb->buffers.at(hzb->last).buffer != nullptr;
-        at.hzb = hzb;
-        at.hzb_active = hzb_active;
         at.cluster_cull.reserve(cluster_jobs_.size());
         at.cluster_cull_pass2.reserve(cluster_jobs_.size());
         for (ClusterCullJob& job : cluster_jobs_) {
             const bool job_hzb = use_prev_hzb && job.hzb_eligible;
             job.hzb_pass2_ran = job_hzb;
             if (job_hzb) {
-                at.any_hzb_pass2 = true;
+                at.any_cluster_hzb_pass2 = true;
             }
             std::array<std::uint32_t, 4> offsets{};
             for (std::uint32_t phase = 0; phase < 4; ++phase) {
@@ -11232,16 +11484,6 @@ private:
                 }
             }
             at.cluster_cull_pass2.push_back(pass2_offsets);
-        }
-        if (hzb_active) {
-            at.hzb_levels = hzb->levels;
-            for (std::uint32_t level = 0; level < hzb->levels; ++level) {
-                const detail::HzbUniforms u =
-                    level == 0U ? detail::make_hzb_copy_uniforms(hzb->width, hzb->height)
-                                : detail::make_hzb_reduce_uniforms(hzb->width, hzb->height,
-                                                                   hzb->offsets, level);
-                at.hzb_uniforms.at(level) = uniforms_.add(u);
-            }
         }
         cluster_cull_ready_ = true;
     }
@@ -11440,7 +11682,10 @@ private:
         }
     }
 
-    void encode_cull(WGPUCommandEncoder encoder, const MeshUniforms& at) {
+    Result<void> encode_cull(WGPUCommandEncoder encoder, const MeshUniforms& at) {
+        if (at.runs.empty()) {
+            return {};
+        }
         if (cull_pipeline_ == nullptr) {
             WGPUComputePipelineDescriptor info = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
             info.layout = pipeline_layouts_.at(kCullLayout);
@@ -11449,8 +11694,9 @@ private:
             cull_pipeline_ = wgpuDeviceCreateComputePipeline(device_, &info);
         }
         if (cull_pipeline_ == nullptr || scene_cull_records_.buffer == nullptr ||
-            cull_frame_data_.buffer == nullptr || cull_outputs_.buffer == nullptr) {
-            return;
+            cull_frame_data_.buffer == nullptr || scene_instances_.buffer == nullptr ||
+            cull_uniforms_group_ == nullptr || cull_outputs_.buffer == nullptr) {
+            return make_error(ErrorCode::PlatformFailure, "preparing WebGPU mesh culling failed");
         }
         const std::uint32_t draws = at.cull_draws;
         const auto runs = static_cast<std::uint32_t>(at.runs.size());
@@ -11458,15 +11704,42 @@ private:
         const std::array<std::uint32_t, 2> groups_y{at.cull_passes, 1U};
         if (groups_x[0] > kCullMaxGroups || groups_x[1] > kCullMaxGroups ||
             groups_y[0] > kCullMaxGroups) {
-            return;
+            return make_error(ErrorCode::InvalidArgument,
+                              "mesh culling dispatch exceeds GPU limits");
         }
+        const bool use_prev_hzb = at.ordinary_hzb_pass2 && at.hzb != nullptr &&
+                                  at.hzb->buffers.at(at.hzb->last).buffer != nullptr;
+        const WGPUBuffer inactive = cluster_jobs_.empty() ? mesh_batches_.front().indices
+                                                          : cluster_jobs_.front().groups_buf;
+        const WGPUBuffer hzb_buf =
+            use_prev_hzb ? at.hzb->buffers.at(at.hzb->last).buffer : inactive;
+        if (!detail::valid_cull_pyramid_binding(hzb_buf, scene_cull_records_.buffer,
+                                                cull_frame_data_.buffer, scene_instances_.buffer,
+                                                cull_outputs_.buffer)) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "invalid WebGPU mesh culling depth pyramid binding");
+        }
+        const std::uint64_t hzb_size =
+            use_prev_hzb ? at.hzb->buffers.at(at.hzb->last).capacity : sizeof(float);
         const std::array input_entries{
             buffer_entry(0, scene_cull_records_.buffer, scene_cull_records_.capacity),
-            buffer_entry(1, cull_frame_data_.buffer, cull_frame_data_.capacity)};
+            buffer_entry(1, cull_frame_data_.buffer, cull_frame_data_.capacity),
+            buffer_entry(2, scene_instances_.buffer, scene_instances_.capacity),
+            buffer_entry(3, hzb_buf, hzb_size)};
         WGPUBindGroup inputs = bind_group(cull_inputs_layout_, input_entries);
         const std::array output_entries{
             buffer_entry(0, cull_outputs_.buffer, cull_outputs_.capacity)};
         WGPUBindGroup output = bind_group(skin_output_layout_, output_entries);
+        if (inputs == nullptr || output == nullptr) {
+            if (inputs != nullptr) {
+                wgpuBindGroupRelease(inputs);
+            }
+            if (output != nullptr) {
+                wgpuBindGroupRelease(output);
+            }
+            return make_error(ErrorCode::PlatformFailure,
+                              "binding WebGPU mesh culling buffers failed");
+        }
         WGPUComputePassEncoder compute = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
         wgpuComputePassEncoderSetPipeline(compute, cull_pipeline_);
         wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
@@ -11479,6 +11752,50 @@ private:
                                                &at.cull.at(step));
             wgpuComputePassEncoderDispatchWorkgroups(compute, groups_x.at(step), groups_y.at(step),
                                                      1);
+        }
+        wgpuComputePassEncoderEnd(compute);
+        wgpuComputePassEncoderRelease(compute);
+        wgpuBindGroupRelease(inputs);
+        wgpuBindGroupRelease(output);
+        return {};
+    }
+
+    void encode_mesh_cull_pass2(WGPUCommandEncoder encoder, const MeshUniforms& at,
+                                const HzbHistory& hzb) {
+        if (!at.ordinary_hzb_pass2 || cull_pipeline_ == nullptr ||
+            scene_cull_records_.buffer == nullptr || cull_frame_data_.buffer == nullptr ||
+            scene_instances_.buffer == nullptr || cull_outputs_.buffer == nullptr) {
+            return;
+        }
+        const StorageBuffer& curr = hzb.buffers.at(1 - hzb.last);
+        if (curr.buffer == nullptr) {
+            return;
+        }
+        const std::array<std::uint32_t, 2> groups_x{cull_groups(at.cull_draws),
+                                                    cull_groups(at.camera_runs)};
+        if (groups_x[0] > kCullMaxGroups || groups_x[1] > kCullMaxGroups) {
+            return;
+        }
+        const std::array input_entries{
+            buffer_entry(0, scene_cull_records_.buffer, scene_cull_records_.capacity),
+            buffer_entry(1, cull_frame_data_.buffer, cull_frame_data_.capacity),
+            buffer_entry(2, scene_instances_.buffer, scene_instances_.capacity),
+            buffer_entry(3, curr.buffer, curr.capacity)};
+        WGPUBindGroup inputs = bind_group(cull_inputs_layout_, input_entries);
+        const std::array output_entries{
+            buffer_entry(0, cull_outputs_.buffer, cull_outputs_.capacity)};
+        WGPUBindGroup output = bind_group(skin_output_layout_, output_entries);
+        WGPUComputePassEncoder compute = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
+        wgpuComputePassEncoderSetPipeline(compute, cull_pipeline_);
+        wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
+        wgpuComputePassEncoderSetBindGroup(compute, 1, output, 0, nullptr);
+        for (std::size_t k = 0; k < at.cull_pass2.size(); ++k) {
+            if (groups_x.at(k) == 0U) {
+                continue;
+            }
+            wgpuComputePassEncoderSetBindGroup(compute, 2, cull_uniforms_group_, 1,
+                                               &at.cull_pass2.at(k));
+            wgpuComputePassEncoderDispatchWorkgroups(compute, groups_x.at(k), 1, 1);
         }
         wgpuComputePassEncoderEnd(compute);
         wgpuComputePassEncoderRelease(compute);
@@ -11663,6 +11980,1180 @@ private:
             forget_texture_groups(texture.view);
             pending_textures_.push_back(std::exchange(texture, {}));
         }
+    }
+
+    enum class VisSetupState : std::uint8_t { Pending, Ready, Failed };
+
+    enum class VisPipelineKind : std::uint8_t {
+        Write,
+        Resolve,
+        ResolveMotion,
+        Material,
+        MeshBlend,
+    };
+
+    struct VisErrorResult {
+        bool ok = false;
+        std::string message;
+    };
+
+    struct AsyncVisBuffer {
+        bool alive = true;
+        bool cancelled = false;
+        bool failed = false;
+        bool check_inline = false;
+        int remaining = static_cast<int>(kErrorFilters.size());
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        WebGpuDevice* owner = nullptr;
+        WGPUTexture texture = nullptr;
+        WGPUTextureView view = nullptr;
+        std::string error;
+    };
+
+    struct AsyncVisPipeline {
+        bool alive = true;
+        bool cancelled = false;
+        bool failed = false;
+        bool check_inline = false;
+        VisPipelineKind kind = VisPipelineKind::Write;
+        WGPUTextureFormat format = WGPUTextureFormat_Undefined;
+        int module_scopes_remaining = 0;
+        int pipelines_remaining = 0;
+        WebGpuDevice* owner = nullptr;
+        WGPUShaderModule vs = nullptr;
+        WGPUShaderModule fs = nullptr;
+        std::array<WGPURenderPipeline, 3> pipelines{};
+        std::size_t pipeline_count = 1;
+        std::string stage;
+        std::string error;
+    };
+
+    struct AsyncVisPipelineSlot {
+        std::shared_ptr<AsyncVisPipeline> request;
+        std::size_t index = 0;
+    };
+
+    void pop_vis_error_scopes_noop(std::size_t count = kErrorFilters.size()) {
+        for (std::size_t i = 0; i < count; ++i) {
+            WGPUPopErrorScopeCallbackInfo noop = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+            noop.mode = WGPUCallbackMode_AllowSpontaneous;
+            noop.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType, WGPUStringView, void*,
+                               void*) {};
+            (void)wgpuDevicePopErrorScope(device_, noop);
+        }
+    }
+
+    VisErrorResult pop_vis_error_scopes_sync(std::string_view label) {
+        bool ok = true;
+        std::string message;
+        for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
+            const ScopeResult popped = pop_error_scope_sync();
+            if (popped.type != WGPUErrorType_NoError) {
+                ok = false;
+                const std::string text =
+                    popped.message.empty() ? std::string(label) + " failed" : popped.message;
+                message += (message.empty() ? "" : "; ") + text;
+            }
+        }
+        return {.ok = ok, .message = std::move(message)};
+    }
+
+    static void destroy_vis_buffer_handles(WGPUTexture& texture, WGPUTextureView& view) {
+        if (view != nullptr) {
+            wgpuTextureViewRelease(std::exchange(view, nullptr));
+        }
+        if (texture != nullptr) {
+            wgpuTextureDestroy(texture);
+            wgpuTextureRelease(std::exchange(texture, nullptr));
+        }
+    }
+
+    void retire_or_destroy_vis_handles(WGPUTexture& texture, WGPUTextureView& view) {
+        if (view != nullptr) {
+            forget_texture_groups(view);
+        }
+        if (texture != nullptr && view != nullptr && in_frame_) {
+            pending_textures_.push_back(GpuTexture{.texture = std::exchange(texture, nullptr),
+                                                   .view = std::exchange(view, nullptr),
+                                                   .filter = Filter::Nearest});
+            return;
+        }
+        destroy_vis_buffer_handles(texture, view);
+    }
+
+    void retire_or_release_vis_pipeline(WGPURenderPipeline pipeline) {
+        if (pipeline == nullptr) {
+            return;
+        }
+        if (in_frame_) {
+            pending_pipelines_.push_back(pipeline);
+        } else {
+            wgpuRenderPipelineRelease(pipeline);
+        }
+    }
+
+    void retire_or_release_vis_module(WGPUShaderModule mod) {
+        if (mod == nullptr) {
+            return;
+        }
+        if (in_frame_) {
+            pending_modules_.push_back(mod);
+        } else {
+            wgpuShaderModuleRelease(mod);
+        }
+    }
+
+    void release_async_vis_pipeline_handles(AsyncVisPipeline& req) {
+        for (WGPURenderPipeline& pipeline : req.pipelines) {
+            if (pipeline != nullptr) {
+                retire_or_release_vis_pipeline(std::exchange(pipeline, nullptr));
+            }
+        }
+        if (req.vs != nullptr) {
+            retire_or_release_vis_module(std::exchange(req.vs, nullptr));
+        }
+        if (req.fs != nullptr) {
+            retire_or_release_vis_module(std::exchange(req.fs, nullptr));
+        }
+    }
+
+    void cancel_vis_buffer() {
+        std::shared_ptr<AsyncVisBuffer> req = std::exchange(pending_vis_buffer_, nullptr);
+        if (!req) {
+            return;
+        }
+        req->alive = false;
+        req->cancelled = true;
+        req->owner = nullptr;
+        retire_or_destroy_vis_handles(req->texture, req->view);
+    }
+
+    void cancel_vis_async() {
+        cancel_vis_buffer();
+        auto pending = std::exchange(pending_vis_pipelines_, {});
+        for (const std::shared_ptr<AsyncVisPipeline>& req : pending) {
+            if (!req) {
+                continue;
+            }
+            req->alive = false;
+            req->cancelled = true;
+            req->owner = nullptr;
+            release_async_vis_pipeline_handles(*req);
+        }
+    }
+
+    void release_vis_buffer_only() {
+        if (vis_buffer_.texture != nullptr || vis_buffer_.view != nullptr) {
+            retire_or_destroy_vis_handles(vis_buffer_.texture, vis_buffer_.view);
+            vis_buffer_ = {};
+        }
+        vis_buffer_width_ = 0;
+        vis_buffer_height_ = 0;
+    }
+
+    void release_vis_buffer() {
+        cancel_vis_buffer();
+        release_vis_buffer_only();
+    }
+
+    void release_vis_resources() {
+        cancel_vis_async();
+        release_vis_buffer_only();
+        for (WGPURenderPipeline& pipeline : vis_write_pipelines_) {
+            if (pipeline != nullptr) {
+                retire_or_release_vis_pipeline(std::exchange(pipeline, nullptr));
+            }
+        }
+        for (const auto& [format, pipeline] : vis_material_pipelines_) {
+            (void)format;
+            if (pipeline != nullptr) {
+                retire_or_release_vis_pipeline(pipeline);
+            }
+        }
+        vis_material_pipelines_.clear();
+        for (WGPURenderPipeline* pipeline :
+             {&vis_resolve_pipeline_, &vis_resolve_motion_pipeline_, &vis_mesh_blend_pipeline_}) {
+            if (*pipeline != nullptr) {
+                retire_or_release_vis_pipeline(std::exchange(*pipeline, nullptr));
+            }
+        }
+        for (const std::size_t index :
+             {kVisWriteVertexModule, kVisWriteFragmentModule, kVisResolveVertexModule,
+              kVisResolveFragmentModule, kVisResolveMotionFragmentModule,
+              kVisMaterialFragmentModule, kVisMeshBlendFragmentModule}) {
+            WGPUShaderModule& slot = modules_.at(index);
+            if (slot != nullptr) {
+                retire_or_release_vis_module(std::exchange(slot, nullptr));
+            }
+        }
+    }
+
+    void disable_vis(std::string_view reason) {
+        if (vis_pipelines_failed_) {
+            return;
+        }
+        vis_pipelines_failed_ = true;
+        release_vis_resources();
+        if (reason.empty()) {
+            log::warn("visibility buffer setup failed; using forward clustered path");
+        } else {
+            log::warn("visibility buffer setup failed; using forward clustered path",
+                      {{"error", std::string(reason)}});
+        }
+    }
+
+    void commit_vis_pipeline(AsyncVisPipeline& req) {
+        switch (req.kind) {
+        case VisPipelineKind::Write:
+            for (std::size_t idx = 0; idx < 3; ++idx) {
+                if (vis_write_pipelines_.at(idx) != nullptr) {
+                    retire_or_release_vis_pipeline(
+                        std::exchange(vis_write_pipelines_.at(idx), nullptr));
+                }
+                vis_write_pipelines_.at(idx) = std::exchange(req.pipelines.at(idx), nullptr);
+            }
+            break;
+        case VisPipelineKind::Resolve:
+            if (vis_resolve_pipeline_ != nullptr) {
+                retire_or_release_vis_pipeline(std::exchange(vis_resolve_pipeline_, nullptr));
+            }
+            vis_resolve_pipeline_ = std::exchange(req.pipelines[0], nullptr);
+            break;
+        case VisPipelineKind::ResolveMotion:
+            if (vis_resolve_motion_pipeline_ != nullptr) {
+                retire_or_release_vis_pipeline(
+                    std::exchange(vis_resolve_motion_pipeline_, nullptr));
+            }
+            vis_resolve_motion_pipeline_ = std::exchange(req.pipelines[0], nullptr);
+            break;
+        case VisPipelineKind::Material:
+            for (const auto& [made_format, existing] : vis_material_pipelines_) {
+                (void)existing;
+                if (made_format == req.format) {
+                    retire_or_release_vis_pipeline(std::exchange(req.pipelines[0], nullptr));
+                    return;
+                }
+            }
+            vis_material_pipelines_.emplace_back(req.format,
+                                                 std::exchange(req.pipelines[0], nullptr));
+            break;
+        case VisPipelineKind::MeshBlend:
+            if (vis_mesh_blend_pipeline_ != nullptr) {
+                retire_or_release_vis_pipeline(std::exchange(vis_mesh_blend_pipeline_, nullptr));
+            }
+            vis_mesh_blend_pipeline_ = std::exchange(req.pipelines[0], nullptr);
+            break;
+        }
+    }
+
+    static void on_async_vis_buffer(WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                                    WGPUStringView text, void* userdata1, void* /*userdata2*/) {
+        std::unique_ptr<std::shared_ptr<AsyncVisBuffer>> holder(
+            static_cast<std::shared_ptr<AsyncVisBuffer>*>(userdata1));
+        AsyncVisBuffer& req = **holder;
+        if (status != WGPUPopErrorScopeStatus_Success || type != WGPUErrorType_NoError) {
+            req.failed = true;
+            if (req.error.empty()) {
+                req.error = view_string(text);
+            }
+        }
+        --req.remaining;
+        if (!req.alive || req.cancelled || req.owner == nullptr) {
+            if (req.remaining == 0) {
+                destroy_vis_buffer_handles(req.texture, req.view);
+            }
+            return;
+        }
+        if (req.check_inline) {
+            return;
+        }
+        WebGpuDevice* owner = req.owner;
+        if (req.failed) {
+            req.cancelled = true;
+            req.owner = nullptr;
+            if (owner->pending_vis_buffer_ == *holder) {
+                owner->pending_vis_buffer_.reset();
+            }
+            owner->retire_or_destroy_vis_handles(req.texture, req.view);
+            owner->disable_vis(req.error.empty() ? "creating visibility buffer failed" : req.error);
+            return;
+        }
+        if (req.remaining != 0) {
+            return;
+        }
+        if (owner->pending_vis_buffer_ == *holder) {
+            owner->pending_vis_buffer_.reset();
+        }
+        if (owner->vis_pipelines_failed_) {
+            owner->retire_or_destroy_vis_handles(req.texture, req.view);
+            return;
+        }
+        owner->release_vis_buffer_only();
+        owner->vis_buffer_ = {.texture = std::exchange(req.texture, nullptr),
+                              .view = std::exchange(req.view, nullptr),
+                              .filter = Filter::Nearest};
+        owner->vis_buffer_width_ = req.width;
+        owner->vis_buffer_height_ = req.height;
+    }
+
+    static void on_async_vis_pipeline_module(WGPUPopErrorScopeStatus status, WGPUErrorType type,
+                                             WGPUStringView text, void* userdata1,
+                                             void* /*userdata2*/) {
+        std::unique_ptr<std::shared_ptr<AsyncVisPipeline>> holder(
+            static_cast<std::shared_ptr<AsyncVisPipeline>*>(userdata1));
+        AsyncVisPipeline& req = **holder;
+        if (status != WGPUPopErrorScopeStatus_Success || type != WGPUErrorType_NoError) {
+            req.failed = true;
+            if (req.error.empty()) {
+                req.error = view_string(text);
+            }
+        }
+        --req.module_scopes_remaining;
+        if (!req.alive || req.cancelled || req.owner == nullptr) {
+            return;
+        }
+        if (req.check_inline) {
+            return;
+        }
+        if (req.failed) {
+            req.cancelled = true;
+            WebGpuDevice* owner = std::exchange(req.owner, nullptr);
+            std::erase(owner->pending_vis_pipelines_, *holder);
+            owner->release_async_vis_pipeline_handles(req);
+            owner->disable_vis(req.error.empty() ? "creating " + req.stage + " failed" : req.error);
+            return;
+        }
+        if (req.module_scopes_remaining != 0 || req.pipelines_remaining != 0) {
+            return;
+        }
+        WebGpuDevice* owner = std::exchange(req.owner, nullptr);
+        std::erase(owner->pending_vis_pipelines_, *holder);
+        if (owner->vis_pipelines_failed_) {
+            owner->release_async_vis_pipeline_handles(req);
+            return;
+        }
+        owner->commit_vis_pipeline(req);
+    }
+
+    static void on_async_vis_pipeline_ready(WGPUCreatePipelineAsyncStatus status,
+                                            WGPURenderPipeline created, WGPUStringView message,
+                                            void* userdata1, void* /*userdata2*/) {
+        std::unique_ptr<AsyncVisPipelineSlot> slot(static_cast<AsyncVisPipelineSlot*>(userdata1));
+        const std::shared_ptr<AsyncVisPipeline> request = slot->request;
+        AsyncVisPipeline& req = *request;
+        --req.pipelines_remaining;
+        if (!req.alive || req.cancelled || req.owner == nullptr) {
+            if (created != nullptr) {
+                wgpuRenderPipelineRelease(created);
+            }
+            if (req.pipelines_remaining == 0) {
+                if (req.vs != nullptr) {
+                    wgpuShaderModuleRelease(std::exchange(req.vs, nullptr));
+                }
+                if (req.fs != nullptr) {
+                    wgpuShaderModuleRelease(std::exchange(req.fs, nullptr));
+                }
+            }
+            return;
+        }
+        if (status != WGPUCreatePipelineAsyncStatus_Success || created == nullptr) {
+            if (created != nullptr) {
+                wgpuRenderPipelineRelease(created);
+            }
+            req.failed = true;
+            if (req.error.empty()) {
+                req.error = view_string(message);
+            }
+        } else {
+            req.pipelines.at(slot->index) = created;
+        }
+        if (req.pipelines_remaining == 0) {
+            if (req.vs != nullptr) {
+                req.owner->retire_or_release_vis_module(std::exchange(req.vs, nullptr));
+            }
+            if (req.fs != nullptr) {
+                req.owner->retire_or_release_vis_module(std::exchange(req.fs, nullptr));
+            }
+        }
+        if (req.check_inline) {
+            return;
+        }
+        if (req.failed) {
+            req.cancelled = true;
+            WebGpuDevice* owner = std::exchange(req.owner, nullptr);
+            std::erase(owner->pending_vis_pipelines_, request);
+            owner->release_async_vis_pipeline_handles(req);
+            owner->disable_vis(req.error.empty() ? "creating " + req.stage + " failed" : req.error);
+            return;
+        }
+        if (req.module_scopes_remaining != 0 || req.pipelines_remaining != 0) {
+            return;
+        }
+        WebGpuDevice* owner = std::exchange(req.owner, nullptr);
+        std::erase(owner->pending_vis_pipelines_, request);
+        if (owner->vis_pipelines_failed_) {
+            owner->release_async_vis_pipeline_handles(req);
+            return;
+        }
+        owner->commit_vis_pipeline(req);
+    }
+
+    WGPUShaderModule create_vis_module_sync(std::size_t index, std::string_view wgsl,
+                                            std::string_view label) {
+        WGPUShaderModule& slot = modules_.at(index);
+        if (slot != nullptr) {
+            return slot;
+        }
+        push_error_scopes();
+        WGPUShaderModule mod = create_module(wgsl, label);
+        const VisErrorResult checked = pop_vis_error_scopes_sync(label);
+        if (mod == nullptr || !checked.ok) {
+            if (mod != nullptr) {
+                wgpuShaderModuleRelease(mod);
+            }
+            log::warn("creating WebGPU visibility shader module failed",
+                      {{"stage", std::string(label)}, {"error", checked.message}});
+            return nullptr;
+        }
+        slot = mod;
+        return slot;
+    }
+
+    [[nodiscard]] bool wait_for_visibility() const {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        return can_wait_ && !force_async_visibility;
+#else
+        return can_wait_;
+#endif
+    }
+
+    VisSetupState ensure_vis_buffer(std::uint32_t width, std::uint32_t height) {
+        if (vis_buffer_.texture != nullptr && vis_buffer_.view != nullptr &&
+            vis_buffer_width_ == width && vis_buffer_height_ == height) {
+            return VisSetupState::Ready;
+        }
+        if (!wait_for_visibility() && pending_vis_buffer_) {
+            if (!pending_vis_buffer_->cancelled && !pending_vis_buffer_->failed &&
+                pending_vis_buffer_->width == width && pending_vis_buffer_->height == height) {
+                return VisSetupState::Pending;
+            }
+        }
+        release_vis_buffer();
+        WGPUTextureDescriptor info = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        info.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+        info.size = {.width = width, .height = height, .depthOrArrayLayers = 1};
+        info.format = kVisBufferFormat;
+        info.mipLevelCount = 1;
+        if (!wait_for_visibility()) {
+            auto req = std::make_shared<AsyncVisBuffer>();
+            req->owner = this;
+            req->width = width;
+            req->height = height;
+            req->check_inline = true;
+            push_error_scopes();
+            req->texture = wgpuDeviceCreateTexture(device_, &info);
+            req->view =
+                req->texture != nullptr ? wgpuTextureCreateView(req->texture, nullptr) : nullptr;
+            if (req->texture == nullptr || req->view == nullptr) {
+                pop_vis_error_scopes_noop();
+                retire_or_destroy_vis_handles(req->texture, req->view);
+                log::warn("creating WebGPU visibility buffer failed");
+                return VisSetupState::Failed;
+            }
+            for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
+                WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+                cb.mode = WGPUCallbackMode_AllowSpontaneous;
+                cb.userdata1 = new std::shared_ptr<AsyncVisBuffer>(req);
+                cb.callback = &on_async_vis_buffer;
+                (void)wgpuDevicePopErrorScope(device_, cb);
+            }
+            req->check_inline = false;
+            if (req->failed) {
+                req->cancelled = true;
+                req->owner = nullptr;
+                retire_or_destroy_vis_handles(req->texture, req->view);
+                log::warn("creating WebGPU visibility buffer failed", {{"error", req->error}});
+                return VisSetupState::Failed;
+            }
+            if (req->remaining == 0) {
+                vis_buffer_ = {.texture = std::exchange(req->texture, nullptr),
+                               .view = std::exchange(req->view, nullptr),
+                               .filter = Filter::Nearest};
+                vis_buffer_width_ = width;
+                vis_buffer_height_ = height;
+                return VisSetupState::Ready;
+            }
+            pending_vis_buffer_ = req;
+            return VisSetupState::Pending;
+        }
+        push_error_scopes();
+        WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
+        WGPUTextureView view =
+            texture != nullptr ? wgpuTextureCreateView(texture, nullptr) : nullptr;
+        const VisErrorResult checked = pop_vis_error_scopes_sync("visibility buffer");
+        if (texture == nullptr || view == nullptr || !checked.ok) {
+            destroy_vis_buffer_handles(texture, view);
+            log::warn("creating WebGPU visibility buffer failed", {{"error", checked.message}});
+            return VisSetupState::Failed;
+        }
+        vis_buffer_ = {.texture = texture, .view = view, .filter = Filter::Nearest};
+        vis_buffer_width_ = width;
+        vis_buffer_height_ = height;
+        return VisSetupState::Ready;
+    }
+
+    VisSetupState start_vis_pipeline_async(VisPipelineKind kind, WGPUTextureFormat format,
+                                           WGPUPipelineLayout layout, std::string_view vs_wgsl,
+                                           std::string_view fs_wgsl,
+                                           std::span<const WGPUColorTargetState> colors,
+                                           bool is_write, std::string_view label) {
+        for (const std::shared_ptr<AsyncVisPipeline>& existing : pending_vis_pipelines_) {
+            if (existing && !existing->cancelled && existing->kind == kind &&
+                existing->format == format) {
+                return existing->failed ? VisSetupState::Failed : VisSetupState::Pending;
+            }
+        }
+        auto req = std::make_shared<AsyncVisPipeline>();
+        req->owner = this;
+        req->kind = kind;
+        req->format = format;
+        req->pipeline_count = is_write ? 3 : 1;
+        req->stage = std::string(label);
+        req->check_inline = true;
+        push_error_scopes();
+        req->vs =
+            create_module(vs_wgsl, is_write ? "visibility write vertex" : "visibility vertex");
+        req->fs = req->vs != nullptr ? create_module(fs_wgsl, label) : nullptr;
+        if (req->vs == nullptr || req->fs == nullptr) {
+            pop_vis_error_scopes_noop();
+            release_async_vis_pipeline_handles(*req);
+            log::warn("creating WebGPU visibility shader module failed",
+                      {{"stage", std::string(label)}});
+            return VisSetupState::Failed;
+        }
+        req->module_scopes_remaining = static_cast<int>(kErrorFilters.size());
+        for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
+            WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+            cb.mode = WGPUCallbackMode_AllowSpontaneous;
+            cb.userdata1 = new std::shared_ptr<AsyncVisPipeline>(req);
+            cb.callback = &on_async_vis_pipeline_module;
+            (void)wgpuDevicePopErrorScope(device_, cb);
+        }
+        if (req->failed) {
+            req->cancelled = true;
+            req->owner = nullptr;
+            release_async_vis_pipeline_handles(*req);
+            log::warn("creating WebGPU visibility shader module failed",
+                      {{"stage", std::string(label)}, {"error", req->error}});
+            return VisSetupState::Failed;
+        }
+        WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+        fragment.module = req->fs;
+        fragment.entryPoint = text_view("fs_main");
+        fragment.targetCount = colors.size();
+        fragment.targets = colors.data();
+        WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
+        depth.format = kDepthFormat;
+        depth.depthWriteEnabled = WGPUOptionalBool_True;
+        depth.depthCompare = WGPUCompareFunction_Greater;
+        static constexpr std::array<CullMode, 3> kWriteCulls{CullMode::Back, CullMode::Front,
+                                                             CullMode::Disabled};
+        req->pipelines_remaining = static_cast<int>(req->pipeline_count);
+        for (std::size_t idx = 0; idx < req->pipeline_count; ++idx) {
+            WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+            info.label = text_view(label);
+            info.layout = layout;
+            info.vertex.module = req->vs;
+            info.vertex.entryPoint = text_view("vs_main");
+            info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+            if (is_write) {
+                info.primitive.frontFace = WGPUFrontFace_CW;
+                info.primitive.cullMode = gpu_cull(kWriteCulls.at(idx));
+                info.depthStencil = &depth;
+            } else {
+                info.primitive.cullMode = WGPUCullMode_None;
+            }
+            info.fragment = &fragment;
+            WGPUCreateRenderPipelineAsyncCallbackInfo async_cb =
+                WGPU_CREATE_RENDER_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+            async_cb.mode = WGPUCallbackMode_AllowSpontaneous;
+            async_cb.userdata1 = new AsyncVisPipelineSlot{.request = req, .index = idx};
+            async_cb.callback = &on_async_vis_pipeline_ready;
+            (void)wgpuDeviceCreateRenderPipelineAsync(device_, &info, async_cb);
+        }
+        req->check_inline = false;
+        if (req->failed) {
+            req->cancelled = true;
+            req->owner = nullptr;
+            release_async_vis_pipeline_handles(*req);
+            log::warn("creating WebGPU visibility render pipeline failed",
+                      {{"stage", std::string(label)}, {"error", req->error}});
+            return VisSetupState::Failed;
+        }
+        if (req->module_scopes_remaining == 0 && req->pipelines_remaining == 0) {
+            if (req->vs != nullptr) {
+                retire_or_release_vis_module(std::exchange(req->vs, nullptr));
+            }
+            if (req->fs != nullptr) {
+                retire_or_release_vis_module(std::exchange(req->fs, nullptr));
+            }
+            commit_vis_pipeline(*req);
+            return VisSetupState::Ready;
+        }
+        pending_vis_pipelines_.push_back(req);
+        return VisSetupState::Pending;
+    }
+
+    VisSetupState ensure_vis_write_pipelines() {
+        if (vis_write_pipelines_[0] != nullptr && vis_write_pipelines_[1] != nullptr &&
+            vis_write_pipelines_[2] != nullptr) {
+            return VisSetupState::Ready;
+        }
+        WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+        color.format = kVisBufferFormat;
+        if (!wait_for_visibility()) {
+            return start_vis_pipeline_async(
+                VisPipelineKind::Write, WGPUTextureFormat_Undefined,
+                pipeline_layouts_.at(kVisWriteLayout), shaders::kVisWriteVertexWgsl,
+                shaders::kVisWriteFragmentWgsl, std::span<const WGPUColorTargetState>(&color, 1),
+                true, "visibility write pipeline");
+        }
+        WGPUShaderModule vs = create_vis_module_sync(
+            kVisWriteVertexModule, shaders::kVisWriteVertexWgsl, "visibility write vertex");
+        WGPUShaderModule fs = vs != nullptr ? create_vis_module_sync(kVisWriteFragmentModule,
+                                                                     shaders::kVisWriteFragmentWgsl,
+                                                                     "visibility write fragment")
+                                            : nullptr;
+        if (vs == nullptr || fs == nullptr) {
+            return VisSetupState::Failed;
+        }
+        WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+        fragment.module = fs;
+        fragment.entryPoint = text_view("fs_main");
+        fragment.targetCount = 1;
+        fragment.targets = &color;
+        WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
+        depth.format = kDepthFormat;
+        depth.depthWriteEnabled = WGPUOptionalBool_True;
+        depth.depthCompare = WGPUCompareFunction_Greater;
+        std::array<WGPURenderPipeline, 3> made{};
+        push_error_scopes();
+        bool all_non_null = true;
+        for (const CullMode cull : {CullMode::Back, CullMode::Front, CullMode::Disabled}) {
+            WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+            info.label = text_view("visibility write pipeline");
+            info.layout = pipeline_layouts_.at(kVisWriteLayout);
+            info.vertex.module = vs;
+            info.vertex.entryPoint = text_view("vs_main");
+            info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+            info.primitive.frontFace = WGPUFrontFace_CW;
+            info.primitive.cullMode = gpu_cull(cull);
+            info.depthStencil = &depth;
+            info.fragment = &fragment;
+            WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+            if (pipeline == nullptr) {
+                all_non_null = false;
+                break;
+            }
+            made.at(static_cast<std::size_t>(cull)) = pipeline;
+        }
+        const VisErrorResult checked = pop_vis_error_scopes_sync("visibility write pipeline");
+        if (!all_non_null || !checked.ok) {
+            for (WGPURenderPipeline& pipeline : made) {
+                if (pipeline != nullptr) {
+                    wgpuRenderPipelineRelease(std::exchange(pipeline, nullptr));
+                }
+            }
+            log::warn("creating WebGPU visibility write pipelines failed",
+                      {{"error", checked.message}});
+            return VisSetupState::Failed;
+        }
+        vis_write_pipelines_ = made;
+        return VisSetupState::Ready;
+    }
+
+    WGPURenderPipeline
+    make_vis_fullscreen_pipeline_sync(WGPUPipelineLayout layout, std::size_t fragment_module_index,
+                                      std::string_view fragment_wgsl,
+                                      std::span<const WGPUColorTargetState> colors,
+                                      std::string_view label) {
+        WGPUShaderModule vs = create_vis_module_sync(
+            kVisResolveVertexModule, joined(shaders::kVisResolveVertexWgsl), "visibility vertex");
+        WGPUShaderModule fs =
+            vs != nullptr ? create_vis_module_sync(fragment_module_index, fragment_wgsl, label)
+                          : nullptr;
+        if (vs == nullptr || fs == nullptr) {
+            return nullptr;
+        }
+        WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+        fragment.module = fs;
+        fragment.entryPoint = text_view("fs_main");
+        fragment.targetCount = colors.size();
+        fragment.targets = colors.data();
+        WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        info.label = text_view(label);
+        info.layout = layout;
+        info.vertex.module = vs;
+        info.vertex.entryPoint = text_view("vs_main");
+        info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+        info.primitive.cullMode = WGPUCullMode_None;
+        info.fragment = &fragment;
+        push_error_scopes();
+        WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+        const VisErrorResult checked = pop_vis_error_scopes_sync(label);
+        if (pipeline == nullptr || !checked.ok) {
+            if (pipeline != nullptr) {
+                wgpuRenderPipelineRelease(pipeline);
+            }
+            log::warn("creating WebGPU visibility render pipeline failed",
+                      {{"stage", std::string(label)}, {"error", checked.message}});
+            return nullptr;
+        }
+        return pipeline;
+    }
+
+    [[nodiscard]] WGPURenderPipeline cached_vis_material_pipeline(WGPUTextureFormat format) const {
+        for (const auto& [made_format, pipeline] : vis_material_pipelines_) {
+            if (made_format == format) {
+                return pipeline;
+            }
+        }
+        return nullptr;
+    }
+
+    VisSetupState ensure_vis_resolve_pipeline(bool motion) {
+        WGPURenderPipeline& cached = motion ? vis_resolve_motion_pipeline_ : vis_resolve_pipeline_;
+        if (cached != nullptr) {
+            return VisSetupState::Ready;
+        }
+        std::array<WGPUColorTargetState, 2> colors{};
+        colors[0] = WGPU_COLOR_TARGET_STATE_INIT;
+        colors[0].format = kNormalFormat;
+        colors[1] = WGPU_COLOR_TARGET_STATE_INIT;
+        colors[1].format = kVelocityFormat;
+        const std::span<const WGPUColorTargetState> targets =
+            std::span<const WGPUColorTargetState>(colors).first(motion ? 2 : 1);
+        const std::string fs_wgsl = motion ? joined(shaders::kVisResolveMotionFragmentWgsl)
+                                           : joined(shaders::kVisResolveFragmentWgsl);
+        const char* label =
+            motion ? "visibility resolve motion pipeline" : "visibility resolve pipeline";
+        if (!wait_for_visibility()) {
+            return start_vis_pipeline_async(
+                motion ? VisPipelineKind::ResolveMotion : VisPipelineKind::Resolve,
+                WGPUTextureFormat_Undefined, pipeline_layouts_.at(kVisResolveLayout),
+                joined(shaders::kVisResolveVertexWgsl), fs_wgsl, targets, false, label);
+        }
+        WGPURenderPipeline pipeline = make_vis_fullscreen_pipeline_sync(
+            pipeline_layouts_.at(kVisResolveLayout),
+            motion ? kVisResolveMotionFragmentModule : kVisResolveFragmentModule, fs_wgsl, targets,
+            label);
+        if (pipeline == nullptr) {
+            return VisSetupState::Failed;
+        }
+        cached = pipeline;
+        return VisSetupState::Ready;
+    }
+
+    VisSetupState ensure_vis_material_pipeline(WGPUTextureFormat format) {
+        if (cached_vis_material_pipeline(format) != nullptr) {
+            return VisSetupState::Ready;
+        }
+        WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+        color.format = format;
+        const std::string fs_wgsl = joined(shaders::kVisMaterialFragmentWgsl);
+        if (!wait_for_visibility()) {
+            return start_vis_pipeline_async(VisPipelineKind::Material, format,
+                                            pipeline_layouts_.at(kVisMaterialLayout),
+                                            joined(shaders::kVisResolveVertexWgsl), fs_wgsl,
+                                            std::span<const WGPUColorTargetState>(&color, 1), false,
+                                            "visibility material pipeline");
+        }
+        WGPURenderPipeline pipeline = make_vis_fullscreen_pipeline_sync(
+            pipeline_layouts_.at(kVisMaterialLayout), kVisMaterialFragmentModule, fs_wgsl,
+            std::span<const WGPUColorTargetState>(&color, 1), "visibility material pipeline");
+        if (pipeline == nullptr) {
+            return VisSetupState::Failed;
+        }
+        vis_material_pipelines_.emplace_back(format, pipeline);
+        return VisSetupState::Ready;
+    }
+
+    VisSetupState ensure_vis_mesh_blend_pipeline() {
+        if (vis_mesh_blend_pipeline_ != nullptr) {
+            return VisSetupState::Ready;
+        }
+        WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+        color.format = kMeshBlendSlotFormat;
+        const std::string fs_wgsl = joined(shaders::kVisMeshBlendFragmentWgsl);
+        if (!wait_for_visibility()) {
+            return start_vis_pipeline_async(VisPipelineKind::MeshBlend, WGPUTextureFormat_Undefined,
+                                            pipeline_layouts_.at(kVisMeshBlendLayout),
+                                            joined(shaders::kVisResolveVertexWgsl), fs_wgsl,
+                                            std::span<const WGPUColorTargetState>(&color, 1), false,
+                                            "visibility mesh blend pipeline");
+        }
+        WGPURenderPipeline pipeline = make_vis_fullscreen_pipeline_sync(
+            pipeline_layouts_.at(kVisMeshBlendLayout), kVisMeshBlendFragmentModule, fs_wgsl,
+            std::span<const WGPUColorTargetState>(&color, 1), "visibility mesh blend pipeline");
+        if (pipeline == nullptr) {
+            return VisSetupState::Failed;
+        }
+        vis_mesh_blend_pipeline_ = pipeline;
+        return VisSetupState::Ready;
+    }
+
+    void prepare_vis_pass(MeshUniforms& at, const Scene3D& scene, bool has_prepass, bool motion) {
+        at.vis_draws.clear();
+        at.vis_resolve_pipeline = nullptr;
+        at.vis_world_pipeline = nullptr;
+        at.vis_subsurface_pipeline = nullptr;
+        at.vis_mesh_blend_pipeline = nullptr;
+        if (vis_pipelines_failed_ || !cluster_cull_ready_ || cluster_jobs_.empty() ||
+            !shadow_plan_.has_value()) {
+            return;
+        }
+        std::vector<VisDrawEntry> candidates;
+        for (std::size_t r = 0; r < at.camera_runs; ++r) {
+            const std::size_t i = at.order[at.runs[r].first];
+            const MeshDraw& draw = mesh_draws_[i];
+            const MeshBatch& batch = mesh_batches_[i];
+            if (batch.cluster_job == kNoClusterJob ||
+                cluster_jobs_[batch.cluster_job].vertices_buf == nullptr ||
+                !detail::is_visibility_eligible(scene, draw, true)) {
+                continue;
+            }
+            candidates.push_back({.draw_index = i,
+                                  .job_index = batch.cluster_job,
+                                  .job_id = static_cast<std::uint32_t>(candidates.size() + 1U)});
+        }
+        if (candidates.empty()) {
+            return;
+        }
+        const bool need_subsurface =
+            std::ranges::any_of(candidates, [&](const VisDrawEntry& entry) {
+                return mesh_batches_[entry.draw_index].subsurface_pipeline != nullptr;
+            });
+        const bool need_mesh_blend =
+            std::ranges::any_of(candidates, [&](const VisDrawEntry& entry) {
+                return mesh_batches_[entry.draw_index].blend_slot != 0;
+            });
+        const WGPUTextureFormat scene_format = world_format(scene, frame_format_);
+        bool any_pending = false;
+        bool any_failed = false;
+        const auto check = [&](VisSetupState state) {
+            if (state == VisSetupState::Failed) {
+                any_failed = true;
+            } else if (state == VisSetupState::Pending) {
+                any_pending = true;
+            }
+        };
+        check(ensure_vis_buffer(scene_width_, scene_height_));
+        if (!any_failed) {
+            check(ensure_vis_write_pipelines());
+        }
+        if (!any_failed && has_prepass) {
+            check(ensure_vis_resolve_pipeline(motion));
+        }
+        if (!any_failed) {
+            check(ensure_vis_material_pipeline(scene_format));
+        }
+        if (!any_failed && need_subsurface) {
+            check(ensure_vis_material_pipeline(kHdrFormat));
+        }
+        if (!any_failed && need_mesh_blend) {
+            check(ensure_vis_mesh_blend_pipeline());
+        }
+        if (any_failed) {
+            disable_vis({});
+            return;
+        }
+        if (any_pending) {
+            return;
+        }
+        WGPURenderPipeline resolve_pipeline =
+            has_prepass ? (motion ? vis_resolve_motion_pipeline_ : vis_resolve_pipeline_) : nullptr;
+        WGPURenderPipeline world_pipeline = cached_vis_material_pipeline(scene_format);
+        WGPURenderPipeline subsurface_pipeline =
+            need_subsurface ? cached_vis_material_pipeline(kHdrFormat) : nullptr;
+        WGPURenderPipeline blend_pipeline = need_mesh_blend ? vis_mesh_blend_pipeline_ : nullptr;
+        if (vis_buffer_.texture == nullptr || vis_buffer_.view == nullptr ||
+            vis_write_pipelines_[0] == nullptr || vis_write_pipelines_[1] == nullptr ||
+            vis_write_pipelines_[2] == nullptr || (has_prepass && resolve_pipeline == nullptr) ||
+            world_pipeline == nullptr || (need_subsurface && subsurface_pipeline == nullptr) ||
+            (need_mesh_blend && blend_pipeline == nullptr)) {
+            disable_vis({});
+            return;
+        }
+        at.vis_resolve_pipeline = resolve_pipeline;
+        at.vis_world_pipeline = world_pipeline;
+        at.vis_subsurface_pipeline = subsurface_pipeline;
+        at.vis_mesh_blend_pipeline = blend_pipeline;
+        at.vis_draws = std::move(candidates);
+        for (VisDrawEntry& entry : at.vis_draws) {
+            const MeshDraw& draw = mesh_draws_[entry.draw_index];
+            const MeshBatch& batch = mesh_batches_[entry.draw_index];
+            ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            job.vis_job_id = entry.job_id;
+            MeshInstanceUniforms instance =
+                mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+            instance.model = transposed(instance.model);
+            instance.normal_model = transposed(instance.normal_model);
+            instance.previous_model = transposed(instance.previous_model);
+            entry.write_uniform_at = uniforms_.add(
+                detail::make_vis_write_uniforms(entry.job_id, job.vis_index_base, 0U));
+            auto pass_uniforms =
+                detail::make_vis_pass_uniforms(at.camera_uniforms, instance, entry.job_id,
+                                               job.vis_index_base, scene_width_, scene_height_);
+            entry.pass_uniform_at = uniforms_.add(pass_uniforms);
+            if (batch.subsurface_pipeline != nullptr) {
+                pass_uniforms.extra[1] = 1U;
+                entry.subsurface_uniform_at = uniforms_.add(pass_uniforms);
+            }
+            if (batch.blend_slot != 0) {
+                entry.mesh_blend_uniform_at = uniforms_.add(detail::make_vis_pass_uniforms(
+                    at.camera_uniforms, instance, entry.job_id, job.vis_index_base, scene_width_,
+                    scene_height_, batch.blend_slot));
+            }
+        }
+        stats_.visibility_draws += at.vis_draws.size();
+    }
+
+    WGPUBindGroup make_vis_texture_group(const MeshBindings& batch_bindings, bool with_scene_maps,
+                                         bool ssao, bool ssr) {
+        std::vector<WGPUBindGroupEntry> entries;
+        entries.reserve(24);
+        const auto add_tex_sampler = [&](std::uint32_t slot, WGPUTextureView view,
+                                         WGPUSampler sampler) {
+            WGPUBindGroupEntry tex = WGPU_BIND_GROUP_ENTRY_INIT;
+            tex.binding = slot;
+            tex.textureView = view;
+            entries.push_back(tex);
+            WGPUBindGroupEntry smp = WGPU_BIND_GROUP_ENTRY_INIT;
+            smp.binding = kMeshSamplerBinding + slot;
+            smp.sampler = sampler;
+            entries.push_back(smp);
+        };
+        for (std::uint32_t slot = 0; slot <= 5; ++slot) {
+            add_tex_sampler(slot, batch_bindings.at(slot).first, batch_bindings.at(slot).second);
+        }
+        WGPUBindGroupEntry vis_tex = WGPU_BIND_GROUP_ENTRY_INIT;
+        vis_tex.binding = 6;
+        vis_tex.textureView = vis_buffer_.view;
+        entries.push_back(vis_tex);
+        add_tex_sampler(10, batch_bindings.at(10).first, batch_bindings.at(10).second);
+        for (std::uint32_t atlas = 0; atlas < 2; ++atlas) {
+            const bool drawn =
+                with_scene_maps && shadow_plan_.has_value() &&
+                (atlas == 0 ? shadow_plan_->directional_size : shadow_plan_->positional_size) != 0;
+            add_tex_sampler(kMeshTextures + atlas,
+                            drawn ? shadow_atlases_.at(atlas).gpu.view : no_shadows_.view,
+                            shadow_sampler_);
+        }
+        add_tex_sampler(kMeshTextures + 2,
+                        with_scene_maps && radiance_used(*frame_.scene) ? radiance_.filtered.view
+                                                                        : no_radiance_.view,
+                        radiance_sampler_);
+        WGPUBindGroupEntry screen_tex = WGPU_BIND_GROUP_ENTRY_INIT;
+        screen_tex.binding = kMeshTextures + 3;
+        screen_tex.textureView = with_scene_maps && (ssao || ssr || sdfgi_work_.has_value())
+                                     ? screen_.view
+                                     : no_screen_.view;
+        entries.push_back(screen_tex);
+        const Reflections3D& reflections = frame_.scene->reflections;
+        add_tex_sampler(kMeshTextures + 4,
+                        with_scene_maps && !reflections.probes.empty()
+                            ? atlases_.at(reflections.atlas).view
+                            : no_probes_.view,
+                        radiance_sampler_);
+        return bind_group(vis_textures_layout_, entries);
+    }
+
+    void encode_vis_write(WGPUCommandEncoder encoder, const MeshUniforms& at,
+                          WGPUTextureView depth_view) {
+        if (at.vis_draws.empty() || vis_buffer_.view == nullptr) {
+            return;
+        }
+        WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        color.view = vis_buffer_.view;
+        color.loadOp = WGPULoadOp_Clear;
+        color.storeOp = WGPUStoreOp_Store;
+        color.clearValue = {.r = 0.0, .g = 0.0, .b = 0.0, .a = 0.0};
+        WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        depth.view = depth_view;
+        depth.depthLoadOp = WGPULoadOp_Load;
+        depth.depthStoreOp = WGPUStoreOp_Store;
+        depth.depthClearValue = 0.0F;
+        WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        descriptor.colorAttachmentCount = 1;
+        descriptor.colorAttachments = &color;
+        descriptor.depthStencilAttachment = &depth;
+        WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+        WGPURenderPipeline bound = nullptr;
+        for (const VisDrawEntry& entry : at.vis_draws) {
+            const MeshDraw& draw = mesh_draws_[entry.draw_index];
+            const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            WGPURenderPipeline pipeline =
+                vis_write_pipelines_.at(static_cast<std::size_t>(draw.material.cull));
+            if (pipeline != bound) {
+                wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+                bound = pipeline;
+            }
+            const std::array storage_entries{
+                buffer_entry(0, job.vertices_buf, job.vertices_bytes),
+                buffer_entry(1, cluster_indices_.buffer, cluster_indices_.capacity)};
+            WGPUBindGroup storage = bind_group(vis_write_storage_layout_, storage_entries);
+            wgpuRenderPassEncoderSetBindGroup(pass, 0, storage, 0, nullptr);
+            const std::array<std::uint32_t, 3> uniform_offsets{
+                at.camera, at.draws[entry.draw_index].first, entry.write_uniform_at};
+            wgpuRenderPassEncoderSetBindGroup(pass, 1, vis_write_uniforms_group_,
+                                              uniform_offsets.size(), uniform_offsets.data());
+            wgpuRenderPassEncoderDrawIndirect(pass, cluster_scratch_.buffer,
+                                              job.vis_args_byte_offset);
+            wgpuBindGroupRelease(storage);
+        }
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
+    }
+
+    void encode_vis_resolve(WGPUCommandEncoder encoder, const MeshUniforms& at,
+                            WGPUTextureView normal_view, WGPUTextureView velocity_view) {
+        if (at.vis_draws.empty() || vis_buffer_.view == nullptr) {
+            return;
+        }
+        const bool motion = velocity_view != nullptr;
+        WGPURenderPipeline pipeline = at.vis_resolve_pipeline;
+        if (pipeline == nullptr) {
+            return;
+        }
+        std::array<WGPURenderPassColorAttachment, 2> colors{};
+        colors[0] = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        colors[0].view = normal_view;
+        colors[0].loadOp = WGPULoadOp_Load;
+        colors[0].storeOp = WGPUStoreOp_Store;
+        colors[1] = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        colors[1].view = velocity_view;
+        colors[1].loadOp = WGPULoadOp_Load;
+        colors[1].storeOp = WGPUStoreOp_Store;
+        WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        descriptor.colorAttachmentCount = motion ? 2 : 1;
+        descriptor.colorAttachments = colors.data();
+        WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+        wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+        for (const VisDrawEntry& entry : at.vis_draws) {
+            const MeshBatch& batch = mesh_batches_[entry.draw_index];
+            const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            const std::array storage_entries{
+                buffer_entry(0, job.vertices_buf, job.vertices_bytes),
+                buffer_entry(1, cluster_indices_.buffer, cluster_indices_.capacity)};
+            WGPUBindGroup storage = bind_group(vis_resolve_storage_layout_, storage_entries);
+            WGPUBindGroup textures = make_vis_texture_group(batch.bindings, false, false, false);
+            wgpuRenderPassEncoderSetBindGroup(pass, 0, storage, 0, nullptr);
+            wgpuRenderPassEncoderSetBindGroup(pass, 2, textures, 0, nullptr);
+            const std::array<std::uint32_t, 4> uniform_offsets{
+                at.draws[entry.draw_index].second, at.scene, at.shadows, entry.pass_uniform_at};
+            wgpuRenderPassEncoderSetBindGroup(pass, 3, vis_pass_uniforms_group_,
+                                              uniform_offsets.size(), uniform_offsets.data());
+            wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+            wgpuBindGroupRelease(textures);
+            wgpuBindGroupRelease(storage);
+        }
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
+    }
+
+    void encode_vis_shaded(WGPUCommandEncoder encoder, const MeshUniforms& at,
+                           WGPUTextureView target_view, WGPURenderPipeline pipeline, bool ssao,
+                           bool ssr, bool subsurface_only) {
+        if (at.vis_draws.empty() || vis_buffer_.view == nullptr || pipeline == nullptr) {
+            return;
+        }
+        if (subsurface_only && !std::ranges::any_of(at.vis_draws, [&](const VisDrawEntry& entry) {
+                return mesh_batches_[entry.draw_index].subsurface_pipeline != nullptr;
+            })) {
+            return;
+        }
+        const std::uint32_t scene_at = !ssr && uses_ssr(*frame_.scene) ? at.unreflected : at.scene;
+        WGPUBuffer fog_buf = at.fog_frames != nullptr ? at.fog_frames->fog : no_fog_;
+        WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        color.view = target_view;
+        color.loadOp = WGPULoadOp_Load;
+        color.storeOp = WGPUStoreOp_Store;
+        WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        descriptor.colorAttachmentCount = 1;
+        descriptor.colorAttachments = &color;
+        WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+        wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+        for (const VisDrawEntry& entry : at.vis_draws) {
+            const MeshBatch& batch = mesh_batches_[entry.draw_index];
+            if (subsurface_only && batch.subsurface_pipeline == nullptr) {
+                continue;
+            }
+            const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            const std::array storage_entries{
+                buffer_entry(0, cluster_lights_.buffer, cluster_lights_.capacity),
+                buffer_entry(1, cluster_cells_.buffer, cluster_cells_.capacity),
+                buffer_entry(2, probe_buffer_.buffer, probe_buffer_.capacity),
+                buffer_entry(3, decal_buffer_.buffer, decal_buffer_.capacity),
+                buffer_entry(4, decal_atlas_buffer_.buffer, decal_atlas_buffer_.capacity),
+                buffer_entry(5, fog_buf),
+                buffer_entry(6, job.vertices_buf, job.vertices_bytes),
+                buffer_entry(7, cluster_indices_.buffer, cluster_indices_.capacity)};
+            WGPUBindGroup storage = bind_group(vis_material_storage_layout_, storage_entries);
+            WGPUBindGroup textures = make_vis_texture_group(batch.bindings, true, ssao, ssr);
+            wgpuRenderPassEncoderSetBindGroup(pass, 0, storage, 0, nullptr);
+            wgpuRenderPassEncoderSetBindGroup(pass, 2, textures, 0, nullptr);
+            const std::array<std::uint32_t, 4> uniform_offsets{
+                at.draws[entry.draw_index].second, scene_at, at.shadows,
+                subsurface_only ? entry.subsurface_uniform_at : entry.pass_uniform_at};
+            wgpuRenderPassEncoderSetBindGroup(pass, 3, vis_pass_uniforms_group_,
+                                              uniform_offsets.size(), uniform_offsets.data());
+            wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+            wgpuBindGroupRelease(textures);
+            wgpuBindGroupRelease(storage);
+        }
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
+    }
+
+    void encode_vis_mesh_blend(WGPUCommandEncoder encoder, const MeshUniforms& at,
+                               WGPUTextureView slot_view) {
+        if (at.vis_draws.empty() || vis_buffer_.view == nullptr ||
+            at.vis_mesh_blend_pipeline == nullptr) {
+            return;
+        }
+        const bool any = std::ranges::any_of(at.vis_draws, [&](const VisDrawEntry& entry) {
+            return mesh_batches_[entry.draw_index].blend_slot != 0;
+        });
+        if (!any) {
+            return;
+        }
+        WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        color.view = slot_view;
+        color.loadOp = WGPULoadOp_Load;
+        color.storeOp = WGPUStoreOp_Store;
+        WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        descriptor.colorAttachmentCount = 1;
+        descriptor.colorAttachments = &color;
+        WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+        wgpuRenderPassEncoderSetPipeline(pass, at.vis_mesh_blend_pipeline);
+        for (const VisDrawEntry& entry : at.vis_draws) {
+            const MeshBatch& batch = mesh_batches_[entry.draw_index];
+            if (batch.blend_slot == 0) {
+                continue;
+            }
+            WGPUBindGroup textures = make_vis_texture_group(batch.bindings, false, false, false);
+            wgpuRenderPassEncoderSetBindGroup(pass, 2, textures, 0, nullptr);
+            const std::array<std::uint32_t, 4> uniform_offsets{at.draws[entry.draw_index].second,
+                                                               at.scene, at.shadows,
+                                                               entry.mesh_blend_uniform_at};
+            wgpuRenderPassEncoderSetBindGroup(pass, 3, vis_pass_uniforms_group_,
+                                              uniform_offsets.size(), uniform_offsets.data());
+            wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+            wgpuBindGroupRelease(textures);
+        }
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
     }
 
     void encode_prepass(WGPUCommandEncoder encoder, const MeshUniforms& at,
@@ -14305,7 +15796,9 @@ private:
         if (gpu.texture == nullptr) {
             return;
         }
-        wgpuTextureViewRelease(gpu.view);
+        if (gpu.view != nullptr) {
+            wgpuTextureViewRelease(gpu.view);
+        }
         wgpuTextureDestroy(gpu.texture);
         wgpuTextureRelease(gpu.texture);
     }
@@ -14391,6 +15884,9 @@ private:
     }
 
     void forget_texture_groups(WGPUTextureView view) {
+        if (view == nullptr) {
+            return;
+        }
         for (auto* groups : {&texture_groups_, &game_shadow_groups_}) {
             std::erase_if(*groups, [&](const auto& entry) {
                 const bool binds = std::ranges::any_of(
@@ -14574,6 +16070,10 @@ private:
             wgpuRenderPipelineRelease(pipeline);
         }
         pending_pipelines_.clear();
+        for (WGPUShaderModule mod : pending_modules_) {
+            wgpuShaderModuleRelease(mod);
+        }
+        pending_modules_.clear();
         for (WGPUBindGroup group : pending_bind_groups_) {
             wgpuBindGroupRelease(group);
         }
@@ -14649,6 +16149,13 @@ private:
     static constexpr std::size_t kShadowInstancedVertexModule = kYuvMipFragmentModule + 1;
     static constexpr std::size_t kCopyVertexModule = kShadowInstancedVertexModule + 1;
     static constexpr std::size_t kCopyFragmentModule = kCopyVertexModule + 1;
+    static constexpr std::size_t kVisWriteVertexModule = kCopyFragmentModule + 1;
+    static constexpr std::size_t kVisWriteFragmentModule = kVisWriteVertexModule + 1;
+    static constexpr std::size_t kVisResolveVertexModule = kVisWriteFragmentModule + 1;
+    static constexpr std::size_t kVisResolveFragmentModule = kVisResolveVertexModule + 1;
+    static constexpr std::size_t kVisResolveMotionFragmentModule = kVisResolveFragmentModule + 1;
+    static constexpr std::size_t kVisMaterialFragmentModule = kVisResolveMotionFragmentModule + 1;
+    static constexpr std::size_t kVisMeshBlendFragmentModule = kVisMaterialFragmentModule + 1;
     static constexpr std::size_t kSpriteLayout = 0;
     static constexpr std::size_t kMaterialLayout = 1;
     static constexpr std::size_t kProcessLayout = 2;
@@ -14692,6 +16199,10 @@ private:
     static constexpr std::size_t kHzbLayout = kClusterCullLayout + 1;
     static constexpr std::size_t kShadowInstancedLayout = kHzbLayout + 1;
     static constexpr std::size_t kCopyLayout = kShadowInstancedLayout + 1;
+    static constexpr std::size_t kVisWriteLayout = kCopyLayout + 1;
+    static constexpr std::size_t kVisResolveLayout = kVisWriteLayout + 1;
+    static constexpr std::size_t kVisMaterialLayout = kVisResolveLayout + 1;
+    static constexpr std::size_t kVisMeshBlendLayout = kVisMaterialLayout + 1;
 
     WGPUInstance instance_;
     WGPUDevice device_;
@@ -14718,7 +16229,7 @@ private:
     }
 
     std::array<bool, 6> sampled_{true, false, false, true, true, false};
-    std::array<WGPUShaderModule, kCopyFragmentModule + 1> modules_{};
+    std::array<WGPUShaderModule, kVisMeshBlendFragmentModule + 1> modules_{};
     std::vector<Pipeline> pipelines_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;
     std::vector<ShaderId> retired_shaders_;
@@ -14961,6 +16472,12 @@ private:
     WGPUBindGroupLayout cluster_cull_inputs_layout_ = nullptr;
     WGPUBindGroupLayout cluster_cull_outputs_layout_ = nullptr;
     WGPUBindGroupLayout cluster_cull_uniforms_layout_ = nullptr;
+    WGPUBindGroupLayout vis_write_storage_layout_ = nullptr;
+    WGPUBindGroupLayout vis_write_uniforms_layout_ = nullptr;
+    WGPUBindGroupLayout vis_resolve_storage_layout_ = nullptr;
+    WGPUBindGroupLayout vis_material_storage_layout_ = nullptr;
+    WGPUBindGroupLayout vis_textures_layout_ = nullptr;
+    WGPUBindGroupLayout vis_pass_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout hzb_depth_layout_ = nullptr;
     WGPUBindGroupLayout hzb_output_layout_ = nullptr;
     WGPUBindGroupLayout hzb_uniforms_layout_ = nullptr;
@@ -14971,13 +16488,14 @@ private:
     WGPUBindGroupLayout compositor_compute_uniforms_layout_ = nullptr;
     std::array<WGPUPipelineLayout, kMaxCompositorOutputs> compositor_compute_pipeline_layouts_{};
     WGPUBindGroupLayout copy_textures_layout_ = nullptr;
-    std::array<WGPUPipelineLayout, kCopyLayout + 1> pipeline_layouts_{};
+    std::array<WGPUPipelineLayout, kVisMeshBlendLayout + 1> pipeline_layouts_{};
     mutable std::map<SamplerKey, WGPUSampler> samplers_;
     GpuTexture white_;
     std::unordered_map<TextureId, Texture> textures_;
     std::uint32_t next_texture_ = 1;
     std::vector<GpuTexture> pending_textures_;
     std::vector<WGPURenderPipeline> pending_pipelines_;
+    std::vector<WGPUShaderModule> pending_modules_;
     std::unordered_map<TextureBindings, WGPUBindGroup, BindingsHash> texture_groups_;
     WGPUBuffer vertex_buffer_ = nullptr;
     std::uint64_t vertex_capacity_ = 0;
@@ -15022,6 +16540,19 @@ private:
     WGPUBindGroup grains_uniforms_group_ = nullptr;
     WGPUBindGroup cull_uniforms_group_ = nullptr;
     WGPUBindGroup cluster_cull_uniforms_group_ = nullptr;
+    WGPUBindGroup vis_write_uniforms_group_ = nullptr;
+    WGPUBindGroup vis_pass_uniforms_group_ = nullptr;
+    GpuTexture vis_buffer_;
+    std::uint32_t vis_buffer_width_ = 0;
+    std::uint32_t vis_buffer_height_ = 0;
+    bool vis_pipelines_failed_ = false;
+    std::array<WGPURenderPipeline, 3> vis_write_pipelines_{};
+    WGPURenderPipeline vis_resolve_pipeline_ = nullptr;
+    WGPURenderPipeline vis_resolve_motion_pipeline_ = nullptr;
+    std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> vis_material_pipelines_;
+    WGPURenderPipeline vis_mesh_blend_pipeline_ = nullptr;
+    std::shared_ptr<AsyncVisBuffer> pending_vis_buffer_;
+    std::vector<std::shared_ptr<AsyncVisPipeline>> pending_vis_pipelines_;
     WGPUBindGroup compositor_uniforms_group_ = nullptr;
     WGPUBindGroup compositor_compute_uniforms_group_ = nullptr;
     std::unordered_map<ParticlesId, ParticleSystem> particle_systems_;
@@ -15347,6 +16878,12 @@ private:
 };
 
 }
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+void set_webgpu_async_visibility_for_test(bool forced) noexcept {
+    force_async_visibility = forced;
+}
+#endif
 
 bool webgpu_available() {
     return slash_webgpu_ready() != 0;

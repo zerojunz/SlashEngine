@@ -24,6 +24,18 @@ namespace slash::render::detail {
 [[nodiscard]] Result<void> init_video();
 
 #ifdef SLASH_RENDER_TEST_HOOKS
+struct SmallTriangleProbe {
+    bool available = false;
+    bool force_sparse = false;
+    bool reject_buffers = false;
+    std::uint32_t dispatches = 0;
+    std::uint32_t flag_words = 0;
+    std::vector<std::uint32_t> flags;
+    std::vector<std::uint32_t> arguments;
+    std::vector<std::uint64_t> keys;
+};
+inline thread_local SmallTriangleProbe* small_triangle_probe = nullptr;
+
 struct GpuGraphProbe {
     GpuGraphProbe() noexcept;
     ~GpuGraphProbe();

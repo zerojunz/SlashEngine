@@ -975,7 +975,7 @@ TEST_CASE("the GPU device runs the clustered renderer's post passes as a frame g
     }
     draw(*gpu, {}, kBright);
     render::Stats stats = gpu->stats();
-    CHECK(stats.graph_passes == 2);
+    CHECK(stats.graph_passes == 4);
     CHECK(stats.graph_culled == 0);
     CHECK(stats.transient_bytes > 0);
     const PostProcess post{
@@ -984,7 +984,7 @@ TEST_CASE("the GPU device runs the clustered renderer's post passes as a frame g
     const auto levels = render::detail::forward_glow_plan(post, 32, 32).count;
     draw(*gpu, post, kBright);
     stats = gpu->stats();
-    CHECK(stats.graph_passes == steps + (std::size_t{levels} * 2) + 2);
+    CHECK(stats.graph_passes == steps + (std::size_t{levels} * 2) + 4);
     CHECK(stats.graph_groups == stats.graph_passes);
     CHECK(stats.transient_bytes > 0);
     CHECK(stats.transient_allocated_bytes < stats.transient_bytes);

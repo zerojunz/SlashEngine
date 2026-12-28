@@ -522,6 +522,92 @@ TEST_CASE("a culling dispatch runs a thread a draw, 64 to a group") {
     CHECK_FALSE(cull_dispatch_fits(1, 1, 1, 1, 1, (std::size_t{UINT32_MAX} / 4U) + 1U));
 }
 
+TEST_CASE("the inactive occlusion binding must be distinct from every cull argument") {
+    std::array<int, 5> handles{};
+    const auto valid = [&](int* pyramid) {
+        return render::detail::valid_cull_pyramid_binding(pyramid, &handles[0], &handles[1],
+                                                          &handles[2], &handles[3]);
+    };
+    CHECK_FALSE(valid(nullptr));
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK_FALSE(valid(&handles[i]));
+    }
+    CHECK(valid(&handles[4]));
+}
+
+TEST_CASE("ordinary HZB eligibility excludes transparent, special shadow and custom draws") {
+    render::Scene3D scene;
+    render::detail::MeshDraw mesh;
+    const auto eligible = [&] { return render::detail::ordinary_hzb_eligible(scene, mesh, false); };
+    CHECK(eligible());
+    CHECK_FALSE(render::detail::ordinary_hzb_eligible(scene, mesh, true));
+    mesh.material.transparency = render::Transparency::Alpha;
+    CHECK_FALSE(eligible());
+    mesh.material.transparency = render::Transparency::AlphaScissor;
+    CHECK(eligible());
+    mesh.material.transparency = render::Transparency::Disabled;
+    for (const auto shadow :
+         {render::ShadowCasting::DoubleSided, render::ShadowCasting::ShadowsOnly}) {
+        mesh.shadows = shadow;
+        CHECK_FALSE(eligible());
+    }
+    mesh.shadows = render::ShadowCasting::Off;
+    CHECK(eligible());
+    mesh.material.shader = static_cast<render::ShaderId>(1U);
+    CHECK_FALSE(eligible());
+    mesh.material.shader = render::ShaderId::None;
+    scene.camera_layer_mask = 2;
+    CHECK_FALSE(eligible());
+    scene.camera_layer_mask = 1;
+    scene.mesh_passes.emplace_back();
+    CHECK_FALSE(eligible());
+    scene.mesh_passes.front().layer_mask = 2;
+    CHECK(eligible());
+}
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+TEST_CASE("a failed mesh culling setup aborts the frame and retries with fresh draw commands") {
+    auto device = slash::test::gpu_device();
+    if (!device) {
+        return;
+    }
+    const auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+    REQUIRE(target.ok());
+    const auto mesh = device->create_mesh(square(), kSquareIndices);
+    REQUIRE(mesh.ok());
+    render::Scene3D scene;
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+    const auto frame = [&](bool reject) {
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        REQUIRE(device
+                    ->draw_mesh(mesh.value(), translation(0, 0, -3),
+                                {.albedo = {0.9F, 0.4F, 0.2F, 1},
+                                 .unshaded = true,
+                                 .cull = render::CullMode::Disabled})
+                    .ok());
+        render::detail::reject_next_mesh_cull = reject;
+        auto ended = device->end_frame();
+        render::detail::reject_next_mesh_cull = false;
+        return ended;
+    };
+    const auto failed = frame(true);
+    REQUIRE_FALSE(failed.ok());
+    CHECK(failed.error().message == "rejected mesh culling setup");
+    REQUIRE(frame(false).ok());
+    const auto retry = device->read_texture(target.value());
+    REQUIRE_MESSAGE(retry.ok(), (retry.ok() ? "" : retry.error().message));
+    CHECK(lit(retry.value()) > 100);
+    REQUIRE(frame(false).ok());
+    const auto warm = device->read_texture(target.value());
+    REQUIRE(warm.ok());
+    CHECK(warm.value().pixels == retry.value().pixels);
+    device->destroy_mesh(mesh.value());
+    device->destroy_texture(target.value());
+}
+#endif
+
 TEST_CASE("every device draws the meshes culling leaves as the software device does") {
     const std::vector<Vertex3D> vertices = square();
     const std::vector<Float3> places{{0.0F, 0.0F, 0.0F}, {-2.4F, 0.3F, 0.0F}, {0.6F, 2.4F, -0.5F},
@@ -3678,6 +3764,148 @@ TEST_CASE("destroying a multi-LOD mesh mid-frame preserves distinct LOD draws an
         device->destroy_mesh(floor_mesh.value());
         device->destroy_texture(target.value());
     }
+}
+
+TEST_CASE(
+    "detail::cull_meshes two-pass HZB occludes, rescues, and preserves shadows and bypasses") {
+    constexpr std::uint32_t kW = 64U;
+    constexpr std::uint32_t kH = 64U;
+    const render::Mat4 vp = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+    const render::detail::Bounds unit{.low = {-0.5F, -0.5F, -0.5F}, .high = {0.5F, 0.5F, 0.5F}};
+    const render::Mat4 hidden_model = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.0F, 0.0F, -6.0F, 1};
+    const render::Mat4 visible_model = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1.5F, 0.0F, -6.0F, 1};
+
+    std::vector<float> occluded_depth(std::size_t{kW} * kH, 0.0F);
+    for (std::uint32_t y = 16U; y < 48U; ++y) {
+        for (std::uint32_t x = 16U; x < 48U; ++x) {
+            occluded_depth[(std::size_t{y} * kW) + x] = 0.8F;
+        }
+    }
+    std::vector<float> prev_pyr;
+    render::detail::build_hzb_cpu(occluded_depth, kW, kH, prev_pyr);
+    const render::detail::HzbPyramidView prev_hzb{
+        .data = prev_pyr,
+        .width = kW,
+        .height = kH,
+        .levels = render::detail::hzb_mip_levels(kW, kH),
+        .offsets = render::detail::hzb_level_offsets(kW, kH),
+    };
+    const std::vector<float> clear_depth(std::size_t{kW} * kH, 0.0F);
+    std::vector<float> curr_pyr;
+    render::detail::build_hzb_cpu(clear_depth, kW, kH, curr_pyr);
+    const render::detail::HzbPyramidView curr_hzb{
+        .data = curr_pyr,
+        .width = kW,
+        .height = kH,
+        .levels = render::detail::hzb_mip_levels(kW, kH),
+        .offsets = render::detail::hzb_level_offsets(kW, kH),
+    };
+
+    std::vector<std::uint32_t> records;
+    std::vector<render::detail::MeshInstanceUniforms> instances;
+    const auto push_draw = [&](const Mat4& model, const Mat4& prev_model, bool rec_keep) {
+        render::detail::push_cull_record(records, model, unit, 1.0F, render::kAutoLod, rec_keep);
+        render::detail::MeshInstanceUniforms inst{};
+        inst.model = model;
+        inst.previous_model = prev_model;
+        instances.push_back(inst);
+    };
+    push_draw(hidden_model, hidden_model, false);
+    push_draw(visible_model, hidden_model, false);
+    push_draw(hidden_model, hidden_model, false);
+    push_draw(hidden_model, hidden_model, true);
+
+    std::vector<std::uint32_t> frame_data;
+    render::detail::push_cull_pass(frame_data, vp, false);
+    render::detail::push_cull_pass(frame_data, vp, true);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 0U, .count = 6U}, 0.0F);
+    render::detail::push_cull_lod_entry(frame_data, {.first = 6U, .count = 6U}, 1.0F);
+    const std::array<render::detail::CullRun, 2> runs{{
+        {.first = 0U,
+         .count = 4U,
+         .pass = 0U,
+         .lod_offset = 0U,
+         .lod_count = 2U,
+         .arg_offset = 0U,
+         .list_offset = 0U},
+        {.first = 4U,
+         .count = 4U,
+         .pass = 1U,
+         .lod_offset = 0U,
+         .lod_count = 2U,
+         .arg_offset = 2U,
+         .list_offset = 8U},
+    }};
+    const std::array<std::uint32_t, 4> active_slots{0U, 1U, 2U, 3U};
+    const std::array<std::array<std::uint32_t, 2>, 4> meta{{
+        {0U, 2U | render::detail::kCullDrawHzbEligibleBit},
+        {0U, 2U | render::detail::kCullDrawHzbEligibleBit},
+        {0U, 2U},
+        {0U, 2U | render::detail::kCullDrawHzbEligibleBit},
+    }};
+    const std::array<std::size_t, 8> order{0U, 1U, 2U, 3U, 0U, 1U, 2U, 3U};
+    render::detail::push_cull_runs(frame_data, runs, active_slots, meta, order);
+
+    render::detail::CullUniforms pass1_u{
+        .counts = {4U, 2U, 2U, 0U},
+        .offsets = {2U, 4U, 1U, 0U},
+        .camera = {0.0F, 0.0F, 0.0F, 100.0F},
+        .hzb_vp = vp,
+        .hzb_dims = {prev_hzb.width, prev_hzb.height, prev_hzb.levels, 1U},
+        .hzb_offsets = prev_hzb.offsets,
+    };
+    std::vector<std::uint32_t> out =
+        render::detail::cull_meshes(records, frame_data, pass1_u, 16U, false, instances, &prev_hzb);
+    const std::uint32_t flags_at = render::detail::cull_flags_at(4U);
+    const std::uint32_t picked_at = render::detail::cull_picked_at(4U, 2U, 4U);
+    const std::uint32_t pass2_at = render::detail::cull_pass2_flags_at(4U, 2U, 4U);
+
+    CHECK(out[flags_at + 0U] == 0U);
+    CHECK(out[pass2_at + 0U] == 1U);
+    CHECK(out[flags_at + 1U] == 0U);
+    CHECK(out[pass2_at + 1U] == 1U);
+    CHECK(out[flags_at + 2U] == 1U);
+    CHECK(out[pass2_at + 2U] == 0U);
+    CHECK(out[flags_at + 3U] == 1U);
+    CHECK(out[pass2_at + 3U] == 0U);
+
+    for (std::uint32_t i = 0; i < 4U; ++i) {
+        CHECK(out[flags_at + 4U + i] == 1U);
+    }
+    const std::uint32_t saved_shadow_lod0 = out[(2U * render::detail::kCullArgsWords) + 1U];
+    const std::uint32_t saved_shadow_lod1 = out[(3U * render::detail::kCullArgsWords) + 1U];
+    CHECK(saved_shadow_lod0 + saved_shadow_lod1 == 4U);
+    const std::vector<std::uint32_t> saved_picked(
+        out.begin() + static_cast<std::ptrdiff_t>(picked_at),
+        out.begin() + static_cast<std::ptrdiff_t>(picked_at + 4U));
+
+    render::detail::CullUniforms pass2_u = pass1_u;
+    pass2_u.hzb_dims = {curr_hzb.width, curr_hzb.height, curr_hzb.levels, 2U};
+    pass2_u.hzb_offsets = curr_hzb.offsets;
+    render::detail::cull_meshes_pass2(records, frame_data, pass2_u, curr_hzb, out);
+
+    CHECK(out[flags_at + 0U] == 1U);
+    CHECK(out[pass2_at + 0U] == 0U);
+    CHECK(out[flags_at + 1U] == 1U);
+    CHECK(out[pass2_at + 1U] == 0U);
+    CHECK(out[(2U * render::detail::kCullArgsWords) + 1U] == saved_shadow_lod0);
+    CHECK(out[(3U * render::detail::kCullArgsWords) + 1U] == saved_shadow_lod1);
+    for (std::uint32_t i = 0; i < 4U; ++i) {
+        CHECK(out[picked_at + i] == saved_picked[i]);
+    }
+    CHECK(out[0U * render::detail::kCullArgsWords + 1U] +
+              out[1U * render::detail::kCullArgsWords + 1U] ==
+          4U);
+
+    pass2_u.hzb_dims = {prev_hzb.width, prev_hzb.height, prev_hzb.levels, 2U};
+    pass2_u.hzb_offsets = prev_hzb.offsets;
+    out =
+        render::detail::cull_meshes(records, frame_data, pass1_u, 16U, false, instances, &prev_hzb);
+    render::detail::cull_meshes_pass2(records, frame_data, pass2_u, prev_hzb, out);
+    CHECK(out[flags_at + 0U] == 0U);
+    CHECK(out[pass2_at + 0U] == 1U);
+    CHECK(out[flags_at + 1U] == 1U);
+    CHECK(out[pass2_at + 1U] == 0U);
 }
 
 TEST_CASE("every device isolates camera_layer_mask and runs layer-filtered mesh passes") {

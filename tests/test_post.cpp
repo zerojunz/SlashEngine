@@ -301,14 +301,14 @@ TEST_CASE("the GPU device glows as a frame graph whose textures the pool keeps")
     const std::array<float, 4> white{1.0F, 1.0F, 1.0F, 1.0F};
     static_cast<void>(draw_post(*gpu, glowing, white));
     const render::Stats stats = gpu->stats();
-    CHECK(stats.graph_passes == 9);
+    CHECK(stats.graph_passes == 11);
     CHECK(stats.graph_culled == 0);
     CHECK(stats.transient_bytes > 0);
     CHECK(stats.transient_allocated_bytes < stats.transient_bytes);
     static_cast<void>(draw_post(*gpu, glowing, white));
     CHECK(gpu->stats().transient_allocated_bytes == stats.transient_allocated_bytes);
     static_cast<void>(draw_post(*gpu, {.adjustments = true}, white));
-    CHECK(gpu->stats().graph_passes == 2);
+    CHECK(gpu->stats().graph_passes == 4);
 }
 
 TEST_CASE("color correction retains the selected texture until the frame finishes") {

@@ -1787,7 +1787,36 @@ TEST_CASE("SoftwareDevice and GlDevice draw_cluster_mesh match draw_mesh pixels"
         REQUIRE(img.ok());
         if (backend == render::Backend::Software) {
             saw_software = true;
-            CHECK(img.value().pixels == ref_pixels.pixels);
+            CHECK(after.visibility_draws > before.visibility_draws);
+            CHECK(max_pixel_diff(img.value(), ref_pixels) <= 16U);
+            std::size_t large_diffs = 0;
+            for (std::size_t i = 0; i < img.value().pixels.size(); ++i) {
+                const int a = img.value().pixels[i];
+                const int b = ref_pixels.pixels[i];
+                if (std::abs(a - b) > 1) {
+                    ++large_diffs;
+                }
+            }
+            CHECK(large_diffs <= 64U);
+
+            render::Scene3D compat_scene = scene;
+            compat_scene.method = render::RenderMethod::Compatibility;
+            const render::Image compat_ref = render_ref(
+                *device, compat_scene, indices_for(near_whole_view), indices_for(far_whole_view));
+            const render::Stats before_compat = device->stats();
+            REQUIRE(device
+                        ->begin_frame({.target = target.value(),
+                                       .clear = {0.1F, 0.1F, 0.15F, 1.0F},
+                                       .scene = compat_scene})
+                        .ok());
+            REQUIRE(device->draw_cluster_mesh(cm.value(), near_xform, material, near_view).ok());
+            REQUIRE(device->draw_cluster_mesh(cm.value(), far_xform, material, far_view).ok());
+            REQUIRE(device->end_frame().ok());
+            const render::Stats after_compat = device->stats();
+            CHECK(after_compat.visibility_draws == before_compat.visibility_draws);
+            auto compat_img = device->read_texture(target.value());
+            REQUIRE(compat_img.ok());
+            CHECK(compat_img.value().pixels == compat_ref.pixels);
         } else {
             const render::Image own_ref = render_ref(*device, scene, indices_for(near_whole_view),
                                                      indices_for(far_whole_view));

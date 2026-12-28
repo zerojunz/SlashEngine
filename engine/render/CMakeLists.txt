@@ -81,6 +81,8 @@ add_library(slash_render
     src/shader_vm.cpp
     src/shadow.cpp
     src/sky.cpp
+    src/small_triangle_support.cpp
+    src/small_triangles.cpp
     src/software_device.cpp
     src/ssao.cpp
     src/reflection.cpp
@@ -91,6 +93,7 @@ add_library(slash_render
     src/texture_graph.cpp
     src/uniforms.cpp
     src/upscaler.cpp
+    src/visibility.cpp
     src/volumetric_fog.cpp
     src/voxel_gi.cpp
     src/vulkan_rays.cpp
@@ -121,9 +124,40 @@ else()
 endif()
 
 if(APPLE)
-    target_sources(slash_render PRIVATE src/native_copy_metal.mm)
-    set_source_files_properties(src/native_copy_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_sources(slash_render PRIVATE src/native_copy_metal.mm src/small_triangle_support_metal.mm)
+    set_source_files_properties(src/native_copy_metal.mm src/small_triangle_support_metal.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(slash_render PRIVATE "-framework Metal")
+else()
+    target_sources(slash_render PRIVATE src/small_triangle_support_none.cpp)
+endif()
+
+if(WIN32)
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles("
+        #ifndef NOMINMAX
+        #define NOMINMAX
+        #endif
+        #include <d3d12.h>
+        int main() {
+            D3D12_FEATURE_DATA_SHADER_MODEL sm{};
+            sm.HighestShaderModel = D3D_SHADER_MODEL_6_6;
+            D3D12_FEATURE_DATA_D3D12_OPTIONS1 o1{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS11 o11{};
+            const int f0 = static_cast<int>(D3D12_FEATURE_SHADER_MODEL);
+            const int f1 = static_cast<int>(D3D12_FEATURE_D3D12_OPTIONS1);
+            const int f11 = static_cast<int>(D3D12_FEATURE_D3D12_OPTIONS11);
+            return (sm.HighestShaderModel == D3D_SHADER_MODEL_6_6 &&
+                    o1.Int64ShaderOps != FALSE &&
+                    o11.AtomicInt64OnDescriptorHeapResourceSupported != FALSE &&
+                    f0 >= 0 && f1 >= 0 && f11 >= 0) ? 0 : 1;
+        }
+    " SLASH_HAS_D3D12_INT64_ATOMICS_SDK)
+    if(SLASH_HAS_D3D12_INT64_ATOMICS_SDK)
+        target_compile_definitions(slash_render PRIVATE SLASH_HAS_D3D12_INT64_ATOMICS_SDK=1)
+    else()
+        target_compile_definitions(slash_render PRIVATE SLASH_HAS_D3D12_INT64_ATOMICS_SDK=0)
+    endif()
 endif()
 
 if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
@@ -158,8 +192,9 @@ set_source_files_properties(src/cluster_cull.cpp src/clusters.cpp src/compositor
     src/particles.cpp src/particles3d.cpp
     src/path_trace.cpp
     src/post.cpp src/resize.cpp src/shader_vm.cpp src/shadow.cpp src/reflection.cpp src/sky.cpp
-    src/light.cpp src/sdfgi.cpp src/software_device.cpp
+    src/light.cpp src/sdfgi.cpp src/small_triangles.cpp src/software_device.cpp
     src/ssao.cpp src/ssr.cpp src/subsurface.cpp src/taa.cpp src/upscaler.cpp
+    src/visibility.cpp
     src/volumetric_fog.cpp src/voxel_gi.cpp
     PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
@@ -172,6 +207,11 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     mesh_clustered:MeshClustered:clustered mesh_normal:MeshNormal:normal
     mesh_motion:MeshMotion:motion mesh_subsurface:MeshSubsurface:clustered
     mesh_blend_id:MeshBlendId:normal_alone shadow:Shadow:depth
+    vis_write:VisWrite:vis_write vis_resolve:VisResolve:vis_resolve
+    vis_split:VisSplit:vis_write vis_merge:VisMerge:vis_write small_clear:SmallClear:compute_alone
+    vis_resolve_motion:VisResolveMotion:vis_fragment
+    vis_material:VisMaterial:vis_fragment
+    vis_mesh_blend:VisMeshBlend:vis_fragment
     mesh_plain:MeshPlain:3d_plain shadow_plain:ShadowPlain:depth_plain
     shadow_instanced:ShadowInstanced:depth_instanced
     shadow_gl_instanced:ShadowGlInstanced:depth_gl_instanced
@@ -330,6 +370,20 @@ foreach(entry IN LISTS slash_shaders)
             elseif(kind STREQUAL "normal_alone")
                 set(fragment_only ON)
                 set(no_glsl ON)
+            elseif(kind STREQUAL "vis_write")
+                set(include vis_write)
+                set(interface v_vis)
+                set(fixup OFF)
+                set(pieces OFF)
+                set(storage_buffers ON)
+                set(no_glsl ON)
+            elseif(kind STREQUAL "vis_resolve")
+                set(storage_buffers ON)
+                set(no_glsl ON)
+            elseif(kind STREQUAL "vis_fragment")
+                set(fragment_only ON)
+                set(storage_buffers ON)
+                set(no_glsl ON)
             elseif(kind STREQUAL "motion")
                 set(interface ${interface},v_motion_clip,v_previous_clip)
             elseif(kind STREQUAL "instanced")
@@ -359,7 +413,7 @@ foreach(entry IN LISTS slash_shaders)
         DEPENDS shaders/${shader}.hlsl shaders/${include}.hlsl shaders/material_ops.hlsl
             shaders/fast_noise_lite.hlsl shaders/texture_graph_common.hlsl
             shaders/texture_graph_ops.hlsl
-            shaders/tonemap.hlsl
+            shaders/tonemap.hlsl shaders/vis_common.hlsl
             ${PROJECT_SOURCE_DIR}/cmake/compile_shaders.cmake
         COMMENT "Compiling ${shader}.hlsl"
         VERBATIM)
@@ -383,4 +437,17 @@ foreach(entry IN ITEMS ray_shadows:RayShadows ray_light:RayLight lightmap_light:
         VERBATIM)
     list(APPEND slash_shader_headers ${stamp})
 endforeach()
-add_custom_target(shaders DEPENDS ${slash_shader_headers})
+set(raster_stamp ${CMAKE_CURRENT_BINARY_DIR}/shaders/small_raster.stamp)
+add_custom_command(
+    OUTPUT ${raster_stamp}
+    COMMAND ${CMAKE_COMMAND}
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/shaders/small_raster.hlsl
+        -DOUTPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/small_raster_hlsl.hpp
+        -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/shaders
+        -DGLSLANG=${SLASH_GLSLANG}
+        -P ${PROJECT_SOURCE_DIR}/cmake/compile_small_raster.cmake
+    COMMAND ${CMAKE_COMMAND} -E touch ${raster_stamp}
+    DEPENDS shaders/small_raster.hlsl ${PROJECT_SOURCE_DIR}/cmake/compile_small_raster.cmake
+    COMMENT "Compiling small_raster.hlsl"
+    VERBATIM)
+add_custom_target(shaders DEPENDS ${slash_shader_headers} ${raster_stamp})

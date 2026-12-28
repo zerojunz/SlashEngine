@@ -758,7 +758,26 @@ TEST_CASE("compositor draws bind depth and normals only while their graph reads 
         scene.effects.push_back(
             {.shader = fill, .callback = render::EffectCallback::PostTransparent});
         REQUIRE(draw_graph_quad(*gpu, target, mesh, scene).ok());
-        CHECK(gpu->stats().graph_culled >= 2U);
+        const auto& passes = probe.report.passes;
+        const auto pass_named = [&](std::string_view name) {
+            return std::ranges::find_if(passes,
+                                        [name](const auto& pass) { return pass.name == name; });
+        };
+        const auto normals_pass = pass_named("compositor_0");
+        const auto fill_pass = pass_named("compositor_1");
+        const auto prepass = pass_named("prepass");
+        const auto commit = pass_named("hzb_commit");
+        REQUIRE(normals_pass != passes.end());
+        REQUIRE(fill_pass != passes.end());
+        REQUIRE(prepass != passes.end());
+        CHECK(normals_pass->culled);
+        CHECK_FALSE(fill_pass->culled);
+        CHECK(prepass->culled == (commit == passes.end()));
+        if (commit != passes.end()) {
+            CHECK_FALSE(commit->culled);
+            CHECK(prepass->group < commit->group);
+        }
+        CHECK(gpu->stats().graph_culled == (commit == passes.end() ? 2U : 1U));
         CHECK(probe.normal_bindings == 0U);
         CHECK(probe.depth_bindings == 1U);
         scene.effects[0].outputs[0] = render::kCompositorOutputScreen;

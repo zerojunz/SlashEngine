@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -222,5 +223,114 @@ TEST_CASE("the clustered renderer draws every lamp; the compatibility renderer a
         CAPTURE(worst);
         CHECK(differing <= 20);
         CHECK(opengl == near_dark(brightness(image, last)));
+    }
+}
+
+TEST_CASE("visibility shading reads later light, probe and decal records") {
+    const auto render_records = [](RenderDevice& device) {
+        const auto vertices = floor_vertices();
+        constexpr std::array<std::uint32_t, 6> indices{0, 1, 2, 3, 4, 5};
+        constexpr std::array<render::ClusterGroupDesc, 1> groups{
+            {{.radius = 8.0F, .error = std::numeric_limits<float>::max()}}};
+        constexpr std::array<render::ClusterDesc, 1> clusters{
+            {{.index_count = 6, .radius = 8.0F, .group = 0}}};
+        const auto mesh = device.create_cluster_mesh({.vertices = vertices,
+                                                      .indices = indices,
+                                                      .groups = groups,
+                                                      .clusters = clusters,
+                                                      .low = {-5, 0, -5},
+                                                      .high = {5, 0, 5}});
+        REQUIRE_MESSAGE(mesh.ok(), (mesh.ok() ? "" : mesh.error().message));
+        const auto target =
+            device.create_texture({.width = kSize, .height = kSize, .render_target = true});
+        REQUIRE(target.ok());
+        const auto atlas = device.create_texture({.width = 32, .height = 32, .cubes = 1});
+        REQUIRE(atlas.ok());
+        render::ReflectionProbe3D probe;
+        probe.size = {12.0F, 12.0F, 12.0F};
+        probe.ambient_mode = render::ReflectionAmbient::Color;
+        probe.ambient_color = {0.15F, 0.26F, 0.85F};
+        for (std::uint32_t face = 0; face < 6; ++face) {
+            render::Scene3D capture;
+            capture.camera = render::probe_face_view(probe.transform, probe.origin_offset, face);
+            capture.projection =
+                render::probe_face_projection(probe.size, probe.origin_offset, 0.0F, face);
+            capture.capture = render::ProbeCapture{.atlas = atlas.value(), .cube = 0, .face = face};
+            REQUIRE(device
+                        .begin_frame({.target = render::TextureId::None,
+                                      .clear = {0.1F, 0.15F, 0.25F, 1.0F},
+                                      .scene = capture})
+                        .ok());
+            REQUIRE(device.end_frame().ok());
+        }
+        auto scene = lamp_grid(RenderMethod::ForwardPlus);
+        auto first = probe;
+        first.transform[12] = 30.0F;
+        first.ambient_color = {1.0F, 0.0F, 0.0F};
+        scene.reflections = {.atlas = atlas.value(), .probes = {first, probe}, .exposure = 1.0F};
+        for (const bool right : {false, true}) {
+            render::Decal3D decal;
+            decal.transform[12] = right ? 2.0F : -2.0F;
+            decal.size = {2.5F, 2.0F, 2.5F};
+            auto pixels = std::make_shared<Image>();
+            pixels->width = 16;
+            pixels->height = 16;
+            pixels->pixels.assign(16U * 16U * 4U, 255U);
+            for (std::size_t pos = 0; pos < pixels->pixels.size(); pos += 4) {
+                pixels->pixels[pos + (right ? 0U : 1U)] = 32;
+                pixels->pixels[pos + 2U] = 16;
+            }
+            decal.albedo = pixels;
+            scene.decals.decals.push_back(decal);
+        }
+        const auto frame = [&] {
+            const auto before = device.stats().visibility_draws;
+            REQUIRE(
+                device
+                    .begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                    .ok());
+            const render::ClusterDrawView view{.camera = {0, 10, 0},
+                                               .height = static_cast<float>(kSize)};
+            constexpr Mat4 kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            REQUIRE(
+                device.draw_cluster_mesh(mesh.value(), kIdentity, {.roughness = 0.6F}, view).ok());
+            REQUIRE(device.end_frame().ok());
+            CHECK(device.stats().visibility_draws == before + 1);
+            auto image = device.read_texture(target.value());
+            REQUIRE_MESSAGE(image.ok(), (image.ok() ? "" : image.error().message));
+            return std::move(image).value();
+        };
+        std::array<Image, 4> images;
+        images[0] = frame();
+        scene.decals.decals.pop_back();
+        images[1] = frame();
+        scene.reflections.probes.pop_back();
+        images[2] = frame();
+        scene.lights.resize(2);
+        images[3] = frame();
+        device.destroy_cluster_mesh(mesh.value());
+        device.destroy_texture(target.value());
+        device.destroy_texture(atlas.value());
+        return images;
+    };
+    auto software = render::create_software_device();
+    const auto expected = render_records(*software);
+    for (std::size_t i = 1; i < expected.size(); ++i) {
+        CAPTURE(i);
+        CHECK(differences(expected[i - 1], expected[i]).first > 100);
+    }
+    for (auto& gpu : slash::test::hardware_devices()) {
+        if (gpu->backend() == render::Backend::OpenGl ||
+            gpu->backend() == render::Backend::OpenGlEs) {
+            continue;
+        }
+        CAPTURE(render::backend_name(gpu->backend()));
+        const auto images = render_records(*gpu);
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            CAPTURE(i);
+            const auto [different, worst] = differences(images[i], expected[i]);
+            CAPTURE(worst);
+            CHECK(different <= 20);
+        }
     }
 }

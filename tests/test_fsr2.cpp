@@ -500,7 +500,7 @@ TEST_CASE("FSR 2 runs inside the unified frame graph with aliasing, steady pool,
     REQUIRE(sw_a.size() == 4);
 
     CHECK(iso_a[0].stats.graph_passes > 0);
-    CHECK(iso_a[0].stats.graph_passes == iso_a[1].stats.graph_passes + 1U);
+    CHECK(iso_a[0].stats.graph_passes + 1U == iso_a[1].stats.graph_passes);
     CHECK(iso_a[0].stats.transient_bytes > 0);
     CHECK(iso_a[0].stats.transient_allocated_bytes < iso_a[0].stats.transient_bytes);
     CHECK(iso_a[0].stats.graph_groups == iso_a[0].stats.graph_passes);

@@ -131,6 +131,21 @@ class TransientPool {
 public:
     static constexpr std::uint64_t kTransientFrames = 3;
 
+    template <typename Make>
+    Result<void> prepare(const GraphShape& shape, const Make& make) {
+        for (const Entry& entry : entries_) {
+            if (entry.shape == shape) {
+                return {};
+            }
+        }
+        Result<Handle> made = make(shape);
+        if (!made) {
+            return made.error();
+        }
+        entries_.push_back({.shape = shape, .handle = made.value(), .used = frame_});
+        return {};
+    }
+
     template <typename Make, typename Drop>
     Result<std::vector<Handle>> acquire(const CompiledGraph& compiled, const Make& make,
                                         const Drop& /*drop*/) {
