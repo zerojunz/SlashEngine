@@ -1098,8 +1098,9 @@ launch rows and the after-launch features above.
   and path-traced draws keep the forward path)
   and a [small-triangle rasterizer](reference/virtualized-geometry.md#small-triangles-in-the-visibility-buffer)
   with fixed-point coverage and 64-bit atomic winners on supporting Metal, Vulkan and Direct3D 12
-  devices. Per-light cuts for clustered shadow casters still need integration with the existing
-  shadow atlases and directional virtual shadow maps.
+  devices, plus [light-specific shadow cuts](reference/virtualized-geometry.md#light-specific-shadow-cuts)
+  shared per directional clipmap level and per point/spot light across `SoftwareDevice`,
+  `GpuDevice` and `WebGpuDevice` with merged light-only streaming feedback.
 - Fully dynamic global illumination at Lumen quality, after probe GI ships. Spike: field lighting
   on the CPU (cascades of distance fields that follow the camera, lit cells and
   probes with spherical harmonics history), behind `Environment3D.field_lighting_enabled` on the
@@ -1724,7 +1725,7 @@ are in [design.md](design.md#feature-coverage).
 | Cloth and soft bodies | Jolt soft bodies | After launch | Done: `SoftBody3D` on Jolt, with pins, attachments and pressure |
 | Destruction | Fracture and debris on Jolt | After launch | Done: Voronoi fracture of `Destructible3D` bodies, impact breaking, debris lifetimes and `physics.break` |
 | Mesh blending | Screen-space seam blending between any meshes, by per-entity profiles | After launch | Done: `MeshBlend3D` and `rendering.mesh_blend` on the software, GPU and WebGPU devices |
-| Virtualized geometry | Meshlet rendering research | Research | Research: cluster hierarchies behind `Model3D.virtualized`, with fixed-point selection/frustum/cone culling and conservative float two-pass reverse-Z HZB occlusion (`hzb.hlsl` + `cluster_cull.hlsl`) on GPU (Vulkan, Metal, WebGPU), CPU cluster selection and culling for Direct3D 12 and direct `SoftwareDevice::draw_cluster_mesh`, CPU cut path on software `scene3d`/`frame.capture`/OpenGL, compressed `SLCP` v2 page streaming with zero-atomic GPU feedback (`ClusterStreamPool`, `read_cluster_feedback`, `update_cluster_mesh_pages`), and Forward+ `R32G32_UINT` visibility buffer and material pass (`vis_write`, `vis_resolve`, `vis_material`, `vis_mesh_blend`) with analytic barycentric `SampleGrad` across `SoftwareDevice`, `GpuDevice` and `WebGpuDevice`. Supporting native GPUs rasterize small triangles in compute. Per-light cluster cuts remain. |
+| Virtualized geometry | Meshlet rendering research | Research | Research: cluster hierarchies behind `Model3D.virtualized`, with fixed-point selection/frustum/cone culling and conservative float two-pass reverse-Z HZB occlusion (`hzb.hlsl` + `cluster_cull.hlsl`) on GPU (Vulkan, Metal, WebGPU), CPU cluster selection and culling for Direct3D 12 and direct `SoftwareDevice::draw_cluster_mesh`, CPU cut path on software `scene3d`/`frame.capture`/OpenGL, compressed `SLCP` v2 page streaming with zero-atomic GPU feedback (`ClusterStreamPool`, `read_cluster_feedback`, `update_cluster_mesh_pages`), Forward+ `R32G32_UINT` visibility buffer and material pass (`vis_write`, `vis_resolve`, `vis_material`, `vis_mesh_blend`) with analytic barycentric `SampleGrad` across `SoftwareDevice`, `GpuDevice` and `WebGpuDevice`, compute small-triangle rasterization on supporting native GPUs, and light-specific clustered shadow cuts with merged light-only feedback across shadow atlases and directional virtual shadow maps. |
 | Fully dynamic GI at UE quality | Research after probe GI ships | Research | Research: field lighting on the CPU, the GPU device and WebGPU (`Environment3D.field_lighting_enabled`) |
 | Digital humans | Research; out of scope for releases | Research | Research |
 

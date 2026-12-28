@@ -34,6 +34,9 @@ inline constexpr float kClusterRootError = 3.4e38F;
 inline constexpr std::uint32_t kClusterFlagEnableCulling = 1U << 0U;
 inline constexpr std::uint32_t kClusterFlagCullBackFaces = 1U << 1U;
 inline constexpr std::uint32_t kClusterFlagWriteCut = 1U << 2U;
+inline constexpr std::uint32_t kClusterFlagOrtho = 1U << 3U;
+inline constexpr std::uint32_t kClusterFlagAllResident = 1U << 4U;
+inline constexpr std::uint32_t kClusterFlagCutOnly = 1U << 5U;
 
 struct PackedClusterUniformPlane {
     std::array<std::int32_t, 4> normal_q{};

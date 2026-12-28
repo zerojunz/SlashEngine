@@ -446,6 +446,103 @@ uint feedback_ratio_priority(uint num, uint den) {
     return clamp(packed, 1u, kFeedbackMaxPriority - 2u);
 }
 
+uint f32_mant_u32(float v) {
+    return (asuint(v) & 0x007FFFFFu) | 0x00800000u;
+}
+
+int f32_exp_i32(float v) {
+    return int((asuint(v) >> 23u) & 0xFFu) - 127;
+}
+
+bool is_pos_normal_f32(float v) {
+    uint b = asuint(v);
+    uint e = b & 0x7F800000u;
+    return (b & 0x80000000u) == 0u && e != 0u && e != 0x7F800000u;
+}
+
+uint ortho_group_feedback(float error, bool resident, float texels_per_world, float threshold,
+                          float conservative_scale) {
+    if (!(error < kRootError)) {
+        return resident ? kFeedbackUsed
+                        : (kFeedbackWanted | (kFeedbackMaxPriority << kFeedbackPriorityShift));
+    }
+    if (is_non_pos_or_subnormal(error)) {
+        return 0u;
+    }
+    if (is_non_pos_or_subnormal(threshold)) {
+        return resident
+                   ? kFeedbackUsed
+                   : (kFeedbackWanted | ((kFeedbackMaxPriority - 1u) << kFeedbackPriorityShift));
+    }
+    if (!is_finite_f32(threshold)) {
+        return 0u;
+    }
+    if (!is_pos_normal_f32(texels_per_world) || !is_pos_normal_f32(conservative_scale)) {
+        return resident
+                   ? kFeedbackUsed
+                   : (kFeedbackWanted | ((kFeedbackMaxPriority - 1u) << kFeedbackPriorityShift));
+    }
+    uint m_e = f32_mant_u32(error);
+    uint m_s = f32_mant_u32(conservative_scale);
+    uint m_k = f32_mant_u32(texels_per_world);
+    uint m_t = f32_mant_u32(threshold);
+    int e_sum =
+        f32_exp_i32(error) + f32_exp_i32(conservative_scale) + f32_exp_i32(texels_per_world);
+    int e_t = f32_exp_i32(threshold);
+    if (e_sum + 2 < e_t) {
+        return 0u;
+    }
+    uint2 p1 = u64_mul(m_e, m_s);
+    uint2 lo = u64_mul(p1.x, m_k);
+    uint2 hi = u64_mul(p1.y, m_k);
+    uint w0 = lo.x;
+    uint2 mid = u64_add(uint2(lo.y, 0u), hi);
+    uint w1 = mid.x;
+    uint w2 = mid.y;
+    if (e_sum <= e_t) {
+        uint diff = uint(e_t - e_sum);
+        uint t2 = m_t >> (18u - diff);
+        uint t1 = m_t << (14u + diff);
+        if (w2 < t2 || (w2 == t2 && (w1 < t1 || (w1 == t1 && w0 == 0u)))) {
+            return 0u;
+        }
+    }
+    if (resident) {
+        return kFeedbackUsed;
+    }
+    uint extra = 0u;
+    uint num_n = 0u;
+    if (w2 >= 128u) {
+        extra = 2u;
+        num_n = (w2 << 22u) | (w1 >> 10u);
+    } else if (w2 >= 64u) {
+        extra = 1u;
+        num_n = (w2 << 23u) | (w1 >> 9u);
+    } else {
+        num_n = (w2 << 24u) | (w1 >> 8u);
+    }
+    uint den_n = m_t << 6u;
+    int exp = (e_sum + int(extra)) - e_t;
+    if (num_n < den_n) {
+        num_n <<= 1u;
+        --exp;
+    }
+    uint rem = num_n - den_n;
+    uint frac = 0u;
+    [loop] for (uint i = 0u; i < 20u; ++i) {
+        rem <<= 1u;
+        frac <<= 1u;
+        if (rem >= den_n) {
+            rem -= den_n;
+            frac |= 1u;
+        }
+    }
+    uint biased = uint(clamp(exp + 64, 0, 1022));
+    uint packed = (biased << 20u) | frac;
+    uint prio = clamp(packed, 1u, kFeedbackMaxPriority - 2u);
+    return kFeedbackWanted | (prio << kFeedbackPriorityShift);
+}
+
 uint group_feedback(uint g) {
     uint at = g * kGroupWords;
     float cx = asfloat(load_group(at + 0u));
@@ -454,6 +551,30 @@ uint group_feedback(uint g) {
     float radius = asfloat(load_group(at + 3u));
     float error = asfloat(load_group(at + 4u));
     bool resident = (load_group(at + 5u) & 1u) != 0u;
+    if ((bases.z & 16u) != 0u) {
+        return resident ? kFeedbackUsed
+                        : (kFeedbackWanted | (kFeedbackMaxPriority << kFeedbackPriorityShift));
+    }
+    if ((bases.z & 8u) != 0u) {
+        return ortho_group_feedback(error, resident, error_info.x, error_info.w, error_info.y);
+    }
+    if (view_extra.z > 1.0) {
+        radius = max(radius, 0.0) * view_extra.z;
+        if (!is_finite_f32(radius)) {
+            if (!(error < kRootError)) {
+                return resident
+                           ? kFeedbackUsed
+                           : (kFeedbackWanted | (kFeedbackMaxPriority << kFeedbackPriorityShift));
+            }
+            if (is_non_pos_or_subnormal(error)) {
+                return 0u;
+            }
+            return resident
+                       ? kFeedbackUsed
+                       : (kFeedbackWanted |
+                          ((kFeedbackMaxPriority - 1u) << kFeedbackPriorityShift));
+        }
+    }
     if (!(error < kRootError)) {
         return resident ? kFeedbackUsed
                         : (kFeedbackWanted | (kFeedbackMaxPriority << kFeedbackPriorityShift));
@@ -646,6 +767,7 @@ bool cluster_culled(uint c, bool cull_back_faces) {
     bool enable_culling = (bases.z & 1u) != 0u;
     bool cull_back_faces = (bases.z & 2u) != 0u;
     bool write_cut = (bases.z & 4u) != 0u;
+    bool cut_only = (bases.z & 32u) != 0u;
     uint scratch_base = bases.w;
     uint vis2_index_base = plane_info.z;
     uint hzb_mode = hzb_dims.w;
@@ -860,11 +982,13 @@ bool cluster_culled(uint c, bool cull_back_faces) {
                     }
                 }
             }
-            uint voff = load_scratch(vis_offsets_at + c);
-            if (voff != kInvalidOffset && voff < capacity) {
-                uint limit = min(count, capacity - voff);
-                for (uint k = 0u; k < limit; ++k) {
-                    store_out_index(vis_index_base + voff + k, load_src_index(first + k));
+            if (!cut_only) {
+                uint voff = load_scratch(vis_offsets_at + c);
+                if (voff != kInvalidOffset && voff < capacity) {
+                    uint limit = min(count, capacity - voff);
+                    for (uint k = 0u; k < limit; ++k) {
+                        store_out_index(vis_index_base + voff + k, load_src_index(first + k));
+                    }
                 }
             }
         }

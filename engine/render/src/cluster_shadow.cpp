@@ -1201,6 +1201,55 @@ ClusterShadowCutSelection select_cluster_shadow_cut(std::span<const std::uint32_
     return out;
 }
 
+ClusterCullUniforms
+make_cluster_shadow_cull_uniforms(std::uint32_t group_count, std::uint32_t cluster_count,
+                                  std::uint32_t output_index_capacity, std::uint32_t cut_index_base,
+                                  std::uint32_t scratch_base, double mesh_max_extent,
+                                  const ClusterShadowView& view) noexcept {
+    if (view.fallback == ClusterShadowFallback::VertexDisplacement) {
+        ClusterCullUniforms out;
+        out.counts = {group_count, cluster_count, 0U, output_index_capacity};
+        out.bases = {cut_index_base, 0U,
+                     kClusterFlagWriteCut | kClusterFlagCutOnly | kClusterFlagAllResident,
+                     scratch_base};
+        return out;
+    }
+    if (view.uses_fallback()) {
+        ClusterCullUniforms out;
+        out.counts = {group_count, cluster_count, 0U, output_index_capacity};
+        out.bases = {cut_index_base, 0U,
+                     kClusterFlagWriteCut | kClusterFlagCutOnly | kClusterFlagOrtho, scratch_base};
+        out.error_info = {1.0F, 1.0F, 0.0F, 0.0F};
+        return out;
+    }
+    if (view.projection_kind == ClusterShadowProjection::Orthographic) {
+        ClusterCullUniforms out;
+        out.counts = {group_count, cluster_count, 0U, output_index_capacity};
+        out.bases = {cut_index_base, 0U,
+                     kClusterFlagWriteCut | kClusterFlagCutOnly | kClusterFlagOrtho, scratch_base};
+        out.error_info = {view.texels_per_world, view.scale.max_scale, 0.0F, view.threshold};
+        return out;
+    }
+    ClusterDrawView draw_view = view.draw_view;
+    draw_view.enable_culling = false;
+    draw_view.cull_back_faces = false;
+    draw_view.plane_count = 0U;
+    double extent = mesh_max_extent;
+    if (std::isfinite(extent)) {
+        for (const float c : draw_view.camera) {
+            if (std::isfinite(c)) {
+                extent = std::max(extent, std::abs(static_cast<double>(c)));
+            }
+        }
+    }
+    ClusterCullUniforms out =
+        make_cluster_cull_uniforms(group_count, cluster_count, output_index_capacity,
+                                   cut_index_base, 0U, scratch_base, true, extent, draw_view);
+    out.bases[2] |= kClusterFlagCutOnly;
+    out.view_extra[2] = view.scale_ratio;
+    return out;
+}
+
 ClusterShadowCutPlan plan_cluster_shadow_cuts(std::span<const ShadowPass> passes,
                                               std::span<const ClusterShadowCasterInput> casters,
                                               float threshold, const ClusterShadowCutBudget& budget,

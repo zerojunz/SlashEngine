@@ -214,6 +214,12 @@ select_cluster_shadow_cut(std::span<const std::uint32_t> groups,
                           std::span<const std::uint32_t> clusters, const ClusterShadowView& view,
                           double mesh_max_extent);
 
+[[nodiscard]] ClusterCullUniforms
+make_cluster_shadow_cull_uniforms(std::uint32_t group_count, std::uint32_t cluster_count,
+                                  std::uint32_t output_index_capacity, std::uint32_t cut_index_base,
+                                  std::uint32_t scratch_base, double mesh_max_extent,
+                                  const ClusterShadowView& view) noexcept;
+
 [[nodiscard]] ClusterShadowCutPlan
 plan_cluster_shadow_cuts(std::span<const ShadowPass> passes,
                          std::span<const ClusterShadowCasterInput> casters, float threshold,

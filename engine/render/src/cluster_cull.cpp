@@ -1,6 +1,7 @@
 #include "cluster_cull.hpp"
 
 #include "checks.hpp"
+#include "cluster_shadow.hpp"
 #include "mesh_shading.hpp"
 
 #include "slash/core/bits.hpp"
@@ -162,9 +163,34 @@ std::uint32_t group_feedback_words(std::span<const std::uint32_t> groups, std::u
     const std::size_t at = static_cast<std::size_t>(g) * detail::kClusterGroupWords;
     const std::array<float, 3> center{float_of(groups[at + 0]), float_of(groups[at + 1]),
                                       float_of(groups[at + 2])};
-    const float radius = float_of(groups[at + 3]);
+    float radius = float_of(groups[at + 3]);
     const float error = float_of(groups[at + 4]);
     const bool resident = (groups[at + 5] & 1U) != 0U;
+    if ((u.bases[2] & detail::kClusterFlagAllResident) != 0U) {
+        return resident ? kClusterFeedbackUsed
+                        : (kClusterFeedbackWanted |
+                           (kClusterFeedbackMaxPriority << kClusterFeedbackPriorityShift));
+    }
+    if ((u.bases[2] & detail::kClusterFlagOrtho) != 0U) {
+        return detail::cluster_shadow_ortho_feedback(error, resident, u.error_info[0],
+                                                     u.error_info[3], u.error_info[1]);
+    }
+    if (u.view_extra[2] > 1.0F) {
+        radius = std::max(radius, 0.0F) * u.view_extra[2];
+        if (!std::isfinite(radius)) {
+            if (!(error < detail::kClusterRootError)) {
+                return resident ? kClusterFeedbackUsed
+                                : (kClusterFeedbackWanted |
+                                   (kClusterFeedbackMaxPriority << kClusterFeedbackPriorityShift));
+            }
+            if (is_non_pos_or_subnormal(error)) {
+                return 0U;
+            }
+            return resident ? kClusterFeedbackUsed
+                            : (kClusterFeedbackWanted | ((kClusterFeedbackMaxPriority - 1U)
+                                                         << kClusterFeedbackPriorityShift));
+        }
+    }
     const ClusterFixedParams params{
         .quant_scale = u.camera[3],
         .k = u.view_extra[0],
@@ -875,6 +901,7 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
     const bool enable_culling = (uniforms.bases[2] & kClusterFlagEnableCulling) != 0U;
     const bool cull_back_faces = (uniforms.bases[2] & kClusterFlagCullBackFaces) != 0U;
     const bool write_cut = (uniforms.bases[2] & kClusterFlagWriteCut) != 0U;
+    const bool cut_only = (uniforms.bases[2] & kClusterFlagCutOnly) != 0U;
     const std::uint32_t scratch_base = uniforms.bases[3];
     const std::uint32_t vis2_index_base = uniforms.plane_info[2];
     const std::uint32_t hzb_mode = uniforms.hzb_dims[3];
@@ -973,7 +1000,7 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
 
     const std::size_t out_size =
         std::max(write_cut ? static_cast<std::size_t>(cut_index_base) + drawn_cut : std::size_t{0},
-                 static_cast<std::size_t>(vis_index_base) + drawn_vis);
+                 cut_only ? std::size_t{0} : static_cast<std::size_t>(vis_index_base) + drawn_vis);
     result.out_indices.assign(out_size, 0U);
 
     for (std::uint32_t c = 0; c < cluster_count; ++c) {
@@ -990,12 +1017,14 @@ ClusterCullOutput cull_clusters(std::span<const std::uint32_t> groups,
                 }
             }
         }
-        const std::uint32_t voff = result.scratch.at(vis_offsets_at + c);
-        if (voff != kClusterInvalidOffset && voff < capacity) {
-            const std::uint32_t limit = std::min(count, capacity - voff);
-            for (std::uint32_t k = 0; k < limit; ++k) {
-                result.out_indices.at(static_cast<std::size_t>(vis_index_base) + voff + k) =
-                    src_indices[static_cast<std::size_t>(first) + k];
+        if (!cut_only) {
+            const std::uint32_t voff = result.scratch.at(vis_offsets_at + c);
+            if (voff != kClusterInvalidOffset && voff < capacity) {
+                const std::uint32_t limit = std::min(count, capacity - voff);
+                for (std::uint32_t k = 0; k < limit; ++k) {
+                    result.out_indices.at(static_cast<std::size_t>(vis_index_base) + voff + k) =
+                        src_indices[static_cast<std::size_t>(first) + k];
+                }
             }
         }
     }

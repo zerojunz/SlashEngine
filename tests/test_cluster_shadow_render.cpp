@@ -1,5 +1,6 @@
 #include "../engine/render/src/cluster_shadow.hpp"
 #include "../engine/render/src/mesh_shading.hpp"
+#include "devices.hpp"
 
 #include "slash/core/math.hpp"
 #include "slash/render/cluster_cull.hpp"
@@ -3060,3 +3061,148 @@ TEST_CASE("cluster shadow software streams without a cut cache and shares cached
     device->destroy_cluster_mesh(mesh.value());
 }
 #endif
+
+TEST_CASE("cull_clusters shadow uniform modes match select_cluster_shadow_cut") {
+    const auto caster = make_two_level_caster();
+    const auto groups = render::detail::pack_cluster_groups(caster.groups);
+    const auto clusters = render::detail::pack_cluster_descs(caster.clusters);
+    const double extent = 4.0;
+    const auto check_mode = [&](const render::detail::ClusterShadowView& view) {
+        const auto expected =
+            render::detail::select_cluster_shadow_cut(groups, clusters, view, extent);
+        const auto u = render::detail::make_cluster_shadow_cull_uniforms(
+            static_cast<std::uint32_t>(caster.groups.size()),
+            static_cast<std::uint32_t>(caster.clusters.size()),
+            static_cast<std::uint32_t>(caster.indices.size()), 0U, 0U, extent, view);
+        const auto actual = render::detail::cull_clusters(groups, clusters, caster.indices, u);
+        CHECK(actual.group_feedback == expected.group_feedback);
+        CHECK(actual.cut_args[0] == expected.cut_index_count);
+    };
+
+    render::detail::ClusterShadowView ortho{};
+    ortho.projection_kind = render::detail::ClusterShadowProjection::Orthographic;
+    ortho.texels_per_world = 32.0F;
+    ortho.threshold = 1.0F;
+    ortho.scale = {.max_scale = 1.0F, .min_scale = 1.0F, .determinant = 1.0F, .singular = false};
+    check_mode(ortho);
+    ortho.threshold = 1000.0F;
+    check_mode(ortho);
+
+    render::detail::ClusterShadowView persp{};
+    persp.projection_kind = render::detail::ClusterShadowProjection::Perspective;
+    persp.light_origin_local = {0.0F, 3.0F, 0.0F};
+    persp.projection = 1.0F;
+    persp.height = 512.0F;
+    persp.near = 0.05F;
+    persp.threshold = 1.0F;
+    persp.scale = {.max_scale = 2.0F, .min_scale = 1.0F, .determinant = 2.0F, .singular = false};
+    persp.scale_ratio = 2.0F;
+    persp.draw_view = {.camera = persp.light_origin_local,
+                       .projection = persp.projection,
+                       .height = persp.height,
+                       .near = persp.near,
+                       .threshold = persp.threshold,
+                       .scale = persp.scale.max_scale};
+    check_mode(persp);
+
+    render::detail::ClusterShadowView disp{};
+    disp.fallback = render::detail::ClusterShadowFallback::VertexDisplacement;
+    check_mode(disp);
+
+    render::detail::ClusterShadowView sing{};
+    sing.fallback = render::detail::ClusterShadowFallback::SingularTransform;
+    check_mode(sing);
+}
+
+TEST_CASE("GPU clustered shadow cuts match software across directional VSM, omni, and light-only "
+          "feedback") {
+    auto gpu = slash::test::gpu_device();
+    if (!gpu) {
+        return;
+    }
+    auto software = render::create_software_device();
+    const auto caster = make_two_level_caster();
+    std::vector<Vertex3D> floor;
+    std::vector<std::uint32_t> indices;
+    make_floor(floor, indices);
+    const Mat4 transform = translation_mat(0, 2, 0);
+    const ClusterDrawView coarse_camera_view = far_culled_view(1.0F);
+
+    const auto render_clustered = [&](RenderDevice& device, const Scene3D& scene,
+                                      const ClusterMeshDesc& desc, ShadowCasting shadows,
+                                      render::Stats& out_delta,
+                                      std::vector<std::uint32_t>& out_feedback) -> Image {
+        const auto cluster_mesh = device.create_cluster_mesh(desc);
+        REQUIRE(cluster_mesh.ok());
+        const Image img = render_floor_with_cluster(
+            device, scene, floor, indices, cluster_mesh.value(), transform, {}, coarse_camera_view,
+            shadows, 1U, 64U, &out_delta);
+        const auto fb = device.read_cluster_feedback(cluster_mesh.value());
+        REQUIRE(fb.ok());
+        out_feedback = fb.value();
+        device.destroy_cluster_mesh(cluster_mesh.value());
+        return img;
+    };
+
+    const auto max_channel_diff = [](const Image& a, const Image& b) {
+        REQUIRE(a.pixels.size() == b.pixels.size());
+        int worst = 0;
+        std::size_t diff_pixels = 0;
+        for (std::size_t i = 0; i < a.pixels.size(); i += 4) {
+            const int d = std::max({std::abs(int{a.pixels[i]} - int{b.pixels[i]}),
+                                    std::abs(int{a.pixels[i + 1]} - int{b.pixels[i + 1]}),
+                                    std::abs(int{a.pixels[i + 2]} - int{b.pixels[i + 2]})});
+            worst = std::max(worst, d);
+            if (d > 4) {
+                ++diff_pixels;
+            }
+        }
+        return std::pair{worst, diff_pixels};
+    };
+
+    const Scene3D vsm = make_directional_scene(render::DirectionalShadowMode::Virtual);
+    render::Stats sw_stats{};
+    render::Stats gpu_stats{};
+    std::vector<std::uint32_t> sw_fb;
+    std::vector<std::uint32_t> gpu_fb;
+    const Image sw_vsm = render_clustered(*software, vsm, caster.desc(), ShadowCasting::ShadowsOnly,
+                                          sw_stats, sw_fb);
+    const Image gpu_vsm =
+        render_clustered(*gpu, vsm, caster.desc(), ShadowCasting::ShadowsOnly, gpu_stats, gpu_fb);
+    const Image gpu_absent =
+        render_floor_with_ordinary(*gpu, vsm, floor, indices, nullptr, nullptr, transform, {});
+    CHECK(count_darker_pixels(gpu_vsm, gpu_absent) > 150U);
+    const auto [vsm_worst, vsm_diff] = max_channel_diff(sw_vsm, gpu_vsm);
+    CAPTURE(vsm_worst);
+    CHECK(vsm_diff <= 16U);
+    CHECK(gpu_stats.draws == sw_stats.draws);
+    REQUIRE(gpu_fb.size() == 2U);
+    CHECK((gpu_fb[1] & render::kClusterFeedbackUsed) != 0U);
+
+    auto evicted_caster = caster;
+    evicted_caster.groups[1].resident = false;
+    for (ClusterDesc& c : evicted_caster.clusters) {
+        if (c.group == 1) {
+            c.first_index = 0U;
+            c.index_count = 0U;
+        }
+    }
+    std::vector<std::uint32_t> evicted_fb;
+    static_cast<void>(render_clustered(*gpu, vsm, evicted_caster.desc(), ShadowCasting::ShadowsOnly,
+                                       gpu_stats, evicted_fb));
+    REQUIRE(evicted_fb.size() == 2U);
+    CHECK((evicted_fb[1] & render::kClusterFeedbackWanted) != 0U);
+    CHECK((evicted_fb[1] & render::kClusterFeedbackUsed) == 0U);
+
+    Scene3D omni = vsm;
+    omni.lights = {
+        {.type = LightType::Omni, .position = {0, 2, 0}, .range = 10.0F, .shadow = true}};
+    omni.shadows.positional_size = 512;
+    const Image sw_omni = render_clustered(*software, omni, caster.desc(),
+                                           ShadowCasting::ShadowsOnly, sw_stats, sw_fb);
+    const Image gpu_omni =
+        render_clustered(*gpu, omni, caster.desc(), ShadowCasting::ShadowsOnly, gpu_stats, gpu_fb);
+    const auto [omni_worst, omni_diff] = max_channel_diff(sw_omni, gpu_omni);
+    CAPTURE(omni_worst);
+    CHECK(omni_diff <= 16U);
+}
