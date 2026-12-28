@@ -3,6 +3,7 @@ if(EMSCRIPTEN)
         test_main.cpp
         test_alpha_hash.cpp
         test_cluster_cull.cpp
+        test_cluster_shadow.cpp
         test_clusters.cpp
         test_decal.cpp
         test_forward_post.cpp
@@ -85,6 +86,8 @@ add_executable(slash_tests
     test_canvas_layer.cpp
     test_canvas.cpp
     test_cluster_cull.cpp
+    test_cluster_shadow.cpp
+    test_cluster_shadow_render.cpp
     test_clusters.cpp
     test_code.cpp
     test_command.cpp

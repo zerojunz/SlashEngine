@@ -75,6 +75,7 @@ add_library(slash_render
     src/sdfgi.cpp
     src/sdfgi_gpu.cpp
     src/cluster_cull.cpp
+    src/cluster_shadow.cpp
     src/hzb.cpp
     src/mesh_cull.cpp
     src/skin_gpu.cpp
@@ -184,7 +185,7 @@ if(slash_texture_encoders)
     set_source_files_properties(src/texture_encoder.cpp PROPERTIES
         COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
 endif()
-set_source_files_properties(src/cluster_cull.cpp src/clusters.cpp src/compositor.cpp src/decal.cpp src/device.cpp src/forward_post.cpp
+set_source_files_properties(src/cluster_cull.cpp src/cluster_shadow.cpp src/clusters.cpp src/compositor.cpp src/decal.cpp src/device.cpp src/forward_post.cpp
     src/frame_generation.cpp src/fsr2.cpp src/fsr3.cpp src/hzb.cpp src/ies.cpp src/material.cpp src/mesh.cpp
     src/mesh_blend.cpp
     src/mesh_cull.cpp

@@ -3178,7 +3178,7 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
                 scene.ssao.radius = 2.0F;
                 scene.ssao.intensity = 1.5F;
             }
-            const auto run_hzb = [&](bool disabled) {
+            const auto run_hzb = [&](bool disabled, render::ShadowCasting casting) {
                 const SmallTriangleDisableGuard guard(disabled);
                 auto device = render::create_software_device();
                 const render::TextureId target = make_target(*device, kSize, kSize);
@@ -3193,8 +3193,8 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
                         device->begin_frame({.target = target, .clear = {}, .scene = scene}).ok());
                     REQUIRE(device->draw_mesh(occ_m, occ_model, occ_mat).ok());
                     REQUIRE(device
-                                ->draw_cluster_mesh(tgt_cm, kIdentity, tgt_mat, view, 1U,
-                                                    render::ShadowCasting::On, kIdentity)
+                                ->draw_cluster_mesh(tgt_cm, kIdentity, tgt_mat, view, 1U, casting,
+                                                    kIdentity)
                                 .ok());
                     REQUIRE(device->end_frame().ok());
                     frames.push_back(
@@ -3202,18 +3202,27 @@ TEST_CASE("RG-06 software small-triangle visibility integration") {
                 }
                 return frames;
             };
-            const std::vector<SwRunResult> en_frames = run_hzb(false);
-            const std::vector<SwRunResult> dis_frames = run_hzb(true);
+            const std::vector<SwRunResult> en_frames = run_hzb(false, render::ShadowCasting::On);
+            const std::vector<SwRunResult> dis_frames = run_hzb(true, render::ShadowCasting::On);
+            const auto no_caster = run_hzb(false, render::ShadowCasting::Off);
             for (std::size_t i = 0; i < 2U; ++i) {
                 CAPTURE(i);
+                CHECK(en_frames[i].image.pixels == no_caster[i].image.pixels);
+                CHECK(en_frames[i].stats.draws == no_caster[i].stats.draws);
+                CHECK(en_frames[i].stats.triangles == no_caster[i].stats.triangles);
+                CHECK(en_frames[i].stats.visibility_draws == no_caster[i].stats.visibility_draws);
+                CHECK(en_frames[i].stats.small_triangle_draws ==
+                      no_caster[i].stats.small_triangle_draws);
                 require_exact_parity(en_frames[i], dis_frames[i], "HZB replay");
             }
             CHECK(en_frames[0].stats.visibility_draws == 1U);
             CHECK(en_frames[0].stats.small_triangle_draws == 1U);
             CHECK(en_frames[1].stats.visibility_draws == 2U);
             CHECK(en_frames[1].stats.small_triangle_draws == 2U);
-            CHECK(en_frames[1].stats.draws == en_frames[0].stats.draws + 4U);
-            CHECK(dis_frames[1].stats.draws == dis_frames[0].stats.draws + 4U);
+            CHECK(en_frames[1].stats.draws == en_frames[0].stats.draws + 3U);
+            CHECK(dis_frames[1].stats.draws == dis_frames[0].stats.draws + 3U);
+            CHECK(en_frames[1].stats.triangles == en_frames[0].stats.triangles + 6U);
+            CHECK(dis_frames[1].stats.triangles == dis_frames[0].stats.triangles + 6U);
             for (const auto& [x, y] : {std::pair{6U, 12U}, std::pair{20U, 13U}}) {
                 const auto tiny = pixel(en_frames[1].image, x, y);
                 CHECK(tiny[2] > tiny[0]);
