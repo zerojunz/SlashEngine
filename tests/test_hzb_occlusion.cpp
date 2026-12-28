@@ -2976,7 +2976,7 @@ void fragment() {
         custom_mat.shader = shader.value();
         custom_mat.cull = render::CullMode::Disabled;
         const auto draw_displaced = [&](const char* phase, const render::Scene3D& frame_scene) {
-            INFO("displaced frame " << phase);
+            INFO("displaced frame ", std::string_view(phase));
             CAPTURE(frame_scene.lights.size());
             CAPTURE(frame_scene.hzb_origin_revision);
             REQUIRE(
