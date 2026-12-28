@@ -138,6 +138,7 @@ jobs:
           build/ci/tests/slash_tests.exe '--test-case=GpuDevice visibility buffer matches SoftwareDevice across Forward+ features,visibility shading reads later*' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:SLASH_GPU_DEBUG = "1"
+          $env:SLASH_D3D12_GBV = "1"
           build/ci/tests/slash_tests.exe "--test-case=every shader compiles with Windows' HLSL compiler,Ordinary HZB bypasses Alpha*" '--no-intro=true' '--duration=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
