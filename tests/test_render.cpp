@@ -39,11 +39,14 @@
 #include "../engine/render/src/shadow_shaders.hpp"
 #include "../engine/render/src/skin_shaders.hpp"
 #include "../engine/render/src/sky_shaders.hpp"
+#include "../engine/render/src/small_clear_shaders.hpp"
 #include "../engine/render/src/sprite_shaders.hpp"
 #include "../engine/render/src/vis_material_shaders.hpp"
+#include "../engine/render/src/vis_merge_shaders.hpp"
 #include "../engine/render/src/vis_mesh_blend_shaders.hpp"
 #include "../engine/render/src/vis_resolve_motion_shaders.hpp"
 #include "../engine/render/src/vis_resolve_shaders.hpp"
+#include "../engine/render/src/vis_split_shaders.hpp"
 #include "../engine/render/src/vis_write_shaders.hpp"
 #endif
 #ifdef SLASH_RENDER_TEST_HOOKS
@@ -888,7 +891,8 @@ TEST_CASE("every shader compiles with Windows' HLSL compiler") {
           std::pair{"sdfgi_voxelize", shaders::kSdfgiVoxelizeHlsl},
           std::pair{"frame_generation", shaders::kFrameGenerationHlsl},
           std::pair{"cluster_cull", shaders::kClusterCullHlsl}, std::pair{"hzb", shaders::kHzbHlsl},
-          std::pair{"mesh_cull", shaders::kMeshCullHlsl}}) {
+          std::pair{"mesh_cull", shaders::kMeshCullHlsl},
+          std::pair{"small_clear", shaders::kSmallClearHlsl}}) {
         const auto compiled = slash::render::detail::compile_hlsl(hlsl, "cs_main", "cs_5_1");
         CHECK_MESSAGE(compiled.ok(), name, ": ",
                       (compiled.ok() ? std::string() : compiled.error().message));
@@ -896,7 +900,9 @@ TEST_CASE("every shader compiles with Windows' HLSL compiler") {
     for (const auto& [name, hlsl] :
          {std::pair{"sdfgi_gather", shaders::kSdfgiGatherHlsl},
           std::pair{"frame_generation_draw", shaders::kFrameGenerationDrawHlsl},
-          std::pair{"vis_write", shaders::kVisWriteHlsl}}) {
+          std::pair{"vis_write", shaders::kVisWriteHlsl},
+          std::pair{"vis_split", shaders::kVisSplitHlsl},
+          std::pair{"vis_merge", shaders::kVisMergeHlsl}}) {
         for (const auto& [entry, target] :
              {std::pair{"vs_main", "vs_5_1"}, {"fs_main", "ps_5_1"}}) {
             const auto compiled = slash::render::detail::compile_hlsl(hlsl, entry, target);

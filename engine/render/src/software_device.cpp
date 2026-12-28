@@ -21,6 +21,7 @@
 #include "restir.hpp"
 #include "sdfgi.hpp"
 #include "sky_shading.hpp"
+#include "small_triangles.hpp"
 #include "splats.hpp"
 #include "ssao.hpp"
 #include "ssr.hpp"
@@ -64,6 +65,7 @@ using detail::check_texture_region;
 using detail::check_vertices;
 
 constexpr std::int64_t kSubpixel = 256;
+constexpr std::size_t kSmallTriangleMaxSoftwarePixels = std::size_t{64U} * 1024U * 1024U;
 
 using Float4 = std::array<float, 4>;
 
@@ -156,6 +158,19 @@ struct DepthTie {
     std::uint64_t ordinal = 0;
     std::uint32_t primitive = 0;
 };
+
+bool tie_group_before(const DepthTie& a, const DepthTie& b) noexcept {
+    if (a.layer != b.layer) {
+        return a.layer < b.layer;
+    }
+    if (a.mesh != b.mesh) {
+        return a.mesh < b.mesh;
+    }
+    if (a.depth != b.depth) {
+        return a.depth < b.depth;
+    }
+    return a.ordinal < b.ordinal;
+}
 
 bool depth_tie_before(const DepthTie& a, const DepthTie& b) noexcept {
     if (!b.valid) {
@@ -3715,6 +3730,7 @@ private:
         std::vector<std::array<std::uint32_t, 2>> vis_buffer;
         bool vis_buffer_resolved = false;
         bool vis_stats_counted = false;
+        std::vector<std::uint8_t> small_tri_counted_jobs;
         const detail::ShadowPlan plan = detail::plan_shadows(scene, kMaxTextureSize);
         std::vector<float> directional(std::size_t{plan.directional_size} * plan.directional_size,
                                        0.0F);
@@ -3950,28 +3966,18 @@ private:
             return nullptr;
         };
         const auto rasterize_vis_jobs = [&](std::span<float> buffer, std::span<DepthTie> ties) {
-            std::vector<ClipVertex> vis_corners;
-            for (const std::size_t index : order) {
-                const detail::MeshDraw& draw = mesh_draws_[index];
-                const auto it = vis_mesh_to_job.find(draw.mesh);
-                if (it == vis_mesh_to_job.end()) {
-                    continue;
-                }
-                if (draw.shadows == ShadowCasting::ShadowsOnly ||
-                    (draw.layers & scene.camera_layer_mask) == 0) {
-                    continue;
-                }
-                const SoftwareClusterJob& job = cluster_jobs_[it->second];
-                const SoftwareMesh& mesh = find_mesh(draw.mesh);
+            const auto build_vis_corners = [&](const detail::MeshDraw& draw,
+                                               const SoftwareMesh& mesh,
+                                               std::vector<ClipVertex>& out_corners) {
                 const detail::MeshInstanceUniforms instance =
                     detail::mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
                 const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
-                vis_corners.clear();
-                vis_corners.reserve(mesh_vertices.size());
+                out_corners.clear();
+                out_corners.reserve(mesh_vertices.size());
                 for (const Vertex3D& vertex : mesh_vertices) {
                     const detail::MeshCorner corner =
                         detail::mesh_vertex(camera, instance, vertex, vertex.position);
-                    ClipVertex& out = vis_corners.emplace_back();
+                    ClipVertex& out = out_corners.emplace_back();
                     out.clip = corner.clip;
                     std::size_t at = put_corner_varyings(out, corner);
                     const auto put = [&](std::span<const float> values) {
@@ -3983,10 +3989,170 @@ private:
                     put(corner.previous_clip);
                     put(vertex.position);
                 }
-                const DepthTie tie = !ties.empty() ? make_depth_tie(index) : DepthTie{};
+            };
+            const auto run_scalar_all = [&]() {
+                std::vector<ClipVertex> vis_corners;
+                for (const std::size_t index : order) {
+                    const detail::MeshDraw& draw = mesh_draws_[index];
+                    const auto it = vis_mesh_to_job.find(draw.mesh);
+                    if (it == vis_mesh_to_job.end()) {
+                        continue;
+                    }
+                    if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                        (draw.layers & scene.camera_layer_mask) == 0) {
+                        continue;
+                    }
+                    const SoftwareClusterJob& job = cluster_jobs_[it->second];
+                    const SoftwareMesh& mesh = find_mesh(draw.mesh);
+                    build_vis_corners(draw, mesh, vis_corners);
+                    const DepthTie tie = !ties.empty() ? make_depth_tie(index) : DepthTie{};
+                    MeshRaster raster{
+                        .depth = buffer,
+                        .stride = target.width(),
+                        .viewport = {.width = target.width(), .height = target.height()},
+                        .cull = draw.material.cull,
+                        .game = nullptr,
+                        .equal = false,
+                        .depth_test = true,
+                        .depth_write = true,
+                        .depth_compare = DepthCompare::Less,
+                        .hash_scale = 0.0F,
+                        .ties = ties,
+                        .draw_tie = tie};
+                    std::uint32_t current_tri = 0;
+                    const auto write_vis = [&](const MeshFragment&, std::size_t at) {
+                        vis_buffer[at] = {job.vis_job_id, current_tri};
+                        return true;
+                    };
+                    const std::span<const std::uint32_t> triangles = mesh.triangles(0);
+                    for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
+                        const std::size_t tri = i / 3;
+                        current_tri = static_cast<std::uint32_t>(tri);
+                        raster.draw_tie.primitive = tri < mesh.tri_ranks.size()
+                                                        ? mesh.tri_ranks[tri]
+                                                        : static_cast<std::uint32_t>(tri);
+                        clip_and_draw({vis_corners[triangles[i]], vis_corners[triangles[i + 1]],
+                                       vis_corners[triangles[i + 2]]},
+                                      raster, write_vis);
+                    }
+                }
+            };
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+            const bool small_triangles_allowed = !detail::small_triangles_disabled_for_test();
+#else
+            const bool small_triangles_allowed = true;
+#endif
+            const std::uint32_t width = target.width();
+            const std::uint32_t height = target.height();
+            const bool viewport_ok =
+                width > 0U && height > 0U && width <= detail::kSmallTriangleMaxViewportExtent &&
+                height <= detail::kSmallTriangleMaxViewportExtent && pixels > 0U &&
+                pixels <= kSmallTriangleMaxSoftwarePixels &&
+                pixels <= std::numeric_limits<std::size_t>::max() / sizeof(std::uint64_t);
+            if (!small_triangles_allowed || !clustered ||
+                scene.method != RenderMethod::ForwardPlus || !viewport_ok || ties.empty()) {
+                run_scalar_all();
+                return;
+            }
+
+            const auto has_monotonic_ranks = [](std::span<const std::uint32_t> ranks,
+                                                std::uint32_t tri_count) noexcept {
+                if (ranks.empty()) {
+                    return true;
+                }
+                for (std::uint32_t tri = 1U; tri < tri_count; ++tri) {
+                    const std::uint32_t prev =
+                        (tri - 1U) < ranks.size() ? ranks[tri - 1U] : tri - 1U;
+                    const std::uint32_t curr = tri < ranks.size() ? ranks[tri] : tri;
+                    if (!(prev < curr)) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            struct VisDrawEntry {
+                std::size_t draw_index = 0;
+                std::uint32_t job_id = 0;
+                const SoftwareMesh* mesh = nullptr;
+                DepthTie tie{};
+                std::uint32_t tri_count = 0;
+                bool monotonic_ranks = true;
+                bool used_small_triangles = false;
+            };
+            std::vector<VisDrawEntry> entries;
+            bool tie_ok = true;
+            std::uint32_t max_triangles_per_job = 0U;
+            for (const std::size_t index : order) {
+                const detail::MeshDraw& draw = mesh_draws_[index];
+                const auto it = vis_mesh_to_job.find(draw.mesh);
+                if (it == vis_mesh_to_job.end()) {
+                    continue;
+                }
+                if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                    (draw.layers & scene.camera_layer_mask) == 0) {
+                    continue;
+                }
+                const SoftwareMesh& mesh = find_mesh(draw.mesh);
+                const std::size_t tri_count = mesh.triangles(0).size() / 3U;
+                if (tri_count == 0U) {
+                    continue;
+                }
+                if (tri_count > std::numeric_limits<std::uint32_t>::max()) {
+                    tie_ok = false;
+                    break;
+                }
+                const DepthTie tie = make_depth_tie(index);
+                if (!tie.valid || !std::isfinite(tie.depth)) {
+                    tie_ok = false;
+                    break;
+                }
+                const auto tri_count_u32 = static_cast<std::uint32_t>(tri_count);
+                max_triangles_per_job = std::max(max_triangles_per_job, tri_count_u32);
+                entries.push_back(VisDrawEntry{
+                    .draw_index = index,
+                    .job_id = cluster_jobs_[it->second].vis_job_id,
+                    .mesh = &mesh,
+                    .tie = tie,
+                    .tri_count = tri_count_u32,
+                    .monotonic_ranks = has_monotonic_ranks(mesh.tri_ranks, tri_count_u32),
+                    .used_small_triangles = false});
+            }
+            if (!tie_ok || entries.size() > std::numeric_limits<std::uint32_t>::max()) {
+                run_scalar_all();
+                return;
+            }
+            if (entries.empty()) {
+                return;
+            }
+            std::sort(entries.begin(), entries.end(),
+                      [](const VisDrawEntry& a, const VisDrawEntry& b) {
+                          return tie_group_before(a.tie, b.tie);
+                      });
+            for (std::size_t i = 1U; i < entries.size(); ++i) {
+                if (!tie_group_before(entries[i - 1U].tie, entries[i].tie)) {
+                    tie_ok = false;
+                    break;
+                }
+            }
+            const detail::SmallTriangleRankLayout rank_layout =
+                detail::make_small_triangle_rank_layout(static_cast<std::uint32_t>(entries.size()),
+                                                        max_triangles_per_job);
+            if (!tie_ok || !rank_layout.valid) {
+                run_scalar_all();
+                return;
+            }
+
+            std::vector<std::uint64_t> compute_keys;
+            std::vector<ClipVertex> vis_corners;
+            for (std::size_t entry_idx = 0U; entry_idx < entries.size(); ++entry_idx) {
+                VisDrawEntry& entry = entries[entry_idx];
+                const detail::MeshDraw& draw = mesh_draws_[entry.draw_index];
+                build_vis_corners(draw, *entry.mesh, vis_corners);
                 MeshRaster raster{.depth = buffer,
-                                  .stride = target.width(),
-                                  .viewport = {.width = target.width(), .height = target.height()},
+                                  .stride = width,
+                                  .viewport = {.width = width, .height = height},
                                   .cull = draw.material.cull,
                                   .game = nullptr,
                                   .equal = false,
@@ -3995,22 +4161,120 @@ private:
                                   .depth_compare = DepthCompare::Less,
                                   .hash_scale = 0.0F,
                                   .ties = ties,
-                                  .draw_tie = tie};
-                std::uint32_t current_tri = 0;
+                                  .draw_tie = entry.tie};
+                std::uint32_t current_tri = 0U;
                 const auto write_vis = [&](const MeshFragment&, std::size_t at) {
-                    vis_buffer[at] = {job.vis_job_id, current_tri};
+                    vis_buffer[at] = {entry.job_id, current_tri};
                     return true;
                 };
-                const std::span<const std::uint32_t> triangles = mesh.triangles(0);
-                for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
-                    const std::size_t tri = i / 3;
-                    current_tri = static_cast<std::uint32_t>(tri);
-                    raster.draw_tie.primitive = tri < mesh.tri_ranks.size()
-                                                    ? mesh.tri_ranks[tri]
-                                                    : static_cast<std::uint32_t>(tri);
-                    clip_and_draw({vis_corners[triangles[i]], vis_corners[triangles[i + 1]],
-                                   vis_corners[triangles[i + 2]]},
+                const std::span<const std::uint32_t> triangles = entry.mesh->triangles(0);
+                const auto draw_scalar_tri = [&](std::uint32_t tri, std::size_t base) {
+                    current_tri = tri;
+                    raster.draw_tie.primitive =
+                        tri < entry.mesh->tri_ranks.size() ? entry.mesh->tri_ranks[tri] : tri;
+                    clip_and_draw({vis_corners[triangles[base]], vis_corners[triangles[base + 1U]],
+                                   vis_corners[triangles[base + 2U]]},
                                   raster, write_vis);
+                };
+                const auto draw_pos_plus_1 = static_cast<std::uint32_t>(entry_idx + 1U);
+                for (std::uint32_t tri = 0U; tri < entry.tri_count; ++tri) {
+                    const std::size_t base = std::size_t{tri} * 3U;
+                    if (!entry.monotonic_ranks) {
+                        draw_scalar_tri(tri, base);
+                        continue;
+                    }
+                    const std::array<Float4, 3> clip{vis_corners[triangles[base]].clip,
+                                                     vis_corners[triangles[base + 1U]].clip,
+                                                     vis_corners[triangles[base + 2U]].clip};
+                    const detail::SmallTriangleSetup setup =
+                        detail::classify_small_triangle(clip, width, height, draw.material.cull);
+                    if (setup.eligible && setup.status == detail::SmallTriangleStatus::Culled) {
+                        continue;
+                    }
+                    if (!setup.eligible || setup.status != detail::SmallTriangleStatus::Eligible) {
+                        draw_scalar_tri(tri, base);
+                        continue;
+                    }
+                    const detail::SmallTriangleHits hits = detail::rasterize_small_triangle(setup);
+                    if (hits.count == 0U) {
+                        continue;
+                    }
+                    bool all_keys_valid = true;
+                    for (const detail::SmallTriangleHit& hit : hits.span()) {
+                        if (detail::encode_small_triangle_key(hit.depth, 0U) ==
+                            detail::kSmallTriangleEmptyKey) {
+                            all_keys_valid = false;
+                            break;
+                        }
+                    }
+                    const std::optional<std::uint32_t> packed_rank =
+                        all_keys_valid
+                            ? detail::pack_small_triangle_rank(rank_layout, draw_pos_plus_1, tri)
+                            : std::nullopt;
+                    if (!packed_rank.has_value()) {
+                        draw_scalar_tri(tri, base);
+                        continue;
+                    }
+                    if (compute_keys.empty()) {
+                        compute_keys.assign(pixels, detail::kSmallTriangleEmptyKey);
+                    }
+                    for (const detail::SmallTriangleHit& hit : hits.span()) {
+                        const std::size_t at = (std::size_t{hit.y} * width) + hit.x;
+                        (void)detail::update_small_triangle_key(compute_keys[at], hit.depth,
+                                                                *packed_rank);
+                    }
+                    entry.used_small_triangles = true;
+                }
+            }
+
+            if (compute_keys.empty()) {
+                return;
+            }
+            if (small_tri_counted_jobs.empty()) {
+                small_tri_counted_jobs.assign(vis_jobs.size(), 0U);
+            }
+            for (const VisDrawEntry& entry : entries) {
+                if (entry.used_small_triangles && entry.job_id > 0U &&
+                    entry.job_id <= small_tri_counted_jobs.size() &&
+                    small_tri_counted_jobs[entry.job_id - 1U] == 0U) {
+                    small_tri_counted_jobs[entry.job_id - 1U] = 1U;
+                    ++stats_.small_triangle_draws;
+                }
+            }
+
+            for (std::size_t at = 0U; at < pixels; ++at) {
+                const std::uint64_t key = compute_keys[at];
+                if (key == detail::kSmallTriangleEmptyKey) {
+                    continue;
+                }
+                const detail::SmallTriangleDecodedKey decoded =
+                    detail::decode_small_triangle_key(key);
+                if (!decoded.valid) {
+                    continue;
+                }
+                const std::optional<detail::SmallTriangleRankId> rank_id =
+                    detail::unpack_small_triangle_rank(rank_layout, decoded.rank);
+                if (!rank_id.has_value() || rank_id->job_id_plus_1 == 0U ||
+                    rank_id->job_id_plus_1 > entries.size()) {
+                    continue;
+                }
+                const VisDrawEntry& entry = entries[rank_id->job_id_plus_1 - 1U];
+                const std::uint32_t compact_tri = rank_id->triangle_index;
+                if (!entry.monotonic_ranks || compact_tri >= entry.tri_count) {
+                    continue;
+                }
+                DepthTie winner_tie = entry.tie;
+                winner_tie.primitive = compact_tri < entry.mesh->tri_ranks.size()
+                                           ? entry.mesh->tri_ranks[compact_tri]
+                                           : compact_tri;
+                const bool accept =
+                    decoded.depth > buffer[at] ||
+                    (winner_tie.valid && ties[at].valid && decoded.depth == buffer[at] &&
+                     depth_tie_before(winner_tie, ties[at]));
+                if (accept) {
+                    buffer[at] = decoded.depth;
+                    ties[at] = winner_tie;
+                    vis_buffer[at] = {entry.job_id, compact_tri};
                 }
             }
         };

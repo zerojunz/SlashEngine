@@ -24,6 +24,7 @@ if(EMSCRIPTEN)
         test_sdfgi.cpp
         test_shadow.cpp
         test_sky.cpp
+        test_small_triangle_support.cpp
         test_ssao.cpp
         test_ssr.cpp
         test_mesh_blend.cpp
@@ -113,6 +114,7 @@ add_executable(slash_tests
     test_godot_pack.cpp
     test_gpu_particles.cpp
     test_gpu_particles_2d.cpp
+    test_small_triangle_support.cpp
     test_gridmap.cpp
     test_terrain.cpp
     test_import_godot.cpp
@@ -273,6 +275,7 @@ add_executable(slash_tests
     test_spatial_shader.cpp
     test_shadow.cpp
     test_sky.cpp
+    test_small_triangles.cpp
     test_ssao.cpp
     test_ssr.cpp
     test_mesh_blend.cpp
@@ -359,6 +362,83 @@ slash_target_warnings(fake-assetripper)
 add_dependencies(slash_tests fake-assetripper)
 target_compile_definitions(slash_tests PRIVATE
     SLASH_FAKE_ASSETRIPPER="$<TARGET_FILE:fake-assetripper>")
+
+if(NOT ANDROID AND NOT IOS)
+    add_executable(slash_small_triangle_dispatch_test
+        test_small_triangle_dispatch.cpp
+        ${PROJECT_SOURCE_DIR}/engine/render/src/small_triangle_support.cpp
+        ${PROJECT_SOURCE_DIR}/engine/render/src/small_triangle_support_none.cpp)
+    target_include_directories(slash_small_triangle_dispatch_test PRIVATE
+        ${PROJECT_SOURCE_DIR}/engine/render/include
+        ${PROJECT_SOURCE_DIR}/engine/core/include)
+    target_include_directories(slash_small_triangle_dispatch_test SYSTEM PRIVATE
+        ${SDL3_SOURCE_DIR}/include)
+    slash_target_warnings(slash_small_triangle_dispatch_test)
+    add_test(NAME small_triangle_dispatch COMMAND slash_small_triangle_dispatch_test)
+
+    set(slash_sdl_int64_slice_dir ${CMAKE_CURRENT_BINARY_DIR}/sdl_int64_atomics_test)
+    set(slash_sdl_int64_slice ${slash_sdl_int64_slice_dir}/sdl_vulkan_int64_atomics_slice.inc)
+    add_custom_command(
+        OUTPUT ${slash_sdl_int64_slice}
+        COMMAND ${CMAKE_COMMAND}
+            -DSDL3_SOURCE_DIR=${SDL3_SOURCE_DIR}
+            -DOUT_DIR=${slash_sdl_int64_slice_dir}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/extract_sdl_int64_atomics_test.cmake
+        DEPENDS
+            ${CMAKE_CURRENT_SOURCE_DIR}/extract_sdl_int64_atomics_test.cmake
+            ${SDL3_SOURCE_DIR}/src/gpu/vulkan/SDL_gpu_vulkan.c
+            ${SDL3_SOURCE_DIR}/src/gpu/SDL_gpu.c
+        VERBATIM)
+    add_executable(slash_sdl_vulkan_int64_atomics_test
+        test_sdl_vulkan_int64_atomics.c
+        ${slash_sdl_int64_slice})
+    target_include_directories(slash_sdl_vulkan_int64_atomics_test PRIVATE
+        ${slash_sdl_int64_slice_dir})
+    target_include_directories(slash_sdl_vulkan_int64_atomics_test SYSTEM PRIVATE
+        ${SDL3_SOURCE_DIR}/src/video/khronos)
+    set_target_properties(slash_sdl_vulkan_int64_atomics_test PROPERTIES C_STANDARD 11)
+    if(NOT MSVC)
+        target_compile_options(slash_sdl_vulkan_int64_atomics_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME sdl_vulkan_int64_atomics COMMAND slash_sdl_vulkan_int64_atomics_test)
+
+    set(slash_sdl_metal_slice_dir ${CMAKE_CURRENT_BINARY_DIR}/sdl_metal_buffer_alloc_test)
+    set(slash_sdl_metal_slice ${slash_sdl_metal_slice_dir}/sdl_metal_buffer_alloc_slice.inc)
+    set(slash_sdl_metal_objc_slice ${slash_sdl_metal_slice_dir}/sdl_metal_buffer_alloc_objc_slice.inc)
+    add_custom_command(
+        OUTPUT ${slash_sdl_metal_slice} ${slash_sdl_metal_objc_slice}
+        COMMAND ${CMAKE_COMMAND}
+            -DSDL3_SOURCE_DIR=${SDL3_SOURCE_DIR}
+            -DOUT_DIR=${slash_sdl_metal_slice_dir}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/extract_sdl_metal_buffer_alloc_test.cmake
+        DEPENDS
+            ${CMAKE_CURRENT_SOURCE_DIR}/extract_sdl_metal_buffer_alloc_test.cmake
+            ${SDL3_SOURCE_DIR}/src/gpu/metal/SDL_gpu_metal.m
+        VERBATIM)
+    add_executable(slash_sdl_metal_buffer_alloc_test
+        test_sdl_metal_buffer_alloc.c
+        ${slash_sdl_metal_slice})
+    target_include_directories(slash_sdl_metal_buffer_alloc_test PRIVATE
+        ${slash_sdl_metal_slice_dir})
+    set_target_properties(slash_sdl_metal_buffer_alloc_test PROPERTIES C_STANDARD 11)
+    if(NOT MSVC)
+        target_compile_options(slash_sdl_metal_buffer_alloc_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME sdl_metal_buffer_alloc COMMAND slash_sdl_metal_buffer_alloc_test)
+
+    if(APPLE)
+        add_executable(slash_sdl_metal_buffer_alloc_objc_test
+            test_sdl_metal_buffer_alloc_objc.m
+            ${slash_sdl_metal_objc_slice})
+        target_include_directories(slash_sdl_metal_buffer_alloc_objc_test PRIVATE
+            ${slash_sdl_metal_slice_dir})
+        set_source_files_properties(test_sdl_metal_buffer_alloc_objc.m PROPERTIES
+            COMPILE_OPTIONS "-fobjc-arc;-Wall;-Wextra")
+        target_link_libraries(slash_sdl_metal_buffer_alloc_objc_test PRIVATE
+            "-framework Foundation")
+        add_test(NAME sdl_metal_buffer_alloc_objc COMMAND slash_sdl_metal_buffer_alloc_objc_test)
+    endif()
+endif()
 
 add_executable(fake-butler fake_butler.cpp)
 slash_target_warnings(fake-butler)
@@ -479,12 +559,18 @@ foreach(shader IN ITEMS sprite material mesh mesh_blend_id mesh_clustered mesh_n
         fsr3_shading_change fsr3_reactivity fsr3_lock fsr3_instability fsr3_accumulate
         frame_generation frame_generation_draw sdfgi sdfgi_voxelize sdfgi_gather skin cluster_cull hzb mesh_cull
         mesh_instanced mesh_gl_instanced mesh_plain_gl_instanced mesh_motion_instanced compositor_copy
-        vis_write vis_resolve vis_resolve_motion vis_material vis_mesh_blend)
+        vis_write vis_resolve vis_resolve_motion vis_material vis_mesh_blend
+        vis_split vis_merge small_clear)
     add_test(NAME shaders_up_to_date_${shader}
         COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}/engine/render/shaders/${shader}.hlsl
             -DOUTPUT=${PROJECT_SOURCE_DIR}/engine/render/src/${shader}_shaders.hpp -DCHECK=ON
             -P ${PROJECT_SOURCE_DIR}/cmake/compile_shaders.cmake)
 endforeach()
+add_test(NAME shaders_up_to_date_small_raster
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}/engine/render/shaders/small_raster.hlsl
+        -DOUTPUT=${PROJECT_SOURCE_DIR}/engine/render/src/small_raster_hlsl.hpp
+        -DDXIL=${PROJECT_SOURCE_DIR}/engine/render/src/small_raster_dxil.hpp
+        -DCHECK=ON -P ${PROJECT_SOURCE_DIR}/cmake/compile_small_raster.cmake)
 foreach(shader IN ITEMS ray_shadows ray_light lightmap_light)
     add_test(NAME shaders_up_to_date_${shader}
         COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}/engine/render/shaders/${shader}.comp

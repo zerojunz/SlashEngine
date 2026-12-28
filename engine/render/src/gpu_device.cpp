@@ -80,6 +80,11 @@
 #include "skin_shaders.hpp"
 #include "sky_shaders.hpp"
 #include "sky_shading.hpp"
+#include "small_clear_shaders.hpp"
+#include "small_raster_dxil.hpp"
+#include "small_raster_hlsl.hpp"
+#include "small_triangle_support.hpp"
+#include "small_triangles.hpp"
 #include "sprite_shaders.hpp"
 #include "ssao.hpp"
 #include "ssao_shaders.hpp"
@@ -94,9 +99,11 @@
 #include "texture_graph_shaders.hpp"
 #include "uniforms.hpp"
 #include "vis_material_shaders.hpp"
+#include "vis_merge_shaders.hpp"
 #include "vis_mesh_blend_shaders.hpp"
 #include "vis_resolve_motion_shaders.hpp"
 #include "vis_resolve_shaders.hpp"
+#include "vis_split_shaders.hpp"
 #include "vis_write_shaders.hpp"
 #include "visibility.hpp"
 #include "volumetric_fog.hpp"
@@ -2725,6 +2732,7 @@ public:
             desc.vertices.empty() ? std::span<const Vertex3D>(&dummy_vertex, 1) : desc.vertices;
         auto vb = make_graph_buffer(std::as_bytes(upload_vertices),
                                     SDL_GPU_BUFFERUSAGE_VERTEX |
+                                        SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
                                         SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
                                     "a cluster mesh's vertices");
         if (!vb) {
@@ -2821,6 +2829,7 @@ public:
         };
         auto vb = make_graph_buffer(std::as_bytes(upload_vertices),
                                     SDL_GPU_BUFFERUSAGE_VERTEX |
+                                        SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
                                         SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
                                     "a cluster mesh's vertices");
         if (!vb) {
@@ -4234,6 +4243,14 @@ public:
             return flushed;
         }
         SDL_GPUCommandBuffer* commands = std::exchange(frame_commands_, nullptr);
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (small_triangle_probe != nullptr) {
+            small_triangle_probe->flag_words = 0;
+            small_triangle_probe->keys.clear();
+            small_triangle_probe->flags.clear();
+            small_triangle_probe->arguments.clear();
+        }
+#endif
         Result<void> uploaded = upload_frame(commands);
         if (!uploaded) {
             particle_jobs_.clear();
@@ -4547,6 +4564,26 @@ public:
         if (!submitted) {
             return sdl_error("sending the frame to the GPU failed");
         }
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (small_triangle_probe != nullptr && small_triangle_probe->flag_words != 0) {
+            auto& probe = *small_triangle_probe;
+            probe.flags.resize(probe.flag_words);
+            if (auto result =
+                    download(small_.args, std::as_writable_bytes(std::span(probe.arguments)),
+                             "small triangle draw commands");
+                !result) {
+                return result;
+            }
+            probe.keys.resize(std::size_t{scene_width_} * scene_height_);
+            if (auto result = download(small_.flags, std::as_writable_bytes(std::span(probe.flags)),
+                                       "small triangle flags");
+                !result) {
+                return result;
+            }
+            return download(small_.keys, std::as_writable_bytes(std::span(probe.keys)),
+                            "small triangle winners");
+        }
+#endif
         return {};
     }
 
@@ -5098,6 +5135,7 @@ private:
         bool hzb_eligible = false;
         bool hzb_pass2_ran = false;
         std::uint32_t vis_job_id = 0;
+        std::uint32_t cpu_visible_indices = 0;
     };
 
     void release_cluster_mesh(GpuClusterMesh& mesh) {
@@ -5705,11 +5743,11 @@ private:
         return slot;
     }
 
-    Result<SDL_GPUComputePipeline*> create_compute_pipeline(SDL_GPUComputePipelineCreateInfo info,
-                                                            std::span<const unsigned char> spirv,
-                                                            std::span<const char* const> pieces,
-                                                            std::string_view hlsl,
-                                                            std::string_view what) {
+    Result<SDL_GPUComputePipeline*>
+    create_compute_pipeline(SDL_GPUComputePipelineCreateInfo info,
+                            std::span<const unsigned char> spirv,
+                            std::span<const char* const> pieces, std::string_view hlsl,
+                            std::string_view what, std::span<const unsigned char> dxil = {}) {
         const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device_);
         std::vector<std::uint8_t> compiled;
         std::string msl;
@@ -5722,6 +5760,10 @@ private:
             info.format = SDL_GPU_SHADERFORMAT_MSL;
             info.code = reinterpret_cast<const std::uint8_t*>(msl.data());
             info.code_size = msl.size();
+        } else if (!dxil.empty() && (formats & SDL_GPU_SHADERFORMAT_DXIL) != 0) {
+            info.format = SDL_GPU_SHADERFORMAT_DXIL;
+            info.code = dxil.data();
+            info.code_size = dxil.size();
         } else if ((formats & SDL_GPU_SHADERFORMAT_DXBC) != 0) {
             const char* entry = info.entrypoint != nullptr ? info.entrypoint : "cs_main";
             auto bytecode = compile_hlsl(hlsl, entry, "cs_5_1");
@@ -7130,8 +7172,9 @@ private:
             SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
         constexpr SDL_GPUBufferUsageFlags kArgsUsage = SDL_GPU_BUFFERUSAGE_INDIRECT;
         constexpr SDL_GPUBufferUsageFlags kStageUsage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
-        constexpr SDL_GPUBufferUsageFlags kIndexUsage =
-            SDL_GPU_BUFFERUSAGE_INDEX | SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
+        constexpr SDL_GPUBufferUsageFlags kIndexUsage = SDL_GPU_BUFFERUSAGE_INDEX |
+                                                        SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ |
+                                                        SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
         const auto scratch_bytes =
             static_cast<std::uint32_t>(cluster_scratch_words_ * sizeof(std::uint32_t));
         const auto index_bytes = static_cast<std::uint32_t>(
@@ -7180,6 +7223,7 @@ private:
                     detail::cull_clusters(job.fallback->groups, job.fallback->clusters,
                                           job.fallback->source_indices, local_u);
                 job.cpu_feedback = result.group_feedback;
+                job.cpu_visible_indices = result.vis_args[0];
                 stats_.clusters_drawn += result.clusters_drawn;
                 stats_.clusters_culled += result.clusters_culled;
                 stats_.triangles += result.vis_args[0] / 3U;
@@ -8199,11 +8243,6 @@ private:
             draw_volumetric_fog(commands, scene, *lights, *plan, *fog);
         }
         enum class Draws : std::uint8_t { Prepass, All, Opaque, Blended, Subsurface, MeshBlend };
-        struct VisDrawEntry {
-            std::size_t draw_index = 0;
-            std::size_t job_index = 0;
-            std::uint32_t job_id = 0;
-        };
         std::vector<VisDrawEntry> vis_draws;
         const bool effect_normals = plan != nullptr && effects_need_normals(scene);
         const bool has_prepass = ssao || ssr || motion || traced || sdfgi || effect_normals;
@@ -8226,7 +8265,7 @@ private:
             if (!vis_draws.empty()) {
                 Result<void> ready = ensure_vis_buffer(scene_width_, scene_height_);
                 if (ready) {
-                    ready = ensure_vis_write_pipelines();
+                    ready = ensure_vis_write_pipelines(vis_writer_, false);
                 }
                 if (ready && has_prepass) {
                     auto rp = vis_resolve_pipeline_for(motion);
@@ -8270,6 +8309,7 @@ private:
                 }
             }
         }
+        const SmallTriangleRankLayout small_layout = prepare_small_triangles(vis_draws);
         const auto bind_vis_textures = [&](SDL_GPURenderPass* pass, const MeshBatch& batch) {
             auto bound = samplers;
             std::copy(batch.samplers.begin(), batch.samplers.end(), bound.begin());
@@ -8281,6 +8321,10 @@ private:
             if (vis_draws.empty()) {
                 return;
             }
+            if (small_layout.valid) {
+                rasterize_small_triangles(commands, camera.view_projection, vis_draws);
+            }
+            const auto& writer = small_layout.valid ? small_.writer : vis_writer_;
             SDL_GPUColorTargetInfo vis_target{};
             vis_target.texture = vis_buffer_;
             vis_target.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
@@ -8303,7 +8347,7 @@ private:
                 const MeshDraw& draw = mesh_draws_[entry.draw_index];
                 const ClusterCullJob& job = cluster_jobs_[entry.job_index];
                 SDL_GPUGraphicsPipeline* pipeline =
-                    vis_write_pipelines_.at(static_cast<std::size_t>(draw.material.cull));
+                    writer.pipelines.at(static_cast<std::size_t>(draw.material.cull));
                 if (pipeline != bound) {
                     SDL_BindGPUGraphicsPipeline(vis_pass, pipeline);
                     bound = pipeline;
@@ -8311,19 +8355,35 @@ private:
                 const MeshInstanceUniforms instance =
                     mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
                 const std::uint32_t first_vertex_offset =
-                    backend_ == Backend::D3D12 ? job.vis_index_base : 0U;
+                    (small_layout.valid || backend_ == Backend::D3D12) ? job.vis_index_base : 0U;
                 const detail::VisWriteUniforms write_u = detail::make_vis_write_uniforms(
                     entry.job_id, job.vis_index_base, first_vertex_offset);
                 SDL_PushGPUVertexUniformData(commands, 1, &instance,
                                              static_cast<std::uint32_t>(sizeof(instance)));
-                SDL_PushGPUVertexUniformData(commands, 2, &write_u,
-                                             static_cast<std::uint32_t>(sizeof(write_u)));
-                const std::array<SDL_GPUBuffer*, 2> storage{job.vertices_buf,
-                                                            cluster_indices_.buffer};
+                if (small_layout.valid) {
+                    const std::array<std::array<std::uint32_t, 4>, 2> split{
+                        write_u.params, {entry.flag_offset, entry.rank_base, scene_width_, 0U}};
+                    SDL_PushGPUVertexUniformData(commands, 2, split.data(), sizeof(split));
+                    SDL_BindGPUFragmentStorageBuffers(vis_pass, 0, &small_.keys, 1);
+                } else {
+                    SDL_PushGPUVertexUniformData(commands, 2, &write_u, sizeof(write_u));
+                }
+                const std::array storage{job.vertices_buf, cluster_indices_.buffer, small_.flags};
                 SDL_BindGPUVertexStorageBuffers(vis_pass, 0, storage.data(),
-                                                static_cast<std::uint32_t>(storage.size()));
-                SDL_DrawGPUPrimitivesIndirect(vis_pass, cluster_args_.buffer,
-                                              job.vis_args_byte_offset, 1);
+                                                small_layout.valid ? 3U : 2U);
+                if (small_layout.valid) {
+                    SDL_DrawGPUPrimitivesIndirect(
+                        vis_pass, small_.args,
+                        static_cast<std::uint32_t>((entry.job_id - 1U) *
+                                                   sizeof(SDL_GPUIndirectDrawCommand)),
+                        1);
+                } else {
+                    SDL_DrawGPUPrimitivesIndirect(vis_pass, cluster_args_.buffer,
+                                                  job.vis_args_byte_offset, 1);
+                }
+            }
+            if (small_layout.valid) {
+                merge_small_triangles(commands, vis_pass, small_layout);
             }
             SDL_EndGPURenderPass(vis_pass);
         };
@@ -9349,6 +9409,317 @@ private:
         return {};
     }
 
+    struct VisibilityWriter {
+        std::array<SDL_GPUShader*, 2> shaders{};
+        std::array<SDL_GPUGraphicsPipeline*, 3> pipelines{};
+        SDL_GPUTextureFormat depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+    };
+
+    static_assert(sizeof(SDL_GPUIndirectDrawCommand) == 4U * sizeof(std::uint32_t));
+
+    struct SmallTrianglePass {
+        VisibilityWriter writer;
+        SDL_GPUComputePipeline* clear = nullptr;
+        SDL_GPUComputePipeline* raster = nullptr;
+        SDL_GPUGraphicsPipeline* merge = nullptr;
+        SDL_GPUBuffer* keys = nullptr;
+        SDL_GPUBuffer* args = nullptr;
+        std::uint32_t arg_bytes = 0;
+        SDL_GPUBuffer* flags = nullptr;
+        std::uint32_t key_bytes = 0;
+        std::uint32_t flag_bytes = 0;
+        bool unavailable = false;
+    };
+
+    struct VisDrawEntry {
+        std::size_t draw_index = 0;
+        std::size_t job_index = 0;
+        std::uint32_t job_id = 0;
+        std::uint32_t flag_offset = 0;
+        std::uint32_t rank_base = 0;
+    };
+
+    void release_writer(VisibilityWriter& writer) {
+        for (SDL_GPUGraphicsPipeline* pipeline : writer.pipelines) {
+            if (pipeline != nullptr) {
+                SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+            }
+        }
+        for (SDL_GPUShader* shader : writer.shaders) {
+            if (shader != nullptr) {
+                SDL_ReleaseGPUShader(device_, shader);
+            }
+        }
+        writer = {};
+    }
+
+    void release_small_triangle_buffers() {
+        for (SDL_GPUBuffer* buffer : {small_.keys, small_.flags, small_.args}) {
+            if (buffer != nullptr) {
+                SDL_ReleaseGPUBuffer(device_, buffer);
+            }
+        }
+        small_.keys = nullptr;
+        small_.flags = nullptr;
+        small_.args = nullptr;
+        small_.arg_bytes = 0;
+        small_.key_bytes = 0;
+        small_.flag_bytes = 0;
+    }
+
+    void release_small_triangles() {
+        release_small_triangle_buffers();
+        release_writer(small_.writer);
+        for (SDL_GPUComputePipeline* pipeline : {small_.clear, small_.raster}) {
+            if (pipeline != nullptr) {
+                SDL_ReleaseGPUComputePipeline(device_, pipeline);
+            }
+        }
+        if (small_.merge != nullptr) {
+            SDL_ReleaseGPUGraphicsPipeline(device_, small_.merge);
+        }
+        small_ = {};
+    }
+
+    Result<void> make_small_pipeline() {
+        SDL_GPUComputePipelineCreateInfo info{};
+        info.entrypoint = "cs_main";
+        info.num_uniform_buffers = 1;
+        info.num_readwrite_storage_buffers = 2;
+        info.threadcount_x = 64;
+        info.threadcount_y = 1;
+        info.threadcount_z = 1;
+        auto clear = create_compute_pipeline(info, shaders::kSmallClearComputeSpirv,
+                                             shaders::kSmallClearComputeMsl,
+                                             shaders::kSmallClearHlsl, "small triangle clear");
+        if (!clear) {
+            return clear.error();
+        }
+        small_.clear = clear.value();
+        info.entrypoint = backend_ == Backend::Metal ? "cs_main" : "main";
+        info.num_readonly_storage_buffers = 3;
+        info.num_readwrite_storage_buffers = 3;
+        info.threadcount_x = 64;
+        info.threadcount_y = 1;
+        const std::array msl{"#define SLASH_MSL 1\n", shaders::kSmallRasterHlsl};
+        auto raster =
+            create_compute_pipeline(info, shaders::kSmallRasterSpirv, msl, {},
+                                    "small triangle raster", shaders::kSmallRasterDxil[0]);
+        if (!raster) {
+            return raster.error();
+        }
+        small_.raster = raster.value();
+        if (auto made = ensure_vis_write_pipelines(small_.writer, true); !made) {
+            return made;
+        }
+        const ShaderCode code{.vertex_spirv = shaders::kVisMergeVertexSpirv,
+                              .fragment_spirv = shaders::kVisMergeFragmentSpirv,
+                              .vertex_msl = shaders::kVisMergeVertexMsl,
+                              .fragment_msl = shaders::kVisMergeFragmentMsl,
+                              .hlsl = shaders::kVisMergeHlsl};
+        auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
+        if (!vertex) {
+            return vertex.error();
+        }
+        auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 0, 1, 2);
+        if (!fragment) {
+            SDL_ReleaseGPUShader(device_, vertex.value());
+            return fragment.error();
+        }
+        small_.merge =
+            make_vis_depth_pipeline(vertex.value(), fragment.value(), CullMode::Disabled);
+        SDL_ReleaseGPUShader(device_, vertex.value());
+        SDL_ReleaseGPUShader(device_, fragment.value());
+        if (small_.merge == nullptr) {
+            return sdl_error("creating the small triangle merge pipeline failed");
+        }
+        return {};
+    }
+
+    bool reserve_small_buffer(SDL_GPUBuffer*& slot, std::uint32_t& capacity, std::uint32_t bytes,
+                              bool indirect = false) {
+        if (capacity >= bytes) {
+            return true;
+        }
+        SDL_GPUBufferCreateInfo info{};
+        info.usage =
+            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE |
+            (indirect ? SDL_GPU_BUFFERUSAGE_INDIRECT : SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
+        info.size = bytes;
+        SDL_GPUBuffer* buffer = SDL_CreateGPUBuffer(device_, &info);
+        if (buffer == nullptr) {
+            return false;
+        }
+        if (slot != nullptr) {
+            SDL_ReleaseGPUBuffer(device_, slot);
+        }
+        slot = buffer;
+        capacity = bytes;
+        return true;
+    }
+
+    SmallTriangleRankLayout prepare_small_triangles(std::span<VisDrawEntry> entries) {
+        if (entries.empty() || small_.unavailable ||
+            depth_format_ != SDL_GPU_TEXTUREFORMAT_D32_FLOAT || scene_width_ == 0 ||
+            scene_height_ == 0 || scene_width_ > kSmallTriangleMaxViewportExtent ||
+            scene_height_ > kSmallTriangleMaxViewportExtent ||
+            entries.size() > kMaxStorageBytes / sizeof(SDL_GPUIndirectDrawCommand)) {
+            return {};
+        }
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (small_triangles_disabled_for_test()) {
+            return {};
+        }
+#endif
+        const std::uint64_t bytes =
+            std::uint64_t{scene_width_} * scene_height_ * sizeof(std::uint64_t);
+        if (bytes > kMaxStorageBytes) {
+            return {};
+        }
+        const auto count = static_cast<std::uint32_t>(entries.size());
+        std::uint32_t flags = count;
+        std::uint32_t largest = 0;
+        std::uint32_t expected_id = 1;
+        for (VisDrawEntry& entry : entries) {
+            const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            const auto triangles = job.out_index_capacity / 3U;
+            if (entry.job_id != expected_id || triangles == 0U ||
+                triangles > kMaxStorageBytes / 4U - flags ||
+                job.vis_index_base > cluster_out_indices_ ||
+                job.out_index_capacity > cluster_out_indices_ - job.vis_index_base ||
+                job.vertices_buf == nullptr || job.groups_buf == nullptr) {
+                return {};
+            }
+            entry.flag_offset = flags;
+            flags += triangles;
+            largest = std::max(largest, triangles);
+            ++expected_id;
+        }
+        const bool dense = flags - count >= scene_width_ * scene_height_;
+#ifdef SLASH_RENDER_TEST_HOOKS
+        const bool force = small_triangle_probe != nullptr && small_triangle_probe->force_sparse;
+#else
+        constexpr bool force = false;
+#endif
+        if (!dense && !force) {
+            return {};
+        }
+        const auto layout = make_small_triangle_rank_layout(count, largest);
+        if (!layout.valid) {
+            return {};
+        }
+        for (VisDrawEntry& entry : entries) {
+            const auto base = pack_small_triangle_rank(layout, entry.job_id, 0U);
+            if (!base.has_value()) {
+                return {};
+            }
+            entry.rank_base = *base;
+        }
+        if (small_.merge == nullptr) {
+            if (!supports_small_triangle_atomics(device_, backend_)) {
+                small_.unavailable = true;
+                return {};
+            }
+            if (auto made = make_small_pipeline(); !made) {
+                release_small_triangles();
+                small_.unavailable = true;
+                log::warn("small triangle setup failed", {{"error", made.error().message}});
+                return {};
+            }
+        }
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (small_triangle_probe != nullptr) {
+            small_triangle_probe->available = true;
+            if (std::exchange(small_triangle_probe->reject_buffers, false)) {
+                return {};
+            }
+        }
+#endif
+        if (!reserve_small_buffer(small_.keys, small_.key_bytes,
+                                  static_cast<std::uint32_t>(bytes)) ||
+            !reserve_small_buffer(small_.flags, small_.flag_bytes, flags * 4U) ||
+            !reserve_small_buffer(
+                small_.args, small_.arg_bytes,
+                static_cast<std::uint32_t>(count * sizeof(SDL_GPUIndirectDrawCommand)), true)) {
+            release_small_triangle_buffers();
+            return {};
+        }
+        stats_.small_triangle_draws += entries.size();
+        return layout;
+    }
+
+    void rasterize_small_triangles(SDL_GPUCommandBuffer* commands, const Mat4& view_projection,
+                                   std::span<const VisDrawEntry> entries) {
+        const std::array<SDL_GPUStorageBufferReadWriteBinding, 2> clear_targets{
+            {{.buffer = small_.keys, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0},
+             {.buffer = small_.args, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0}}};
+        SDL_GPUComputePass* clear =
+            SDL_BeginGPUComputePass(commands, nullptr, 0, clear_targets.data(), 2);
+        SDL_BindGPUComputePipeline(clear, small_.clear);
+        const auto count = static_cast<std::uint32_t>(entries.size());
+        const auto size = std::max(scene_width_ * scene_height_, count);
+        const auto cols = std::min(65535U, (size + 63U) / 64U);
+        const auto stride = 64U * cols;
+        const std::array view{scene_width_, scene_height_, count, stride};
+        SDL_PushGPUComputeUniformData(commands, 0, view.data(), sizeof(view));
+        SDL_DispatchGPUCompute(clear, cols, (size + stride - 1U) / stride, 1U);
+        SDL_EndGPUComputePass(clear);
+        const std::array<SDL_GPUStorageBufferReadWriteBinding, 3> outputs{
+            {{.buffer = small_.keys, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0},
+             {.buffer = small_.flags, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0},
+             {.buffer = small_.args, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0}}};
+        SDL_GPUComputePass* compute = SDL_BeginGPUComputePass(
+            commands, nullptr, 0, outputs.data(), static_cast<std::uint32_t>(outputs.size()));
+        SDL_BindGPUComputePipeline(compute, small_.raster);
+        for (const VisDrawEntry& entry : entries) {
+            const ClusterCullJob& job = cluster_jobs_[entry.job_index];
+            const MeshDraw& draw = mesh_draws_[entry.draw_index];
+            const auto triangles = job.out_index_capacity / 3U;
+            const auto groups = std::min((triangles + 63U) / 64U, 65535U);
+            const auto row = groups * 64U;
+            const bool gpu_counts = cluster_cull_pipeline_ != nullptr;
+            const std::array inputs{job.vertices_buf, cluster_indices_.buffer,
+                                    gpu_counts ? cluster_scratch_.buffer : job.groups_buf};
+            SDL_BindGPUComputeStorageBuffers(compute, 0, inputs.data(),
+                                             static_cast<std::uint32_t>(inputs.size()));
+            const SmallTriangleUniforms uniforms{
+                .view_projection = view_projection,
+                .model = draw.transform,
+                .dims = {scene_width_, scene_height_, triangles,
+                         small_triangle_cull_code(draw.material.cull)},
+                .job = {entry.rank_base, entry.job_id, job.vis_index_base,
+                        job.vis_args_byte_offset / 4U},
+                .limits = {entry.flag_offset, mesh_batches_[entry.draw_index].vertex_count,
+                           gpu_counts ? std::numeric_limits<std::uint32_t>::max()
+                                      : job.cpu_visible_indices,
+                           row}};
+            SDL_PushGPUComputeUniformData(commands, 0, &uniforms, sizeof(uniforms));
+            SDL_DispatchGPUCompute(compute, groups, (triangles + row - 1U) / row, 1U);
+        }
+        SDL_EndGPUComputePass(compute);
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (small_triangle_probe != nullptr) {
+            ++small_triangle_probe->dispatches;
+            small_triangle_probe->arguments.resize(entries.size() * 4U);
+            const auto& last = entries.back();
+            small_triangle_probe->flag_words =
+                last.flag_offset + cluster_jobs_[last.job_index].out_index_capacity / 3U;
+        }
+#endif
+    }
+
+    void merge_small_triangles(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass,
+                               const SmallTriangleRankLayout& layout) {
+        SDL_BindGPUGraphicsPipeline(pass, small_.merge);
+        const std::array params{scene_width_, layout.job_count, layout.triangle_bits,
+                                layout.triangle_mask};
+        SDL_PushGPUFragmentUniformData(commands, 0, params.data(), sizeof(params));
+        const std::array storage{small_.keys, small_.flags};
+        SDL_BindGPUFragmentStorageBuffers(pass, 0, storage.data(),
+                                          static_cast<std::uint32_t>(storage.size()));
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    }
+
     void release_vis_buffer() {
         if (vis_buffer_ != nullptr) {
             pending_release_.push_back(std::exchange(vis_buffer_, nullptr));
@@ -9359,17 +9730,8 @@ private:
 
     void release_vis_resources() {
         release_vis_buffer();
-        for (SDL_GPUGraphicsPipeline*& pipeline : vis_write_pipelines_) {
-            if (pipeline != nullptr) {
-                SDL_ReleaseGPUGraphicsPipeline(device_, std::exchange(pipeline, nullptr));
-            }
-        }
-        vis_write_depth_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
-        for (SDL_GPUShader*& shader : vis_write_shaders_) {
-            if (shader != nullptr) {
-                SDL_ReleaseGPUShader(device_, std::exchange(shader, nullptr));
-            }
-        }
+        release_writer(vis_writer_);
+        release_small_triangles();
         for (const auto& [format, pipeline] : vis_material_pipelines_) {
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
@@ -9412,61 +9774,74 @@ private:
         return {};
     }
 
-    Result<void> ensure_vis_write_pipelines() {
-        if (vis_write_shaders_[0] == nullptr) {
-            const ShaderCode code{.vertex_spirv = shaders::kVisWriteVertexSpirv,
-                                  .fragment_spirv = shaders::kVisWriteFragmentSpirv,
-                                  .vertex_msl = shaders::kVisWriteVertexMsl,
-                                  .fragment_msl = shaders::kVisWriteFragmentMsl,
-                                  .hlsl = shaders::kVisWriteHlsl};
-            auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 3, 2);
+    SDL_GPUGraphicsPipeline* make_vis_depth_pipeline(SDL_GPUShader* vertex, SDL_GPUShader* fragment,
+                                                     CullMode cull) {
+        SDL_GPUColorTargetDescription color{};
+        color.format = kVisBufferFormat;
+        SDL_GPUGraphicsPipelineCreateInfo info{};
+        info.vertex_shader = vertex;
+        info.fragment_shader = fragment;
+        info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        info.rasterizer_state.cull_mode = gpu_cull(cull);
+        info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_CLOCKWISE;
+        info.depth_stencil_state.enable_depth_test = true;
+        info.depth_stencil_state.enable_depth_write = true;
+        info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
+        info.target_info.color_target_descriptions = &color;
+        info.target_info.num_color_targets = 1;
+        info.target_info.has_depth_stencil_target = true;
+        info.target_info.depth_stencil_format = depth_format_;
+        return SDL_CreateGPUGraphicsPipeline(device_, &info);
+    }
+
+    Result<void> ensure_vis_write_pipelines(VisibilityWriter& writer, bool split) {
+        if (writer.shaders[0] == nullptr) {
+            const ShaderCode code =
+                split ? ShaderCode{.vertex_spirv = shaders::kVisSplitVertexSpirv,
+                                   .fragment_spirv = shaders::kVisSplitFragmentSpirv,
+                                   .vertex_msl = shaders::kVisSplitVertexMsl,
+                                   .fragment_msl = shaders::kVisSplitFragmentMsl,
+                                   .hlsl = shaders::kVisSplitHlsl}
+                      : ShaderCode{.vertex_spirv = shaders::kVisWriteVertexSpirv,
+                                   .fragment_spirv = shaders::kVisWriteFragmentSpirv,
+                                   .vertex_msl = shaders::kVisWriteVertexMsl,
+                                   .fragment_msl = shaders::kVisWriteFragmentMsl,
+                                   .hlsl = shaders::kVisWriteHlsl};
+            auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 3, split ? 3U : 2U);
             if (!vertex) {
                 return vertex.error();
             }
-            auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 0, 0, 0);
+            auto fragment =
+                make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 0, 0, split ? 1U : 0U);
             if (!fragment) {
                 SDL_ReleaseGPUShader(device_, vertex.value());
                 return fragment.error();
             }
-            vis_write_shaders_ = {vertex.value(), fragment.value()};
+            writer.shaders = {vertex.value(), fragment.value()};
         }
-        if (vis_write_pipelines_[0] != nullptr && vis_write_depth_format_ == depth_format_) {
+        if (writer.pipelines[0] != nullptr && writer.depth_format == depth_format_) {
             return {};
         }
-        for (SDL_GPUGraphicsPipeline*& pipeline : vis_write_pipelines_) {
+        for (SDL_GPUGraphicsPipeline*& pipeline : writer.pipelines) {
             if (pipeline != nullptr) {
                 SDL_ReleaseGPUGraphicsPipeline(device_, std::exchange(pipeline, nullptr));
             }
         }
-        SDL_GPUColorTargetDescription color{};
-        color.format = kVisBufferFormat;
         for (const CullMode cull : {CullMode::Back, CullMode::Front, CullMode::Disabled}) {
-            SDL_GPUGraphicsPipelineCreateInfo info{};
-            info.vertex_shader = vis_write_shaders_[0];
-            info.fragment_shader = vis_write_shaders_[1];
-            info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-            info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-            info.rasterizer_state.cull_mode = gpu_cull(cull);
-            info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_CLOCKWISE;
-            info.depth_stencil_state.enable_depth_test = true;
-            info.depth_stencil_state.enable_depth_write = true;
-            info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
-            info.target_info.color_target_descriptions = &color;
-            info.target_info.num_color_targets = 1;
-            info.target_info.has_depth_stencil_target = true;
-            info.target_info.depth_stencil_format = depth_format_;
-            SDL_GPUGraphicsPipeline* pipeline = SDL_CreateGPUGraphicsPipeline(device_, &info);
+            SDL_GPUGraphicsPipeline* pipeline =
+                make_vis_depth_pipeline(writer.shaders[0], writer.shaders[1], cull);
             if (pipeline == nullptr) {
-                for (SDL_GPUGraphicsPipeline*& made : vis_write_pipelines_) {
+                for (SDL_GPUGraphicsPipeline*& made : writer.pipelines) {
                     if (made != nullptr) {
                         SDL_ReleaseGPUGraphicsPipeline(device_, std::exchange(made, nullptr));
                     }
                 }
                 return sdl_error("creating the visibility write pipeline failed");
             }
-            vis_write_pipelines_.at(static_cast<std::size_t>(cull)) = pipeline;
+            writer.pipelines.at(static_cast<std::size_t>(cull)) = pipeline;
         }
-        vis_write_depth_format_ = depth_format_;
+        writer.depth_format = depth_format_;
         return {};
     }
 
@@ -15364,9 +15739,8 @@ private:
     SDL_GPUTexture* vis_buffer_ = nullptr;
     std::uint32_t vis_buffer_width_ = 0;
     std::uint32_t vis_buffer_height_ = 0;
-    SDL_GPUTextureFormat vis_write_depth_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
-    std::array<SDL_GPUShader*, 2> vis_write_shaders_{};
-    std::array<SDL_GPUGraphicsPipeline*, 3> vis_write_pipelines_{};
+    VisibilityWriter vis_writer_;
+    SmallTrianglePass small_;
     SDL_GPUShader* vis_fullscreen_vertex_ = nullptr;
     SDL_GPUShader* vis_resolve_fragment_ = nullptr;
     SDL_GPUShader* vis_resolve_motion_fragment_ = nullptr;
