@@ -5,7 +5,6 @@
 #include <vulkan/vulkan_core.h>
 
 #if defined(_WIN32)
-#include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_loadso.h>
 
 #include <array>
@@ -91,16 +90,6 @@ void enable_d3d12_breadcrumbs() {
         settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
         settings->Release();
     }
-#ifdef __ID3D12Debug1_INTERFACE_DEFINED__
-    if (SDL_GetHintBoolean("SLASH_D3D12_GBV", false)) {
-        ID3D12Debug1* debug1 = nullptr;
-        if (SUCCEEDED(get_debug(IID_PPV_ARGS(&debug1)))) {
-            debug1->EnableDebugLayer();
-            debug1->SetEnableGPUBasedValidation(TRUE);
-            debug1->Release();
-        }
-    }
-#endif
 #endif
 }
 #endif

@@ -2924,8 +2924,9 @@ void vertex() {
     VERTEX.x += 3.8;
 }
 void fragment() {
-    ALBEDO = float3(0.0, 1.0, 0.0);
-    EMISSION = float3(0.0, 1.0, 0.0);
+    ALBEDO = float3(0.0, 1.0, 0.0) * COLOR.rgb;
+    ROUGHNESS = 0.6;
+    EMISSION = float3(0.0, 1.0, 0.0) * COLOR.rgb;
 }
 )";
     auto compiled = slash::shader_compiler::compile(source);
@@ -2940,28 +2941,6 @@ void fragment() {
         auto back = device->create_mesh(back_src.vertices, back_src.indices);
         REQUIRE(wall.ok());
         REQUIRE(back.ok());
-
-#ifndef __EMSCRIPTEN__
-        {
-            INFO("before_hzb_solo_custom");
-            auto pre_shader = device->create_shader(compiled.value());
-            REQUIRE(pre_shader.ok());
-            render::Material3D pre_mat;
-            pre_mat.shader = pre_shader.value();
-            pre_mat.cull = render::CullMode::Disabled;
-            const render::TextureId t64 = make_target(*device, 64U, 64U);
-            REQUIRE(
-                device->begin_frame({.target = t64, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
-            REQUIRE(device
-                        ->draw_mesh(back.value(), back_hidden, pre_mat, 1U,
-                                    render::ShadowCasting::Off, back_hidden)
-                        .ok());
-            REQUIRE(device->end_frame().ok());
-            (void)read_target(*device, t64);
-            device->destroy_texture(t64);
-            device->destroy_shader(pre_shader.value());
-        }
-#endif
 
         const render::TextureId target = make_target(*device, kW, kH);
         REQUIRE(
@@ -2988,10 +2967,6 @@ void fragment() {
         REQUIRE(device->end_frame().ok());
         if (is_sw) {
             CHECK(device->stats().meshes_culled - before == 0U);
-        }
-        {
-            INFO("after frame 2 bypass");
-            (void)read_target(*device, target);
         }
 
 #ifndef __EMSCRIPTEN__
