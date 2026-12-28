@@ -2980,6 +2980,32 @@ void fragment() {
         custom_mat.shader = shader.value();
         custom_mat.cull = render::CullMode::Disabled;
         {
+            INFO("displaced frame shaded_builtin");
+            render::Material3D shaded_wall = wall_mat;
+            shaded_wall.unshaded = false;
+            REQUIRE(device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene})
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(back.value(), back_hidden, shaded_wall, 1U,
+                                    render::ShadowCasting::Off, back_hidden)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            (void)read_target(*device, target);
+        }
+        {
+            INFO("displaced frame compat_custom");
+            render::Scene3D compat = scene;
+            compat.method = render::RenderMethod::Compatibility;
+            REQUIRE(device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = compat})
+                        .ok());
+            REQUIRE(device
+                        ->draw_mesh(back.value(), back_hidden, custom_mat, 1U,
+                                    render::ShadowCasting::Off, back_hidden)
+                        .ok());
+            REQUIRE(device->end_frame().ok());
+            (void)read_target(*device, target);
+        }
+        {
             INFO("displaced frame solo_custom");
             REQUIRE(device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene})
                         .ok());

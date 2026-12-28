@@ -137,7 +137,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/ci/tests/slash_tests.exe '--test-case=GpuDevice visibility buffer matches SoftwareDevice across Forward+ features,visibility shading reads later*' '--no-intro=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          build/ci/tests/slash_tests.exe "--test-case=every device draws spatial shaders' surfaces*" '--no-intro=true' '--duration=true'
+          build/ci/tests/slash_tests.exe "--test-case=every device draws spatial shaders' vertex()*" '--no-intro=true' '--duration=true'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:SLASH_GPU_DEBUG = "1"
           build/ci/tests/slash_tests.exe "--test-case=Ordinary HZB bypasses Alpha*" '--no-intro=true' '--duration=true' 2>&1 | Where-Object { $_ -notmatch 'Live Object|EXECUTION WARNING #820' }
