@@ -1,3 +1,6 @@
+#ifdef SLASH_RENDER_TEST_HOOKS
+#include "../engine/render/src/gpu_device.hpp"
+#endif
 #include "../engine/render/src/fsr2.hpp"
 #include "../engine/render/src/fsr3.hpp"
 #include "upscale_square.hpp"
@@ -9,10 +12,14 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace render = slash::render;
@@ -137,4 +144,465 @@ TEST_CASE("GPUs draw FSR 3 as the software device does") {
         CHECK(differing(drawn, expected, 3) <= drawn.pixels.size() / 50);
         CHECK(difference(drawn, expected) <= 24);
     }
+}
+
+namespace {
+
+std::size_t differing_pixels(const Image& a, const Image& b, int tol) {
+    REQUIRE(a.pixels.size() == b.pixels.size());
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < a.pixels.size(); i += 4U) {
+        for (std::size_t c = 0; c < 4U; ++c) {
+            if (std::abs(int{a.pixels[i + c]} - int{b.pixels[i + c]}) > tol) {
+                ++count;
+                break;
+            }
+        }
+    }
+    return count;
+}
+
+int green(const Image& image, std::uint32_t x, std::uint32_t y) {
+    return image.pixels.at(((std::size_t{y} * image.width + x) * 4U) + 1U);
+}
+
+render::Mat4 translation_mat(float x, float y, float z) {
+    return {1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, x, y, z, 1.0F};
+}
+
+render::Material3D unshaded_solid(std::array<float, 4> color) {
+    render::Material3D mat;
+    mat.albedo = color;
+    mat.unshaded = true;
+    mat.cull = render::CullMode::Disabled;
+    return mat;
+}
+
+struct DisocclusionStep {
+    float occluder_x = 0.0F;
+    std::optional<float> previous_x;
+    float scale = 0.5F;
+};
+
+struct FrameRun {
+    Image image;
+    render::Stats stats;
+    std::uint32_t created_textures = 0;
+};
+
+std::vector<FrameRun> run_disocclusion(render::RenderDevice& dev, render::MeshId quad,
+                                       render::TextureId target, std::uint32_t width,
+                                       std::uint32_t height, const render::Mat4& camera,
+                                       render::Color clear, std::array<float, 4> bg_color,
+                                       const std::vector<DisocclusionStep>& steps) {
+    const render::Material3D bg_mat = unshaded_solid(bg_color);
+    const render::Material3D occ_mat = unshaded_solid({0.12F, 0.12F, 0.16F, 1.0F});
+    const render::Mat4 bg_model = translation_mat(0.0F, 0.0F, -4.0F);
+    std::vector<FrameRun> out;
+    out.reserve(steps.size());
+#ifdef SLASH_RENDER_TEST_HOOKS
+    render::detail::GpuGraphProbe probe;
+#endif
+    for (const DisocclusionStep& step : steps) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+        const auto creations = probe.texture_creations;
+#endif
+        render::Scene3D scene;
+        scene.method = render::RenderMethod::ForwardPlus;
+        scene.camera = camera;
+        scene.projection = render::orthogonal(
+            1.5F, static_cast<float>(width) / static_cast<float>(height), 0.1F, 10.0F);
+        scene.fsr2 = render::Fsr2Scaling{.scale = step.scale, .sharpness = 0.2F, .fsr3 = true};
+        scene.lights.push_back(render::Light3D{.type = render::LightType::Directional,
+                                               .color = {1.0F, 1.0F, 1.0F},
+                                               .energy = 1.0F,
+                                               .direction = {0.0F, 0.0F, -1.0F}});
+        REQUIRE(dev.begin_frame({.target = target, .clear = clear, .scene = scene}).ok());
+        REQUIRE(
+            dev.draw_mesh(quad, bg_model, bg_mat, 1U, render::ShadowCasting::Off, bg_model).ok());
+        const render::Mat4 occ_model = translation_mat(step.occluder_x, 0.0F, -2.0F);
+        const std::optional<render::Mat4> occ_prev =
+            step.previous_x.has_value()
+                ? std::optional<render::Mat4>(translation_mat(*step.previous_x, 0.0F, -2.0F))
+                : std::nullopt;
+        REQUIRE(
+            dev.draw_mesh(quad, occ_model, occ_mat, 1U, render::ShadowCasting::Off, occ_prev).ok());
+        REQUIRE(dev.end_frame().ok());
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (dev.backend() != render::Backend::Software) {
+            if (!out.empty() && step.scale == steps[out.size() - 1U].scale) {
+                CHECK(probe.texture_creations == creations);
+            }
+        }
+#endif
+        const render::Stats st = dev.stats();
+        auto image = dev.read_texture(target);
+        REQUIRE(image.ok());
+        out.push_back({.image = std::move(image).value(), .stats = st});
+#ifdef SLASH_RENDER_TEST_HOOKS
+        out.back().created_textures = probe.texture_creations - creations;
+#endif
+    }
+    return out;
+}
+
+std::vector<render::Vertex3D> unit_quad(float half_w, float half_h) {
+    return {
+        {.position = {-half_w, -half_h, 0.0F},
+         .normal = {0.0F, 0.0F, 1.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {0.0F, 0.0F},
+         .rgba = {255, 255, 255, 255}},
+        {.position = {half_w, -half_h, 0.0F},
+         .normal = {0.0F, 0.0F, 1.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {1.0F, 0.0F},
+         .rgba = {255, 255, 255, 255}},
+        {.position = {half_w, half_h, 0.0F},
+         .normal = {0.0F, 0.0F, 1.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {1.0F, 1.0F},
+         .rgba = {255, 255, 255, 255}},
+        {.position = {-half_w, half_h, 0.0F},
+         .normal = {0.0F, 0.0F, 1.0F},
+         .tangent = {1.0F, 0.0F, 0.0F, 1.0F},
+         .uv = {0.0F, 1.0F},
+         .rgba = {255, 255, 255, 255}},
+    };
+}
+
+struct QuadCluster {
+    std::vector<render::Vertex3D> vertices;
+    std::vector<std::uint32_t> indices{0, 1, 2, 0, 2, 3};
+    std::vector<render::ClusterGroupDesc> groups;
+    std::vector<render::ClusterDesc> clusters;
+
+    QuadCluster(float half_w, float half_h) : vertices(unit_quad(half_w, half_h)) {
+        const float r = std::sqrt((half_w * half_w) + (half_h * half_h));
+        groups = {{.center = {0.0F, 0.0F, 0.0F},
+                   .radius = r,
+                   .error = std::numeric_limits<float>::max()}};
+        clusters = {{.first_index = 0,
+                     .index_count = 6,
+                     .center = {0.0F, 0.0F, 0.0F},
+                     .radius = r,
+                     .cone_apex = {0.0F, 0.0F, 0.0F},
+                     .cone_axis = {0.0F, 0.0F, -1.0F},
+                     .cone_cutoff = 1.0F,
+                     .refined = -1,
+                     .group = 0}};
+    }
+
+    [[nodiscard]] render::ClusterMeshDesc desc() const {
+        return {.vertices = vertices, .indices = indices, .groups = groups, .clusters = clusters};
+    }
+};
+
+FrameRun render_cluster_fsr3(render::RenderDevice& dev, render::TextureId target,
+                             std::uint32_t width, std::uint32_t height, render::MeshId wall,
+                             float wall_x, render::ClusterMeshId back_cluster,
+                             std::array<float, 4> back_color, render::Color clear,
+                             bool enable_culling) {
+    render::Scene3D scene;
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.projection = render::perspective(60.0F, 1.0F, 0.5F, 50.0F);
+    scene.camera = translation_mat(0.0F, 0.0F, 0.0F);
+    scene.fsr2 = kFsr3;
+    scene.ambient = {0.4F, 0.4F, 0.4F};
+    scene.ambient_energy = 1.0F;
+    scene.lights.push_back(render::Light3D{.type = render::LightType::Directional,
+                                           .color = {1.0F, 1.0F, 1.0F},
+                                           .energy = 1.0F,
+                                           .direction = {0.0F, 0.0F, -1.0F}});
+    const std::array<std::uint32_t, 2> render_sz = detail::fsr2_render_size(scene, width, height);
+    const render::ClusterDrawView view{.camera = {0.0F, 0.0F, 0.0F},
+                                       .projection = 1.0F,
+                                       .height = static_cast<float>(render_sz[1]),
+                                       .near = 0.5F,
+                                       .threshold = 1.0F,
+                                       .scale = 1.0F,
+                                       .plane_count = 0,
+                                       .cull_back_faces = false,
+                                       .enable_culling = enable_culling};
+    const render::Mat4 back_model = translation_mat(0.0F, 0.0F, -6.0F);
+    REQUIRE(dev.begin_frame({.target = target, .clear = clear, .scene = scene}).ok());
+    REQUIRE(dev.draw_mesh(wall, translation_mat(wall_x, 0.0F, -2.0F),
+                          unshaded_solid({0.2F, 0.2F, 0.2F, 1.0F}), 1U, render::ShadowCasting::Off)
+                .ok());
+    REQUIRE(dev.draw_cluster_mesh(back_cluster, back_model, unshaded_solid(back_color), view, 1U,
+                                  render::ShadowCasting::Off, back_model)
+                .ok());
+    REQUIRE(dev.end_frame().ok());
+    const render::Stats st = dev.stats();
+    auto img = dev.read_texture(target);
+    REQUIRE(img.ok());
+    return {.image = std::move(img).value(), .stats = st};
+}
+
+}
+
+TEST_CASE("FSR 3 runs inside the unified frame graph with aliasing, steady pool, resize, and "
+          "multi-target isolation") {
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr) {
+        return;
+    }
+    CAPTURE(render::backend_name(gpu->backend()));
+    const auto software = render::create_software_device();
+    const render::Mat4 identity = translation_mat(0.0F, 0.0F, 0.0F);
+    const render::Mat4 camera_b = translation_mat(0.25F, 0.0F, 0.0F);
+    const std::vector<std::uint32_t> indices{0, 1, 2, 0, 2, 3};
+    const auto gpu_quad = gpu->create_mesh(unit_quad(0.5F, 0.5F), indices);
+    const auto sw_quad = software->create_mesh(unit_quad(0.5F, 0.5F), indices);
+    REQUIRE(gpu_quad.ok());
+    REQUIRE(sw_quad.ok());
+
+    const render::Color clear_a{0.03F, 0.04F, 0.12F, 1.0F};
+    const std::array<float, 4> color_a{0.1F, 0.9F, 0.25F, 1.0F};
+    const render::Color clear_b{0.12F, 0.03F, 0.08F, 1.0F};
+    const std::array<float, 4> color_b{0.95F, 0.2F, 0.4F, 1.0F};
+    const std::vector<DisocclusionStep> steps_a{
+        {.occluder_x = 0.0F, .previous_x = std::nullopt, .scale = 0.5F},
+        {.occluder_x = 0.25F, .previous_x = 0.0F, .scale = 0.5F},
+        {.occluder_x = 1.6F, .previous_x = 0.25F, .scale = 0.5F},
+        {.occluder_x = 1.6F, .previous_x = 1.6F, .scale = 0.5F},
+    };
+    const std::vector<DisocclusionStep> steps_b{
+        {.occluder_x = 0.35F, .previous_x = std::nullopt, .scale = 0.5F},
+        {.occluder_x = -0.35F, .previous_x = 0.35F, .scale = 0.5F},
+        {.occluder_x = -1.6F, .previous_x = -0.35F, .scale = 0.5F},
+    };
+
+    const auto iso_t = gpu->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    const auto sw_t =
+        software->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    REQUIRE(iso_t.ok());
+    REQUIRE(sw_t.ok());
+
+    const auto iso_a = run_disocclusion(*gpu, gpu_quad.value(), iso_t.value(), 64, 64, identity,
+                                        clear_a, color_a, steps_a);
+    const auto sw_a = run_disocclusion(*software, sw_quad.value(), sw_t.value(), 64, 64, identity,
+                                       clear_a, color_a, steps_a);
+    REQUIRE(iso_a.size() == 4);
+    REQUIRE(sw_a.size() == 4);
+
+    CHECK(iso_a[0].stats.graph_passes > 0);
+    CHECK(iso_a[0].stats.graph_passes + 1U == iso_a[1].stats.graph_passes);
+    CHECK(iso_a[0].stats.transient_bytes > 0);
+    CHECK(iso_a[0].stats.transient_allocated_bytes < iso_a[0].stats.transient_bytes);
+    CHECK(iso_a[0].stats.graph_groups == iso_a[0].stats.graph_passes);
+    for (std::size_t f = 1; f < iso_a.size(); ++f) {
+        CAPTURE(f);
+        CHECK(iso_a[f].stats.graph_passes == iso_a[1].stats.graph_passes);
+        CHECK(iso_a[f].stats.graph_groups == iso_a[f].stats.graph_passes);
+        CHECK(iso_a[f].stats.graph_culled == 0);
+        CHECK(iso_a[f].stats.transient_bytes == iso_a[1].stats.transient_bytes);
+        CHECK(iso_a[f].stats.transient_allocated_bytes == iso_a[1].stats.transient_allocated_bytes);
+        CHECK(iso_a[f].stats.transient_allocated_bytes < iso_a[f].stats.transient_bytes);
+        CHECK(iso_a[f].stats.textures == iso_a[1].stats.textures);
+        CHECK(iso_a[f].stats.texture_bytes == iso_a[1].stats.texture_bytes);
+        CHECK(iso_a[f].stats.graph_passes == sw_a[f].stats.graph_passes);
+        CHECK(iso_a[f].stats.graph_groups == sw_a[f].stats.graph_groups);
+        CHECK(iso_a[f].stats.graph_culled == sw_a[f].stats.graph_culled);
+    }
+    CHECK(green(iso_a[0].image, 32, 32) < 80);
+    CHECK(green(iso_a[2].image, 32, 32) > 200);
+    CHECK(difference(iso_a[0].image, iso_a[2].image) > 120);
+    for (std::size_t f = 0; f < iso_a.size(); ++f) {
+        CAPTURE(f);
+        CHECK(differing(iso_a[f].image, sw_a[f].image, 3) <= iso_a[f].image.pixels.size() / 50);
+        CHECK(difference(iso_a[f].image, sw_a[f].image) <= 24);
+    }
+
+    const auto int_a_t =
+        gpu->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    const auto int_b_t =
+        gpu->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    REQUIRE(int_a_t.ok());
+    REQUIRE(int_b_t.ok());
+    std::vector<FrameRun> int_a;
+    std::vector<FrameRun> int_b;
+    for (std::size_t f = 0; f < 3; ++f) {
+        int_a.push_back(run_disocclusion(*gpu, gpu_quad.value(), int_a_t.value(), 64, 64, identity,
+                                         clear_a, color_a, {steps_a[f]})[0]);
+        int_b.push_back(run_disocclusion(*gpu, gpu_quad.value(), int_b_t.value(), 64, 64, camera_b,
+                                         clear_b, color_b, {steps_b[f]})[0]);
+    }
+    for (std::size_t f = 0; f < 3; ++f) {
+        CAPTURE(f);
+        CHECK(int_a[f].stats.graph_passes == iso_a[f].stats.graph_passes);
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (f > 0) {
+            CHECK(int_a[f].created_textures == 0U);
+            CHECK(int_b[f].created_textures == 0U);
+        }
+#endif
+        CHECK(int_a[f].stats.graph_groups == int_a[f].stats.graph_passes);
+        CHECK(difference(int_a[f].image, iso_a[f].image) == 0);
+        CHECK(difference(int_a[f].image, int_b[f].image) > 120);
+        CHECK(differing(int_a[f].image, sw_a[f].image, 3) <= int_a[f].image.pixels.size() / 50);
+        CHECK(difference(int_a[f].image, sw_a[f].image) <= 24);
+    }
+    CHECK(int_b[0].stats.graph_passes == iso_a[0].stats.graph_passes);
+    CHECK(int_b[1].stats.graph_passes == iso_a[1].stats.graph_passes);
+    CHECK(int_b[2].stats.graph_passes == iso_a[1].stats.graph_passes);
+
+    const std::vector<DisocclusionStep> scaled_steps{
+        {.occluder_x = 0.0F, .previous_x = std::nullopt, .scale = 0.77F},
+        {.occluder_x = 0.25F, .previous_x = 0.0F, .scale = 0.77F},
+    };
+    const auto fresh_77_t =
+        gpu->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    const auto sw_77_t =
+        software->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    REQUIRE(fresh_77_t.ok());
+    REQUIRE(sw_77_t.ok());
+    const auto fresh_77 = run_disocclusion(*gpu, gpu_quad.value(), fresh_77_t.value(), 64, 64,
+                                           identity, clear_a, color_a, scaled_steps);
+    const auto sw_77 = run_disocclusion(*software, sw_quad.value(), sw_77_t.value(), 64, 64,
+                                        identity, clear_a, color_a, scaled_steps);
+    const auto same_77 = run_disocclusion(*gpu, gpu_quad.value(), int_a_t.value(), 64, 64, identity,
+                                          clear_a, color_a, scaled_steps);
+    CHECK(same_77[0].stats.graph_passes == iso_a[0].stats.graph_passes);
+    CHECK(same_77[0].stats.graph_groups == same_77[0].stats.graph_passes);
+    CHECK(same_77[0].stats.transient_allocated_bytes < same_77[0].stats.transient_bytes);
+    CHECK(same_77[1].stats.graph_passes == iso_a[1].stats.graph_passes);
+    CHECK(same_77[1].stats.transient_allocated_bytes == same_77[0].stats.transient_allocated_bytes);
+    CHECK(difference(same_77[0].image, fresh_77[0].image) == 0);
+    CHECK(difference(same_77[1].image, fresh_77[1].image) == 0);
+    CHECK(differing(same_77[0].image, sw_77[0].image, 3) <= same_77[0].image.pixels.size() / 50);
+    CHECK(difference(same_77[0].image, sw_77[0].image) <= 24);
+
+    const auto returned = run_disocclusion(*gpu, gpu_quad.value(), int_a_t.value(), 64, 64,
+                                           identity, clear_a, color_a, {steps_a[0]});
+    CHECK(returned[0].stats.graph_passes == iso_a[0].stats.graph_passes);
+    CHECK(returned[0].stats.graph_groups == returned[0].stats.graph_passes);
+    CHECK(returned[0].stats.transient_bytes == iso_a[0].stats.transient_bytes);
+    CHECK(returned[0].stats.transient_allocated_bytes == iso_a[0].stats.transient_allocated_bytes);
+    CHECK(difference(returned[0].image, iso_a[0].image) == 0);
+    CHECK(differing(returned[0].image, sw_a[0].image, 3) <= returned[0].image.pixels.size() / 50);
+    CHECK(difference(returned[0].image, sw_a[0].image) <= 24);
+
+    const auto resized =
+        gpu->create_texture({.width = 48, .height = 48, .render_target = true}, {});
+    const auto sw_resized =
+        software->create_texture({.width = 48, .height = 48, .render_target = true}, {});
+    REQUIRE(resized.ok());
+    REQUIRE(sw_resized.ok());
+    const auto sr = run_disocclusion(*gpu, gpu_quad.value(), resized.value(), 48, 48, identity,
+                                     clear_a, color_a, {steps_a[0], steps_a[1]});
+    const auto sw_sr = run_disocclusion(*software, sw_quad.value(), sw_resized.value(), 48, 48,
+                                        identity, clear_a, color_a, {steps_a[0], steps_a[1]});
+    CHECK(sr[0].stats.graph_passes == iso_a[0].stats.graph_passes);
+    CHECK(sr[1].stats.graph_passes == iso_a[1].stats.graph_passes);
+    CHECK(sr[1].stats.graph_groups == sr[1].stats.graph_passes);
+    CHECK(sr[1].stats.transient_allocated_bytes < sr[1].stats.transient_bytes);
+    CHECK(differing(sr[1].image, sw_sr[1].image, 3) <= sr[1].image.pixels.size() / 50);
+    CHECK(difference(sr[1].image, sw_sr[1].image) <= 24);
+
+    gpu->destroy_texture(iso_t.value());
+    gpu->destroy_texture(int_a_t.value());
+    gpu->destroy_texture(int_b_t.value());
+    gpu->destroy_texture(fresh_77_t.value());
+    gpu->destroy_texture(resized.value());
+    gpu->destroy_mesh(gpu_quad.value());
+    software->destroy_texture(sw_t.value());
+    software->destroy_texture(sw_77_t.value());
+    software->destroy_texture(sw_resized.value());
+    software->destroy_mesh(sw_quad.value());
+}
+
+TEST_CASE("FSR 3 isolates HZB disocclusion history across interleaved targets") {
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr) {
+        return;
+    }
+    CAPTURE(render::backend_name(gpu->backend()));
+    const auto software = render::create_software_device();
+    const QuadCluster back(0.8F, 0.8F);
+    const QuadCluster front(4.0F, 4.0F);
+    const auto gpu_wall = gpu->create_mesh(front.vertices, front.indices);
+    const auto gpu_back = gpu->create_cluster_mesh(back.desc());
+    const auto sw_wall = software->create_mesh(front.vertices, front.indices);
+    const auto sw_back = software->create_cluster_mesh(back.desc());
+    REQUIRE(gpu_wall.ok());
+    REQUIRE(gpu_back.ok());
+    REQUIRE(sw_wall.ok());
+    REQUIRE(sw_back.ok());
+
+    const render::Color clear_a{0.02F, 0.03F, 0.08F, 1.0F};
+    const std::array<float, 4> color_a{0.1F, 0.92F, 0.2F, 1.0F};
+    const render::Color clear_b{0.08F, 0.02F, 0.05F, 1.0F};
+    const std::array<float, 4> color_b{0.95F, 0.2F, 0.35F, 1.0F};
+    const std::array<float, 3> walls_a{0.0F, 0.0F, 10.0F};
+    const std::array<float, 3> walls_b{10.0F, 0.0F, 10.0F};
+
+    const auto iso_a_t =
+        gpu->create_texture({.width = 65, .height = 49, .render_target = true}, {});
+    const auto ref_a_t =
+        gpu->create_texture({.width = 65, .height = 49, .render_target = true}, {});
+    const auto int_a_t =
+        gpu->create_texture({.width = 65, .height = 49, .render_target = true}, {});
+    const auto int_b_t =
+        gpu->create_texture({.width = 65, .height = 49, .render_target = true}, {});
+    const auto iso_b_t =
+        gpu->create_texture({.width = 65, .height = 49, .render_target = true}, {});
+    const auto sw_a_t =
+        software->create_texture({.width = 65, .height = 49, .render_target = true}, {});
+    REQUIRE(iso_a_t.ok());
+    REQUIRE(ref_a_t.ok());
+    REQUIRE(int_a_t.ok());
+    REQUIRE(int_b_t.ok());
+    REQUIRE(iso_b_t.ok());
+    REQUIRE(sw_a_t.ok());
+
+    std::vector<FrameRun> iso_a;
+    std::vector<FrameRun> ref_a;
+    std::vector<FrameRun> iso_b;
+    std::vector<FrameRun> sw_a;
+    for (std::size_t f = 0; f < 3; ++f) {
+        iso_a.push_back(render_cluster_fsr3(*gpu, iso_a_t.value(), 65, 49, gpu_wall.value(),
+                                            walls_a[f], gpu_back.value(), color_a, clear_a, true));
+        ref_a.push_back(render_cluster_fsr3(*gpu, ref_a_t.value(), 65, 49, gpu_wall.value(),
+                                            walls_a[f], gpu_back.value(), color_a, clear_a, false));
+        iso_b.push_back(render_cluster_fsr3(*gpu, iso_b_t.value(), 65, 49, gpu_wall.value(),
+                                            walls_b[f], gpu_back.value(), color_b, clear_b, true));
+        sw_a.push_back(render_cluster_fsr3(*software, sw_a_t.value(), 65, 49, sw_wall.value(),
+                                           walls_a[f], sw_back.value(), color_a, clear_a, true));
+    }
+
+    std::vector<FrameRun> int_a;
+    std::vector<FrameRun> int_b;
+    for (std::size_t f = 0; f < 3; ++f) {
+        int_a.push_back(render_cluster_fsr3(*gpu, int_a_t.value(), 65, 49, gpu_wall.value(),
+                                            walls_a[f], gpu_back.value(), color_a, clear_a, true));
+        int_b.push_back(render_cluster_fsr3(*gpu, int_b_t.value(), 65, 49, gpu_wall.value(),
+                                            walls_b[f], gpu_back.value(), color_b, clear_b, true));
+    }
+
+    CHECK(green(iso_a[0].image, 32, 24) < 80);
+    CHECK(green(iso_a[2].image, 32, 24) > 150);
+    for (std::size_t f = 0; f < 3; ++f) {
+        CAPTURE(f);
+        CHECK(difference(iso_a[f].image, ref_a[f].image) == 0);
+        CHECK(difference(int_a[f].image, iso_a[f].image) == 0);
+        CHECK(difference(int_b[f].image, iso_b[f].image) == 0);
+        CHECK(int_a[f].stats.graph_groups == int_a[f].stats.graph_passes);
+        CHECK(int_a[f].stats.graph_culled == 0);
+        CHECK(int_a[f].stats.transient_allocated_bytes < int_a[f].stats.transient_bytes);
+        CHECK(differing(int_a[f].image, sw_a[f].image, 3) <= int_a[f].image.pixels.size() / 50);
+        CHECK(difference(int_a[f].image, sw_a[f].image) <= 24);
+    }
+    CHECK(differing_pixels(int_a[2].image, int_b[2].image, 16) > 200);
+
+    gpu->destroy_texture(iso_a_t.value());
+    gpu->destroy_texture(ref_a_t.value());
+    gpu->destroy_texture(int_a_t.value());
+    gpu->destroy_texture(int_b_t.value());
+    gpu->destroy_texture(iso_b_t.value());
+    gpu->destroy_cluster_mesh(gpu_back.value());
+    gpu->destroy_mesh(gpu_wall.value());
+    software->destroy_texture(sw_a_t.value());
+    software->destroy_cluster_mesh(sw_back.value());
+    software->destroy_mesh(sw_wall.value());
 }

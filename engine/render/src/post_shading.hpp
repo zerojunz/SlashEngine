@@ -60,7 +60,7 @@ void run_post_pass(const PostUniforms& uniforms, const Image& source, const Imag
                    const Image& lut, Image& target);
 
 template <typename Known, typename SizeOf>
-[[nodiscard]] Result<void> check_post(const PostProcess& post, const Known& known,
+[[nodiscard]] Result<void> check_post(const PostProcess& post, TextureId target, const Known& known,
                                       const SizeOf& size_of) {
     if (static_cast<std::size_t>(post.tonemapper) >= kTonemapperNames.size()) {
         return make_error(ErrorCode::InvalidArgument, "a scene's tonemapper is one of five");
@@ -92,6 +92,10 @@ template <typename Known, typename SizeOf>
     }
     if (post.color_correction == TextureId::None) {
         return {};
+    }
+    if (post.adjustments && post.color_correction == target) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "color correction cannot sample the current render target");
     }
     if (!known(post.color_correction)) {
         return unknown_texture(post.color_correction);

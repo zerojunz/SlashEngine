@@ -7,6 +7,7 @@ if(EMSCRIPTEN)
         test_decal.cpp
         test_forward_post.cpp
         test_frame_generation.cpp
+        test_frame_graph.cpp
         test_fsr2.cpp
         test_fsr3.cpp
         test_gpu_particles.cpp
@@ -39,6 +40,7 @@ if(EMSCRIPTEN)
         slash::texture_encoder slash::net doctest::doctest SDL3::SDL3-static)
     set_property(SOURCE test_visibility_buffer.cpp APPEND PROPERTY COMPILE_DEFINITIONS SLASH_RENDER_TEST_HOOKS=1)
     target_compile_definitions(slash_web_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
+        SLASH_RENDER_TEST_HOOKS=1
         SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
     set_property(SOURCE test_mesh_cull.cpp APPEND PROPERTY COMPILE_DEFINITIONS SLASH_RENDER_TEST_HOOKS=1)
     slash_target_warnings(slash_web_tests)

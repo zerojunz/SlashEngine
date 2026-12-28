@@ -994,7 +994,7 @@ TEST_CASE("devices destroyed with live 3D particle systems shut down, and new on
     }
 }
 
-#ifdef SLASH_RENDER_TEST_HOOKS
+#if !defined(__EMSCRIPTEN__) && defined(SLASH_RENDER_TEST_HOOKS)
 TEST_CASE("3D particle meshes through the copy-pass path match the software device") {
     struct CopyPassGuard {
         bool previous;

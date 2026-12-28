@@ -19,13 +19,31 @@ namespace slash::render::detail {
     return scene.method == RenderMethod::ForwardPlus && scene.use_taa && !scene.capture &&
            !uses_fsr2(scene);
 }
-[[nodiscard]] inline bool uses_frame_generation(const Scene3D& scene) {
+[[nodiscard]] inline bool requests_frame_generation(const Scene3D& scene) {
     return scene.frame_generation && scene.method == RenderMethod::ForwardPlus && !scene.capture &&
            !scene.path_trace;
 }
-[[nodiscard]] inline bool uses_motion_vectors(const Scene3D& scene) {
-    return uses_taa(scene) || uses_fsr2(scene) || uses_frame_generation(scene) ||
+[[nodiscard]] inline bool uses_frame_generation(const Scene3D& scene, TextureId target) {
+    return target != TextureId::None && requests_frame_generation(scene);
+}
+[[nodiscard]] inline bool uses_motion_vectors(const Scene3D& scene, TextureId target) {
+    return uses_taa(scene) || uses_fsr2(scene) || uses_frame_generation(scene, target) ||
            uses_motion_blur(scene);
+}
+
+template <typename MeshMap>
+void advance_mesh_history(const Frame& frame, bool success, std::span<const MeshDraw> draws,
+                          MeshMap& meshes) {
+    if (!success || !frame.scene ||
+        !(uses_motion_vectors(*frame.scene, frame.target) ||
+          requests_frame_generation(*frame.scene))) {
+        return;
+    }
+    for (const MeshDraw& draw : draws) {
+        if (const auto found = meshes.find(draw.mesh); found != meshes.end()) {
+            found->second.moved = false;
+        }
+    }
 }
 
 inline constexpr std::uint32_t kTaaPhases = 16;

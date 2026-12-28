@@ -3296,6 +3296,43 @@ struct SmallTriangleCapture {
 };
 }
 
+TEST_CASE("failed optional visibility allocation falls back for one frame and retries") {
+    auto gpu = slash::test::gpu_device();
+    if (!gpu) {
+        return;
+    }
+    detail::GpuGraphProbe probe;
+    const auto target = make_target(*gpu, 32, 32);
+    const auto scene = ortho_scene(32);
+    const auto mesh = gpu->create_cluster_mesh(make_quad_geometry(6, 6).cluster_desc());
+    REQUIRE(mesh.ok());
+    const auto draw = [&] {
+        REQUIRE(gpu->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene}).ok());
+        REQUIRE(gpu->draw_cluster_mesh(mesh.value(), translation(0, 0, -4),
+                                       {.unshaded = true, .cull = render::CullMode::Disabled},
+                                       default_cluster_view(false))
+                    .ok());
+        const auto result = gpu->end_frame();
+        REQUIRE_MESSAGE(result.ok(), (result.ok() ? "" : result.error().message));
+        auto read = gpu->read_texture(target);
+        REQUIRE(read.ok());
+        return std::move(read).value();
+    };
+    const auto before = gpu->stats().visibility_draws;
+    probe.failure = detail::GpuGraphProbe::Failure::Allocation;
+    const auto fallback = draw();
+    CHECK(gpu->stats().visibility_draws == before);
+    CHECK(pixel(fallback, 16, 16)[0] > 200);
+    const auto retry = draw();
+    CHECK(gpu->stats().visibility_draws == before + 1U);
+    CHECK(retry.pixels == fallback.pixels);
+    const auto created = probe.texture_creations;
+    CHECK(draw().pixels == retry.pixels);
+    CHECK(probe.texture_creations == created);
+    gpu->destroy_cluster_mesh(mesh.value());
+    gpu->destroy_texture(target);
+}
+
 TEST_CASE("small GPU triangles use compute for dense draws and bypass sparse draws") {
     auto gpu = slash::test::gpu_device();
     if (!gpu) {
@@ -3543,6 +3580,7 @@ TEST_CASE("small GPU triangles regenerate the winning keys after a disocclusion"
     if (!gpu) {
         return;
     }
+    detail::GpuGraphProbe graph;
     SmallTriangleCapture capture;
     auto& probe = capture.probe;
     Geometry multi;
@@ -3590,6 +3628,16 @@ TEST_CASE("small GPU triangles regenerate the winning keys after a disocclusion"
             REQUIRE(probe.keys.size() == 1024);
             if (gpu->backend() != render::Backend::D3D12) {
                 CHECK(probe.dispatches == before + (prepass ? 3U : 2U));
+                REQUIRE(graph.visibility_images.size() == (prepass ? 3U : 2U));
+                REQUIRE(graph.visibility_images.front() != nullptr);
+                CHECK(std::ranges::all_of(graph.visibility_images, [&](const auto image) {
+                    return image == graph.visibility_images.front();
+                }));
+                if (!prepass) {
+                    REQUIRE(graph.world_images.size() == 2U);
+                    REQUIRE(graph.world_images[0] != nullptr);
+                    CHECK(graph.world_images[0] == graph.world_images[1]);
+                }
             }
             CHECK(probe.flags == std::vector<std::uint32_t>{4, 1, 0, 1, 0});
             CHECK(probe.keys[13U * 32U + 20U] != 0);

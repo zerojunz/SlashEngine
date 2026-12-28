@@ -69,11 +69,8 @@ std::vector<Vertex3D> square() {
             corner(-1, 1), corner(1, -1), corner(-1, -1)};
 }
 
-Image draw_size(RenderDevice& device, const PostProcess& post, const Material3D& material,
-                render::Color clear, std::uint32_t width, std::uint32_t height,
-                RenderMethod method = RenderMethod::ForwardPlus) {
-    auto target = device.create_texture({.width = width, .height = height, .render_target = true});
-    REQUIRE(target.ok());
+Image draw_to(RenderDevice& device, render::TextureId target, const PostProcess& post,
+              const Material3D& material, render::Color clear, RenderMethod method) {
     auto mesh = device.create_mesh(square(), {});
     REQUIRE(mesh.ok());
     render::Scene3D scene;
@@ -81,15 +78,24 @@ Image draw_size(RenderDevice& device, const PostProcess& post, const Material3D&
     scene.camera = render::look_at({0.0F, 0.0F, 5.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
     scene.projection = render::orthogonal(2.0F, 1.0F, 0.1F, 10.0F);
     scene.post = post;
-    REQUIRE(device.begin_frame({.target = target.value(), .clear = clear, .scene = scene}).ok());
+    REQUIRE(device.begin_frame({.target = target, .clear = clear, .scene = scene}).ok());
     constexpr std::array<float, 16> kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     REQUIRE(device.draw_mesh(mesh.value(), kIdentity, material).ok());
     REQUIRE(device.end_frame().ok());
-    auto image = device.read_texture(target.value());
+    auto image = device.read_texture(target);
     REQUIRE(image.ok());
     device.destroy_mesh(mesh.value());
+    return std::move(image).value();
+}
+
+Image draw_size(RenderDevice& device, const PostProcess& post, const Material3D& material,
+                render::Color clear, std::uint32_t width, std::uint32_t height,
+                RenderMethod method = RenderMethod::ForwardPlus) {
+    auto target = device.create_texture({.width = width, .height = height, .render_target = true});
+    REQUIRE(target.ok());
+    auto image = draw_to(device, target.value(), post, material, clear, method);
     device.destroy_texture(target.value());
-    return image.value();
+    return image;
 }
 
 Image draw(RenderDevice& device, const PostProcess& post, const Material3D& material,
@@ -483,6 +489,105 @@ TEST_CASE("log-average auto exposure measures a frame's geometric mean, as Unrea
     }
 }
 
+TEST_CASE("two live targets adapt exposure to their own previous views") {
+    for (auto& device : forward_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const auto a = device->create_texture({.width = 32, .height = 32, .render_target = true});
+        const auto b = device->create_texture({.width = 32, .height = 32, .render_target = true});
+        REQUIRE(a.ok());
+        REQUIRE(b.ok());
+        const PostProcess post{.auto_exposure = true,
+                               .auto_exposure_scale = 0.1F,
+                               .auto_exposure_max = 10.0F,
+                               .auto_exposure_adjust = 0.5F,
+                               .auto_exposure_version = 7};
+        const auto red = [&](render::TextureId target, float energy) {
+            const Material3D mat{.albedo = {0.0F, 0.0F, 0.0F, 1.0F},
+                                 .emission = {1.0F, 1.0F, 1.0F},
+                                 .emission_energy = energy};
+            return pixel(
+                draw_to(*device, target, post, mat, {0, 0, 0, 1}, RenderMethod::ForwardPlus),
+                kInside, kInside)[0];
+        };
+        CHECK(std::abs(red(a.value(), 4.0F) - 170) <= 1);
+        CHECK(std::abs(red(b.value(), 0.5F) - 170) <= 1);
+        CHECK(std::abs(red(a.value(), 0.5F) - 84) <= 1);
+        CHECK(std::abs(red(b.value(), 0.5F) - 170) <= 1);
+        device->destroy_texture(a.value());
+        device->destroy_texture(b.value());
+    }
+}
+
+TEST_CASE("a new exposure meter never inherits a destroyed target's lighting on a live view") {
+    for (const auto version : {0U, 7U}) {
+        CAPTURE(version);
+        for (const bool metered_first : {false, true}) {
+            CAPTURE(metered_first);
+            for (auto& device : forward_devices()) {
+                CAPTURE(render::backend_name(device->backend()));
+                const auto make_target = [&]() {
+                    auto made =
+                        device->create_texture({.width = 32, .height = 32, .render_target = true});
+                    REQUIRE(made.ok());
+                    return made.value();
+                };
+                const auto first = make_target();
+                const auto second = make_target();
+                const auto metered = metered_first ? first : second;
+                const auto existing = metered_first ? second : first;
+                const PostProcess post{.auto_exposure = true,
+                                       .auto_exposure_scale = 0.1F,
+                                       .auto_exposure_max = 10.0F,
+                                       .auto_exposure_adjust = 0.5F,
+                                       .auto_exposure_version = version};
+                Material3D dark = kBright;
+                dark.emission_energy = 0.5F;
+                const auto red = [&](render::TextureId target, const Material3D& mat,
+                                     const PostProcess& settings) {
+                    return pixel(draw_to(*device, target, settings, mat, {0, 0, 0, 1},
+                                         RenderMethod::ForwardPlus),
+                                 kInside, kInside)[0];
+                };
+                CHECK(red(existing, dark, {}) == 188);
+                CHECK(std::abs(red(metered, kBright, post) - 170) <= 1);
+                device->destroy_texture(metered);
+                CHECK(std::abs(red(existing, dark, post) - 170) <= 1);
+                CHECK(std::abs(red(existing, dark, post) - 170) <= 1);
+                device->destroy_texture(existing);
+            }
+        }
+    }
+}
+
+TEST_CASE("resizing a replacement view resets exposure even when its meter is off") {
+    for (const auto version : {0U, 7U}) {
+        CAPTURE(version);
+        for (auto& device : forward_devices()) {
+            CAPTURE(render::backend_name(device->backend()));
+            PostProcess post{.auto_exposure = true,
+                             .auto_exposure_scale = 0.1F,
+                             .auto_exposure_max = 10.0F,
+                             .auto_exposure_adjust = 0.5F,
+                             .auto_exposure_version = version};
+            Material3D dark = kBright;
+            dark.emission_energy = 0.5F;
+            for (const auto& [width, height] : {std::pair{48U, 32U}, std::pair{32U, 48U}}) {
+                CAPTURE(width);
+                CAPTURE(height);
+                (void)draw(*device, post, kBright);
+                (void)draw_size(*device, {}, dark, {0, 0, 0, 1}, width, height);
+                const auto first = draw(*device, post, dark);
+                const auto second = draw(*device, post, dark);
+                ++post.auto_exposure_version;
+                const auto fresh = draw(*device, post, dark);
+                CHECK(difference(first, fresh) <= 1);
+                CHECK(difference(second, fresh) <= 1);
+                post.auto_exposure_version = version;
+            }
+        }
+    }
+}
+
 TEST_CASE("clustered-renderer auto exposure brightens a dark frame and darkens a bright one") {
     const auto exposed = [](std::uint64_t version, float adjust = 1.0F) {
         return PostProcess{.auto_exposure = true,
@@ -501,6 +606,8 @@ TEST_CASE("clustered-renderer auto exposure brightens a dark frame and darkens a
         CAPTURE(render::backend_name(device->backend()));
         CHECK(red(draw(*device, {}, shining(0.5F))) == 188);
         CHECK(red(draw(*device, {}, shining(4.0F))) == 255);
+        CHECK(std::abs(red(draw(*device, exposed(0, 0.5F), shining(4.0F))) - 170) <= 1);
+        CHECK(std::abs(red(draw(*device, exposed(0, 0.5F), shining(0.5F))) - 84) <= 1);
         CHECK(std::abs(red(draw(*device, exposed(1), shining(0.5F))) - 170) <= 1);
         CHECK(std::abs(red(draw(*device, exposed(2), shining(4.0F))) - 170) <= 1);
         CHECK(std::abs(red(draw(*device, exposed(2, 0.5F), shining(0.5F))) - 84) <= 1);
@@ -868,16 +975,16 @@ TEST_CASE("the GPU device runs the clustered renderer's post passes as a frame g
     }
     draw(*gpu, {}, kBright);
     render::Stats stats = gpu->stats();
-    CHECK(stats.graph_passes == 1);
+    CHECK(stats.graph_passes == 4);
     CHECK(stats.graph_culled == 0);
-    CHECK(stats.transient_bytes == 0);
+    CHECK(stats.transient_bytes > 0);
     const PostProcess post{
         .glow = true, .dof_far = true, .dof_far_distance = 3.0F, .dof_far_transition = 1.0F};
     const auto steps = render::detail::dof_plan(post, 32, 32).size();
     const auto levels = render::detail::forward_glow_plan(post, 32, 32).count;
     draw(*gpu, post, kBright);
     stats = gpu->stats();
-    CHECK(stats.graph_passes == steps + (levels * 2) + 1);
+    CHECK(stats.graph_passes == steps + (std::size_t{levels} * 2) + 4);
     CHECK(stats.graph_groups == stats.graph_passes);
     CHECK(stats.transient_bytes > 0);
     CHECK(stats.transient_allocated_bytes < stats.transient_bytes);

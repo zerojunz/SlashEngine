@@ -252,13 +252,22 @@ struct WorldTarget {
     detail::HdrImage* hdr = nullptr;
 
     [[nodiscard]] std::uint32_t width() const {
-        return bytes != nullptr ? bytes->width : hdr->width;
+        if (bytes != nullptr) {
+            return bytes->width;
+        }
+        return hdr != nullptr ? hdr->width : 0U;
     }
     [[nodiscard]] std::uint32_t height() const {
-        return bytes != nullptr ? bytes->height : hdr->height;
+        if (bytes != nullptr) {
+            return bytes->height;
+        }
+        return hdr != nullptr ? hdr->height : 0U;
     }
     [[nodiscard]] Float4 load(std::size_t pixel) const {
         Float4 color{};
+        if (bytes == nullptr && hdr == nullptr) {
+            return color;
+        }
         for (std::size_t i = 0; i < 4; ++i) {
             color.at(i) = bytes != nullptr
                               ? static_cast<float>(bytes->pixels[(pixel * 4) + i]) / 255.0F
@@ -267,6 +276,9 @@ struct WorldTarget {
         return color;
     }
     void store(std::size_t pixel, const Float4& color) const {
+        if (bytes == nullptr && hdr == nullptr) {
+            return;
+        }
         for (std::size_t i = 0; i < 4; ++i) {
             if (bytes != nullptr) {
                 bytes->pixels[(pixel * 4) + i] = to_byte(color.at(i));
@@ -434,6 +446,16 @@ public:
         keep_floats(texture, texels);
         const auto id = static_cast<TextureId>(next_texture_++);
         textures_[id] = std::move(texture);
+        if (desc.render_target) {
+            ++render_target_count_;
+            if (retired_exposure_) {
+                if (retired_exposure_->width == desc.width &&
+                    retired_exposure_->height == desc.height) {
+                    exposure_histories_.emplace(id, *retired_exposure_);
+                }
+                retired_exposure_.reset();
+            }
+        }
         ++texture_epoch_;
         return id;
     }
@@ -599,11 +621,20 @@ public:
         if (it == textures_.end()) {
             return;
         }
+        if (it->second.desc.render_target) {
+            --render_target_count_;
+        }
         if (in_frame_) {
             retired_[texture] = std::move(it->second);
         }
         textures_.erase(it);
         ++texture_epoch_;
+        if (const auto found = exposure_histories_.find(texture);
+            !in_frame_ && render_target_count_ == 0 && exposure_histories_.size() == 1 &&
+            found != exposure_histories_.end()) {
+            retired_exposure_ = found->second;
+        }
+        exposure_histories_.erase(texture);
         forget_ssr_history(texture);
         forget_taa_history(texture);
         forget(compositor_histories_, texture);
@@ -1284,7 +1315,7 @@ public:
                 return checked.error();
             }
             if (auto checked = detail::check_post(
-                    frame.scene->post, [&](TextureId id) { return usable(id); },
+                    frame.scene->post, frame.target, [&](TextureId id) { return usable(id); },
                     [&](TextureId id) {
                         const TextureDesc& desc = textures_.at(id).desc;
                         return std::pair{desc.width, desc.height};
@@ -1518,6 +1549,7 @@ public:
                 for (const auto& [id, texture] : self->retired_) {
                     (void)texture;
                     forget(self->hzb_histories_, id);
+                    forget(self->path_states_, id);
                 }
                 self->retired_.clear();
                 self->retired_shaders_.clear();
@@ -1534,167 +1566,32 @@ public:
         };
         const FrameCleanup cleanup{this};
         graph_report_ = {};
-        if (frame_.scene && frame_.scene->capture) {
-            draw_capture(*frame_.scene, *frame_.scene->capture);
+        if (!frame_.scene) {
+            forget(compositor_histories_, frame_.target);
+            ++stats_.frames;
+            Texture& drawn = *find(frame_.target);
+            drawn.written = ++writes_;
+            Image& target = drawn.image();
+            clear_image(target, frame_.clear);
+            draw_2d_batches(target);
+            count_frame(target);
+            return {};
+        }
+        const bool is_capture = frame_.scene->capture.has_value();
+        const Result<void> scene_done = execute_scene_frame(*frame_.scene);
+        if (!scene_done) {
+            return scene_done.error();
+        }
+        if (is_capture) {
             return {};
         }
         ++stats_.frames;
         Texture& drawn = *find(frame_.target);
         drawn.written = ++writes_;
         Image& target = drawn.image();
-        const std::array<std::uint8_t, 4> clear = detail::to_rgba8(frame_.clear);
-        for (std::size_t i = 0; i < target.pixels.size(); i += 4) {
-            std::copy(clear.begin(), clear.end(),
-                      target.pixels.begin() + static_cast<std::ptrdiff_t>(i));
-        }
-        if (frame_.scene && frame_.scene->path_trace) {
-            forget(compositor_histories_, frame_.target);
-            const detail::HdrImage world =
-                path_trace(*frame_.scene, frame_.target, target.width, target.height);
-            forward_post(frame_.scene->post, world, target);
-        } else if (frame_.scene && frame_.scene->method == RenderMethod::ForwardPlus) {
-            const Scene3D& scene = *frame_.scene;
-            const bool fsr2 = detail::uses_fsr2(scene);
-            const std::array<std::uint32_t, 2> size =
-                fsr2 ? detail::fsr2_render_size(scene, target.width, target.height)
-                     : std::array{target.width, target.height};
-            if (detail::uses_effects(scene)) {
-                prepare_effects(scene, frame_.target, size[0], size[1], target.width,
-                                target.height);
-            } else {
-                forget(compositor_histories_, frame_.target);
-            }
-            detail::HdrImage world = cleared_world(size[0], size[1]);
-            std::vector<float> depth;
-            std::vector<float> velocity;
-            blur_motion_.clear();
-            Fsr2State* fsr2_state = nullptr;
-            Fsr2Camera fsr2_camera;
-            if (fsr2) {
-                auto state = this->fsr2_state(
-                    frame_.target, {size[0], size[1], target.width, target.height},
-                    detail::uses_fsr3(scene), scene.fsr2 ? scene.fsr2->upscaler : std::string{});
-                if (!state) {
-                    return state.error();
-                }
-                fsr2_state = state.value();
-                const std::uint32_t phases = detail::fsr2_phase_count(size[0], target.width);
-                fsr2_state->clock.advance(phases);
-                fsr2_camera = Fsr2Camera{.jitter = detail::camera_jitter(fsr2_state->clock.frames,
-                                                                         phases, size[0], size[1]),
-                                         .previous = fsr2_state->clock.frames == 0
-                                                         ? multiply(scene.projection, scene.camera)
-                                                         : fsr2_state->view_projection,
-                                         .velocity = &velocity};
-            }
-            std::array<float, 2> sky_jitter = fsr2_camera.jitter;
-            if (detail::uses_taa(scene) && (!mesh_draws_.empty() || !cluster_jobs_.empty())) {
-                sky_jitter = detail::taa_jitter(taa_history(frame_.target, size[0], size[1]).frames,
-                                                size[0], size[1]);
-            }
-            if (!mesh_draws_.empty() || !cluster_jobs_.empty() || !scene.splats.clouds.empty()) {
-                depth = draw_meshes(scene, {.bytes = nullptr, .hdr = &world},
-                                    fsr2_state != nullptr ? &fsr2_camera : nullptr, &sky_jitter);
-            } else {
-                forget(hzb_histories_, frame_.target);
-                if (detail::uses_taa(scene)) {
-                    for (auto& [id, history] : taa_histories_) {
-                        if (id == frame_.target) {
-                            history.primed = false;
-                        }
-                    }
-                }
-                std::vector<float> cleared(std::size_t{size[0]} * size[1], 0.0F);
-                run_effects(scene, {.bytes = nullptr, .hdr = &world}, EffectCallback::PreOpaque,
-                            cleared, {});
-                run_effects(scene, {.bytes = nullptr, .hdr = &world}, EffectCallback::PostOpaque,
-                            cleared, {});
-                draw_sky(scene, {.bytes = nullptr, .hdr = &world}, sky_jitter);
-                for (const EffectCallback point :
-                     {EffectCallback::PostSky, EffectCallback::PreTransparent,
-                      EffectCallback::PostTransparent}) {
-                    run_effects(scene, {.bytes = nullptr, .hdr = &world}, point, cleared, {});
-                }
-            }
-            depth.resize(std::size_t{size[0]} * size[1], 0.0F);
-            if (fsr2_state != nullptr) {
-                velocity.resize(std::size_t{size[0]} * size[1] * 2, detail::kInvalidMotion);
-                world = upscale_fsr2(scene, *fsr2_state, fsr2_camera, world, depth, velocity,
-                                     target.width, target.height);
-            }
-            run_effects(scene, {.bytes = nullptr, .hdr = &world}, EffectCallback::PostUpscale, {},
-                        {});
-            if (detail::uses_dof(scene.post)) {
-                world =
-                    depth_of_field(scene, world, depth,
-                                   fsr2 ? detail::PostSize{size[0], size[1]} : detail::PostSize{});
-            }
-            if (detail::uses_motion_blur(scene)) {
-                world = motion_blur(scene, world, depth,
-                                    fsr2 ? detail::PostSize{size[0], size[1]} : detail::PostSize{});
-            }
-            forward_post(scene.post, world, target);
-            run_tonemap_effects(scene, target);
-        } else if (frame_.scene && detail::uses_effects(*frame_.scene)) {
-            const Scene3D& scene = *frame_.scene;
-            prepare_effects(scene, frame_.target, target.width, target.height, target.width,
-                            target.height);
-            Image world = target;
-            const std::array<float, 2> sky_jitter{};
-            if (!mesh_draws_.empty() || !cluster_jobs_.empty()) {
-                (void)draw_meshes(scene, {.bytes = &world, .hdr = nullptr}, nullptr, &sky_jitter);
-            } else {
-                forget(hzb_histories_, frame_.target);
-                std::vector<float> cleared(std::size_t{target.width} * target.height, 0.0F);
-                run_effects(scene, {.bytes = &world, .hdr = nullptr}, EffectCallback::PreOpaque,
-                            cleared, {});
-                run_effects(scene, {.bytes = &world, .hdr = nullptr}, EffectCallback::PostOpaque,
-                            cleared, {});
-                draw_sky(scene, {.bytes = &world, .hdr = nullptr}, sky_jitter);
-                for (const EffectCallback point :
-                     {EffectCallback::PostSky, EffectCallback::PreTransparent,
-                      EffectCallback::PostTransparent}) {
-                    run_effects(scene, {.bytes = &world, .hdr = nullptr}, point, cleared, {});
-                }
-            }
-            run_effects(scene, {.bytes = &world, .hdr = nullptr}, EffectCallback::PostUpscale, {},
-                        {});
-            if (detail::post_processes(scene.post)) {
-                post_process(scene.post, world, target);
-            } else {
-                target = std::move(world);
-            }
-            run_tonemap_effects(scene, target);
-        } else if (frame_.scene && detail::post_processes(frame_.scene->post)) {
-            forget(compositor_histories_, frame_.target);
-            Image world = target;
-            draw_sky(*frame_.scene, {.bytes = &world, .hdr = nullptr});
-            if (!mesh_draws_.empty() || !cluster_jobs_.empty()) {
-                draw_meshes(*frame_.scene, {.bytes = &world, .hdr = nullptr});
-            } else {
-                forget(hzb_histories_, frame_.target);
-            }
-            post_process(frame_.scene->post, world, target);
-        } else if (frame_.scene) {
-            forget(compositor_histories_, frame_.target);
-            draw_sky(*frame_.scene, {.bytes = &target, .hdr = nullptr});
-            if (!mesh_draws_.empty() || !cluster_jobs_.empty()) {
-                draw_meshes(*frame_.scene, {.bytes = &target, .hdr = nullptr});
-            } else {
-                forget(hzb_histories_, frame_.target);
-            }
-        } else {
-            forget(compositor_histories_, frame_.target);
-        }
-        const Mat4 view = frame_.view.value_or(
-            pixel_projection(static_cast<float>(target.width), static_cast<float>(target.height)));
-        for (const Batch& batch : batches_) {
-            draw_batch(batch,
-                       batch.material.transform ? multiply(view, *batch.material.transform) : view,
-                       target);
-        }
+        draw_2d_batches(target);
         count_frame(target);
-        if (frame_.scene && detail::uses_motion_vectors(*frame_.scene)) {
+        if (detail::uses_motion_vectors(*frame_.scene, frame_.target)) {
             for (const detail::MeshDraw& draw : mesh_draws_) {
                 if (const auto found = meshes_.find(draw.mesh); found != meshes_.end()) {
                     found->second.moved = false;
@@ -1995,6 +1892,44 @@ private:
     }
 
     template <class States>
+    static auto* find_state(States& states, TextureId target) {
+        for (auto& [id, state] : states) {
+            if (id == target) {
+                return &state;
+            }
+        }
+        return static_cast<typename States::value_type::second_type*>(nullptr);
+    }
+
+    template <class States>
+    static const auto* find_state(const States& states, TextureId target) {
+        for (const auto& [id, state] : states) {
+            if (id == target) {
+                return &state;
+            }
+        }
+        return static_cast<const typename States::value_type::second_type*>(nullptr);
+    }
+
+    static void clear_image(Image& target, const Color& color) {
+        const std::array<std::uint8_t, 4> clear = detail::to_rgba8(color);
+        for (std::size_t i = 0; i < target.pixels.size(); i += 4) {
+            std::copy(clear.begin(), clear.end(),
+                      target.pixels.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
+
+    void draw_2d_batches(Image& target) {
+        const Mat4 view = frame_.view.value_or(
+            pixel_projection(static_cast<float>(target.width), static_cast<float>(target.height)));
+        for (const Batch& batch : batches_) {
+            draw_batch(batch,
+                       batch.material.transform ? multiply(view, *batch.material.transform) : view,
+                       target);
+        }
+    }
+
+    template <class States>
     static void forget(States& states, TextureId target) {
         std::erase_if(states, [&](const auto& entry) { return entry.first == target; });
     }
@@ -2144,7 +2079,7 @@ private:
         return out;
     }
 
-    SoftwareShader* find_shader(ShaderId shader) {
+    SoftwareShader* find_shader(ShaderId shader) const {
         if (const auto it = shaders_.find(shader); it != shaders_.end()) {
             return it->second.get();
         }
@@ -2666,36 +2601,6 @@ private:
         }
     };
 
-    void post_process(const PostProcess& post, const Image& world, Image& target) {
-        const Image none;
-        const Image* lut = &none;
-        if (post.adjustments && post.color_correction != TextureId::None) {
-            lut = &find(post.color_correction)->image();
-        }
-        std::array<Image, detail::kGlowLevels> levels;
-        if (post.glow) {
-            const auto sizes = detail::glow_sizes(target.width, target.height);
-            for (std::size_t i = 0; i < levels.size(); ++i) {
-                levels.at(i).width = sizes.at(i).width;
-                levels.at(i).height = sizes.at(i).height;
-            }
-            const auto pass = [&](detail::PostPass kind, const Image& from, Image& to) {
-                detail::run_post_pass(detail::post_uniforms(post, kind, to.width, to.height), from,
-                                      none, none, to);
-            };
-            pass(detail::PostPass::GlowFilter, world, levels[0]);
-            for (std::size_t i = 1; i < levels.size(); ++i) {
-                pass(detail::PostPass::GlowDownsample, levels.at(i - 1), levels.at(i));
-            }
-            for (std::size_t i = levels.size() - 1; i-- > 0;) {
-                pass(detail::PostPass::GlowUpsample, levels.at(i + 1), levels.at(i));
-            }
-        }
-        detail::run_post_pass(detail::post_uniforms(post, detail::PostPass::Post, target.width,
-                                                    target.height, lut->width, lut->height),
-                              world, post.glow ? levels[0] : none, *lut, target);
-    }
-
     static detail::HdrImage depth_of_field(const Scene3D& scene, const detail::HdrImage& world,
                                            std::span<const float> depth,
                                            detail::PostSize depth_size) {
@@ -2722,86 +2627,6 @@ private:
             }
         }
         return std::move(texture(detail::DofTexture::Out));
-    }
-
-    detail::HdrImage motion_blur(const Scene3D& scene, const detail::HdrImage& world,
-                                 std::span<const float> depth, detail::PostSize depth_size) {
-        MotionBlurState& state = motion_blur_state(frame_.target);
-        const Mat4 view_projection = multiply(scene.projection, scene.camera);
-        const Mat4 previous = state.primed ? state.view_projection : view_projection;
-        state = {.view_projection = view_projection, .primed = true};
-        detail::HdrImage out;
-        detail::run_motion_blur_pass(
-            detail::motion_blur_uniforms(scene.post, world.width, world.height,
-                                         detail::reprojection(view_projection, previous),
-                                         depth_size, blur_motion_.empty()),
-            world, depth, blur_motion_, out);
-        return out;
-    }
-
-    void forward_post(const PostProcess& post, const detail::HdrImage& world, Image& target) {
-        const float luminance = post.auto_exposure ? measure_brightness(post, world) : 1.0F;
-        const Image none;
-        const Image* lut = &none;
-        if (post.adjustments && post.color_correction != TextureId::None) {
-            lut = &find(post.color_correction)->image();
-        }
-        std::vector<detail::HdrImage> levels;
-        if (post.glow) {
-            const detail::GlowPlan plan =
-                detail::forward_glow_plan(post, target.width, target.height);
-            levels.resize(plan.count);
-            detail::HdrImage horizontal;
-            for (std::size_t i = 0; i < levels.size(); ++i) {
-                const detail::PostSize size = plan.sizes.at(i);
-                const detail::ForwardPass kind =
-                    i == 0 ? detail::ForwardPass::GlowFirst : detail::ForwardPass::GlowNext;
-                detail::run_forward_glow_pass(
-                    detail::forward_post_uniforms(post, kind, size.width, size.height, target.width,
-                                                  target.height, 0, 0, true),
-                    i == 0 ? world : levels.at(i - 1), horizontal, luminance);
-                detail::run_forward_glow_pass(
-                    detail::forward_post_uniforms(post, kind, size.width, size.height, target.width,
-                                                  target.height, 0, 0, false),
-                    horizontal, levels.at(i), luminance);
-            }
-        }
-        detail::run_forward_tonemap_pass(
-            detail::forward_post_uniforms(post, detail::ForwardPass::Tonemap, target.width,
-                                          target.height, target.width, target.height, lut->width,
-                                          lut->height),
-            world, levels, *lut, target, luminance);
-    }
-
-    float measure_brightness(const PostProcess& post, const detail::HdrImage& world) {
-        const bool set = !brightness_ || brightness_->width != world.width ||
-                         brightness_->height != world.height ||
-                         brightness_->version != post.auto_exposure_version;
-        const float previous = brightness_ ? brightness_->value : 0.0F;
-        const std::vector<detail::PostSize> plan =
-            detail::luminance_plan(world.width, world.height);
-        detail::LuminanceImage level;
-        detail::run_luminance_pass(
-            detail::luminance_uniforms(post, detail::ForwardPass::LuminanceFirst,
-                                       {.width = world.width, .height = world.height}, plan[0],
-                                       plan.size() == 1),
-            world, level);
-        for (std::size_t i = 1; i < plan.size(); ++i) {
-            const bool last = i + 1 == plan.size() && !set;
-            detail::LuminanceImage next;
-            detail::run_luminance_pass(
-                detail::luminance_uniforms(post,
-                                           last ? detail::ForwardPass::LuminanceFinal
-                                                : detail::ForwardPass::Luminance,
-                                           plan.at(i - 1), plan.at(i), i + 1 == plan.size()),
-                level, previous, next);
-            level = std::move(next);
-        }
-        brightness_ = Brightness{.width = world.width,
-                                 .height = world.height,
-                                 .version = post.auto_exposure_version,
-                                 .value = level.values.at(0)};
-        return brightness_->value;
     }
 
     void draw_sky(const Scene3D& scene, const WorldTarget& target,
@@ -2844,31 +2669,6 @@ private:
         return cube;
     }
 
-    void draw_capture(const Scene3D& scene, const ProbeCapture& capture) {
-        Texture& atlas = textures_.at(capture.atlas);
-        const std::uint32_t size = atlas.desc.width;
-        detail::HdrImage world = cleared_world(size, size);
-        draw_sky(scene, {.bytes = nullptr, .hdr = &world});
-        if (!mesh_draws_.empty() || !cluster_jobs_.empty() || !scene.splats.clouds.empty()) {
-            draw_meshes(scene, {.bytes = nullptr, .hdr = &world});
-        }
-        if (capture_raw_.size != size) {
-            capture_raw_ = empty_cube(size);
-        }
-        const std::size_t face = std::size_t{capture.face} * size * size;
-        for (std::size_t i = 0; i < std::size_t{size} * size; ++i) {
-            capture_raw_.levels[0][face + i] = {detail::round_half(world.pixels[i * 4]),
-                                                detail::round_half(world.pixels[(i * 4) + 1]),
-                                                detail::round_half(world.pixels[(i * 4) + 2]),
-                                                1.0F};
-        }
-        if (capture.face + 1 == detail::kCubeFaces) {
-            detail::cube_mipmaps(capture_raw_, true);
-            atlas.cubes.at(capture.cube) =
-                detail::filter_cube(capture_raw_, true, capture.ggx_samples);
-        }
-    }
-
     const detail::CubeImage* radiance(const Scene3D& scene) {
         if (!detail::radiance_used(scene)) {
             return nullptr;
@@ -2898,15 +2698,30 @@ private:
         std::map<std::string, CompositorHistoryEntry, std::less<>> entries;
     };
 
+    struct StagedHistoryEntry {
+        std::array<std::vector<std::array<float, 4>>, 2> buffers{};
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        CompositorTextureFormat format = CompositorTextureFormat::Rgba16f;
+        std::uint8_t front = 0;
+        bool dirty = false;
+        std::string name;
+    };
+
     struct EffectsFrame {
-        detail::FrameGraph graph;
-        detail::CompiledGraph compiled;
-        std::vector<EffectCallback> pass_callbacks;
         std::vector<std::array<std::uint32_t, 2>> texture_sizes;
+        std::vector<detail::GraphResource> texture_resources;
+        std::vector<bool> transient_storage;
+        std::vector<bool> planned_written;
         std::vector<std::vector<std::array<float, 4>>> transient_slots;
         std::vector<bool> transient_written;
         std::vector<std::int32_t> texture_slots;
-        std::vector<CompositorHistoryEntry*> history_entries;
+        std::vector<StagedHistoryEntry> history_entries;
+        std::vector<bool> has_history;
+        std::vector<std::vector<std::array<float, 4>>> screen_copies;
+        std::vector<std::array<std::vector<std::array<float, 4>>, kMaxCompositorOutputs>>
+            stage_buffers;
+        std::vector<std::array<std::uint32_t, 2>> stage_sizes;
         const Scene3D* active_scene = nullptr;
         const WorldTarget* active_hdr = nullptr;
         Image* active_ldr = nullptr;
@@ -2916,180 +2731,325 @@ private:
         std::span<float> active_depth_mut;
         std::span<const std::array<float, 4>> active_normals;
         bool active_has_depth = false;
+        bool active_has_normals = false;
         const detail::MeshCameraUniforms* active_camera = nullptr;
         const detail::MeshSceneUniforms* active_lights = nullptr;
         const detail::MeshMaps* active_maps = nullptr;
         std::vector<ClipVertex>* active_corners = nullptr;
     };
 
-    CompositorHistoryEntry& compositor_history_entry(CompositorHistory& history,
-                                                     const CompositorTextureDesc& desc,
-                                                     std::uint32_t width, std::uint32_t height) {
-        auto it = history.entries.find(desc.name);
-        if (it == history.entries.end()) {
-            it = history.entries.try_emplace(desc.name).first;
-        }
-        CompositorHistoryEntry* found = &it->second;
-        if (found->width != width || found->height != height || found->format != desc.format) {
-            const std::size_t pixels = std::size_t{width} * height;
-            const std::array<float, 4> clear =
-                detail::quantize_compositor_texel({0.0F, 0.0F, 0.0F, 0.0F}, desc.format);
-            found->buffers[0].assign(pixels, clear);
-            found->buffers[1].assign(pixels, clear);
-            found->width = width;
-            found->height = height;
-            found->format = desc.format;
-            found->front = 0;
-        }
-        return *found;
-    }
-
-    void prepare_effects(const Scene3D& scene, TextureId target_id, std::uint32_t scene_w,
-                         std::uint32_t scene_h, std::uint32_t output_w, std::uint32_t output_h) {
-        auto frame = std::make_unique<EffectsFrame>();
-        const std::size_t tex_count = scene.effect_textures.size();
-        frame->texture_sizes.resize(tex_count);
-        frame->texture_slots.assign(tex_count, -1);
-        frame->history_entries.assign(tex_count, nullptr);
-        std::vector<detail::GraphResource> tex_resources(tex_count);
-        const detail::GraphResource screen_res = frame->graph.import("screen");
-
-        bool any_history = false;
-        for (const CompositorTextureDesc& desc : scene.effect_textures) {
-            if (desc.history) {
-                any_history = true;
-                break;
+    static StagedHistoryEntry make_staged_history_entry(const CompositorHistory* history,
+                                                        const CompositorTextureDesc& desc,
+                                                        std::uint32_t width, std::uint32_t height) {
+        StagedHistoryEntry out;
+        out.name = desc.name;
+        if (history != nullptr) {
+            if (const auto it = history->entries.find(desc.name); it != history->entries.end()) {
+                const CompositorHistoryEntry& existing = it->second;
+                if (existing.width == width && existing.height == height &&
+                    existing.format == desc.format) {
+                    out.buffers = existing.buffers;
+                    out.width = existing.width;
+                    out.height = existing.height;
+                    out.format = existing.format;
+                    out.front = existing.front;
+                    out.dirty = false;
+                    return out;
+                }
             }
         }
-        CompositorHistory* history = nullptr;
-        if (any_history) {
-            history = &state_for(compositor_histories_, target_id);
-            std::erase_if(history->entries, [&](const auto& pair) {
-                return std::ranges::none_of(scene.effect_textures,
-                                            [&](const CompositorTextureDesc& desc) {
-                                                return desc.history && desc.name == pair.first;
-                                            });
-            });
-        } else {
-            forget(compositor_histories_, target_id);
+        const std::size_t pixels = std::size_t{width} * height;
+        const std::array<float, 4> clear =
+            detail::quantize_compositor_texel({0.0F, 0.0F, 0.0F, 0.0F}, desc.format);
+        out.buffers[0].assign(pixels, clear);
+        out.buffers[1].assign(pixels, clear);
+        out.width = width;
+        out.height = height;
+        out.format = desc.format;
+        out.front = 0;
+        out.dirty = true;
+        return out;
+    }
+
+    static constexpr std::uint32_t kGraphShapeWidthShift = 24U;
+    static constexpr std::uint64_t kGraphShapeSizeMask = 0xFFFFFFU;
+
+    enum class SwFormat : std::uint8_t {
+        R8Unorm = 1,
+        Rg8Unorm = 2,
+        Rgba8Unorm = 3,
+        R16Unorm = 4,
+        R16Float = 5,
+        Rg16Float = 6,
+        Rgba16Float = 7,
+        R32Float = 8,
+        Rgba32Float = 9,
+        Rgba8UnormSrgb = 10,
+        D32Float = 200,
+    };
+
+    static constexpr std::uint64_t sw_format_bytes(SwFormat format) {
+        switch (format) {
+        case SwFormat::R8Unorm:
+            return 1;
+        case SwFormat::Rg8Unorm:
+        case SwFormat::R16Unorm:
+        case SwFormat::R16Float:
+            return 2;
+        case SwFormat::Rgba8Unorm:
+        case SwFormat::Rgba8UnormSrgb:
+        case SwFormat::Rg16Float:
+        case SwFormat::R32Float:
+        case SwFormat::D32Float:
+            return 4;
+        case SwFormat::Rgba16Float:
+            return 8;
+        case SwFormat::Rgba32Float:
+            return 16;
+        }
+        return 4;
+    }
+
+    static constexpr SwFormat sw_texture_format(const TextureDesc& desc) {
+        switch (desc.format) {
+        case TextureFormat::Rgba16F:
+            return SwFormat::Rgba16Float;
+        case TextureFormat::R8:
+            return SwFormat::R8Unorm;
+        case TextureFormat::R16:
+            return SwFormat::R16Unorm;
+        case TextureFormat::Rgba8:
+        case TextureFormat::Bc7:
+        case TextureFormat::Astc4x4:
+            break;
+        }
+        return desc.srgb ? SwFormat::Rgba8UnormSrgb : SwFormat::Rgba8Unorm;
+    }
+
+    static detail::GraphShape sw_color_shape(SwFormat format, detail::PostSize size,
+                                             bool storage = false) {
+        return detail::graph_texture_shape(
+            static_cast<std::uint8_t>(format), size.width, size.height, sw_format_bytes(format),
+            storage ? detail::GraphTextureUsage::Storage : detail::GraphTextureUsage::Color);
+    }
+
+    static detail::GraphShape sw_depth_shape(detail::PostSize size) {
+        return detail::graph_texture_shape(static_cast<std::uint8_t>(SwFormat::D32Float),
+                                           size.width, size.height, 4U,
+                                           detail::GraphTextureUsage::Depth);
+    }
+
+    static SwFormat sw_ssao_format(std::uint32_t texture) {
+        if (texture == detail::kSsaoFinal) {
+            return SwFormat::Rgba16Float;
+        }
+        switch (detail::ssao_format(texture)) {
+        case detail::SsaoFormat::R16F:
+            return SwFormat::R16Float;
+        case detail::SsaoFormat::RG8:
+            return SwFormat::Rg8Unorm;
+        case detail::SsaoFormat::R8:
+            return SwFormat::R8Unorm;
+        case detail::SsaoFormat::R32F:
+            return SwFormat::R32Float;
+        }
+        return SwFormat::R32Float;
+    }
+
+    static SwFormat sw_ssr_format(std::uint32_t texture) {
+        switch (detail::ssr_format(texture)) {
+        case detail::SsrFormat::R32F:
+            return SwFormat::R32Float;
+        case detail::SsrFormat::RGBA8:
+            return SwFormat::Rgba8Unorm;
+        case detail::SsrFormat::RGBA16F:
+            return SwFormat::Rgba16Float;
+        case detail::SsrFormat::RGBA32F:
+            return SwFormat::Rgba32Float;
+        case detail::SsrFormat::R8:
+            return SwFormat::R8Unorm;
+        }
+        return SwFormat::Rgba8Unorm;
+    }
+
+    static constexpr SwFormat sw_compositor_format(CompositorTextureFormat format) {
+        switch (format) {
+        case CompositorTextureFormat::Rgba16f:
+            return SwFormat::Rgba16Float;
+        case CompositorTextureFormat::Rgba8:
+            return SwFormat::Rgba8Unorm;
+        case CompositorTextureFormat::R16f:
+            return SwFormat::R16Float;
+        case CompositorTextureFormat::R8:
+            return SwFormat::R8Unorm;
+        case CompositorTextureFormat::Rg16f:
+            return SwFormat::Rg16Float;
+        }
+        return SwFormat::Rgba16Float;
+    }
+
+    static constexpr SwFormat sw_effect_screen_format(EffectCallback point, bool forward,
+                                                      SwFormat frame_format) {
+        if (point == EffectCallback::PostTonemap) {
+            return frame_format;
+        }
+        return forward ? SwFormat::Rgba16Float : SwFormat::Rgba8Unorm;
+    }
+
+    bool is_compositor_compute(ShaderId shader) const {
+        const auto it = shaders_.find(shader);
+        return it != shaders_.end() && it->second->compositor_compute;
+    }
+
+    void prepare_effects_resources(detail::FrameGraph& graph, const Scene3D& scene,
+                                   TextureId target_id, std::uint32_t scene_w,
+                                   std::uint32_t scene_h, std::uint32_t output_w,
+                                   std::uint32_t output_h) {
+        auto frame = std::make_unique<EffectsFrame>();
+        const std::size_t tex_count = scene.effect_textures.size();
+        const std::size_t fx_count = scene.effects.size();
+        frame->texture_sizes.resize(tex_count);
+        frame->texture_resources.assign(tex_count,
+                                        std::numeric_limits<detail::GraphResource>::max());
+        frame->transient_storage.assign(tex_count, false);
+        frame->planned_written.assign(tex_count, false);
+        frame->texture_slots.assign(tex_count, -1);
+        frame->history_entries.resize(tex_count);
+        frame->has_history.assign(tex_count, false);
+        frame->screen_copies.resize(fx_count);
+        frame->stage_buffers.resize(fx_count);
+        frame->stage_sizes.assign(fx_count, {0U, 0U});
+
+        for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
+            if (step.kind == detail::EffectStep::Kind::MeshPass) {
+                continue;
+            }
+            const CompositorEffect3D& fx = scene.effects[step.index];
+            if (!is_compositor_compute(fx.shader)) {
+                continue;
+            }
+            for (std::uint32_t o = 0; o < fx.output_count; ++o) {
+                const std::int32_t out = fx.outputs.at(o);
+                if (out >= 0) {
+                    const auto idx = static_cast<std::size_t>(out);
+                    const CompositorTextureDesc& desc = scene.effect_textures.at(idx);
+                    if (!desc.history && desc.format == CompositorTextureFormat::Rgba16f) {
+                        frame->transient_storage[idx] = true;
+                    }
+                }
+            }
         }
 
+        const CompositorHistory* history = find_state(compositor_histories_, target_id);
         for (std::size_t i = 0; i < tex_count; ++i) {
             const CompositorTextureDesc& desc = scene.effect_textures[i];
             const std::array<std::uint32_t, 2> size =
                 detail::compositor_texture_size(desc, scene_w, scene_h, output_w, output_h);
             frame->texture_sizes[i] = size;
             if (desc.history) {
-                tex_resources[i] = frame->graph.import(desc.name);
+                frame->texture_resources[i] = graph.import(desc.name);
                 frame->history_entries[i] =
-                    &compositor_history_entry(*history, desc, size[0], size[1]);
+                    make_staged_history_entry(history, desc, size[0], size[1]);
+                frame->has_history[i] = true;
             } else {
-                const std::uint64_t bytes =
-                    std::uint64_t{size[0]} * size[1] * detail::compositor_format_bytes(desc.format);
-                const std::uint64_t key = (std::uint64_t{size[0]} << 32U) |
-                                          (std::uint64_t{size[1]} << 8U) |
-                                          static_cast<std::uint64_t>(desc.format);
-                tex_resources[i] = frame->graph.transient(desc.name, {.key = key, .bytes = bytes});
-            }
-        }
-
-        std::vector<bool> planned_written(tex_count, false);
-        for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
-            if (step.kind == detail::EffectStep::Kind::MeshPass) {
-                const std::size_t idx = step.index;
-                const MeshPass3D& mesh_pass = scene.mesh_passes[idx];
-                detail::GraphPassDesc pass;
-                pass.name = "mesh_pass_" + std::to_string(idx);
-                pass.kind = detail::GraphPassKind::Cpu;
-                pass.side_effects = mesh_pass.depth_write;
-                if (mesh_pass.output == kCompositorOutputScreen) {
-                    if (!mesh_pass.clear_output) {
-                        pass.reads.push_back(screen_res);
-                    }
-                    pass.writes.push_back(screen_res);
-                } else {
-                    const auto tex_idx = static_cast<std::size_t>(mesh_pass.output);
-                    const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
-                    const detail::GraphResource res = tex_resources.at(tex_idx);
-                    if (!mesh_pass.clear_output && (desc.history || planned_written[tex_idx])) {
-                        pass.reads.push_back(res);
-                    }
-                    pass.writes.push_back(res);
-                    planned_written[tex_idx] = true;
-                }
-                const std::uint32_t pass_id = frame->graph.add_pass(
-                    std::move(pass),
-                    [this, idx](const detail::GraphContext&) { run_mesh_pass(idx); });
-                if (frame->pass_callbacks.size() <= pass_id) {
-                    frame->pass_callbacks.resize(static_cast<std::size_t>(pass_id) + 1);
-                }
-                frame->pass_callbacks[pass_id] = step.callback;
-                continue;
-            }
-            const std::size_t idx = step.index;
-            const CompositorEffect3D& effect = scene.effects[idx];
-            detail::GraphPassDesc pass;
-            pass.name = "compositor_" + std::to_string(idx);
-            pass.kind = detail::GraphPassKind::Cpu;
-            pass.reads.push_back(screen_res);
-            for (const std::int32_t named : effect.named_textures) {
-                if (named >= 0) {
-                    const detail::GraphResource res =
-                        tex_resources.at(static_cast<std::size_t>(named));
-                    if (std::ranges::find(pass.reads, res) == pass.reads.end()) {
-                        pass.reads.push_back(res);
-                    }
-                }
-            }
-            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
-                const std::int32_t target = effect.outputs.at(o);
-                const detail::GraphResource res =
-                    target == kCompositorOutputScreen
-                        ? screen_res
-                        : tex_resources.at(static_cast<std::size_t>(target));
-                if (std::ranges::find(pass.writes, res) == pass.writes.end()) {
-                    pass.writes.push_back(res);
-                }
-                if (target >= 0) {
-                    planned_written[static_cast<std::size_t>(target)] = true;
-                }
-            }
-            const std::uint32_t pass_id =
-                frame->graph.add_pass(std::move(pass), [this, idx](const detail::GraphContext&) {
-                    run_effect_pass(idx);
-                });
-            if (frame->pass_callbacks.size() <= pass_id) {
-                frame->pass_callbacks.resize(static_cast<std::size_t>(pass_id) + 1);
-            }
-            frame->pass_callbacks[pass_id] = step.callback;
-        }
-
-        auto compiled = frame->graph.compile();
-        if (!compiled) {
-            return;
-        }
-        frame->compiled = std::move(compiled).value();
-        graph_report_.add(frame->graph.report(frame->compiled));
-        frame->transient_slots.resize(frame->compiled.allocations.size());
-        frame->transient_written.assign(tex_count, false);
-        for (std::size_t s = 0; s < frame->compiled.allocations.size(); ++s) {
-            const std::uint64_t key = frame->compiled.allocations[s].key;
-            const auto w = static_cast<std::uint32_t>(key >> 32U);
-            const auto h = static_cast<std::uint32_t>((key >> 8U) & 0xFFFFFFU);
-            frame->transient_slots[s].assign(std::size_t{w} * h, {0.0F, 0.0F, 0.0F, 0.0F});
-        }
-        for (std::size_t i = 0; i < tex_count; ++i) {
-            if (!scene.effect_textures[i].history) {
-                const std::uint32_t slot = frame->compiled.slots[tex_resources[i]];
-                if (slot < frame->transient_slots.size()) {
-                    frame->texture_slots[i] = static_cast<std::int32_t>(slot);
-                }
+                const detail::GraphShape shape = sw_color_shape(
+                    sw_compositor_format(desc.format), {.width = size[0], .height = size[1]},
+                    frame->transient_storage[i]);
+                frame->texture_resources[i] = graph.transient(desc.name, shape);
             }
         }
         effects_frame_ = std::move(frame);
     }
 
-    void run_effect_pass(std::size_t effect_index) {
+    void bind_effects_frame(const detail::FrameGraph& graph, const detail::CompiledGraph& compiled,
+                            const Scene3D& scene) {
+        if (!effects_frame_) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const std::size_t tex_count = scene.effect_textures.size();
+        fx.transient_slots.resize(compiled.allocations.size());
+        fx.transient_written.assign(tex_count, false);
+        for (std::size_t i = 0; i < tex_count; ++i) {
+            if (scene.effect_textures[i].history) {
+                continue;
+            }
+            const detail::GraphResource res = fx.texture_resources[i];
+            if (!graph.is_transient(res)) {
+                continue;
+            }
+            const std::uint32_t slot = compiled.slots[res];
+            if (slot >= fx.transient_slots.size()) {
+                continue;
+            }
+            fx.texture_slots[i] = static_cast<std::int32_t>(slot);
+            if (fx.transient_slots[slot].empty()) {
+                const std::uint64_t key = compiled.allocations[slot].key;
+                const auto w = static_cast<std::uint32_t>((key >> kGraphShapeWidthShift) &
+                                                          kGraphShapeSizeMask);
+                const auto h = static_cast<std::uint32_t>(key & kGraphShapeSizeMask);
+                fx.transient_slots[slot].assign(std::size_t{w} * h, {0.0F, 0.0F, 0.0F, 0.0F});
+            }
+        }
+    }
+
+    void commit_effects_histories(TextureId target_id, const Scene3D& scene) {
+        if (!effects_frame_) {
+            forget(compositor_histories_, target_id);
+            return;
+        }
+        const bool any_history = std::ranges::any_of(
+            scene.effect_textures, [](const CompositorTextureDesc& desc) { return desc.history; });
+        if (!any_history) {
+            forget(compositor_histories_, target_id);
+            return;
+        }
+        CompositorHistory& history = state_for(compositor_histories_, target_id);
+        std::erase_if(history.entries, [&](const auto& pair) {
+            return std::ranges::none_of(scene.effect_textures,
+                                        [&](const CompositorTextureDesc& desc) {
+                                            return desc.history && desc.name == pair.first;
+                                        });
+        });
+        EffectsFrame& fx = *effects_frame_;
+        for (std::size_t i = 0; i < fx.has_history.size(); ++i) {
+            if (!fx.has_history[i] || !fx.history_entries[i].dirty) {
+                continue;
+            }
+            StagedHistoryEntry& staged = fx.history_entries[i];
+            auto& dst = history.entries[staged.name];
+            dst.buffers = std::move(staged.buffers);
+            dst.width = staged.width;
+            dst.height = staged.height;
+            dst.format = staged.format;
+            dst.front = staged.front;
+        }
+    }
+
+    void run_effect_copy(std::size_t effect_index) {
+        if (!effects_frame_) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const std::size_t screen_pixels = std::size_t{fx.active_width} * fx.active_height;
+        std::vector<std::array<float, 4>>& dst = fx.screen_copies.at(effect_index);
+        dst.resize(screen_pixels);
+        if (fx.active_hdr != nullptr) {
+            for (std::size_t at = 0; at < screen_pixels; ++at) {
+                dst[at] = fx.active_hdr->load(at);
+            }
+        } else if (fx.active_ldr != nullptr) {
+            for (std::size_t at = 0; at < screen_pixels; ++at) {
+                const std::size_t off = at * 4;
+                for (std::size_t c = 0; c < 4; ++c) {
+                    dst[at].at(c) = static_cast<float>(fx.active_ldr->pixels[off + c]) / 255.0F;
+                }
+            }
+        }
+    }
+
+    void run_effect_pass(std::size_t effect_index, bool has_screen_copy,
+                         std::uint32_t staged_mask) {
         if (!effects_frame_ || effects_frame_->active_scene == nullptr) {
             return;
         }
@@ -3103,21 +3063,30 @@ private:
         const std::uint32_t screen_w = fx.active_width;
         const std::uint32_t screen_h = fx.active_height;
         const std::size_t screen_pixels = std::size_t{screen_w} * screen_h;
-        std::vector<std::array<float, 4>> screen(screen_pixels);
-        if (fx.active_hdr != nullptr) {
-            for (std::size_t at = 0; at < screen_pixels; ++at) {
-                screen[at] = fx.active_hdr->load(at);
-            }
-        } else if (fx.active_ldr != nullptr) {
-            for (std::size_t at = 0; at < screen_pixels; ++at) {
-                const std::size_t off = at * 4;
-                for (std::size_t c = 0; c < 4; ++c) {
-                    screen[at].at(c) = static_cast<float>(fx.active_ldr->pixels[off + c]) / 255.0F;
-                }
-            }
+        std::vector<std::array<float, 4>> local_screen;
+        const std::vector<std::array<float, 4>>* screen_ptr = nullptr;
+        if (has_screen_copy && fx.screen_copies.at(effect_index).size() == screen_pixels) {
+            screen_ptr = &fx.screen_copies.at(effect_index);
         } else {
-            return;
+            local_screen.resize(screen_pixels);
+            if (fx.active_hdr != nullptr) {
+                for (std::size_t at = 0; at < screen_pixels; ++at) {
+                    local_screen[at] = fx.active_hdr->load(at);
+                }
+            } else if (fx.active_ldr != nullptr) {
+                for (std::size_t at = 0; at < screen_pixels; ++at) {
+                    const std::size_t off = at * 4;
+                    for (std::size_t c = 0; c < 4; ++c) {
+                        local_screen[at].at(c) =
+                            static_cast<float>(fx.active_ldr->pixels[off + c]) / 255.0F;
+                    }
+                }
+            } else {
+                return;
+            }
+            screen_ptr = &local_screen;
         }
+        const std::vector<std::array<float, 4>>& screen = *screen_ptr;
 
         std::uint32_t target_w = screen_w;
         std::uint32_t target_h = screen_h;
@@ -3126,9 +3095,10 @@ private:
             target_w = size[0];
             target_h = size[1];
         }
+        fx.stage_sizes.at(effect_index) = {target_w, target_h};
 
-        const bool read_normals =
-            fx.active_has_depth && effect.normal_roughness && !fx.active_normals.empty();
+        const bool read_normals = fx.active_has_depth && fx.active_has_normals &&
+                                  effect.normal_roughness && !fx.active_normals.empty();
         const CompositorUniforms uniforms =
             detail::compositor_uniforms(scene, effect, screen_w, screen_h, read_normals,
                                         fx.active_has_depth, target_w, target_h);
@@ -3149,9 +3119,9 @@ private:
                 const auto size = fx.texture_sizes.at(tex_idx);
                 const std::vector<std::array<float, 4>>* buf = nullptr;
                 if (desc.history) {
-                    CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
-                    if (entry != nullptr) {
-                        buf = &entry->buffers.at(entry->front);
+                    if (fx.has_history[tex_idx]) {
+                        const StagedHistoryEntry& entry = fx.history_entries.at(tex_idx);
+                        buf = &entry.buffers.at(entry.front);
                     }
                 } else {
                     const std::int32_t alloc = fx.texture_slots.at(tex_idx);
@@ -3169,10 +3139,32 @@ private:
 
         std::vector<std::array<float, 4>> out_screen;
         std::array<std::span<std::array<float, 4>>, kMaxCompositorOutputs> out_spans{};
-        std::vector<CompositorHistoryEntry*> flip_history;
+        std::vector<std::size_t> flip_history;
         std::int32_t screen_out_slot = -1;
         for (std::uint32_t o = 0; o < effect.output_count; ++o) {
             const std::int32_t out_target = effect.outputs.at(o);
+            const bool staged = (staged_mask & (1U << o)) != 0U;
+            if (staged) {
+                auto& buf = fx.stage_buffers.at(effect_index).at(o);
+                buf.assign(std::size_t{target_w} * target_h, {0.0F, 0.0F, 0.0F, 0.0F});
+                if (out_target == kCompositorOutputScreen) {
+                    if (target_w == screen_w && target_h == screen_h) {
+                        buf = screen;
+                    } else {
+                        for (std::uint32_t y = 0; y < target_h; ++y) {
+                            const float v = (static_cast<float>(y) + 0.5F) * uniforms.target[1];
+                            for (std::uint32_t x = 0; x < target_w; ++x) {
+                                const float u = (static_cast<float>(x) + 0.5F) * uniforms.target[0];
+                                buf[(std::size_t{y} * target_w) + x] =
+                                    detail::sample_compositor_buffer(
+                                        screen, screen_w, screen_h, CompositorFilter::Linear, u, v);
+                            }
+                        }
+                    }
+                }
+                out_spans.at(o) = buf;
+                continue;
+            }
             if (out_target == kCompositorOutputScreen) {
                 if (target_w == screen_w && target_h == screen_h) {
                     out_screen = screen;
@@ -3196,10 +3188,10 @@ private:
                 const std::array<float, 4> clear =
                     detail::quantize_compositor_texel({0.0F, 0.0F, 0.0F, 0.0F}, desc.format);
                 if (desc.history) {
-                    CompositorHistoryEntry* entry = fx.history_entries.at(tex_idx);
-                    const auto back = static_cast<std::uint8_t>(1U - entry->front);
-                    out_spans.at(o) = entry->buffers.at(back);
-                    flip_history.push_back(entry);
+                    StagedHistoryEntry& entry = fx.history_entries.at(tex_idx);
+                    const auto back = static_cast<std::uint8_t>(1U - entry.front);
+                    out_spans.at(o) = entry.buffers.at(back);
+                    flip_history.push_back(tex_idx);
                 } else {
                     const std::int32_t alloc = fx.texture_slots.at(tex_idx);
                     out_spans.at(o) = fx.transient_slots.at(static_cast<std::size_t>(alloc));
@@ -3225,6 +3217,9 @@ private:
         }
 
         for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+            if ((staged_mask & (1U << o)) != 0U) {
+                continue;
+            }
             const std::int32_t out_target = effect.outputs.at(o);
             if (out_target == kCompositorOutputScreen) {
                 continue;
@@ -3239,24 +3234,70 @@ private:
                 fx.transient_written[tex_idx] = true;
             }
         }
-        for (CompositorHistoryEntry* entry : flip_history) {
-            entry->front = static_cast<std::uint8_t>(1U - entry->front);
+        for (const std::size_t tex_idx : flip_history) {
+            StagedHistoryEntry& entry = fx.history_entries.at(tex_idx);
+            entry.front = static_cast<std::uint8_t>(1U - entry.front);
+            entry.dirty = true;
         }
         if (screen_out_slot >= 0) {
-            const std::size_t count = std::size_t{target_w} * target_h;
-            if (fx.active_hdr != nullptr) {
-                for (std::size_t at = 0; at < count; ++at) {
-                    fx.active_hdr->store(at, out_screen[at]);
-                }
-            } else if (fx.active_ldr != nullptr) {
-                for (std::size_t at = 0; at < count; ++at) {
-                    const std::size_t off = at * 4;
-                    for (std::size_t c = 0; c < 4; ++c) {
-                        fx.active_ldr->pixels[off + c] = static_cast<std::uint8_t>(
-                            std::lround(std::clamp(out_screen[at].at(c), 0.0F, 1.0F) * 255.0F));
-                    }
+            store_effect_screen(fx, out_screen, target_w, target_h);
+        }
+    }
+
+    static void store_effect_screen(EffectsFrame& fx,
+                                    const std::vector<std::array<float, 4>>& pixels,
+                                    std::uint32_t width, std::uint32_t height) {
+        const std::size_t count = std::size_t{width} * height;
+        if (fx.active_hdr != nullptr) {
+            for (std::size_t at = 0; at < count && at < pixels.size(); ++at) {
+                fx.active_hdr->store(at, pixels[at]);
+            }
+        } else if (fx.active_ldr != nullptr) {
+            for (std::size_t at = 0; at < count && at < pixels.size(); ++at) {
+                const std::size_t off = at * 4;
+                for (std::size_t c = 0; c < 4; ++c) {
+                    fx.active_ldr->pixels[off + c] = static_cast<std::uint8_t>(
+                        std::lround(std::clamp(pixels[at].at(c), 0.0F, 1.0F) * 255.0F));
                 }
             }
+        }
+    }
+
+    void run_effect_stage_copy(std::size_t effect_index, std::uint32_t output_slot) {
+        if (!effects_frame_ || effects_frame_->active_scene == nullptr) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        const Scene3D& scene = *fx.active_scene;
+        const CompositorEffect3D& effect = scene.effects.at(effect_index);
+        const std::int32_t out_target = effect.outputs.at(output_slot);
+        const std::vector<std::array<float, 4>>& staged =
+            fx.stage_buffers.at(effect_index).at(output_slot);
+        const auto [target_w, target_h] = fx.stage_sizes.at(effect_index);
+        if (out_target == kCompositorOutputScreen) {
+            store_effect_screen(fx, staged, target_w, target_h);
+            return;
+        }
+        const auto tex_idx = static_cast<std::size_t>(out_target);
+        const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+        std::vector<std::array<float, 4>>* dst = nullptr;
+        if (desc.history) {
+            StagedHistoryEntry& entry = fx.history_entries.at(tex_idx);
+            const auto back = static_cast<std::uint8_t>(1U - entry.front);
+            dst = &entry.buffers.at(back);
+            entry.front = back;
+            entry.dirty = true;
+        } else {
+            const std::int32_t alloc = fx.texture_slots.at(tex_idx);
+            if (alloc < 0) {
+                return;
+            }
+            dst = &fx.transient_slots.at(static_cast<std::size_t>(alloc));
+            fx.transient_written[tex_idx] = true;
+        }
+        const std::size_t count = std::min(staged.size(), dst->size());
+        for (std::size_t at = 0; at < count; ++at) {
+            (*dst)[at] = detail::quantize_compositor_texel(staged[at], desc.format);
         }
     }
 
@@ -3272,7 +3313,7 @@ private:
         std::uint32_t target_h = fx.active_height;
         detail::HdrImage named_hdr;
         std::vector<std::array<float, 4>>* dst_buf = nullptr;
-        CompositorHistoryEntry* flip_entry = nullptr;
+        StagedHistoryEntry* flip_entry = nullptr;
         const CompositorTextureDesc* target_desc = nullptr;
         std::size_t target_tex_idx = 0;
         WorldTarget out_target = fx.active_hdr != nullptr
@@ -3300,15 +3341,15 @@ private:
             bool clear_now = pass.clear_output;
             const std::vector<std::array<float, 4>>* src_buf = nullptr;
             if (target_desc->history) {
-                CompositorHistoryEntry* entry = fx.history_entries.at(target_tex_idx);
-                if (entry == nullptr) {
+                if (!fx.has_history[target_tex_idx]) {
                     return;
                 }
-                const auto back = static_cast<std::uint8_t>(1U - entry->front);
-                dst_buf = &entry->buffers.at(back);
-                flip_entry = entry;
+                StagedHistoryEntry& entry = fx.history_entries.at(target_tex_idx);
+                const auto back = static_cast<std::uint8_t>(1U - entry.front);
+                dst_buf = &entry.buffers.at(back);
+                flip_entry = &entry;
                 if (!clear_now) {
-                    src_buf = &entry->buffers.at(entry->front);
+                    src_buf = &entry.buffers.at(entry.front);
                 }
             } else {
                 const std::int32_t alloc = fx.texture_slots.at(target_tex_idx);
@@ -3394,20 +3435,25 @@ private:
                                               const MeshFragment& fragment, std::size_t at) {
                 const Material3D& material = *shader.material;
                 const bool blended = material.transparency == Transparency::Alpha;
-                const auto px = static_cast<std::uint32_t>(at % out_target.width());
-                const auto py = static_cast<std::uint32_t>(at / out_target.width());
+                const std::uint32_t out_w = out_target.width();
+                const std::uint32_t out_h = out_target.height();
+                if (out_w == 0U || out_h == 0U) {
+                    return false;
+                }
+                const auto px = static_cast<std::uint32_t>(at % out_w);
+                const auto py = static_cast<std::uint32_t>(at / out_w);
                 std::array<std::uint32_t, 2> sample_at{px, py};
                 if (size_mismatch && fx.active_width > 0U && fx.active_height > 0U) {
                     sample_at[0] =
                         std::min(static_cast<std::uint32_t>(((static_cast<float>(px) + 0.5F) *
                                                              static_cast<float>(fx.active_width)) /
-                                                            static_cast<float>(out_target.width())),
+                                                            static_cast<float>(out_w)),
                                  fx.active_width - 1U);
-                    sample_at[1] = std::min(
-                        static_cast<std::uint32_t>(((static_cast<float>(py) + 0.5F) *
-                                                    static_cast<float>(fx.active_height)) /
-                                                   static_cast<float>(out_target.height())),
-                        fx.active_height - 1U);
+                    sample_at[1] =
+                        std::min(static_cast<std::uint32_t>(((static_cast<float>(py) + 0.5F) *
+                                                             static_cast<float>(fx.active_height)) /
+                                                            static_cast<float>(out_h)),
+                                 fx.active_height - 1U);
                 }
                 const auto color = shade_mesh_pixel(shader, fragment, sample_at);
                 if (!color) {
@@ -3432,168 +3478,665 @@ private:
             }
             if (flip_entry != nullptr) {
                 flip_entry->front = static_cast<std::uint8_t>(1U - flip_entry->front);
+                flip_entry->dirty = true;
             } else {
                 fx.transient_written[target_tex_idx] = true;
             }
         }
     }
 
-    void run_effects(const Scene3D& scene, const WorldTarget& target, EffectCallback point,
-                     std::span<float> depth, std::span<const float> normals,
-                     const detail::MeshCameraUniforms* camera = nullptr,
-                     const detail::MeshSceneUniforms* lights = nullptr,
-                     const detail::MeshMaps* maps = nullptr,
-                     std::vector<ClipVertex>* corners = nullptr) {
-        if (!effects_frame_ || (target.hdr == nullptr && target.bytes == nullptr)) {
-            return;
+    struct Brightness {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint64_t version = 0;
+        float value = 0.0F;
+    };
+
+    struct StagedFrameGeneration {
+        detail::FramePrepared prepared;
+        bool prepared_now = false;
+        std::uint32_t kept_width = 0;
+        std::uint32_t kept_height = 0;
+        std::vector<float> kept_depth;
+        std::vector<float> kept_motion;
+        bool kept_now = false;
+    };
+
+    class PathBindings final : public detail::PathTextures {
+    public:
+        std::vector<std::array<Bound, detail::kMeshTextures>> slots;
+        Bound sky_texture;
+        Bound radiance_texture;
+
+        [[nodiscard]] Float4 sample(std::size_t draw, std::size_t slot,
+                                    std::array<float, 2> uv) const override {
+            return slots[draw].at(slot).sample(uv[0], uv[1]);
         }
-        const std::size_t pixels = std::size_t{target.width()} * target.height();
+        [[nodiscard]] Float4 sky(bool radiance, std::array<float, 2> coords) const override {
+            return (radiance ? radiance_texture : sky_texture).sample(coords[0], coords[1]);
+        }
+    };
+
+    struct PreparedVisJob {
+        std::uint32_t job_id = 0;
+        std::size_t job_index = 0;
+        const SoftwareMesh* mesh = nullptr;
+        MeshShader shader;
+        std::vector<detail::MeshCorner> corners;
+    };
+
+    struct FrameExec {
+        std::vector<detail::GraphResource> mesh_inputs;
+        detail::GraphResource mesh_draws_res = std::numeric_limits<detail::GraphResource>::max();
+        detail::GraphResource cluster_args_res = std::numeric_limits<detail::GraphResource>::max();
+        detail::GraphResource hzb_current_res = std::numeric_limits<detail::GraphResource>::max();
+        detail::GraphResource hzb_previous_res = std::numeric_limits<detail::GraphResource>::max();
+        detail::GraphResource lighting = std::numeric_limits<detail::GraphResource>::max();
+
+        [[nodiscard]] std::vector<detail::GraphResource> mesh_reads(bool with_lighting) const {
+            auto reads = mesh_inputs;
+            if (with_lighting && lighting != std::numeric_limits<detail::GraphResource>::max()) {
+                reads.push_back(lighting);
+            }
+            return reads;
+        }
+        std::size_t render_pixels = 0;
+        Image* frame_target = nullptr;
+        const detail::HdrImage* post_src_hdr = nullptr;
+        std::unique_ptr<detail::MeshSceneUniforms> lights;
+        std::uint64_t taa_prev_frames = 0;
+        Fsr2State* fsr2_existing = nullptr;
+        std::unique_ptr<Fsr2State> fsr2_new_state;
+        Fsr2State* fsr2_active = nullptr;
+
+        std::vector<float> depth;
+        std::vector<float> prime_depth;
+        std::vector<float> prepass_depth;
+        std::vector<float> velocity;
         std::vector<std::array<float, 4>> normal_roughness;
-        if (normals.size() >= pixels * 4) {
-            normal_roughness.resize(pixels);
-            for (std::size_t at = 0; at < pixels; ++at) {
-                for (std::size_t c = 0; c < 4; ++c) {
-                    normal_roughness[at].at(c) = normals[(at * 4) + c];
-                }
+        std::vector<float> ray_shadows;
+        std::vector<float> ray_reflections;
+        std::vector<float> ray_light;
+        std::vector<float> sdfgi_light;
+        std::vector<float> restir;
+        std::vector<float> curr_hzb_pyramid;
+        std::vector<float> sss_light;
+        std::vector<float> blend_slots;
+        std::vector<float> blend_world;
+        std::vector<std::size_t> blend_at;
+        std::vector<float> taa_resolved;
+        std::vector<float> ext_motion;
+        std::vector<float> blur_motion_staged;
+        std::vector<float> directional;
+        std::vector<float> positional;
+        std::vector<detail::MeshProbeUniforms> probes;
+        std::vector<std::size_t> order;
+        std::vector<std::size_t> hzb_pass2_ordinary;
+        std::vector<std::uint8_t> hzb_occluded_ordinary;
+        std::vector<std::size_t> pass2_draws;
+        std::vector<std::size_t> vis_jobs;
+        std::unordered_map<MeshId, std::size_t> vis_mesh_to_job;
+        std::vector<std::array<std::uint32_t, 2>> vis_buffer;
+        std::vector<PreparedVisJob> prepared_vis_jobs;
+        std::vector<std::uint8_t> small_tri_counted_jobs;
+        std::vector<ClipVertex> corners;
+        std::vector<DepthTie> color_ties;
+        std::vector<DepthTie> prepass_ties;
+        std::vector<float> taa_prev_velocity;
+        std::vector<detail::HdrImage> glow_levels;
+        std::vector<detail::RayShadowLight> traced_lights;
+
+        detail::HdrImage world;
+        detail::HdrImage upscaled;
+        detail::HdrImage dof_out;
+        detail::HdrImage blur_out;
+        detail::HdrImage ssr_saved_sky;
+        detail::HdrImage taa_prev_color;
+        detail::HdrImage glow_horiz;
+        Brightness brightness_staged;
+        std::optional<Brightness> brightness_prev;
+        detail::SsaoImage normals;
+        detail::SsaoImage ao;
+        detail::SsrImage reflections;
+        detail::SsrImage ssr_prev_image;
+
+        detail::FrameGraph graph;
+        std::optional<Error> error;
+        std::optional<detail::ShadowPlan> shadow_plan;
+        detail::FogVolume fog_volume;
+        PathBindings path_bindings;
+        Fsr2Camera fsr2_camera;
+        Image compat_world;
+        Image ldr;
+        FogState fog_staged;
+        detail::LightClusters clusters;
+        TaaHistory taa_staged;
+        SsrHistory ssr_staged;
+        StagedFrameGeneration gen_staged;
+        HzbHistory hzb_staged;
+        detail::RayShadowFrame ray_frame;
+        detail::MeshMaps maps;
+        std::array<Image, detail::kGlowLevels> compat_glow;
+        detail::PathScene paths;
+        detail::MeshBlendTable blend_table;
+
+        std::uint32_t scene_w = 0;
+        std::uint32_t scene_h = 0;
+        std::uint32_t display_w = 0;
+        std::uint32_t display_h = 0;
+        float luminance = 1.0F;
+        std::array<float, 2> sky_jitter{};
+        std::array<float, 2> fsr2_prev_jitter{};
+        std::array<float, 2> fsr2_next_jitter{};
+        std::optional<detail::RayGI> ray_gi_opt;
+        std::optional<detail::RayReflection> ray_reflection_opt;
+        std::array<std::uint32_t, 3> fog_size{};
+        detail::Fsr2Clock fsr2_prev_clock;
+        detail::Fsr2Clock fsr2_next_clock;
+        std::optional<detail::ManyLights> many_lights_opt;
+        std::optional<detail::RayOcclusion> ray_occlusion_opt;
+
+        Mat4 view_projection{};
+        Mat4 taa_prev_vp{};
+        Mat4 fsr2_prev_vp{};
+        Mat4 fsr2_next_vp{};
+        Mat4 blur_prev_vp{};
+        Mat4 gen_prev_vp{};
+        MotionBlurState blur_staged;
+        detail::SsrCamera ssr_seen;
+        detail::SsrCamera ssr_prev_camera;
+        detail::MeshCameraUniforms camera;
+
+        bool capture = false;
+        bool forward = false;
+        bool path_traced = false;
+        bool compat_effects = false;
+        bool post = false;
+        bool fsr2 = false;
+        bool fsr3 = false;
+        bool effects = false;
+        bool post_tonemap = false;
+        bool has_meshes = false;
+        bool has_splats = false;
+        bool has_geometry = false;
+        bool world_active = false;
+        bool deferred_sky = false;
+        bool using_prime = false;
+        bool scene_initialized = false;
+        bool hzb_active = false;
+        bool hzb_updated = false;
+        bool taa = false;
+        bool taa_was_primed = false;
+        bool taa_updated = false;
+        bool taa_reset_primed = false;
+        bool ssr = false;
+        bool ssr_was_primed = false;
+        bool ssr_updated = false;
+        bool ssao = false;
+        bool has_rays = false;
+        bool sdfgi = false;
+        bool has_blur = false;
+        bool has_gen = false;
+        bool motion = false;
+        bool has_prepass = false;
+        bool prepass_ran = false;
+        bool effect_normals = false;
+        bool subsurface = false;
+        bool blending = false;
+        bool fog_updated = false;
+        bool blur_updated = false;
+        bool gen_updated = false;
+        bool fsr2_updated = false;
+        bool fsr2_first_frame = false;
+        bool fsr2_reset_existing = false;
+        bool brightness_updated = false;
+        bool has_fog_sky = false;
+        bool any_pass2_pending = false;
+        bool pass2_done = false;
+        bool pass2_merged = false;
+        bool any_vis_jobs = false;
+        bool vis_buffer_resolved = false;
+        bool vis_stats_counted = false;
+        bool rays_built = false;
+        bool sss_scattered = false;
+        bool blur_was_primed = false;
+        bool gen_was_primed = false;
+        SwFormat frame_format = SwFormat::Rgba8Unorm;
+
+        [[nodiscard]] WorldTarget active_world_target() {
+            if (forward || capture) {
+                return {.bytes = nullptr, .hdr = &world};
+            }
+            if (compat_effects || post) {
+                return {.bytes = &compat_world, .hdr = nullptr};
+            }
+            return {.bytes = frame_target, .hdr = nullptr};
+        }
+
+        [[nodiscard]] std::span<float> active_depth_span() {
+            return using_prime ? std::span<float>(prime_depth) : std::span<float>(depth);
+        }
+
+        [[nodiscard]] const detail::HdrImage& display_hdr() const {
+            return fsr2 ? upscaled : world;
+        }
+    };
+
+    static bool has_clustered_lights(const Scene3D& scene) {
+        if (scene.method != RenderMethod::ForwardPlus) {
+            return false;
+        }
+        const std::size_t limit = std::min(scene.lights.size(), kMaxLights3D);
+        for (std::size_t i = 0; i < limit; ++i) {
+            if (scene.lights[i].type != LightType::Directional) {
+                return true;
             }
         }
-        effects_frame_->active_scene = &scene;
-        effects_frame_->active_hdr = target.hdr != nullptr ? &target : nullptr;
-        effects_frame_->active_ldr = target.hdr == nullptr ? target.bytes : nullptr;
-        effects_frame_->active_width = target.width();
-        effects_frame_->active_height = target.height();
-        effects_frame_->active_depth = depth;
-        effects_frame_->active_depth_mut = depth;
-        effects_frame_->active_normals = normal_roughness;
-        effects_frame_->active_has_depth = detail::effect_point_has_depth(point);
-        effects_frame_->active_camera = camera;
-        effects_frame_->active_lights = lights;
-        effects_frame_->active_maps = maps;
-        effects_frame_->active_corners = corners;
-        effects_frame_->graph.execute_if(effects_frame_->compiled, [&](std::uint32_t pass) {
-            return pass < effects_frame_->pass_callbacks.size() &&
-                   effects_frame_->pass_callbacks[pass] == point;
-        });
-        effects_frame_->active_scene = nullptr;
-        effects_frame_->active_hdr = nullptr;
-        effects_frame_->active_ldr = nullptr;
-        effects_frame_->active_depth_mut = {};
-        effects_frame_->active_camera = nullptr;
-        effects_frame_->active_lights = nullptr;
-        effects_frame_->active_maps = nullptr;
-        effects_frame_->active_corners = nullptr;
+        return false;
     }
 
-    void run_tonemap_effects(const Scene3D& scene, Image& target) {
+    bool scene_has_subsurface_draw(const Scene3D& scene) const {
+        const auto check = [&](const Material3D& mat, std::uint32_t layers, ShadowCasting sh) {
+            return sh != ShadowCasting::ShadowsOnly && (layers & scene.camera_layer_mask) != 0 &&
+                   detail::draws_subsurface(mat);
+        };
+        return std::ranges::any_of(
+                   mesh_draws_,
+                   [&](const auto& d) { return check(d.material, d.layers, d.shadows); }) ||
+               std::ranges::any_of(cluster_jobs_, [&](const auto& j) {
+                   return check(j.material, j.layers, j.shadows);
+               });
+    }
+
+    bool scene_has_blend_draw(const Scene3D& scene) const {
+        const auto check = [&](const Material3D& mat, std::uint32_t layers, ShadowCasting sh) {
+            if (sh == ShadowCasting::ShadowsOnly || (layers & scene.camera_layer_mask) == 0 ||
+                !detail::draws_mesh_blend(mat)) {
+                return false;
+            }
+            const SoftwareShader* game = find_shader(mat.shader);
+            return game == nullptr || !game->vertex.has_value();
+        };
+        return std::ranges::any_of(
+                   mesh_draws_,
+                   [&](const auto& d) { return check(d.material, d.layers, d.shadows); }) ||
+               std::ranges::any_of(cluster_jobs_, [&](const auto& j) {
+                   return check(j.material, j.layers, j.shadows);
+               });
+    }
+
+    void activate_effects_context(FrameExec& exec, const Scene3D& scene, EffectCallback point,
+                                  bool has_normals, bool is_tonemap, bool is_upscaled_hdr) {
         if (!effects_frame_) {
             return;
         }
-        effects_frame_->active_scene = &scene;
-        effects_frame_->active_hdr = nullptr;
-        effects_frame_->active_ldr = &target;
-        effects_frame_->active_width = target.width;
-        effects_frame_->active_height = target.height;
-        effects_frame_->active_depth = {};
-        effects_frame_->active_normals = {};
-        effects_frame_->active_has_depth = false;
-        effects_frame_->graph.execute_if(effects_frame_->compiled, [&](std::uint32_t pass) {
-            return pass < effects_frame_->pass_callbacks.size() &&
-                   effects_frame_->pass_callbacks[pass] == EffectCallback::PostTonemap;
-        });
-        effects_frame_->active_scene = nullptr;
-        effects_frame_->active_ldr = nullptr;
+        EffectsFrame& fx = *effects_frame_;
+        fx.active_scene = &scene;
+        fx.active_has_depth = detail::effect_point_has_depth(point);
+        fx.active_has_normals = has_normals && fx.active_has_depth;
+        if (is_tonemap) {
+            fx.active_hdr = nullptr;
+            fx.active_ldr = &exec.ldr;
+            fx.active_width = exec.ldr.width;
+            fx.active_height = exec.ldr.height;
+            fx.active_depth = {};
+            fx.active_depth_mut = {};
+            fx.active_normals = {};
+            fx.active_camera = nullptr;
+            fx.active_lights = nullptr;
+            fx.active_maps = nullptr;
+            fx.active_corners = nullptr;
+            return;
+        }
+        if (exec.forward) {
+            const detail::HdrImage& src = is_upscaled_hdr ? exec.display_hdr() : exec.world;
+            fx.active_hdr = nullptr;
+            fx.active_ldr = nullptr;
+            fx.active_width = src.width;
+            fx.active_height = src.height;
+        } else {
+            fx.active_hdr = nullptr;
+            fx.active_ldr = &exec.compat_world;
+            fx.active_width = exec.compat_world.width;
+            fx.active_height = exec.compat_world.height;
+        }
+        if (fx.active_has_depth) {
+            const std::span<float> dep = exec.active_depth_span();
+            fx.active_depth = dep;
+            fx.active_depth_mut = dep;
+            if (fx.active_has_normals && exec.normals.values.size() >= exec.render_pixels * 4) {
+                if (exec.normal_roughness.size() != exec.render_pixels) {
+                    exec.normal_roughness.resize(exec.render_pixels);
+                    for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                        for (std::size_t c = 0; c < 4; ++c) {
+                            exec.normal_roughness[at].at(c) = exec.normals.values[(at * 4) + c];
+                        }
+                    }
+                }
+                fx.active_normals = exec.normal_roughness;
+            } else {
+                fx.active_normals = {};
+            }
+            fx.active_camera = exec.scene_initialized ? &exec.camera : nullptr;
+            fx.active_lights = exec.scene_initialized ? exec.lights.get() : nullptr;
+            fx.active_maps = exec.scene_initialized ? &exec.maps : nullptr;
+            fx.active_corners = exec.scene_initialized ? &exec.corners : nullptr;
+        } else {
+            fx.active_depth = {};
+            fx.active_depth_mut = {};
+            fx.active_normals = {};
+            fx.active_camera = nullptr;
+            fx.active_lights = nullptr;
+            fx.active_maps = nullptr;
+            fx.active_corners = nullptr;
+        }
     }
 
-    std::vector<float> draw_meshes(const Scene3D& scene, // NOLINT(readability-function-size)
-                                   const WorldTarget& target, const Fsr2Camera* fsr2 = nullptr,
-                                   const std::array<float, 2>* sky_jitter = nullptr) {
-        const bool deferred_sky = sky_jitter != nullptr;
-        std::array<std::uint32_t, 3> fog_size{};
-        bool has_fog_sky = false;
+    void deactivate_effects_context() {
+        if (!effects_frame_) {
+            return;
+        }
+        EffectsFrame& fx = *effects_frame_;
+        fx.active_scene = nullptr;
+        fx.active_hdr = nullptr;
+        fx.active_ldr = nullptr;
+        fx.active_depth = {};
+        fx.active_depth_mut = {};
+        fx.active_normals = {};
+        fx.active_has_depth = false;
+        fx.active_has_normals = false;
+        fx.active_camera = nullptr;
+        fx.active_lights = nullptr;
+        fx.active_maps = nullptr;
+        fx.active_corners = nullptr;
+    }
+
+    static WorldTarget effect_hdr_target(FrameExec& exec, bool is_upscaled_hdr) {
+        if (is_upscaled_hdr && exec.fsr2) {
+            return {.bytes = nullptr, .hdr = &exec.upscaled};
+        }
+        return {.bytes = nullptr, .hdr = &exec.world};
+    }
+
+    void add_effect_graph_passes(FrameExec& exec, const Scene3D& scene, EffectCallback point,
+                                 detail::GraphResource scr, detail::GraphResource dep,
+                                 detail::GraphResource norm, bool has_norm, bool is_upscaled_hdr) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        if (!effects_frame_ || !exec.effects) {
+            return;
+        }
+        constexpr GraphResource kNoRes = std::numeric_limits<GraphResource>::max();
+        EffectsFrame& fx = *effects_frame_;
+        const bool is_tonemap = point == EffectCallback::PostTonemap;
+        const bool is_display = is_tonemap || point == EffectCallback::PostUpscale;
+        const std::uint32_t sw = is_display ? exec.display_w : exec.scene_w;
+        const std::uint32_t sh = is_display ? exec.display_h : exec.scene_h;
+        const SwFormat sfmt = sw_effect_screen_format(point, exec.forward, exec.frame_format);
+        const bool has_depth = detail::effect_point_has_depth(point);
+
+        for (const detail::EffectStep& step : detail::ordered_effect_steps(scene)) {
+            if (step.callback != point) {
+                continue;
+            }
+            if (step.kind == detail::EffectStep::Kind::MeshPass) {
+                const std::size_t idx = step.index;
+                const MeshPass3D& mp = scene.mesh_passes[idx];
+                detail::GraphPassDesc pass;
+                pass.name = "mesh_pass_" + std::to_string(idx);
+                pass.kind = GraphPassKind::Render;
+                pass.side_effects = mp.depth_write;
+                const bool full_size = mp.output == kCompositorOutputScreen ||
+                                       fx.texture_sizes.at(static_cast<std::size_t>(mp.output)) ==
+                                           std::array{exec.scene_w, exec.scene_h};
+                pass.reads = exec.mesh_reads(full_size);
+                if (has_depth && (mp.depth_test || mp.depth_write) && dep != kNoRes) {
+                    pass.reads.push_back(dep);
+                    if (mp.depth_write) {
+                        pass.writes.push_back(dep);
+                    }
+                }
+                if (mp.output == kCompositorOutputScreen) {
+                    if (!mp.clear_output) {
+                        pass.reads.push_back(scr);
+                    }
+                    pass.writes.push_back(scr);
+                } else {
+                    const auto tex_idx = static_cast<std::size_t>(mp.output);
+                    const CompositorTextureDesc& desc = scene.effect_textures.at(tex_idx);
+                    const GraphResource res = fx.texture_resources.at(tex_idx);
+                    if (!mp.clear_output && (desc.history || fx.planned_written[tex_idx])) {
+                        pass.reads.push_back(res);
+                    }
+                    pass.writes.push_back(res);
+                    fx.planned_written[tex_idx] = true;
+                }
+                exec.graph.add_pass(
+                    std::move(pass), [this, &exec, &scene, point, idx, is_tonemap,
+                                      is_upscaled_hdr](const detail::GraphContext&) {
+                        const WorldTarget hdr_target = effect_hdr_target(exec, is_upscaled_hdr);
+                        activate_effects_context(exec, scene, point, false, is_tonemap,
+                                                 is_upscaled_hdr);
+                        if (exec.forward && !is_tonemap) {
+                            effects_frame_->active_hdr = &hdr_target;
+                        }
+                        run_mesh_pass(idx);
+                        deactivate_effects_context();
+                    });
+                continue;
+            }
+            const std::size_t idx = step.index;
+            const CompositorEffect3D& effect = scene.effects[idx];
+            const bool compute = is_compositor_compute(effect.shader);
+            bool writes_screen = false;
+            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                if (effect.outputs.at(o) == kCompositorOutputScreen) {
+                    writes_screen = true;
+                    break;
+                }
+            }
+            detail::GraphPassDesc pass;
+            pass.name = "compositor_" + std::to_string(idx);
+            pass.kind = compute ? GraphPassKind::Compute : GraphPassKind::Render;
+            if (has_depth && dep != kNoRes) {
+                pass.reads.push_back(dep);
+            }
+            const bool active_normals = has_depth && has_norm && norm != kNoRes;
+            if (active_normals && effect.normal_roughness) {
+                pass.reads.push_back(norm);
+            }
+            if (writes_screen) {
+                const GraphResource copy_res =
+                    exec.graph.transient("effect screen", sw_color_shape(sfmt, {sw, sh}));
+                exec.graph.add_pass({.name = "effect copy",
+                                     .kind = GraphPassKind::Copy,
+                                     .reads = {scr},
+                                     .writes = {copy_res}},
+                                    [this, &exec, &scene, point, idx, is_tonemap,
+                                     is_upscaled_hdr](const detail::GraphContext&) {
+                                        const WorldTarget hdr_target =
+                                            effect_hdr_target(exec, is_upscaled_hdr);
+                                        activate_effects_context(exec, scene, point, false,
+                                                                 is_tonemap, is_upscaled_hdr);
+                                        if (exec.forward && !is_tonemap) {
+                                            effects_frame_->active_hdr = &hdr_target;
+                                        }
+                                        run_effect_copy(idx);
+                                        deactivate_effects_context();
+                                    });
+                pass.reads.push_back(copy_res);
+            } else {
+                pass.reads.push_back(scr);
+            }
+            for (const std::int32_t named : effect.named_textures) {
+                if (named >= 0) {
+                    const GraphResource res =
+                        fx.texture_resources.at(static_cast<std::size_t>(named));
+                    if (std::ranges::find(pass.reads, res) == pass.reads.end()) {
+                        pass.reads.push_back(res);
+                    }
+                }
+            }
+            std::vector<std::tuple<std::uint32_t, GraphResource, GraphResource>> staged_copies;
+            std::uint32_t staged_mask = 0U;
+            for (std::uint32_t o = 0; o < effect.output_count; ++o) {
+                const std::int32_t out = effect.outputs.at(o);
+                const GraphResource dst =
+                    out == kCompositorOutputScreen
+                        ? scr
+                        : fx.texture_resources.at(static_cast<std::size_t>(out));
+                bool has_storage = false;
+                if (out == kCompositorOutputScreen) {
+                    has_storage = !is_tonemap && sfmt == SwFormat::Rgba16Float;
+                } else {
+                    has_storage = scene.effect_textures.at(static_cast<std::size_t>(out)).format ==
+                                  CompositorTextureFormat::Rgba16f;
+                }
+                if (compute && !has_storage) {
+                    std::uint32_t tw = sw;
+                    std::uint32_t th = sh;
+                    if (out >= 0) {
+                        const auto sz = fx.texture_sizes.at(static_cast<std::size_t>(out));
+                        tw = sz[0];
+                        th = sz[1];
+                    }
+                    const GraphResource stage_res = exec.graph.transient(
+                        "compositor stage",
+                        sw_color_shape(SwFormat::Rgba16Float, {.width = tw, .height = th}, true));
+                    pass.writes.push_back(stage_res);
+                    staged_mask |= (1U << o);
+                    staged_copies.emplace_back(o, stage_res, dst);
+                } else if (std::ranges::find(pass.writes, dst) == pass.writes.end()) {
+                    pass.writes.push_back(dst);
+                }
+                if (out >= 0) {
+                    fx.planned_written[static_cast<std::size_t>(out)] = true;
+                }
+            }
+            const bool effect_uses_normals = active_normals && effect.normal_roughness;
+            exec.graph.add_pass(std::move(pass), [this, &exec, &scene, point, idx,
+                                                  effect_uses_normals, is_tonemap, is_upscaled_hdr,
+                                                  writes_screen,
+                                                  staged_mask](const detail::GraphContext&) {
+                const WorldTarget hdr_target = effect_hdr_target(exec, is_upscaled_hdr);
+                activate_effects_context(exec, scene, point, effect_uses_normals, is_tonemap,
+                                         is_upscaled_hdr);
+                if (exec.forward && !is_tonemap) {
+                    effects_frame_->active_hdr = &hdr_target;
+                }
+                run_effect_pass(idx, writes_screen, staged_mask);
+                deactivate_effects_context();
+            });
+            for (const auto& [o, stage_res, dst] : staged_copies) {
+                exec.graph.add_pass({.name = "compositor stage copy",
+                                     .kind = GraphPassKind::Render,
+                                     .reads = {stage_res},
+                                     .writes = {dst}},
+                                    [this, &exec, &scene, point, idx, o, is_tonemap,
+                                     is_upscaled_hdr](const detail::GraphContext&) {
+                                        const WorldTarget hdr_target =
+                                            effect_hdr_target(exec, is_upscaled_hdr);
+                                        activate_effects_context(exec, scene, point, false,
+                                                                 is_tonemap, is_upscaled_hdr);
+                                        if (exec.forward && !is_tonemap) {
+                                            effects_frame_->active_hdr = &hdr_target;
+                                        }
+                                        run_effect_stage_copy(idx, o);
+                                        deactivate_effects_context();
+                                    });
+            }
+        }
+    }
+
+    float make_tie_far(const Scene3D& scene) const {
+        return scene.projection[10] != 0.0F ? scene.projection[14] / scene.projection[10] : 0.0F;
+    }
+
+    DepthTie make_depth_tie(const Scene3D& scene, float tie_far, std::size_t draw_idx) const {
+        const detail::MeshDraw& draw = mesh_draws_[draw_idx];
+        const SoftwareMesh& draw_mesh = find_mesh(draw.mesh);
+        const std::uint32_t tie_mesh =
+            draw_mesh.tie_mesh != 0U ? draw_mesh.tie_mesh : static_cast<std::uint32_t>(draw.mesh);
+        const float d = detail::mesh_draw_depth(draw, draw_mesh.bounds, scene);
+        int layer = 0;
+        if (tie_far > 0.0F && std::isfinite(tie_far)) {
+            layer = std::clamp(static_cast<int>(std::floor(
+                                   d * static_cast<float>(detail::kMeshDepthLayers) / tie_far)),
+                               0, detail::kMeshDepthLayers - 1);
+        }
+        return DepthTie{.valid = true,
+                        .layer = layer,
+                        .mesh = tie_mesh,
+                        .depth = d,
+                        .ordinal = mesh_draw_ordinals_[draw_idx],
+                        .primitive = 0};
+    }
+
+    void rebuild_mesh_order(FrameExec& exec, const Scene3D& scene) const {
+        const Mat4 seen_from = multiply(scene.projection, scene.camera);
+        std::vector<std::size_t> rebuilt;
+        rebuilt.reserve(mesh_draws_.size());
+        for (const std::size_t i : detail::mesh_draw_order(
+                 std::span<const detail::MeshDraw>(mesh_draws_), scene,
+                 [&](std::size_t at) { return find_mesh(mesh_draws_[at].mesh).bounds; })) {
+            if (i < exec.hzb_occluded_ordinary.size() && exec.hzb_occluded_ordinary[i] != 0U) {
+                continue;
+            }
+            const detail::MeshDraw& draw = mesh_draws_[i];
+            const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
+            if (draw.material.shader != ShaderId::None ||
+                detail::box_in_view(multiply(seen_from, draw.transform), bounds.low, bounds.high)) {
+                rebuilt.push_back(i);
+            }
+        }
+        exec.order.swap(rebuilt);
+    }
+
+    void init_mesh_exec(FrameExec& exec, const Scene3D& scene) {
+        if (exec.scene_initialized) {
+            return;
+        }
+        exec.scene_initialized = true;
         const bool clustered = scene.method == RenderMethod::ForwardPlus;
         if (clustered) {
             decal_atlas_.update(scene);
         }
         const detail::DecalAtlas& decal_atlas = decal_atlas_.atlas();
-        const detail::LightClusters clusters =
-            clustered ? detail::build_clusters(scene, target.width(), target.height(), &decal_atlas)
+        exec.clusters =
+            clustered ? detail::build_clusters(scene, exec.scene_w, exec.scene_h, &decal_atlas)
                       : detail::LightClusters{};
-        std::vector<float> depth(std::size_t{target.width()} * target.height(), 0.0F);
-        const bool taa = target.hdr != nullptr && detail::uses_taa(scene);
-        TaaHistory* taa_history = nullptr;
-        const Mat4 view_projection = multiply(scene.projection, scene.camera);
-        detail::MeshCameraUniforms camera = detail::mesh_camera_uniforms(scene);
-        if (taa) {
-            taa_history = &this->taa_history(frame_.target, target.width(), target.height());
-            camera = detail::taa_camera_uniforms(
-                scene, detail::taa_jitter(taa_history->frames, target.width(), target.height()),
-                taa_history->primed ? taa_history->view_projection : view_projection);
-        } else if (fsr2 != nullptr) {
-            camera = detail::taa_camera_uniforms(scene, fsr2->jitter, fsr2->previous);
-        }
-        FrameGenerationState* generation =
-            target.hdr != nullptr && detail::uses_frame_generation(scene)
-                ? &frame_generation_state(frame_.target)
-                : nullptr;
-        const bool blurred = target.hdr != nullptr && detail::uses_motion_blur(scene);
-        const MotionBlurState* blur = blurred && !taa && fsr2 == nullptr && generation == nullptr
-                                          ? &motion_blur_state(frame_.target)
-                                          : nullptr;
-        Mat4 previous = view_projection;
-        if (taa_history != nullptr && taa_history->primed) {
-            previous = taa_history->view_projection;
-        } else if (fsr2 != nullptr) {
-            previous = fsr2->previous;
-        } else if (generation != nullptr && generation->primed) {
-            previous = generation->view_projection;
-        } else if (blur != nullptr && blur->primed) {
-            previous = blur->view_projection;
-        }
-        if ((generation != nullptr || blur != nullptr) && !taa && fsr2 == nullptr) {
-            camera = detail::taa_camera_uniforms(scene, {0.0F, 0.0F}, previous);
-        }
-        const bool motion = taa || fsr2 != nullptr || generation != nullptr || blur != nullptr;
-        const bool ssr = target.hdr != nullptr && detail::uses_ssr(scene);
-        const bool sdfgi = clustered && scene.sdfgi.enabled && !scene.capture;
-        const std::optional<detail::RayGI> gi =
-            clustered ? detail::ray_gi(scene) : std::optional<detail::RayGI>{};
-        const std::vector<detail::RayShadowLight> traced =
-            clustered ? detail::ray_shadow_lights(scene) : std::vector<detail::RayShadowLight>{};
-        const std::optional<detail::ManyLights> many =
-            clustered && !scene.capture && !clusters.lights.empty() ? detail::many_lights(scene)
-                                                                    : std::nullopt;
-        const std::optional<detail::RayOcclusion> occlusion = detail::ray_occlusion(scene);
-        const std::optional<detail::RayReflection> reflection =
-            ssr ? detail::ray_reflection(scene) : std::nullopt;
-        const bool uses_rays = !traced.empty() || gi.has_value() || sdfgi || many.has_value() ||
-                               occlusion.has_value() || reflection.has_value();
-        const auto is_ordinary_hzb_eligible = [&](const detail::MeshDraw& draw) {
-            return detail::ordinary_hzb_eligible(scene, draw, false);
-        };
-        const bool any_ordinary_hzb = std::ranges::any_of(mesh_draws_, is_ordinary_hzb_eligible);
-        HzbHistory* hzb_hist = nullptr;
-        if (!scene.capture) {
-            const bool target_retired = retired_.contains(frame_.target);
-            if (uses_rays || (cluster_jobs_.empty() && !any_ordinary_hzb) || target_retired) {
-                forget(hzb_histories_, frame_.target);
-            } else {
-                hzb_hist = &this->hzb_history(frame_.target, target.width(), target.height());
-                if (hzb_hist->primed && hzb_hist->origin_revision != scene.hzb_origin_revision) {
-                    hzb_hist->primed = false;
-                }
+        exec.depth.assign(exec.render_pixels, 0.0F);
+        exec.camera = detail::mesh_camera_uniforms(scene);
+        Mat4 previous = exec.view_projection;
+        if (exec.taa) {
+            exec.camera = detail::taa_camera_uniforms(
+                scene, exec.sky_jitter, exec.taa_was_primed ? exec.taa_prev_vp : previous);
+            if (exec.taa_was_primed) {
+                previous = exec.taa_prev_vp;
             }
+        } else if (exec.fsr2) {
+            exec.camera = detail::taa_camera_uniforms(scene, exec.fsr2_camera.jitter,
+                                                      exec.fsr2_camera.previous);
+            previous = exec.fsr2_camera.previous;
+        } else if (exec.has_gen || exec.has_blur) {
+            if (exec.has_gen && exec.gen_was_primed) {
+                previous = exec.gen_prev_vp;
+            } else if (exec.has_blur && exec.blur_was_primed) {
+                previous = exec.blur_prev_vp;
+            }
+            exec.camera = detail::taa_camera_uniforms(scene, {0.0F, 0.0F}, previous);
         }
+
+        const detail::HzbPyramidView prev_hzb_view =
+            exec.hzb_active && exec.hzb_staged.primed
+                ? detail::HzbPyramidView{.data = exec.hzb_staged.pyramid,
+                                         .width = exec.hzb_staged.width,
+                                         .height = exec.hzb_staged.height,
+                                         .levels = exec.hzb_staged.levels,
+                                         .offsets = exec.hzb_staged.offsets}
+                : detail::HzbPyramidView{};
         std::vector<std::pair<std::uint64_t, detail::MeshDraw>> expanded_draws;
         expanded_draws.reserve(cluster_jobs_.size());
-        bool any_pass2_pending = false;
-        const detail::HzbPyramidView prev_hzb_view =
-            hzb_hist != nullptr && hzb_hist->primed
-                ? detail::HzbPyramidView{.data = hzb_hist->pyramid,
-                                         .width = hzb_hist->width,
-                                         .height = hzb_hist->height,
-                                         .levels = hzb_hist->levels,
-                                         .offsets = hzb_hist->offsets}
-                : detail::HzbPyramidView{};
         std::unordered_map<ClusterMeshId, bool> feedback_reset;
         for (SoftwareClusterJob& job : cluster_jobs_) {
             const SoftwareClusterMesh* found = find_cluster_mesh(job.mesh);
@@ -3624,23 +4167,23 @@ private:
             detail::ClusterCullUniforms uniforms = detail::make_cluster_cull_uniforms(
                 data.group_count, data.cluster_count, capacity, 0U, vis_base, 0U, want_cut,
                 max_extent, effective);
-            const bool hzb_eligible = hzb_hist != nullptr && !block_hzb &&
-                                      effective.enable_culling &&
+            const bool hzb_eligible = exec.hzb_active && !block_hzb && effective.enable_culling &&
                                       (job.layers & scene.camera_layer_mask) != 0 &&
                                       job.material.transparency != Transparency::Alpha &&
                                       job.material.shader == ShaderId::None &&
                                       job.shadows != ShadowCasting::DoubleSided &&
                                       job.shadows != ShadowCasting::ShadowsOnly;
-            const bool use_prev_hzb = hzb_eligible && hzb_hist->primed;
+            const bool use_prev_hzb = hzb_eligible && exec.hzb_staged.primed;
             if (use_prev_hzb) {
-                detail::set_cluster_cull_hzb(
-                    uniforms, 1U, job.previous, hzb_hist->prev_jittered_vp, prev_hzb_view.width,
-                    prev_hzb_view.height, prev_hzb_view.levels, prev_hzb_view.offsets, vis2_base);
+                detail::set_cluster_cull_hzb(uniforms, 1U, job.previous,
+                                             exec.hzb_staged.prev_jittered_vp, prev_hzb_view.width,
+                                             prev_hzb_view.height, prev_hzb_view.levels,
+                                             prev_hzb_view.offsets, vis2_base);
             }
             detail::ClusterCullOutput culled =
                 detail::cull_clusters(data.groups, data.clusters, data.indices, uniforms,
                                       use_prev_hzb ? &prev_hzb_view : nullptr);
-            if (!scene.capture) {
+            if (!exec.capture) {
                 if (const auto live_it = cluster_meshes_.find(job.mesh);
                     live_it != cluster_meshes_.end()) {
                     std::vector<std::uint32_t>& dst = live_it->second.feedback;
@@ -3698,7 +4241,7 @@ private:
                 job.out_indices = std::move(culled.out_indices);
                 job.vis2_base = vis2_base;
                 job.clusters_pending = culled.clusters_pending;
-                any_pass2_pending = true;
+                exec.any_pass2_pending = true;
                 if (!job.has_vis_draw) {
                     const detail::MeshDraw pending_draw{.mesh = job.vis2_mesh_id,
                                                         .transform = job.transform,
@@ -3713,137 +4256,115 @@ private:
             }
         }
         merge_expanded_draws(expanded_draws);
-        std::vector<std::size_t> vis_jobs;
-        std::unordered_map<MeshId, std::size_t> vis_mesh_to_job;
+        exec.vis_jobs.clear();
+        exec.vis_mesh_to_job.clear();
         for (std::size_t j = 0; j < cluster_jobs_.size(); ++j) {
             SoftwareClusterJob& job = cluster_jobs_[j];
             if (!job.vis_eligible || (!job.has_vis_draw && job.clusters_pending == 0U)) {
                 continue;
             }
-            job.vis_job_id = static_cast<std::uint32_t>(vis_jobs.size() + 1U);
-            vis_jobs.push_back(j);
+            job.vis_job_id = static_cast<std::uint32_t>(exec.vis_jobs.size() + 1U);
+            exec.vis_jobs.push_back(j);
             if (job.has_vis_draw) {
-                vis_mesh_to_job[job.vis_mesh_id] = j;
+                exec.vis_mesh_to_job[job.vis_mesh_id] = j;
             }
             if (job.clusters_pending > 0U) {
-                vis_mesh_to_job[job.vis2_mesh_id] = j;
+                exec.vis_mesh_to_job[job.vis2_mesh_id] = j;
             }
         }
-        const bool any_vis_jobs = !vis_jobs.empty();
-        const auto is_vis_mesh = [&](MeshId id) { return vis_mesh_to_job.contains(id); };
-        std::vector<std::array<std::uint32_t, 2>> vis_buffer;
-        bool vis_buffer_resolved = false;
-        bool vis_stats_counted = false;
-        std::vector<std::uint8_t> small_tri_counted_jobs;
-        const detail::ShadowPlan plan = detail::plan_shadows(scene, kMaxTextureSize);
-        std::vector<float> directional(std::size_t{plan.directional_size} * plan.directional_size,
-                                       0.0F);
-        std::vector<float> positional(std::size_t{plan.positional_size} * plan.positional_size,
-                                      0.0F);
+        exec.any_vis_jobs = !exec.vis_jobs.empty();
+        exec.vis_buffer.clear();
+        exec.vis_buffer_resolved = false;
+        exec.vis_stats_counted = false;
+        exec.small_tri_counted_jobs.clear();
+        exec.prepared_vis_jobs.clear();
+
+        exec.shadow_plan = detail::plan_shadows(scene, kMaxTextureSize);
+        const detail::ShadowPlan& plan = *exec.shadow_plan;
+        exec.directional.assign(std::size_t{plan.directional_size} * plan.directional_size, 0.0F);
+        exec.positional.assign(std::size_t{plan.positional_size} * plan.positional_size, 0.0F);
         for (const detail::ShadowPass& pass : plan.passes) {
-            draw_shadow_pass(pass, pass.positional ? positional : directional,
+            draw_shadow_pass(pass, pass.positional ? exec.positional : exec.directional,
                              pass.positional ? plan.positional_size : plan.directional_size);
         }
-        detail::MeshMaps maps{.uniforms = plan.uniforms.get(),
-                              .directional = {.depths = directional, .size = plan.directional_size},
-                              .positional = {.depths = positional, .size = plan.positional_size},
-                              .radiance = radiance(scene),
-                              .clusters = clustered ? &clusters : nullptr,
-                              .ao = {},
-                              .ssr = {},
-                              .ao_width = 0,
-                              .probes = {},
-                              .probe_cubes = nullptr,
-                              .decal_atlas = clustered ? &decal_atlas : nullptr,
-                              .fog = {},
-                              .ray_shadows = {},
-                              .gi = {},
-                              .sdfgi = {},
-                              .restir = {},
-                              .restir_samples = 0};
-        const auto lights =
+        exec.maps = {.uniforms = plan.uniforms.get(),
+                     .directional = {.depths = exec.directional, .size = plan.directional_size},
+                     .positional = {.depths = exec.positional, .size = plan.positional_size},
+                     .radiance = radiance(scene),
+                     .clusters = clustered ? &exec.clusters : nullptr,
+                     .ao = {},
+                     .ssr = {},
+                     .ao_width = 0,
+                     .probes = {},
+                     .probe_cubes = nullptr,
+                     .decal_atlas = clustered ? &decal_atlas : nullptr,
+                     .fog = {},
+                     .ray_shadows = {},
+                     .gi = {},
+                     .sdfgi = {},
+                     .restir = {},
+                     .restir_samples = 0};
+        exec.lights =
             std::make_unique<detail::MeshSceneUniforms>(detail::mesh_scene_uniforms(scene));
         if (clustered) {
-            detail::set_cluster_uniforms(*lights, clusters, &decal_atlas, scene.decals.filter);
+            detail::set_cluster_uniforms(*exec.lights, exec.clusters, &decal_atlas,
+                                         scene.decals.filter);
         }
-        detail::FogVolume fog;
         if (clustered && detail::uses_volumetric_fog(scene)) {
-            FogState& state = fog_state(frame_.target);
+            if (const FogState* existing_fog = find_state(fog_states_, frame_.target);
+                existing_fog != nullptr) {
+                exec.fog_staged = *existing_fog;
+            }
             const detail::FogUniforms uniforms = detail::volumetric_fog_uniforms(
-                scene, *lights, target.width(), target.height(), state.clock);
+                scene, *exec.lights, exec.scene_w, exec.scene_h, exec.fog_staged.clock);
             const std::array<std::uint32_t, 3> size{uniforms.size[0], uniforms.size[1],
                                                     uniforms.size[2]};
-            const std::vector<Float4> items =
-                detail::fog_items(scene, target.width(), target.height());
-            fog = detail::run_volumetric_fog(
+            const std::vector<Float4> items = detail::fog_items(scene, exec.scene_w, exec.scene_h);
+            exec.fog_volume = detail::run_volumetric_fog(
                 uniforms,
                 {.shadows = plan.uniforms.get(),
-                 .directional = maps.directional,
-                 .positional = maps.positional,
-                 .radiance = maps.radiance,
-                 .clusters = &clusters,
+                 .directional = exec.maps.directional,
+                 .positional = exec.maps.positional,
+                 .radiance = exec.maps.radiance,
+                 .clusters = &exec.clusters,
                  .voxel_gi = bound(scene.volumetric_fog.voxel_gi_atlas, false).level0(),
                  .items = items},
-                state.density, scene.volumetric_fog.settings.use_filter);
-            state.density = fog.density;
-            detail::set_volumetric_fog(*lights, scene, size);
-            maps.fog = fog.fog;
+                exec.fog_staged.density, scene.volumetric_fog.settings.use_filter);
+            exec.fog_staged.density = exec.fog_volume.density;
+            exec.fog_updated = true;
+            detail::set_volumetric_fog(*exec.lights, scene, size);
+            exec.maps.fog = exec.fog_volume.fog;
             if (detail::sky_draws(scene)) {
-                if (deferred_sky) {
-                    fog_size = size;
-                    has_fog_sky = true;
+                if (exec.deferred_sky) {
+                    exec.fog_size = size;
+                    exec.has_fog_sky = true;
                 } else {
+                    const WorldTarget target = exec.active_world_target();
                     const auto w = static_cast<float>(target.width());
                     const auto h = static_cast<float>(target.height());
                     for (std::uint32_t y = 0; y < target.height(); ++y) {
                         for (std::uint32_t x = 0; x < target.width(); ++x) {
                             const std::size_t at = (std::size_t{y} * target.width()) + x;
                             const Float4 sky = target.load(at);
-                            const detail::Float3 seen =
-                                detail::fog_sky(fog.fog, size, lights->volumetric_fog,
-                                                {(static_cast<float>(x) + 0.5F) / w,
-                                                 (static_cast<float>(y) + 0.5F) / h},
-                                                {sky[0], sky[1], sky[2]});
+                            const detail::Float3 seen = detail::fog_sky(
+                                exec.fog_volume.fog, size, exec.lights->volumetric_fog,
+                                {(static_cast<float>(x) + 0.5F) / w,
+                                 (static_cast<float>(y) + 0.5F) / h},
+                                {sky[0], sky[1], sky[2]});
                             target.store(at, {seen[0], seen[1], seen[2], sky[3]});
                         }
                     }
                 }
             }
         }
-        const std::vector<detail::MeshProbeUniforms> probes =
-            detail::probe_uniforms(scene.reflections);
-        if (lights->reflections[0] > 0.0F) {
-            maps.probes = probes;
-            maps.probe_cubes = &textures_.at(scene.reflections.atlas).cubes;
+        exec.probes = detail::probe_uniforms(scene.reflections);
+        if (exec.lights->reflections[0] > 0.0F) {
+            exec.maps.probes = exec.probes;
+            exec.maps.probe_cubes = &textures_.at(scene.reflections.atlas).cubes;
         }
         const Mat4 seen_from = multiply(scene.projection, scene.camera);
-        const float tie_far =
-            scene.projection[10] != 0.0F ? scene.projection[14] / scene.projection[10] : 0.0F;
-        const auto tie_layer = [&](float d) {
-            if (!(tie_far > 0.0F) || !std::isfinite(tie_far)) {
-                return 0;
-            }
-            return std::clamp(static_cast<int>(std::floor(
-                                  d * static_cast<float>(detail::kMeshDepthLayers) / tie_far)),
-                              0, detail::kMeshDepthLayers - 1);
-        };
-        const auto make_depth_tie = [&](std::size_t draw_idx) {
-            const detail::MeshDraw& draw = mesh_draws_[draw_idx];
-            const SoftwareMesh& draw_mesh = find_mesh(draw.mesh);
-            const std::uint32_t tie_mesh = draw_mesh.tie_mesh != 0U
-                                               ? draw_mesh.tie_mesh
-                                               : static_cast<std::uint32_t>(draw.mesh);
-            const float d = detail::mesh_draw_depth(draw, draw_mesh.bounds, scene);
-            return DepthTie{.valid = true,
-                            .layer = tie_layer(d),
-                            .mesh = tie_mesh,
-                            .depth = d,
-                            .ordinal = mesh_draw_ordinals_[draw_idx],
-                            .primitive = 0};
-        };
-        std::vector<std::size_t> order;
-        std::vector<std::size_t> hzb_pass2_ordinary;
-        std::vector<std::uint8_t> hzb_occluded_ordinary(mesh_draws_.size(), 0U);
+        exec.hzb_pass2_ordinary.clear();
+        exec.hzb_occluded_ordinary.assign(mesh_draws_.size(), 0U);
         for (const std::size_t i : detail::mesh_draw_order(
                  std::span<const detail::MeshDraw>(mesh_draws_), scene,
                  [&](std::size_t at) { return find_mesh(mesh_draws_[at].mesh).bounds; })) {
@@ -3851,320 +4372,384 @@ private:
             const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
             if (draw.material.shader != ShaderId::None ||
                 detail::box_in_view(multiply(seen_from, draw.transform), bounds.low, bounds.high)) {
-                if (hzb_hist != nullptr && hzb_hist->primed &&
-                    !frame_cluster_meshes_.contains(draw.mesh) && is_ordinary_hzb_eligible(draw) &&
-                    detail::hzb_aabb_occluded(draw.previous, hzb_hist->prev_jittered_vp, bounds.low,
-                                              bounds.high, prev_hzb_view)) {
-                    hzb_pass2_ordinary.push_back(i);
-                    hzb_occluded_ordinary[i] = 1U;
-                    any_pass2_pending = true;
+                if (exec.hzb_active && exec.hzb_staged.primed &&
+                    !frame_cluster_meshes_.contains(draw.mesh) &&
+                    detail::ordinary_hzb_eligible(scene, draw, false) &&
+                    detail::hzb_aabb_occluded(draw.previous, exec.hzb_staged.prev_jittered_vp,
+                                              bounds.low, bounds.high, prev_hzb_view)) {
+                    exec.hzb_pass2_ordinary.push_back(i);
+                    exec.hzb_occluded_ordinary[i] = 1U;
+                    exec.any_pass2_pending = true;
                 } else {
-                    order.push_back(i);
+                    exec.order.push_back(i);
                 }
             } else if (draw.shadows != ShadowCasting::ShadowsOnly) {
                 ++stats_.meshes_culled;
             }
         }
-        std::vector<ClipVertex> corners;
-        const auto draw_some = [&](std::span<float> buffer, bool opaque, bool transparent,
-                                   const auto& shade, std::span<DepthTie> ties = {},
-                                   bool skip_vis = false, bool depth_write = true,
-                                   bool equal = false) {
-            for (const std::size_t index : order) {
-                const detail::MeshDraw& draw = mesh_draws_[index];
-                const bool blended = draw.material.transparency == Transparency::Alpha;
-                if (draw.shadows == ShadowCasting::ShadowsOnly ||
-                    (draw.layers & scene.camera_layer_mask) == 0 ||
-                    (blended ? !transparent : !opaque) || (skip_vis && is_vis_mesh(draw.mesh))) {
-                    continue;
-                }
-                const DepthTie tie = !ties.empty() ? make_depth_tie(index) : DepthTie{};
-                draw_mesh(draw, camera, *lights, maps, buffer, target, shade, corners, equal, ties,
-                          tie, true, depth_write);
-            }
+        exec.normals = {.width = exec.scene_w, .height = exec.scene_h, .channels = 4, .values = {}};
+        exec.ssr_seen = detail::ssr_camera(scene);
+        if (exec.ssr && exec.ssr_was_primed) {
+            exec.ssr_staged.image = exec.ssr_prev_image;
+            exec.ssr_staged.camera = exec.ssr_prev_camera;
+            exec.ssr_staged.primed = true;
+        }
+    }
+
+    std::vector<std::size_t> run_hzb_pass2(FrameExec& exec, const Scene3D& scene,
+                                           std::span<const float> pass1_depth) {
+        std::vector<std::size_t> drawn;
+        if (exec.pass2_done || (!exec.any_pass2_pending && !exec.hzb_active)) {
+            return drawn;
+        }
+        exec.pass2_done = true;
+        const std::uint32_t w = exec.scene_w;
+        const std::uint32_t h = exec.scene_h;
+        detail::build_hzb_cpu(pass1_depth, w, h, exec.curr_hzb_pyramid);
+        if (!exec.any_pass2_pending) {
+            return drawn;
+        }
+        const detail::HzbPyramidView curr_hzb{
+            .data = exec.curr_hzb_pyramid,
+            .width = w,
+            .height = h,
+            .levels = detail::hzb_mip_levels(w, h),
+            .offsets = detail::hzb_level_offsets(w, h),
         };
-        const auto draw_all = [&](std::span<float> buffer, bool prepass, const auto& shade,
-                                  std::span<DepthTie> ties = {}) {
-            draw_some(buffer, true, !prepass, shade, ties);
-        };
-        const auto shade_color = [&](const MeshShader& shader, const MeshFragment& fragment,
-                                     std::size_t at) {
-            const Material3D& material = *shader.material;
-            const bool blended = material.transparency == Transparency::Alpha;
-            const auto color = shade_mesh_pixel(shader, fragment,
-                                                {static_cast<std::uint32_t>(at % target.width()),
-                                                 static_cast<std::uint32_t>(at / target.width())});
-            if (!color) {
-                return false;
+        for (const std::size_t i : exec.hzb_pass2_ordinary) {
+            const detail::MeshDraw& draw = mesh_draws_[i];
+            const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
+            if (!detail::hzb_aabb_occluded(draw.transform, exec.camera.view_projection, bounds.low,
+                                           bounds.high, curr_hzb)) {
+                exec.hzb_occluded_ordinary[i] = 0U;
+                drawn.push_back(i);
+            } else {
+                ++stats_.meshes_culled;
             }
-            write_mesh_pixel(material, blended, *color, target, at);
-            return !blended;
-        };
-        detail::SsaoImage ao;
-        detail::SsrImage reflections;
-        SsrHistory* history = nullptr;
-        const detail::SsrCamera seen = detail::ssr_camera(scene);
-        const std::size_t pixels = std::size_t{target.width()} * target.height();
-        struct PreparedVisJob {
-            std::uint32_t job_id = 0;
-            std::size_t job_index = 0;
-            const SoftwareMesh* mesh = nullptr;
-            MeshShader shader;
-            std::vector<detail::MeshCorner> corners;
-        };
-        std::vector<PreparedVisJob> prepared_vis_jobs;
-        const auto active_vis_mesh_id = [&](const SoftwareClusterJob& job) -> MeshId {
-            if (job.has_vis_draw && frame_cluster_meshes_.contains(job.vis_mesh_id)) {
-                return job.vis_mesh_id;
+        }
+        for (SoftwareClusterJob& job : cluster_jobs_) {
+            if (job.clusters_pending == 0U || (job.layers & scene.camera_layer_mask) == 0) {
+                continue;
             }
-            if (job.clusters_pending > 0U && frame_cluster_meshes_.contains(job.vis2_mesh_id)) {
-                return job.vis2_mesh_id;
+            const SoftwareClusterMesh* found = find_cluster_mesh(job.mesh);
+            if (found == nullptr) {
+                continue;
             }
-            return MeshId::None;
-        };
-        const auto prepare_vis_jobs = [&]() {
-            prepared_vis_jobs.clear();
-            prepared_vis_jobs.reserve(vis_jobs.size());
-            for (const std::size_t j : vis_jobs) {
-                const SoftwareClusterJob& job = cluster_jobs_[j];
-                const MeshId mesh_id = active_vis_mesh_id(job);
-                if (mesh_id == MeshId::None) {
-                    continue;
-                }
-                const SoftwareMesh& mesh = find_mesh(mesh_id);
-                if (mesh.triangles(0).size() < 3) {
-                    continue;
-                }
-                PreparedVisJob pv;
-                pv.job_id = job.vis_job_id;
-                pv.job_index = j;
-                pv.mesh = &mesh;
-                pv.shader = MeshShader{.material = &job.material,
-                                       .surface = surface_uniforms(job.material, job.layers),
-                                       .scene = lights.get(),
-                                       .maps = &maps};
-                const std::array<MaterialTexture, detail::kMeshTextures> slots =
-                    detail::mesh_texture_slots(job.material);
-                for (std::size_t slot = 0; slot < detail::kMeshTextures; ++slot) {
-                    pv.shader.slots.at(slot) = bound(slots.at(slot).texture, slots.at(slot).repeat);
-                }
-                if ((pv.shader.surface.options[0] & detail::kMeshLightmap) != 0) {
-                    if (const Texture* found = find(job.material.lightmap.texture);
-                        found != nullptr) {
-                        pv.shader.lightmap = &found->floats;
-                    }
-                }
-                if (pv.shader.surface.voxel_gi[0] > 0.0F) {
-                    pv.shader.voxel_gi = pv.shader.slots[5].level0();
-                }
-                const detail::MeshInstanceUniforms instance =
-                    detail::mesh_instance_uniforms(job.transform, job.material, job.previous);
-                const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
-                pv.corners.reserve(mesh_vertices.size());
-                for (const Vertex3D& vertex : mesh_vertices) {
-                    pv.corners.push_back(
-                        detail::mesh_vertex(camera, instance, vertex, vertex.position));
-                }
-                prepared_vis_jobs.push_back(std::move(pv));
-            }
-            if (!vis_stats_counted) {
-                vis_stats_counted = true;
-                stats_.visibility_draws += prepared_vis_jobs.size();
-            }
-        };
-        const auto find_prepared_vis_job = [&](std::uint32_t job_id) -> const PreparedVisJob* {
-            for (const PreparedVisJob& pv : prepared_vis_jobs) {
-                if (pv.job_id == job_id) {
-                    return &pv;
-                }
-            }
-            return nullptr;
-        };
-        const auto rasterize_vis_jobs = [&](std::span<float> buffer, std::span<DepthTie> ties) {
-            const auto build_vis_corners = [&](const detail::MeshDraw& draw,
-                                               const SoftwareMesh& mesh,
-                                               std::vector<ClipVertex>& out_corners) {
-                const detail::MeshInstanceUniforms instance =
-                    detail::mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
-                const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
-                out_corners.clear();
-                out_corners.reserve(mesh_vertices.size());
-                for (const Vertex3D& vertex : mesh_vertices) {
-                    const detail::MeshCorner corner =
-                        detail::mesh_vertex(camera, instance, vertex, vertex.position);
-                    ClipVertex& out = out_corners.emplace_back();
-                    out.clip = corner.clip;
-                    std::size_t at = put_corner_varyings(out, corner);
-                    const auto put = [&](std::span<const float> values) {
-                        for (const float value : values) {
-                            out.varying.at(at++) = value;
+            const SoftwareClusterMesh& data = *found;
+            const auto capacity = static_cast<std::uint32_t>(data.indices.size());
+            detail::set_cluster_cull_hzb(
+                job.uniforms, 2U, job.transform, exec.camera.view_projection, curr_hzb.width,
+                curr_hzb.height, curr_hzb.levels, curr_hzb.offsets, job.vis2_base);
+            const detail::ClusterCullOutput res = detail::cull_clusters_pass2(
+                data.clusters, data.indices, job.uniforms, curr_hzb, job.scratch, job.out_indices);
+            stats_.clusters_drawn += res.clusters_drawn;
+            stats_.clusters_culled += res.clusters_culled;
+            if (res.vis2_args[0] > 0U) {
+                const std::uint32_t cut_counts_at =
+                    detail::cluster_cut_counts_at(0U, data.group_count);
+                const std::uint32_t pass2_flags_at =
+                    detail::cluster_pass2_flags_at(0U, data.group_count, data.cluster_count);
+                const auto cut_counts = std::span<const std::uint32_t>(job.scratch)
+                                            .subspan(cut_counts_at, data.cluster_count);
+                std::vector<std::uint32_t> rescued_indices;
+                std::vector<std::uint32_t> rescued_ranks;
+                rescued_indices.reserve(res.vis2_args[0]);
+                rescued_ranks.reserve(res.vis2_args[0] / 3U);
+                std::uint32_t cut_tri_base = 0U;
+                for (std::uint32_t c = 0U; c < data.cluster_count; ++c) {
+                    const std::uint32_t cut_tris = cut_counts[c] / 3U;
+                    if (job.scratch[pass2_flags_at + c] != 0U) {
+                        const std::size_t at = std::size_t{c} * detail::kClusterDescWords;
+                        const std::uint32_t first = data.clusters[at + 0U];
+                        const std::uint32_t count = data.clusters[at + 1U];
+                        const std::uint32_t tri_count = count / 3U;
+                        if (rescued_indices.size() >= capacity) {
+                            break;
                         }
-                    };
-                    put(corner.motion_clip);
-                    put(corner.previous_clip);
-                    put(vertex.position);
+                        const std::uint32_t limit = std::min(
+                            count, capacity - static_cast<std::uint32_t>(rescued_indices.size()));
+                        for (std::uint32_t k = 0U; k < limit; ++k) {
+                            rescued_indices.push_back(data.indices[std::size_t{first} + k]);
+                        }
+                        const std::uint32_t kept_tris = std::min(tri_count, limit / 3U);
+                        for (std::uint32_t t = 0U; t < kept_tris; ++t) {
+                            rescued_ranks.push_back(cut_tri_base + t);
+                        }
+                    }
+                    cut_tri_base += cut_tris;
                 }
-            };
-            const auto run_scalar_all = [&]() {
-                std::vector<ClipVertex> vis_corners;
-                for (const std::size_t index : order) {
-                    const detail::MeshDraw& draw = mesh_draws_[index];
-                    const auto it = vis_mesh_to_job.find(draw.mesh);
-                    if (it == vis_mesh_to_job.end()) {
-                        continue;
-                    }
-                    if (draw.shadows == ShadowCasting::ShadowsOnly ||
-                        (draw.layers & scene.camera_layer_mask) == 0) {
-                        continue;
-                    }
-                    const SoftwareClusterJob& job = cluster_jobs_[it->second];
-                    const SoftwareMesh& mesh = find_mesh(draw.mesh);
-                    build_vis_corners(draw, mesh, vis_corners);
-                    const DepthTie tie = !ties.empty() ? make_depth_tie(index) : DepthTie{};
-                    MeshRaster raster{
-                        .depth = buffer,
-                        .stride = target.width(),
-                        .viewport = {.width = target.width(), .height = target.height()},
-                        .cull = draw.material.cull,
-                        .game = nullptr,
-                        .equal = false,
-                        .depth_test = true,
-                        .depth_write = true,
-                        .depth_compare = DepthCompare::Less,
-                        .hash_scale = 0.0F,
-                        .ties = ties,
-                        .draw_tie = tie};
-                    std::uint32_t current_tri = 0;
-                    const auto write_vis = [&](const MeshFragment&, std::size_t at) {
-                        vis_buffer[at] = {job.vis_job_id, current_tri};
-                        return true;
-                    };
-                    const std::span<const std::uint32_t> triangles = mesh.triangles(0);
-                    for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
-                        const std::size_t tri = i / 3;
-                        current_tri = static_cast<std::uint32_t>(tri);
-                        raster.draw_tie.primitive = tri < mesh.tri_ranks.size()
-                                                        ? mesh.tri_ranks[tri]
-                                                        : static_cast<std::uint32_t>(tri);
-                        clip_and_draw({vis_corners[triangles[i]], vis_corners[triangles[i + 1]],
-                                       vis_corners[triangles[i + 2]]},
-                                      raster, write_vis);
-                    }
-                }
-            };
-
-#ifdef SLASH_RENDER_TEST_HOOKS
-            const bool small_triangles_allowed = !detail::small_triangles_disabled_for_test();
-#else
-            const bool small_triangles_allowed = true;
-#endif
-            const std::uint32_t width = target.width();
-            const std::uint32_t height = target.height();
-            const bool viewport_ok =
-                width > 0U && height > 0U && width <= detail::kSmallTriangleMaxViewportExtent &&
-                height <= detail::kSmallTriangleMaxViewportExtent && pixels > 0U &&
-                pixels <= kSmallTriangleMaxSoftwarePixels &&
-                pixels <= std::numeric_limits<std::size_t>::max() / sizeof(std::uint64_t);
-            if (!small_triangles_allowed || !clustered ||
-                scene.method != RenderMethod::ForwardPlus || !viewport_ok || ties.empty()) {
-                run_scalar_all();
-                return;
+                const std::size_t draw_index = mesh_draws_.size();
+                mesh_draws_.push_back(make_cluster_draw(
+                    data, rescued_indices, 0U, static_cast<std::uint32_t>(rescued_indices.size()),
+                    job, ShadowCasting::Off, job.vis2_mesh_id,
+                    static_cast<std::uint32_t>(job.vis_mesh_id), std::move(rescued_ranks)));
+                mesh_draw_ordinals_.push_back(job.ordinal);
+                exec.hzb_occluded_ordinary.push_back(0U);
+                drawn.push_back(draw_index);
             }
+        }
+        if (!drawn.empty()) {
+            rebuild_mesh_order(exec, scene);
+        }
+        return drawn;
+    }
 
-            const auto has_monotonic_ranks = [](std::span<const std::uint32_t> ranks,
-                                                std::uint32_t tri_count) noexcept {
-                if (ranks.empty()) {
-                    return true;
-                }
-                for (std::uint32_t tri = 1U; tri < tri_count; ++tri) {
-                    const std::uint32_t prev =
-                        (tri - 1U) < ranks.size() ? ranks[tri - 1U] : tri - 1U;
-                    const std::uint32_t curr = tri < ranks.size() ? ranks[tri] : tri;
-                    if (!(prev < curr)) {
-                        return false;
+    void merge_hzb_pass2_draws(FrameExec& exec, const Scene3D& scene) {
+        if (!exec.pass2_done || exec.pass2_merged) {
+            return;
+        }
+        exec.pass2_merged = true;
+        std::vector<bool> drop(mesh_draws_.size(), false);
+        bool any_dropped = false;
+        for (const SoftwareClusterJob& job : cluster_jobs_) {
+            if (job.clusters_pending == 0U) {
+                continue;
+            }
+            const auto vis_it = job.has_vis_draw ? frame_cluster_meshes_.find(job.vis_mesh_id)
+                                                 : frame_cluster_meshes_.end();
+            const auto vis2_it = frame_cluster_meshes_.find(job.vis2_mesh_id);
+            if (vis_it != frame_cluster_meshes_.end() && vis2_it != frame_cluster_meshes_.end()) {
+                const std::uint32_t vis_args_at = detail::cluster_vis_args_at(0U);
+                const std::uint32_t drawn_vis = job.scratch[vis_args_at];
+                const std::uint32_t vis_base = job.uniforms.bases[1];
+                SoftwareMesh& vis_mesh = vis_it->second;
+                vis_mesh.indices.assign(
+                    job.out_indices.begin() + static_cast<std::ptrdiff_t>(vis_base),
+                    job.out_indices.begin() + static_cast<std::ptrdiff_t>(vis_base) +
+                        static_cast<std::ptrdiff_t>(drawn_vis));
+                vis_mesh.ranges = {
+                    {.first = 0U, .count = static_cast<std::uint32_t>(vis_mesh.indices.size())}};
+                vis_mesh.tri_ranks.clear();
+                for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                    if (mesh_draws_[i].mesh == job.vis2_mesh_id) {
+                        drop[i] = true;
+                        any_dropped = true;
                     }
                 }
-                return true;
-            };
+                frame_cluster_meshes_.erase(vis2_it);
+            } else if (vis_it != frame_cluster_meshes_.end()) {
+                vis_it->second.tri_ranks.clear();
+            } else if (vis2_it != frame_cluster_meshes_.end()) {
+                vis2_it->second.tri_ranks.clear();
+            }
+        }
+        if (any_dropped) {
+            std::vector<detail::MeshDraw> kept_draws;
+            std::vector<std::uint64_t> kept_ordinals;
+            std::vector<std::uint8_t> kept_occluded;
+            kept_draws.reserve(mesh_draws_.size());
+            kept_ordinals.reserve(mesh_draw_ordinals_.size());
+            kept_occluded.reserve(exec.hzb_occluded_ordinary.size());
+            for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                if (!drop[i]) {
+                    kept_draws.push_back(mesh_draws_[i]);
+                    kept_ordinals.push_back(mesh_draw_ordinals_[i]);
+                    kept_occluded.push_back(
+                        i < exec.hzb_occluded_ordinary.size() ? exec.hzb_occluded_ordinary[i] : 0U);
+                }
+            }
+            mesh_draws_.swap(kept_draws);
+            mesh_draw_ordinals_.swap(kept_ordinals);
+            exec.hzb_occluded_ordinary.swap(kept_occluded);
+            rebuild_mesh_order(exec, scene);
+        }
+    }
 
-            struct VisDrawEntry {
-                std::size_t draw_index = 0;
-                std::uint32_t job_id = 0;
-                const SoftwareMesh* mesh = nullptr;
-                DepthTie tie{};
-                std::uint32_t tri_count = 0;
-                bool monotonic_ranks = true;
-                bool used_small_triangles = false;
+    static void update_hzb_history_staged(FrameExec& exec, const Scene3D& scene,
+                                          std::span<const float> opaque_depth) {
+        if (!exec.hzb_active) {
+            return;
+        }
+        const std::uint32_t w = exec.scene_w;
+        const std::uint32_t h = exec.scene_h;
+        detail::build_hzb_cpu(opaque_depth, w, h, exec.hzb_staged.pyramid);
+        exec.hzb_staged.width = w;
+        exec.hzb_staged.height = h;
+        exec.hzb_staged.levels = detail::hzb_mip_levels(w, h);
+        exec.hzb_staged.offsets = detail::hzb_level_offsets(w, h);
+        exec.hzb_staged.prev_jittered_vp = exec.camera.view_projection;
+        exec.hzb_staged.origin_revision = scene.hzb_origin_revision;
+        exec.hzb_staged.primed = true;
+        exec.hzb_updated = true;
+    }
+
+    void draw_background_sky_exec(FrameExec& exec, const Scene3D& scene,
+                                  std::span<const float> buffer) {
+        if (!exec.deferred_sky || !detail::sky_draws(scene)) {
+            return;
+        }
+        const WorldTarget target = exec.active_world_target();
+        const detail::SkyUniforms uniforms =
+            detail::sky_uniforms(scene, target.width(), target.height(), exec.sky_jitter);
+        const Texture* texture = nullptr;
+        if (const TextureId id = detail::sky_texture(scene.sky); id != TextureId::None) {
+            texture = find(id);
+        }
+        const auto wf = static_cast<float>(target.width());
+        const auto hf = static_cast<float>(target.height());
+        for (std::uint32_t y = 0; y < target.height(); ++y) {
+            for (std::uint32_t x = 0; x < target.width(); ++x) {
+                const std::size_t at = (std::size_t{y} * target.width()) + x;
+                if (buffer[at] != 0.0F) {
+                    continue;
+                }
+                const float px = static_cast<float>(x) + 0.5F;
+                const float py = static_cast<float>(y) + 0.5F;
+                const detail::SkyRay ray = detail::sky_ray(uniforms, px, py);
+                const Float4 texel = texture == nullptr
+                                         ? Float4{1.0F, 1.0F, 1.0F, 1.0F}
+                                         : sample_image(texture->image(), texture->desc.filter,
+                                                        true, ray.coords[0], ray.coords[1]);
+                target.store(at, detail::shade_sky(uniforms, ray, texel, px, py));
+                if (exec.has_fog_sky) {
+                    const Float4 sky = target.load(at);
+                    const detail::Float3 fogged =
+                        detail::fog_sky(exec.maps.fog, exec.fog_size, exec.lights->volumetric_fog,
+                                        {px / wf, py / hf}, {sky[0], sky[1], sky[2]});
+                    target.store(at, {fogged[0], fogged[1], fogged[2], sky[3]});
+                }
+            }
+        }
+    }
+
+    template <typename Shade>
+    void draw_some_exec(FrameExec& exec, const Scene3D& scene, std::span<float> buffer, bool opaque,
+                        bool transparent, const Shade& shade, std::span<DepthTie> ties = {},
+                        bool skip_vis = false, bool depth_write = true, bool equal = false) {
+        const WorldTarget target = exec.active_world_target();
+        const float tie_far = make_tie_far(scene);
+        for (const std::size_t index : exec.order) {
+            const detail::MeshDraw& draw = mesh_draws_[index];
+            const bool blended = draw.material.transparency == Transparency::Alpha;
+            if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                (draw.layers & scene.camera_layer_mask) == 0 ||
+                (blended ? !transparent : !opaque) ||
+                (skip_vis && exec.vis_mesh_to_job.contains(draw.mesh))) {
+                continue;
+            }
+            const DepthTie tie = !ties.empty() ? make_depth_tie(scene, tie_far, index) : DepthTie{};
+            draw_mesh(draw, exec.camera, *exec.lights, exec.maps, buffer, target, shade,
+                      exec.corners, equal, ties, tie, true, depth_write);
+        }
+    }
+
+    MeshId active_vis_mesh_id(const SoftwareClusterJob& job) const {
+        if (job.has_vis_draw && frame_cluster_meshes_.contains(job.vis_mesh_id)) {
+            return job.vis_mesh_id;
+        }
+        if (job.clusters_pending > 0U && frame_cluster_meshes_.contains(job.vis2_mesh_id)) {
+            return job.vis2_mesh_id;
+        }
+        return MeshId::None;
+    }
+
+    void prepare_vis_jobs(FrameExec& exec) {
+        exec.prepared_vis_jobs.clear();
+        exec.prepared_vis_jobs.reserve(exec.vis_jobs.size());
+        for (const std::size_t j : exec.vis_jobs) {
+            const SoftwareClusterJob& job = cluster_jobs_[j];
+            const MeshId mesh_id = active_vis_mesh_id(job);
+            if (mesh_id == MeshId::None) {
+                continue;
+            }
+            const SoftwareMesh& mesh = find_mesh(mesh_id);
+            if (mesh.triangles(0).size() < 3) {
+                continue;
+            }
+            PreparedVisJob pv;
+            pv.job_id = job.vis_job_id;
+            pv.job_index = j;
+            pv.mesh = &mesh;
+            pv.shader = MeshShader{.material = &job.material,
+                                   .surface = surface_uniforms(job.material, job.layers),
+                                   .scene = exec.lights.get(),
+                                   .maps = &exec.maps};
+            const std::array<MaterialTexture, detail::kMeshTextures> slots =
+                detail::mesh_texture_slots(job.material);
+            for (std::size_t slot = 0; slot < detail::kMeshTextures; ++slot) {
+                pv.shader.slots.at(slot) = bound(slots.at(slot).texture, slots.at(slot).repeat);
+            }
+            if ((pv.shader.surface.options[0] & detail::kMeshLightmap) != 0) {
+                if (const Texture* found = find(job.material.lightmap.texture); found != nullptr) {
+                    pv.shader.lightmap = &found->floats;
+                }
+            }
+            if (pv.shader.surface.voxel_gi[0] > 0.0F) {
+                pv.shader.voxel_gi = pv.shader.slots[5].level0();
+            }
+            const detail::MeshInstanceUniforms instance =
+                detail::mesh_instance_uniforms(job.transform, job.material, job.previous);
+            const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
+            pv.corners.reserve(mesh_vertices.size());
+            for (const Vertex3D& vertex : mesh_vertices) {
+                pv.corners.push_back(
+                    detail::mesh_vertex(exec.camera, instance, vertex, vertex.position));
+            }
+            exec.prepared_vis_jobs.push_back(std::move(pv));
+        }
+        if (!exec.vis_stats_counted) {
+            exec.vis_stats_counted = true;
+            stats_.visibility_draws += exec.prepared_vis_jobs.size();
+        }
+    }
+
+    static const PreparedVisJob* find_prepared_vis_job(const FrameExec& exec,
+                                                       std::uint32_t job_id) {
+        for (const PreparedVisJob& pv : exec.prepared_vis_jobs) {
+            if (pv.job_id == job_id) {
+                return &pv;
+            }
+        }
+        return nullptr;
+    }
+
+    void build_vis_corners(const detail::MeshCameraUniforms& camera, const detail::MeshDraw& draw,
+                           const SoftwareMesh& mesh, std::vector<ClipVertex>& out_corners) const {
+        const detail::MeshInstanceUniforms instance =
+            detail::mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
+        const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
+        out_corners.clear();
+        out_corners.reserve(mesh_vertices.size());
+        for (const Vertex3D& vertex : mesh_vertices) {
+            const detail::MeshCorner corner =
+                detail::mesh_vertex(camera, instance, vertex, vertex.position);
+            ClipVertex& out = out_corners.emplace_back();
+            out.clip = corner.clip;
+            std::size_t at = put_corner_varyings(out, corner);
+            const auto put = [&](std::span<const float> values) {
+                for (const float value : values) {
+                    out.varying.at(at++) = value;
+                }
             };
-            std::vector<VisDrawEntry> entries;
-            bool tie_ok = true;
-            std::uint32_t max_triangles_per_job = 0U;
-            for (const std::size_t index : order) {
+            put(corner.motion_clip);
+            put(corner.previous_clip);
+            put(vertex.position);
+        }
+    }
+
+    void rasterize_vis_jobs(FrameExec& exec, const Scene3D& scene, std::span<float> buffer,
+                            std::span<DepthTie> ties) {
+        const std::uint32_t width = exec.scene_w;
+        const std::uint32_t height = exec.scene_h;
+        const std::size_t pixels = exec.render_pixels;
+        const float tie_far = make_tie_far(scene);
+        const auto run_scalar_all = [&]() {
+            std::vector<ClipVertex> vis_corners;
+            for (const std::size_t index : exec.order) {
                 const detail::MeshDraw& draw = mesh_draws_[index];
-                const auto it = vis_mesh_to_job.find(draw.mesh);
-                if (it == vis_mesh_to_job.end()) {
+                const auto it = exec.vis_mesh_to_job.find(draw.mesh);
+                if (it == exec.vis_mesh_to_job.end()) {
                     continue;
                 }
                 if (draw.shadows == ShadowCasting::ShadowsOnly ||
                     (draw.layers & scene.camera_layer_mask) == 0) {
                     continue;
                 }
+                const SoftwareClusterJob& job = cluster_jobs_[it->second];
                 const SoftwareMesh& mesh = find_mesh(draw.mesh);
-                const std::size_t tri_count = mesh.triangles(0).size() / 3U;
-                if (tri_count == 0U) {
-                    continue;
-                }
-                if (tri_count > std::numeric_limits<std::uint32_t>::max()) {
-                    tie_ok = false;
-                    break;
-                }
-                const DepthTie tie = make_depth_tie(index);
-                if (!tie.valid || !std::isfinite(tie.depth)) {
-                    tie_ok = false;
-                    break;
-                }
-                const auto tri_count_u32 = static_cast<std::uint32_t>(tri_count);
-                max_triangles_per_job = std::max(max_triangles_per_job, tri_count_u32);
-                entries.push_back(VisDrawEntry{
-                    .draw_index = index,
-                    .job_id = cluster_jobs_[it->second].vis_job_id,
-                    .mesh = &mesh,
-                    .tie = tie,
-                    .tri_count = tri_count_u32,
-                    .monotonic_ranks = has_monotonic_ranks(mesh.tri_ranks, tri_count_u32),
-                    .used_small_triangles = false});
-            }
-            if (!tie_ok || entries.size() > std::numeric_limits<std::uint32_t>::max()) {
-                run_scalar_all();
-                return;
-            }
-            if (entries.empty()) {
-                return;
-            }
-            std::sort(entries.begin(), entries.end(),
-                      [](const VisDrawEntry& a, const VisDrawEntry& b) {
-                          return tie_group_before(a.tie, b.tie);
-                      });
-            for (std::size_t i = 1U; i < entries.size(); ++i) {
-                if (!tie_group_before(entries[i - 1U].tie, entries[i].tie)) {
-                    tie_ok = false;
-                    break;
-                }
-            }
-            const detail::SmallTriangleRankLayout rank_layout =
-                detail::make_small_triangle_rank_layout(static_cast<std::uint32_t>(entries.size()),
-                                                        max_triangles_per_job);
-            if (!tie_ok || !rank_layout.valid) {
-                run_scalar_all();
-                return;
-            }
-
-            std::vector<std::uint64_t> compute_keys;
-            std::vector<ClipVertex> vis_corners;
-            for (std::size_t entry_idx = 0U; entry_idx < entries.size(); ++entry_idx) {
-                VisDrawEntry& entry = entries[entry_idx];
-                const detail::MeshDraw& draw = mesh_draws_[entry.draw_index];
-                build_vis_corners(draw, *entry.mesh, vis_corners);
+                build_vis_corners(exec.camera, draw, mesh, vis_corners);
+                const DepthTie tie =
+                    !ties.empty() ? make_depth_tie(scene, tie_far, index) : DepthTie{};
                 MeshRaster raster{.depth = buffer,
                                   .stride = width,
                                   .viewport = {.width = width, .height = height},
@@ -4176,1002 +4761,2702 @@ private:
                                   .depth_compare = DepthCompare::Less,
                                   .hash_scale = 0.0F,
                                   .ties = ties,
-                                  .draw_tie = entry.tie};
-                std::uint32_t current_tri = 0U;
+                                  .draw_tie = tie};
+                std::uint32_t current_tri = 0;
                 const auto write_vis = [&](const MeshFragment&, std::size_t at) {
-                    vis_buffer[at] = {entry.job_id, current_tri};
+                    exec.vis_buffer[at] = {job.vis_job_id, current_tri};
                     return true;
                 };
-                const std::span<const std::uint32_t> triangles = entry.mesh->triangles(0);
-                const auto draw_scalar_tri = [&](std::uint32_t tri, std::size_t base) {
-                    current_tri = tri;
-                    raster.draw_tie.primitive =
-                        tri < entry.mesh->tri_ranks.size() ? entry.mesh->tri_ranks[tri] : tri;
-                    clip_and_draw({vis_corners[triangles[base]], vis_corners[triangles[base + 1U]],
-                                   vis_corners[triangles[base + 2U]]},
+                const std::span<const std::uint32_t> triangles = mesh.triangles(0);
+                for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
+                    const std::size_t tri = i / 3;
+                    current_tri = static_cast<std::uint32_t>(tri);
+                    raster.draw_tie.primitive = tri < mesh.tri_ranks.size()
+                                                    ? mesh.tri_ranks[tri]
+                                                    : static_cast<std::uint32_t>(tri);
+                    clip_and_draw({vis_corners[triangles[i]], vis_corners[triangles[i + 1]],
+                                   vis_corners[triangles[i + 2]]},
                                   raster, write_vis);
-                };
-                const auto draw_pos_plus_1 = static_cast<std::uint32_t>(entry_idx + 1U);
-                for (std::uint32_t tri = 0U; tri < entry.tri_count; ++tri) {
-                    const std::size_t base = std::size_t{tri} * 3U;
-                    if (!entry.monotonic_ranks) {
-                        draw_scalar_tri(tri, base);
-                        continue;
-                    }
-                    const std::array<Float4, 3> clip{vis_corners[triangles[base]].clip,
-                                                     vis_corners[triangles[base + 1U]].clip,
-                                                     vis_corners[triangles[base + 2U]].clip};
-                    const detail::SmallTriangleSetup setup =
-                        detail::classify_small_triangle(clip, width, height, draw.material.cull);
-                    if (setup.eligible && setup.status == detail::SmallTriangleStatus::Culled) {
-                        continue;
-                    }
-                    if (!setup.eligible || setup.status != detail::SmallTriangleStatus::Eligible) {
-                        draw_scalar_tri(tri, base);
-                        continue;
-                    }
-                    const detail::SmallTriangleHits hits = detail::rasterize_small_triangle(setup);
-                    if (hits.count == 0U) {
-                        continue;
-                    }
-                    bool all_keys_valid = true;
-                    for (const detail::SmallTriangleHit& hit : hits.span()) {
-                        if (detail::encode_small_triangle_key(hit.depth, 0U) ==
-                            detail::kSmallTriangleEmptyKey) {
-                            all_keys_valid = false;
-                            break;
-                        }
-                    }
-                    const std::optional<std::uint32_t> packed_rank =
-                        all_keys_valid
-                            ? detail::pack_small_triangle_rank(rank_layout, draw_pos_plus_1, tri)
-                            : std::nullopt;
-                    if (!packed_rank.has_value()) {
-                        draw_scalar_tri(tri, base);
-                        continue;
-                    }
-                    if (compute_keys.empty()) {
-                        compute_keys.assign(pixels, detail::kSmallTriangleEmptyKey);
-                    }
-                    for (const detail::SmallTriangleHit& hit : hits.span()) {
-                        const std::size_t at = (std::size_t{hit.y} * width) + hit.x;
-                        (void)detail::update_small_triangle_key(compute_keys[at], hit.depth,
-                                                                *packed_rank);
-                    }
-                    entry.used_small_triangles = true;
-                }
-            }
-
-            if (compute_keys.empty()) {
-                return;
-            }
-            if (small_tri_counted_jobs.empty()) {
-                small_tri_counted_jobs.assign(vis_jobs.size(), 0U);
-            }
-            for (const VisDrawEntry& entry : entries) {
-                if (entry.used_small_triangles && entry.job_id > 0U &&
-                    entry.job_id <= small_tri_counted_jobs.size() &&
-                    small_tri_counted_jobs[entry.job_id - 1U] == 0U) {
-                    small_tri_counted_jobs[entry.job_id - 1U] = 1U;
-                    ++stats_.small_triangle_draws;
-                }
-            }
-
-            for (std::size_t at = 0U; at < pixels; ++at) {
-                const std::uint64_t key = compute_keys[at];
-                if (key == detail::kSmallTriangleEmptyKey) {
-                    continue;
-                }
-                const detail::SmallTriangleDecodedKey decoded =
-                    detail::decode_small_triangle_key(key);
-                if (!decoded.valid) {
-                    continue;
-                }
-                const std::optional<detail::SmallTriangleRankId> rank_id =
-                    detail::unpack_small_triangle_rank(rank_layout, decoded.rank);
-                if (!rank_id.has_value() || rank_id->job_id_plus_1 == 0U ||
-                    rank_id->job_id_plus_1 > entries.size()) {
-                    continue;
-                }
-                const VisDrawEntry& entry = entries[rank_id->job_id_plus_1 - 1U];
-                const std::uint32_t compact_tri = rank_id->triangle_index;
-                if (!entry.monotonic_ranks || compact_tri >= entry.tri_count) {
-                    continue;
-                }
-                DepthTie winner_tie = entry.tie;
-                winner_tie.primitive = compact_tri < entry.mesh->tri_ranks.size()
-                                           ? entry.mesh->tri_ranks[compact_tri]
-                                           : compact_tri;
-                const bool accept =
-                    decoded.depth > buffer[at] ||
-                    (winner_tie.valid && ties[at].valid && decoded.depth == buffer[at] &&
-                     depth_tie_before(winner_tie, ties[at]));
-                if (accept) {
-                    buffer[at] = decoded.depth;
-                    ties[at] = winner_tie;
-                    vis_buffer[at] = {entry.job_id, compact_tri};
                 }
             }
         };
-        const auto decode_vis_pixel =
-            [&](const PreparedVisJob& pv, std::uint32_t tri_id, std::uint32_t px, std::uint32_t py,
-                detail::MeshPixel& out_pixel, Float4* out_motion_clip = nullptr,
-                Float4* out_prev_clip = nullptr) -> bool {
-            const std::span<const std::uint32_t> tris = pv.mesh->triangles(0);
-            const std::size_t base = std::size_t{tri_id} * 3U;
-            if (base + 2U >= tris.size()) {
-                return false;
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+        const bool small_triangles_allowed = !detail::small_triangles_disabled_for_test();
+#else
+        const bool small_triangles_allowed = true;
+#endif
+        const bool clustered = scene.method == RenderMethod::ForwardPlus;
+        const bool viewport_ok =
+            width > 0U && height > 0U && width <= detail::kSmallTriangleMaxViewportExtent &&
+            height <= detail::kSmallTriangleMaxViewportExtent && pixels > 0U &&
+            pixels <= kSmallTriangleMaxSoftwarePixels &&
+            pixels <= std::numeric_limits<std::size_t>::max() / sizeof(std::uint64_t);
+        if (!small_triangles_allowed || !clustered || !viewport_ok || ties.empty()) {
+            run_scalar_all();
+            return;
+        }
+
+        const auto has_monotonic_ranks = [](std::span<const std::uint32_t> ranks,
+                                            std::uint32_t tri_count) noexcept {
+            if (ranks.empty()) {
+                return true;
             }
-            const detail::MeshCorner& k0 = pv.corners[tris[base]];
-            const detail::MeshCorner& k1 = pv.corners[tris[base + 1U]];
-            const detail::MeshCorner& k2 = pv.corners[tris[base + 2U]];
-            const float inv_w = 1.0F / static_cast<float>(target.width());
-            const float inv_h = 1.0F / static_cast<float>(target.height());
-            const detail::VisBarycentrics bary = detail::eval_vis_barycentrics(
-                k0.clip, k1.clip, k2.clip, static_cast<float>(px) + 0.5F,
-                static_cast<float>(py) + 0.5F, inv_w, inv_h);
-            if (!bary.valid) {
-                return false;
-            }
-            const auto interp3 = [&](const detail::Float3& a, const detail::Float3& b,
-                                     const detail::Float3& c) -> detail::Float3 {
-                return {(a[0] * bary.b[0]) + (b[0] * bary.b[1]) + (c[0] * bary.b[2]),
-                        (a[1] * bary.b[0]) + (b[1] * bary.b[1]) + (c[1] * bary.b[2]),
-                        (a[2] * bary.b[0]) + (b[2] * bary.b[1]) + (c[2] * bary.b[2])};
-            };
-            const auto interp4 = [&](const Float4& a, const Float4& b, const Float4& c) -> Float4 {
-                return {(a[0] * bary.b[0]) + (b[0] * bary.b[1]) + (c[0] * bary.b[2]),
-                        (a[1] * bary.b[0]) + (b[1] * bary.b[1]) + (c[1] * bary.b[2]),
-                        (a[2] * bary.b[0]) + (b[2] * bary.b[1]) + (c[2] * bary.b[2]),
-                        (a[3] * bary.b[0]) + (b[3] * bary.b[1]) + (c[3] * bary.b[2])};
-            };
-            const std::array<float, 2> uv{
-                (k0.uv[0] * bary.b[0]) + (k1.uv[0] * bary.b[1]) + (k2.uv[0] * bary.b[2]),
-                (k0.uv[1] * bary.b[0]) + (k1.uv[1] * bary.b[1]) + (k2.uv[1] * bary.b[2])};
-            const std::array<float, 2> uv2{
-                (k0.uv2[0] * bary.b[0]) + (k1.uv2[0] * bary.b[1]) + (k2.uv2[0] * bary.b[2]),
-                (k0.uv2[1] * bary.b[0]) + (k1.uv2[1] * bary.b[1]) + (k2.uv2[1] * bary.b[2])};
-            const float dudx = (k0.uv[0] * bary.db_dx[0]) + (k1.uv[0] * bary.db_dx[1]) +
-                               (k2.uv[0] * bary.db_dx[2]);
-            const float dvdx = (k0.uv[1] * bary.db_dx[0]) + (k1.uv[1] * bary.db_dx[1]) +
-                               (k2.uv[1] * bary.db_dx[2]);
-            const float dudy = (k0.uv[0] * bary.db_dy[0]) + (k1.uv[0] * bary.db_dy[1]) +
-                               (k2.uv[0] * bary.db_dy[2]);
-            const float dvdy = (k0.uv[1] * bary.db_dy[0]) + (k1.uv[1] * bary.db_dy[1]) +
-                               (k2.uv[1] * bary.db_dy[2]);
-            out_pixel =
-                detail::MeshPixel{.x = px,
-                                  .y = py,
-                                  .world = interp3(k0.world, k1.world, k2.world),
-                                  .normal = interp3(k0.normal, k1.normal, k2.normal),
-                                  .tangent = interp3(k0.tangent, k1.tangent, k2.tangent),
-                                  .binormal = interp3(k0.binormal, k1.binormal, k2.binormal),
-                                  .color = interp4(k0.color, k1.color, k2.color),
-                                  .front = bary.front};
-            for (std::size_t slot = 0; slot < detail::kMeshTextures; ++slot) {
-                if (!detail::mesh_texture_needed(pv.shader.surface, slot)) {
-                    continue;
+            for (std::uint32_t tri = 1U; tri < tri_count; ++tri) {
+                const std::uint32_t prev = (tri - 1U) < ranks.size() ? ranks[tri - 1U] : tri - 1U;
+                const std::uint32_t curr = tri < ranks.size() ? ranks[tri] : tri;
+                if (!(prev < curr)) {
+                    return false;
                 }
-                const std::array<float, 2> slot_uv =
-                    detail::mesh_texture_uv(pv.shader.surface, slot, uv);
-                out_pixel.texels.at(slot) =
-                    pv.shader.slots.at(slot).sample(slot_uv[0], slot_uv[1], dudx, dvdx, dudy, dvdy);
-            }
-            if (pv.shader.lightmap != nullptr) {
-                out_pixel.lightmap =
-                    detail::lightmap_light(pv.shader.surface, *pv.shader.lightmap, uv2);
-            }
-            out_pixel.voxel_gi = pv.shader.voxel_gi;
-            if (out_motion_clip != nullptr) {
-                *out_motion_clip = interp4(k0.motion_clip, k1.motion_clip, k2.motion_clip);
-            }
-            if (out_prev_clip != nullptr) {
-                *out_prev_clip = interp4(k0.previous_clip, k1.previous_clip, k2.previous_clip);
             }
             return true;
         };
-        const auto shade_vis_material = [&]() {
-            if (!any_vis_jobs) {
-                return;
-            }
-            const std::uint32_t w = target.width();
-            for (const PreparedVisJob& pv : prepared_vis_jobs) {
-                for (std::size_t at = 0; at < pixels; ++at) {
-                    if (vis_buffer[at][0] != pv.job_id) {
-                        continue;
-                    }
-                    const auto px = static_cast<std::uint32_t>(at % w);
-                    const auto py = static_cast<std::uint32_t>(at / w);
-                    detail::MeshPixel pixel;
-                    if (!decode_vis_pixel(pv, vis_buffer[at][1], px, py, pixel)) {
-                        continue;
-                    }
-                    const auto color = detail::shade_mesh(pv.shader.surface, *pv.shader.scene,
-                                                          *pv.shader.maps, pixel);
-                    if (color) {
-                        write_mesh_pixel(*pv.shader.material, false, *color, target, at);
-                    }
-                }
-            }
+
+        struct VisDrawEntry {
+            std::size_t draw_index = 0;
+            std::uint32_t job_id = 0;
+            const SoftwareMesh* mesh = nullptr;
+            DepthTie tie{};
+            std::uint32_t tri_count = 0;
+            bool monotonic_ranks = true;
+            bool used_small_triangles = false;
         };
-        const auto scatter_under_surfaces = [&](std::span<float> buffer) {
-            std::vector<float> light(pixels * 4, 0.0F);
-            bool scattered = false;
-            for (const std::size_t index : order) {
-                const detail::MeshDraw& draw = mesh_draws_[index];
-                if (draw.shadows == ShadowCasting::ShadowsOnly ||
-                    (draw.layers & scene.camera_layer_mask) == 0 ||
-                    !detail::draws_subsurface(draw.material)) {
-                    continue;
-                }
-                if (const auto vit = vis_mesh_to_job.find(draw.mesh);
-                    vit != vis_mesh_to_job.end()) {
-                    const PreparedVisJob* pv =
-                        find_prepared_vis_job(cluster_jobs_[vit->second].vis_job_id);
-                    if (pv == nullptr) {
-                        continue;
-                    }
-                    scattered = true;
-                    const std::uint32_t w = target.width();
-                    for (std::size_t at = 0; at < pixels; ++at) {
-                        if (vis_buffer[at][0] != pv->job_id) {
-                            continue;
-                        }
-                        detail::MeshPixel pixel;
-                        if (!decode_vis_pixel(*pv, vis_buffer[at][1],
-                                              static_cast<std::uint32_t>(at % w),
-                                              static_cast<std::uint32_t>(at / w), pixel)) {
-                            continue;
-                        }
-                        Float4 diffuse{};
-                        const auto color = detail::shade_mesh(pv->shader.surface, *pv->shader.scene,
-                                                              *pv->shader.maps, pixel, &diffuse);
-                        if (color) {
-                            for (std::size_t c = 0; c < 4; ++c) {
-                                light[(at * 4) + c] = detail::round_half(diffuse.at(c));
-                            }
-                        }
-                    }
-                    continue;
-                }
-                scattered = true;
-                draw_mesh(
-                    draw, camera, *lights, maps, buffer, target,
-                    [&](const MeshShader& shader, const MeshFragment& fragment, std::size_t at) {
-                        Float4 diffuse{};
-                        const auto color =
-                            shade_mesh_pixel(shader, fragment,
-                                             {static_cast<std::uint32_t>(at % target.width()),
-                                              static_cast<std::uint32_t>(at / target.width())},
-                                             &diffuse);
-                        if (color) {
-                            for (std::size_t c = 0; c < 4; ++c) {
-                                light[(at * 4) + c] = detail::round_half(diffuse.at(c));
-                            }
-                        }
-                        return false;
-                    },
-                    corners, true);
+        std::vector<VisDrawEntry> entries;
+        bool tie_ok = true;
+        std::uint32_t max_triangles_per_job = 0U;
+        for (const std::size_t index : exec.order) {
+            const detail::MeshDraw& draw = mesh_draws_[index];
+            const auto it = exec.vis_mesh_to_job.find(draw.mesh);
+            if (it == exec.vis_mesh_to_job.end()) {
+                continue;
             }
-            if (scattered) {
-                const std::vector<float> change =
-                    detail::run_subsurface(scene, target.width(), target.height(), light, buffer);
-                for (std::size_t at = 0; at < pixels; ++at) {
-                    const Float4 was = target.load(at);
-                    target.store(at, {was[0] + change[at * 4], was[1] + change[(at * 4) + 1],
-                                      was[2] + change[(at * 4) + 2], was[3]});
-                }
+            if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                (draw.layers & scene.camera_layer_mask) == 0) {
+                continue;
             }
-        };
-        const auto blend_meshes = [&](std::span<float> buffer) {
-            std::vector<detail::MeshBlendDraw> blend_draws;
-            std::vector<std::size_t> blend_at;
-            for (const std::size_t index : order) {
-                const detail::MeshDraw& draw = mesh_draws_[index];
-                if (draw.shadows == ShadowCasting::ShadowsOnly ||
-                    (draw.layers & scene.camera_layer_mask) == 0 ||
-                    !detail::draws_mesh_blend(draw.material)) {
-                    continue;
-                }
-                if (const SoftwareShader* game = find_shader(draw.material.shader);
-                    game != nullptr && game->vertex.has_value()) {
-                    continue;
-                }
-                const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
-                blend_draws.push_back(detail::mesh_blend_draw(draw.material, bounds.low,
-                                                              bounds.high, draw.transform));
-                blend_at.push_back(index);
+            const SoftwareMesh& mesh = find_mesh(draw.mesh);
+            const std::size_t tri_count = mesh.triangles(0).size() / 3U;
+            if (tri_count == 0U) {
+                continue;
             }
-            const detail::MeshBlendTable table = detail::mesh_blend_table(blend_draws);
-            if (std::ranges::none_of(table.slots, [](std::uint32_t slot) { return slot != 0; })) {
-                return;
+            if (tri_count > std::numeric_limits<std::uint32_t>::max()) {
+                tie_ok = false;
+                break;
             }
-            std::vector<float> slots(pixels * 4, 0.0F);
-            for (std::size_t d = 0; d < blend_at.size(); ++d) {
-                const std::uint32_t slot = table.slots[d];
-                if (slot == 0) {
-                    continue;
-                }
-                const detail::MeshDraw& draw = mesh_draws_[blend_at[d]];
-                const detail::Float4 color = detail::mesh_blend_slot_color(slot);
-                if (const auto vit = vis_mesh_to_job.find(draw.mesh);
-                    vit != vis_mesh_to_job.end()) {
-                    const PreparedVisJob* pv =
-                        find_prepared_vis_job(cluster_jobs_[vit->second].vis_job_id);
-                    if (pv == nullptr) {
-                        continue;
-                    }
-                    for (std::size_t at = 0; at < pixels; ++at) {
-                        if (vis_buffer[at][0] != pv->job_id) {
-                            continue;
-                        }
-                        std::copy(color.begin(), color.end(),
-                                  slots.begin() + static_cast<std::ptrdiff_t>(at * 4));
-                    }
-                    continue;
-                }
-                draw_mesh(
-                    draw, camera, *lights, maps, buffer, target,
-                    [&](const MeshShader& shader, const MeshFragment& fragment, std::size_t at) {
-                        if (shader.material->shader == ShaderId::None &&
-                            !shade_mesh_pixel(shader, fragment,
-                                              {static_cast<std::uint32_t>(at % target.width()),
-                                               static_cast<std::uint32_t>(at / target.width())})) {
-                            return false;
-                        }
-                        std::copy(color.begin(), color.end(),
-                                  slots.begin() + static_cast<std::ptrdiff_t>(at * 4));
-                        return false;
-                    },
-                    corners, true);
+            const DepthTie tie = make_depth_tie(scene, tie_far, index);
+            if (!tie.valid || !std::isfinite(tie.depth)) {
+                tie_ok = false;
+                break;
             }
-            std::vector<float> world(pixels * 4);
-            for (std::size_t at = 0; at < pixels; ++at) {
-                const Float4 was = target.load(at);
-                std::copy(was.begin(), was.end(),
-                          world.begin() + static_cast<std::ptrdiff_t>(at * 4));
+            const auto tri_count_u32 = static_cast<std::uint32_t>(tri_count);
+            max_triangles_per_job = std::max(max_triangles_per_job, tri_count_u32);
+            entries.push_back(
+                VisDrawEntry{.draw_index = index,
+                             .job_id = cluster_jobs_[it->second].vis_job_id,
+                             .mesh = &mesh,
+                             .tie = tie,
+                             .tri_count = tri_count_u32,
+                             .monotonic_ranks = has_monotonic_ranks(mesh.tri_ranks, tri_count_u32),
+                             .used_small_triangles = false});
+        }
+        if (!tie_ok || entries.size() > std::numeric_limits<std::uint32_t>::max()) {
+            run_scalar_all();
+            return;
+        }
+        if (entries.empty()) {
+            return;
+        }
+        std::sort(entries.begin(), entries.end(), [](const VisDrawEntry& a, const VisDrawEntry& b) {
+            return tie_group_before(a.tie, b.tie);
+        });
+        for (std::size_t i = 1U; i < entries.size(); ++i) {
+            if (!tie_group_before(entries[i - 1U].tie, entries[i].tie)) {
+                tie_ok = false;
+                break;
             }
-            const std::vector<float> blended = detail::run_mesh_blend(
-                detail::mesh_blend_uniforms(scene, target.width(), target.height(), table.largest),
-                table.records, world, buffer, slots);
-            for (std::size_t at = 0; at < pixels; ++at) {
-                target.store(at, {blended[at * 4], blended[(at * 4) + 1], blended[(at * 4) + 2],
-                                  blended[(at * 4) + 3]});
-            }
-        };
-        const bool splats = target.hdr != nullptr && !scene.splats.clouds.empty();
-        const bool effects = detail::uses_effects(scene);
-        detail::SsaoImage normals{
-            .width = target.width(), .height = target.height(), .channels = 4, .values = {}};
-        bool pass2_done = false;
-        bool pass2_merged = false;
-        std::vector<float> curr_hzb_pyramid;
-        const auto rebuild_order = [&]() {
-            std::vector<std::size_t> rebuilt;
-            rebuilt.reserve(mesh_draws_.size());
-            for (const std::size_t i : detail::mesh_draw_order(
-                     std::span<const detail::MeshDraw>(mesh_draws_), scene,
-                     [&](std::size_t at) { return find_mesh(mesh_draws_[at].mesh).bounds; })) {
-                if (i < hzb_occluded_ordinary.size() && hzb_occluded_ordinary[i] != 0U) {
-                    continue;
-                }
-                const detail::MeshDraw& draw = mesh_draws_[i];
-                const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
-                if (draw.material.shader != ShaderId::None ||
-                    detail::box_in_view(multiply(seen_from, draw.transform), bounds.low,
-                                        bounds.high)) {
-                    rebuilt.push_back(i);
-                }
-            }
-            order.swap(rebuilt);
-        };
-        const auto run_hzb_pass2 =
-            [&](std::span<const float> pass1_depth) -> std::vector<std::size_t> {
-            std::vector<std::size_t> drawn;
-            if (pass2_done || !any_pass2_pending) {
-                return drawn;
-            }
-            pass2_done = true;
-            const std::uint32_t w = target.width();
-            const std::uint32_t h = target.height();
-            detail::build_hzb_cpu(pass1_depth, w, h, curr_hzb_pyramid);
-            const detail::HzbPyramidView curr_hzb{
-                .data = curr_hzb_pyramid,
-                .width = w,
-                .height = h,
-                .levels = detail::hzb_mip_levels(w, h),
-                .offsets = detail::hzb_level_offsets(w, h),
-            };
-            for (const std::size_t i : hzb_pass2_ordinary) {
-                const detail::MeshDraw& draw = mesh_draws_[i];
-                const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
-                if (!detail::hzb_aabb_occluded(draw.transform, camera.view_projection, bounds.low,
-                                               bounds.high, curr_hzb)) {
-                    hzb_occluded_ordinary[i] = 0U;
-                    drawn.push_back(i);
-                } else {
-                    ++stats_.meshes_culled;
-                }
-            }
-            for (SoftwareClusterJob& job : cluster_jobs_) {
-                if (job.clusters_pending == 0U || (job.layers & scene.camera_layer_mask) == 0) {
-                    continue;
-                }
-                const SoftwareClusterMesh* found = find_cluster_mesh(job.mesh);
-                if (found == nullptr) {
-                    continue;
-                }
-                const SoftwareClusterMesh& data = *found;
-                const auto capacity = static_cast<std::uint32_t>(data.indices.size());
-                detail::set_cluster_cull_hzb(
-                    job.uniforms, 2U, job.transform, camera.view_projection, curr_hzb.width,
-                    curr_hzb.height, curr_hzb.levels, curr_hzb.offsets, job.vis2_base);
-                const detail::ClusterCullOutput res =
-                    detail::cull_clusters_pass2(data.clusters, data.indices, job.uniforms, curr_hzb,
-                                                job.scratch, job.out_indices);
-                stats_.clusters_drawn += res.clusters_drawn;
-                stats_.clusters_culled += res.clusters_culled;
-                if (res.vis2_args[0] > 0U) {
-                    const std::uint32_t cut_counts_at =
-                        detail::cluster_cut_counts_at(0U, data.group_count);
-                    const std::uint32_t pass2_flags_at =
-                        detail::cluster_pass2_flags_at(0U, data.group_count, data.cluster_count);
-                    const auto cut_counts = std::span<const std::uint32_t>(job.scratch)
-                                                .subspan(cut_counts_at, data.cluster_count);
-                    std::vector<std::uint32_t> rescued_indices;
-                    std::vector<std::uint32_t> rescued_ranks;
-                    rescued_indices.reserve(res.vis2_args[0]);
-                    rescued_ranks.reserve(res.vis2_args[0] / 3U);
-                    std::uint32_t cut_tri_base = 0U;
-                    for (std::uint32_t c = 0U; c < data.cluster_count; ++c) {
-                        const std::uint32_t cut_tris = cut_counts[c] / 3U;
-                        if (job.scratch[pass2_flags_at + c] != 0U) {
-                            const std::size_t at = std::size_t{c} * detail::kClusterDescWords;
-                            const std::uint32_t first = data.clusters[at + 0U];
-                            const std::uint32_t count = data.clusters[at + 1U];
-                            const std::uint32_t tri_count = count / 3U;
-                            if (rescued_indices.size() >= capacity) {
-                                break;
-                            }
-                            const std::uint32_t limit = std::min(
-                                count,
-                                capacity - static_cast<std::uint32_t>(rescued_indices.size()));
-                            for (std::uint32_t k = 0U; k < limit; ++k) {
-                                rescued_indices.push_back(data.indices[std::size_t{first} + k]);
-                            }
-                            const std::uint32_t kept_tris = std::min(tri_count, limit / 3U);
-                            for (std::uint32_t t = 0U; t < kept_tris; ++t) {
-                                rescued_ranks.push_back(cut_tri_base + t);
-                            }
-                        }
-                        cut_tri_base += cut_tris;
-                    }
-                    const std::size_t draw_index = mesh_draws_.size();
-                    mesh_draws_.push_back(make_cluster_draw(
-                        data, rescued_indices, 0U,
-                        static_cast<std::uint32_t>(rescued_indices.size()), job, ShadowCasting::Off,
-                        job.vis2_mesh_id, static_cast<std::uint32_t>(job.vis_mesh_id),
-                        std::move(rescued_ranks)));
-                    mesh_draw_ordinals_.push_back(job.ordinal);
-                    hzb_occluded_ordinary.push_back(0U);
-                    drawn.push_back(draw_index);
-                }
-            }
-            if (!drawn.empty()) {
-                rebuild_order();
-            }
-            return drawn;
-        };
-        const auto merge_hzb_pass2_draws = [&]() {
-            if (!pass2_done || pass2_merged) {
-                return;
-            }
-            pass2_merged = true;
-            std::vector<bool> drop(mesh_draws_.size(), false);
-            bool any_dropped = false;
-            for (const SoftwareClusterJob& job : cluster_jobs_) {
-                if (job.clusters_pending == 0U) {
-                    continue;
-                }
-                const auto vis_it = job.has_vis_draw ? frame_cluster_meshes_.find(job.vis_mesh_id)
-                                                     : frame_cluster_meshes_.end();
-                const auto vis2_it = frame_cluster_meshes_.find(job.vis2_mesh_id);
-                if (vis_it != frame_cluster_meshes_.end() &&
-                    vis2_it != frame_cluster_meshes_.end()) {
-                    const std::uint32_t vis_args_at = detail::cluster_vis_args_at(0U);
-                    const std::uint32_t drawn_vis = job.scratch[vis_args_at];
-                    const std::uint32_t vis_base = job.uniforms.bases[1];
-                    SoftwareMesh& vis_mesh = vis_it->second;
-                    vis_mesh.indices.assign(
-                        job.out_indices.begin() + static_cast<std::ptrdiff_t>(vis_base),
-                        job.out_indices.begin() + static_cast<std::ptrdiff_t>(vis_base) +
-                            static_cast<std::ptrdiff_t>(drawn_vis));
-                    vis_mesh.ranges = {
-                        {.first = 0U,
-                         .count = static_cast<std::uint32_t>(vis_mesh.indices.size())}};
-                    vis_mesh.tri_ranks.clear();
-                    for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
-                        if (mesh_draws_[i].mesh == job.vis2_mesh_id) {
-                            drop[i] = true;
-                            any_dropped = true;
-                        }
-                    }
-                    frame_cluster_meshes_.erase(vis2_it);
-                } else if (vis_it != frame_cluster_meshes_.end()) {
-                    vis_it->second.tri_ranks.clear();
-                } else if (vis2_it != frame_cluster_meshes_.end()) {
-                    vis2_it->second.tri_ranks.clear();
-                }
-            }
-            if (any_dropped) {
-                std::vector<detail::MeshDraw> kept_draws;
-                std::vector<std::uint64_t> kept_ordinals;
-                std::vector<std::uint8_t> kept_occluded;
-                kept_draws.reserve(mesh_draws_.size());
-                kept_ordinals.reserve(mesh_draw_ordinals_.size());
-                kept_occluded.reserve(hzb_occluded_ordinary.size());
-                for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
-                    if (!drop[i]) {
-                        kept_draws.push_back(mesh_draws_[i]);
-                        kept_ordinals.push_back(mesh_draw_ordinals_[i]);
-                        kept_occluded.push_back(
-                            i < hzb_occluded_ordinary.size() ? hzb_occluded_ordinary[i] : 0U);
-                    }
-                }
-                mesh_draws_.swap(kept_draws);
-                mesh_draw_ordinals_.swap(kept_ordinals);
-                hzb_occluded_ordinary.swap(kept_occluded);
-                rebuild_order();
-            }
-        };
-        const auto update_hzb_history = [&](std::span<const float> opaque_depth) {
-            if (hzb_hist == nullptr) {
-                return;
-            }
-            const std::uint32_t w = target.width();
-            const std::uint32_t h = target.height();
-            detail::build_hzb_cpu(opaque_depth, w, h, hzb_hist->pyramid);
-            hzb_hist->width = w;
-            hzb_hist->height = h;
-            hzb_hist->levels = detail::hzb_mip_levels(w, h);
-            hzb_hist->offsets = detail::hzb_level_offsets(w, h);
-            hzb_hist->prev_jittered_vp = camera.view_projection;
-            hzb_hist->origin_revision = scene.hzb_origin_revision;
-            hzb_hist->primed = true;
-        };
-        const auto draw_background_sky = [&](std::span<const float> buffer) {
-            if (!deferred_sky || !detail::sky_draws(scene)) {
-                return;
-            }
-            const detail::SkyUniforms uniforms =
-                detail::sky_uniforms(scene, target.width(), target.height(), *sky_jitter);
-            const Texture* texture = nullptr;
-            if (const TextureId id = detail::sky_texture(scene.sky); id != TextureId::None) {
-                texture = find(id);
-            }
-            const auto wf = static_cast<float>(target.width());
-            const auto hf = static_cast<float>(target.height());
-            for (std::uint32_t y = 0; y < target.height(); ++y) {
-                for (std::uint32_t x = 0; x < target.width(); ++x) {
-                    const std::size_t at = (std::size_t{y} * target.width()) + x;
-                    if (buffer[at] != 0.0F) {
-                        continue;
-                    }
-                    const float px = static_cast<float>(x) + 0.5F;
-                    const float py = static_cast<float>(y) + 0.5F;
-                    const detail::SkyRay ray = detail::sky_ray(uniforms, px, py);
-                    const Float4 texel = texture == nullptr
-                                             ? Float4{1.0F, 1.0F, 1.0F, 1.0F}
-                                             : sample_image(texture->image(), texture->desc.filter,
-                                                            true, ray.coords[0], ray.coords[1]);
-                    target.store(at, detail::shade_sky(uniforms, ray, texel, px, py));
-                    if (has_fog_sky) {
-                        const Float4 sky = target.load(at);
-                        const detail::Float3 fogged =
-                            detail::fog_sky(maps.fog, fog_size, lights->volumetric_fog,
-                                            {px / wf, py / hf}, {sky[0], sky[1], sky[2]});
-                        target.store(at, {fogged[0], fogged[1], fogged[2], sky[3]});
-                    }
-                }
-            }
-        };
-        const auto effects_at = [&](EffectCallback point, std::span<float> buffer) {
-            run_effects(scene, target, point, buffer, normals.values, &camera, lights.get(), &maps,
-                        &corners);
-        };
-        std::vector<float> prepass_depth;
-        std::vector<DepthTie> prepass_ties;
-        const auto draw_color = [&](std::span<float> buffer, bool with_effects, bool update_hzb) {
-            const bool subsurface = target.hdr != nullptr && detail::uses_subsurface(scene);
-            const bool blending = target.hdr != nullptr && detail::uses_mesh_blend(scene);
-            const bool effect = with_effects && effects;
-            const bool need_hzb_split = update_hzb && hzb_hist != nullptr;
-            if (!any_vis_jobs && !subsurface && !splats && !effect && !blending &&
-                !need_hzb_split) {
-                if (deferred_sky && detail::sky_draws(scene)) {
-                    draw_some(buffer, true, false, shade_color);
-                    draw_background_sky(buffer);
-                    draw_some(buffer, false, true, shade_color);
-                } else {
-                    draw_all(buffer, false, shade_color);
-                }
-                return;
-            }
-            if (effect) {
-                effects_at(EffectCallback::PreOpaque, buffer);
-            }
-            if (any_vis_jobs && vis_buffer_resolved) {
-                std::vector<DepthTie> color_ties(pixels);
-                for (std::size_t at = 0; at < pixels; ++at) {
-                    if (vis_buffer[at][0] == 0U) {
-                        continue;
-                    }
-                    if (prepass_depth[at] > buffer[at]) {
-                        buffer[at] = prepass_depth[at];
-                        color_ties[at] = prepass_ties[at];
-                    } else {
-                        vis_buffer[at] = {0U, 0U};
-                    }
-                }
-                draw_some(buffer, true, false, shade_color, color_ties, true);
-                shade_vis_material();
-                if (need_hzb_split) {
-                    update_hzb_history(buffer);
-                }
-            } else if (any_vis_jobs) {
-                std::vector<float> pre_opaque_depth;
-                if (need_hzb_split && any_pass2_pending && !pass2_done && effect &&
-                    std::ranges::any_of(scene.mesh_passes, [](const MeshPass3D& pass) {
-                        return pass.callback == EffectCallback::PreOpaque && pass.depth_write;
-                    })) {
-                    pre_opaque_depth.assign(buffer.begin(), buffer.end());
-                }
-                std::vector<DepthTie> color_ties;
-                color_ties.resize(pixels);
-                vis_buffer.assign(pixels, {0U, 0U});
-                draw_some(buffer, true, false, shade_color, color_ties, true);
-                rasterize_vis_jobs(buffer, color_ties);
-                if (need_hzb_split) {
-                    const std::vector<std::size_t> pass2_draws = run_hzb_pass2(buffer);
-                    if (!pass2_draws.empty()) {
-                        merge_hzb_pass2_draws();
-                        if (pre_opaque_depth.empty()) {
-                            std::fill(buffer.begin(), buffer.end(), 0.0F);
-                        } else {
-                            std::ranges::copy(pre_opaque_depth, buffer.begin());
-                        }
-                        std::fill(color_ties.begin(), color_ties.end(), DepthTie{});
-                        std::fill(vis_buffer.begin(), vis_buffer.end(),
-                                  std::array<std::uint32_t, 2>{0U, 0U});
-                        draw_some(buffer, true, false, shade_color, color_ties, true);
-                        rasterize_vis_jobs(buffer, color_ties);
-                    } else {
-                        merge_hzb_pass2_draws();
-                    }
-                    prepare_vis_jobs();
-                    shade_vis_material();
-                    update_hzb_history(buffer);
-                } else {
-                    prepare_vis_jobs();
-                    shade_vis_material();
-                }
-            } else {
-                std::vector<DepthTie> color_ties;
-                if (need_hzb_split && any_pass2_pending && !pass2_done) {
-                    color_ties.resize(pixels);
-                }
-                draw_some(buffer, true, false, shade_color, color_ties);
-                if (need_hzb_split) {
-                    const std::vector<std::size_t> pass2_draws = run_hzb_pass2(buffer);
-                    for (const std::size_t index : pass2_draws) {
-                        if ((mesh_draws_[index].layers & scene.camera_layer_mask) == 0) {
-                            continue;
-                        }
-                        const DepthTie tie =
-                            !color_ties.empty() ? make_depth_tie(index) : DepthTie{};
-                        draw_mesh(mesh_draws_[index], camera, *lights, maps, buffer, target,
-                                  shade_color, corners, false, color_ties, tie);
-                    }
-                    merge_hzb_pass2_draws();
-                    update_hzb_history(buffer);
-                }
-            }
-            if (subsurface) {
-                scatter_under_surfaces(buffer);
-            }
-            if (blending) {
-                blend_meshes(buffer);
-            }
-            if (effect) {
-                effects_at(EffectCallback::PostOpaque, buffer);
-            }
-            draw_background_sky(buffer);
-            if (effect) {
-                effects_at(EffectCallback::PostSky, buffer);
-                effects_at(EffectCallback::PreTransparent, buffer);
-            }
-            if (splats) {
-                const std::vector<float> blend =
-                    detail::run_splats(scene.splats,
-                                       {.width = target.width(),
-                                        .height = target.height(),
-                                        .view_projection = camera.view_projection,
-                                        .camera = detail::camera_place(scene.camera)},
-                                       buffer, pool_);
-                for (std::size_t at = 0; at < pixels; ++at) {
-                    const Float4 was = target.load(at);
-                    const float showing = blend[(at * 4) + 3];
-                    target.store(at, {blend[at * 4] + (was[0] * showing),
-                                      blend[(at * 4) + 1] + (was[1] * showing),
-                                      blend[(at * 4) + 2] + (was[2] * showing), was[3]});
-                }
-            }
-            draw_some(buffer, false, true, shade_color);
-            if (effect) {
-                effects_at(EffectCallback::PostTransparent, buffer);
-            }
-        };
-        std::vector<float> velocity;
-        std::vector<float> ray_shadows;
-        std::vector<float> ray_reflections;
-        std::vector<float> ray_light;
-        std::vector<float> sdfgi_light;
-        std::vector<float> restir;
-        if (lights->ssao[0] != 0.0F || ssr || motion || !traced.empty() || gi || sdfgi || many ||
-            detail::effects_need_normals(scene)) {
-            prepass_depth.assign(pixels, 0.0F);
-            if (motion) {
-                velocity.assign(pixels * 2, fsr2 != nullptr ? detail::kInvalidMotion : 0.0F);
-            }
-            normals.values.assign(pixels * 4, 0.0F);
-            const auto shade_prepass = [&](const MeshShader& shader, const MeshFragment& fragment,
-                                           std::size_t at) {
-                const detail::MeshPixel pixel =
-                    mesh_pixel(shader, fragment,
-                               {static_cast<std::uint32_t>(at % target.width()),
-                                static_cast<std::uint32_t>(at / target.width())});
-                const std::optional<Float4> value =
-                    detail::mesh_normal_roughness(shader.surface, *shader.scene, pixel);
-                if (!value) {
-                    return false;
-                }
-                for (std::size_t c = 0; c < 4; ++c) {
-                    normals.values[(at * 4) + c] =
-                        static_cast<float>(
-                            std::lround(std::clamp(value->at(c), 0.0F, 1.0F) * 255.0F)) /
-                        255.0F;
-                }
-                if (motion) {
-                    const auto varying = [&](std::size_t k) {
-                        return fragment.varying(kMotionVaryings + k);
-                    };
-                    const std::array<float, 2> moved =
-                        detail::motion_vector({varying(0), varying(1), varying(2), varying(3)},
-                                              {varying(4), varying(5), varying(6), varying(7)});
-                    velocity[at * 2] = detail::round_half(moved[0]);
-                    velocity[(at * 2) + 1] = detail::round_half(moved[1]);
-                }
+        }
+        const detail::SmallTriangleRankLayout rank_layout = detail::make_small_triangle_rank_layout(
+            static_cast<std::uint32_t>(entries.size()), max_triangles_per_job);
+        if (!tie_ok || !rank_layout.valid) {
+            run_scalar_all();
+            return;
+        }
+
+        std::vector<std::uint64_t> compute_keys;
+        std::vector<ClipVertex> vis_corners;
+        for (std::size_t entry_idx = 0U; entry_idx < entries.size(); ++entry_idx) {
+            VisDrawEntry& entry = entries[entry_idx];
+            const detail::MeshDraw& draw = mesh_draws_[entry.draw_index];
+            build_vis_corners(exec.camera, draw, *entry.mesh, vis_corners);
+            MeshRaster raster{.depth = buffer,
+                              .stride = width,
+                              .viewport = {.width = width, .height = height},
+                              .cull = draw.material.cull,
+                              .game = nullptr,
+                              .equal = false,
+                              .depth_test = true,
+                              .depth_write = true,
+                              .depth_compare = DepthCompare::Less,
+                              .hash_scale = 0.0F,
+                              .ties = ties,
+                              .draw_tie = entry.tie};
+            std::uint32_t current_tri = 0U;
+            const auto write_vis = [&](const MeshFragment&, std::size_t at) {
+                exec.vis_buffer[at] = {entry.job_id, current_tri};
                 return true;
             };
-            if (any_pass2_pending || any_vis_jobs) {
-                prepass_ties.resize(pixels);
+            const std::span<const std::uint32_t> triangles = entry.mesh->triangles(0);
+            const auto draw_scalar_tri = [&](std::uint32_t tri, std::size_t base) {
+                current_tri = tri;
+                raster.draw_tie.primitive =
+                    tri < entry.mesh->tri_ranks.size() ? entry.mesh->tri_ranks[tri] : tri;
+                clip_and_draw({vis_corners[triangles[base]], vis_corners[triangles[base + 1U]],
+                               vis_corners[triangles[base + 2U]]},
+                              raster, write_vis);
+            };
+            const auto draw_pos_plus_1 = static_cast<std::uint32_t>(entry_idx + 1U);
+            for (std::uint32_t tri = 0U; tri < entry.tri_count; ++tri) {
+                const std::size_t base = std::size_t{tri} * 3U;
+                if (!entry.monotonic_ranks) {
+                    draw_scalar_tri(tri, base);
+                    continue;
+                }
+                const std::array<Float4, 3> clip{vis_corners[triangles[base]].clip,
+                                                 vis_corners[triangles[base + 1U]].clip,
+                                                 vis_corners[triangles[base + 2U]].clip};
+                const detail::SmallTriangleSetup setup =
+                    detail::classify_small_triangle(clip, width, height, draw.material.cull);
+                if (setup.eligible && setup.status == detail::SmallTriangleStatus::Culled) {
+                    continue;
+                }
+                if (!setup.eligible || setup.status != detail::SmallTriangleStatus::Eligible) {
+                    draw_scalar_tri(tri, base);
+                    continue;
+                }
+                const detail::SmallTriangleHits hits = detail::rasterize_small_triangle(setup);
+                if (hits.count == 0U) {
+                    continue;
+                }
+                bool all_keys_valid = true;
+                for (const detail::SmallTriangleHit& hit : hits.span()) {
+                    if (detail::encode_small_triangle_key(hit.depth, 0U) ==
+                        detail::kSmallTriangleEmptyKey) {
+                        all_keys_valid = false;
+                        break;
+                    }
+                }
+                const std::optional<std::uint32_t> packed_rank =
+                    all_keys_valid
+                        ? detail::pack_small_triangle_rank(rank_layout, draw_pos_plus_1, tri)
+                        : std::nullopt;
+                if (!packed_rank.has_value()) {
+                    draw_scalar_tri(tri, base);
+                    continue;
+                }
+                if (compute_keys.empty()) {
+                    compute_keys.assign(pixels, detail::kSmallTriangleEmptyKey);
+                }
+                for (const detail::SmallTriangleHit& hit : hits.span()) {
+                    const std::size_t at = (std::size_t{hit.y} * width) + hit.x;
+                    (void)detail::update_small_triangle_key(compute_keys[at], hit.depth,
+                                                            *packed_rank);
+                }
+                entry.used_small_triangles = true;
             }
-            if (any_vis_jobs) {
-                vis_buffer.assign(pixels, {0U, 0U});
-                draw_some(prepass_depth, true, false, shade_prepass, prepass_ties, true);
-                rasterize_vis_jobs(prepass_depth, prepass_ties);
-                const std::vector<std::size_t> pass2_draws = run_hzb_pass2(prepass_depth);
-                if (!pass2_draws.empty()) {
-                    merge_hzb_pass2_draws();
-                    std::fill(prepass_depth.begin(), prepass_depth.end(), 0.0F);
-                    std::fill(normals.values.begin(), normals.values.end(), 0.0F);
-                    if (motion) {
-                        std::fill(velocity.begin(), velocity.end(),
-                                  fsr2 != nullptr ? detail::kInvalidMotion : 0.0F);
-                    }
-                    std::fill(prepass_ties.begin(), prepass_ties.end(), DepthTie{});
-                    std::fill(vis_buffer.begin(), vis_buffer.end(),
-                              std::array<std::uint32_t, 2>{0U, 0U});
-                    draw_some(prepass_depth, true, false, shade_prepass, prepass_ties, true);
-                    rasterize_vis_jobs(prepass_depth, prepass_ties);
+        }
+
+        if (compute_keys.empty()) {
+            return;
+        }
+        if (exec.small_tri_counted_jobs.empty()) {
+            exec.small_tri_counted_jobs.assign(exec.vis_jobs.size(), 0U);
+        }
+        for (const VisDrawEntry& entry : entries) {
+            if (entry.used_small_triangles && entry.job_id > 0U &&
+                entry.job_id <= exec.small_tri_counted_jobs.size() &&
+                exec.small_tri_counted_jobs[entry.job_id - 1U] == 0U) {
+                exec.small_tri_counted_jobs[entry.job_id - 1U] = 1U;
+                ++stats_.small_triangle_draws;
+            }
+        }
+
+        for (std::size_t at = 0U; at < pixels; ++at) {
+            const std::uint64_t key = compute_keys[at];
+            if (key == detail::kSmallTriangleEmptyKey) {
+                continue;
+            }
+            const detail::SmallTriangleDecodedKey decoded = detail::decode_small_triangle_key(key);
+            if (!decoded.valid) {
+                continue;
+            }
+            const std::optional<detail::SmallTriangleRankId> rank_id =
+                detail::unpack_small_triangle_rank(rank_layout, decoded.rank);
+            if (!rank_id.has_value() || rank_id->job_id_plus_1 == 0U ||
+                rank_id->job_id_plus_1 > entries.size()) {
+                continue;
+            }
+            const VisDrawEntry& entry = entries[rank_id->job_id_plus_1 - 1U];
+            const std::uint32_t compact_tri = rank_id->triangle_index;
+            if (!entry.monotonic_ranks || compact_tri >= entry.tri_count) {
+                continue;
+            }
+            DepthTie winner_tie = entry.tie;
+            winner_tie.primitive = compact_tri < entry.mesh->tri_ranks.size()
+                                       ? entry.mesh->tri_ranks[compact_tri]
+                                       : compact_tri;
+            const bool accept =
+                decoded.depth > buffer[at] ||
+                (winner_tie.valid && ties[at].valid && decoded.depth == buffer[at] &&
+                 depth_tie_before(winner_tie, ties[at]));
+            if (accept) {
+                buffer[at] = decoded.depth;
+                ties[at] = winner_tie;
+                exec.vis_buffer[at] = {entry.job_id, compact_tri};
+            }
+        }
+    }
+
+    static bool decode_vis_pixel(const FrameExec& exec, const PreparedVisJob& pv,
+                                 std::uint32_t tri_id, std::uint32_t px, std::uint32_t py,
+                                 detail::MeshPixel& out_pixel, Float4* out_motion_clip = nullptr,
+                                 Float4* out_prev_clip = nullptr) {
+        const std::span<const std::uint32_t> tris = pv.mesh->triangles(0);
+        const std::size_t base = std::size_t{tri_id} * 3U;
+        if (base + 2U >= tris.size()) {
+            return false;
+        }
+        const detail::MeshCorner& k0 = pv.corners[tris[base]];
+        const detail::MeshCorner& k1 = pv.corners[tris[base + 1U]];
+        const detail::MeshCorner& k2 = pv.corners[tris[base + 2U]];
+        const float inv_w = 1.0F / static_cast<float>(exec.scene_w);
+        const float inv_h = 1.0F / static_cast<float>(exec.scene_h);
+        const detail::VisBarycentrics bary =
+            detail::eval_vis_barycentrics(k0.clip, k1.clip, k2.clip, static_cast<float>(px) + 0.5F,
+                                          static_cast<float>(py) + 0.5F, inv_w, inv_h);
+        if (!bary.valid) {
+            return false;
+        }
+        const auto interp3 = [&](const detail::Float3& a, const detail::Float3& b,
+                                 const detail::Float3& c) -> detail::Float3 {
+            return {(a[0] * bary.b[0]) + (b[0] * bary.b[1]) + (c[0] * bary.b[2]),
+                    (a[1] * bary.b[0]) + (b[1] * bary.b[1]) + (c[1] * bary.b[2]),
+                    (a[2] * bary.b[0]) + (b[2] * bary.b[1]) + (c[2] * bary.b[2])};
+        };
+        const auto interp4 = [&](const Float4& a, const Float4& b, const Float4& c) -> Float4 {
+            return {(a[0] * bary.b[0]) + (b[0] * bary.b[1]) + (c[0] * bary.b[2]),
+                    (a[1] * bary.b[0]) + (b[1] * bary.b[1]) + (c[1] * bary.b[2]),
+                    (a[2] * bary.b[0]) + (b[2] * bary.b[1]) + (c[2] * bary.b[2]),
+                    (a[3] * bary.b[0]) + (b[3] * bary.b[1]) + (c[3] * bary.b[2])};
+        };
+        const std::array<float, 2> uv{
+            (k0.uv[0] * bary.b[0]) + (k1.uv[0] * bary.b[1]) + (k2.uv[0] * bary.b[2]),
+            (k0.uv[1] * bary.b[0]) + (k1.uv[1] * bary.b[1]) + (k2.uv[1] * bary.b[2])};
+        const std::array<float, 2> uv2{
+            (k0.uv2[0] * bary.b[0]) + (k1.uv2[0] * bary.b[1]) + (k2.uv2[0] * bary.b[2]),
+            (k0.uv2[1] * bary.b[0]) + (k1.uv2[1] * bary.b[1]) + (k2.uv2[1] * bary.b[2])};
+        const float dudx =
+            (k0.uv[0] * bary.db_dx[0]) + (k1.uv[0] * bary.db_dx[1]) + (k2.uv[0] * bary.db_dx[2]);
+        const float dvdx =
+            (k0.uv[1] * bary.db_dx[0]) + (k1.uv[1] * bary.db_dx[1]) + (k2.uv[1] * bary.db_dx[2]);
+        const float dudy =
+            (k0.uv[0] * bary.db_dy[0]) + (k1.uv[0] * bary.db_dy[1]) + (k2.uv[0] * bary.db_dy[2]);
+        const float dvdy =
+            (k0.uv[1] * bary.db_dy[0]) + (k1.uv[1] * bary.db_dy[1]) + (k2.uv[1] * bary.db_dy[2]);
+        out_pixel = detail::MeshPixel{.x = px,
+                                      .y = py,
+                                      .world = interp3(k0.world, k1.world, k2.world),
+                                      .normal = interp3(k0.normal, k1.normal, k2.normal),
+                                      .tangent = interp3(k0.tangent, k1.tangent, k2.tangent),
+                                      .binormal = interp3(k0.binormal, k1.binormal, k2.binormal),
+                                      .color = interp4(k0.color, k1.color, k2.color),
+                                      .front = bary.front};
+        for (std::size_t slot = 0; slot < detail::kMeshTextures; ++slot) {
+            if (!detail::mesh_texture_needed(pv.shader.surface, slot)) {
+                continue;
+            }
+            const std::array<float, 2> slot_uv =
+                detail::mesh_texture_uv(pv.shader.surface, slot, uv);
+            out_pixel.texels.at(slot) =
+                pv.shader.slots.at(slot).sample(slot_uv[0], slot_uv[1], dudx, dvdx, dudy, dvdy);
+        }
+        if (pv.shader.lightmap != nullptr) {
+            out_pixel.lightmap =
+                detail::lightmap_light(pv.shader.surface, *pv.shader.lightmap, uv2);
+        }
+        out_pixel.voxel_gi = pv.shader.voxel_gi;
+        if (out_motion_clip != nullptr) {
+            *out_motion_clip = interp4(k0.motion_clip, k1.motion_clip, k2.motion_clip);
+        }
+        if (out_prev_clip != nullptr) {
+            *out_prev_clip = interp4(k0.previous_clip, k1.previous_clip, k2.previous_clip);
+        }
+        return true;
+    }
+
+    static void shade_vis_material(FrameExec& exec) {
+        if (!exec.any_vis_jobs) {
+            return;
+        }
+        const WorldTarget target = exec.active_world_target();
+        const std::uint32_t w = exec.scene_w;
+        const std::size_t pixels = exec.render_pixels;
+        for (const PreparedVisJob& pv : exec.prepared_vis_jobs) {
+            for (std::size_t at = 0; at < pixels; ++at) {
+                if (exec.vis_buffer[at][0] != pv.job_id) {
+                    continue;
+                }
+                const auto px = static_cast<std::uint32_t>(at % w);
+                const auto py = static_cast<std::uint32_t>(at / w);
+                detail::MeshPixel pixel;
+                if (!decode_vis_pixel(exec, pv, exec.vis_buffer[at][1], px, py, pixel)) {
+                    continue;
+                }
+                const auto color =
+                    detail::shade_mesh(pv.shader.surface, *pv.shader.scene, *pv.shader.maps, pixel);
+                if (color) {
+                    write_mesh_pixel(*pv.shader.material, false, *color, target, at);
+                }
+            }
+        }
+    }
+
+    template <typename Shade>
+    void run_color_opaque_vis(FrameExec& exec, const Scene3D& scene, std::span<float> buffer,
+                              const Shade& shade_color) {
+        exec.color_ties.assign(exec.render_pixels, DepthTie{});
+        if (exec.vis_buffer_resolved) {
+            for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                if (exec.vis_buffer[at][0] == 0U) {
+                    continue;
+                }
+                if (exec.prepass_depth[at] > buffer[at]) {
+                    buffer[at] = exec.prepass_depth[at];
+                    exec.color_ties[at] = exec.prepass_ties[at];
                 } else {
-                    merge_hzb_pass2_draws();
+                    exec.vis_buffer[at] = {0U, 0U};
                 }
-                prepare_vis_jobs();
-                const std::uint32_t w = target.width();
-                for (const PreparedVisJob& pv : prepared_vis_jobs) {
-                    for (std::size_t at = 0; at < pixels; ++at) {
-                        if (vis_buffer[at][0] != pv.job_id) {
-                            continue;
-                        }
-                        detail::MeshPixel pixel;
-                        Float4 motion_clip{};
-                        Float4 previous_clip{};
-                        if (!decode_vis_pixel(pv, vis_buffer[at][1],
-                                              static_cast<std::uint32_t>(at % w),
-                                              static_cast<std::uint32_t>(at / w), pixel,
-                                              motion ? &motion_clip : nullptr,
-                                              motion ? &previous_clip : nullptr)) {
-                            continue;
-                        }
-                        const std::optional<Float4> value = detail::mesh_normal_roughness(
-                            pv.shader.surface, *pv.shader.scene, pixel);
-                        if (!value) {
-                            continue;
-                        }
-                        for (std::size_t c = 0; c < 4; ++c) {
-                            normals.values[(at * 4) + c] =
-                                static_cast<float>(
-                                    std::lround(std::clamp(value->at(c), 0.0F, 1.0F) * 255.0F)) /
-                                255.0F;
-                        }
-                        if (motion) {
-                            const std::array<float, 2> moved =
-                                detail::motion_vector(motion_clip, previous_clip);
-                            velocity[at * 2] = detail::round_half(moved[0]);
-                            velocity[(at * 2) + 1] = detail::round_half(moved[1]);
-                        }
-                    }
+            }
+            draw_some_exec(exec, scene, buffer, true, false, shade_color, exec.color_ties, true);
+            shade_vis_material(exec);
+            return;
+        }
+        exec.vis_buffer.assign(exec.render_pixels, {0U, 0U});
+        draw_some_exec(exec, scene, buffer, true, false, shade_color, exec.color_ties, true);
+        rasterize_vis_jobs(exec, scene, buffer, exec.color_ties);
+        prepare_vis_jobs(exec);
+        shade_vis_material(exec);
+    }
+
+    bool shade_color_pixel(FrameExec& exec, const MeshShader& shader, const MeshFragment& fragment,
+                           std::size_t at) const {
+        const WorldTarget target = exec.active_world_target();
+        const std::uint32_t target_w = target.width();
+        if (target_w == 0U) {
+            return false;
+        }
+        const Material3D& material = *shader.material;
+        const bool blended = material.transparency == Transparency::Alpha;
+        const auto color = shade_mesh_pixel(
+            shader, fragment,
+            {static_cast<std::uint32_t>(at % target_w), static_cast<std::uint32_t>(at / target_w)});
+        if (!color) {
+            return false;
+        }
+        write_mesh_pixel(material, blended, *color, target, at);
+        return !blended;
+    }
+
+    void ensure_path_scene(FrameExec& exec, const Scene3D& scene) {
+        if (exec.rays_built) {
+            return;
+        }
+        exec.rays_built = true;
+        const std::vector<detail::PathMesh> meshes = path_meshes();
+        exec.paths = detail::build_path_scene(scene, meshes, exec.scene_w, exec.scene_h,
+                                              detail::forward_clear(frame_.clear));
+        apply_path_srgb(exec.paths, meshes);
+        exec.path_bindings.slots.clear();
+        exec.path_bindings.sky_texture = {};
+        exec.path_bindings.radiance_texture = {};
+        bind_path_textures(scene, exec.path_bindings);
+        exec.ray_frame = detail::ray_shadow_frame(scene, exec.camera.view_projection, exec.scene_w,
+                                                  exec.scene_h);
+    }
+
+    bool shade_prepass_pixel(FrameExec& exec, const MeshShader& shader,
+                             const MeshFragment& fragment, std::size_t at) const {
+        const detail::MeshPixel pixel = mesh_pixel(shader, fragment,
+                                                   {static_cast<std::uint32_t>(at % exec.scene_w),
+                                                    static_cast<std::uint32_t>(at / exec.scene_w)});
+        const std::optional<Float4> value =
+            detail::mesh_normal_roughness(shader.surface, *shader.scene, pixel);
+        if (!value) {
+            return false;
+        }
+        for (std::size_t c = 0; c < 4; ++c) {
+            exec.normals.values[(at * 4) + c] =
+                static_cast<float>(std::lround(std::clamp(value->at(c), 0.0F, 1.0F) * 255.0F)) /
+                255.0F;
+        }
+        if (exec.motion) {
+            const auto varying = [&](std::size_t k) {
+                return fragment.varying(kMotionVaryings + k);
+            };
+            const std::array<float, 2> moved =
+                detail::motion_vector({varying(0), varying(1), varying(2), varying(3)},
+                                      {varying(4), varying(5), varying(6), varying(7)});
+            exec.velocity[at * 2] = detail::round_half(moved[0]);
+            exec.velocity[(at * 2) + 1] = detail::round_half(moved[1]);
+        }
+        return true;
+    }
+
+    void run_prepass_pass1_exec(FrameExec& exec, const Scene3D& scene) {
+        init_mesh_exec(exec, scene);
+        exec.prepass_ran = true;
+        exec.prepass_depth.assign(exec.render_pixels, 0.0F);
+        if (exec.motion) {
+            exec.velocity.assign(exec.render_pixels * 2, exec.fsr2 ? detail::kInvalidMotion : 0.0F);
+        }
+        exec.normals.values.assign(exec.render_pixels * 4, 0.0F);
+        const auto shade_prepass = [this, &exec](const MeshShader& shader,
+                                                 const MeshFragment& fragment, std::size_t at) {
+            return shade_prepass_pixel(exec, shader, fragment, at);
+        };
+        if (exec.any_pass2_pending || exec.any_vis_jobs) {
+            exec.prepass_ties.resize(exec.render_pixels);
+        }
+        if (exec.any_vis_jobs) {
+            exec.vis_buffer.assign(exec.render_pixels, {0U, 0U});
+            draw_some_exec(exec, scene, exec.prepass_depth, true, false, shade_prepass,
+                           exec.prepass_ties, true);
+            rasterize_vis_jobs(exec, scene, exec.prepass_depth, exec.prepass_ties);
+        } else {
+            draw_some_exec(exec, scene, exec.prepass_depth, true, false, shade_prepass,
+                           exec.prepass_ties);
+        }
+    }
+
+    void run_prepass_replay_exec(FrameExec& exec, const Scene3D& scene) {
+        const auto shade_prepass = [this, &exec](const MeshShader& shader,
+                                                 const MeshFragment& fragment, std::size_t at) {
+            return shade_prepass_pixel(exec, shader, fragment, at);
+        };
+        if (exec.any_vis_jobs) {
+            if (!exec.pass2_draws.empty()) {
+                merge_hzb_pass2_draws(exec, scene);
+                std::fill(exec.prepass_depth.begin(), exec.prepass_depth.end(), 0.0F);
+                std::fill(exec.normals.values.begin(), exec.normals.values.end(), 0.0F);
+                if (exec.motion) {
+                    std::fill(exec.velocity.begin(), exec.velocity.end(),
+                              exec.fsr2 ? detail::kInvalidMotion : 0.0F);
                 }
-                vis_buffer_resolved = true;
+                std::fill(exec.prepass_ties.begin(), exec.prepass_ties.end(), DepthTie{});
+                std::fill(exec.vis_buffer.begin(), exec.vis_buffer.end(),
+                          std::array<std::uint32_t, 2>{0U, 0U});
+                draw_some_exec(exec, scene, exec.prepass_depth, true, false, shade_prepass,
+                               exec.prepass_ties, true);
+                rasterize_vis_jobs(exec, scene, exec.prepass_depth, exec.prepass_ties);
             } else {
-                draw_all(prepass_depth, true, shade_prepass, prepass_ties);
-                const std::vector<std::size_t> pass2_draws = run_hzb_pass2(prepass_depth);
-                for (const std::size_t index : pass2_draws) {
-                    if ((mesh_draws_[index].layers & scene.camera_layer_mask) == 0) {
+                merge_hzb_pass2_draws(exec, scene);
+            }
+        } else {
+            const WorldTarget target = exec.active_world_target();
+            const float tie_far = make_tie_far(scene);
+            for (const std::size_t index : exec.pass2_draws) {
+                if ((mesh_draws_[index].layers & scene.camera_layer_mask) == 0) {
+                    continue;
+                }
+                const DepthTie tie =
+                    !exec.prepass_ties.empty() ? make_depth_tie(scene, tie_far, index) : DepthTie{};
+                draw_mesh(mesh_draws_[index], exec.camera, *exec.lights, exec.maps,
+                          exec.prepass_depth, target, shade_prepass, exec.corners, false,
+                          exec.prepass_ties, tie);
+            }
+            merge_hzb_pass2_draws(exec, scene);
+        }
+    }
+
+    void finish_prepass_resolve_exec(FrameExec& exec, const Scene3D& scene) {
+        if (exec.any_vis_jobs) {
+            prepare_vis_jobs(exec);
+            const std::uint32_t w = exec.scene_w;
+            for (const PreparedVisJob& pv : exec.prepared_vis_jobs) {
+                for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                    if (exec.vis_buffer[at][0] != pv.job_id) {
                         continue;
                     }
-                    const DepthTie tie = !prepass_ties.empty() ? make_depth_tie(index) : DepthTie{};
-                    draw_mesh(mesh_draws_[index], camera, *lights, maps, prepass_depth, target,
-                              shade_prepass, corners, false, prepass_ties, tie);
-                }
-                merge_hzb_pass2_draws();
-            }
-            if (!traced.empty() || occlusion || reflection || gi || sdfgi || many) {
-                const std::vector<detail::PathMesh> meshes = path_meshes();
-                detail::PathScene paths =
-                    detail::build_path_scene(scene, meshes, target.width(), target.height(),
-                                             detail::forward_clear(frame_.clear));
-                apply_path_srgb(paths, meshes);
-                PathBindings bindings;
-                bind_path_textures(scene, bindings);
-                const detail::RayShadowFrame rays = detail::ray_shadow_frame(
-                    scene, camera.view_projection, target.width(), target.height());
-                if (!traced.empty()) {
-                    ray_shadows = detail::run_ray_shadows(paths, &bindings, traced, rays,
-                                                          prepass_depth, normals.values, pool_);
-                    maps.ray_shadows = ray_shadows;
-                    maps.ao_width = target.width();
-                    lights->screen[2] = 1.0F;
-                }
-                if (occlusion) {
-                    ao.values = detail::run_ray_occlusion(paths, &bindings, *occlusion, rays,
-                                                          prepass_depth, normals.values, pool_);
-                }
-                if (reflection) {
-                    ray_reflections = detail::run_ray_reflections(
-                        paths, bindings, *reflection, rays, prepass_depth, normals.values, pool_);
-                }
-                const std::optional<DenoiserInfo> denoiser =
-                    !scene.capture ? choose_denoiser(scene.ray_tracing.denoiser, *this)
-                                   : std::nullopt;
-                if (gi) {
-                    ray_light = detail::run_ray_gi(paths, bindings, *gi, rays, prepass_depth,
-                                                   normals.values, pool_, !denoiser.has_value());
-                    maps.gi = ray_light;
-                    maps.ao_width = target.width();
-                    lights->screen[3] = 1.0F;
-                }
-                if (denoiser && (!traced.empty() || occlusion || reflection || gi)) {
-                    const auto pass = [](std::vector<float>& values, bool traces,
-                                         std::size_t stride, std::size_t first,
-                                         std::size_t channels) {
-                        return traces ? NoisyPass{.values = &values,
-                                                  .stride = stride,
-                                                  .first = first,
-                                                  .channels = channels}
-                                      : NoisyPass{};
-                    };
-                    const std::array<NoisyPass, 5> passes{
-                        pass(ray_shadows, !traced.empty(), kMaxRayShadowLights, 0, 4),
-                        pass(ray_shadows, !traced.empty(), kMaxRayShadowLights, 4, 4),
-                        pass(ao.values, occlusion.has_value(), 1, 0, 1),
-                        pass(ray_reflections, reflection.has_value(), 4, 0, 4),
-                        pass(ray_light, gi.has_value(), 3, 0, 3)};
-                    denoise_rays(*denoiser, scene, target.width(), target.height(),
-                                 {.depth = prepass_depth,
-                                  .normals = normals.values,
-                                  .motion = motion ? std::span<const float>(velocity)
-                                                   : std::span<const float>{}},
-                                 passes);
-                }
-                if (sdfgi) {
-                    detail::SdfgiState& state = sdfgi_state(frame_.target);
-                    const detail::Float3 eye{lights->camera[0], lights->camera[1],
-                                             lights->camera[2]};
-                    detail::update_sdfgi(state, scene, eye, paths, bindings, pool_);
-                    sdfgi_light =
-                        detail::run_sdfgi(state, eye, rays, prepass_depth, normals.values, pool_);
-                    maps.sdfgi = sdfgi_light;
-                    maps.ao_width = target.width();
-                }
-                if (many) {
-                    restir = detail::run_restir(restir_state(frame_.target), *many, scene, clusters,
-                                                camera.view_projection, paths, &bindings, rays,
-                                                prepass_depth, normals.values, pool_);
-                    maps.restir = restir;
-                    maps.restir_samples = many->samples;
-                    maps.ao_width = target.width();
+                    detail::MeshPixel pixel;
+                    Float4 motion_clip{};
+                    Float4 previous_clip{};
+                    if (!decode_vis_pixel(exec, pv, exec.vis_buffer[at][1],
+                                          static_cast<std::uint32_t>(at % w),
+                                          static_cast<std::uint32_t>(at / w), pixel,
+                                          exec.motion ? &motion_clip : nullptr,
+                                          exec.motion ? &previous_clip : nullptr)) {
+                        continue;
+                    }
+                    const std::optional<Float4> value =
+                        detail::mesh_normal_roughness(pv.shader.surface, *pv.shader.scene, pixel);
+                    if (!value) {
+                        continue;
+                    }
+                    const Float4 normal = *value;
+                    for (std::size_t c = 0; c < 4; ++c) {
+                        exec.normals.values[(at * 4) + c] =
+                            static_cast<float>(
+                                std::lround(std::clamp(normal.at(c), 0.0F, 1.0F) * 255.0F)) /
+                            255.0F;
+                    }
+                    if (exec.motion) {
+                        const std::array<float, 2> moved =
+                            detail::motion_vector(motion_clip, previous_clip);
+                        exec.velocity[at * 2] = detail::round_half(moved[0]);
+                        exec.velocity[(at * 2) + 1] = detail::round_half(moved[1]);
+                    }
                 }
             }
-            if (lights->ssao[0] != 0.0F) {
-                if (!occlusion) {
-                    ao = detail::run_ssao(scene.ssao, scene.projection, target.width(),
-                                          target.height(),
-                                          {.depth = prepass_depth, .normals = &normals});
-                }
-                maps.ao = ao.values;
-                maps.ao_width = target.width();
-            }
-            if (reflection) {
-                maps.ssr = ray_reflections;
-                maps.ao_width = target.width();
-            } else if (ssr) {
-                history = &ssr_history(frame_.target, scene.ssr.settings, target.width(),
-                                       target.height());
-                if (!history->primed) {
-                    const detail::HdrImage sky = *target.hdr;
-                    lights->ssao[3] = 0.0F;
-                    std::vector<float> primed(pixels, 0.0F);
-                    draw_color(primed, false, false);
-                    keep_last_frame(scene, *target.hdr, *history, seen);
-                    *target.hdr = sky;
-                    lights->ssao[3] = 1.0F;
-                }
-                const detail::SsrImage ssr_normals{.width = normals.width,
-                                                   .height = normals.height,
-                                                   .channels = 4,
-                                                   .values = normals.values};
-                reflections = detail::run_ssr(scene.ssr, seen, history->camera, target.width(),
-                                              target.height(),
-                                              {.depth = prepass_depth,
-                                               .normals = &ssr_normals,
-                                               .last_frame = &history->image,
-                                               .world = nullptr});
-                maps.ssr = reflections.values;
-                maps.ao_width = target.width();
-            }
+            exec.vis_buffer_resolved = true;
         }
-        draw_color(depth, true, true);
-        if (blurred) {
-            blur_motion_ = velocity;
+        if (exec.has_blur) {
+            exec.blur_motion_staged = exec.velocity;
         }
-        if (generation != nullptr) {
-            const Image& shown = find(frame_.target)->image();
-            generation->prepared = detail::prepare_frame_generation(
-                {.width = target.width(),
-                 .height = target.height(),
-                 .depth = prepass_depth,
-                 .motion = velocity,
-                 .reprojection = detail::reprojection(view_projection, previous),
+        if (exec.has_gen) {
+            const Mat4 previous = exec.gen_was_primed ? exec.gen_prev_vp : exec.view_projection;
+            exec.gen_staged.prepared = detail::prepare_frame_generation(
+                {.width = exec.scene_w,
+                 .height = exec.scene_h,
+                 .depth = exec.prepass_depth,
+                 .motion = exec.velocity,
+                 .reprojection = detail::reprojection(exec.view_projection, previous),
                  .camera = detail::frame_generation_camera(scene.projection)},
-                shown.width, shown.height);
-            generation->prepared_now = true;
+                exec.display_w, exec.display_h);
+            exec.gen_staged.prepared_now = true;
             if (!scene.frame_generator.empty()) {
-                keep_for_generator(*generation, prepass_depth, velocity, target.width(),
-                                   target.height());
+                exec.gen_staged.kept_width = exec.scene_w;
+                exec.gen_staged.kept_height = exec.scene_h;
+                exec.gen_staged.kept_depth = exec.prepass_depth;
+                exec.gen_staged.kept_motion = exec.velocity;
+                exec.gen_staged.kept_now = true;
+            }
+            exec.gen_updated = true;
+        }
+    }
+
+    void run_trace_rays_exec(FrameExec& exec, const Scene3D& scene) {
+        ensure_path_scene(exec, scene);
+        if (!exec.traced_lights.empty()) {
+            exec.ray_shadows = detail::run_ray_shadows(
+                exec.paths, &exec.path_bindings, exec.traced_lights, exec.ray_frame,
+                exec.prepass_depth, exec.normals.values, pool_);
+            exec.maps.ray_shadows = exec.ray_shadows;
+            exec.maps.ao_width = exec.scene_w;
+            exec.lights->screen[2] = 1.0F;
+        }
+        if (exec.ray_occlusion_opt) {
+            exec.ao.values = detail::run_ray_occlusion(
+                exec.paths, &exec.path_bindings, *exec.ray_occlusion_opt, exec.ray_frame,
+                exec.prepass_depth, exec.normals.values, pool_);
+        }
+        if (exec.ray_reflection_opt) {
+            exec.ray_reflections = detail::run_ray_reflections(
+                exec.paths, exec.path_bindings, *exec.ray_reflection_opt, exec.ray_frame,
+                exec.prepass_depth, exec.normals.values, pool_);
+        }
+        const std::optional<DenoiserInfo> denoiser =
+            !exec.capture ? choose_denoiser(scene.ray_tracing.denoiser, *this) : std::nullopt;
+        if (exec.ray_gi_opt) {
+            exec.ray_light = detail::run_ray_gi(exec.paths, exec.path_bindings, *exec.ray_gi_opt,
+                                                exec.ray_frame, exec.prepass_depth,
+                                                exec.normals.values, pool_, !denoiser.has_value());
+            exec.maps.gi = exec.ray_light;
+            exec.maps.ao_width = exec.scene_w;
+            exec.lights->screen[3] = 1.0F;
+        }
+        if (denoiser && (!exec.traced_lights.empty() || exec.ray_occlusion_opt ||
+                         exec.ray_reflection_opt || exec.ray_gi_opt)) {
+            const auto pass = [](std::vector<float>& values, bool traces, std::size_t stride,
+                                 std::size_t first, std::size_t channels) {
+                return traces ? NoisyPass{.values = &values,
+                                          .stride = stride,
+                                          .first = first,
+                                          .channels = channels}
+                              : NoisyPass{};
+            };
+            const std::array<NoisyPass, 5> passes{
+                pass(exec.ray_shadows, !exec.traced_lights.empty(), kMaxRayShadowLights, 0, 4),
+                pass(exec.ray_shadows, !exec.traced_lights.empty(), kMaxRayShadowLights, 4, 4),
+                pass(exec.ao.values, exec.ray_occlusion_opt.has_value(), 1, 0, 1),
+                pass(exec.ray_reflections, exec.ray_reflection_opt.has_value(), 4, 0, 4),
+                pass(exec.ray_light, exec.ray_gi_opt.has_value(), 3, 0, 3)};
+            denoise_rays(*denoiser, scene, exec.scene_w, exec.scene_h,
+                         {.depth = exec.prepass_depth,
+                          .normals = exec.normals.values,
+                          .motion = exec.motion ? std::span<const float>(exec.velocity)
+                                                : std::span<const float>{}},
+                         passes);
+        }
+        if (exec.ray_occlusion_opt) {
+            exec.maps.ao = exec.ao.values;
+            exec.maps.ao_width = exec.scene_w;
+        }
+        if (exec.ray_reflection_opt) {
+            exec.maps.ssr = exec.ray_reflections;
+            exec.maps.ao_width = exec.scene_w;
+        }
+        if (exec.many_lights_opt) {
+            exec.restir = detail::run_restir(restir_state(frame_.target), *exec.many_lights_opt,
+                                             scene, exec.clusters, exec.camera.view_projection,
+                                             exec.paths, &exec.path_bindings, exec.ray_frame,
+                                             exec.prepass_depth, exec.normals.values, pool_);
+            exec.maps.restir = exec.restir;
+            exec.maps.restir_samples = exec.many_lights_opt->samples;
+            exec.maps.ao_width = exec.scene_w;
+        }
+    }
+
+    void run_sdfgi_exec(FrameExec& exec, const Scene3D& scene) {
+        ensure_path_scene(exec, scene);
+        detail::SdfgiState& state = sdfgi_state(frame_.target);
+        const detail::Float3 eye{exec.lights->camera[0], exec.lights->camera[1],
+                                 exec.lights->camera[2]};
+        detail::update_sdfgi(state, scene, eye, exec.paths, exec.path_bindings, pool_);
+        exec.sdfgi_light = detail::run_sdfgi(state, eye, exec.ray_frame, exec.prepass_depth,
+                                             exec.normals.values, pool_);
+        exec.maps.sdfgi = exec.sdfgi_light;
+        exec.maps.ao_width = exec.scene_w;
+    }
+
+    void add_ssao_graph_passes(FrameExec& exec, const Scene3D& scene,
+                               detail::GraphResource prepass_depth_res,
+                               detail::GraphResource prepass_normals_res,
+                               detail::GraphResource screen_res) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        constexpr GraphResource kNoRes = std::numeric_limits<GraphResource>::max();
+        const detail::SsaoPlan plan =
+            detail::ssao_plan(scene.ssao.settings, exec.scene_w, exec.scene_h);
+        std::array<GraphResource, detail::kSsaoTextures> made{};
+        made.fill(kNoRes);
+        for (std::uint32_t i = 0; i < detail::kSsaoTextures; ++i) {
+            const detail::PostSize sz = plan.sizes.at(i);
+            if (sz.width != 0 && i != detail::kSsaoFinal) {
+                made.at(i) = exec.graph.transient("ssao " + std::to_string(i),
+                                                  sw_color_shape(sw_ssao_format(i), sz));
             }
         }
-        if (taa_history != nullptr) {
-            resolve_taa(*target.hdr, prepass_depth, std::move(velocity), *taa_history,
-                        view_projection);
-        } else if (fsr2 != nullptr) {
-            *fsr2->velocity = std::move(velocity);
+        made.at(detail::kSsaoFinal) = screen_res;
+        std::array<bool, detail::kSsaoTextures> written{};
+        for (const detail::SsaoStep& step : plan.steps) {
+            std::vector<GraphResource> reads;
+            for (const std::uint32_t idx : step.slots) {
+                GraphResource r = kNoRes;
+                if (idx == detail::kSsaoDepthBuffer) {
+                    r = prepass_depth_res;
+                } else if (idx == detail::kSsaoNormals) {
+                    r = prepass_normals_res;
+                } else if (idx < detail::kSsaoTextures && written.at(idx)) {
+                    r = made.at(idx);
+                }
+                if (r != kNoRes && std::ranges::find(reads, r) == reads.end()) {
+                    reads.push_back(r);
+                }
+            }
+            written.at(step.target) = true;
+            const bool is_final = step.target == detail::kSsaoFinal;
+            exec.graph.add_pass({.name = "ssao " + std::string(detail::ssao_pass_name(step.pass)),
+                                 .kind = GraphPassKind::Render,
+                                 .reads = std::move(reads),
+                                 .writes = {made.at(step.target)}},
+                                [&exec, &scene, is_final](const detail::GraphContext&) {
+                                    if (!is_final) {
+                                        return;
+                                    }
+                                    exec.ao = detail::run_ssao(
+                                        scene.ssao, scene.projection, exec.scene_w, exec.scene_h,
+                                        {.depth = exec.prepass_depth, .normals = &exec.normals});
+                                    exec.maps.ao = exec.ao.values;
+                                    exec.maps.ao_width = exec.scene_w;
+                                });
         }
-        if (history != nullptr) {
-            keep_last_frame(scene, *target.hdr, *history, seen);
+    }
+
+    void add_ssr_graph_passes(FrameExec& exec, const Scene3D& scene,
+                              detail::GraphResource prepass_depth_res,
+                              detail::GraphResource prepass_normals_res,
+                              detail::GraphResource screen_res, detail::GraphResource ssr_hist_res,
+                              detail::GraphResource scene_world_res) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        constexpr GraphResource kNoRes = std::numeric_limits<GraphResource>::max();
+        const detail::SsrPlan plan =
+            detail::ssr_plan(scene.ssr.settings, exec.scene_w, exec.scene_h);
+        std::array<GraphResource, detail::kSsrTextures> made{};
+        made.fill(kNoRes);
+        for (std::uint32_t i = 0; i < detail::kSsrTextures; ++i) {
+            const detail::PostSize sz = plan.sizes.at(i);
+            if (sz.width != 0 && i != detail::kSsrFinal) {
+                made.at(i) = exec.graph.transient("ssr " + std::to_string(i),
+                                                  sw_color_shape(sw_ssr_format(i), sz));
+            }
         }
-        return depth;
+        made.at(detail::kSsrFinal) = screen_res;
+        const GraphResource hiz_mips = exec.graph.import("ssr hiz mips");
+        const GraphResource color_mips = exec.graph.import("ssr color mips");
+        std::array<bool, detail::kSsrTextures> written{};
+        for (const detail::SsrStep& step : plan.steps) {
+            if (step.pass == detail::SsrPass::CopyLevels) {
+                const bool hiz = step.target == detail::kSsrHizMips;
+                std::vector<GraphResource> reads;
+                for (std::uint32_t l = 0; l < plan.levels; ++l) {
+                    reads.push_back(made.at((hiz ? detail::kSsrHiz : detail::kSsrColor) + l));
+                }
+                exec.graph.add_pass({.name = hiz ? "ssr copy hiz levels" : "ssr copy color levels",
+                                     .kind = GraphPassKind::Copy,
+                                     .reads = std::move(reads),
+                                     .writes = {hiz ? hiz_mips : color_mips}});
+                continue;
+            }
+            std::vector<GraphResource> reads;
+            for (const std::uint32_t idx : step.slots) {
+                GraphResource r = kNoRes;
+                if (idx == detail::kSsrDepthBuffer) {
+                    r = prepass_depth_res;
+                } else if (idx == detail::kSsrNormals) {
+                    r = prepass_normals_res;
+                } else if (idx == detail::kSsrLastFrame) {
+                    r = ssr_hist_res;
+                } else if (idx == detail::kSsrWorld) {
+                    r = scene_world_res;
+                } else if (idx < detail::kSsrTextures && written.at(idx)) {
+                    r = made.at(idx);
+                } else if (idx == detail::kSsrHizMips) {
+                    r = hiz_mips;
+                } else if (idx == detail::kSsrColorMips) {
+                    r = color_mips;
+                }
+                if (r != kNoRes && std::ranges::find(reads, r) == reads.end()) {
+                    reads.push_back(r);
+                }
+            }
+            std::vector<GraphResource> writes{made.at(step.target)};
+            written.at(step.target) = true;
+            if (step.pass == detail::SsrPass::Trace) {
+                writes.push_back(made.at(detail::kSsrMipLevel));
+                written.at(detail::kSsrMipLevel) = true;
+            }
+            const bool is_final = step.target == detail::kSsrFinal;
+            exec.graph.add_pass(
+                {.name = "ssr " + std::string(detail::ssr_pass_name(step.pass)),
+                 .kind = GraphPassKind::Render,
+                 .reads = std::move(reads),
+                 .writes = std::move(writes)},
+                [&exec, &scene, is_final](const detail::GraphContext&) {
+                    if (!is_final) {
+                        return;
+                    }
+                    const detail::SsrImage ssr_normals{.width = exec.normals.width,
+                                                       .height = exec.normals.height,
+                                                       .channels = 4,
+                                                       .values = exec.normals.values};
+                    exec.reflections =
+                        detail::run_ssr(scene.ssr, exec.ssr_seen, exec.ssr_staged.camera,
+                                        exec.scene_w, exec.scene_h,
+                                        {.depth = exec.prepass_depth,
+                                         .normals = &ssr_normals,
+                                         .last_frame = &exec.ssr_staged.image,
+                                         .world = nullptr});
+                    exec.maps.ssr = exec.reflections.values;
+                    exec.maps.ao_width = exec.scene_w;
+                });
+        }
+    }
+
+    void add_hzb_retest_graph_pass(FrameExec& exec, const Scene3D& scene,
+                                   detail::GraphResource depth_res, bool use_prepass_depth,
+                                   bool cluster_pass2_ran, bool ordinary_pass2_ran) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        constexpr GraphResource kNoRes = std::numeric_limits<GraphResource>::max();
+        std::vector<GraphResource> reads{depth_res};
+        std::vector<GraphResource> writes{exec.hzb_current_res};
+        if (cluster_pass2_ran && exec.cluster_args_res != kNoRes) {
+            reads.push_back(exec.cluster_args_res);
+            writes.push_back(exec.cluster_args_res);
+        }
+        if (ordinary_pass2_ran && exec.mesh_draws_res != kNoRes) {
+            reads.push_back(exec.mesh_draws_res);
+            writes.push_back(exec.mesh_draws_res);
+        }
+        exec.graph.add_pass({.name = "hzb_retest",
+                             .kind = GraphPassKind::Compute,
+                             .reads = std::move(reads),
+                             .writes = std::move(writes)},
+                            [this, &exec, &scene, use_prepass_depth](const detail::GraphContext&) {
+                                const std::span<const float> pass1_depth =
+                                    use_prepass_depth
+                                        ? std::span<const float>(exec.prepass_depth)
+                                        : std::span<const float>(exec.active_depth_span());
+                                exec.pass2_draws = run_hzb_pass2(exec, scene, pass1_depth);
+                            });
+    }
+
+    void add_hzb_commit_graph_pass(FrameExec& exec, const Scene3D& scene,
+                                   detail::GraphResource depth_res, bool use_prepass_depth) {
+        exec.graph.add_pass({.name = "hzb_commit",
+                             .kind = detail::GraphPassKind::Compute,
+                             .reads = {depth_res},
+                             .writes = {exec.hzb_current_res}},
+                            [&exec, &scene, use_prepass_depth](const detail::GraphContext&) {
+                                const std::span<const float> hzb_depth =
+                                    use_prepass_depth
+                                        ? std::span<const float>(exec.prepass_depth)
+                                        : std::span<const float>(exec.active_depth_span());
+                                update_hzb_history_staged(exec, scene, hzb_depth);
+                            });
+    }
+
+    void add_color_graph_passes(FrameExec& exec, const Scene3D& scene,
+                                detail::GraphResource scene_world_res,
+                                detail::GraphResource depth_res,
+                                detail::GraphResource prepass_normals_res,
+                                detail::GraphResource prepass_depth_res,
+                                detail::GraphResource screen_res,
+                                detail::GraphResource hzb_hist_res, bool cluster_pass2_ran,
+                                bool ordinary_pass2_ran, bool with_fx, bool is_ssr_prime) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        constexpr GraphResource kNoRes = std::numeric_limits<GraphResource>::max();
+        const bool fx_on = with_fx && exec.effects;
+        const bool has_norm = exec.has_prepass && exec.has_meshes && exec.effect_normals;
+        const bool uses_screen = exec.ssao || exec.ssr || exec.has_rays || exec.sdfgi;
+        if (uses_screen) {
+            exec.lighting = screen_res;
+        }
+        const bool forward_sky = (exec.forward || fx_on) && detail::sky_draws(scene);
+        const bool update_hzb = !is_ssr_prime && !exec.has_prepass && exec.hzb_active;
+        const bool need_hzb_split = update_hzb && hzb_hist_res != kNoRes;
+        const bool any_pass2_ran = cluster_pass2_ran || ordinary_pass2_ran;
+        const detail::PostSize render_size{.width = exec.scene_w, .height = exec.scene_h};
+        const auto reset_world_and_depth = [this, &exec, is_ssr_prime]() {
+            if (exec.forward || exec.capture) {
+                if (exec.world.pixels.empty()) {
+                    exec.world = cleared_world(exec.scene_w, exec.scene_h);
+                }
+                if (is_ssr_prime) {
+                    exec.ssr_saved_sky = exec.world;
+                    if (exec.lights != nullptr) {
+                        exec.lights->ssao[3] = 0.0F;
+                    }
+                    exec.prime_depth.assign(exec.render_pixels, 0.0F);
+                    exec.using_prime = true;
+                } else {
+                    if (exec.ssr && exec.lights != nullptr) {
+                        exec.lights->ssao[3] = 1.0F;
+                    }
+                    exec.using_prime = false;
+                }
+            } else if (exec.compat_effects || exec.post) {
+                if (exec.compat_world.pixels.empty()) {
+                    exec.compat_world.width = exec.display_w;
+                    exec.compat_world.height = exec.display_h;
+                    exec.compat_world.pixels.resize(std::size_t{exec.display_w} * exec.display_h *
+                                                    4);
+                    clear_image(exec.compat_world, frame_.clear);
+                }
+            } else if (exec.frame_target != nullptr) {
+                clear_image(*exec.frame_target, frame_.clear);
+            }
+        };
+        const auto clear_world_and_depth = [this, &exec, is_ssr_prime]() {
+            if (exec.forward || exec.capture) {
+                exec.world = cleared_world(exec.scene_w, exec.scene_h);
+                if (is_ssr_prime) {
+                    exec.ssr_saved_sky = exec.world;
+                    if (exec.lights != nullptr) {
+                        exec.lights->ssao[3] = 0.0F;
+                    }
+                    exec.prime_depth.assign(exec.render_pixels, 0.0F);
+                    exec.using_prime = true;
+                } else {
+                    if (exec.ssr && exec.lights != nullptr) {
+                        exec.lights->ssao[3] = 1.0F;
+                    }
+                    exec.using_prime = false;
+                    exec.depth.assign(exec.render_pixels, 0.0F);
+                }
+            } else if (exec.compat_effects || exec.post) {
+                exec.compat_world.width = exec.display_w;
+                exec.compat_world.height = exec.display_h;
+                exec.compat_world.pixels.resize(std::size_t{exec.display_w} * exec.display_h * 4);
+                clear_image(exec.compat_world, frame_.clear);
+                exec.depth.assign(exec.render_pixels, 0.0F);
+            } else if (exec.frame_target != nullptr) {
+                clear_image(*exec.frame_target, frame_.clear);
+                exec.depth.assign(exec.render_pixels, 0.0F);
+            }
+        };
+        const auto color_reads = [&](bool load_world, bool load_depth) {
+            auto reads = exec.mesh_reads(true);
+            if (prepass_depth_res != kNoRes && !cluster_jobs_.empty()) {
+                reads.push_back(prepass_depth_res);
+            }
+            if (load_world) {
+                reads.push_back(scene_world_res);
+            }
+            if (load_depth) {
+                reads.push_back(depth_res);
+            }
+            return reads;
+        };
+        const auto run_splats_into = [this, &exec, &scene](std::span<float> buffer) {
+            if (!exec.has_splats) {
+                return;
+            }
+            const WorldTarget target = exec.active_world_target();
+            const std::vector<float> blend =
+                detail::run_splats(scene.splats,
+                                   {.width = target.width(),
+                                    .height = target.height(),
+                                    .view_projection = exec.camera.view_projection,
+                                    .camera = detail::camera_place(scene.camera)},
+                                   buffer, pool_);
+            for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                const Float4 was = target.load(at);
+                const float showing = blend[(at * 4) + 3];
+                target.store(at, {blend[at * 4] + (was[0] * showing),
+                                  blend[(at * 4) + 1] + (was[1] * showing),
+                                  blend[(at * 4) + 2] + (was[2] * showing), was[3]});
+            }
+        };
+
+        if (!exec.has_meshes) {
+            exec.graph.add_pass({.name = is_ssr_prime ? "ssr_prime_clear" : "color_clear",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {},
+                                 .writes = {scene_world_res, depth_res}},
+                                [this, &exec, &scene, fx_on, forward_sky,
+                                 reset_world_and_depth](const detail::GraphContext&) {
+                                    reset_world_and_depth();
+                                    exec.depth.assign(exec.render_pixels, 0.0F);
+                                    if (exec.has_splats) {
+                                        init_mesh_exec(exec, scene);
+                                    }
+                                    if (!forward_sky || !fx_on) {
+                                        draw_sky(scene, exec.active_world_target(),
+                                                 exec.sky_jitter);
+                                    }
+                                });
+            if (fx_on) {
+                add_effect_graph_passes(exec, scene, EffectCallback::PreOpaque, scene_world_res,
+                                        depth_res, prepass_normals_res, has_norm, false);
+                add_effect_graph_passes(exec, scene, EffectCallback::PostOpaque, scene_world_res,
+                                        depth_res, prepass_normals_res, has_norm, false);
+                if (forward_sky) {
+                    exec.graph.add_pass({.name = "sky",
+                                         .kind = GraphPassKind::Render,
+                                         .reads = {scene_world_res, depth_res},
+                                         .writes = {scene_world_res, depth_res}},
+                                        [this, &exec, &scene](const detail::GraphContext&) {
+                                            draw_sky(scene, exec.active_world_target(),
+                                                     exec.sky_jitter);
+                                        });
+                }
+                add_effect_graph_passes(exec, scene, EffectCallback::PostSky, scene_world_res,
+                                        depth_res, prepass_normals_res, has_norm, false);
+                add_effect_graph_passes(exec, scene, EffectCallback::PreTransparent,
+                                        scene_world_res, depth_res, prepass_normals_res, has_norm,
+                                        false);
+                if (exec.has_splats) {
+                    exec.graph.add_pass({.name = "splats",
+                                         .kind = GraphPassKind::Render,
+                                         .reads = {scene_world_res, depth_res},
+                                         .writes = {scene_world_res, depth_res}},
+                                        [&exec, run_splats_into](const detail::GraphContext&) {
+                                            run_splats_into(exec.active_depth_span());
+                                        });
+                }
+                add_effect_graph_passes(exec, scene, EffectCallback::PostTransparent,
+                                        scene_world_res, depth_res, prepass_normals_res, has_norm,
+                                        false);
+            } else if (exec.has_splats) {
+                exec.graph.add_pass({.name = "splats",
+                                     .kind = GraphPassKind::Render,
+                                     .reads = {scene_world_res, depth_res},
+                                     .writes = {scene_world_res, depth_res}},
+                                    [&exec, run_splats_into](const detail::GraphContext&) {
+                                        run_splats_into(exec.active_depth_span());
+                                    });
+            }
+            return;
+        }
+
+        if (!exec.subsurface && !fx_on && !exec.blending && !need_hzb_split && !exec.has_splats) {
+            exec.graph.add_pass(
+                {.name = is_ssr_prime ? "ssr_prime_color" : "color",
+                 .kind = GraphPassKind::Render,
+                 .reads = color_reads(false, false),
+                 .writes = {scene_world_res, depth_res}},
+                [this, &exec, &scene, reset_world_and_depth](const detail::GraphContext&) {
+                    reset_world_and_depth();
+                    if (!exec.deferred_sky) {
+                        draw_sky(scene, exec.active_world_target(), exec.sky_jitter);
+                    }
+                    init_mesh_exec(exec, scene);
+                    const std::span<float> buffer = exec.active_depth_span();
+                    const auto shade_color = [this, &exec](const MeshShader& shader,
+                                                           const MeshFragment& fragment,
+                                                           std::size_t at) {
+                        return shade_color_pixel(exec, shader, fragment, at);
+                    };
+                    if (exec.any_vis_jobs) {
+                        run_color_opaque_vis(exec, scene, buffer, shade_color);
+                        draw_background_sky_exec(exec, scene, buffer);
+                        draw_some_exec(exec, scene, buffer, false, true, shade_color);
+                    } else if (exec.deferred_sky && detail::sky_draws(scene)) {
+                        draw_some_exec(exec, scene, buffer, true, false, shade_color);
+                        draw_background_sky_exec(exec, scene, buffer);
+                        draw_some_exec(exec, scene, buffer, false, true, shade_color);
+                    } else {
+                        draw_some_exec(exec, scene, buffer, true, true, shade_color);
+                    }
+                });
+            return;
+        }
+
+        if (need_hzb_split && any_pass2_ran) {
+            exec.graph.add_pass(
+                {.name = "hzb_opaque",
+                 .kind = GraphPassKind::Render,
+                 .reads = color_reads(false, false),
+                 .writes = {scene_world_res, depth_res}},
+                [this, &exec, &scene, reset_world_and_depth](const detail::GraphContext&) {
+                    reset_world_and_depth();
+                    init_mesh_exec(exec, scene);
+                    const std::span<float> buffer = exec.active_depth_span();
+                    const auto shade_depth = [&exec](const MeshShader& shader,
+                                                     const MeshFragment& fragment, std::size_t at) {
+                        const WorldTarget target = exec.active_world_target();
+                        const std::uint32_t target_w = target.width();
+                        if (target_w == 0U ||
+                            shader.material->transparency == Transparency::Alpha) {
+                            return false;
+                        }
+                        return shade_mesh_pixel(shader, fragment,
+                                                {static_cast<std::uint32_t>(at % target_w),
+                                                 static_cast<std::uint32_t>(at / target_w)})
+                            .has_value();
+                    };
+                    if (exec.any_pass2_pending || exec.any_vis_jobs) {
+                        exec.color_ties.assign(exec.render_pixels, DepthTie{});
+                    } else {
+                        exec.color_ties.clear();
+                    }
+                    if (exec.any_vis_jobs) {
+                        exec.vis_buffer.assign(exec.render_pixels, {0U, 0U});
+                        draw_some_exec(exec, scene, buffer, true, false, shade_depth,
+                                       exec.color_ties, true);
+                        rasterize_vis_jobs(exec, scene, buffer, exec.color_ties);
+                    } else {
+                        draw_some_exec(exec, scene, buffer, true, false, shade_depth,
+                                       exec.color_ties);
+                    }
+                });
+            add_hzb_retest_graph_pass(exec, scene, depth_res, false, cluster_pass2_ran,
+                                      ordinary_pass2_ran);
+        }
+        const bool pre_fx = fx_on && detail::has_effect_step(scene, EffectCallback::PreOpaque);
+        if (pre_fx) {
+            exec.graph.add_pass(
+                {.name = "color_clear",
+                 .kind = GraphPassKind::Render,
+                 .reads = {},
+                 .writes = {scene_world_res, depth_res}},
+                [this, &exec, &scene, clear_world_and_depth](const detail::GraphContext&) {
+                    clear_world_and_depth();
+                    exec.color_ties.clear();
+                    if (!exec.deferred_sky) {
+                        draw_sky(scene, exec.active_world_target(), exec.sky_jitter);
+                    }
+                    init_mesh_exec(exec, scene);
+                });
+            add_effect_graph_passes(exec, scene, EffectCallback::PreOpaque, scene_world_res,
+                                    depth_res, prepass_normals_res, has_norm, false);
+        }
+        exec.graph.add_pass(
+            {.name = is_ssr_prime ? "ssr_prime_opaque" : "color_opaque",
+             .kind = GraphPassKind::Render,
+             .reads = color_reads(pre_fx, pre_fx),
+             .writes = {scene_world_res, depth_res}},
+            [this, &exec, &scene, pre_fx, need_hzb_split, any_pass2_ran, reset_world_and_depth,
+             clear_world_and_depth](const detail::GraphContext&) {
+                if (!pre_fx) {
+                    if (need_hzb_split && any_pass2_ran) {
+                        clear_world_and_depth();
+                    } else {
+                        reset_world_and_depth();
+                    }
+                    if (!exec.deferred_sky) {
+                        draw_sky(scene, exec.active_world_target(), exec.sky_jitter);
+                    }
+                }
+                init_mesh_exec(exec, scene);
+                if (need_hzb_split && any_pass2_ran) {
+                    merge_hzb_pass2_draws(exec, scene);
+                }
+                exec.color_ties.clear();
+                const std::span<float> buffer = exec.active_depth_span();
+                const auto shade_color = [this, &exec](const MeshShader& shader,
+                                                       const MeshFragment& fragment,
+                                                       std::size_t at) {
+                    return shade_color_pixel(exec, shader, fragment, at);
+                };
+                if (exec.any_vis_jobs) {
+                    run_color_opaque_vis(exec, scene, buffer, shade_color);
+                } else {
+                    draw_some_exec(exec, scene, buffer, true, false, shade_color);
+                }
+            });
+        if (need_hzb_split) {
+            add_hzb_commit_graph_pass(exec, scene, depth_res, false);
+        }
+        if (exec.subsurface) {
+            const detail::GraphShape sss_shape = sw_color_shape(SwFormat::Rgba16Float, render_size);
+            const GraphResource light = exec.graph.transient("subsurface light", sss_shape);
+            const GraphResource across = exec.graph.transient("subsurface across", sss_shape);
+            auto mesh_inputs = exec.mesh_reads(true);
+            mesh_inputs.push_back(depth_res);
+            exec.graph.add_pass(
+                {.name = "subsurface light",
+                 .kind = GraphPassKind::Render,
+                 .reads = std::move(mesh_inputs),
+                 .writes = {light}},
+                [this, &exec, &scene](const detail::GraphContext&) {
+                    const std::span<float> buffer = exec.active_depth_span();
+                    const WorldTarget target = exec.active_world_target();
+                    exec.sss_light.assign(exec.render_pixels * 4, 0.0F);
+                    exec.sss_scattered = false;
+                    for (const std::size_t index : exec.order) {
+                        const detail::MeshDraw& draw = mesh_draws_[index];
+                        if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                            (draw.layers & scene.camera_layer_mask) == 0 ||
+                            !detail::draws_subsurface(draw.material)) {
+                            continue;
+                        }
+                        if (const auto vit = exec.vis_mesh_to_job.find(draw.mesh);
+                            vit != exec.vis_mesh_to_job.end()) {
+                            const PreparedVisJob* pv =
+                                find_prepared_vis_job(exec, cluster_jobs_[vit->second].vis_job_id);
+                            if (pv == nullptr) {
+                                continue;
+                            }
+                            exec.sss_scattered = true;
+                            const std::uint32_t w = target.width();
+                            if (w == 0U) {
+                                continue;
+                            }
+                            for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                                if (exec.vis_buffer[at][0] != pv->job_id) {
+                                    continue;
+                                }
+                                detail::MeshPixel pixel;
+                                if (!decode_vis_pixel(exec, *pv, exec.vis_buffer[at][1],
+                                                      static_cast<std::uint32_t>(at % w),
+                                                      static_cast<std::uint32_t>(at / w), pixel)) {
+                                    continue;
+                                }
+                                Float4 diffuse{};
+                                const auto color =
+                                    detail::shade_mesh(pv->shader.surface, *pv->shader.scene,
+                                                       *pv->shader.maps, pixel, &diffuse);
+                                if (color) {
+                                    for (std::size_t c = 0; c < 4; ++c) {
+                                        exec.sss_light[(at * 4) + c] =
+                                            detail::round_half(diffuse.at(c));
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        exec.sss_scattered = true;
+                        draw_mesh(
+                            draw, exec.camera, *exec.lights, exec.maps, buffer, target,
+                            [&](const MeshShader& shader, const MeshFragment& fragment,
+                                std::size_t at) {
+                                Float4 diffuse{};
+                                const std::uint32_t target_w = target.width();
+                                if (target_w == 0U) {
+                                    return false;
+                                }
+                                const auto color =
+                                    shade_mesh_pixel(shader, fragment,
+                                                     {static_cast<std::uint32_t>(at % target_w),
+                                                      static_cast<std::uint32_t>(at / target_w)},
+                                                     &diffuse);
+                                if (color) {
+                                    for (std::size_t c = 0; c < 4; ++c) {
+                                        exec.sss_light[(at * 4) + c] =
+                                            detail::round_half(diffuse.at(c));
+                                    }
+                                }
+                                return false;
+                            },
+                            exec.corners, true);
+                    }
+                });
+            exec.graph.add_pass({.name = "subsurface across",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {light, depth_res},
+                                 .writes = {across}});
+            exec.graph.add_pass(
+                {.name = "subsurface down",
+                 .kind = GraphPassKind::Render,
+                 .reads = {across, light, depth_res, scene_world_res},
+                 .writes = {scene_world_res}},
+                [&exec, &scene](const detail::GraphContext&) {
+                    if (!exec.sss_scattered) {
+                        return;
+                    }
+                    const std::span<float> buffer = exec.active_depth_span();
+                    const WorldTarget target = exec.active_world_target();
+                    if (target.bytes == nullptr && target.hdr == nullptr) {
+                        return;
+                    }
+                    const std::vector<float> change = detail::run_subsurface(
+                        scene, target.width(), target.height(), exec.sss_light, buffer);
+                    for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                        const Float4 was = target.load(at);
+                        target.store(at, {was[0] + change[at * 4], was[1] + change[(at * 4) + 1],
+                                          was[2] + change[(at * 4) + 2], was[3]});
+                    }
+                });
+        }
+        if (exec.blending) {
+            const GraphResource slots = exec.graph.transient(
+                "mesh blend slots", sw_color_shape(SwFormat::Rgba8Unorm, render_size));
+            const GraphResource scr = exec.graph.transient(
+                "mesh blend world", sw_color_shape(SwFormat::Rgba16Float, render_size));
+            auto mesh_inputs = exec.mesh_reads(false);
+            mesh_inputs.push_back(depth_res);
+            exec.graph.add_pass(
+                {.name = "mesh blend slots",
+                 .kind = GraphPassKind::Render,
+                 .reads = std::move(mesh_inputs),
+                 .writes = {slots}},
+                [this, &exec, &scene](const detail::GraphContext&) {
+                    std::vector<detail::MeshBlendDraw> blend_draws;
+                    exec.blend_at.clear();
+                    for (const std::size_t index : exec.order) {
+                        const detail::MeshDraw& draw = mesh_draws_[index];
+                        if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                            (draw.layers & scene.camera_layer_mask) == 0 ||
+                            !detail::draws_mesh_blend(draw.material)) {
+                            continue;
+                        }
+                        if (const SoftwareShader* game = find_shader(draw.material.shader);
+                            game != nullptr && game->vertex.has_value()) {
+                            continue;
+                        }
+                        const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
+                        blend_draws.push_back(detail::mesh_blend_draw(draw.material, bounds.low,
+                                                                      bounds.high, draw.transform));
+                        exec.blend_at.push_back(index);
+                    }
+                    exec.blend_table = detail::mesh_blend_table(blend_draws);
+                    if (std::ranges::none_of(exec.blend_table.slots,
+                                             [](std::uint32_t slot) { return slot != 0; })) {
+                        exec.blend_slots.clear();
+                        return;
+                    }
+                    const std::span<float> buffer = exec.active_depth_span();
+                    const WorldTarget target = exec.active_world_target();
+                    exec.blend_slots.assign(exec.render_pixels * 4, 0.0F);
+                    for (std::size_t d = 0; d < exec.blend_at.size(); ++d) {
+                        const std::uint32_t slot = exec.blend_table.slots[d];
+                        if (slot == 0) {
+                            continue;
+                        }
+                        const detail::MeshDraw& draw = mesh_draws_[exec.blend_at[d]];
+                        const detail::Float4 color = detail::mesh_blend_slot_color(slot);
+                        if (const auto vit = exec.vis_mesh_to_job.find(draw.mesh);
+                            vit != exec.vis_mesh_to_job.end()) {
+                            const PreparedVisJob* pv =
+                                find_prepared_vis_job(exec, cluster_jobs_[vit->second].vis_job_id);
+                            if (pv == nullptr) {
+                                continue;
+                            }
+                            for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                                if (exec.vis_buffer[at][0] != pv->job_id) {
+                                    continue;
+                                }
+                                std::copy(color.begin(), color.end(),
+                                          exec.blend_slots.begin() +
+                                              static_cast<std::ptrdiff_t>(at * 4));
+                            }
+                            continue;
+                        }
+                        draw_mesh(
+                            draw, exec.camera, *exec.lights, exec.maps, buffer, target,
+                            [&](const MeshShader& shader, const MeshFragment& fragment,
+                                std::size_t at) {
+                                const std::uint32_t target_w = target.width();
+                                if (shader.material->shader == ShaderId::None &&
+                                    (target_w == 0U ||
+                                     !shade_mesh_pixel(
+                                         shader, fragment,
+                                         {static_cast<std::uint32_t>(at % target_w),
+                                          static_cast<std::uint32_t>(at / target_w)}))) {
+                                    return false;
+                                }
+                                std::copy(color.begin(), color.end(),
+                                          exec.blend_slots.begin() +
+                                              static_cast<std::ptrdiff_t>(at * 4));
+                                return false;
+                            },
+                            exec.corners, true);
+                    }
+                });
+            exec.graph.add_pass({.name = "mesh blend copy",
+                                 .kind = GraphPassKind::Copy,
+                                 .reads = {scene_world_res},
+                                 .writes = {scr}},
+                                [&exec](const detail::GraphContext&) {
+                                    if (exec.blend_slots.empty()) {
+                                        return;
+                                    }
+                                    const WorldTarget target = exec.active_world_target();
+                                    exec.blend_world.resize(exec.render_pixels * 4);
+                                    for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                                        const Float4 was = target.load(at);
+                                        std::copy(was.begin(), was.end(),
+                                                  exec.blend_world.begin() +
+                                                      static_cast<std::ptrdiff_t>(at * 4));
+                                    }
+                                });
+            exec.graph.add_pass(
+                {.name = "mesh blend",
+                 .kind = GraphPassKind::Render,
+                 .reads = {scr, slots, depth_res, scene_world_res},
+                 .writes = {scene_world_res}},
+                [&exec, &scene](const detail::GraphContext&) {
+                    if (exec.blend_slots.empty()) {
+                        return;
+                    }
+                    const std::span<float> buffer = exec.active_depth_span();
+                    const WorldTarget target = exec.active_world_target();
+                    if (target.bytes == nullptr && target.hdr == nullptr) {
+                        return;
+                    }
+                    const std::vector<float> blended = detail::run_mesh_blend(
+                        detail::mesh_blend_uniforms(scene, target.width(), target.height(),
+                                                    exec.blend_table.largest),
+                        exec.blend_table.records, exec.blend_world, buffer, exec.blend_slots);
+                    for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                        target.store(at, {blended[at * 4], blended[(at * 4) + 1],
+                                          blended[(at * 4) + 2], blended[(at * 4) + 3]});
+                    }
+                });
+        }
+        if (fx_on) {
+            add_effect_graph_passes(exec, scene, EffectCallback::PostOpaque, scene_world_res,
+                                    depth_res, prepass_normals_res, has_norm, false);
+        }
+        const bool post_sky_fx =
+            fx_on && (detail::has_effect_step(scene, EffectCallback::PostSky) ||
+                      detail::has_effect_step(scene, EffectCallback::PreTransparent));
+        if (forward_sky && post_sky_fx) {
+            exec.graph.add_pass({.name = "sky",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {scene_world_res, depth_res},
+                                 .writes = {scene_world_res, depth_res}},
+                                [this, &exec, &scene](const detail::GraphContext&) {
+                                    draw_background_sky_exec(exec, scene, exec.active_depth_span());
+                                });
+        }
+        if (fx_on) {
+            add_effect_graph_passes(exec, scene, EffectCallback::PostSky, scene_world_res,
+                                    depth_res, prepass_normals_res, has_norm, false);
+            add_effect_graph_passes(exec, scene, EffectCallback::PreTransparent, scene_world_res,
+                                    depth_res, prepass_normals_res, has_norm, false);
+        }
+        std::vector<GraphResource> bl_reads{scene_world_res, depth_res};
+        if (uses_screen) {
+            bl_reads.push_back(screen_res);
+        }
+        exec.graph.add_pass({.name = "color_blended",
+                             .kind = GraphPassKind::Render,
+                             .reads = std::move(bl_reads),
+                             .writes = {scene_world_res, depth_res}},
+                            [this, &exec, &scene, forward_sky, post_sky_fx,
+                             run_splats_into](const detail::GraphContext&) {
+                                const std::span<float> buffer = exec.active_depth_span();
+                                if (!(forward_sky && post_sky_fx)) {
+                                    draw_background_sky_exec(exec, scene, buffer);
+                                }
+                                run_splats_into(buffer);
+                                const auto shade_color = [this, &exec](const MeshShader& shader,
+                                                                       const MeshFragment& fragment,
+                                                                       std::size_t at) {
+                                    return shade_color_pixel(exec, shader, fragment, at);
+                                };
+                                draw_some_exec(exec, scene, buffer, false, true, shade_color);
+                            });
+        if (fx_on) {
+            add_effect_graph_passes(exec, scene, EffectCallback::PostTransparent, scene_world_res,
+                                    depth_res, prepass_normals_res, has_norm, false);
+        }
+    }
+
+    void add_fsr_graph_passes(FrameExec& exec, const Scene3D& scene,
+                              detail::GraphResource color_res, detail::GraphResource depth_res,
+                              detail::GraphResource vel_res, detail::GraphResource out_res) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        const detail::PostSize render_size{.width = exec.scene_w, .height = exec.scene_h};
+        const detail::PostSize display_size{.width = exec.display_w, .height = exec.display_h};
+        const auto build_frame = [&]() {
+            return detail::Fsr2Frame{.render_width = exec.scene_w,
+                                     .render_height = exec.scene_h,
+                                     .display_width = exec.display_w,
+                                     .display_height = exec.display_h,
+                                     .jitter = exec.fsr2_camera.jitter,
+                                     .projection = scene.projection,
+                                     .view_projection = exec.view_projection,
+                                     .previous = exec.fsr2_first_frame ? exec.view_projection
+                                                                       : exec.fsr2_prev_vp,
+                                     .sharpness = scene.fsr2.value_or(Fsr2Scaling{}).sharpness,
+                                     .frame_index = exec.fsr2_next_clock.frames,
+                                     .phases = exec.fsr2_next_clock.phases};
+        };
+        if (exec.fsr2_active->temporal != nullptr) {
+            const GraphResource d_depth = exec.graph.transient(
+                "fsr_ext_dilated_depth", sw_color_shape(SwFormat::R32Float, render_size));
+            const GraphResource lock_luma = exec.graph.transient(
+                "fsr_ext_lock_luma", sw_color_shape(SwFormat::R16Float, render_size));
+            const GraphResource scaled = exec.graph.transient(
+                "fsr_ext_scaled", sw_color_shape(SwFormat::Rgba16Float, display_size, true));
+            const GraphResource hm_next = exec.graph.import("fsr_ext_hist_motion_next");
+            exec.graph.add_pass(
+                {.name = "fsr_ext_dilate",
+                 .kind = GraphPassKind::Render,
+                 .reads = {depth_res, vel_res, color_res},
+                 .writes = {d_depth, hm_next, lock_luma}},
+                [&exec, build_frame](const detail::GraphContext&) {
+                    exec.depth.resize(exec.render_pixels, 0.0F);
+                    exec.velocity.resize(exec.render_pixels * 2, detail::kInvalidMotion);
+                    const detail::Fsr2Uniforms uniforms = detail::fsr2_uniforms(build_frame());
+                    const detail::Fsr2Inputs inputs{
+                        .color = exec.world.pixels, .depth = exec.depth, .motion = exec.velocity};
+                    exec.ext_motion = detail::run_fsr2_dilate(uniforms, inputs);
+                });
+            exec.graph.add_pass(
+                {.name = "fsr_ext_upscale",
+                 .kind = GraphPassKind::Compute,
+                 .reads = {color_res, depth_res, hm_next},
+                 .writes = {scaled}},
+                [&exec, &scene, build_frame](const detail::GraphContext&) {
+                    const detail::Fsr2Frame frame = build_frame();
+                    const detail::Fsr2Uniforms uniforms = detail::fsr2_uniforms(frame);
+                    Fsr2State& state = *exec.fsr2_active;
+                    const std::size_t out_size = std::size_t{exec.display_w} * exec.display_h * 4;
+                    state.output.assign(out_size, 0.0F);
+                    std::vector<float> color(exec.world.pixels.begin(), exec.world.pixels.end());
+                    std::vector<float> depth(exec.depth.begin(), exec.depth.end());
+                    const auto tex = [](std::uint32_t w, std::uint32_t h, std::span<float> pixels) {
+                        return NativeTexture{.width = w, .height = h, .pixels = pixels};
+                    };
+                    const TemporalFrame temporal{
+                        .device = {.backend = Backend::Software},
+                        .commands = nullptr,
+                        .size = {.render_width = frame.render_width,
+                                 .render_height = frame.render_height,
+                                 .output_width = frame.display_width,
+                                 .output_height = frame.display_height},
+                        .color = tex(frame.render_width, frame.render_height, color),
+                        .depth = tex(frame.render_width, frame.render_height, depth),
+                        .motion = tex(frame.render_width, frame.render_height, exec.ext_motion),
+                        .output = tex(frame.display_width, frame.display_height, state.output),
+                        .jitter = {uniforms.jitter_scale[0], uniforms.jitter_scale[1]},
+                        .reset = frame.frame_index == 0,
+                        .sharpness = frame.sharpness,
+                        .projection = scene.projection,
+                        .camera = scene.camera};
+                    if (auto done = state.temporal->upscale(temporal); !done) {
+                        log::error("the temporal upscaler failed",
+                                   {{"upscaler", state.added}, {"error", done.error().message}});
+                        state.clock = {};
+                        state.view_projection = {};
+                        state.jitter = {};
+                        state.output.clear();
+                        exec.fsr2_reset_existing = true;
+                        exec.error = done.error();
+                    }
+                });
+            exec.graph.add_pass({.name = "fsr_ext_copy",
+                                 .kind = GraphPassKind::Copy,
+                                 .reads = {scaled},
+                                 .writes = {out_res}},
+                                [&exec](const detail::GraphContext&) {
+                                    Fsr2State& state = *exec.fsr2_active;
+                                    for (float& value : state.output) {
+                                        value = detail::round_half(value);
+                                    }
+                                    exec.upscaled.width = exec.display_w;
+                                    exec.upscaled.height = exec.display_h;
+                                    exec.upscaled.pixels = state.output;
+                                    exec.fsr2_next_vp = exec.view_projection;
+                                    exec.fsr2_next_jitter = exec.fsr2_camera.jitter;
+                                    exec.fsr2_updated = true;
+                                });
+            return;
+        }
+        const GraphResource reconstructed = exec.graph.import("fsr_reconstructed");
+        if (exec.fsr3) {
+            const auto [hw, hh] = detail::fsr3_half_size(exec.scene_w, exec.scene_h);
+            const detail::PostSize half_size{.width = hw, .height = hh};
+            const GraphResource d_depth = exec.graph.transient(
+                "fsr3_dilated_depth", sw_color_shape(SwFormat::R32Float, render_size));
+            const GraphResource d_motion = exec.graph.transient(
+                "fsr3_dilated_motion", sw_color_shape(SwFormat::Rg16Float, render_size));
+            const GraphResource f_depth = exec.graph.transient(
+                "fsr3_farthest_depth", sw_color_shape(SwFormat::R16Float, render_size));
+            const GraphResource f_half = exec.graph.transient(
+                "fsr3_farthest_half", sw_color_shape(SwFormat::R16Float, half_size));
+            const GraphResource sc = exec.graph.transient(
+                "fsr3_shading_change", sw_color_shape(SwFormat::R8Unorm, half_size));
+            const GraphResource masks = exec.graph.transient(
+                "fsr3_masks", sw_color_shape(SwFormat::Rgba8Unorm, render_size));
+            const GraphResource inst = exec.graph.transient(
+                "fsr3_instability", sw_color_shape(SwFormat::R16Float, render_size));
+            const GraphResource locks = exec.graph.transient(
+                "fsr3_new_locks", sw_color_shape(SwFormat::R8Unorm, display_size));
+            std::array<GraphResource, detail::kFsr3ShadingLevels> lvls{};
+            for (std::uint32_t l = 0; l < detail::kFsr3ShadingLevels; ++l) {
+                const auto [lw, lh] = detail::fsr3_level_size(exec.scene_w, exec.scene_h, l);
+                lvls.at(l) = exec.graph.transient("fsr3_level_" + std::to_string(l),
+                                                  sw_color_shape(SwFormat::Rg16Float, {lw, lh}));
+            }
+            const GraphResource hc_last = exec.graph.import("fsr3_hist_color_last");
+            const GraphResource hc_next = exec.graph.import("fsr3_hist_color_next");
+            const GraphResource hl_last = exec.graph.import("fsr3_hist_luma_last");
+            const GraphResource hl_next = exec.graph.import("fsr3_hist_luma_next");
+            const GraphResource ha_last = exec.graph.import("fsr3_hist_accum_last");
+            const GraphResource ha_next = exec.graph.import("fsr3_hist_accum_next");
+            const GraphResource hls_last = exec.graph.import("fsr3_hist_lumas_last");
+            const GraphResource hls_next = exec.graph.import("fsr3_hist_lumas_next");
+            if (exec.fsr2_first_frame) {
+                exec.graph.add_pass({.name = "fsr3_clear_history",
+                                     .kind = GraphPassKind::Render,
+                                     .reads = {},
+                                     .writes = {hc_last, hl_last, ha_last, hls_last}});
+            }
+            exec.graph.add_pass({.name = "fsr3_prepare",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {depth_res, vel_res, color_res},
+                                 .writes = {d_depth, d_motion, f_depth, hl_next}});
+            exec.graph.add_pass({.name = "fsr3_reconstruct_clear",
+                                 .kind = GraphPassKind::Compute,
+                                 .reads = {d_depth, d_motion},
+                                 .writes = {reconstructed}});
+            exec.graph.add_pass({.name = "fsr3_reconstruct_scatter",
+                                 .kind = GraphPassKind::Compute,
+                                 .reads = {d_depth, d_motion},
+                                 .writes = {reconstructed}});
+            exec.graph.add_pass({.name = "fsr3_pyramid",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {f_depth, d_motion, hl_next, hl_last},
+                                 .writes = {f_half, lvls[0]}});
+            for (std::uint32_t l = 1; l < detail::kFsr3ShadingLevels; ++l) {
+                exec.graph.add_pass({.name = "fsr3_reduce_" + std::to_string(l),
+                                     .kind = GraphPassKind::Render,
+                                     .reads = {lvls.at(l - 1)},
+                                     .writes = {lvls.at(l)}});
+            }
+            exec.graph.add_pass({.name = "fsr3_shading_change",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {lvls[0], lvls[1], lvls[2]},
+                                 .writes = {sc}});
+            exec.graph.add_pass({.name = "fsr3_reactivity",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {d_motion, d_depth, sc, ha_last, reconstructed},
+                                 .writes = {masks, ha_next}});
+            exec.graph.add_pass({.name = "fsr3_lock",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {hl_next},
+                                 .writes = {locks}});
+            exec.graph.add_pass({.name = "fsr3_instability",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {d_motion, masks, hl_next, hls_last},
+                                 .writes = {hls_next, inst}});
+            exec.graph.add_pass(
+                {.name = "fsr3_accumulate",
+                 .kind = GraphPassKind::Render,
+                 .reads = {color_res, d_motion, inst, f_half, masks, hc_last, locks},
+                 .writes = {hc_next}});
+            exec.graph.add_pass(
+                {.name = "fsr3_rcas",
+                 .kind = GraphPassKind::Render,
+                 .reads = {hc_next},
+                 .writes = {out_res}},
+                [&exec, build_frame](const detail::GraphContext&) {
+                    exec.depth.resize(exec.render_pixels, 0.0F);
+                    exec.velocity.resize(exec.render_pixels * 2, detail::kInvalidMotion);
+                    exec.upscaled.width = exec.display_w;
+                    exec.upscaled.height = exec.display_h;
+                    exec.upscaled.pixels.resize(std::size_t{exec.display_w} * exec.display_h * 4);
+                    const detail::Fsr2Inputs inputs{
+                        .color = exec.world.pixels, .depth = exec.depth, .motion = exec.velocity};
+                    detail::run_fsr3(detail::fsr3_uniforms(build_frame(), exec.fsr2_prev_jitter),
+                                     inputs, exec.fsr2_active->history3, exec.upscaled.pixels);
+                    exec.fsr2_next_vp = exec.view_projection;
+                    exec.fsr2_next_jitter = exec.fsr2_camera.jitter;
+                    exec.fsr2_updated = true;
+                });
+            return;
+        }
+        const auto [mw, mh] = detail::fsr2_luma_mip_size(exec.scene_w, exec.scene_h);
+        const GraphResource luma_mip = exec.graph.transient(
+            "fsr2_luma_mip", sw_color_shape(SwFormat::R16Float, {.width = mw, .height = mh}));
+        const GraphResource d_depth = exec.graph.transient(
+            "fsr2_dilated_depth", sw_color_shape(SwFormat::R32Float, render_size));
+        const GraphResource lock_luma =
+            exec.graph.transient("fsr2_lock_luma", sw_color_shape(SwFormat::R16Float, render_size));
+        const GraphResource prepared = exec.graph.transient(
+            "fsr2_prepared", sw_color_shape(SwFormat::Rgba16Float, render_size));
+        const GraphResource reactive =
+            exec.graph.transient("fsr2_reactive", sw_color_shape(SwFormat::Rg8Unorm, render_size));
+        const GraphResource locks = exec.graph.transient(
+            "fsr2_new_locks", sw_color_shape(SwFormat::R16Float, display_size));
+        const GraphResource hc_last = exec.graph.import("fsr2_hist_color_last");
+        const GraphResource hc_next = exec.graph.import("fsr2_hist_color_next");
+        const GraphResource hlk_last = exec.graph.import("fsr2_hist_lock_last");
+        const GraphResource hlk_next = exec.graph.import("fsr2_hist_lock_next");
+        const GraphResource hlu_last = exec.graph.import("fsr2_hist_luma_last");
+        const GraphResource hlu_next = exec.graph.import("fsr2_hist_luma_next");
+        const GraphResource hm_last = exec.graph.import("fsr2_hist_motion_last");
+        const GraphResource hm_next = exec.graph.import("fsr2_hist_motion_next");
+        if (exec.fsr2_first_frame) {
+            exec.graph.add_pass({.name = "fsr2_clear_history",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {},
+                                 .writes = {hc_last, hlk_last, hlu_last, hm_last}});
+        }
+        exec.graph.add_pass({.name = "fsr2_luma",
+                             .kind = GraphPassKind::Render,
+                             .reads = {color_res},
+                             .writes = {luma_mip}});
+        exec.graph.add_pass({.name = "fsr2_dilate",
+                             .kind = GraphPassKind::Render,
+                             .reads = {depth_res, vel_res, color_res},
+                             .writes = {d_depth, hm_next, lock_luma}});
+        exec.graph.add_pass({.name = "fsr2_reconstruct_clear",
+                             .kind = GraphPassKind::Compute,
+                             .reads = {d_depth, hm_next},
+                             .writes = {reconstructed}});
+        exec.graph.add_pass({.name = "fsr2_reconstruct_scatter",
+                             .kind = GraphPassKind::Compute,
+                             .reads = {d_depth, hm_next},
+                             .writes = {reconstructed}});
+        exec.graph.add_pass(
+            {.name = "fsr2_depth_clip",
+             .kind = GraphPassKind::Render,
+             .reads = {hm_next, d_depth, color_res, hm_last, vel_res, depth_res, reconstructed},
+             .writes = {prepared, reactive}});
+        exec.graph.add_pass({.name = "fsr2_lock",
+                             .kind = GraphPassKind::Render,
+                             .reads = {lock_luma},
+                             .writes = {locks}});
+        exec.graph.add_pass(
+            {.name = "fsr2_accumulate",
+             .kind = GraphPassKind::Render,
+             .reads = {hm_next, prepared, reactive, hc_last, hlk_last, locks, luma_mip, hlu_last},
+             .writes = {hc_next, hlk_next, hlu_next}});
+        exec.graph.add_pass(
+            {.name = "fsr2_rcas",
+             .kind = GraphPassKind::Render,
+             .reads = {hc_next},
+             .writes = {out_res}},
+            [&exec, build_frame](const detail::GraphContext&) {
+                exec.depth.resize(exec.render_pixels, 0.0F);
+                exec.velocity.resize(exec.render_pixels * 2, detail::kInvalidMotion);
+                exec.upscaled.width = exec.display_w;
+                exec.upscaled.height = exec.display_h;
+                exec.upscaled.pixels.resize(std::size_t{exec.display_w} * exec.display_h * 4);
+                const detail::Fsr2Inputs inputs{
+                    .color = exec.world.pixels, .depth = exec.depth, .motion = exec.velocity};
+                detail::run_fsr2(detail::fsr2_uniforms(build_frame()), inputs,
+                                 exec.fsr2_active->history, exec.upscaled.pixels);
+                exec.fsr2_next_vp = exec.view_projection;
+                exec.fsr2_next_jitter = exec.fsr2_camera.jitter;
+                exec.fsr2_updated = true;
+            });
+    }
+
+    static Brightness measure_brightness_staged(const PostProcess& post,
+                                                const detail::HdrImage& world,
+                                                const std::optional<Brightness>& prev) {
+        const bool set = !prev || prev->width != world.width || prev->height != world.height ||
+                         prev->version != post.auto_exposure_version;
+        const float previous = prev ? prev->value : 0.0F;
+        const std::vector<detail::PostSize> plan =
+            detail::luminance_plan(world.width, world.height);
+        detail::LuminanceImage level;
+        detail::run_luminance_pass(
+            detail::luminance_uniforms(post, detail::ForwardPass::LuminanceFirst,
+                                       {.width = world.width, .height = world.height}, plan[0],
+                                       plan.size() == 1),
+            world, level);
+        for (std::size_t i = 1; i < plan.size(); ++i) {
+            const bool last = i + 1 == plan.size() && !set;
+            detail::LuminanceImage next;
+            detail::run_luminance_pass(
+                detail::luminance_uniforms(post,
+                                           last ? detail::ForwardPass::LuminanceFinal
+                                                : detail::ForwardPass::Luminance,
+                                           plan.at(i - 1), plan.at(i), i + 1 == plan.size()),
+                level, previous, next);
+            level = std::move(next);
+        }
+        return Brightness{.width = world.width,
+                          .height = world.height,
+                          .version = post.auto_exposure_version,
+                          .value = level.values.at(0)};
+    }
+
+    void
+    add_forward_post_graph_passes(FrameExec& exec, const Scene3D& scene, bool clear_world,
+                                  bool allow_dof_and_blur, detail::GraphResource forward_world_res,
+                                  detail::GraphResource depth_res, detail::GraphResource motion_res,
+                                  detail::GraphResource frame_res, detail::GraphResource ldr_res) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        constexpr GraphResource kNoRes = std::numeric_limits<GraphResource>::max();
+        const detail::PostSize display_size{.width = exec.display_w, .height = exec.display_h};
+        if (clear_world) {
+            exec.graph.add_pass({.name = "forward_clear",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {},
+                                 .writes = {forward_world_res}},
+                                [this, &exec](const detail::GraphContext&) {
+                                    exec.world = cleared_world(exec.display_w, exec.display_h);
+                                });
+        }
+        add_effect_graph_passes(exec, scene, EffectCallback::PostUpscale, forward_world_res, kNoRes,
+                                kNoRes, false, true);
+        GraphResource post_src = forward_world_res;
+        const GraphResource tonemap_dst = exec.post_tonemap ? ldr_res : frame_res;
+        const detail::PostSize depth_size =
+            exec.fsr2 ? detail::PostSize{.width = exec.scene_w, .height = exec.scene_h}
+                      : detail::PostSize{};
+        if (allow_dof_and_blur && detail::uses_dof(scene.post)) {
+            const std::vector<detail::DofStep> steps =
+                detail::dof_plan(scene.post, exec.display_w, exec.display_h);
+            if (!steps.empty()) {
+                const detail::PostSize half{.width = std::max(exec.display_w >> 1U, 1U),
+                                            .height = std::max(exec.display_h >> 1U, 1U)};
+                std::array<GraphResource, 5> dof{};
+                for (std::size_t i = 0; i < dof.size(); ++i) {
+                    const detail::PostSize sz = i == 2 || i == 3 ? half : display_size;
+                    dof.at(i) = exec.graph.transient("dof_" + std::to_string(i),
+                                                     sw_color_shape(SwFormat::Rgba16Float, sz));
+                }
+                const auto res_of = [&](detail::DofTexture which) {
+                    return which == detail::DofTexture::World
+                               ? forward_world_res
+                               : dof.at(static_cast<std::size_t>(which) - 1);
+                };
+                for (std::size_t s = 0; s < steps.size(); ++s) {
+                    const detail::DofStep& step = steps[s];
+                    const bool is_last = s + 1 == steps.size();
+                    exec.graph.add_pass(
+                        {.name = "dof",
+                         .kind = GraphPassKind::Render,
+                         .reads = {res_of(step.source), depth_res, forward_world_res},
+                         .writes = {res_of(step.target)}},
+                        [&exec, &scene, depth_size, is_last](const detail::GraphContext&) {
+                            if (!is_last) {
+                                return;
+                            }
+                            exec.depth.resize(exec.render_pixels, 0.0F);
+                            exec.dof_out =
+                                depth_of_field(scene, exec.display_hdr(), exec.depth, depth_size);
+                            exec.post_src_hdr = &exec.dof_out;
+                        });
+                }
+                post_src = res_of(detail::DofTexture::Out);
+            }
+        }
+        if (allow_dof_and_blur && detail::uses_motion_blur(scene)) {
+            const GraphResource blur_dst = exec.graph.transient(
+                "motion_blur", sw_color_shape(SwFormat::Rgba16Float, display_size));
+            std::vector<GraphResource> reads{post_src, depth_res};
+            if (motion_res != kNoRes) {
+                reads.push_back(motion_res);
+            }
+            exec.graph.add_pass(
+                {.name = "motion_blur",
+                 .kind = GraphPassKind::Render,
+                 .reads = std::move(reads),
+                 .writes = {blur_dst}},
+                [&exec, &scene, depth_size](const detail::GraphContext&) {
+                    exec.depth.resize(exec.render_pixels, 0.0F);
+                    const detail::HdrImage& src =
+                        exec.post_src_hdr != nullptr ? *exec.post_src_hdr : exec.display_hdr();
+                    const Mat4 previous =
+                        exec.blur_was_primed ? exec.blur_prev_vp : exec.view_projection;
+                    exec.blur_staged = {.view_projection = exec.view_projection, .primed = true};
+                    exec.blur_updated = true;
+                    detail::run_motion_blur_pass(
+                        detail::motion_blur_uniforms(
+                            scene.post, src.width, src.height,
+                            detail::reprojection(exec.view_projection, previous), depth_size,
+                            exec.blur_motion_staged.empty()),
+                        src, exec.depth, exec.blur_motion_staged, exec.blur_out);
+                    exec.post_src_hdr = &exec.blur_out;
+                });
+            post_src = blur_dst;
+        }
+        GraphResource brightness = kNoRes;
+        if (scene.post.auto_exposure) {
+            const std::vector<detail::PostSize> plan =
+                detail::luminance_plan(exec.display_w, exec.display_h);
+            const GraphResource prev_b = exec.graph.import("brightness_prev");
+            const GraphResource next_b = exec.graph.import("brightness_next");
+            GraphResource src = post_src;
+            for (std::size_t i = 0; i < plan.size(); ++i) {
+                const bool is_last = i + 1 == plan.size();
+                const GraphResource lvl =
+                    is_last ? next_b
+                            : exec.graph.transient("luminance_" + std::to_string(i),
+                                                   sw_color_shape(SwFormat::R32Float, plan.at(i)));
+                std::vector<GraphResource> reads{src, prev_b};
+                if (i > 0) {
+                    reads.push_back(post_src);
+                }
+                exec.graph.add_pass({.name = "luminance",
+                                     .kind = GraphPassKind::Render,
+                                     .reads = std::move(reads),
+                                     .writes = {lvl}},
+                                    [&exec, &scene, is_last](const detail::GraphContext&) {
+                                        if (!is_last) {
+                                            return;
+                                        }
+                                        const detail::HdrImage& hdr = exec.post_src_hdr != nullptr
+                                                                          ? *exec.post_src_hdr
+                                                                          : exec.display_hdr();
+                                        exec.brightness_staged = measure_brightness_staged(
+                                            scene.post, hdr, exec.brightness_prev);
+                                        exec.brightness_updated = true;
+                                        exec.luminance = exec.brightness_staged.value;
+                                    });
+                src = lvl;
+            }
+            brightness = next_b;
+        }
+        std::vector<GraphResource> glow_lvls;
+        if (scene.post.glow) {
+            const detail::GlowPlan plan =
+                detail::forward_glow_plan(scene.post, exec.display_w, exec.display_h);
+            exec.glow_levels.resize(plan.count);
+            for (std::size_t i = 0; i < plan.count; ++i) {
+                const detail::PostSize sz = plan.sizes.at(i);
+                const GraphResource h =
+                    exec.graph.transient("glow_h", sw_color_shape(SwFormat::Rgba16Float, sz));
+                const GraphResource v =
+                    exec.graph.transient("glow", sw_color_shape(SwFormat::Rgba16Float, sz));
+                const detail::ForwardPass kind =
+                    i == 0 ? detail::ForwardPass::GlowFirst : detail::ForwardPass::GlowNext;
+                exec.graph.add_pass({.name = "glow_h",
+                                     .kind = GraphPassKind::Render,
+                                     .reads = {i == 0 ? post_src : glow_lvls.back()},
+                                     .writes = {h}},
+                                    [&exec, &scene, i, sz, kind](const detail::GraphContext&) {
+                                        const detail::HdrImage& hdr = exec.post_src_hdr != nullptr
+                                                                          ? *exec.post_src_hdr
+                                                                          : exec.display_hdr();
+                                        detail::run_forward_glow_pass(
+                                            detail::forward_post_uniforms(
+                                                scene.post, kind, sz.width, sz.height,
+                                                exec.display_w, exec.display_h, 0, 0, true),
+                                            i == 0 ? hdr : exec.glow_levels.at(i - 1),
+                                            exec.glow_horiz, exec.luminance);
+                                    });
+                std::vector<GraphResource> reads{h};
+                if (brightness != kNoRes) {
+                    reads.push_back(brightness);
+                }
+                exec.graph.add_pass({.name = "glow",
+                                     .kind = GraphPassKind::Render,
+                                     .reads = std::move(reads),
+                                     .writes = {v}},
+                                    [&exec, &scene, i, sz, kind](const detail::GraphContext&) {
+                                        detail::run_forward_glow_pass(
+                                            detail::forward_post_uniforms(
+                                                scene.post, kind, sz.width, sz.height,
+                                                exec.display_w, exec.display_h, 0, 0, false),
+                                            exec.glow_horiz, exec.glow_levels.at(i),
+                                            exec.luminance);
+                                    });
+                glow_lvls.push_back(v);
+            }
+        }
+        std::vector<GraphResource> tm_reads{post_src};
+        tm_reads.insert(tm_reads.end(), glow_lvls.begin(), glow_lvls.end());
+        if (brightness != kNoRes) {
+            tm_reads.push_back(brightness);
+        }
+        exec.graph.add_pass(
+            {.name = "tonemap",
+             .kind = GraphPassKind::Render,
+             .reads = std::move(tm_reads),
+             .writes = {tonemap_dst}},
+            [this, &exec, &scene](const detail::GraphContext&) {
+                const detail::HdrImage& hdr =
+                    exec.post_src_hdr != nullptr ? *exec.post_src_hdr : exec.display_hdr();
+                const Image none;
+                const Image* lut = &none;
+                if (scene.post.adjustments && scene.post.color_correction != TextureId::None) {
+                    lut = &find(scene.post.color_correction)->image();
+                }
+                Image& dst = exec.post_tonemap ? exec.ldr : *exec.frame_target;
+                if (exec.post_tonemap) {
+                    dst.width = exec.display_w;
+                    dst.height = exec.display_h;
+                    dst.pixels.resize(std::size_t{exec.display_w} * exec.display_h * 4);
+                }
+                detail::run_forward_tonemap_pass(
+                    detail::forward_post_uniforms(scene.post, detail::ForwardPass::Tonemap,
+                                                  dst.width, dst.height, dst.width, dst.height,
+                                                  lut->width, lut->height),
+                    hdr, exec.glow_levels, *lut, dst, exec.luminance);
+            });
+        if (exec.post_tonemap) {
+            add_effect_graph_passes(exec, scene, EffectCallback::PostTonemap, ldr_res, kNoRes,
+                                    kNoRes, false, false);
+            exec.graph.add_pass(
+                {.name = "tonemap_blit",
+                 .kind = GraphPassKind::Copy,
+                 .reads = {ldr_res},
+                 .writes = {frame_res}},
+                [&exec](const detail::GraphContext&) { *exec.frame_target = std::move(exec.ldr); });
+        }
+    }
+
+    void add_compat_post_graph_passes(FrameExec& exec, const Scene3D& scene,
+                                      detail::GraphResource post_world_res,
+                                      detail::GraphResource frame_res,
+                                      detail::GraphResource ldr_res) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        constexpr GraphResource kNoRes = std::numeric_limits<GraphResource>::max();
+        if (!exec.world_active) {
+            exec.graph.add_pass({.name = "compat_clear",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {},
+                                 .writes = {post_world_res}},
+                                [this, &exec](const detail::GraphContext&) {
+                                    exec.compat_world.width = exec.display_w;
+                                    exec.compat_world.height = exec.display_h;
+                                    exec.compat_world.pixels.resize(std::size_t{exec.display_w} *
+                                                                    exec.display_h * 4);
+                                    clear_image(exec.compat_world, frame_.clear);
+                                });
+        }
+        if (exec.compat_effects) {
+            add_effect_graph_passes(exec, scene, EffectCallback::PostUpscale, post_world_res,
+                                    kNoRes, kNoRes, false, false);
+        }
+        const GraphResource present = exec.post_tonemap ? ldr_res : frame_res;
+        if (exec.post) {
+            const auto sizes = detail::glow_sizes(exec.display_w, exec.display_h);
+            GraphResource glowed = kNoRes;
+            if (scene.post.glow) {
+                std::array<GraphResource, detail::kGlowLevels> down{};
+                down[0] = exec.graph.transient("glow down 0",
+                                               sw_color_shape(SwFormat::Rgba8Unorm, sizes[0]));
+                exec.graph.add_pass({.name = "glow filter",
+                                     .kind = GraphPassKind::Render,
+                                     .reads = {post_world_res},
+                                     .writes = {down[0]}},
+                                    [&exec, &scene, sizes](const detail::GraphContext&) {
+                                        const Image none;
+                                        exec.compat_glow[0].width = sizes[0].width;
+                                        exec.compat_glow[0].height = sizes[0].height;
+                                        detail::run_post_pass(
+                                            detail::post_uniforms(scene.post,
+                                                                  detail::PostPass::GlowFilter,
+                                                                  sizes[0].width, sizes[0].height),
+                                            exec.compat_world, none, none, exec.compat_glow[0]);
+                                    });
+                for (std::size_t i = 1; i < detail::kGlowLevels; ++i) {
+                    const detail::PostSize sz = sizes.at(i);
+                    down.at(i) = exec.graph.transient("glow down " + std::to_string(i),
+                                                      sw_color_shape(SwFormat::Rgba8Unorm, sz));
+                    exec.graph.add_pass(
+                        {.name = "glow downsample",
+                         .kind = GraphPassKind::Render,
+                         .reads = {down.at(i - 1)},
+                         .writes = {down.at(i)}},
+                        [&exec, &scene, i, sz](const detail::GraphContext&) {
+                            const Image none;
+                            exec.compat_glow.at(i).width = sz.width;
+                            exec.compat_glow.at(i).height = sz.height;
+                            detail::run_post_pass(
+                                detail::post_uniforms(scene.post, detail::PostPass::GlowDownsample,
+                                                      sz.width, sz.height),
+                                exec.compat_glow.at(i - 1), none, none, exec.compat_glow.at(i));
+                        });
+                }
+                glowed = down.back();
+                for (std::size_t i = detail::kGlowLevels - 1; i-- > 0;) {
+                    const detail::PostSize sz = sizes.at(i);
+                    const GraphResource up = exec.graph.transient(
+                        "glow up " + std::to_string(i), sw_color_shape(SwFormat::Rgba8Unorm, sz));
+                    exec.graph.add_pass(
+                        {.name = "glow upsample",
+                         .kind = GraphPassKind::Render,
+                         .reads = {glowed},
+                         .writes = {up}},
+                        [&exec, &scene, i, sz](const detail::GraphContext&) {
+                            const Image none;
+                            detail::run_post_pass(
+                                detail::post_uniforms(scene.post, detail::PostPass::GlowUpsample,
+                                                      sz.width, sz.height),
+                                exec.compat_glow.at(i + 1), none, none, exec.compat_glow.at(i));
+                        });
+                    glowed = up;
+                }
+            }
+            std::vector<GraphResource> reads{post_world_res};
+            if (glowed != kNoRes) {
+                reads.push_back(glowed);
+            }
+            exec.graph.add_pass(
+                {.name = "post",
+                 .kind = GraphPassKind::Render,
+                 .reads = std::move(reads),
+                 .writes = {present}},
+                [this, &exec, &scene](const detail::GraphContext&) {
+                    const Image none;
+                    const Image* lut = &none;
+                    if (scene.post.adjustments && scene.post.color_correction != TextureId::None) {
+                        lut = &find(scene.post.color_correction)->image();
+                    }
+                    Image& dst = exec.post_tonemap ? exec.ldr : *exec.frame_target;
+                    if (exec.post_tonemap) {
+                        dst.width = exec.display_w;
+                        dst.height = exec.display_h;
+                        dst.pixels.resize(std::size_t{exec.display_w} * exec.display_h * 4);
+                    }
+                    detail::run_post_pass(
+                        detail::post_uniforms(scene.post, detail::PostPass::Post, dst.width,
+                                              dst.height, lut->width, lut->height),
+                        exec.compat_world, scene.post.glow ? exec.compat_glow[0] : none, *lut, dst);
+                });
+        } else {
+            exec.graph.add_pass({.name = "compat_blit",
+                                 .kind = GraphPassKind::Copy,
+                                 .reads = {post_world_res},
+                                 .writes = {present}},
+                                [&exec](const detail::GraphContext&) {
+                                    Image& dst = exec.post_tonemap ? exec.ldr : *exec.frame_target;
+                                    dst = std::move(exec.compat_world);
+                                });
+        }
+        if (exec.post_tonemap) {
+            add_effect_graph_passes(exec, scene, EffectCallback::PostTonemap, ldr_res, kNoRes,
+                                    kNoRes, false, false);
+            exec.graph.add_pass(
+                {.name = "tonemap_blit",
+                 .kind = GraphPassKind::Copy,
+                 .reads = {ldr_res},
+                 .writes = {frame_res}},
+                [&exec](const detail::GraphContext&) { *exec.frame_target = std::move(exec.ldr); });
+        }
+    }
+
+    Result<void> execute_scene_frame(const Scene3D& scene) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        constexpr GraphResource kNoRes = std::numeric_limits<GraphResource>::max();
+        auto exec_ptr = std::make_unique<FrameExec>();
+        FrameExec& exec = *exec_ptr;
+        exec.capture = scene.capture.has_value();
+        Texture* target_tex =
+            exec.capture ? &textures_.at(scene.capture->atlas) : find(frame_.target);
+        if (target_tex == nullptr) {
+            return detail::unknown_texture(frame_.target);
+        }
+        exec.display_w = target_tex->desc.width;
+        exec.display_h = exec.capture ? target_tex->desc.width : target_tex->desc.height;
+        exec.frame_format =
+            exec.capture ? SwFormat::Rgba8Unorm : sw_texture_format(target_tex->desc);
+        exec.frame_target = exec.capture ? nullptr : &target_tex->image();
+        exec.path_traced = !exec.capture && scene.path_trace.has_value();
+        exec.forward = exec.path_traced || scene.method == RenderMethod::ForwardPlus;
+        exec.effects = !exec.capture && !exec.path_traced && detail::uses_effects(scene);
+        exec.compat_effects = !exec.forward && exec.effects;
+        exec.post = !exec.forward && detail::post_processes(scene.post);
+        exec.fsr2 = exec.forward && !exec.capture && !exec.path_traced && detail::uses_fsr2(scene);
+        exec.fsr3 = exec.fsr2 && detail::uses_fsr3(scene);
+        const std::array<std::uint32_t, 2> render_size_arr =
+            exec.fsr2 ? detail::fsr2_render_size(scene, exec.display_w, exec.display_h)
+                      : std::array{exec.display_w, exec.display_h};
+        exec.scene_w = render_size_arr[0];
+        exec.scene_h = render_size_arr[1];
+        exec.render_pixels = std::size_t{exec.scene_w} * exec.scene_h;
+        exec.has_meshes = !mesh_draws_.empty() || !cluster_jobs_.empty();
+        exec.has_splats =
+            (exec.forward || exec.capture) && !exec.path_traced && !scene.splats.clouds.empty();
+        exec.has_geometry = exec.has_meshes || exec.has_splats;
+        exec.post_tonemap = !exec.capture && !exec.path_traced && exec.effects &&
+                            detail::has_effect_step(scene, EffectCallback::PostTonemap) &&
+                            (exec.forward || exec.compat_effects);
+        exec.world_active = exec.has_geometry || detail::sky_draws(scene) ||
+                            (exec.forward && !exec.capture &&
+                             (detail::uses_dof(scene.post) || exec.fsr2 ||
+                              detail::uses_motion_blur(scene) || exec.effects)) ||
+                            exec.compat_effects || exec.path_traced || exec.capture;
+        if (!exec.world_active && !exec.forward && !exec.compat_effects && !exec.post) {
+            forget(compositor_histories_, frame_.target);
+            forget(hzb_histories_, frame_.target);
+            clear_image(*exec.frame_target, frame_.clear);
+            return {};
+        }
+
+        exec.view_projection = multiply(scene.projection, scene.camera);
+        exec.deferred_sky = exec.forward || exec.effects;
+        if (exec.fsr2) {
+            const std::array<std::uint32_t, 4> sizes{exec.scene_w, exec.scene_h, exec.display_w,
+                                                     exec.display_h};
+            const std::string added = scene.fsr2 ? scene.fsr2->upscaler : std::string{};
+            auto prepared = prepare_fsr2_state(frame_.target, sizes, exec.fsr3, added,
+                                               exec.fsr2_existing, exec.fsr2_new_state);
+            if (!prepared) {
+                return prepared.error();
+            }
+            exec.fsr2_active =
+                exec.fsr2_new_state != nullptr ? exec.fsr2_new_state.get() : exec.fsr2_existing;
+            exec.fsr2_prev_clock = exec.fsr2_active->clock;
+            exec.fsr2_prev_vp = exec.fsr2_active->view_projection;
+            exec.fsr2_prev_jitter = exec.fsr2_active->jitter;
+            exec.fsr2_next_clock = exec.fsr2_prev_clock;
+            const std::uint32_t phases = detail::fsr2_phase_count(exec.scene_w, exec.display_w);
+            exec.fsr2_next_clock.advance(phases);
+            exec.fsr2_first_frame = exec.fsr2_next_clock.frames == 0;
+            exec.fsr2_camera = Fsr2Camera{
+                .jitter = detail::camera_jitter(exec.fsr2_next_clock.frames, phases, exec.scene_w,
+                                                exec.scene_h),
+                .previous = exec.fsr2_first_frame ? exec.view_projection : exec.fsr2_prev_vp,
+                .velocity = &exec.velocity};
+            exec.sky_jitter = exec.fsr2_camera.jitter;
+        }
+
+        exec.taa = exec.has_meshes && exec.forward && !exec.capture && !exec.path_traced &&
+                   detail::uses_taa(scene);
+        if (exec.taa) {
+            if (const TaaHistory* existing = find_state(taa_histories_, frame_.target);
+                existing != nullptr && existing->color.width == exec.scene_w &&
+                existing->color.height == exec.scene_h) {
+                exec.taa_was_primed = existing->primed;
+                exec.taa_prev_frames = existing->frames;
+                exec.taa_prev_vp = existing->view_projection;
+                exec.taa_prev_color = existing->color;
+                exec.taa_prev_velocity = existing->velocity;
+            }
+            exec.sky_jitter = detail::taa_jitter(exec.taa_prev_frames, exec.scene_w, exec.scene_h);
+        } else if (!exec.has_geometry && !exec.capture && detail::uses_taa(scene)) {
+            exec.taa_reset_primed = true;
+        }
+
+        exec.ssao = exec.has_meshes && exec.forward && detail::uses_ssao(scene);
+        const bool ssr_requested = exec.has_meshes && exec.forward && detail::uses_ssr(scene);
+        if (exec.has_meshes && exec.forward && !exec.path_traced) {
+            exec.traced_lights = detail::ray_shadow_lights(scene);
+            exec.ray_gi_opt = detail::ray_gi(scene);
+            exec.ray_occlusion_opt = detail::ray_occlusion(scene);
+            exec.ray_reflection_opt = ssr_requested ? detail::ray_reflection(scene) : std::nullopt;
+            exec.sdfgi = !exec.capture && scene.sdfgi.enabled;
+            exec.many_lights_opt = (!exec.capture && has_clustered_lights(scene))
+                                       ? detail::many_lights(scene)
+                                       : std::nullopt;
+        }
+        exec.has_rays = !exec.traced_lights.empty() || exec.ray_occlusion_opt.has_value() ||
+                        exec.ray_reflection_opt.has_value() || exec.ray_gi_opt.has_value() ||
+                        exec.many_lights_opt.has_value();
+        exec.ssr = ssr_requested && !exec.ray_reflection_opt.has_value();
+        if (exec.ssr) {
+            const detail::PostSize ssr_sz =
+                detail::ssr_plan(scene.ssr.settings, exec.scene_w, exec.scene_h).size;
+            if (const SsrHistory* existing = find_state(ssr_histories_, frame_.target);
+                existing != nullptr && existing->image.width == ssr_sz.width &&
+                existing->image.height == ssr_sz.height) {
+                exec.ssr_was_primed = existing->primed;
+                exec.ssr_prev_image = existing->image;
+                exec.ssr_prev_camera = existing->camera;
+            }
+        }
+
+        exec.has_gen = exec.has_meshes && exec.forward && !exec.capture && !exec.path_traced &&
+                       detail::uses_frame_generation(scene, frame_.target);
+        if (exec.has_gen) {
+            if (const FrameGenerationState* existing =
+                    find_state(frame_generation_states_, frame_.target);
+                existing != nullptr) {
+                exec.gen_was_primed = existing->primed;
+                exec.gen_prev_vp = existing->view_projection;
+            }
+        }
+        const bool blur =
+            exec.forward && !exec.capture && !exec.path_traced && detail::uses_motion_blur(scene);
+        exec.has_blur = exec.has_meshes && blur;
+        if (blur) {
+            if (const MotionBlurState* existing = find_state(motion_blur_states_, frame_.target);
+                existing != nullptr) {
+                exec.blur_was_primed = existing->primed;
+                exec.blur_prev_vp = existing->view_projection;
+            }
+        }
+        exec.motion = exec.has_meshes && exec.forward &&
+                      (exec.taa || exec.fsr2 || exec.has_gen || exec.has_blur);
+        exec.effect_normals = exec.has_meshes && detail::effects_need_normals(scene);
+        exec.has_prepass = exec.ssao || exec.ssr || exec.motion || exec.has_rays || exec.sdfgi ||
+                           exec.effect_normals;
+        exec.subsurface = exec.has_meshes && exec.forward && detail::uses_subsurface(scene) &&
+                          scene_has_subsurface_draw(scene);
+        exec.blending = exec.has_meshes && exec.forward && detail::uses_mesh_blend(scene) &&
+                        scene_has_blend_draw(scene);
+        const bool any_rays = exec.has_rays || exec.sdfgi;
+        const bool any_cluster_hzb =
+            std::ranges::any_of(cluster_jobs_, [&](const SoftwareClusterJob& job) {
+                const detail::MeshPassClusterProtection protection =
+                    detail::mesh_pass_cluster_protection(scene, job.layers,
+                                                         job.material.transparency);
+                return !protection.block_hzb && !protection.keep_all_clusters &&
+                       job.view.enable_culling && (job.layers & scene.camera_layer_mask) != 0 &&
+                       job.material.transparency != Transparency::Alpha &&
+                       job.material.shader == ShaderId::None &&
+                       job.shadows != ShadowCasting::DoubleSided &&
+                       job.shadows != ShadowCasting::ShadowsOnly;
+            });
+        const bool any_ordinary_hzb =
+            std::ranges::any_of(mesh_draws_, [&](const detail::MeshDraw& draw) {
+                return detail::ordinary_hzb_eligible(scene, draw, false);
+            });
+        exec.hzb_active = !exec.capture && !exec.path_traced && exec.has_meshes && !any_rays &&
+                          (any_cluster_hzb || any_ordinary_hzb) &&
+                          !retired_.contains(frame_.target);
+        if (exec.hzb_active) {
+            if (const HzbHistory* existing = find_state(hzb_histories_, frame_.target);
+                existing != nullptr && existing->width == exec.scene_w &&
+                existing->height == exec.scene_h) {
+                exec.hzb_staged = *existing;
+                if (exec.hzb_staged.primed &&
+                    exec.hzb_staged.origin_revision != scene.hzb_origin_revision) {
+                    exec.hzb_staged.primed = false;
+                }
+            }
+        }
+        const bool cluster_pass2_ran = exec.hzb_active && exec.hzb_staged.primed && any_cluster_hzb;
+        const bool ordinary_pass2_ran =
+            exec.hzb_active && exec.hzb_staged.primed && any_ordinary_hzb;
+        const bool any_pass2_ran = cluster_pass2_ran || ordinary_pass2_ran;
+        if (const auto found = exposure_histories_.find(frame_.target);
+            found != exposure_histories_.end()) {
+            exec.brightness_prev = found->second;
+        }
+        exec.luminance = 1.0F;
+
+        const detail::PostSize render_size{.width = exec.scene_w, .height = exec.scene_h};
+        const detail::PostSize display_size{.width = exec.display_w, .height = exec.display_h};
+        const GraphResource frame_res = exec.graph.import("frame");
+        const GraphResource screen_res = exec.graph.import("screen");
+        if (exec.hzb_active) {
+            exec.hzb_current_res = exec.graph.import("hzb_current");
+            if (any_pass2_ran) {
+                exec.hzb_previous_res = exec.graph.import("hzb_previous");
+                exec.mesh_inputs.push_back(exec.hzb_previous_res);
+            }
+        }
+        if (!cluster_jobs_.empty()) {
+            exec.cluster_args_res = exec.graph.import("cluster_args");
+            exec.mesh_inputs.push_back(exec.cluster_args_res);
+        }
+        if (exec.has_meshes) {
+            exec.mesh_draws_res = exec.graph.import("mesh_draws");
+            exec.mesh_inputs.push_back(exec.mesh_draws_res);
+        }
+        const GraphResource forward_world_res =
+            exec.forward
+                ? exec.graph.transient("forward_world",
+                                       sw_color_shape(SwFormat::Rgba16Float, display_size, true))
+                : kNoRes;
+        const GraphResource fsr_color_res =
+            exec.fsr2 ? exec.graph.transient(
+                            "fsr_color", sw_color_shape(SwFormat::Rgba16Float, render_size, true))
+                      : kNoRes;
+        const GraphResource post_world_res =
+            !exec.forward && (exec.post || exec.compat_effects)
+                ? exec.graph.transient("post_world",
+                                       sw_color_shape(SwFormat::Rgba8Unorm, display_size))
+                : kNoRes;
+        const GraphResource ldr_res =
+            exec.post_tonemap
+                ? exec.graph.transient("ldr", sw_color_shape(exec.frame_format, display_size))
+                : kNoRes;
+        const GraphResource depth_res =
+            exec.world_active ? exec.graph.transient("scene_depth", sw_depth_shape(render_size))
+                              : kNoRes;
+        GraphResource scene_world_res = frame_res;
+        GraphResource upscale_world_res = frame_res;
+        if (exec.forward) {
+            scene_world_res = exec.fsr2 ? fsr_color_res : forward_world_res;
+            upscale_world_res = forward_world_res;
+        } else if (exec.post || exec.compat_effects) {
+            scene_world_res = post_world_res;
+            upscale_world_res = post_world_res;
+        }
+
+        if (exec.effects) {
+            prepare_effects_resources(exec.graph, scene, frame_.target, exec.scene_w, exec.scene_h,
+                                      exec.display_w, exec.display_h);
+        }
+
+        GraphResource motion_res = kNoRes;
+        if (exec.path_traced) {
+            const GraphResource pd =
+                exec.graph.transient("prepass_depth", sw_depth_shape(render_size));
+            const GraphResource pn = exec.graph.transient(
+                "prepass_normals", sw_color_shape(SwFormat::Rgba8Unorm, render_size));
+            exec.graph.add_pass({.name = "path_prepass_clear",
+                                 .kind = GraphPassKind::Render,
+                                 .reads = {},
+                                 .writes = {pd, pn}});
+            exec.graph.add_pass({.name = "path_trace",
+                                 .kind = GraphPassKind::Compute,
+                                 .reads = {pd, pn},
+                                 .writes = {scene_world_res, depth_res}},
+                                [this, &exec, &scene](const detail::GraphContext&) {
+                                    exec.world = path_trace(scene, frame_.target, exec.display_w,
+                                                            exec.display_h);
+                                });
+        } else if (exec.world_active) {
+            GraphResource prepass_depth_res = kNoRes;
+            GraphResource prepass_normals_res = kNoRes;
+            GraphResource fsr_vel_res = kNoRes;
+            if (exec.fsr2) {
+                fsr_vel_res = exec.graph.transient(
+                    "fsr_velocity", sw_color_shape(SwFormat::Rg16Float, render_size));
+            }
+            if (exec.has_prepass) {
+                prepass_normals_res = exec.graph.transient(
+                    "prepass_normals", sw_color_shape(SwFormat::Rgba8Unorm, render_size));
+                prepass_depth_res =
+                    exec.graph.transient("prepass_depth", sw_depth_shape(render_size));
+                std::vector<GraphResource> pre_writes{prepass_normals_res, prepass_depth_res};
+                if (exec.motion) {
+                    if (exec.taa) {
+                        motion_res = exec.graph.import("taa_velocity");
+                    } else if (exec.fsr2) {
+                        motion_res = fsr_vel_res;
+                    } else if (exec.has_gen) {
+                        motion_res = exec.graph.import("gen_velocity");
+                    } else {
+                        motion_res = exec.graph.import("blur_velocity");
+                    }
+                    pre_writes.push_back(motion_res);
+                }
+                if (exec.has_gen) {
+                    pre_writes.push_back(exec.graph.import("gen_prepared"));
+                }
+                exec.graph.add_pass(
+                    {.name = "prepass",
+                     .kind = GraphPassKind::Render,
+                     .reads = exec.mesh_inputs,
+                     .writes = pre_writes},
+                    [this, &exec, &scene, any_pass2_ran](const detail::GraphContext&) {
+                        if (exec.forward || exec.capture) {
+                            exec.world = cleared_world(exec.scene_w, exec.scene_h);
+                        }
+                        run_prepass_pass1_exec(exec, scene);
+                        if (!any_pass2_ran) {
+                            finish_prepass_resolve_exec(exec, scene);
+                        }
+                    });
+                if (exec.hzb_current_res != kNoRes) {
+                    if (any_pass2_ran) {
+                        add_hzb_retest_graph_pass(exec, scene, prepass_depth_res, true,
+                                                  cluster_pass2_ran, ordinary_pass2_ran);
+                        exec.graph.add_pass({.name = "prepass_replay",
+                                             .kind = GraphPassKind::Render,
+                                             .reads = exec.mesh_inputs,
+                                             .writes = std::move(pre_writes)},
+                                            [this, &exec, &scene](const detail::GraphContext&) {
+                                                run_prepass_replay_exec(exec, scene);
+                                                finish_prepass_resolve_exec(exec, scene);
+                                            });
+                    }
+                    add_hzb_commit_graph_pass(exec, scene, prepass_depth_res, true);
+                }
+                if (exec.ssao && !exec.ray_occlusion_opt) {
+                    add_ssao_graph_passes(exec, scene, prepass_depth_res, prepass_normals_res,
+                                          screen_res);
+                }
+                if (exec.has_rays) {
+                    std::vector<GraphResource> ray_reads{prepass_depth_res, prepass_normals_res};
+                    if (exec.motion && motion_res != kNoRes) {
+                        ray_reads.push_back(motion_res);
+                    }
+                    exec.graph.add_pass({.name = "trace_rays",
+                                         .kind = GraphPassKind::Compute,
+                                         .reads = std::move(ray_reads),
+                                         .writes = {screen_res}},
+                                        [this, &exec, &scene](const detail::GraphContext&) {
+                                            run_trace_rays_exec(exec, scene);
+                                        });
+                }
+                if (exec.sdfgi) {
+                    exec.graph.add_pass({.name = "sdfgi",
+                                         .kind = GraphPassKind::Compute,
+                                         .reads = {prepass_depth_res, prepass_normals_res},
+                                         .writes = {screen_res}},
+                                        [this, &exec, &scene](const detail::GraphContext&) {
+                                            run_sdfgi_exec(exec, scene);
+                                        });
+                }
+            } else if (exec.fsr2) {
+                exec.graph.add_pass({.name = "fsr_clear_velocity",
+                                     .kind = GraphPassKind::Render,
+                                     .reads = {},
+                                     .writes = {fsr_vel_res}},
+                                    [&exec](const detail::GraphContext&) {
+                                        exec.velocity.assign(exec.render_pixels * 2,
+                                                             detail::kInvalidMotion);
+                                    });
+            }
+            const GraphResource ssr_hist_res = exec.ssr ? exec.graph.import("ssr_history") : kNoRes;
+            if (exec.ssr) {
+                if (!exec.ssr_was_primed) {
+                    add_color_graph_passes(exec, scene, scene_world_res, depth_res,
+                                           prepass_normals_res, prepass_depth_res, screen_res,
+                                           kNoRes, false, false, false, true);
+                    exec.graph.add_pass({.name = "ssr_prime_keep",
+                                         .kind = GraphPassKind::Render,
+                                         .reads = {scene_world_res},
+                                         .writes = {ssr_hist_res}},
+                                        [&exec, &scene](const detail::GraphContext&) {
+                                            keep_last_frame(scene, exec.world, exec.ssr_staged,
+                                                            exec.ssr_seen);
+                                            exec.world = std::move(exec.ssr_saved_sky);
+                                            exec.lights->ssao[3] = 1.0F;
+                                            exec.using_prime = false;
+                                        });
+                }
+                add_ssr_graph_passes(exec, scene, prepass_depth_res, prepass_normals_res,
+                                     screen_res, ssr_hist_res, scene_world_res);
+            }
+            add_color_graph_passes(exec, scene, scene_world_res, depth_res, prepass_normals_res,
+                                   prepass_depth_res, screen_res,
+                                   exec.has_prepass ? kNoRes : exec.hzb_current_res,
+                                   cluster_pass2_ran, ordinary_pass2_ran, true, false);
+            if (exec.taa) {
+                const GraphResource c_last = exec.graph.import("taa_color_last");
+                const GraphResource c_next = exec.graph.import("taa_color_next");
+                const GraphResource v_last = exec.graph.import("taa_vel_last");
+                if (exec.taa_was_primed) {
+                    exec.graph.add_pass(
+                        {.name = "taa resolve",
+                         .kind = GraphPassKind::Render,
+                         .reads = {scene_world_res, prepass_depth_res, motion_res, v_last, c_last},
+                         .writes = {c_next}},
+                        [&exec](const detail::GraphContext&) {
+                            exec.taa_resolved.assign(exec.world.pixels.size(), 0.0F);
+                            detail::run_taa(
+                                detail::taa_uniforms(exec.world.width, exec.world.height),
+                                {.color = exec.world.pixels,
+                                 .depth = exec.prepass_depth,
+                                 .velocity = exec.velocity,
+                                 .last_velocity = exec.taa_prev_velocity,
+                                 .history = exec.taa_prev_color.pixels},
+                                exec.taa_resolved);
+                        });
+                    exec.graph.add_pass({.name = "taa copy",
+                                         .kind = GraphPassKind::Copy,
+                                         .reads = {c_next},
+                                         .writes = {scene_world_res}},
+                                        [&exec](const detail::GraphContext&) {
+                                            exec.world.pixels = std::move(exec.taa_resolved);
+                                            exec.taa_staged = {.frames = exec.taa_prev_frames + 1,
+                                                               .view_projection =
+                                                                   exec.view_projection,
+                                                               .color = exec.world,
+                                                               .velocity = exec.velocity,
+                                                               .primed = true};
+                                            exec.taa_updated = true;
+                                        });
+                } else {
+                    exec.graph.add_pass({.name = "taa prime",
+                                         .kind = GraphPassKind::Copy,
+                                         .reads = {scene_world_res},
+                                         .writes = {c_next}},
+                                        [&exec](const detail::GraphContext&) {
+                                            exec.taa_staged = {.frames = exec.taa_prev_frames + 1,
+                                                               .view_projection =
+                                                                   exec.view_projection,
+                                                               .color = exec.world,
+                                                               .velocity = exec.velocity,
+                                                               .primed = true};
+                                            exec.taa_updated = true;
+                                        });
+                }
+            }
+            if (exec.fsr2) {
+                add_fsr_graph_passes(exec, scene, scene_world_res, depth_res, fsr_vel_res,
+                                     upscale_world_res);
+            }
+            if (exec.ssr) {
+                exec.graph.add_pass({.name = "ssr_keep_last_frame",
+                                     .kind = GraphPassKind::Render,
+                                     .reads = {scene_world_res},
+                                     .writes = {ssr_hist_res}},
+                                    [&exec, &scene](const detail::GraphContext&) {
+                                        keep_last_frame(scene, exec.world, exec.ssr_staged,
+                                                        exec.ssr_seen);
+                                        exec.ssr_updated = true;
+                                    });
+            }
+        }
+
+        if (exec.capture) {
+            const ProbeCapture cap = *scene.capture;
+            const GraphResource probe_raw_res = exec.graph.import("probe_raw");
+            exec.graph.add_pass({.name = "probe_capture",
+                                 .kind = GraphPassKind::Copy,
+                                 .reads = {forward_world_res},
+                                 .writes = {probe_raw_res}},
+                                [this, &exec, cap](const detail::GraphContext&) {
+                                    const std::uint32_t size = exec.display_w;
+                                    if (capture_raw_.size != size) {
+                                        capture_raw_ = empty_cube(size);
+                                    }
+                                    const std::size_t face = std::size_t{cap.face} * size * size;
+                                    for (std::size_t i = 0; i < std::size_t{size} * size; ++i) {
+                                        capture_raw_.levels[0][face + i] = {
+                                            detail::round_half(exec.world.pixels[i * 4]),
+                                            detail::round_half(exec.world.pixels[(i * 4) + 1]),
+                                            detail::round_half(exec.world.pixels[(i * 4) + 2]),
+                                            1.0F};
+                                    }
+                                });
+            if (cap.face + 1 == detail::kCubeFaces) {
+                const GraphResource probe_atlas_res = exec.graph.import("probe_atlas");
+                exec.graph.add_pass({.name = "probe_filter",
+                                     .kind = GraphPassKind::Compute,
+                                     .reads = {probe_raw_res},
+                                     .writes = {probe_atlas_res}},
+                                    [this, cap](const detail::GraphContext&) {
+                                        Texture& atlas = textures_.at(cap.atlas);
+                                        detail::cube_mipmaps(capture_raw_, true);
+                                        atlas.cubes.at(cap.cube) = detail::filter_cube(
+                                            capture_raw_, true, cap.ggx_samples);
+                                    });
+            }
+        } else if (exec.forward) {
+            add_forward_post_graph_passes(exec, scene, !exec.world_active, !exec.path_traced,
+                                          forward_world_res, depth_res, motion_res, frame_res,
+                                          ldr_res);
+        } else if (exec.compat_effects || exec.post) {
+            add_compat_post_graph_passes(exec, scene, post_world_res, frame_res, ldr_res);
+        }
+
+        Result<detail::CompiledGraph> compiled = exec.graph.compile();
+        if (!compiled) {
+            return compiled.error();
+        }
+        if (exec.effects) {
+            bind_effects_frame(exec.graph, compiled.value(), scene);
+        }
+        exec.graph.execute_if(compiled.value(),
+                              [&](std::uint32_t) { return !exec.error.has_value(); });
+        if (exec.error) {
+            if (exec.fsr2_reset_existing && exec.fsr2_existing != nullptr) {
+                exec.fsr2_existing->clock = {};
+                exec.fsr2_existing->view_projection = {};
+                exec.fsr2_existing->jitter = {};
+                exec.fsr2_existing->output.clear();
+            }
+            return *exec.error;
+        }
+
+        if (exec.effects) {
+            commit_effects_histories(frame_.target, scene);
+        } else {
+            forget(compositor_histories_, frame_.target);
+        }
+        graph_report_ = exec.graph.report(compiled.value());
+        if (exec.capture) {
+            return {};
+        }
+        if (exec.hzb_active) {
+            if (exec.hzb_updated) {
+                hzb_history(frame_.target, exec.scene_w, exec.scene_h) = std::move(exec.hzb_staged);
+            }
+        } else {
+            forget(hzb_histories_, frame_.target);
+        }
+        if (exec.fog_updated) {
+            fog_state(frame_.target) = std::move(exec.fog_staged);
+        }
+        if (exec.taa_updated) {
+            taa_history(frame_.target, exec.scene_w, exec.scene_h) = std::move(exec.taa_staged);
+        } else if (exec.taa_reset_primed) {
+            if (TaaHistory* existing = find_state(taa_histories_, frame_.target);
+                existing != nullptr) {
+                existing->primed = false;
+            }
+        }
+        if (exec.ssr_updated) {
+            ssr_history(frame_.target, scene.ssr.settings, exec.scene_w, exec.scene_h) =
+                std::move(exec.ssr_staged);
+        }
+        if (exec.fsr2 && exec.fsr2_updated) {
+            if (exec.fsr2_new_state != nullptr) {
+                Fsr2State& dst = state_for(fsr2_states_, frame_.target);
+                dst = std::move(*exec.fsr2_new_state);
+                dst.clock = exec.fsr2_next_clock;
+                dst.view_projection = exec.fsr2_next_vp;
+                dst.jitter = exec.fsr2_next_jitter;
+            } else if (exec.fsr2_existing != nullptr) {
+                exec.fsr2_existing->clock = exec.fsr2_next_clock;
+                exec.fsr2_existing->view_projection = exec.fsr2_next_vp;
+                exec.fsr2_existing->jitter = exec.fsr2_next_jitter;
+            }
+        }
+        if (exec.blur_updated) {
+            motion_blur_state(frame_.target) = exec.blur_staged;
+            blur_motion_ = std::move(exec.blur_motion_staged);
+        } else if (exec.has_blur) {
+            blur_motion_ = std::move(exec.blur_motion_staged);
+        } else {
+            blur_motion_.clear();
+        }
+        if (exec.gen_updated) {
+            FrameGenerationState& dst = frame_generation_state(frame_.target);
+            dst.prepared = std::move(exec.gen_staged.prepared);
+            dst.prepared_now = exec.gen_staged.prepared_now;
+            if (exec.gen_staged.kept_now) {
+                dst.kept_width = exec.gen_staged.kept_width;
+                dst.kept_height = exec.gen_staged.kept_height;
+                dst.kept_depth = std::move(exec.gen_staged.kept_depth);
+                dst.kept_motion = std::move(exec.gen_staged.kept_motion);
+                dst.kept_now = true;
+            }
+        }
+        if (exec.brightness_updated &&
+            (frame_.target == TextureId::None || textures_.contains(frame_.target))) {
+            exposure_histories_[frame_.target] = exec.brightness_staged;
+        }
+        return {};
     }
 
     struct DenoiseGuides {
@@ -5273,16 +7558,6 @@ private:
         return state_for(frame_generation_states_, target);
     }
 
-    static void keep_for_generator(FrameGenerationState& state, std::span<const float> depth,
-                                   std::span<const float> motion, std::uint32_t width,
-                                   std::uint32_t height) {
-        state.kept_width = width;
-        state.kept_height = height;
-        state.kept_depth.assign(depth.begin(), depth.end());
-        state.kept_motion.assign(motion.begin(), motion.end());
-        state.kept_now = true;
-    }
-
     static detail::FramePrepared still_frame(std::uint32_t width, std::uint32_t height,
                                              const Scene3D* scene, const Mat4* previous) {
         const std::size_t pixels = std::size_t{width} * height;
@@ -5310,7 +7585,7 @@ private:
             }
         }
         if (state == nullptr) {
-            if (!frame_.scene || !detail::uses_frame_generation(*frame_.scene)) {
+            if (!frame_.scene || !detail::uses_frame_generation(*frame_.scene, frame_.target)) {
                 return;
             }
             state = &frame_generation_state(frame_.target);
@@ -5337,107 +7612,32 @@ private:
         }
     }
 
-    Result<Fsr2State*> fsr2_state(TextureId target, const std::array<std::uint32_t, 4>& sizes,
-                                  bool fsr3, const std::string& added) {
+    Result<void> prepare_fsr2_state(TextureId target, const std::array<std::uint32_t, 4>& sizes,
+                                    bool fsr3, const std::string& added, Fsr2State*& existing_out,
+                                    std::unique_ptr<Fsr2State>& new_out) {
         fsr3 = fsr3 && added.empty();
-        Fsr2State* found = nullptr;
-        for (auto& [id, state] : fsr2_states_) {
-            if (id == target) {
-                found = &state;
-            }
+        existing_out = find_state(fsr2_states_, target);
+        new_out.reset();
+        if (existing_out != nullptr && existing_out->sizes == sizes && existing_out->fsr3 == fsr3 &&
+            existing_out->added == added) {
+            return {};
         }
-        if (found != nullptr && found->sizes == sizes && found->fsr3 == fsr3 &&
-            found->added == added) {
-            return found;
-        }
-        if (found == nullptr) {
-            found = &fsr2_states_.emplace_back(target, Fsr2State{}).second;
-        }
-        *found = Fsr2State{};
-        found->sizes = sizes;
-        found->fsr3 = fsr3;
+        auto next = std::make_unique<Fsr2State>();
+        next->sizes = sizes;
+        next->fsr3 = fsr3;
         if (!added.empty()) {
             const std::optional<UpscalerInfo> info = find_upscaler(added);
             if (info && info->make_temporal) {
-                found->temporal = info->make_temporal();
+                next->temporal = info->make_temporal();
             }
-            if (found->temporal == nullptr) {
+            if (next->temporal == nullptr) {
                 return make_error(ErrorCode::InvalidArgument,
                                   "temporal upscaler " + added + " made nothing");
             }
-            found->added = added;
+            next->added = added;
         }
-        return found;
-    }
-
-    static detail::HdrImage upscale_fsr2(const Scene3D& scene, Fsr2State& state,
-                                         const Fsr2Camera& camera, const detail::HdrImage& world,
-                                         std::span<const float> depth,
-                                         std::span<const float> velocity, std::uint32_t width,
-                                         std::uint32_t height) {
-        const detail::Fsr2Frame frame{.render_width = world.width,
-                                      .render_height = world.height,
-                                      .display_width = width,
-                                      .display_height = height,
-                                      .jitter = camera.jitter,
-                                      .projection = scene.projection,
-                                      .view_projection = multiply(scene.projection, scene.camera),
-                                      .previous = camera.previous,
-                                      .sharpness = scene.fsr2.value_or(Fsr2Scaling{}).sharpness,
-                                      .frame_index = state.clock.frames,
-                                      .phases = state.clock.phases};
-        detail::HdrImage out{.width = width, .height = height, .pixels = {}};
-        out.pixels.resize(std::size_t{width} * height * 4);
-        const detail::Fsr2Inputs inputs{.color = world.pixels, .depth = depth, .motion = velocity};
-        if (state.temporal != nullptr) {
-            upscale_temporal(scene, state, frame, inputs, out);
-        } else if (state.fsr3) {
-            detail::run_fsr3(detail::fsr3_uniforms(frame, state.jitter), inputs, state.history3,
-                             out.pixels);
-        } else {
-            detail::run_fsr2(detail::fsr2_uniforms(frame), inputs, state.history, out.pixels);
-        }
-        state.view_projection = multiply(scene.projection, scene.camera);
-        state.jitter = camera.jitter;
-        return out;
-    }
-
-    static void upscale_temporal(const Scene3D& scene, Fsr2State& state,
-                                 const detail::Fsr2Frame& frame, const detail::Fsr2Inputs& inputs,
-                                 detail::HdrImage& out) {
-        const detail::Fsr2Uniforms uniforms = detail::fsr2_uniforms(frame);
-        std::vector<float> color(inputs.color.begin(), inputs.color.end());
-        std::vector<float> depth(inputs.depth.begin(), inputs.depth.end());
-        std::vector<float> motion = detail::run_fsr2_dilate(uniforms, inputs);
-        state.output.resize(out.pixels.size(), 0.0F);
-        const auto texture = [](std::uint32_t width, std::uint32_t height,
-                                std::span<float> pixels) {
-            return NativeTexture{.width = width, .height = height, .pixels = pixels};
-        };
-        const TemporalFrame temporal{
-            .device = {.backend = Backend::Software},
-            .commands = nullptr,
-            .size = {.render_width = frame.render_width,
-                     .render_height = frame.render_height,
-                     .output_width = frame.display_width,
-                     .output_height = frame.display_height},
-            .color = texture(frame.render_width, frame.render_height, color),
-            .depth = texture(frame.render_width, frame.render_height, depth),
-            .motion = texture(frame.render_width, frame.render_height, motion),
-            .output = texture(frame.display_width, frame.display_height, state.output),
-            .jitter = {uniforms.jitter_scale[0], uniforms.jitter_scale[1]},
-            .reset = state.clock.frames == 0,
-            .sharpness = frame.sharpness,
-            .projection = scene.projection,
-            .camera = scene.camera};
-        if (auto done = state.temporal->upscale(temporal); !done) {
-            log::error("the temporal upscaler failed",
-                       {{"upscaler", state.added}, {"error", done.error().message}});
-        }
-        for (float& value : state.output) {
-            value = detail::round_half(value);
-        }
-        out.pixels = state.output;
+        new_out = std::move(next);
+        return {};
     }
 
     TaaHistory& taa_history(TextureId target, std::uint32_t width, std::uint32_t height) {
@@ -5463,21 +7663,6 @@ private:
         }
         return hzb_histories_.emplace_back(target, HzbHistory{}).second;
     }
-
-    class PathBindings final : public detail::PathTextures {
-    public:
-        std::vector<std::array<Bound, detail::kMeshTextures>> slots;
-        Bound sky_texture;
-        Bound radiance_texture;
-
-        [[nodiscard]] Float4 sample(std::size_t draw, std::size_t slot,
-                                    std::array<float, 2> uv) const override {
-            return slots[draw].at(slot).sample(uv[0], uv[1]);
-        }
-        [[nodiscard]] Float4 sky(bool radiance, std::array<float, 2> coords) const override {
-            return (radiance ? radiance_texture : sky_texture).sample(coords[0], coords[1]);
-        }
-    };
 
     std::vector<detail::PathMesh> path_meshes() {
         std::vector<detail::PathMesh> meshes;
@@ -5703,27 +7888,6 @@ private:
     FogState& fog_state(TextureId target) { return state_for(fog_states_, target); }
 
     void forget_taa_history(TextureId target) { forget(taa_histories_, target); }
-
-    static void resolve_taa(detail::HdrImage& world, std::span<const float> depth,
-                            std::vector<float> velocity, TaaHistory& history,
-                            const Mat4& view_projection) {
-        if (history.primed) {
-            std::vector<float> resolved(world.pixels.size(), 0.0F);
-            detail::run_taa(detail::taa_uniforms(world.width, world.height),
-                            {.color = world.pixels,
-                             .depth = depth,
-                             .velocity = velocity,
-                             .last_velocity = history.velocity,
-                             .history = history.color.pixels},
-                            resolved);
-            world.pixels = std::move(resolved);
-        }
-        history.color = world;
-        history.velocity = std::move(velocity);
-        history.view_projection = view_projection;
-        history.primed = true;
-        ++history.frames;
-    }
 
     SsrHistory& ssr_history(TextureId target, const SsrSettings& settings, std::uint32_t width,
                             std::uint32_t height) {
@@ -6441,6 +8605,7 @@ private:
     std::unordered_map<TextureId, Texture> textures_;
     std::unordered_map<TextureId, Texture> retired_;
     std::uint32_t next_texture_ = 1;
+    std::size_t render_target_count_ = 0;
     std::unordered_map<MeshId, SoftwareMesh> meshes_;
     std::unordered_map<MeshId, SoftwareMesh> retired_meshes_;
     std::unordered_map<MeshId, SoftwareMesh> frame_cluster_meshes_;
@@ -6521,13 +8686,8 @@ private:
     std::uint64_t texture_epoch_ = 1;
     detail::CpuParticles particles_;
     std::vector<Vertex2D> particle_vertices_;
-    struct Brightness {
-        std::uint32_t width = 0;
-        std::uint32_t height = 0;
-        std::uint64_t version = 0;
-        float value = 0.0F;
-    };
-    std::optional<Brightness> brightness_;
+    std::unordered_map<TextureId, Brightness> exposure_histories_;
+    std::optional<Brightness> retired_exposure_;
     bool in_frame_ = false;
     Frame frame_;
     std::vector<Vertex2D> vertices_;

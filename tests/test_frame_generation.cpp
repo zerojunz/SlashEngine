@@ -1,4 +1,5 @@
 #include "../engine/render/src/frame_generation.hpp"
+#include "../engine/render/src/ssr.hpp"
 #include "devices.hpp"
 
 #include "slash/render/device.hpp"
@@ -285,12 +286,65 @@ TEST_CASE("Frame generation refuses what it can't generate from") {
 
     render::Scene3D scene;
     scene.frame_generation = true;
-    CHECK(detail::uses_frame_generation(scene));
+    CHECK(detail::uses_frame_generation(scene, target.value()));
     scene.method = render::RenderMethod::Compatibility;
-    CHECK_FALSE(detail::uses_frame_generation(scene));
+    CHECK_FALSE(detail::uses_frame_generation(scene, target.value()));
     scene.method = render::RenderMethod::ForwardPlus;
     scene.path_trace = render::PathTrace3D{};
-    CHECK_FALSE(detail::uses_frame_generation(scene));
+    CHECK_FALSE(detail::uses_frame_generation(scene, target.value()));
+}
+
+TEST_CASE("a successful window draw advances mesh history without a velocity attachment") {
+    struct Positions {
+        int previous = 1;
+        int current = 2;
+        bool moved = true;
+    };
+    constexpr render::MeshId kMesh{1};
+    constexpr render::MeshId kOther{2};
+    std::map<render::MeshId, Positions> meshes{{kMesh, {}}, {kOther, {}}};
+    std::array<detail::MeshDraw, 1> draws{};
+    draws[0].mesh = kMesh;
+    render::Frame frame;
+    auto& scene = frame.scene.emplace();
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.frame_generation = true;
+    CHECK_FALSE(detail::uses_motion_vectors(scene, frame.target));
+    const auto& mesh = meshes.at(kMesh);
+    detail::advance_mesh_history(frame, false, draws, meshes);
+    CHECK(mesh.moved);
+    detail::advance_mesh_history(frame, true, draws, meshes);
+    CHECK_FALSE(mesh.moved);
+    CHECK(meshes.at(kOther).moved);
+    scene.frame_generation = false;
+    scene.post.motion_blur = 0.5F;
+    CHECK(detail::uses_motion_vectors(scene, frame.target));
+    CHECK((mesh.moved ? mesh.previous : mesh.current) == mesh.current);
+}
+
+TEST_CASE("window draws select a motion attachment only for active temporal features") {
+    render::Scene3D scene;
+    scene.method = render::RenderMethod::ForwardPlus;
+    scene.frame_generation = true;
+    constexpr TextureId kWindow = TextureId::None;
+    constexpr TextureId kTexture{1};
+    CHECK_FALSE(detail::uses_frame_generation(scene, kWindow));
+    CHECK_FALSE(detail::uses_motion_vectors(scene, kWindow));
+    CHECK_FALSE(detail::uses_prepass(scene, kWindow));
+    CHECK(detail::uses_frame_generation(scene, kTexture));
+    CHECK(detail::uses_motion_vectors(scene, kTexture));
+    CHECK(detail::uses_prepass(scene, kTexture));
+    scene.ssao.enabled = true;
+    CHECK(detail::uses_prepass(scene, kWindow));
+    CHECK_FALSE(detail::uses_motion_vectors(scene, kWindow));
+    scene.use_taa = true;
+    CHECK(detail::uses_motion_vectors(scene, kWindow));
+    scene.use_taa = false;
+    scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F};
+    CHECK(detail::uses_motion_vectors(scene, kWindow));
+    scene.fsr2.reset();
+    scene.post.motion_blur = 0.5F;
+    CHECK(detail::uses_motion_vectors(scene, kWindow));
 }
 
 namespace {

@@ -1130,18 +1130,16 @@ launch rows and the after-launch features above.
   `kAutoLod`, `lod_distances`, `lod_bias` and `Scene3D::mesh_lod_threshold` while grouping camera
   and shadow runs by mesh and material rather than index range, so camera moves trigger zero
   persistent uploads, every `ModelInstances3D` instance picks its own LOD in one run, and shadow
-  maps reuse the camera's LOD even for camera-frustum-culled casters), occlusion culling of ordinary
-  draws on the GPU (done: two-pass reverse-Z HZB in `mesh_cull.hlsl` reusing `hzb.hlsl` and
-  per-target `HzbHistory` on Vulkan, Metal, Direct3D 12 and WebGPU, with unified Pass 2 rescue and
-  fresh-clear replay alongside cluster meshes, shadow-caster preservation, and a bit-exact CPU twin
-  in `detail::cull_meshes` / `SoftwareDevice`), and a frame
-  graph over the devices' passes (done: what each reads and writes, passes nothing uses left out,
-  transient textures of the same shape sharing memory within one feature's graph, for the
-  post-processing, compositor effect points, SSAO, SSR, subsurface and mesh blending passes on the
-  GPU and WebGPU devices; the graph merges independent compute work so it shares barriers, but only
-  `FrameGraph` and its test have such a pass, since no device graph has a compute pass yet; FSR's
-  and the mesh passes' own textures stay theirs for now).
-  FSR and mesh textures still need to move into the frame graph.
+  maps reuse the camera's LOD even for camera-frustum-culled casters). Ordinary and clustered
+  draws share a two-pass reverse-Z occlusion pyramid on Vulkan, Metal, Direct3D 12 and WebGPU.
+  A second pass retests hidden geometry against current depth before replaying visible draws.
+  Shadow casters keep their own visibility. The software renderer follows the same culling rules.
+  One frame graph and transient texture pool on each GPU backend cover the mesh passes,
+  prepass, SSAO, SSR, subsurface scattering, mesh blending, all seven compositor callbacks,
+  TAA, FSR 2 and 3, and post-processing. Native devices also support external temporal
+  upscalers. SoftwareDevice records the corresponding logical passes. Compatible textures
+  with disjoint lifetimes share storage. Per-target histories persist across frames, and a
+  barrier separates clearing the FSR reconstruction buffer from scattering into it.
   OpenGL indexed instancing is done (`mesh_plain_gl_instanced.hlsl`,
   `mesh_gl_instanced.hlsl`, `shadow_plain_gl_instanced.hlsl`, `shadow_gl_instanced.hlsl`,
   `src/gl_instancing.hpp`, 64-instance 14,336-byte uniform block with compact packing and a single
@@ -1159,8 +1157,8 @@ launch rows and the after-launch features above.
   linear HDR after upscaling and before tonemapping, `post_tonemap` running at display resolution
   in LDR after tonemapping, named and sized textures in `rgba16f`/`rgba8`/`rg16f`/`r16f`/`r8`
   with `linear`/`nearest` filtering, multiple outputs `COLOR`..`COLOR3`, double-buffered per-target
-  history, one per-frame effects `FrameGraph` with transient aliasing and dead-pass culling across
-  software, Vulkan, Metal, Direct3D 12 and WebGPU, layer-filtered 3D mesh passes (`"kind": "mesh_pass"`,
+  history, the unified per-frame `FrameGraph` with cross-feature transient aliasing and dead-pass
+  culling across software, Vulkan, Metal, Direct3D 12 and WebGPU, layer-filtered 3D mesh passes (`"kind": "mesh_pass"`,
   Unity RenderObjects style: `layer_mask`, `queue`, `depth_test`/`depth_write`/camera-distance
   `depth_compare`, `override_cull`, `.standard_material.json`/spatial `.material.json` overrides,
   named/history outputs, pass-0 GPU culling reuse, and interleaved execution with screen effects

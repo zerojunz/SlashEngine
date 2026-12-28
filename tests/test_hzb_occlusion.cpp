@@ -19,6 +19,7 @@
 #include <limits>
 #include <optional>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace render = slash::render;
@@ -704,6 +705,46 @@ TEST_CASE("SoftwareDevice isolates HZB history across targets, resize, destroy, 
     CHECK(draw_scaled(t4, 0.5F) == 1U);
 }
 
+TEST_CASE("Compatibility keeps the sky when shadow casters use a split cluster draw") {
+    const QuadClusterMesh source(0.8F, 0.8F);
+    const auto back = translation_mat(0.0F, 0.0F, -6.0F);
+    const auto red = solid_material({0.9F, 0.1F, 0.1F, 1.0F});
+    auto scene = base_scene(render::RenderMethod::Compatibility);
+    scene.sky.kind = render::SkyKind::Color;
+    scene.sky.color = {0.1F, 0.85F, 0.15F};
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const auto wall = make_quad_mesh(*device, 4.0F, 4.0F);
+        const auto cluster = device->create_cluster_mesh(source.desc());
+        REQUIRE(cluster.ok());
+        for (const bool cull : {false, true}) {
+            CAPTURE(cull);
+            const auto target = make_target(*device, 65, 49);
+            const auto draw_at = [&](float x) {
+                REQUIRE(
+                    device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene})
+                        .ok());
+                REQUIRE(device->draw_mesh(wall, translation_mat(x, 0.0F, -2.0F), red).ok());
+                REQUIRE(device
+                            ->draw_cluster_mesh(cluster.value(), back, red, default_view(49, cull),
+                                                1, render::ShadowCasting::Off, back)
+                            .ok());
+                REQUIRE(device->end_frame().ok());
+                return read_target(*device, target);
+            };
+            (void)draw_at(0.0F);
+            (void)draw_at(0.0F);
+            const auto revealed = draw_at(10.0F);
+            CHECK(revealed.pixels[1] > 190U);
+            CHECK(revealed.pixels[0] < 100U);
+            CHECK(revealed.pixels[((24U * 65U) + 32U) * 4U] > 180U);
+            device->destroy_texture(target);
+        }
+        device->destroy_cluster_mesh(cluster.value());
+        device->destroy_mesh(wall);
+    }
+}
+
 TEST_CASE("SoftwareDevice path tracing renders direct cluster draws identically to meshes") {
     const auto render_mode = [](bool use_cluster, bool draw_anything) {
         auto dev = render::create_software_device();
@@ -1380,6 +1421,43 @@ render::Image render_hzb_frame(
 
 }
 
+TEST_CASE("an empty Compatibility frame forgets the previous occlusion pyramid") {
+    auto device = slash::test::gpu_device();
+    if (!device) {
+        return;
+    }
+    const auto wall = make_quad_mesh(*device, 4.0F, 4.0F);
+    const QuadClusterMesh source(0.8F, 0.8F);
+    const auto mesh = device->create_cluster_mesh(source.desc());
+    REQUIRE(mesh.ok());
+    const auto scene = base_scene(render::RenderMethod::Compatibility);
+    const auto model = translation_mat(0, 0, -6);
+    const auto draw = [&](render::TextureId target, float x) {
+        return render_hzb_frame(*device, target, scene, wall, translation_mat(x, 0, -2),
+                                mesh.value(), model, model, solid_material({0.9F, 0.1F, 0.1F, 1}),
+                                default_view(49, true));
+    };
+    const auto old = make_target(*device, 65, 49);
+    const auto fresh = make_target(*device, 65, 49);
+    (void)draw(old, 0);
+    const auto initial = device->stats().graph_passes;
+    (void)draw(old, 0);
+    if (device->backend() == render::Backend::Metal) {
+        REQUIRE(device->stats().graph_passes > initial);
+    }
+    REQUIRE(device->begin_frame({.target = old, .clear = {}, .scene = scene}).ok());
+    REQUIRE(device->end_frame().ok());
+    const auto resumed = draw(old, 10);
+    const auto resumed_passes = device->stats().graph_passes;
+    const auto reference = draw(fresh, 10);
+    CHECK(resumed_passes == device->stats().graph_passes);
+    CHECK(resumed.pixels == reference.pixels);
+    device->destroy_texture(fresh);
+    device->destroy_texture(old);
+    device->destroy_cluster_mesh(mesh.value());
+    device->destroy_mesh(wall);
+}
+
 TEST_CASE("Two-pass HZB occlusion and Pass 2 disocclusion match no-HZB across backends") {
     const QuadClusterMesh back_src(0.8F, 0.8F);
     const render::Material3D back_mat = solid_material({0.9F, 0.1F, 0.1F, 1.0F});
@@ -1400,10 +1478,20 @@ TEST_CASE("Two-pass HZB occlusion and Pass 2 disocclusion match no-HZB across ba
         REQUIRE(wall_made.ok());
         REQUIRE(back_made.ok());
 
-        for (const bool use_taa : {false, true}) {
+        for (const auto& [use_taa, pre_opaque] : {std::pair{false, false}, std::pair{true, false},
+                                                  std::pair{false, true}, std::pair{true, true}}) {
+            CAPTURE(pre_opaque);
             CAPTURE(use_taa);
             render::Scene3D scene = base_scene();
             scene.use_taa = use_taa;
+            if (pre_opaque) {
+                scene.mesh_passes.push_back({.callback = render::EffectCallback::PreOpaque,
+                                             .layer_mask = 2U,
+                                             .clear_output = true,
+                                             .clear_color = {0.0F, 0.0F, 0.5F, 1.0F},
+                                             .depth_test = false,
+                                             .depth_write = false});
+            }
             const render::TextureId t_hzb = make_target(*device, 65, 49);
             const render::TextureId t_ref = make_target(*device, 65, 49);
             const render::ClusterDrawView v_hzb = default_view(49, true);
@@ -1430,6 +1518,9 @@ TEST_CASE("Two-pass HZB occlusion and Pass 2 disocclusion match no-HZB across ba
                                  back_made.value(), back_model, back_model, back_mat, v_ref);
             const std::size_t center = ((std::size_t{24} * 65U) + 32U) * 4U;
             CHECK(dis_hzb.pixels[center] > 100U);
+            if (pre_opaque) {
+                CHECK(dis_hzb.pixels[2] > 32U);
+            }
             CHECK(pixel_diffs_within(dis_hzb, dis_ref, 0) == 0U);
 
             device->destroy_texture(t_hzb);
@@ -3341,12 +3432,14 @@ TEST_CASE("PreOpaque depth masks visibility draws after ordinary HZB rescue") {
                                          .depth_test = true,
                                          .depth_write = true});
             const auto target = make_target(*device, kW, kH);
-            const auto draw = [&](float wall_x) {
+            const auto draw = [&](float wall_x, bool coplanar = false) {
                 REQUIRE(
                     device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene})
                         .ok());
                 REQUIRE(device
-                            ->draw_mesh(object.value(), translation_mat(0.4F, 0, -2),
+                            ->draw_mesh(object.value(),
+                                        coplanar ? translation_mat(1.2F, 0, -6)
+                                                 : translation_mat(0.4F, 0, -2),
                                         solid_material({1, 1, 1, 1}), 2U,
                                         render::ShadowCasting::Off)
                             .ok());
@@ -3391,9 +3484,12 @@ TEST_CASE("PreOpaque depth masks visibility draws after ordinary HZB rescue") {
                 CHECK(image->pixels[kMask + 1] == 0);
                 CHECK(image->pixels[kMask + 2] == 0);
             }
+            ++scene.hzb_origin_revision;
+            const auto equal_depth = draw(3.2F, true);
+            CHECK(equal_depth.pixels[kMask + 1] == 0);
             scene.mesh_passes.front().depth_write = false;
             ++scene.hzb_origin_revision;
-            const auto visible = draw(3.2F);
+            const auto visible = draw(3.2F, true);
             CHECK(visible.pixels[kMask + 1] == 255);
             device->destroy_texture(target);
         }

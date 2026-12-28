@@ -1872,7 +1872,7 @@ TEST_CASE(
         CHECK(px[2] == 0);
         const render::Stats st = device->stats();
         CHECK(st.graph_culled == 1);
-        CHECK(st.graph_passes == 3);
+        CHECK(st.graph_passes == 6);
         CHECK(st.transient_allocated_bytes < st.transient_bytes);
         device->destroy_texture(target.value());
     }

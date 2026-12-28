@@ -609,3 +609,416 @@ TEST_CASE("bilinear scaling stretches the render, filtered") {
         CHECK(std::abs(image.pixels[at + 1] - 231) <= 1);
     }
 }
+
+namespace {
+
+struct ClearUpscalersGuard {
+    ClearUpscalersGuard() { slash::render::clear_added_upscalers(); }
+    ClearUpscalersGuard(const ClearUpscalersGuard&) = delete;
+    ClearUpscalersGuard& operator=(const ClearUpscalersGuard&) = delete;
+    ClearUpscalersGuard(ClearUpscalersGuard&&) = delete;
+    ClearUpscalersGuard& operator=(ClearUpscalersGuard&&) = delete;
+    ~ClearUpscalersGuard() { slash::render::clear_added_upscalers(); }
+};
+
+struct TemporalCall {
+    slash::render::Backend backend = slash::render::Backend::Null;
+    bool reset = false;
+    bool failed = false;
+};
+
+struct ScriptedTemporalState {
+    std::vector<TemporalCall> calls;
+    bool fail_all = false;
+    std::size_t fail_on_call = 0;
+};
+
+ScriptedTemporalState& scripted_state() {
+    static ScriptedTemporalState state;
+    return state;
+}
+
+class ScriptedTemporal final : public slash::render::TemporalUpscaler {
+public:
+    slash::Result<void> upscale(const slash::render::TemporalFrame& frame) override {
+        ScriptedTemporalState& state = scripted_state();
+        const std::size_t call_index = state.calls.size() + 1U;
+        const bool should_fail =
+            state.fail_all || (state.fail_on_call > 0U && call_index == state.fail_on_call);
+        state.calls.push_back(
+            {.backend = frame.device.backend, .reset = frame.reset, .failed = should_fail});
+        if (should_fail) {
+            return slash::make_error(slash::ErrorCode::PlatformFailure,
+                                     "expected upscaler failure");
+        }
+        if (frame.device.backend == slash::render::Backend::Software) {
+            for (std::uint32_t y = 0; y < frame.output.height; ++y) {
+                for (std::uint32_t x = 0; x < frame.output.width; ++x) {
+                    const std::uint32_t sx = x * frame.color.width / frame.output.width;
+                    const std::uint32_t sy = y * frame.color.height / frame.output.height;
+                    for (std::size_t c = 0; c < 4U; ++c) {
+                        frame.output.pixels[((std::size_t{y} * frame.output.width + x) * 4U) + c] =
+                            frame.color
+                                .pixels[((std::size_t{sy} * frame.color.width + sx) * 4U) + c];
+                    }
+                }
+            }
+        }
+        return {};
+    }
+};
+
+std::size_t differing_pixels(const Image& a, const Image& b, int tol) {
+    REQUIRE(a.pixels.size() == b.pixels.size());
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < a.pixels.size(); i += 4U) {
+        for (std::size_t c = 0; c < 4U; ++c) {
+            if (std::abs(int{a.pixels[i + c]} - int{b.pixels[i + c]}) > tol) {
+                ++count;
+                break;
+            }
+        }
+    }
+    return count;
+}
+
+std::size_t differing_channels(const Image& a, const Image& b, int tol) {
+    REQUIRE(a.pixels.size() == b.pixels.size());
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < a.pixels.size(); ++i) {
+        count += std::abs(int{a.pixels[i]} - int{b.pixels[i]}) > tol ? 1U : 0U;
+    }
+    return count;
+}
+
+int max_channel_diff(const Image& a, const Image& b) {
+    REQUIRE(a.pixels.size() == b.pixels.size());
+    int worst = 0;
+    for (std::size_t i = 0; i < a.pixels.size(); ++i) {
+        worst = std::max(worst, std::abs(int{a.pixels[i]} - int{b.pixels[i]}));
+    }
+    return worst;
+}
+
+int channel_at(const Image& image, std::uint32_t x, std::uint32_t y, std::size_t ch) {
+    return image.pixels.at(((std::size_t{y} * image.width + x) * 4U) + ch);
+}
+
+slash::Result<slash::render::MeshId> make_quad_mesh(RenderDevice& device) {
+    const std::vector<slash::render::Vertex3D> vertices{
+        {.position = {-0.55F, -0.55F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 0.0F}},
+        {.position = {0.55F, -0.55F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 0.0F}},
+        {.position = {0.55F, 0.55F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 1.0F}},
+        {.position = {-0.55F, 0.55F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 1.0F}},
+    };
+    const std::vector<std::uint32_t> indices{0, 1, 2, 0, 2, 3};
+    return device.create_mesh(vertices, indices);
+}
+
+slash::Result<void> draw_solid_3d(RenderDevice& device, TextureId target, std::uint32_t width,
+                                  std::uint32_t height, slash::render::MeshId mesh,
+                                  slash::render::Color clear, std::array<float, 4> albedo,
+                                  std::optional<slash::render::Fsr2Scaling> fsr2 = std::nullopt) {
+    slash::render::Scene3D scene;
+    scene.method = slash::render::RenderMethod::ForwardPlus;
+    scene.projection = slash::render::orthogonal(
+        1.5F, static_cast<float>(width) / static_cast<float>(height), 0.1F, 10.0F);
+    scene.fsr2 = fsr2;
+    slash::render::Mat4 model = scene.camera;
+    model[14] = -2.0F;
+    slash::render::Material3D mat;
+    mat.albedo = albedo;
+    mat.unshaded = true;
+    mat.cull = slash::render::CullMode::Disabled;
+    auto begun = device.begin_frame({.target = target, .clear = clear, .scene = scene});
+    if (!begun.ok()) {
+        return begun.error();
+    }
+    auto drawn = device.draw_mesh(mesh, model, mat);
+    if (!drawn.ok()) {
+        return drawn.error();
+    }
+    return device.end_frame();
+}
+
+void clear_target(RenderDevice& device, TextureId target, slash::render::Color clear) {
+    Frame frame;
+    frame.target = target;
+    frame.clear = clear;
+    REQUIRE(device.begin_frame(frame).ok());
+    REQUIRE(device.end_frame().ok());
+}
+
+}
+
+TEST_CASE("a failing external temporal upscaler propagates the error, isolates pooled targets, "
+          "and resets history") {
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr || gpu->backend() == slash::render::Backend::WebGpu) {
+        MESSAGE("no supported GPU backend for external temporal upscalers; skipped");
+        return;
+    }
+    CAPTURE(slash::render::backend_name(gpu->backend()));
+    ClearUpscalersGuard guard;
+    scripted_state() = {};
+    REQUIRE(slash::render::add_upscaler(
+                {.name = "scripted_fail",
+                 .temporal = true,
+                 .supports = {},
+                 .make = {},
+                 .make_temporal = [] { return std::make_unique<ScriptedTemporal>(); }})
+                .ok());
+
+    const auto software = slash::render::create_software_device();
+    const auto gpu_mesh = make_quad_mesh(*gpu);
+    const auto sw_mesh = make_quad_mesh(*software);
+    REQUIRE(gpu_mesh.ok());
+    REQUIRE(sw_mesh.ok());
+
+    const auto target_a =
+        gpu->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    const auto target_b =
+        gpu->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    const auto target_c =
+        gpu->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    const auto sw_target_a =
+        software->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    const auto sw_target_c =
+        software->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    REQUIRE(target_a.ok());
+    REQUIRE(target_b.ok());
+    REQUIRE(target_c.ok());
+    REQUIRE(sw_target_a.ok());
+    REQUIRE(sw_target_c.ok());
+
+    const slash::render::Color clear_red{0.35F, 0.02F, 0.02F, 1.0F};
+    const std::array<float, 4> color_red{0.95F, 0.08F, 0.08F, 1.0F};
+    const slash::render::Color clear_green{0.02F, 0.15F, 0.02F, 1.0F};
+    const std::array<float, 4> color_green{0.05F, 0.95F, 0.05F, 1.0F};
+    const slash::render::Color clear_blue{0.02F, 0.04F, 0.85F, 1.0F};
+    const std::array<float, 4> color_yellow{0.95F, 0.9F, 0.1F, 1.0F};
+    const slash::render::Color clear_dark{0.04F, 0.04F, 0.08F, 1.0F};
+
+    const slash::render::Fsr2Scaling builtin_fsr2{.scale = 0.5F, .sharpness = 0.2F};
+    REQUIRE(draw_solid_3d(*gpu, target_c.value(), 64, 64, gpu_mesh.value(), clear_dark,
+                          color_yellow, builtin_fsr2)
+                .ok());
+    REQUIRE(draw_solid_3d(*gpu, target_c.value(), 64, 64, gpu_mesh.value(), clear_dark,
+                          color_yellow, builtin_fsr2)
+                .ok());
+    const slash::render::Stats c_steady = gpu->stats();
+    auto img_c_before = gpu->read_texture(target_c.value());
+    REQUIRE(img_c_before.ok());
+    REQUIRE(draw_solid_3d(*software, sw_target_c.value(), 64, 64, sw_mesh.value(), clear_dark,
+                          color_yellow, builtin_fsr2)
+                .ok());
+    REQUIRE(draw_solid_3d(*software, sw_target_c.value(), 64, 64, sw_mesh.value(), clear_dark,
+                          color_yellow, builtin_fsr2)
+                .ok());
+
+    REQUIRE(
+        draw_solid_3d(*gpu, target_a.value(), 64, 64, gpu_mesh.value(), clear_red, color_red).ok());
+    auto img_a = gpu->read_texture(target_a.value());
+    REQUIRE(img_a.ok());
+    CHECK(channel_at(img_a.value(), 32, 32, 0) > 200);
+
+    clear_target(*gpu, target_b.value(), clear_blue);
+    const auto original_b = gpu->read_texture(target_b.value());
+    REQUIRE(original_b.ok());
+    const slash::render::Fsr2Scaling failing_upscaler{.scale = 0.5F, .upscaler = "scripted_fail"};
+    scripted_state().fail_all = true;
+
+    const auto fail_1 = draw_solid_3d(*gpu, target_b.value(), 64, 64, gpu_mesh.value(), clear_green,
+                                      color_green, failing_upscaler);
+    CHECK_FALSE(fail_1.ok());
+    if (!fail_1.ok()) {
+        CHECK_FALSE(fail_1.error().message.empty());
+    }
+    REQUIRE(scripted_state().calls.size() == 1U);
+    CHECK(scripted_state().calls[0].reset);
+    auto after_b1 = gpu->read_texture(target_b.value());
+    REQUIRE(after_b1.ok());
+    CHECK(max_channel_diff(after_b1.value(), original_b.value()) == 0);
+    CHECK(differing_pixels(after_b1.value(), img_a.value(), 16) == 64U * 64U);
+    CHECK(differing_pixels(after_b1.value(), img_c_before.value(), 16) == 64U * 64U);
+    CHECK(channel_at(after_b1.value(), 32, 32, 0) < 80);
+
+    const auto fail_2 = draw_solid_3d(*gpu, target_b.value(), 64, 64, gpu_mesh.value(), clear_green,
+                                      color_green, failing_upscaler);
+    CHECK_FALSE(fail_2.ok());
+    if (!fail_2.ok()) {
+        CHECK_FALSE(fail_2.error().message.empty());
+    }
+    REQUIRE(scripted_state().calls.size() == 2U);
+    CHECK(scripted_state().calls[1].reset);
+    auto after_b2 = gpu->read_texture(target_b.value());
+    REQUIRE(after_b2.ok());
+    CHECK(max_channel_diff(after_b2.value(), original_b.value()) == 0);
+    CHECK(differing_pixels(after_b2.value(), img_a.value(), 16) == 64U * 64U);
+    CHECK(differing_pixels(after_b2.value(), img_c_before.value(), 16) == 64U * 64U);
+    CHECK(channel_at(after_b2.value(), 32, 32, 0) < 80);
+
+    REQUIRE(draw_solid_3d(*gpu, target_c.value(), 64, 64, gpu_mesh.value(), clear_dark,
+                          color_yellow, builtin_fsr2)
+                .ok());
+    CHECK(gpu->stats().graph_passes == c_steady.graph_passes);
+    REQUIRE(draw_solid_3d(*software, sw_target_c.value(), 64, 64, sw_mesh.value(), clear_dark,
+                          color_yellow, builtin_fsr2)
+                .ok());
+    auto img_c = gpu->read_texture(target_c.value());
+    auto sw_img_c = software->read_texture(sw_target_c.value());
+    REQUIRE(img_c.ok());
+    REQUIRE(sw_img_c.ok());
+    CHECK(differing_channels(img_c.value(), sw_img_c.value(), 3) <=
+          img_c.value().pixels.size() / 50);
+    CHECK(max_channel_diff(img_c.value(), sw_img_c.value()) <= 24);
+
+    REQUIRE(
+        draw_solid_3d(*gpu, target_a.value(), 64, 64, gpu_mesh.value(), clear_red, color_red).ok());
+    REQUIRE(
+        draw_solid_3d(*software, sw_target_a.value(), 64, 64, sw_mesh.value(), clear_red, color_red)
+            .ok());
+    auto img_a2 = gpu->read_texture(target_a.value());
+    auto sw_img_a = software->read_texture(sw_target_a.value());
+    REQUIRE(img_a2.ok());
+    REQUIRE(sw_img_a.ok());
+    CHECK(max_channel_diff(img_a2.value(), img_a.value()) == 0);
+    CHECK(max_channel_diff(img_a2.value(), sw_img_a.value()) <= 2);
+
+    const auto target_d =
+        gpu->create_texture({.width = 48, .height = 48, .render_target = true}, {});
+    const auto target_e =
+        gpu->create_texture({.width = 48, .height = 48, .render_target = true}, {});
+    REQUIRE(target_d.ok());
+    REQUIRE(target_e.ok());
+    scripted_state() = {.calls = {}, .fail_all = false, .fail_on_call = 2U};
+
+    REQUIRE(draw_solid_3d(*gpu, target_d.value(), 48, 48, gpu_mesh.value(), clear_green,
+                          color_green, failing_upscaler)
+                .ok());
+    REQUIRE(scripted_state().calls.size() == 1U);
+    CHECK(scripted_state().calls[0].reset);
+    auto before_d2 = gpu->read_texture(target_d.value());
+    REQUIRE(before_d2.ok());
+
+    REQUIRE(
+        draw_solid_3d(*gpu, target_e.value(), 48, 48, gpu_mesh.value(), clear_red, color_red).ok());
+    auto img_e = gpu->read_texture(target_e.value());
+    REQUIRE(img_e.ok());
+
+    const auto fail_d2 = draw_solid_3d(*gpu, target_d.value(), 48, 48, gpu_mesh.value(),
+                                       clear_green, color_green, failing_upscaler);
+    CHECK_FALSE(fail_d2.ok());
+    if (!fail_d2.ok()) {
+        CHECK_FALSE(fail_d2.error().message.empty());
+    }
+    REQUIRE(scripted_state().calls.size() == 2U);
+    CHECK_FALSE(scripted_state().calls[1].reset);
+    auto after_d2 = gpu->read_texture(target_d.value());
+    REQUIRE(after_d2.ok());
+    CHECK(max_channel_diff(after_d2.value(), before_d2.value()) == 0);
+    CHECK(channel_at(img_e.value(), 24, 24, 0) > 200);
+
+    REQUIRE(draw_solid_3d(*gpu, target_d.value(), 48, 48, gpu_mesh.value(), clear_green,
+                          color_green, failing_upscaler)
+                .ok());
+    REQUIRE(scripted_state().calls.size() == 3U);
+    CHECK(scripted_state().calls[2].reset);
+
+    gpu->destroy_texture(target_a.value());
+    gpu->destroy_texture(target_b.value());
+    gpu->destroy_texture(target_c.value());
+    gpu->destroy_texture(target_d.value());
+    gpu->destroy_texture(target_e.value());
+    gpu->destroy_mesh(gpu_mesh.value());
+    software->destroy_texture(sw_target_a.value());
+    software->destroy_texture(sw_target_c.value());
+    software->destroy_mesh(sw_mesh.value());
+}
+
+TEST_CASE("the software device isolates a failing external temporal upscaler and leaves other "
+          "targets usable") {
+    ClearUpscalersGuard guard;
+    scripted_state() = {};
+    REQUIRE(slash::render::add_upscaler(
+                {.name = "scripted_sw",
+                 .temporal = true,
+                 .supports = {},
+                 .make = {},
+                 .make_temporal = [] { return std::make_unique<ScriptedTemporal>(); }})
+                .ok());
+
+    const auto software = slash::render::create_software_device();
+    const auto mesh = make_quad_mesh(*software);
+    REQUIRE(mesh.ok());
+    const auto target_a =
+        software->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    const auto target_b =
+        software->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    const auto target_c =
+        software->create_texture({.width = 64, .height = 64, .render_target = true}, {});
+    REQUIRE(target_a.ok());
+    REQUIRE(target_b.ok());
+    REQUIRE(target_c.ok());
+
+    const slash::render::Color clear_red{0.35F, 0.02F, 0.02F, 1.0F};
+    const std::array<float, 4> color_red{0.95F, 0.08F, 0.08F, 1.0F};
+    const slash::render::Color clear_green{0.02F, 0.15F, 0.02F, 1.0F};
+    const std::array<float, 4> color_green{0.05F, 0.95F, 0.05F, 1.0F};
+    const slash::render::Color clear_dark{0.04F, 0.04F, 0.08F, 1.0F};
+    const std::array<float, 4> color_yellow{0.95F, 0.9F, 0.1F, 1.0F};
+    const slash::render::Fsr2Scaling scripted{.scale = 0.5F, .upscaler = "scripted_sw"};
+
+    REQUIRE(draw_solid_3d(*software, target_a.value(), 64, 64, mesh.value(), clear_red, color_red)
+                .ok());
+    auto img_a = software->read_texture(target_a.value());
+    REQUIRE(img_a.ok());
+    CHECK(channel_at(img_a.value(), 32, 32, 0) > 200);
+
+    scripted_state().fail_on_call = 2U;
+    REQUIRE(draw_solid_3d(*software, target_b.value(), 64, 64, mesh.value(), clear_green,
+                          color_green, scripted)
+                .ok());
+    REQUIRE(scripted_state().calls.size() == 1U);
+    CHECK(scripted_state().calls[0].backend == slash::render::Backend::Software);
+    CHECK(scripted_state().calls[0].reset);
+    auto ok_b1 = software->read_texture(target_b.value());
+    REQUIRE(ok_b1.ok());
+    CHECK(channel_at(ok_b1.value(), 32, 32, 1) > 200);
+
+    const auto failed = draw_solid_3d(*software, target_b.value(), 64, 64, mesh.value(),
+                                      clear_green, color_green, scripted);
+    REQUIRE_FALSE(failed.ok());
+    CHECK(failed.error().message == "expected upscaler failure");
+    REQUIRE(scripted_state().calls.size() == 2U);
+    CHECK(scripted_state().calls[1].failed);
+    auto after_b2 = software->read_texture(target_b.value());
+    REQUIRE(after_b2.ok());
+    CHECK(differing_pixels(after_b2.value(), img_a.value(), 16) == 64U * 64U);
+    CHECK(channel_at(after_b2.value(), 32, 32, 0) < 80);
+    REQUIRE(draw_solid_3d(*software, target_b.value(), 64, 64, mesh.value(), clear_green,
+                          color_green, scripted)
+                .ok());
+    REQUIRE(scripted_state().calls.size() == 3U);
+    CHECK(scripted_state().calls.back().reset);
+
+    REQUIRE(draw_solid_3d(*software, target_c.value(), 64, 64, mesh.value(), clear_dark,
+                          color_yellow,
+                          slash::render::Fsr2Scaling{.scale = 0.5F, .sharpness = 0.2F})
+                .ok());
+    auto img_c = software->read_texture(target_c.value());
+    REQUIRE(img_c.ok());
+    CHECK(channel_at(img_c.value(), 32, 32, 0) > 200);
+    CHECK(channel_at(img_c.value(), 32, 32, 1) > 180);
+
+    REQUIRE(draw_solid_3d(*software, target_a.value(), 64, 64, mesh.value(), clear_red, color_red)
+                .ok());
+    auto img_a2 = software->read_texture(target_a.value());
+    REQUIRE(img_a2.ok());
+    CHECK(max_channel_diff(img_a2.value(), img_a.value()) == 0);
+
+    software->destroy_texture(target_a.value());
+    software->destroy_texture(target_b.value());
+    software->destroy_texture(target_c.value());
+    software->destroy_mesh(mesh.value());
+}

@@ -2431,7 +2431,8 @@ public:
                 return checked.error();
             }
             if (auto checked = check_post(
-                    frame.scene->post, [&](TextureId id) { return textures_.contains(id); },
+                    frame.scene->post, frame.target,
+                    [&](TextureId id) { return textures_.contains(id); },
                     [&](TextureId id) {
                         const TextureDesc& desc = textures_.at(id).desc;
                         return std::pair{desc.width, desc.height};
@@ -2523,6 +2524,11 @@ public:
         in_frame_ = true;
         cluster_feedback_seen_.clear();
         frame_ = frame;
+        frame_lut_ = {};
+        if (frame.scene && !frame.scene->capture && frame.scene->post.adjustments &&
+            frame.scene->post.color_correction != TextureId::None) {
+            frame_lut_ = textures_.at(frame.scene->post.color_correction);
+        }
         if (frame_.scene) {
             frame_.scene->method = RenderMethod::Compatibility;
         }
@@ -5490,7 +5496,7 @@ private:
         GLuint lut = white_;
         TextureDesc lut_desc{};
         if (post.adjustments && post.color_correction != TextureId::None) {
-            const Texture& found = textures_.at(post.color_correction);
+            const Texture& found = frame_lut_;
             lut = found.gl;
             lut_desc = found.desc;
         }
@@ -5709,6 +5715,7 @@ private:
 
     bool in_frame_ = false;
     Frame frame_;
+    Texture frame_lut_{};
     GLuint frame_framebuffer_ = 0;
     GLuint scene_framebuffer_ = 0;
     std::uint32_t frame_width_ = 0;

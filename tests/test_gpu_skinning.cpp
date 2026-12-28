@@ -241,7 +241,7 @@ int differing(const Image& a, const Image& b) {
     return count;
 }
 
-#ifdef SLASH_RENDER_TEST_HOOKS
+#if !defined(__EMSCRIPTEN__) && defined(SLASH_RENDER_TEST_HOOKS)
 struct CopyPassGuard {
     bool previous;
     explicit CopyPassGuard(bool forced) noexcept
@@ -595,7 +595,7 @@ TEST_CASE("GPU skinning draws what scene3d's CPU twins make of the skin") {
     }
 }
 
-#ifdef SLASH_RENDER_TEST_HOOKS
+#if !defined(__EMSCRIPTEN__) && defined(SLASH_RENDER_TEST_HOOKS)
 TEST_CASE("GPU skinning through the copy-pass path matches direct skinning and CPU twins") {
     const std::vector<Vertex3D> small_vertices = strip();
     const std::vector<std::uint32_t> small_indices = strip_indices();

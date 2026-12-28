@@ -394,7 +394,7 @@ TEST_CASE("the GPU device scatters light as a frame graph whose textures the poo
     CAPTURE(render::backend_name(gpu->backend()));
     draw_ball(*gpu, {.quality = render::SubsurfaceQuality::High});
     const render::Stats stats = gpu->stats();
-    CHECK(stats.graph_passes == 4);
+    CHECK(stats.graph_passes == 7);
     CHECK(stats.graph_culled == 0);
     CHECK(stats.transient_bytes > 0);
     draw_ball(*gpu, {.quality = render::SubsurfaceQuality::High});
