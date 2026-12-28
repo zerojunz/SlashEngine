@@ -78,6 +78,7 @@ private:
 };
 
 [[nodiscard]] GpuGraphProbe* active_graph_probe() noexcept;
+[[nodiscard]] FrameGraphReport software_graph_report(const RenderDevice& device);
 
 void set_vertex_copy_pass_forced_for_test(bool forced) noexcept;
 [[nodiscard]] bool vertex_copy_pass_forced_for_test() noexcept;

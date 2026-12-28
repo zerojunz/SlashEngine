@@ -1293,6 +1293,10 @@ Result<void> check_mesh_indices(std::span<const std::uint32_t> indices, std::siz
 }
 
 Result<void> check_scene(const Scene3D& scene) {
+    if (!scene.pipeline_order.valid()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a pipeline order must include each stage once after its dependencies");
+    }
     if (!finite(scene.camera) || !finite(scene.projection) ||
         !finite({scene.ambient[0], scene.ambient[1], scene.ambient[2], scene.ambient_energy,
                  scene.mesh_lod_threshold})) {

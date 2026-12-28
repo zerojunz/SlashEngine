@@ -5,6 +5,7 @@
 #include "slash/core/result.hpp"
 #include "slash/render/compositor.hpp"
 #include "slash/render/mesh.hpp"
+#include "slash/render/pipeline_order.hpp"
 #include "slash/world/world.hpp"
 
 #include <array>
@@ -62,6 +63,7 @@ struct PipelineEffect {
 
 struct PipelineFile {
     std::map<std::string, bool> passes;
+    render::PipelineOrder order;
     std::vector<PipelineTexture> textures;
     std::vector<PipelineEffect> effects;
 };

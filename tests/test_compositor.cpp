@@ -10,6 +10,7 @@
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
 #include "slash/render/mesh.hpp"
+#include "slash/render/pipeline_order.hpp"
 #include "slash/render/shader.hpp"
 #include "slash/scene3d/pipeline.hpp"
 #include "slash/scene3d/scene3d.hpp"
@@ -453,6 +454,521 @@ TEST_CASE("pipeline files are checked and read") {
     CHECK(later_file.value().effects[0].callback == EffectCallback::PostUpscale);
     CHECK(later_file.value().effects[1].callback == EffectCallback::PostTonemap);
     CHECK(scene3d::is_pipeline_path("render/look.pipeline.json"));
+}
+
+namespace {
+
+std::vector<std::string_view> stage_names(const render::PipelineOrder& order) {
+    std::vector<std::string_view> out;
+    out.reserve(order.stages.size());
+    for (const render::PipelineStage stage : order.stages) {
+        out.push_back(render::pipeline_stage_name(stage));
+    }
+    return out;
+}
+
+bool contains_text(std::string_view haystack, std::string_view needle) {
+    return haystack.find(needle) != std::string_view::npos;
+}
+
+struct OrderScene {
+    std::map<std::string, std::string, std::less<>> files;
+    std::map<std::string, std::int64_t, std::less<>> stamps;
+    asset::Assets assets{source()};
+    world::ComponentRegistry components;
+    world::World world{components};
+
+    OrderScene() {
+        world::register_builtin_components(components);
+        asset::attach(world.ecs(), assets);
+        world.set_file_reader([this](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        });
+    }
+
+    asset::FileSource source() {
+        return {
+            .read = [this](std::string_view path) -> slash::Result<std::string> {
+                const auto it = files.find(path);
+                if (it == files.end()) {
+                    return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+                }
+                return it->second;
+            },
+            .stamp = [this](std::string_view path) -> std::optional<asset::FileStamp> {
+                const auto it = files.find(path);
+                if (it == files.end()) {
+                    return std::nullopt;
+                }
+                const auto stamp_it = stamps.find(path);
+                const std::int64_t modified = stamp_it != stamps.end() ? stamp_it->second : 1;
+                return asset::FileStamp{.modified = modified, .size = it->second.size()};
+            },
+        };
+    }
+
+    void write(const std::string& path, std::string text) {
+        files[path] = std::move(text);
+        stamps[path] += 1;
+    }
+
+    entt::entity create(std::string_view id, std::string_view components_json) {
+        const entt::entity entity = world.create(id).value();
+        const json::Value values = parse(components_json);
+        for (const auto& [name, fields] : values.as_object()) {
+            std::string path;
+            const auto assigned = components.find(name)->assign(world, entity, fields, path);
+            REQUIRE_MESSAGE(assigned.ok(), (assigned.ok() ? "" : assigned.error().message));
+        }
+        return entity;
+    }
+};
+
+}
+
+TEST_CASE("pipeline stage table and compact default order stay consistent") {
+    CHECK(sizeof(render::PipelineOrder) == render::kPipelineStageCount);
+    const render::Scene3D direct_scene;
+    CHECK(direct_scene.pipeline_order == render::default_pipeline_order());
+    const scene3d::PipelineFile default_file;
+    CHECK(default_file.order == render::default_pipeline_order());
+    CHECK(scene3d::parse_pipeline(parse("{}")).value().order == render::default_pipeline_order());
+    CHECK(scene3d::parse_pipeline(parse(R"({"order": []})")).value().order ==
+          render::default_pipeline_order());
+
+    const json::Value schema = scene3d::pipeline_schema();
+    const json::Value* order_schema = schema.find("properties")->find("order");
+    REQUIRE(order_schema != nullptr);
+    const json::Array& enum_values = order_schema->find("items")->find("enum")->as_array();
+    REQUIRE(enum_values.size() == render::kPipelineStageCount);
+    for (std::size_t i = 0; i < render::kPipelineStageCount; ++i) {
+        CHECK(enum_values[i].as_string() == render::kPipelineStages.at(i).name);
+        CHECK(render::pipeline_stage_named(enum_values[i].as_string()) ==
+              render::kPipelineStages.at(i).stage);
+        CHECK(render::default_pipeline_order().position(render::kPipelineStages.at(i).stage) == i);
+    }
+
+    std::size_t scheduled_switches = 0;
+    std::size_t non_independent_switches = 0;
+    for (const std::string_view pass : scene3d::kPipelinePasses) {
+        if (render::pipeline_stage_named(pass).has_value()) {
+            ++scheduled_switches;
+        } else {
+            CHECK((pass == "decals" || pass == "fog" || pass == "adjustments" || pass == "probes"));
+            ++non_independent_switches;
+        }
+    }
+    CHECK(scheduled_switches == 15);
+    CHECK(non_independent_switches == 4);
+    CHECK(scheduled_switches + non_independent_switches == scene3d::kPipelinePasses.size());
+}
+
+TEST_CASE("pipeline order validates duplicates, unknowns, and non-independent switches at exact "
+          "JSON pointers") {
+    const auto first_error = [](std::string_view text) {
+        const auto errors = scene3d::validate_pipeline(parse(text));
+        REQUIRE_FALSE(errors.empty());
+        return errors.front();
+    };
+
+    const std::vector<std::string_view> literal_default{
+        "shadows", "volumetric_fog", "prepass",       "ssao", "ray_tracing", "sdfgi", "ssr",
+        "opaque",  "subsurface",     "mesh_blend",    "sky",  "transparent", "taa",   "scaling",
+        "dof",     "motion_blur",    "auto_exposure", "glow", "tonemap",
+    };
+    CHECK(stage_names(render::default_pipeline_order()) == literal_default);
+    const std::string_view full_default_json =
+        R"({"order": ["shadows", "volumetric_fog", "prepass", "ssao", "ray_tracing", "sdfgi", "ssr", "opaque", "subsurface", "mesh_blend", "sky", "transparent", "taa", "scaling", "dof", "motion_blur", "auto_exposure", "glow", "tonemap"]})";
+    CHECK(scene3d::validate_pipeline(parse(full_default_json)).empty());
+    CHECK(stage_names(scene3d::parse_pipeline(parse(full_default_json)).value().order) ==
+          literal_default);
+
+    const std::vector<std::string_view> literal_nondefault{
+        "prepass", "shadows", "volumetric_fog", "sdfgi",      "ssao",          "ray_tracing",
+        "ssr",     "opaque",  "mesh_blend",     "subsurface", "sky",           "transparent",
+        "taa",     "scaling", "motion_blur",    "dof",        "auto_exposure", "glow",
+        "tonemap",
+    };
+    const std::string_view full_nondefault_json =
+        R"({"order": ["prepass", "shadows", "volumetric_fog", "sdfgi", "ssao", "ray_tracing", "ssr", "opaque", "mesh_blend", "subsurface", "sky", "transparent", "taa", "scaling", "motion_blur", "dof", "auto_exposure", "glow", "tonemap"]})";
+    CHECK(scene3d::validate_pipeline(parse(full_nondefault_json)).empty());
+    const auto parsed_nondefault = scene3d::parse_pipeline(parse(full_nondefault_json));
+    REQUIRE_MESSAGE(parsed_nondefault.ok(),
+                    (parsed_nondefault.ok() ? "" : parsed_nondefault.error().message));
+    CHECK(stage_names(parsed_nondefault.value().order) == literal_nondefault);
+    CHECK(parsed_nondefault.value().order != render::default_pipeline_order());
+
+    CHECK(first_error(R"({"order": "dof"})").path == "/order");
+    CHECK(first_error(R"({"order": [123]})").path == "/order/0");
+
+    const json::ValidationError dup = first_error(R"({"order": ["shadows", "shadows"]})");
+    CHECK(dup.path == "/order/1");
+    CHECK(contains_text(dup.message, "duplicate"));
+    CHECK(contains_text(dup.message, "shadows"));
+
+    std::string full_dup = R"({"order": [)";
+    for (std::size_t i = 0; i < render::kPipelineStageCount; ++i) {
+        full_dup += "\"" + std::string(render::kPipelineStages.at(i).name) + "\", ";
+    }
+    full_dup += R"("tonemap"]})";
+    const json::ValidationError trailing_dup = first_error(full_dup);
+    CHECK(trailing_dup.path == "/order/19");
+    CHECK(contains_text(trailing_dup.message, "tonemap"));
+
+    const json::ValidationError unknown = first_error(R"({"order": ["shadows", "bloom"]})");
+    CHECK(unknown.path == "/order/1");
+    CHECK(contains_text(unknown.message, "unknown"));
+    CHECK(contains_text(unknown.message, "bloom"));
+
+    for (const std::string_view pass : {"decals", "fog", "adjustments", "probes"}) {
+        const json::ValidationError rejected =
+            first_error(R"({"order": ["prepass", ")" + std::string(pass) + R"("]})");
+        CHECK(rejected.path == "/order/1");
+        CHECK(contains_text(rejected.message, pass));
+        CHECK_FALSE(contains_text(rejected.message, "unknown pipeline stage"));
+    }
+}
+
+TEST_CASE("pipeline order resolves partial reorders with default stability and rejects cycles "
+          "through omitted nodes") {
+    const auto resolved_names = [](std::string_view text) {
+        const auto parsed = scene3d::parse_pipeline(parse(text));
+        REQUIRE_MESSAGE(parsed.ok(), (parsed.ok() ? "" : parsed.error().message));
+        return stage_names(parsed.value().order);
+    };
+    const auto pos = [](const std::vector<std::string_view>& names, std::string_view target) {
+        const auto it = std::ranges::find(names, target);
+        REQUIRE(it != names.end());
+        return static_cast<std::size_t>(it - names.begin());
+    };
+
+    const auto blur_before_dof = resolved_names(R"({"order": ["motion_blur", "dof"]})");
+    auto expected_blur_before_dof = stage_names(render::default_pipeline_order());
+    std::swap(expected_blur_before_dof[pos(expected_blur_before_dof, "dof")],
+              expected_blur_before_dof[pos(expected_blur_before_dof, "motion_blur")]);
+    CHECK(blur_before_dof == expected_blur_before_dof);
+
+    const auto blend_before_sss = resolved_names(R"({"order": ["mesh_blend", "subsurface"]})");
+    auto expected_blend_before_sss = stage_names(render::default_pipeline_order());
+    std::swap(expected_blend_before_sss[pos(expected_blend_before_sss, "subsurface")],
+              expected_blend_before_sss[pos(expected_blend_before_sss, "mesh_blend")]);
+    CHECK(blend_before_sss == expected_blend_before_sss);
+
+    const auto exposure_before_dof = resolved_names(R"({"order": ["auto_exposure", "dof"]})");
+    CHECK(pos(exposure_before_dof, "motion_blur") < pos(exposure_before_dof, "auto_exposure"));
+    CHECK(pos(exposure_before_dof, "auto_exposure") < pos(exposure_before_dof, "dof"));
+    CHECK(pos(exposure_before_dof, "dof") < pos(exposure_before_dof, "glow"));
+
+    const auto sdfgi_before_ssao = resolved_names(R"({"order": ["sdfgi", "ssao"]})");
+    CHECK(pos(sdfgi_before_ssao, "ray_tracing") < pos(sdfgi_before_ssao, "sdfgi"));
+    CHECK(pos(sdfgi_before_ssao, "sdfgi") < pos(sdfgi_before_ssao, "ssao"));
+    CHECK(pos(sdfgi_before_ssao, "ssao") < pos(sdfgi_before_ssao, "ssr"));
+
+    const auto prepass_before_shadows = resolved_names(R"({"order": ["prepass", "shadows"]})");
+    CHECK(pos(prepass_before_shadows, "prepass") < pos(prepass_before_shadows, "shadows"));
+    CHECK(pos(prepass_before_shadows, "shadows") < pos(prepass_before_shadows, "volumetric_fog"));
+    CHECK(pos(prepass_before_shadows, "volumetric_fog") < pos(prepass_before_shadows, "opaque"));
+
+    struct CycleCase {
+        const char* json;
+        const char* path;
+        const char* first;
+        const char* second;
+        const char* witness;
+    };
+    const std::array<CycleCase, 20> cycles{{
+        {R"({"order": ["opaque", "ssao"]})", "/order/1", "opaque", "ssao", "ssao -> opaque"},
+        {R"({"order": ["opaque", "prepass"]})", "/order/1", "opaque", "prepass",
+         "prepass -> ssao -> opaque"},
+        {R"({"order": ["dof", "transparent"]})", "/order/1", "dof", "transparent",
+         "transparent -> scaling -> dof"},
+        {R"({"order": ["motion_blur", "taa"]})", "/order/1", "motion_blur", "taa",
+         "taa -> scaling -> motion_blur"},
+        {R"({"order": ["dof", "scaling"]})", "/order/1", "dof", "scaling", "scaling -> dof"},
+        {R"({"order": ["tonemap", "glow"]})", "/order/1", "tonemap", "glow", "glow -> tonemap"},
+        {R"({"order": ["glow", "auto_exposure"]})", "/order/1", "glow", "auto_exposure",
+         "auto_exposure -> glow"},
+        {R"({"order": ["transparent", "subsurface"]})", "/order/1", "transparent", "subsurface",
+         "subsurface -> transparent"},
+        {R"({"order": ["sky", "subsurface"]})", "/order/1", "sky", "subsurface",
+         "subsurface -> sky"},
+        {R"({"order": ["sky", "mesh_blend"]})", "/order/1", "sky", "mesh_blend",
+         "mesh_blend -> sky"},
+        {R"({"order": ["volumetric_fog", "shadows"]})", "/order/1", "volumetric_fog", "shadows",
+         "shadows -> volumetric_fog"},
+        {R"({"order": ["opaque", "shadows"]})", "/order/1", "opaque", "shadows",
+         "shadows -> opaque"},
+        {R"({"order": ["sky", "volumetric_fog"]})", "/order/1", "sky", "volumetric_fog",
+         "volumetric_fog -> sky"},
+        {R"({"order": ["ssr", "ssao"]})", "/order/1", "ssr", "ssao", "ssao -> ssr"},
+        {R"({"order": ["ssr", "ray_tracing"]})", "/order/1", "ssr", "ray_tracing",
+         "ray_tracing -> ssr"},
+        {R"({"order": ["ssr", "sdfgi"]})", "/order/1", "ssr", "sdfgi", "sdfgi -> ssr"},
+        {R"({"order": ["ssr", "volumetric_fog"]})", "/order/1", "ssr", "volumetric_fog",
+         "volumetric_fog -> ssr"},
+        {R"({"order": ["ssr", "shadows"]})", "/order/1", "ssr", "shadows", "shadows -> ssr"},
+        {R"({"order": ["ssr", "prepass"]})", "/order/1", "ssr", "prepass", "prepass -> ssr"},
+        {R"({"order": ["sky", "shadows"]})", "/order/1", "sky", "shadows",
+         "shadows -> volumetric_fog -> sky"},
+    }};
+    for (const CycleCase& cycle : cycles) {
+        const std::string_view json_text = cycle.json;
+        CAPTURE(json_text);
+        const auto errors = scene3d::validate_pipeline(parse(cycle.json));
+        REQUIRE(errors.size() == 1);
+        CHECK(errors.front().path == cycle.path);
+        CHECK(contains_text(errors.front().message, cycle.first));
+        CHECK(contains_text(errors.front().message, cycle.second));
+        CHECK(contains_text(errors.front().message, cycle.witness));
+        const auto parsed = scene3d::parse_pipeline(parse(cycle.json));
+        REQUIRE_FALSE(parsed.ok());
+        CHECK(parsed.error().message.starts_with(std::string(cycle.path) + ": "));
+    }
+
+    const auto transitive =
+        scene3d::validate_pipeline(parse(R"({"order": ["glow", "motion_blur", "auto_exposure"]})"));
+    REQUIRE(transitive.size() == 1);
+    CHECK(transitive.front().path == "/order/2");
+    CHECK(contains_text(transitive.front().message, "motion_blur"));
+    CHECK(contains_text(transitive.front().message, "auto_exposure"));
+    CHECK(contains_text(transitive.front().message, "auto_exposure -> glow -> [requested] "
+                                                    "motion_blur"));
+
+    const auto multi =
+        scene3d::validate_pipeline(parse(R"({"order": ["opaque", "ssao", "ssao"]})"));
+    REQUIRE(multi.size() == 2);
+    CHECK(multi[0].path == "/order/1");
+    CHECK(multi[1].path == "/order/2");
+
+    const auto double_cycle =
+        scene3d::validate_pipeline(parse(R"({"order": ["opaque", "ssao", "prepass"]})"));
+    REQUIRE(double_cycle.size() == 2);
+    CHECK(double_cycle[0].path == "/order/1");
+    CHECK(contains_text(double_cycle[0].message, "ssao -> opaque"));
+    CHECK(double_cycle[1].path == "/order/2");
+    CHECK(contains_text(double_cycle[1].message, "prepass -> ssao -> opaque"));
+}
+
+TEST_CASE("pipeline order keeps disabled passes in validation and never turns them on") {
+    const json::Value valid_doc = parse(R"({
+        "passes": {"dof": false, "motion_blur": false, "scaling": false,
+                   "subsurface": false, "mesh_blend": false, "ssao": false},
+        "order": ["mesh_blend", "subsurface", "motion_blur", "dof"]
+    })");
+    const auto parsed = scene3d::parse_pipeline(valid_doc);
+    REQUIRE_MESSAGE(parsed.ok(), (parsed.ok() ? "" : parsed.error().message));
+    CHECK(parsed.value().order.position(render::PipelineStage::MeshBlend) <
+          parsed.value().order.position(render::PipelineStage::Subsurface));
+    CHECK(parsed.value().order.position(render::PipelineStage::MotionBlur) <
+          parsed.value().order.position(render::PipelineStage::Dof));
+
+    render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
+    scene.post.dof_far = true;
+    scene.post.motion_blur = 0.5F;
+    scene.fsr2 = render::Fsr2Scaling{.scale = 0.5F};
+    scene.subsurface.quality = render::SubsurfaceQuality::Medium;
+    scene.mesh_blend.quality = render::MeshBlendQuality::Medium;
+    scene.ssao.enabled = true;
+    scene3d::apply_pipeline_passes(parsed.value().passes, scene);
+    CHECK_FALSE(scene.post.dof_far);
+    CHECK(scene.post.motion_blur == 0.0F);
+    CHECK_FALSE(scene.fsr2.has_value());
+    CHECK(scene.subsurface.quality == render::SubsurfaceQuality::Disabled);
+    CHECK(scene.mesh_blend.quality == render::MeshBlendQuality::Disabled);
+    CHECK_FALSE(scene.ssao.enabled);
+
+    const auto disabled_cycle = scene3d::validate_pipeline(parse(R"({
+        "passes": {"scaling": false, "dof": false, "ssao": false},
+        "order": ["dof", "scaling"]
+    })"));
+    REQUIRE(disabled_cycle.size() == 1);
+    CHECK(disabled_cycle.front().path == "/order/1");
+    CHECK(contains_text(disabled_cycle.front().message, "scaling -> dof"));
+
+    struct DisabledCycleCase {
+        const char* json;
+        const char* path;
+        const char* witness;
+    };
+    const std::array<DisabledCycleCase, 8> disabled_ssr_cycles{{
+        {R"({"passes": {"ssr": false, "ssao": false}, "order": ["ssr", "ssao"]})", "/order/1",
+         "ssao -> ssr"},
+        {R"({"passes": {"ssr": false, "ray_tracing": false}, "order": ["ssr", "ray_tracing"]})",
+         "/order/1", "ray_tracing -> ssr"},
+        {R"({"passes": {"ssr": false, "sdfgi": false}, "order": ["ssr", "sdfgi"]})", "/order/1",
+         "sdfgi -> ssr"},
+        {R"({"passes": {"ssr": false, "volumetric_fog": false}, "order": ["ssr", "volumetric_fog"]})",
+         "/order/1", "volumetric_fog -> ssr"},
+        {R"({"passes": {"ssr": false, "shadows": false}, "order": ["ssr", "shadows"]})", "/order/1",
+         "shadows -> ssr"},
+        {R"({"passes": {"ssr": false}, "order": ["ssr", "prepass"]})", "/order/1",
+         "prepass -> ssr"},
+        {R"({"passes": {"sky": false, "volumetric_fog": false, "shadows": false}, "order": ["sky", "shadows"]})",
+         "/order/1", "shadows -> volumetric_fog -> sky"},
+        {R"({"passes": {"volumetric_fog": false, "subsurface": false, "shadows": false}, "order": ["volumetric_fog", "subsurface", "shadows"]})",
+         "/order/2", "shadows -> volumetric_fog -> [requested] subsurface"},
+    }};
+    for (const DisabledCycleCase& cycle : disabled_ssr_cycles) {
+        const std::string_view json_text = cycle.json;
+        CAPTURE(json_text);
+        const auto errors = scene3d::validate_pipeline(parse(cycle.json));
+        REQUIRE(errors.size() == 1);
+        CHECK(errors.front().path == cycle.path);
+        CHECK(contains_text(errors.front().message, cycle.witness));
+    }
+}
+
+TEST_CASE("pipeline order propagates through scene3d with hot reload and camera over environment "
+          "precedence") {
+    OrderScene scene;
+    scene.write("env.pipeline.json", R"({"order": ["mesh_blend", "subsurface"]})");
+    scene.write("cam.pipeline.json", R"({"order": ["motion_blur", "dof"]})");
+    const entt::entity camera =
+        scene.create("camera", R"({"Transform3D": {"position": [0, 0, 3]}, "Camera3D": {}})");
+    const entt::entity environment =
+        scene.create("environment", R"({"Environment3D": {"background_mode": "color",
+                                             "background_color": [0.3, 0.3, 0.3, 1]}})");
+    const auto device = render::create_null_device();
+    scene3d::Renderer renderer(*device, nullptr);
+    const auto prepare = [&] {
+        auto frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {});
+        REQUIRE(frame.has_value());
+        return std::move(*frame);
+    };
+
+    CHECK(prepare().scene.pipeline_order == render::default_pipeline_order());
+    CHECK(renderer.problems().empty());
+
+    auto& env = scene.world.ecs().get<world::Environment3D>(environment);
+    env.compositor = "env.pipeline.json";
+    const scene3d::Frame3D env_frame = prepare();
+    CHECK(env_frame.scene.pipeline_order.position(render::PipelineStage::MeshBlend) <
+          env_frame.scene.pipeline_order.position(render::PipelineStage::Subsurface));
+    CHECK(env_frame.scene.pipeline_order.position(render::PipelineStage::Dof) <
+          env_frame.scene.pipeline_order.position(render::PipelineStage::MotionBlur));
+
+    auto& lens = scene.world.ecs().get<world::Camera3D>(camera);
+    lens.compositor = "cam.pipeline.json";
+    const scene3d::Frame3D cam_frame = prepare();
+    CHECK(cam_frame.scene.pipeline_order.position(render::PipelineStage::MotionBlur) <
+          cam_frame.scene.pipeline_order.position(render::PipelineStage::Dof));
+    CHECK(cam_frame.scene.pipeline_order.position(render::PipelineStage::Subsurface) <
+          cam_frame.scene.pipeline_order.position(render::PipelineStage::MeshBlend));
+
+    scene.write("cam.pipeline.json", R"({"order": ["auto_exposure", "dof"]})");
+    REQUIRE_FALSE(scene.assets.poll().empty());
+    const scene3d::Frame3D reloaded = prepare();
+    CHECK(reloaded.scene.pipeline_order.position(render::PipelineStage::AutoExposure) <
+          reloaded.scene.pipeline_order.position(render::PipelineStage::Dof));
+    CHECK(reloaded.scene.pipeline_order.position(render::PipelineStage::MotionBlur) <
+          reloaded.scene.pipeline_order.position(render::PipelineStage::AutoExposure));
+    CHECK(renderer.problems().empty());
+
+    scene.write("cam.pipeline.json", R"({"order": ["opaque", "ssao"]})");
+    REQUIRE_FALSE(scene.assets.poll().empty());
+    const scene3d::Frame3D broken = prepare();
+    CHECK(broken.scene.pipeline_order == render::default_pipeline_order());
+    REQUIRE(renderer.problems().size() == 1);
+    CHECK(renderer.problems().front().path == "/components/Camera3D/compositor");
+    CHECK(contains_text(renderer.problems().front().message, "/order/1"));
+
+    const scene3d::Frame3D still_broken = prepare();
+    CHECK(still_broken.scene.pipeline_order == render::default_pipeline_order());
+    REQUIRE(renderer.problems().size() == 1);
+    CHECK(renderer.problems().front().path == "/components/Camera3D/compositor");
+    CHECK(contains_text(renderer.problems().front().message, "/order/1"));
+
+    scene.write("cam.pipeline.json", R"({"order": ["sdfgi", "ssao"]})");
+    REQUIRE_FALSE(scene.assets.poll().empty());
+    const scene3d::Frame3D fixed = prepare();
+    CHECK(fixed.scene.pipeline_order.position(render::PipelineStage::Sdfgi) <
+          fixed.scene.pipeline_order.position(render::PipelineStage::Ssao));
+    CHECK(renderer.problems().empty());
+
+    std::map<std::string, std::string, std::less<>> other_files{
+        {"cam.pipeline.json", R"({"order": ["motion_blur", "dof"]})"},
+    };
+    asset::Assets other_assets{{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = other_files.find(path);
+            if (it == other_files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<asset::FileStamp> {
+            const auto it = other_files.find(path);
+            if (it == other_files.end()) {
+                return std::nullopt;
+            }
+            return asset::FileStamp{.modified = 1, .size = it->second.size()};
+        },
+    }};
+    asset::attach(scene.world.ecs(), other_assets);
+    const scene3d::Frame3D other_frame = prepare();
+    CHECK(other_frame.scene.pipeline_order.position(render::PipelineStage::MotionBlur) <
+          other_frame.scene.pipeline_order.position(render::PipelineStage::Dof));
+    CHECK(other_frame.scene.pipeline_order.position(render::PipelineStage::Ssao) <
+          other_frame.scene.pipeline_order.position(render::PipelineStage::Sdfgi));
+    CHECK(renderer.problems().empty());
+
+    std::map<std::string, std::string, std::less<>> third_files{
+        {"cam.pipeline.json", R"({"order": ["mesh_blend", "subsurface"]})"},
+    };
+    asset::Assets third_assets{{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = third_files.find(path);
+            if (it == third_files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<asset::FileStamp> {
+            const auto it = third_files.find(path);
+            if (it == third_files.end()) {
+                return std::nullopt;
+            }
+            return asset::FileStamp{.modified = 1, .size = it->second.size()};
+        },
+    }};
+    asset::attach(scene.world.ecs(), third_assets);
+    const scene3d::Frame3D third_frame = prepare();
+    CHECK(third_frame.scene.pipeline_order.position(render::PipelineStage::MeshBlend) <
+          third_frame.scene.pipeline_order.position(render::PipelineStage::Subsurface));
+    CHECK(third_frame.scene.pipeline_order.position(render::PipelineStage::Dof) <
+          third_frame.scene.pipeline_order.position(render::PipelineStage::MotionBlur));
+    CHECK(renderer.problems().empty());
+
+    asset::attach(scene.world.ecs(), scene.assets);
+    lens.compositor.clear();
+    const scene3d::Frame3D back_to_env = prepare();
+    CHECK(back_to_env.scene.pipeline_order.position(render::PipelineStage::MeshBlend) <
+          back_to_env.scene.pipeline_order.position(render::PipelineStage::Subsurface));
+
+    world::World reader_world(scene.components);
+    reader_world.set_file_reader([&](std::string_view path) -> slash::Result<std::string> {
+        const auto it = scene.files.find(path);
+        if (it == scene.files.end()) {
+            return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+        }
+        return it->second;
+    });
+    const entt::entity reader_cam = reader_world.create("camera").value();
+    auto& reader_transform = reader_world.ecs().emplace<world::Transform3D>(reader_cam);
+    reader_transform.position = {0, 0, 3};
+    reader_world.ecs().emplace<world::Camera3D>(reader_cam);
+    const entt::entity reader_env = reader_world.create("environment").value();
+    auto& reader_environment = reader_world.ecs().emplace<world::Environment3D>(reader_env);
+    reader_environment.compositor = "env.pipeline.json";
+    scene3d::Renderer reader_renderer(*device, nullptr);
+    const auto reader_frame = reader_renderer.prepare(reader_world, 64.0F, 64.0F, 1.0, {});
+    REQUIRE(reader_frame.has_value());
+    CHECK(reader_frame->scene.pipeline_order.position(render::PipelineStage::MeshBlend) <
+          reader_frame->scene.pipeline_order.position(render::PipelineStage::Subsurface));
 }
 
 TEST_CASE("a pipeline file turns passes off over the environment's") {

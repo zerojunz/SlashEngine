@@ -4202,6 +4202,36 @@ volume problems while `volumetric_fog` is, nor sky texture problems while `sky` 
 pass. Reflection probes' captures are copied from the frame before that, so they leave out decals,
 shadows, sky, volumetric fog and ray tracing a pipeline turns off too.
 
+#### Ordering built-in render passes
+
+Use `order` to request a relative order. For example, the
+[motion blur scene](../../examples/motion-blur/) can build the glow pyramid from the
+sharp signs before the camera blurs them.
+
+```json
+{"order": ["glow", "motion_blur"]}
+```
+
+Omitting `order` or supplying `[]` keeps the default sequence. The renderer chooses the earliest
+stage in the default sequence whenever several stages are ready. Each name can occur once.
+Naming a pass leaves its enable switch alone. The loader checks dependencies even for disabled
+or unavailable stages. For example, `["opaque", "ssao"]` fails at `/order/1` because opaque
+shading consumes the occlusion result. The camera's file takes precedence over the environment's
+file, including its order.
+
+| Default sequence | Constraints |
+| --- | --- |
+| `shadows`, `volumetric_fog`, `prepass`, `ssao`, `ray_tracing`, `sdfgi` | Fog follows shadows. The last three consume prepass data. The shadow and prepass sequences can interleave. |
+| `ssr`, `opaque`, `subsurface`, `mesh_blend`, `sky`, `transparent` | Reflections need the lighting inputs above. Subsurface scattering and mesh blending may swap places between opaque shading and sky. |
+| `taa`, `scaling` | These follow transparency. Scaling here means temporal upscaling. |
+| `dof`, `motion_blur`, `auto_exposure`, `glow`, `tonemap` | The first four may change order if exposure precedes glow. Tonemapping comes last. |
+
+`prepass`, `opaque`, `transparent` and `tonemap` mark boundaries and have no on/off switch.
+Four switches have no independent stage. Mesh shading applies `decals` and `fog`, final color
+processing applies `adjustments`, and `probes` controls captures prepared before the frame.
+The `ray_tracing` stage covers ray effects within a raster frame. Path tracing has its own path.
+Compatibility and OpenGL use the supported subset of stages. Unsupported stages remain inactive.
+
 In a compositor shader's `fragment()` or `compute()`:
 
 | Built-in | Type | Value |
