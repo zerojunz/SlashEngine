@@ -2975,7 +2975,8 @@ void fragment() {
         render::Material3D custom_mat;
         custom_mat.shader = shader.value();
         custom_mat.cull = render::CullMode::Disabled;
-        const auto draw_displaced = [&](const render::Scene3D& frame_scene) {
+        const auto draw_displaced = [&](const char* phase, const render::Scene3D& frame_scene) {
+            INFO("displaced frame " << phase);
             CAPTURE(frame_scene.lights.size());
             CAPTURE(frame_scene.hzb_origin_revision);
             REQUIRE(
@@ -2989,7 +2990,7 @@ void fragment() {
             REQUIRE(device->end_frame().ok());
             return read_target(*device, target);
         };
-        const auto displaced = draw_displaced(scene);
+        const auto displaced = draw_displaced("displaced", scene);
         std::uint32_t green_pixels = 0U;
         for (std::size_t p = 0; p < displaced.pixels.size(); p += 4U) {
             if (displaced.pixels[p + 1U] > 140U && displaced.pixels[p + 2U] < 90U) {
@@ -3005,15 +3006,15 @@ void fragment() {
                               .energy = 4.0F,
                               .position = {-3.8F, 0.0F, -4.0F},
                               .range = 1.5F});
-        const auto dark = draw_displaced(lit);
+        const auto dark = draw_displaced("dark", lit);
         lit.lights.push_back({.type = render::LightType::Omni,
                               .color = {0.0F, 1.0F, 0.0F},
                               .energy = 4.0F,
                               .position = {3.8F, 0.0F, -6.75F},
                               .range = 1.5F});
-        const auto illuminated = draw_displaced(lit);
+        const auto illuminated = draw_displaced("illuminated", lit);
         ++lit.hzb_origin_revision;
-        const auto fresh = draw_displaced(lit);
+        const auto fresh = draw_displaced("fresh", lit);
         CHECK(illuminated.pixels == fresh.pixels);
         if (is_sw) {
             sw_lit = illuminated;

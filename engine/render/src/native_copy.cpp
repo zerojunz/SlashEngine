@@ -93,6 +93,17 @@ void enable_d3d12_breadcrumbs() {
 #if defined(_WIN32) && defined(__ID3D12DeviceRemovedExtendedData_INTERFACE_DEFINED__)
 namespace {
 
+constexpr std::uint32_t kBreadcrumbCapacity = 65536U;
+
+constexpr bool retains_next_operation(std::uint32_t total, std::uint32_t completed) {
+    return completed < total && total - completed <= kBreadcrumbCapacity;
+}
+
+static_assert(retains_next_operation(65536U, 0U));
+static_assert(!retains_next_operation(65538U, 1U));
+static_assert(retains_next_operation(65538U, 2U));
+static_assert(!retains_next_operation(1U, 1U));
+
 std::string d3d12_breadcrumbs(ID3D12Device* device) {
     ID3D12DeviceRemovedExtendedData* data = nullptr;
     if (FAILED(device->QueryInterface(IID_PPV_ARGS(&data)))) {
@@ -103,18 +114,22 @@ std::string d3d12_breadcrumbs(ID3D12Device* device) {
     if (SUCCEEDED(data->GetAutoBreadcrumbsOutput(&output))) {
         for (const auto* node = output.pHeadAutoBreadcrumbNode; node != nullptr;
              node = node->pNext) {
-            if (node->pLastBreadcrumbValue == nullptr || node->pCommandHistory == nullptr) {
+            if (node->pLastBreadcrumbValue == nullptr) {
                 continue;
             }
             const auto completed = *node->pLastBreadcrumbValue;
             if (completed >= node->BreadcrumbCount) {
                 continue;
             }
-            result +=
-                " (DRED completed " + std::to_string(completed) + "/" +
-                std::to_string(node->BreadcrumbCount) + ", next operation " +
-                std::to_string(static_cast<unsigned>(node->pCommandHistory[completed % 65536U])) +
-                ")";
+            result += " (DRED completed " + std::to_string(completed) + "/" +
+                      std::to_string(node->BreadcrumbCount);
+            if (!retains_next_operation(node->BreadcrumbCount, completed)) {
+                result += ", next operation overwritten";
+            } else if (node->pCommandHistory != nullptr) {
+                const auto op = node->pCommandHistory[completed % kBreadcrumbCapacity];
+                result += ", next operation " + std::to_string(static_cast<unsigned>(op));
+            }
+            result += ")";
         }
     }
     data->Release();

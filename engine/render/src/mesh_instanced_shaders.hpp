@@ -1723,7 +1723,7 @@ float4 finish(float3 color, float alpha, float3 world, float2 pixel) {
         float4 fogged = fog_process(world);
         color = lerp(color, fogged.rgb, fogged.a);
     }
-#if defined(VIS_BUFFER) || (defined(SLASH_DXBC) && defined(CLUSTERED) && defined(GAME_SHADER))
+#ifdef VIS_BUFFER
     return float4(color, alpha);
 #else
     [branch] if (tonemap.w == 2.0) {
@@ -1789,10 +1789,10 @@ struct Layers {
 void light_compute(float3 n, float3 l, float3 v, float3 light_color, float attenuation, float3 f0,
                    float roughness, float metallic, float specular_amount, Layers layers,
                    float transmittance_z, inout float3 diffuse_light,
-)hlsl",
-R"hlsl(                   inout float3 specular_light) {
+                   inout float3 specular_light) {
     float n_dot_l = min(dot(n, l), 1.0);
-    float c_n_dot_l = max(n_dot_l, 0.0);
+)hlsl",
+R"hlsl(    float c_n_dot_l = max(n_dot_l, 0.0);
     float c_n_dot_v = max(dot(n, v), 1e-4);
     [branch] if (layers.transmittance) {
         float d = 8.25 / layers.transmittance_depth * abs(transmittance_z);
@@ -2079,9 +2079,9 @@ float atlas_depth(bool positional, float2 uv, float texel) {
     int2 high = clamp((int2)base + int2(1, 1), int2(0, 0), int2(last, last));
     float4 d;
     [branch] if (positional) {
+        d = float4(positional_atlas.Load(int3(low.x, low.y, 0)).r,
 )hlsl",
-R"hlsl(        d = float4(positional_atlas.Load(int3(low.x, low.y, 0)).r,
-                   positional_atlas.Load(int3(high.x, low.y, 0)).r,
+R"hlsl(                   positional_atlas.Load(int3(high.x, low.y, 0)).r,
                    positional_atlas.Load(int3(low.x, high.y, 0)).r,
                    positional_atlas.Load(int3(high.x, high.y, 0)).r);
     } else {
@@ -2386,9 +2386,9 @@ void surface_steps(float3 world, float3 geometry, out float3 dx, out float3 dy) 
     float dw2 = dot(clip_rows[2].xyz, t2);
     float2 s1 = float2((dot(clip_rows[0].xyz, t1) * w - x * dw1) / (w * w) * (0.5 * screen.x),
                        -((dot(clip_rows[1].xyz, t1) * w - y * dw1) / (w * w)) * (0.5 * screen.y));
+    float2 s2 = float2((dot(clip_rows[0].xyz, t2) * w - x * dw2) / (w * w) * (0.5 * screen.x),
 )hlsl",
-R"hlsl(    float2 s2 = float2((dot(clip_rows[0].xyz, t2) * w - x * dw2) / (w * w) * (0.5 * screen.x),
-                       -((dot(clip_rows[1].xyz, t2) * w - y * dw2) / (w * w)) * (0.5 * screen.y));
+R"hlsl(                       -((dot(clip_rows[1].xyz, t2) * w - y * dw2) / (w * w)) * (0.5 * screen.y));
     float det = s1.x * s2.y - s2.x * s1.y;
     if (!(abs(det) > 1.0e-20)) {
         dx = t1 * 1.0e10;
@@ -2657,10 +2657,10 @@ void voxel_gi_compute(uint index, float3 world, float3 normal, float3 reflection
                                       dot(gi.rows[2].xyz, reflection)));
     float3 n = normalize(float3(dot(gi.rows[0].xyz, normal), dot(gi.rows[1].xyz, normal),
                                 dot(gi.rows[2].xyz, normal)));
-)hlsl",
-R"hlsl(    position += n * gi.params.z;
+    position += n * gi.params.z;
     float3 bounds = gi.size.xyz;
-    if (any(position < 0.0) || any(position > bounds)) {
+)hlsl",
+R"hlsl(    if (any(position < 0.0) || any(position > bounds)) {
         return;
     }
     float3 blendv = abs(position / bounds * 2.0 - 1.0);
@@ -2927,9 +2927,9 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
     }
     if (scene_voxel_gi.x != 0.0 && voxel_gi.x > 0.0 && !lightmapped && !captured) {
         float4 gi_ambient;
+        float4 gi_reflection;
 )hlsl",
-R"hlsl(        float4 gi_reflection;
-        trace_voxel_gis(input.world, normal, view, roughness, gi_ambient, gi_reflection);
+R"hlsl(        trace_voxel_gis(input.world, normal, view, roughness, gi_ambient, gi_reflection);
         ambient_light = lerp(ambient_light, gi_ambient.rgb, gi_ambient.a);
         reflected = lerp(reflected, gi_reflection.rgb, gi_reflection.a);
     }
