@@ -1481,19 +1481,28 @@ Renderer::load_pipeline(const world::World& world, entt::entity camera, bool rec
     if (asset::Assets* assets = asset::assets_of(world.ecs()); assets != nullptr) {
         auto doc = assets->load<json::Value>(choice.path);
         if (!doc) {
+            pipelines_.erase(choice.path);
             problem(doc.error().message);
             return nullptr;
         }
         KeptPipeline& kept = pipelines_[choice.path];
-        if (kept.file == nullptr || kept.version != doc.value().version()) {
+        if (kept.asset.identity() != doc.value().identity() ||
+            kept.version != doc.value().version()) {
             auto parsed = parse_pipeline(*doc.value());
+            kept.asset = doc.value();
+            kept.version = doc.value().version();
             if (!parsed) {
-                pipelines_.erase(choice.path);
-                problem("\"" + choice.path + "\": " + parsed.error().message);
+                kept.file.reset();
+                kept.error = parsed.error().message;
+                problem("\"" + choice.path + "\": " + kept.error);
                 return nullptr;
             }
-            kept = {.version = doc.value().version(),
-                    .file = std::make_shared<const PipelineFile>(std::move(parsed).value())};
+            kept.error.clear();
+            kept.file = std::make_shared<const PipelineFile>(std::move(parsed).value());
+        }
+        if (kept.file == nullptr) {
+            problem("\"" + choice.path + "\": " + kept.error);
+            return nullptr;
         }
         return kept.file;
     }
@@ -5586,6 +5595,7 @@ std::optional<Frame3D> Renderer::prepare(
     const std::shared_ptr<const PipelineFile> pipeline_file = load_pipeline(world, camera);
     if (pipeline_file != nullptr) {
         frame.pipeline_passes = pipeline_file->passes;
+        frame.scene.pipeline_order = pipeline_file->order;
     }
     const bool shadows_off = pipeline_pass_off(frame.pipeline_passes, "shadows");
     const bool sky_off = pipeline_pass_off(frame.pipeline_passes, "sky");

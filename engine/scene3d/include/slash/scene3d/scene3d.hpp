@@ -1,6 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #pragma once
 
+#include "slash/asset/assets.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/result.hpp"
@@ -751,8 +752,10 @@ private:
     ParticleProcessSource processes_;
     ShaderMaterialSource override_materials_;
     struct KeptPipeline {
+        asset::Handle<json::Value> asset;
         std::uint64_t version = 0;
         std::shared_ptr<const PipelineFile> file;
+        std::string error;
     };
     std::map<std::string, KeptPipeline, std::less<>> pipelines_;
     SplatSource splats_;

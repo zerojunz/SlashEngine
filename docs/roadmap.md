@@ -1170,9 +1170,8 @@ launch rows and the after-launch features above.
   compositor effects (all seven callback points, deferred sky, named/sized MRT textures, history
   ping-pong, layer-filtered `mesh_passes`, neutral `(0, 0, 1, 1)` normals, feedback-loop-safe
   color-only FBOs with a 2D `GL_DEPTH_COMPONENT32F` depth texture, and compute skip with warning on
-  OpenGL), and C++ callbacks by name; built-in
-  passes keep their order). What remains: free reordering of built-in passes through one frame
-  graph for the whole frame, refusing orders that break a dependency (the owner, 2026-12-17)
+  OpenGL), C++ callbacks by name and [relative ordering of built-in passes](reference/scene-format.md#ordering-built-in-render-passes)
+  with dependency validation) (owner, 17 Dec 2026).
 - Digital humans in the style of MetaHuman. Research note:
   [digital-humans.md](reference/digital-humans.md). Its parts are done (blend shapes, hair and eye
   shading, subsurface scattering and transmittance, face capture and alpha hash), and the

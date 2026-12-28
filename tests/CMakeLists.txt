@@ -18,6 +18,7 @@ if(EMSCRIPTEN)
         test_light.cpp
         test_particle_compute_3d.cpp
         test_mesh.cpp
+        test_pipeline_order_post.cpp
         test_post.cpp
         test_ray_tracing.cpp
         test_reflection.cpp
@@ -238,6 +239,7 @@ add_executable(slash_tests
     test_autopilot_agent.cpp
     test_platform.cpp
     test_plugin.cpp
+    test_pipeline_order_post.cpp
     test_post.cpp
     test_precision.cpp
     test_pcg.cpp

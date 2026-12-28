@@ -9,6 +9,7 @@
 #include "frame_graph.hpp"
 #include "fsr2.hpp"
 #include "fsr3.hpp"
+#include "gpu_device.hpp"
 #include "hzb.hpp"
 #include "mesh_blend.hpp"
 #include "mesh_cull.hpp"
@@ -38,6 +39,7 @@
 #include "slash/render/image.hpp"
 #include "slash/render/light.hpp"
 #include "slash/render/material.hpp"
+#include "slash/render/pipeline_order.hpp"
 #include "slash/render/shader.hpp"
 #include "slash/render/upscaler.hpp"
 
@@ -651,6 +653,12 @@ public:
 
     [[nodiscard]] bool ray_tracing() const override { return true; }
     [[nodiscard]] bool generates_frames() const override { return true; }
+#ifdef SLASH_RENDER_TEST_HOOKS
+    [[nodiscard]] const detail::FrameGraphReport& graph_report() const noexcept {
+        return graph_report_;
+    }
+#endif
+
     [[nodiscard]] std::size_t hzb_history_count() const noexcept { return hzb_histories_.size(); }
     [[nodiscard]] std::uint32_t path_samples(TextureId target) const override {
         for (const auto& [id, state] : path_states_) {
@@ -3720,6 +3728,10 @@ private:
         [[nodiscard]] const detail::HdrImage& display_hdr() const {
             return fsr2 ? upscaled : world;
         }
+
+        [[nodiscard]] const detail::HdrImage& current_post_hdr() const {
+            return post_src_hdr != nullptr ? *post_src_hdr : display_hdr();
+        }
     };
 
     static bool has_clustered_lights(const Scene3D& scene) {
@@ -4092,6 +4104,13 @@ private:
         exec.order.swap(rebuilt);
     }
 
+    static const detail::ShadowPlan& shadow_plan_for(FrameExec& exec, const Scene3D& scene) {
+        if (!exec.shadow_plan) {
+            exec.shadow_plan = detail::plan_shadows(scene, kMaxTextureSize);
+        }
+        return *exec.shadow_plan;
+    }
+
     void init_mesh_exec(FrameExec& exec, const Scene3D& scene) {
         if (exec.scene_initialized) {
             return;
@@ -4279,14 +4298,9 @@ private:
         exec.small_tri_counted_jobs.clear();
         exec.prepared_vis_jobs.clear();
 
-        exec.shadow_plan = detail::plan_shadows(scene, kMaxTextureSize);
-        const detail::ShadowPlan& plan = *exec.shadow_plan;
+        const detail::ShadowPlan& plan = shadow_plan_for(exec, scene);
         exec.directional.assign(std::size_t{plan.directional_size} * plan.directional_size, 0.0F);
         exec.positional.assign(std::size_t{plan.positional_size} * plan.positional_size, 0.0F);
-        for (const detail::ShadowPass& pass : plan.passes) {
-            draw_shadow_pass(pass, pass.positional ? exec.positional : exec.directional,
-                             pass.positional ? plan.positional_size : plan.directional_size);
-        }
         exec.maps = {.uniforms = plan.uniforms.get(),
                      .directional = {.depths = exec.directional, .size = plan.directional_size},
                      .positional = {.depths = exec.positional, .size = plan.positional_size},
@@ -4309,53 +4323,6 @@ private:
         if (clustered) {
             detail::set_cluster_uniforms(*exec.lights, exec.clusters, &decal_atlas,
                                          scene.decals.filter);
-        }
-        if (clustered && detail::uses_volumetric_fog(scene)) {
-            if (const FogState* existing_fog = find_state(fog_states_, frame_.target);
-                existing_fog != nullptr) {
-                exec.fog_staged = *existing_fog;
-            }
-            const detail::FogUniforms uniforms = detail::volumetric_fog_uniforms(
-                scene, *exec.lights, exec.scene_w, exec.scene_h, exec.fog_staged.clock);
-            const std::array<std::uint32_t, 3> size{uniforms.size[0], uniforms.size[1],
-                                                    uniforms.size[2]};
-            const std::vector<Float4> items = detail::fog_items(scene, exec.scene_w, exec.scene_h);
-            exec.fog_volume = detail::run_volumetric_fog(
-                uniforms,
-                {.shadows = plan.uniforms.get(),
-                 .directional = exec.maps.directional,
-                 .positional = exec.maps.positional,
-                 .radiance = exec.maps.radiance,
-                 .clusters = &exec.clusters,
-                 .voxel_gi = bound(scene.volumetric_fog.voxel_gi_atlas, false).level0(),
-                 .items = items},
-                exec.fog_staged.density, scene.volumetric_fog.settings.use_filter);
-            exec.fog_staged.density = exec.fog_volume.density;
-            exec.fog_updated = true;
-            detail::set_volumetric_fog(*exec.lights, scene, size);
-            exec.maps.fog = exec.fog_volume.fog;
-            if (detail::sky_draws(scene)) {
-                if (exec.deferred_sky) {
-                    exec.fog_size = size;
-                    exec.has_fog_sky = true;
-                } else {
-                    const WorldTarget target = exec.active_world_target();
-                    const auto w = static_cast<float>(target.width());
-                    const auto h = static_cast<float>(target.height());
-                    for (std::uint32_t y = 0; y < target.height(); ++y) {
-                        for (std::uint32_t x = 0; x < target.width(); ++x) {
-                            const std::size_t at = (std::size_t{y} * target.width()) + x;
-                            const Float4 sky = target.load(at);
-                            const detail::Float3 seen = detail::fog_sky(
-                                exec.fog_volume.fog, size, exec.lights->volumetric_fog,
-                                {(static_cast<float>(x) + 0.5F) / w,
-                                 (static_cast<float>(y) + 0.5F) / h},
-                                {sky[0], sky[1], sky[2]});
-                            target.store(at, {seen[0], seen[1], seen[2], sky[3]});
-                        }
-                    }
-                }
-            }
         }
         exec.probes = detail::probe_uniforms(scene.reflections);
         if (exec.lights->reflections[0] > 0.0F) {
@@ -4393,6 +4360,65 @@ private:
             exec.ssr_staged.image = exec.ssr_prev_image;
             exec.ssr_staged.camera = exec.ssr_prev_camera;
             exec.ssr_staged.primed = true;
+        }
+    }
+
+    void run_shadow_passes(FrameExec& exec, const Scene3D& scene) {
+        init_mesh_exec(exec, scene);
+        const detail::ShadowPlan& plan = shadow_plan_for(exec, scene);
+        for (const detail::ShadowPass& pass : plan.passes) {
+            draw_shadow_pass(pass, pass.positional ? exec.positional : exec.directional,
+                             pass.positional ? plan.positional_size : plan.directional_size);
+        }
+    }
+
+    void run_fog_pass(FrameExec& exec, const Scene3D& scene) {
+        init_mesh_exec(exec, scene);
+        const detail::ShadowPlan& plan = shadow_plan_for(exec, scene);
+        if (const FogState* existing_fog = find_state(fog_states_, frame_.target);
+            existing_fog != nullptr) {
+            exec.fog_staged = *existing_fog;
+        }
+        const detail::FogUniforms uniforms = detail::volumetric_fog_uniforms(
+            scene, *exec.lights, exec.scene_w, exec.scene_h, exec.fog_staged.clock);
+        const std::array<std::uint32_t, 3> size{uniforms.size[0], uniforms.size[1],
+                                                uniforms.size[2]};
+        const std::vector<Float4> items = detail::fog_items(scene, exec.scene_w, exec.scene_h);
+        exec.fog_volume = detail::run_volumetric_fog(
+            uniforms,
+            {.shadows = plan.uniforms.get(),
+             .directional = exec.maps.directional,
+             .positional = exec.maps.positional,
+             .radiance = exec.maps.radiance,
+             .clusters = &exec.clusters,
+             .voxel_gi = bound(scene.volumetric_fog.voxel_gi_atlas, false).level0(),
+             .items = items},
+            exec.fog_staged.density, scene.volumetric_fog.settings.use_filter);
+        exec.fog_staged.density = exec.fog_volume.density;
+        exec.fog_updated = true;
+        detail::set_volumetric_fog(*exec.lights, scene, size);
+        exec.maps.fog = exec.fog_volume.fog;
+        if (detail::sky_draws(scene)) {
+            if (exec.deferred_sky) {
+                exec.fog_size = size;
+                exec.has_fog_sky = true;
+            } else {
+                const WorldTarget target = exec.active_world_target();
+                const auto w = static_cast<float>(target.width());
+                const auto h = static_cast<float>(target.height());
+                for (std::uint32_t y = 0; y < target.height(); ++y) {
+                    for (std::uint32_t x = 0; x < target.width(); ++x) {
+                        const std::size_t at = (std::size_t{y} * target.width()) + x;
+                        const Float4 sky = target.load(at);
+                        const detail::Float3 seen =
+                            detail::fog_sky(exec.fog_volume.fog, size, exec.lights->volumetric_fog,
+                                            {(static_cast<float>(x) + 0.5F) / w,
+                                             (static_cast<float>(y) + 0.5F) / h},
+                                            {sky[0], sky[1], sky[2]});
+                        target.store(at, {seen[0], seen[1], seen[2], sky[3]});
+                    }
+                }
+            }
         }
     }
 
@@ -5920,242 +5946,247 @@ private:
         if (need_hzb_split) {
             add_hzb_commit_graph_pass(exec, scene, depth_res, false);
         }
-        if (exec.subsurface) {
-            const detail::GraphShape sss_shape = sw_color_shape(SwFormat::Rgba16Float, render_size);
-            const GraphResource light = exec.graph.transient("subsurface light", sss_shape);
-            const GraphResource across = exec.graph.transient("subsurface across", sss_shape);
-            auto mesh_inputs = exec.mesh_reads(true);
-            mesh_inputs.push_back(depth_res);
-            exec.graph.add_pass(
-                {.name = "subsurface light",
-                 .kind = GraphPassKind::Render,
-                 .reads = std::move(mesh_inputs),
-                 .writes = {light}},
-                [this, &exec, &scene](const detail::GraphContext&) {
-                    const std::span<float> buffer = exec.active_depth_span();
-                    const WorldTarget target = exec.active_world_target();
-                    exec.sss_light.assign(exec.render_pixels * 4, 0.0F);
-                    exec.sss_scattered = false;
-                    for (const std::size_t index : exec.order) {
-                        const detail::MeshDraw& draw = mesh_draws_[index];
-                        if (draw.shadows == ShadowCasting::ShadowsOnly ||
-                            (draw.layers & scene.camera_layer_mask) == 0 ||
-                            !detail::draws_subsurface(draw.material)) {
-                            continue;
-                        }
-                        if (const auto vit = exec.vis_mesh_to_job.find(draw.mesh);
-                            vit != exec.vis_mesh_to_job.end()) {
-                            const PreparedVisJob* pv =
-                                find_prepared_vis_job(exec, cluster_jobs_[vit->second].vis_job_id);
-                            if (pv == nullptr) {
+        for (const PipelineStage stage : scene.pipeline_order.stages) {
+            if (stage == PipelineStage::Subsurface && exec.subsurface) {
+                const detail::GraphShape sss_shape =
+                    sw_color_shape(SwFormat::Rgba16Float, render_size);
+                const GraphResource light = exec.graph.transient("subsurface light", sss_shape);
+                const GraphResource across = exec.graph.transient("subsurface across", sss_shape);
+                auto mesh_inputs = exec.mesh_reads(true);
+                mesh_inputs.push_back(depth_res);
+                exec.graph.add_pass(
+                    {.name = "subsurface light",
+                     .kind = GraphPassKind::Render,
+                     .reads = std::move(mesh_inputs),
+                     .writes = {light}},
+                    [this, &exec, &scene](const detail::GraphContext&) {
+                        const std::span<float> buffer = exec.active_depth_span();
+                        const WorldTarget target = exec.active_world_target();
+                        exec.sss_light.assign(exec.render_pixels * 4, 0.0F);
+                        exec.sss_scattered = false;
+                        for (const std::size_t index : exec.order) {
+                            const detail::MeshDraw& draw = mesh_draws_[index];
+                            if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                                (draw.layers & scene.camera_layer_mask) == 0 ||
+                                !detail::draws_subsurface(draw.material)) {
+                                continue;
+                            }
+                            if (const auto vit = exec.vis_mesh_to_job.find(draw.mesh);
+                                vit != exec.vis_mesh_to_job.end()) {
+                                const PreparedVisJob* pv = find_prepared_vis_job(
+                                    exec, cluster_jobs_[vit->second].vis_job_id);
+                                if (pv == nullptr) {
+                                    continue;
+                                }
+                                exec.sss_scattered = true;
+                                const std::uint32_t w = target.width();
+                                if (w == 0U) {
+                                    continue;
+                                }
+                                for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                                    if (exec.vis_buffer[at][0] != pv->job_id) {
+                                        continue;
+                                    }
+                                    detail::MeshPixel pixel;
+                                    if (!decode_vis_pixel(exec, *pv, exec.vis_buffer[at][1],
+                                                          static_cast<std::uint32_t>(at % w),
+                                                          static_cast<std::uint32_t>(at / w),
+                                                          pixel)) {
+                                        continue;
+                                    }
+                                    Float4 diffuse{};
+                                    const auto color =
+                                        detail::shade_mesh(pv->shader.surface, *pv->shader.scene,
+                                                           *pv->shader.maps, pixel, &diffuse);
+                                    if (color) {
+                                        for (std::size_t c = 0; c < 4; ++c) {
+                                            exec.sss_light[(at * 4) + c] =
+                                                detail::round_half(diffuse.at(c));
+                                        }
+                                    }
+                                }
                                 continue;
                             }
                             exec.sss_scattered = true;
-                            const std::uint32_t w = target.width();
-                            if (w == 0U) {
-                                continue;
-                            }
-                            for (std::size_t at = 0; at < exec.render_pixels; ++at) {
-                                if (exec.vis_buffer[at][0] != pv->job_id) {
-                                    continue;
-                                }
-                                detail::MeshPixel pixel;
-                                if (!decode_vis_pixel(exec, *pv, exec.vis_buffer[at][1],
-                                                      static_cast<std::uint32_t>(at % w),
-                                                      static_cast<std::uint32_t>(at / w), pixel)) {
-                                    continue;
-                                }
-                                Float4 diffuse{};
-                                const auto color =
-                                    detail::shade_mesh(pv->shader.surface, *pv->shader.scene,
-                                                       *pv->shader.maps, pixel, &diffuse);
-                                if (color) {
-                                    for (std::size_t c = 0; c < 4; ++c) {
-                                        exec.sss_light[(at * 4) + c] =
-                                            detail::round_half(diffuse.at(c));
+                            draw_mesh(
+                                draw, exec.camera, *exec.lights, exec.maps, buffer, target,
+                                [&](const MeshShader& shader, const MeshFragment& fragment,
+                                    std::size_t at) {
+                                    Float4 diffuse{};
+                                    const std::uint32_t target_w = target.width();
+                                    if (target_w == 0U) {
+                                        return false;
                                     }
-                                }
-                            }
-                            continue;
-                        }
-                        exec.sss_scattered = true;
-                        draw_mesh(
-                            draw, exec.camera, *exec.lights, exec.maps, buffer, target,
-                            [&](const MeshShader& shader, const MeshFragment& fragment,
-                                std::size_t at) {
-                                Float4 diffuse{};
-                                const std::uint32_t target_w = target.width();
-                                if (target_w == 0U) {
+                                    const auto color = shade_mesh_pixel(
+                                        shader, fragment,
+                                        {static_cast<std::uint32_t>(at % target_w),
+                                         static_cast<std::uint32_t>(at / target_w)},
+                                        &diffuse);
+                                    if (color) {
+                                        for (std::size_t c = 0; c < 4; ++c) {
+                                            exec.sss_light[(at * 4) + c] =
+                                                detail::round_half(diffuse.at(c));
+                                        }
+                                    }
                                     return false;
-                                }
-                                const auto color =
-                                    shade_mesh_pixel(shader, fragment,
-                                                     {static_cast<std::uint32_t>(at % target_w),
-                                                      static_cast<std::uint32_t>(at / target_w)},
-                                                     &diffuse);
-                                if (color) {
-                                    for (std::size_t c = 0; c < 4; ++c) {
-                                        exec.sss_light[(at * 4) + c] =
-                                            detail::round_half(diffuse.at(c));
-                                    }
-                                }
-                                return false;
-                            },
-                            exec.corners, true);
-                    }
-                });
-            exec.graph.add_pass({.name = "subsurface across",
-                                 .kind = GraphPassKind::Render,
-                                 .reads = {light, depth_res},
-                                 .writes = {across}});
-            exec.graph.add_pass(
-                {.name = "subsurface down",
-                 .kind = GraphPassKind::Render,
-                 .reads = {across, light, depth_res, scene_world_res},
-                 .writes = {scene_world_res}},
-                [&exec, &scene](const detail::GraphContext&) {
-                    if (!exec.sss_scattered) {
-                        return;
-                    }
-                    const std::span<float> buffer = exec.active_depth_span();
-                    const WorldTarget target = exec.active_world_target();
-                    if (target.bytes == nullptr && target.hdr == nullptr) {
-                        return;
-                    }
-                    const std::vector<float> change = detail::run_subsurface(
-                        scene, target.width(), target.height(), exec.sss_light, buffer);
-                    for (std::size_t at = 0; at < exec.render_pixels; ++at) {
-                        const Float4 was = target.load(at);
-                        target.store(at, {was[0] + change[at * 4], was[1] + change[(at * 4) + 1],
+                                },
+                                exec.corners, true);
+                        }
+                    });
+                exec.graph.add_pass({.name = "subsurface across",
+                                     .kind = GraphPassKind::Render,
+                                     .reads = {light, depth_res},
+                                     .writes = {across}});
+                exec.graph.add_pass(
+                    {.name = "subsurface down",
+                     .kind = GraphPassKind::Render,
+                     .reads = {across, light, depth_res, scene_world_res},
+                     .writes = {scene_world_res}},
+                    [&exec, &scene](const detail::GraphContext&) {
+                        if (!exec.sss_scattered) {
+                            return;
+                        }
+                        const std::span<float> buffer = exec.active_depth_span();
+                        const WorldTarget target = exec.active_world_target();
+                        if (target.bytes == nullptr && target.hdr == nullptr) {
+                            return;
+                        }
+                        const std::vector<float> change = detail::run_subsurface(
+                            scene, target.width(), target.height(), exec.sss_light, buffer);
+                        for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                            const Float4 was = target.load(at);
+                            target.store(at,
+                                         {was[0] + change[at * 4], was[1] + change[(at * 4) + 1],
                                           was[2] + change[(at * 4) + 2], was[3]});
-                    }
-                });
-        }
-        if (exec.blending) {
-            const GraphResource slots = exec.graph.transient(
-                "mesh blend slots", sw_color_shape(SwFormat::Rgba8Unorm, render_size));
-            const GraphResource scr = exec.graph.transient(
-                "mesh blend world", sw_color_shape(SwFormat::Rgba16Float, render_size));
-            auto mesh_inputs = exec.mesh_reads(false);
-            mesh_inputs.push_back(depth_res);
-            exec.graph.add_pass(
-                {.name = "mesh blend slots",
-                 .kind = GraphPassKind::Render,
-                 .reads = std::move(mesh_inputs),
-                 .writes = {slots}},
-                [this, &exec, &scene](const detail::GraphContext&) {
-                    std::vector<detail::MeshBlendDraw> blend_draws;
-                    exec.blend_at.clear();
-                    for (const std::size_t index : exec.order) {
-                        const detail::MeshDraw& draw = mesh_draws_[index];
-                        if (draw.shadows == ShadowCasting::ShadowsOnly ||
-                            (draw.layers & scene.camera_layer_mask) == 0 ||
-                            !detail::draws_mesh_blend(draw.material)) {
-                            continue;
                         }
-                        if (const SoftwareShader* game = find_shader(draw.material.shader);
-                            game != nullptr && game->vertex.has_value()) {
-                            continue;
-                        }
-                        const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
-                        blend_draws.push_back(detail::mesh_blend_draw(draw.material, bounds.low,
-                                                                      bounds.high, draw.transform));
-                        exec.blend_at.push_back(index);
-                    }
-                    exec.blend_table = detail::mesh_blend_table(blend_draws);
-                    if (std::ranges::none_of(exec.blend_table.slots,
-                                             [](std::uint32_t slot) { return slot != 0; })) {
-                        exec.blend_slots.clear();
-                        return;
-                    }
-                    const std::span<float> buffer = exec.active_depth_span();
-                    const WorldTarget target = exec.active_world_target();
-                    exec.blend_slots.assign(exec.render_pixels * 4, 0.0F);
-                    for (std::size_t d = 0; d < exec.blend_at.size(); ++d) {
-                        const std::uint32_t slot = exec.blend_table.slots[d];
-                        if (slot == 0) {
-                            continue;
-                        }
-                        const detail::MeshDraw& draw = mesh_draws_[exec.blend_at[d]];
-                        const detail::Float4 color = detail::mesh_blend_slot_color(slot);
-                        if (const auto vit = exec.vis_mesh_to_job.find(draw.mesh);
-                            vit != exec.vis_mesh_to_job.end()) {
-                            const PreparedVisJob* pv =
-                                find_prepared_vis_job(exec, cluster_jobs_[vit->second].vis_job_id);
-                            if (pv == nullptr) {
+                    });
+            }
+            if (stage == PipelineStage::MeshBlend && exec.blending) {
+                const GraphResource slots = exec.graph.transient(
+                    "mesh blend slots", sw_color_shape(SwFormat::Rgba8Unorm, render_size));
+                const GraphResource scr = exec.graph.transient(
+                    "mesh blend world", sw_color_shape(SwFormat::Rgba16Float, render_size));
+                auto mesh_inputs = exec.mesh_reads(false);
+                mesh_inputs.push_back(depth_res);
+                exec.graph.add_pass(
+                    {.name = "mesh blend slots",
+                     .kind = GraphPassKind::Render,
+                     .reads = std::move(mesh_inputs),
+                     .writes = {slots}},
+                    [this, &exec, &scene](const detail::GraphContext&) {
+                        std::vector<detail::MeshBlendDraw> blend_draws;
+                        exec.blend_at.clear();
+                        for (const std::size_t index : exec.order) {
+                            const detail::MeshDraw& draw = mesh_draws_[index];
+                            if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                                (draw.layers & scene.camera_layer_mask) == 0 ||
+                                !detail::draws_mesh_blend(draw.material)) {
                                 continue;
                             }
-                            for (std::size_t at = 0; at < exec.render_pixels; ++at) {
-                                if (exec.vis_buffer[at][0] != pv->job_id) {
+                            if (const SoftwareShader* game = find_shader(draw.material.shader);
+                                game != nullptr && game->vertex.has_value()) {
+                                continue;
+                            }
+                            const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
+                            blend_draws.push_back(detail::mesh_blend_draw(
+                                draw.material, bounds.low, bounds.high, draw.transform));
+                            exec.blend_at.push_back(index);
+                        }
+                        exec.blend_table = detail::mesh_blend_table(blend_draws);
+                        if (std::ranges::none_of(exec.blend_table.slots,
+                                                 [](std::uint32_t slot) { return slot != 0; })) {
+                            exec.blend_slots.clear();
+                            return;
+                        }
+                        const std::span<float> buffer = exec.active_depth_span();
+                        const WorldTarget target = exec.active_world_target();
+                        exec.blend_slots.assign(exec.render_pixels * 4, 0.0F);
+                        for (std::size_t d = 0; d < exec.blend_at.size(); ++d) {
+                            const std::uint32_t slot = exec.blend_table.slots[d];
+                            if (slot == 0) {
+                                continue;
+                            }
+                            const detail::MeshDraw& draw = mesh_draws_[exec.blend_at[d]];
+                            const detail::Float4 color = detail::mesh_blend_slot_color(slot);
+                            if (const auto vit = exec.vis_mesh_to_job.find(draw.mesh);
+                                vit != exec.vis_mesh_to_job.end()) {
+                                const PreparedVisJob* pv = find_prepared_vis_job(
+                                    exec, cluster_jobs_[vit->second].vis_job_id);
+                                if (pv == nullptr) {
                                     continue;
                                 }
-                                std::copy(color.begin(), color.end(),
-                                          exec.blend_slots.begin() +
-                                              static_cast<std::ptrdiff_t>(at * 4));
-                            }
-                            continue;
-                        }
-                        draw_mesh(
-                            draw, exec.camera, *exec.lights, exec.maps, buffer, target,
-                            [&](const MeshShader& shader, const MeshFragment& fragment,
-                                std::size_t at) {
-                                const std::uint32_t target_w = target.width();
-                                if (shader.material->shader == ShaderId::None &&
-                                    (target_w == 0U ||
-                                     !shade_mesh_pixel(
-                                         shader, fragment,
-                                         {static_cast<std::uint32_t>(at % target_w),
-                                          static_cast<std::uint32_t>(at / target_w)}))) {
-                                    return false;
+                                for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                                    if (exec.vis_buffer[at][0] != pv->job_id) {
+                                        continue;
+                                    }
+                                    std::copy(color.begin(), color.end(),
+                                              exec.blend_slots.begin() +
+                                                  static_cast<std::ptrdiff_t>(at * 4));
                                 }
-                                std::copy(color.begin(), color.end(),
-                                          exec.blend_slots.begin() +
-                                              static_cast<std::ptrdiff_t>(at * 4));
-                                return false;
-                            },
-                            exec.corners, true);
-                    }
-                });
-            exec.graph.add_pass({.name = "mesh blend copy",
-                                 .kind = GraphPassKind::Copy,
-                                 .reads = {scene_world_res},
-                                 .writes = {scr}},
-                                [&exec](const detail::GraphContext&) {
-                                    if (exec.blend_slots.empty()) {
-                                        return;
+                                continue;
+                            }
+                            draw_mesh(
+                                draw, exec.camera, *exec.lights, exec.maps, buffer, target,
+                                [&](const MeshShader& shader, const MeshFragment& fragment,
+                                    std::size_t at) {
+                                    const std::uint32_t target_w = target.width();
+                                    if (shader.material->shader == ShaderId::None &&
+                                        (target_w == 0U ||
+                                         !shade_mesh_pixel(
+                                             shader, fragment,
+                                             {static_cast<std::uint32_t>(at % target_w),
+                                              static_cast<std::uint32_t>(at / target_w)}))) {
+                                        return false;
                                     }
-                                    const WorldTarget target = exec.active_world_target();
-                                    exec.blend_world.resize(exec.render_pixels * 4);
-                                    for (std::size_t at = 0; at < exec.render_pixels; ++at) {
-                                        const Float4 was = target.load(at);
-                                        std::copy(was.begin(), was.end(),
-                                                  exec.blend_world.begin() +
-                                                      static_cast<std::ptrdiff_t>(at * 4));
-                                    }
-                                });
-            exec.graph.add_pass(
-                {.name = "mesh blend",
-                 .kind = GraphPassKind::Render,
-                 .reads = {scr, slots, depth_res, scene_world_res},
-                 .writes = {scene_world_res}},
-                [&exec, &scene](const detail::GraphContext&) {
-                    if (exec.blend_slots.empty()) {
-                        return;
-                    }
-                    const std::span<float> buffer = exec.active_depth_span();
-                    const WorldTarget target = exec.active_world_target();
-                    if (target.bytes == nullptr && target.hdr == nullptr) {
-                        return;
-                    }
-                    const std::vector<float> blended = detail::run_mesh_blend(
-                        detail::mesh_blend_uniforms(scene, target.width(), target.height(),
-                                                    exec.blend_table.largest),
-                        exec.blend_table.records, exec.blend_world, buffer, exec.blend_slots);
-                    for (std::size_t at = 0; at < exec.render_pixels; ++at) {
-                        target.store(at, {blended[at * 4], blended[(at * 4) + 1],
-                                          blended[(at * 4) + 2], blended[(at * 4) + 3]});
-                    }
-                });
+                                    std::copy(color.begin(), color.end(),
+                                              exec.blend_slots.begin() +
+                                                  static_cast<std::ptrdiff_t>(at * 4));
+                                    return false;
+                                },
+                                exec.corners, true);
+                        }
+                    });
+                exec.graph.add_pass({.name = "mesh blend copy",
+                                     .kind = GraphPassKind::Copy,
+                                     .reads = {scene_world_res},
+                                     .writes = {scr}},
+                                    [&exec](const detail::GraphContext&) {
+                                        if (exec.blend_slots.empty()) {
+                                            return;
+                                        }
+                                        const WorldTarget target = exec.active_world_target();
+                                        exec.blend_world.resize(exec.render_pixels * 4);
+                                        for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                                            const Float4 was = target.load(at);
+                                            std::copy(was.begin(), was.end(),
+                                                      exec.blend_world.begin() +
+                                                          static_cast<std::ptrdiff_t>(at * 4));
+                                        }
+                                    });
+                exec.graph.add_pass(
+                    {.name = "mesh blend",
+                     .kind = GraphPassKind::Render,
+                     .reads = {scr, slots, depth_res, scene_world_res},
+                     .writes = {scene_world_res}},
+                    [&exec, &scene](const detail::GraphContext&) {
+                        if (exec.blend_slots.empty()) {
+                            return;
+                        }
+                        const std::span<float> buffer = exec.active_depth_span();
+                        const WorldTarget target = exec.active_world_target();
+                        if (target.bytes == nullptr && target.hdr == nullptr) {
+                            return;
+                        }
+                        const std::vector<float> blended = detail::run_mesh_blend(
+                            detail::mesh_blend_uniforms(scene, target.width(), target.height(),
+                                                        exec.blend_table.largest),
+                            exec.blend_table.records, exec.blend_world, buffer, exec.blend_slots);
+                        for (std::size_t at = 0; at < exec.render_pixels; ++at) {
+                            target.store(at, {blended[at * 4], blended[(at * 4) + 1],
+                                              blended[(at * 4) + 2], blended[(at * 4) + 3]});
+                        }
+                    });
+            }
         }
         if (fx_on) {
             add_effect_graph_passes(exec, scene, EffectCallback::PostOpaque, scene_world_res,
@@ -6544,14 +6575,24 @@ private:
         add_effect_graph_passes(exec, scene, EffectCallback::PostUpscale, forward_world_res, kNoRes,
                                 kNoRes, false, true);
         GraphResource post_src = forward_world_res;
+        GraphResource brightness = kNoRes;
+        std::vector<GraphResource> glow_lvls;
         const GraphResource tonemap_dst = exec.post_tonemap ? ldr_res : frame_res;
         const detail::PostSize depth_size =
             exec.fsr2 ? detail::PostSize{.width = exec.scene_w, .height = exec.scene_h}
                       : detail::PostSize{};
-        if (allow_dof_and_blur && detail::uses_dof(scene.post)) {
-            const std::vector<detail::DofStep> steps =
-                detail::dof_plan(scene.post, exec.display_w, exec.display_h);
-            if (!steps.empty()) {
+        for (const PipelineStage stage : scene.pipeline_order.stages) {
+            switch (stage) {
+            case PipelineStage::Dof: {
+                if (!allow_dof_and_blur || !detail::uses_dof(scene.post)) {
+                    break;
+                }
+                const std::vector<detail::DofStep> steps =
+                    detail::dof_plan(scene.post, exec.display_w, exec.display_h);
+                if (steps.empty()) {
+                    break;
+                }
+                const GraphResource dof_input = post_src;
                 const detail::PostSize half{.width = std::max(exec.display_w >> 1U, 1U),
                                             .height = std::max(exec.display_h >> 1U, 1U)};
                 std::array<GraphResource, 5> dof{};
@@ -6562,183 +6603,203 @@ private:
                 }
                 const auto res_of = [&](detail::DofTexture which) {
                     return which == detail::DofTexture::World
-                               ? forward_world_res
+                               ? dof_input
                                : dof.at(static_cast<std::size_t>(which) - 1);
                 };
                 for (std::size_t s = 0; s < steps.size(); ++s) {
                     const detail::DofStep& step = steps[s];
                     const bool is_last = s + 1 == steps.size();
+                    const GraphResource step_src = res_of(step.source);
+                    std::vector<GraphResource> reads{step_src, depth_res};
+                    if (dof_input != step_src) {
+                        reads.push_back(dof_input);
+                    }
                     exec.graph.add_pass(
                         {.name = "dof",
                          .kind = GraphPassKind::Render,
-                         .reads = {res_of(step.source), depth_res, forward_world_res},
+                         .reads = std::move(reads),
                          .writes = {res_of(step.target)}},
                         [&exec, &scene, depth_size, is_last](const detail::GraphContext&) {
                             if (!is_last) {
                                 return;
                             }
                             exec.depth.resize(exec.render_pixels, 0.0F);
-                            exec.dof_out =
-                                depth_of_field(scene, exec.display_hdr(), exec.depth, depth_size);
+                            exec.dof_out = depth_of_field(scene, exec.current_post_hdr(),
+                                                          exec.depth, depth_size);
                             exec.post_src_hdr = &exec.dof_out;
                         });
                 }
                 post_src = res_of(detail::DofTexture::Out);
+                break;
             }
-        }
-        if (allow_dof_and_blur && detail::uses_motion_blur(scene)) {
-            const GraphResource blur_dst = exec.graph.transient(
-                "motion_blur", sw_color_shape(SwFormat::Rgba16Float, display_size));
-            std::vector<GraphResource> reads{post_src, depth_res};
-            if (motion_res != kNoRes) {
-                reads.push_back(motion_res);
+            case PipelineStage::MotionBlur: {
+                if (!allow_dof_and_blur || !detail::uses_motion_blur(scene)) {
+                    break;
+                }
+                const GraphResource blur_dst = exec.graph.transient(
+                    "motion_blur", sw_color_shape(SwFormat::Rgba16Float, display_size));
+                std::vector<GraphResource> reads{post_src, depth_res};
+                if (motion_res != kNoRes) {
+                    reads.push_back(motion_res);
+                }
+                exec.graph.add_pass(
+                    {.name = "motion_blur",
+                     .kind = GraphPassKind::Render,
+                     .reads = std::move(reads),
+                     .writes = {blur_dst}},
+                    [&exec, &scene, depth_size](const detail::GraphContext&) {
+                        exec.depth.resize(exec.render_pixels, 0.0F);
+                        const detail::HdrImage& src = exec.current_post_hdr();
+                        const Mat4 previous =
+                            exec.blur_was_primed ? exec.blur_prev_vp : exec.view_projection;
+                        exec.blur_staged = {.view_projection = exec.view_projection,
+                                            .primed = true};
+                        exec.blur_updated = true;
+                        detail::run_motion_blur_pass(
+                            detail::motion_blur_uniforms(
+                                scene.post, src.width, src.height,
+                                detail::reprojection(exec.view_projection, previous), depth_size,
+                                exec.blur_motion_staged.empty()),
+                            src, exec.depth, exec.blur_motion_staged, exec.blur_out);
+                        exec.post_src_hdr = &exec.blur_out;
+                    });
+                post_src = blur_dst;
+                break;
             }
-            exec.graph.add_pass(
-                {.name = "motion_blur",
-                 .kind = GraphPassKind::Render,
-                 .reads = std::move(reads),
-                 .writes = {blur_dst}},
-                [&exec, &scene, depth_size](const detail::GraphContext&) {
-                    exec.depth.resize(exec.render_pixels, 0.0F);
-                    const detail::HdrImage& src =
-                        exec.post_src_hdr != nullptr ? *exec.post_src_hdr : exec.display_hdr();
-                    const Mat4 previous =
-                        exec.blur_was_primed ? exec.blur_prev_vp : exec.view_projection;
-                    exec.blur_staged = {.view_projection = exec.view_projection, .primed = true};
-                    exec.blur_updated = true;
-                    detail::run_motion_blur_pass(
-                        detail::motion_blur_uniforms(
-                            scene.post, src.width, src.height,
-                            detail::reprojection(exec.view_projection, previous), depth_size,
-                            exec.blur_motion_staged.empty()),
-                        src, exec.depth, exec.blur_motion_staged, exec.blur_out);
-                    exec.post_src_hdr = &exec.blur_out;
-                });
-            post_src = blur_dst;
-        }
-        GraphResource brightness = kNoRes;
-        if (scene.post.auto_exposure) {
-            const std::vector<detail::PostSize> plan =
-                detail::luminance_plan(exec.display_w, exec.display_h);
-            const GraphResource prev_b = exec.graph.import("brightness_prev");
-            const GraphResource next_b = exec.graph.import("brightness_next");
-            GraphResource src = post_src;
-            for (std::size_t i = 0; i < plan.size(); ++i) {
-                const bool is_last = i + 1 == plan.size();
-                const GraphResource lvl =
-                    is_last ? next_b
+            case PipelineStage::AutoExposure: {
+                if (!scene.post.auto_exposure) {
+                    break;
+                }
+                const std::vector<detail::PostSize> plan =
+                    detail::luminance_plan(exec.display_w, exec.display_h);
+                const GraphResource prev_b = exec.graph.import("brightness_prev");
+                const GraphResource next_b = exec.graph.import("brightness_next");
+                GraphResource src = post_src;
+                for (std::size_t i = 0; i < plan.size(); ++i) {
+                    const bool is_last = i + 1 == plan.size();
+                    const GraphResource lvl =
+                        is_last
+                            ? next_b
                             : exec.graph.transient("luminance_" + std::to_string(i),
                                                    sw_color_shape(SwFormat::R32Float, plan.at(i)));
-                std::vector<GraphResource> reads{src, prev_b};
-                if (i > 0) {
-                    reads.push_back(post_src);
+                    std::vector<GraphResource> reads{src, prev_b};
+                    if (i > 0) {
+                        reads.push_back(post_src);
+                    }
+                    exec.graph.add_pass({.name = "luminance",
+                                         .kind = GraphPassKind::Render,
+                                         .reads = std::move(reads),
+                                         .writes = {lvl}},
+                                        [&exec, &scene, is_last](const detail::GraphContext&) {
+                                            if (!is_last) {
+                                                return;
+                                            }
+                                            exec.brightness_staged = measure_brightness_staged(
+                                                scene.post, exec.current_post_hdr(),
+                                                exec.brightness_prev);
+                                            exec.brightness_updated = true;
+                                            exec.luminance = exec.brightness_staged.value;
+                                        });
+                    src = lvl;
                 }
-                exec.graph.add_pass({.name = "luminance",
-                                     .kind = GraphPassKind::Render,
-                                     .reads = std::move(reads),
-                                     .writes = {lvl}},
-                                    [&exec, &scene, is_last](const detail::GraphContext&) {
-                                        if (!is_last) {
-                                            return;
-                                        }
-                                        const detail::HdrImage& hdr = exec.post_src_hdr != nullptr
-                                                                          ? *exec.post_src_hdr
-                                                                          : exec.display_hdr();
-                                        exec.brightness_staged = measure_brightness_staged(
-                                            scene.post, hdr, exec.brightness_prev);
-                                        exec.brightness_updated = true;
-                                        exec.luminance = exec.brightness_staged.value;
-                                    });
-                src = lvl;
+                brightness = next_b;
+                break;
             }
-            brightness = next_b;
-        }
-        std::vector<GraphResource> glow_lvls;
-        if (scene.post.glow) {
-            const detail::GlowPlan plan =
-                detail::forward_glow_plan(scene.post, exec.display_w, exec.display_h);
-            exec.glow_levels.resize(plan.count);
-            for (std::size_t i = 0; i < plan.count; ++i) {
-                const detail::PostSize sz = plan.sizes.at(i);
-                const GraphResource h =
-                    exec.graph.transient("glow_h", sw_color_shape(SwFormat::Rgba16Float, sz));
-                const GraphResource v =
-                    exec.graph.transient("glow", sw_color_shape(SwFormat::Rgba16Float, sz));
-                const detail::ForwardPass kind =
-                    i == 0 ? detail::ForwardPass::GlowFirst : detail::ForwardPass::GlowNext;
-                exec.graph.add_pass({.name = "glow_h",
-                                     .kind = GraphPassKind::Render,
-                                     .reads = {i == 0 ? post_src : glow_lvls.back()},
-                                     .writes = {h}},
-                                    [&exec, &scene, i, sz, kind](const detail::GraphContext&) {
-                                        const detail::HdrImage& hdr = exec.post_src_hdr != nullptr
-                                                                          ? *exec.post_src_hdr
-                                                                          : exec.display_hdr();
-                                        detail::run_forward_glow_pass(
-                                            detail::forward_post_uniforms(
-                                                scene.post, kind, sz.width, sz.height,
-                                                exec.display_w, exec.display_h, 0, 0, true),
-                                            i == 0 ? hdr : exec.glow_levels.at(i - 1),
-                                            exec.glow_horiz, exec.luminance);
-                                    });
-                std::vector<GraphResource> reads{h};
+            case PipelineStage::Glow: {
+                if (!scene.post.glow) {
+                    break;
+                }
+                const detail::GlowPlan plan =
+                    detail::forward_glow_plan(scene.post, exec.display_w, exec.display_h);
+                exec.glow_levels.resize(plan.count);
+                for (std::size_t i = 0; i < plan.count; ++i) {
+                    const detail::PostSize sz = plan.sizes.at(i);
+                    const GraphResource h =
+                        exec.graph.transient("glow_h", sw_color_shape(SwFormat::Rgba16Float, sz));
+                    const GraphResource v =
+                        exec.graph.transient("glow", sw_color_shape(SwFormat::Rgba16Float, sz));
+                    const detail::ForwardPass kind =
+                        i == 0 ? detail::ForwardPass::GlowFirst : detail::ForwardPass::GlowNext;
+                    exec.graph.add_pass(
+                        {.name = "glow_h",
+                         .kind = GraphPassKind::Render,
+                         .reads = {i == 0 ? post_src : glow_lvls.back()},
+                         .writes = {h}},
+                        [&exec, &scene, i, sz, kind](const detail::GraphContext&) {
+                            detail::run_forward_glow_pass(
+                                detail::forward_post_uniforms(scene.post, kind, sz.width, sz.height,
+                                                              exec.display_w, exec.display_h, 0, 0,
+                                                              true),
+                                i == 0 ? exec.current_post_hdr() : exec.glow_levels.at(i - 1),
+                                exec.glow_horiz, exec.luminance);
+                        });
+                    std::vector<GraphResource> reads{h};
+                    if (brightness != kNoRes) {
+                        reads.push_back(brightness);
+                    }
+                    exec.graph.add_pass({.name = "glow",
+                                         .kind = GraphPassKind::Render,
+                                         .reads = std::move(reads),
+                                         .writes = {v}},
+                                        [&exec, &scene, i, sz, kind](const detail::GraphContext&) {
+                                            detail::run_forward_glow_pass(
+                                                detail::forward_post_uniforms(
+                                                    scene.post, kind, sz.width, sz.height,
+                                                    exec.display_w, exec.display_h, 0, 0, false),
+                                                exec.glow_horiz, exec.glow_levels.at(i),
+                                                exec.luminance);
+                                        });
+                    glow_lvls.push_back(v);
+                }
+                break;
+            }
+            case PipelineStage::Tonemap: {
+                std::vector<GraphResource> tm_reads{post_src};
+                tm_reads.insert(tm_reads.end(), glow_lvls.begin(), glow_lvls.end());
                 if (brightness != kNoRes) {
-                    reads.push_back(brightness);
+                    tm_reads.push_back(brightness);
                 }
-                exec.graph.add_pass({.name = "glow",
-                                     .kind = GraphPassKind::Render,
-                                     .reads = std::move(reads),
-                                     .writes = {v}},
-                                    [&exec, &scene, i, sz, kind](const detail::GraphContext&) {
-                                        detail::run_forward_glow_pass(
-                                            detail::forward_post_uniforms(
-                                                scene.post, kind, sz.width, sz.height,
-                                                exec.display_w, exec.display_h, 0, 0, false),
-                                            exec.glow_horiz, exec.glow_levels.at(i),
-                                            exec.luminance);
-                                    });
-                glow_lvls.push_back(v);
-            }
-        }
-        std::vector<GraphResource> tm_reads{post_src};
-        tm_reads.insert(tm_reads.end(), glow_lvls.begin(), glow_lvls.end());
-        if (brightness != kNoRes) {
-            tm_reads.push_back(brightness);
-        }
-        exec.graph.add_pass(
-            {.name = "tonemap",
-             .kind = GraphPassKind::Render,
-             .reads = std::move(tm_reads),
-             .writes = {tonemap_dst}},
-            [this, &exec, &scene](const detail::GraphContext&) {
-                const detail::HdrImage& hdr =
-                    exec.post_src_hdr != nullptr ? *exec.post_src_hdr : exec.display_hdr();
-                const Image none;
-                const Image* lut = &none;
-                if (scene.post.adjustments && scene.post.color_correction != TextureId::None) {
-                    lut = &find(scene.post.color_correction)->image();
-                }
-                Image& dst = exec.post_tonemap ? exec.ldr : *exec.frame_target;
+                exec.graph.add_pass(
+                    {.name = "tonemap",
+                     .kind = GraphPassKind::Render,
+                     .reads = std::move(tm_reads),
+                     .writes = {tonemap_dst}},
+                    [this, &exec, &scene](const detail::GraphContext&) {
+                        const detail::HdrImage& hdr = exec.current_post_hdr();
+                        const Image none;
+                        const Image* lut = &none;
+                        if (scene.post.adjustments &&
+                            scene.post.color_correction != TextureId::None) {
+                            lut = &find(scene.post.color_correction)->image();
+                        }
+                        Image& dst = exec.post_tonemap ? exec.ldr : *exec.frame_target;
+                        if (exec.post_tonemap) {
+                            dst.width = exec.display_w;
+                            dst.height = exec.display_h;
+                            dst.pixels.resize(std::size_t{exec.display_w} * exec.display_h * 4);
+                        }
+                        detail::run_forward_tonemap_pass(
+                            detail::forward_post_uniforms(scene.post, detail::ForwardPass::Tonemap,
+                                                          dst.width, dst.height, dst.width,
+                                                          dst.height, lut->width, lut->height),
+                            hdr, exec.glow_levels, *lut, dst, exec.luminance);
+                    });
                 if (exec.post_tonemap) {
-                    dst.width = exec.display_w;
-                    dst.height = exec.display_h;
-                    dst.pixels.resize(std::size_t{exec.display_w} * exec.display_h * 4);
+                    add_effect_graph_passes(exec, scene, EffectCallback::PostTonemap, ldr_res,
+                                            kNoRes, kNoRes, false, false);
+                    exec.graph.add_pass({.name = "tonemap_blit",
+                                         .kind = GraphPassKind::Copy,
+                                         .reads = {ldr_res},
+                                         .writes = {frame_res}},
+                                        [&exec](const detail::GraphContext&) {
+                                            *exec.frame_target = std::move(exec.ldr);
+                                        });
                 }
-                detail::run_forward_tonemap_pass(
-                    detail::forward_post_uniforms(scene.post, detail::ForwardPass::Tonemap,
-                                                  dst.width, dst.height, dst.width, dst.height,
-                                                  lut->width, lut->height),
-                    hdr, exec.glow_levels, *lut, dst, exec.luminance);
-            });
-        if (exec.post_tonemap) {
-            add_effect_graph_passes(exec, scene, EffectCallback::PostTonemap, ldr_res, kNoRes,
-                                    kNoRes, false, false);
-            exec.graph.add_pass(
-                {.name = "tonemap_blit",
-                 .kind = GraphPassKind::Copy,
-                 .reads = {ldr_res},
-                 .writes = {frame_res}},
-                [&exec](const detail::GraphContext&) { *exec.frame_target = std::move(exec.ldr); });
+                break;
+            }
+            default:
+                break;
+            }
         }
     }
 
@@ -7148,61 +7209,92 @@ private:
                 fsr_vel_res = exec.graph.transient(
                     "fsr_velocity", sw_color_shape(SwFormat::Rg16Float, render_size));
             }
-            if (exec.has_prepass) {
-                prepass_normals_res = exec.graph.transient(
-                    "prepass_normals", sw_color_shape(SwFormat::Rgba8Unorm, render_size));
-                prepass_depth_res =
-                    exec.graph.transient("prepass_depth", sw_depth_shape(render_size));
-                std::vector<GraphResource> pre_writes{prepass_normals_res, prepass_depth_res};
-                if (exec.motion) {
-                    if (exec.taa) {
-                        motion_res = exec.graph.import("taa_velocity");
-                    } else if (exec.fsr2) {
-                        motion_res = fsr_vel_res;
-                    } else if (exec.has_gen) {
-                        motion_res = exec.graph.import("gen_velocity");
-                    } else {
-                        motion_res = exec.graph.import("blur_velocity");
-                    }
-                    pre_writes.push_back(motion_res);
+            for (const PipelineStage stage : scene.pipeline_order.stages) {
+                if (stage == PipelineStage::Shadows && exec.has_geometry &&
+                    !shadow_plan_for(exec, scene).passes.empty()) {
+                    const GraphResource atlas = exec.graph.import("shadow_atlas");
+                    exec.graph.add_pass({.name = "shadows",
+                                         .kind = GraphPassKind::Render,
+                                         .reads = exec.mesh_inputs,
+                                         .writes = {atlas}},
+                                        [this, &exec, &scene](const detail::GraphContext&) {
+                                            run_shadow_passes(exec, scene);
+                                        });
+                    exec.mesh_inputs.push_back(atlas);
                 }
-                if (exec.has_gen) {
-                    pre_writes.push_back(exec.graph.import("gen_prepared"));
+                if (stage == PipelineStage::VolumetricFog && exec.has_geometry &&
+                    detail::uses_volumetric_fog(scene)) {
+                    const GraphResource history = exec.graph.import("fog_history");
+                    auto reads = exec.mesh_inputs;
+                    reads.push_back(history);
+                    exec.graph.add_pass({.name = "volumetric_fog",
+                                         .kind = GraphPassKind::Compute,
+                                         .reads = std::move(reads),
+                                         .writes = {history}},
+                                        [this, &exec, &scene](const detail::GraphContext&) {
+                                            run_fog_pass(exec, scene);
+                                        });
+                    exec.mesh_inputs.push_back(history);
                 }
-                exec.graph.add_pass(
-                    {.name = "prepass",
-                     .kind = GraphPassKind::Render,
-                     .reads = exec.mesh_inputs,
-                     .writes = pre_writes},
-                    [this, &exec, &scene, any_pass2_ran](const detail::GraphContext&) {
-                        if (exec.forward || exec.capture) {
-                            exec.world = cleared_world(exec.scene_w, exec.scene_h);
+                if (!exec.has_prepass) {
+                    continue;
+                }
+                if (stage == PipelineStage::Prepass) {
+                    prepass_normals_res = exec.graph.transient(
+                        "prepass_normals", sw_color_shape(SwFormat::Rgba8Unorm, render_size));
+                    prepass_depth_res =
+                        exec.graph.transient("prepass_depth", sw_depth_shape(render_size));
+                    std::vector<GraphResource> pre_writes{prepass_normals_res, prepass_depth_res};
+                    if (exec.motion) {
+                        if (exec.taa) {
+                            motion_res = exec.graph.import("taa_velocity");
+                        } else if (exec.fsr2) {
+                            motion_res = fsr_vel_res;
+                        } else if (exec.has_gen) {
+                            motion_res = exec.graph.import("gen_velocity");
+                        } else {
+                            motion_res = exec.graph.import("blur_velocity");
                         }
-                        run_prepass_pass1_exec(exec, scene);
-                        if (!any_pass2_ran) {
-                            finish_prepass_resolve_exec(exec, scene);
-                        }
-                    });
-                if (exec.hzb_current_res != kNoRes) {
-                    if (any_pass2_ran) {
-                        add_hzb_retest_graph_pass(exec, scene, prepass_depth_res, true,
-                                                  cluster_pass2_ran, ordinary_pass2_ran);
-                        exec.graph.add_pass({.name = "prepass_replay",
-                                             .kind = GraphPassKind::Render,
-                                             .reads = exec.mesh_inputs,
-                                             .writes = std::move(pre_writes)},
-                                            [this, &exec, &scene](const detail::GraphContext&) {
-                                                run_prepass_replay_exec(exec, scene);
-                                                finish_prepass_resolve_exec(exec, scene);
-                                            });
+                        pre_writes.push_back(motion_res);
                     }
-                    add_hzb_commit_graph_pass(exec, scene, prepass_depth_res, true);
+                    if (exec.has_gen) {
+                        pre_writes.push_back(exec.graph.import("gen_prepared"));
+                    }
+                    exec.graph.add_pass(
+                        {.name = "prepass",
+                         .kind = GraphPassKind::Render,
+                         .reads = exec.mesh_inputs,
+                         .writes = pre_writes},
+                        [this, &exec, &scene, any_pass2_ran](const detail::GraphContext&) {
+                            if (exec.forward || exec.capture) {
+                                exec.world = cleared_world(exec.scene_w, exec.scene_h);
+                            }
+                            run_prepass_pass1_exec(exec, scene);
+                            if (!any_pass2_ran) {
+                                finish_prepass_resolve_exec(exec, scene);
+                            }
+                        });
+                    if (exec.hzb_current_res != kNoRes) {
+                        if (any_pass2_ran) {
+                            add_hzb_retest_graph_pass(exec, scene, prepass_depth_res, true,
+                                                      cluster_pass2_ran, ordinary_pass2_ran);
+                            exec.graph.add_pass({.name = "prepass_replay",
+                                                 .kind = GraphPassKind::Render,
+                                                 .reads = exec.mesh_inputs,
+                                                 .writes = std::move(pre_writes)},
+                                                [this, &exec, &scene](const detail::GraphContext&) {
+                                                    run_prepass_replay_exec(exec, scene);
+                                                    finish_prepass_resolve_exec(exec, scene);
+                                                });
+                        }
+                        add_hzb_commit_graph_pass(exec, scene, prepass_depth_res, true);
+                    }
                 }
-                if (exec.ssao && !exec.ray_occlusion_opt) {
+                if (stage == PipelineStage::Ssao && exec.ssao && !exec.ray_occlusion_opt) {
                     add_ssao_graph_passes(exec, scene, prepass_depth_res, prepass_normals_res,
                                           screen_res);
                 }
-                if (exec.has_rays) {
+                if (stage == PipelineStage::RayTracing && exec.has_rays) {
                     std::vector<GraphResource> ray_reads{prepass_depth_res, prepass_normals_res};
                     if (exec.motion && motion_res != kNoRes) {
                         ray_reads.push_back(motion_res);
@@ -7215,7 +7307,7 @@ private:
                                             run_trace_rays_exec(exec, scene);
                                         });
                 }
-                if (exec.sdfgi) {
+                if (stage == PipelineStage::Sdfgi && exec.sdfgi) {
                     exec.graph.add_pass({.name = "sdfgi",
                                          .kind = GraphPassKind::Compute,
                                          .reads = {prepass_depth_res, prepass_normals_res},
@@ -7224,7 +7316,8 @@ private:
                                             run_sdfgi_exec(exec, scene);
                                         });
                 }
-            } else if (exec.fsr2) {
+            }
+            if (!exec.has_prepass && exec.fsr2) {
                 exec.graph.add_pass({.name = "fsr_clear_velocity",
                                      .kind = GraphPassKind::Render,
                                      .reads = {},
@@ -8704,6 +8797,15 @@ std::unique_ptr<RenderDevice> create_software_device(jobs::Pool* pool) {
 }
 
 namespace detail {
+
+#ifdef SLASH_RENDER_TEST_HOOKS
+FrameGraphReport software_graph_report(const RenderDevice& device) {
+    if (device.backend() != Backend::Software) {
+        return {};
+    }
+    return static_cast<const SoftwareDevice&>(device).graph_report();
+}
+#endif
 
 std::size_t software_hzb_history_count(const RenderDevice& device) noexcept {
     if (device.backend() != Backend::Software) {

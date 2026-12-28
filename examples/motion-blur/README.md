@@ -28,3 +28,12 @@ Each pixel takes the longest blur of its own and of the pixels around it that ar
 and whose blur reaches it, so a moving sign smears over the wall behind it as well as over
 itself. The compatibility renderer (`"renderer": "compatibility"`, and always with the OpenGL
 drivers) has no motion blur.
+
+## Make the signs glow before they blur
+
+Set the current camera's `Camera3D.compositor` to
+[`glow-first.pipeline.json`](glow-first.pipeline.json) and repeat the first four calls on a fresh
+scene. Compare the halo around the moving cyan sign in `shots/moving.png`. The default pipeline
+builds the halo from the blurred sign. The alternate order uses its sharp edges for glow and
+applies motion blur to the scene color before tonemapping combines the two. Clear the camera's
+`compositor` to restore the original sequence.

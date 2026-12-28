@@ -817,6 +817,15 @@ histories are tracked per render target and transfer only on a same-size sole-ta
 `tests/test_frame_graph.cpp` checks the graph, ordering, aliasing, failure rollback, history
 isolation, and cross-device parity, and each feature's test checks the shared pool.
 
+[Pipeline order](scene-format.md#ordering-built-in-render-passes) sets the relative order of
+built-in stages. The frame graph binds each filter to the current color as it schedules the pass.
+Depth of field and motion blur replace that color. Exposure and glow keep their results alongside
+it until tonemapping. `post_upscale` runs before these HDR stages and `post_tonemap` runs after
+them. The first screen-space reflection frame renders an internal color pass with the same
+subsurface and mesh blend order, without invoking compositor effects twice. A color correction
+texture must be distinct from the frame target when adjustments are active. Releasing the texture
+during the frame preserves its binding until the frame finishes.
+
 Pipeline files set a frame's passes and effects: a `.pipeline.json` file (`$cli schema pipeline`;
 `slash/scene3d/pipeline.hpp`, `src/pipeline.cpp`) that the current `Camera3D`'s `compositor`, else
 the first `Environment3D`'s, names turns the frame's passes off over the environment's and the

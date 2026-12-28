@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <mutex>
 #include <set>
@@ -44,10 +45,57 @@ bool callback_has_depth(render::EffectCallback callback) {
            callback != render::EffectCallback::PostTonemap;
 }
 
+std::string_view non_orderable_stage_reason(std::string_view name) {
+    if (name == "decals") {
+        return "\"decals\" is fused into mesh shading and cannot be ordered independently";
+    }
+    if (name == "fog") {
+        return "\"fog\" is fused into mesh shading and cannot be ordered independently";
+    }
+    if (name == "adjustments") {
+        return "\"adjustments\" is fused into tonemap and compatibility post shading and cannot "
+               "be ordered independently";
+    }
+    if (name == "probes") {
+        return "\"probes\" runs as a pre-frame capture bound into mesh shading and cannot be "
+               "ordered independently";
+    }
+    return {};
+}
+
+void rewrite_order_schema_errors(const json::Value& doc,
+                                 std::vector<json::ValidationError>& errors) {
+    const json::Value* order = doc.find("order");
+    if (order == nullptr || !order->is_array()) {
+        return;
+    }
+    const json::Array& list = order->as_array();
+    constexpr std::string_view kPrefix = "/order/";
+    for (json::ValidationError& error : errors) {
+        if (!error.path.starts_with(kPrefix)) {
+            continue;
+        }
+        const std::string_view rest = std::string_view(error.path).substr(kPrefix.size());
+        std::size_t index = 0;
+        const char* const begin = rest.data();
+        const char* const end = begin + rest.size();
+        const auto [ptr, ec] = std::from_chars(begin, end, index);
+        if (ec != std::errc{} || ptr != end || index >= list.size() || !list[index].is_string()) {
+            continue;
+        }
+        const std::string& name = list[index].as_string();
+        if (const std::string_view reason = non_orderable_stage_reason(name); !reason.empty()) {
+            error.message = std::string(reason);
+        } else if (!render::pipeline_stage_named(name)) {
+            error.message = "unknown pipeline stage \"" + name + "\"";
+        }
+    }
+}
+
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SlashEngine pipeline",
-  "description": "A frame's passes, named textures and compositor effects, named by an Environment3D's or a Camera3D's compositor. Clustered renderer only: the compatibility renderer draws no effects.",
+  "description": "A frame's passes, optional relative stage order, named textures and compositor effects, named by an Environment3D's or a Camera3D's compositor. Each renderer runs the stages and effects it supports.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -59,22 +107,50 @@ constexpr std::string_view kSchema = R"({
         "ssao": {"type": "boolean", "description": "Screen-space ambient occlusion."},
         "ssr": {"type": "boolean", "description": "Screen-space reflections."},
         "glow": {"type": "boolean", "description": "Glow."},
-        "adjustments": {"type": "boolean", "description": "Brightness, contrast, saturation and the color correction."},
+        "adjustments": {"type": "boolean", "description": "Brightness, contrast, saturation and the color correction (fused into tonemap and compatibility post shading; not independently orderable)."},
         "subsurface": {"type": "boolean", "description": "Subsurface scattering."},
         "volumetric_fog": {"type": "boolean", "description": "Volumetric fog."},
         "sdfgi": {"type": "boolean", "description": "SDFGI."},
         "dof": {"type": "boolean", "description": "Depth of field, near and far."},
         "auto_exposure": {"type": "boolean", "description": "Auto exposure."},
         "taa": {"type": "boolean", "description": "TAA."},
-        "decals": {"type": "boolean", "description": "Decals."},
-        "fog": {"type": "boolean", "description": "Environment fog."},
+        "decals": {"type": "boolean", "description": "Decals (fused into mesh shading; not independently orderable)."},
+        "fog": {"type": "boolean", "description": "Environment fog (fused into mesh shading; not independently orderable)."},
         "mesh_blend": {"type": "boolean", "description": "Mesh blending."},
         "shadows": {"type": "boolean", "description": "Directional and positional shadows."},
         "sky": {"type": "boolean", "description": "Sky background rendering."},
-        "probes": {"type": "boolean", "description": "Reflection probes."},
-        "ray_tracing": {"type": "boolean", "description": "Ray-traced effects and path tracing."},
+        "probes": {"type": "boolean", "description": "Reflection probes (pre-frame capture bound into mesh shading; not independently orderable)."},
+        "ray_tracing": {"type": "boolean", "description": "Ray-traced effects and path tracing (path tracing uses a separate top-level path when active)."},
         "motion_blur": {"type": "boolean", "description": "Motion blur."},
-        "scaling": {"type": "boolean", "description": "Render-scale upscaling and frame generation."}
+        "scaling": {"type": "boolean", "description": "Render-scale upscaling and frame generation (the scaling stage covers temporal upscaling; this switch also disables frame generation and spatial scaling)."}
+      }
+    },
+    "order": {
+      "type": "array",
+      "description": "Optional relative order for independently scheduled pipeline stages. An empty array is the default, each name appears at most once, and naming a stage never enables it. Disabled and unavailable stages remain in validation so files stay portable across devices. Available stages execute in the resolved order. Unconstrained stages use the default order as a tie-breaker. Excludes non-independent switches: decals and fog (fused into mesh shading), adjustments (fused into tonemap and compatibility post shading), and probes (pre-frame capture bound into mesh shading).",
+      "items": {
+        "type": "string",
+        "enum": [
+          "shadows",
+          "volumetric_fog",
+          "prepass",
+          "ssao",
+          "ray_tracing",
+          "sdfgi",
+          "ssr",
+          "opaque",
+          "subsurface",
+          "mesh_blend",
+          "sky",
+          "transparent",
+          "taa",
+          "scaling",
+          "dof",
+          "motion_blur",
+          "auto_exposure",
+          "glow",
+          "tonemap"
+        ]
       }
     },
     "textures": {
@@ -236,10 +312,31 @@ json::Value pipeline_schema() {
     return schema;
 }
 
-std::vector<json::ValidationError> validate_pipeline(const json::Value& doc) {
+namespace {
+
+std::vector<json::ValidationError> validate_and_resolve_pipeline(const json::Value& doc,
+                                                                 render::PipelineOrder& out_order) {
+    out_order = render::default_pipeline_order();
     std::vector<json::ValidationError> errors = json::validate(doc, pipeline_schema());
     if (!errors.empty()) {
+        rewrite_order_schema_errors(doc, errors);
         return errors;
+    }
+    if (const json::Value* order = doc.find("order"); order != nullptr) {
+        const json::Array& list = order->as_array();
+        std::vector<std::string_view> names;
+        names.reserve(list.size());
+        for (const json::Value& item : list) {
+            names.emplace_back(item.as_string());
+        }
+        const auto resolved = render::resolve_pipeline_order(names);
+        if (resolved.ok()) {
+            out_order = resolved.order;
+        } else {
+            for (const render::PipelineOrderError& error : resolved.errors) {
+                errors.push_back({"/order/" + std::to_string(error.index), error.message});
+            }
+        }
     }
     std::map<std::string, TextureInfo, std::less<>> declared_textures;
     if (const json::Value* textures = doc.find("textures"); textures != nullptr) {
@@ -457,12 +554,19 @@ std::vector<json::ValidationError> validate_pipeline(const json::Value& doc) {
     return errors;
 }
 
+}
+
+std::vector<json::ValidationError> validate_pipeline(const json::Value& doc) {
+    render::PipelineOrder unused;
+    return validate_and_resolve_pipeline(doc, unused);
+}
+
 Result<PipelineFile> parse_pipeline(const json::Value& doc) {
-    if (const auto errors = validate_pipeline(doc); !errors.empty()) {
+    PipelineFile out;
+    if (const auto errors = validate_and_resolve_pipeline(doc, out.order); !errors.empty()) {
         return make_error(ErrorCode::InvalidArgument,
                           errors.front().path + ": " + errors.front().message);
     }
-    PipelineFile out;
     if (const json::Value* passes = doc.find("passes"); passes != nullptr) {
         for (const auto& [name, on] : passes->as_object()) {
             out.passes.emplace(name, on.as_bool());

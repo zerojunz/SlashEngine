@@ -118,6 +118,7 @@
 #include "slash/render/denoiser.hpp"
 #include "slash/render/frame_generator.hpp"
 #include "slash/render/image.hpp"
+#include "slash/render/pipeline_order.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -8691,10 +8692,7 @@ private:
     }
 
     void add_mesh_inputs(FrameBindings& fb, SDL_GPUCommandBuffer* commands, const Scene3D& scene,
-                         const std::shared_ptr<MeshGraphState>& st, HzbHistory* hzb,
-                         bool hzb_can_commit, bool cluster_pass2_ran,
-                         std::vector<ShadowRunRange> shadow_ranges,
-                         std::vector<std::vector<std::size_t>> direct_shadow_draws) {
+                         HzbHistory* hzb, bool hzb_can_commit, bool cluster_pass2_ran) {
         if (hzb_can_commit) {
             fb.hzb_current = fb.import("hzb_current", nullptr);
         }
@@ -8721,6 +8719,28 @@ private:
             fb.mesh_draws = fb.import("mesh_draws", nullptr);
             fb.mesh_inputs.push_back(fb.mesh_draws);
         }
+        if (radiance_used(scene) || radiance_draws_) {
+            const auto filtered = fb.import("radiance", radiance_.filtered);
+            if (radiance_draws_) {
+                const auto raw = fb.import("radiance_raw", radiance_.raw);
+                const auto source =
+                    fb.import("radiance_source", binding(radiance_texture(scene), true).texture);
+                fb.graph.add_pass({.name = "radiance",
+                                   .kind = GraphPassKind::Render,
+                                   .reads = {source, raw, filtered},
+                                   .writes = {raw, filtered}},
+                                  [this, commands, &scene](const GraphContext&) {
+                                      draw_radiance(commands, scene);
+                                  });
+            }
+            fb.mesh_inputs.push_back(filtered);
+        }
+    }
+
+    void add_shadow_pass(FrameBindings& fb, SDL_GPUCommandBuffer* commands,
+                         const std::shared_ptr<MeshGraphState>& st,
+                         std::vector<ShadowRunRange> shadow_ranges,
+                         std::vector<std::vector<std::size_t>> direct_shadow_draws) {
         if (st->plan != nullptr && !st->plan->passes.empty()) {
             std::vector<GraphResource> atlases;
             if (st->plan->directional_size != 0) {
@@ -8741,22 +8761,10 @@ private:
                               });
             fb.mesh_inputs.insert(fb.mesh_inputs.end(), atlases.begin(), atlases.end());
         }
-        if (radiance_used(scene) || radiance_draws_) {
-            const auto filtered = fb.import("radiance", radiance_.filtered);
-            if (radiance_draws_) {
-                const auto raw = fb.import("radiance_raw", radiance_.raw);
-                const auto source =
-                    fb.import("radiance_source", binding(radiance_texture(scene), true).texture);
-                fb.graph.add_pass({.name = "radiance",
-                                   .kind = GraphPassKind::Render,
-                                   .reads = {source, raw, filtered},
-                                   .writes = {raw, filtered}},
-                                  [this, commands, &scene](const GraphContext&) {
-                                      draw_radiance(commands, scene);
-                                  });
-            }
-            fb.mesh_inputs.push_back(filtered);
-        }
+    }
+
+    void add_fog_pass(FrameBindings& fb, SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                      const std::shared_ptr<MeshGraphState>& st) {
         if (st->fog != nullptr) {
             const auto history = fb.import("fog_history", nullptr);
             auto reads = fb.mesh_inputs;
@@ -9350,8 +9358,7 @@ private:
         st->jitter = jitter;
         st->view_projection = view_projection;
         st->ordinary_cull_pass2 = ordinary_cull_pass2;
-        add_mesh_inputs(*fb, commands, scene, st, hzb, hzb_can_commit, cluster_pass2_ran,
-                        std::move(shadow_ranges), std::move(direct_shadow_draws));
+        add_mesh_inputs(*fb, commands, scene, hzb, hzb_can_commit, cluster_pass2_ran);
         const auto draw_batches = [this, commands, &scene, st](SDL_GPURenderPass* pass,
                                                                Draws draws) {
             encode_mesh_batches(commands, scene, *st, pass, draws);
@@ -9369,130 +9376,141 @@ private:
                 "fsr_velocity", color_shape(kVelocityFormat, render_size,
                                             SDL_GPUTextureFormatTexelBlockSize(kVelocityFormat)));
         }
-        if (has_prepass) {
-            prepass_normals_res =
-                fb->transient("prepass_normals", color_shape(kNormalFormat, render_size, 4),
-                              &active_targets_.prepass_normals);
-            prepass_depth_res =
-                fb->transient("prepass_depth", depth_shape(depth_format_, render_size),
-                              &active_targets_.prepass_depth);
-            std::vector<GraphResource> prepass_writes{prepass_normals_res, prepass_depth_res};
-            if (motion) {
-                if (taa != nullptr) {
-                    motion_res = fb->import("taa_velocity", taa->velocity.at(1 - taa->last));
-                } else if (fsr2 != nullptr) {
-                    motion_res = fsr_velocity_res;
-                } else if (generation != nullptr) {
-                    motion_res = fb->import("gen_velocity", generation->velocity);
-                } else {
-                    motion_res = fb->import("blur_velocity", blur->velocity);
-                }
-                prepass_writes.push_back(motion_res);
-                if (uses_motion_blur(scene)) {
-                    out_motion_res = motion_res;
-                }
+        const std::optional<RayOcclusion> occlusion = traced ? ray_occlusion(scene) : std::nullopt;
+        for (const PipelineStage stage : scene.pipeline_order.stages) {
+            if (stage == PipelineStage::Shadows) {
+                add_shadow_pass(*fb, commands, st, std::exchange(shadow_ranges, {}),
+                                std::exchange(direct_shadow_draws, {}));
+            } else if (stage == PipelineStage::VolumetricFog) {
+                add_fog_pass(*fb, commands, scene, st);
             }
-            const bool is_fsr2_motion = motion && taa == nullptr && fsr2 != nullptr;
-            const auto draw_prepass = [fb, commands, draw_batches, prepass_normals_res,
-                                       prepass_depth_res, motion_res, motion,
-                                       is_fsr2_motion](const GraphContext&) {
-                std::array<SDL_GPUColorTargetInfo, 2> targets{};
-                SDL_GPUColorTargetInfo& normals = targets[0];
-                normals.texture = fb->tex(prepass_normals_res);
-                normals.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
-                normals.load_op = SDL_GPU_LOADOP_CLEAR;
-                normals.store_op = SDL_GPU_STOREOP_STORE;
+            if (!has_prepass) {
+                continue;
+            }
+            if (stage == PipelineStage::Prepass) {
+                prepass_normals_res =
+                    fb->transient("prepass_normals", color_shape(kNormalFormat, render_size, 4),
+                                  &active_targets_.prepass_normals);
+                prepass_depth_res =
+                    fb->transient("prepass_depth", depth_shape(depth_format_, render_size),
+                                  &active_targets_.prepass_depth);
+                std::vector<GraphResource> prepass_writes{prepass_normals_res, prepass_depth_res};
                 if (motion) {
-                    targets[1] = normals;
-                    targets[1].texture = fb->tex(motion_res);
-                    if (is_fsr2_motion) {
-                        targets[1].clear_color = {kInvalidMotion, kInvalidMotion, 0.0F, 0.0F};
+                    if (taa != nullptr) {
+                        motion_res = fb->import("taa_velocity", taa->velocity.at(1 - taa->last));
+                    } else if (fsr2 != nullptr) {
+                        motion_res = fsr_velocity_res;
+                    } else if (generation != nullptr) {
+                        motion_res = fb->import("gen_velocity", generation->velocity);
+                    } else {
+                        motion_res = fb->import("blur_velocity", blur->velocity);
+                    }
+                    prepass_writes.push_back(motion_res);
+                    if (uses_motion_blur(scene)) {
+                        out_motion_res = motion_res;
                     }
                 }
-                SDL_GPUTexture* pd = fb->tex(prepass_depth_res);
-                SDL_GPUDepthStencilTargetInfo prepass_depth = shadow_target(pd);
-                prepass_depth.cycle = fb->first_attachment_write(pd);
-                SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, targets.data(),
-                                                                 motion ? 2 : 1, &prepass_depth);
-                draw_batches(pass, Draws::Prepass);
-                SDL_EndGPURenderPass(pass);
-            };
-            fb->graph.add_pass({.name = "prepass",
-                                .kind = GraphPassKind::Render,
-                                .reads = fb->mesh_inputs,
-                                .writes = prepass_writes},
-                               draw_prepass);
-            add_vis_write_passes(*fb, commands, st, prepass_depth_res, "prepass");
-            if (fb->hzb_current != kNoResource) {
-                if (any_pass2_ran) {
-                    add_hzb_retest(*fb, commands, *hzb, prepass_depth_res,
-                                   st->camera.view_projection, cluster_pass2_ran,
-                                   ordinary_pass2_ran, st->ordinary_cull_pass2);
-                    fb->graph.add_pass({.name = "prepass_replay",
-                                        .kind = GraphPassKind::Render,
-                                        .reads = fb->mesh_inputs,
-                                        .writes = prepass_writes},
-                                       draw_prepass);
-                    add_vis_write_passes(*fb, commands, st, prepass_depth_res, "prepass_replay");
-                }
-                add_hzb_commit(*fb, commands, *hzb, prepass_depth_res, st->camera.view_projection,
-                               !any_pass2_ran);
-            }
-            if (!st->vis_draws.empty()) {
-                std::vector<GraphResource> resolve_reads = fb->mesh_inputs;
-                resolve_reads.push_back(st->vis_buffer_res);
-                resolve_reads.push_back(prepass_normals_res);
-                std::vector<GraphResource> resolve_writes{prepass_normals_res};
-                if (motion) {
-                    resolve_reads.push_back(motion_res);
-                    resolve_writes.push_back(motion_res);
-                }
-                fb->graph.add_pass({.name = "prepass_vis_resolve",
-                                    .kind = GraphPassKind::Render,
-                                    .reads = std::move(resolve_reads),
-                                    .writes = std::move(resolve_writes)},
-                                   [this, fb, commands, st, prepass_normals_res, motion_res,
-                                    motion](const GraphContext&) {
-                                       encode_vis_resolve(commands, *st,
-                                                          fb->tex(st->vis_buffer_res),
-                                                          fb->tex(prepass_normals_res),
-                                                          motion ? fb->tex(motion_res) : nullptr);
-                                   });
-            }
-            if (generation != nullptr) {
-                const auto generated = fb->import("generation_history", nullptr);
-                fb->graph.add_pass(
-                    {.name = "generation_prepare",
-                     .kind = GraphPassKind::Compute,
-                     .reads = {prepass_depth_res, motion_res, generated},
-                     .writes = {generated}},
-                    [this, fb, commands, generation, &scene, st, previous, prepass_depth_res,
-                     motion_res](const GraphContext&) {
-                        generation->camera = frame_generation_camera(scene.projection);
-                        run_generation(commands, *generation,
-                                       frame_generation_prepare_plan(
-                                           generation->layout,
-                                           reprojection(st->view_projection, previous),
-                                           generation->camera, false),
-                                       fb->tex(prepass_depth_res), fb->tex(motion_res));
-                        generation->prepared_now = true;
-                        if (!scene.frame_generator.empty()) {
-                            if (auto kept =
-                                    keep_for_generator(commands, *generation, fb->tex(motion_res));
-                                !kept) {
-                                log::error("keeping a frame for the frame generator failed",
-                                           {{"error", kept.error().message}});
-                            }
+                const bool is_fsr2_motion = motion && taa == nullptr && fsr2 != nullptr;
+                const auto draw_prepass = [fb, commands, draw_batches, prepass_normals_res,
+                                           prepass_depth_res, motion_res, motion,
+                                           is_fsr2_motion](const GraphContext&) {
+                    std::array<SDL_GPUColorTargetInfo, 2> targets{};
+                    SDL_GPUColorTargetInfo& normals = targets[0];
+                    normals.texture = fb->tex(prepass_normals_res);
+                    normals.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
+                    normals.load_op = SDL_GPU_LOADOP_CLEAR;
+                    normals.store_op = SDL_GPU_STOREOP_STORE;
+                    if (motion) {
+                        targets[1] = normals;
+                        targets[1].texture = fb->tex(motion_res);
+                        if (is_fsr2_motion) {
+                            targets[1].clear_color = {kInvalidMotion, kInvalidMotion, 0.0F, 0.0F};
                         }
-                    });
+                    }
+                    SDL_GPUTexture* pd = fb->tex(prepass_depth_res);
+                    SDL_GPUDepthStencilTargetInfo prepass_depth = shadow_target(pd);
+                    prepass_depth.cycle = fb->first_attachment_write(pd);
+                    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(
+                        commands, targets.data(), motion ? 2 : 1, &prepass_depth);
+                    draw_batches(pass, Draws::Prepass);
+                    SDL_EndGPURenderPass(pass);
+                };
+                fb->graph.add_pass({.name = "prepass",
+                                    .kind = GraphPassKind::Render,
+                                    .reads = fb->mesh_inputs,
+                                    .writes = prepass_writes},
+                                   draw_prepass);
+                add_vis_write_passes(*fb, commands, st, prepass_depth_res, "prepass");
+                if (fb->hzb_current != kNoResource) {
+                    if (any_pass2_ran) {
+                        add_hzb_retest(*fb, commands, *hzb, prepass_depth_res,
+                                       st->camera.view_projection, cluster_pass2_ran,
+                                       ordinary_pass2_ran, st->ordinary_cull_pass2);
+                        fb->graph.add_pass({.name = "prepass_replay",
+                                            .kind = GraphPassKind::Render,
+                                            .reads = fb->mesh_inputs,
+                                            .writes = prepass_writes},
+                                           draw_prepass);
+                        add_vis_write_passes(*fb, commands, st, prepass_depth_res,
+                                             "prepass_replay");
+                    }
+                    add_hzb_commit(*fb, commands, *hzb, prepass_depth_res,
+                                   st->camera.view_projection, !any_pass2_ran);
+                }
+                if (!st->vis_draws.empty()) {
+                    std::vector<GraphResource> resolve_reads = fb->mesh_inputs;
+                    resolve_reads.push_back(st->vis_buffer_res);
+                    resolve_reads.push_back(prepass_normals_res);
+                    std::vector<GraphResource> resolve_writes{prepass_normals_res};
+                    if (motion) {
+                        resolve_reads.push_back(motion_res);
+                        resolve_writes.push_back(motion_res);
+                    }
+                    fb->graph.add_pass({.name = "prepass_vis_resolve",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = std::move(resolve_reads),
+                                        .writes = std::move(resolve_writes)},
+                                       [this, fb, commands, st, prepass_normals_res, motion_res,
+                                        motion](const GraphContext&) {
+                                           encode_vis_resolve(
+                                               commands, *st, fb->tex(st->vis_buffer_res),
+                                               fb->tex(prepass_normals_res),
+                                               motion ? fb->tex(motion_res) : nullptr);
+                                       });
+                }
+                if (generation != nullptr) {
+                    const auto generated = fb->import("generation_history", nullptr);
+                    fb->graph.add_pass(
+                        {.name = "generation_prepare",
+                         .kind = GraphPassKind::Compute,
+                         .reads = {prepass_depth_res, motion_res, generated},
+                         .writes = {generated}},
+                        [this, fb, commands, generation, &scene, st, previous, prepass_depth_res,
+                         motion_res](const GraphContext&) {
+                            generation->camera = frame_generation_camera(scene.projection);
+                            run_generation(commands, *generation,
+                                           frame_generation_prepare_plan(
+                                               generation->layout,
+                                               reprojection(st->view_projection, previous),
+                                               generation->camera, false),
+                                           fb->tex(prepass_depth_res), fb->tex(motion_res));
+                            generation->prepared_now = true;
+                            if (!scene.frame_generator.empty()) {
+                                if (auto kept = keep_for_generator(commands, *generation,
+                                                                   fb->tex(motion_res));
+                                    !kept) {
+                                    log::error("keeping a frame for the frame generator failed",
+                                               {{"error", kept.error().message}});
+                                }
+                            }
+                        });
+                }
             }
-            const std::optional<RayOcclusion> occlusion =
-                traced ? ray_occlusion(scene) : std::nullopt;
-            if (ssao && !occlusion) {
+            if (stage == PipelineStage::Ssao && ssao && !occlusion) {
                 add_ssao_passes(fb, commands, scene, prepass_depth_res, prepass_normals_res,
                                 screen_res);
             }
-            if (traced) {
+            if (stage == PipelineStage::RayTracing && traced) {
                 std::vector<GraphResource> reads{prepass_depth_res, prepass_normals_res};
                 if (motion && motion_res != kNoResource) {
                     reads.push_back(motion_res);
@@ -9526,7 +9544,7 @@ private:
                         }
                     });
             }
-            if (sdfgi) {
+            if (stage == PipelineStage::Sdfgi && sdfgi) {
                 const auto state = fb->import("sdfgi_state", nullptr);
                 auto reads = fb->mesh_inputs;
                 reads.insert(reads.end(), {state, prepass_depth_res, prepass_normals_res});
@@ -9541,7 +9559,8 @@ private:
                         }
                     });
             }
-        } else if (fsr2 != nullptr) {
+        }
+        if (!has_prepass && fsr2 != nullptr) {
             fb->graph.add_pass({.name = "fsr_clear_velocity",
                                 .kind = GraphPassKind::Render,
                                 .reads = {},
@@ -9850,51 +9869,56 @@ private:
                                           false);
                     });
             }
-            if (subsurface) {
-                add_subsurface_passes(
-                    fb, commands, scene, scene_world_res, depth_res,
-                    [this, fb, commands, st, depth_res, bind_storage, draw_batches,
-                     make_depth_info](SDL_GPUTexture* light_texture) {
-                        SDL_GPUColorTargetInfo light{};
-                        light.texture = light_texture;
-                        light.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
-                        light.load_op = SDL_GPU_LOADOP_CLEAR;
-                        light.store_op = SDL_GPU_STOREOP_STORE;
-                        const SDL_GPUDepthStencilTargetInfo kept = make_depth_info(
-                            fb->tex(depth_res), SDL_GPU_LOADOP_LOAD, SDL_GPU_STOREOP_STORE, false);
-                        SDL_GPURenderPass* lit = SDL_BeginGPURenderPass(commands, &light, 1, &kept);
-                        bind_storage(lit);
-                        draw_batches(lit, Draws::Subsurface);
-                        SDL_EndGPURenderPass(lit);
-                        if (!st->vis_draws.empty() && st->vis_subsurface_pipeline != nullptr) {
-                            encode_vis_shaded(commands, *st, fb->tex(st->vis_buffer_res),
-                                              light_texture, st->vis_subsurface_pipeline, true);
-                        }
-                    },
-                    st->vis_buffer_res);
-            }
-            if (blending) {
-                add_mesh_blend_passes(
-                    fb, commands, scene, st->blend_table, scene_world_res, depth_res,
-                    [this, fb, commands, st, depth_res, draw_batches,
-                     make_depth_info](SDL_GPUTexture* slot_texture) {
-                        SDL_GPUColorTargetInfo target{};
-                        target.texture = slot_texture;
-                        target.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
-                        target.load_op = SDL_GPU_LOADOP_CLEAR;
-                        target.store_op = SDL_GPU_STOREOP_STORE;
-                        const SDL_GPUDepthStencilTargetInfo kept = make_depth_info(
-                            fb->tex(depth_res), SDL_GPU_LOADOP_LOAD, SDL_GPU_STOREOP_STORE, false);
-                        SDL_GPURenderPass* drawn =
-                            SDL_BeginGPURenderPass(commands, &target, 1, &kept);
-                        draw_batches(drawn, Draws::MeshBlend);
-                        SDL_EndGPURenderPass(drawn);
-                        if (!st->vis_draws.empty() && vis_mesh_blend_pipeline_ != nullptr) {
-                            encode_vis_mesh_blend(commands, *st, fb->tex(st->vis_buffer_res),
-                                                  slot_texture);
-                        }
-                    },
-                    st->vis_buffer_res);
+            for (const PipelineStage stage : scene.pipeline_order.stages) {
+                if (stage == PipelineStage::Subsurface && subsurface) {
+                    add_subsurface_passes(
+                        fb, commands, scene, scene_world_res, depth_res,
+                        [this, fb, commands, st, depth_res, bind_storage, draw_batches,
+                         make_depth_info](SDL_GPUTexture* light_texture) {
+                            SDL_GPUColorTargetInfo light{};
+                            light.texture = light_texture;
+                            light.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
+                            light.load_op = SDL_GPU_LOADOP_CLEAR;
+                            light.store_op = SDL_GPU_STOREOP_STORE;
+                            const SDL_GPUDepthStencilTargetInfo kept =
+                                make_depth_info(fb->tex(depth_res), SDL_GPU_LOADOP_LOAD,
+                                                SDL_GPU_STOREOP_STORE, false);
+                            SDL_GPURenderPass* lit =
+                                SDL_BeginGPURenderPass(commands, &light, 1, &kept);
+                            bind_storage(lit);
+                            draw_batches(lit, Draws::Subsurface);
+                            SDL_EndGPURenderPass(lit);
+                            if (!st->vis_draws.empty() && st->vis_subsurface_pipeline != nullptr) {
+                                encode_vis_shaded(commands, *st, fb->tex(st->vis_buffer_res),
+                                                  light_texture, st->vis_subsurface_pipeline, true);
+                            }
+                        },
+                        st->vis_buffer_res);
+                }
+                if (stage == PipelineStage::MeshBlend && blending) {
+                    add_mesh_blend_passes(
+                        fb, commands, scene, st->blend_table, scene_world_res, depth_res,
+                        [this, fb, commands, st, depth_res, draw_batches,
+                         make_depth_info](SDL_GPUTexture* slot_texture) {
+                            SDL_GPUColorTargetInfo target{};
+                            target.texture = slot_texture;
+                            target.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
+                            target.load_op = SDL_GPU_LOADOP_CLEAR;
+                            target.store_op = SDL_GPU_STOREOP_STORE;
+                            const SDL_GPUDepthStencilTargetInfo kept =
+                                make_depth_info(fb->tex(depth_res), SDL_GPU_LOADOP_LOAD,
+                                                SDL_GPU_STOREOP_STORE, false);
+                            SDL_GPURenderPass* drawn =
+                                SDL_BeginGPURenderPass(commands, &target, 1, &kept);
+                            draw_batches(drawn, Draws::MeshBlend);
+                            SDL_EndGPURenderPass(drawn);
+                            if (!st->vis_draws.empty() && vis_mesh_blend_pipeline_ != nullptr) {
+                                encode_vis_mesh_blend(commands, *st, fb->tex(st->vis_buffer_res),
+                                                      slot_texture);
+                            }
+                        },
+                        st->vis_buffer_res);
+                }
             }
             if (effect) {
                 add_effect_passes(fb, commands, scene, EffectCallback::PostOpaque, scene_world_res,
@@ -15122,6 +15146,7 @@ private:
         auto glow_levels = std::make_shared<std::array<GraphResource, kMaxGlowLevels>>();
         glow_levels->fill(kNoResource);
         GraphResource scene_world = world_res;
+        GraphResource brightness = kNoResource;
         const auto emit_pass = [this, fb, commands, sampler, nearest, glow_levels](
                                    GraphResource target_res, SDL_GPUTextureFormat format,
                                    const ForwardPostUniforms& uniforms, GraphResource source_res,
@@ -15172,212 +15197,250 @@ private:
             SDL_DrawGPUPrimitives(render, 3, 1, 0, 0);
             SDL_EndGPURenderPass(render);
         };
-        if (uses_dof(post)) {
-            static constexpr std::array<std::string_view, 5> kDofNames{
-                "dof_sized", "dof_secondary", "dof_half0", "dof_half1", "dof_out"};
-            const PostSize half{.width = std::max(frame_width_ >> 1U, 1U),
-                                .height = std::max(frame_height_ >> 1U, 1U)};
-            std::array<GraphResource, 5> dof{};
-            for (std::size_t i = 0; i < dof.size(); ++i) {
-                dof.at(i) = transient(kDofNames.at(i), i == 2 || i == 3
-                                                           ? half
-                                                           : PostSize{.width = frame_width_,
-                                                                      .height = frame_height_});
-            }
-            const auto resource = [&](DofTexture which) {
-                return which == DofTexture::World ? world_res
-                                                  : dof.at(static_cast<std::size_t>(which) - 1);
-            };
-            const PostSize depth_size =
-                uses_fsr2(scene) ? PostSize{.width = scene_width_, .height = scene_height_}
-                                 : PostSize{};
-            for (const DofStep& step : dof_plan(post, frame_width_, frame_height_)) {
-                const GraphResource target = resource(step.target);
-                const GraphResource source = resource(step.source);
-                const ForwardPostUniforms uniforms =
-                    dof_uniforms(post, step, scene.projection, depth_size);
-                fb->graph.add_pass({.name = "dof",
-                                    .kind = GraphPassKind::Render,
-                                    .reads = {source, depth_res, world_res},
-                                    .writes = {target}},
-                                   [emit_pass, target, source, depth_res, world_res, uniforms,
-                                    this](const detail::GraphContext&) {
-                                       emit_pass(target, kHdrFormat, uniforms, source, false,
-                                                 white_, kNoResource, depth_res, world_res);
-                                   });
-            }
-            scene_world = resource(DofTexture::Out);
-        }
-        MotionBlurFrames* blur =
-            uses_motion_blur(scene) ? find_motion_blur_frames(frame_.target) : nullptr;
-        if (blur != nullptr) {
-            const Mat4 view_projection = multiply(scene.projection, scene.camera);
-            const Mat4 previous = blur->primed ? blur->view_projection : view_projection;
-            blur->view_projection = view_projection;
-            blur->primed = true;
-            const PostSize depth_size =
-                uses_fsr2(scene) ? PostSize{.width = scene_width_, .height = scene_height_}
-                                 : PostSize{};
-            const ForwardPostUniforms uniforms = motion_blur_uniforms(
-                post, frame_width_, frame_height_, reprojection(view_projection, previous),
-                depth_size, motion_res == kNoResource);
-            std::vector<GraphResource> reads{scene_world, depth_res};
-            if (motion_res != kNoResource) {
-                reads.push_back(motion_res);
-            }
-            const GraphResource source = scene_world;
-            const GraphResource target =
-                transient("motion_blur", {.width = frame_width_, .height = frame_height_});
-            fb->graph.add_pass({.name = "motion_blur",
-                                .kind = GraphPassKind::Render,
-                                .reads = std::move(reads),
-                                .writes = {target}},
-                               [emit_pass, uniforms, source, target, depth_res, motion_res,
-                                this](const detail::GraphContext&) {
-                                   emit_pass(target, kHdrFormat, uniforms, source, false, white_,
-                                             kNoResource, depth_res, motion_res);
-                               });
-            scene_world = target;
-        }
-        GraphResource brightness = kNoResource;
-        if (const auto found = exposure_histories_.find(frame_.target);
-            post.auto_exposure && found != exposure_histories_.end()) {
-            auto& exposure = found->second;
-            const bool set = !exposure.measured || exposure.version != post.auto_exposure_version;
-            const std::vector<PostSize> plan = luminance_plan(frame_width_, frame_height_);
-            const std::uint8_t cur_idx = exposure.brightness_last;
-            const auto next_idx = static_cast<std::uint8_t>(1U - cur_idx);
-            const GraphResource last =
-                fb->import("brightness_prev", exposure.brightness.at(cur_idx));
-            const GraphResource next_b =
-                fb->import("brightness_next", exposure.brightness.at(next_idx));
-            PostSize source_size{.width = frame_width_, .height = frame_height_};
-            GraphResource source = scene_world;
-            const GraphResource base_world = scene_world;
-            for (std::size_t i = 0; i < plan.size(); ++i) {
-                ForwardPass kind = i == 0 ? ForwardPass::LuminanceFirst : ForwardPass::Luminance;
-                if (i > 0 && i + 1 == plan.size() && !set) {
-                    kind = ForwardPass::LuminanceFinal;
+        for (const PipelineStage stage : scene.pipeline_order.stages) {
+            switch (stage) {
+            case PipelineStage::Dof: {
+                if (!uses_dof(post)) {
+                    break;
                 }
-                const bool is_last = i + 1 == plan.size();
-                const GraphResource level = is_last ? next_b
-                                                    : transient("luminance_" + std::to_string(i),
-                                                                plan.at(i), kLuminanceFormat);
-                const ForwardPostUniforms uniforms =
-                    luminance_uniforms(post, kind, source_size, plan.at(i), is_last);
-                const GraphResource level_base = i > 0 ? base_world : kNoResource;
-                std::vector<GraphResource> reads{source, last};
-                if (level_base != kNoResource) {
-                    reads.push_back(level_base);
+                const std::vector<DofStep> steps = dof_plan(post, frame_width_, frame_height_);
+                if (steps.empty()) {
+                    break;
                 }
-                fb->graph.add_pass({.name = "luminance",
+                const GraphResource dof_input = scene_world;
+                static constexpr std::array<std::string_view, 5> kDofNames{
+                    "dof_sized", "dof_secondary", "dof_half0", "dof_half1", "dof_out"};
+                const PostSize half{.width = std::max(frame_width_ >> 1U, 1U),
+                                    .height = std::max(frame_height_ >> 1U, 1U)};
+                std::array<GraphResource, 5> dof{};
+                for (std::size_t i = 0; i < dof.size(); ++i) {
+                    dof.at(i) = transient(kDofNames.at(i), i == 2 || i == 3
+                                                               ? half
+                                                               : PostSize{.width = frame_width_,
+                                                                          .height = frame_height_});
+                }
+                const auto resource = [&](DofTexture which) {
+                    return which == DofTexture::World ? dof_input
+                                                      : dof.at(static_cast<std::size_t>(which) - 1);
+                };
+                const PostSize depth_size =
+                    uses_fsr2(scene) ? PostSize{.width = scene_width_, .height = scene_height_}
+                                     : PostSize{};
+                for (const DofStep& step : steps) {
+                    const GraphResource target = resource(step.target);
+                    const GraphResource source = resource(step.source);
+                    const ForwardPostUniforms uniforms =
+                        dof_uniforms(post, step, scene.projection, depth_size);
+                    std::vector<GraphResource> reads{source, depth_res};
+                    if (dof_input != source) {
+                        reads.push_back(dof_input);
+                    }
+                    fb->graph.add_pass({.name = "dof",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = std::move(reads),
+                                        .writes = {target}},
+                                       [emit_pass, target, source, depth_res, dof_input, uniforms,
+                                        this](const detail::GraphContext&) {
+                                           emit_pass(target, kHdrFormat, uniforms, source, false,
+                                                     white_, kNoResource, depth_res, dof_input);
+                                       });
+                }
+                scene_world = resource(DofTexture::Out);
+                break;
+            }
+            case PipelineStage::MotionBlur: {
+                MotionBlurFrames* blur =
+                    uses_motion_blur(scene) ? find_motion_blur_frames(frame_.target) : nullptr;
+                if (blur == nullptr) {
+                    break;
+                }
+                const Mat4 view_projection = multiply(scene.projection, scene.camera);
+                const Mat4 previous = blur->primed ? blur->view_projection : view_projection;
+                blur->view_projection = view_projection;
+                blur->primed = true;
+                const PostSize depth_size =
+                    uses_fsr2(scene) ? PostSize{.width = scene_width_, .height = scene_height_}
+                                     : PostSize{};
+                const ForwardPostUniforms uniforms = motion_blur_uniforms(
+                    post, frame_width_, frame_height_, reprojection(view_projection, previous),
+                    depth_size, motion_res == kNoResource);
+                std::vector<GraphResource> reads{scene_world, depth_res};
+                if (motion_res != kNoResource) {
+                    reads.push_back(motion_res);
+                }
+                const GraphResource source = scene_world;
+                const GraphResource target =
+                    transient("motion_blur", {.width = frame_width_, .height = frame_height_});
+                fb->graph.add_pass({.name = "motion_blur",
                                     .kind = GraphPassKind::Render,
                                     .reads = std::move(reads),
-                                    .writes = {level}},
-                                   [emit_pass, uniforms, level, source, last, level_base,
+                                    .writes = {target}},
+                                   [emit_pass, uniforms, source, target, depth_res, motion_res,
                                     this](const detail::GraphContext&) {
-                                       emit_pass(level, kLuminanceFormat, uniforms, source, false,
-                                                 white_, last, kNoResource, kNoResource,
-                                                 level_base);
+                                       emit_pass(target, kHdrFormat, uniforms, source, false,
+                                                 white_, kNoResource, depth_res, motion_res);
                                    });
-                source_size = plan.at(i);
-                source = level;
+                scene_world = target;
+                break;
             }
-            brightness = next_b;
-            exposure.brightness_last = next_idx;
-            exposure.measured = true;
-            exposure.version = post.auto_exposure_version;
-        }
-        if (post.glow) {
-            const GlowPlan plan = forward_glow_plan(post, frame_width_, frame_height_);
-            for (std::size_t i = 0; i < plan.count; ++i) {
-                const PostSize size = plan.sizes.at(i);
-                const ForwardPass kind = i == 0 ? ForwardPass::GlowFirst : ForwardPass::GlowNext;
-                const GraphResource source = i == 0 ? scene_world : glow_levels->at(i - 1);
-                const GraphResource horizontal = transient("glow_h", size);
-                glow_levels->at(i) = transient("glow", size);
-                const GraphResource target = glow_levels->at(i);
-                const ForwardPostUniforms h_uniforms = forward_post_uniforms(
-                    post, kind, size.width, size.height, frame_width_, frame_height_, 0, 0, true);
-                fb->graph.add_pass(
-                    {.name = "glow_h",
-                     .kind = GraphPassKind::Render,
-                     .reads = {source},
-                     .writes = {horizontal}},
-                    [emit_pass, h_uniforms, source, horizontal, this](const detail::GraphContext&) {
-                        emit_pass(horizontal, kHdrFormat, h_uniforms, source, false, white_);
-                    });
-                std::vector<GraphResource> reads{horizontal};
+            case PipelineStage::AutoExposure: {
+                const auto found = exposure_histories_.find(frame_.target);
+                if (!post.auto_exposure || found == exposure_histories_.end()) {
+                    break;
+                }
+                auto& exposure = found->second;
+                const bool set =
+                    !exposure.measured || exposure.version != post.auto_exposure_version;
+                const std::vector<PostSize> plan = luminance_plan(frame_width_, frame_height_);
+                const std::uint8_t cur_idx = exposure.brightness_last;
+                const auto next_idx = static_cast<std::uint8_t>(1U - cur_idx);
+                const GraphResource last =
+                    fb->import("brightness_prev", exposure.brightness.at(cur_idx));
+                const GraphResource next_b =
+                    fb->import("brightness_next", exposure.brightness.at(next_idx));
+                PostSize source_size{.width = frame_width_, .height = frame_height_};
+                GraphResource source = scene_world;
+                const GraphResource base_world = scene_world;
+                for (std::size_t i = 0; i < plan.size(); ++i) {
+                    ForwardPass kind =
+                        i == 0 ? ForwardPass::LuminanceFirst : ForwardPass::Luminance;
+                    if (i > 0 && i + 1 == plan.size() && !set) {
+                        kind = ForwardPass::LuminanceFinal;
+                    }
+                    const bool is_last = i + 1 == plan.size();
+                    const GraphResource level = is_last
+                                                    ? next_b
+                                                    : transient("luminance_" + std::to_string(i),
+                                                                plan.at(i), kLuminanceFormat);
+                    const ForwardPostUniforms uniforms =
+                        luminance_uniforms(post, kind, source_size, plan.at(i), is_last);
+                    const GraphResource level_base = i > 0 ? base_world : kNoResource;
+                    std::vector<GraphResource> reads{source, last};
+                    if (level_base != kNoResource) {
+                        reads.push_back(level_base);
+                    }
+                    fb->graph.add_pass({.name = "luminance",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = std::move(reads),
+                                        .writes = {level}},
+                                       [emit_pass, uniforms, level, source, last, level_base,
+                                        this](const detail::GraphContext&) {
+                                           emit_pass(level, kLuminanceFormat, uniforms, source,
+                                                     false, white_, last, kNoResource, kNoResource,
+                                                     level_base);
+                                       });
+                    source_size = plan.at(i);
+                    source = level;
+                }
+                brightness = next_b;
+                exposure.brightness_last = next_idx;
+                exposure.measured = true;
+                exposure.version = post.auto_exposure_version;
+                break;
+            }
+            case PipelineStage::Glow: {
+                if (!post.glow) {
+                    break;
+                }
+                const GlowPlan plan = forward_glow_plan(post, frame_width_, frame_height_);
+                for (std::size_t i = 0; i < plan.count; ++i) {
+                    const PostSize size = plan.sizes.at(i);
+                    const ForwardPass kind =
+                        i == 0 ? ForwardPass::GlowFirst : ForwardPass::GlowNext;
+                    const GraphResource source = i == 0 ? scene_world : glow_levels->at(i - 1);
+                    const GraphResource horizontal = transient("glow_h", size);
+                    glow_levels->at(i) = transient("glow", size);
+                    const GraphResource target = glow_levels->at(i);
+                    const ForwardPostUniforms h_uniforms =
+                        forward_post_uniforms(post, kind, size.width, size.height, frame_width_,
+                                              frame_height_, 0, 0, true);
+                    fb->graph.add_pass({.name = "glow_h",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = {source},
+                                        .writes = {horizontal}},
+                                       [emit_pass, h_uniforms, source, horizontal,
+                                        this](const detail::GraphContext&) {
+                                           emit_pass(horizontal, kHdrFormat, h_uniforms, source,
+                                                     false, white_);
+                                       });
+                    std::vector<GraphResource> reads{horizontal};
+                    if (brightness != kNoResource) {
+                        reads.push_back(brightness);
+                    }
+                    const ForwardPostUniforms v_uniforms =
+                        forward_post_uniforms(post, kind, size.width, size.height, frame_width_,
+                                              frame_height_, 0, 0, false);
+                    fb->graph.add_pass({.name = "glow",
+                                        .kind = GraphPassKind::Render,
+                                        .reads = std::move(reads),
+                                        .writes = {target}},
+                                       [emit_pass, v_uniforms, horizontal, target, brightness,
+                                        this](const detail::GraphContext&) {
+                                           emit_pass(target, kHdrFormat, v_uniforms, horizontal,
+                                                     false, white_, brightness);
+                                       });
+                }
+                break;
+            }
+            case PipelineStage::Tonemap: {
+                SDL_GPUTexture* lut = white_;
+                TextureDesc lut_desc{};
+                if (post.adjustments && post.color_correction != TextureId::None) {
+                    const Texture& found = frame_lut_;
+                    lut = found.gpu;
+                    lut_desc = found.desc;
+                }
+                std::vector<GraphResource> reads{scene_world};
+                for (const GraphResource level : *glow_levels) {
+                    if (level != kNoResource) {
+                        reads.push_back(level);
+                    }
+                }
                 if (brightness != kNoResource) {
                     reads.push_back(brightness);
                 }
-                const ForwardPostUniforms v_uniforms = forward_post_uniforms(
-                    post, kind, size.width, size.height, frame_width_, frame_height_, 0, 0, false);
-                fb->graph.add_pass({.name = "glow",
+                const ForwardPostUniforms uniforms = forward_post_uniforms(
+                    post, ForwardPass::Tonemap, frame_width_, frame_height_, frame_width_,
+                    frame_height_, lut_desc.width, lut_desc.height);
+                const bool has_glow = post.glow;
+                const SDL_GPUTextureFormat fmt = frame_format_;
+                fb->graph.add_pass({.name = "tonemap",
                                     .kind = GraphPassKind::Render,
                                     .reads = std::move(reads),
-                                    .writes = {target}},
-                                   [emit_pass, v_uniforms, horizontal, target, brightness,
-                                    this](const detail::GraphContext&) {
-                                       emit_pass(target, kHdrFormat, v_uniforms, horizontal, false,
-                                                 white_, brightness);
+                                    .writes = {tonemap_target_res}},
+                                   [emit_pass, tonemap_target_res, fmt, uniforms, scene_world,
+                                    has_glow, lut, brightness](const detail::GraphContext&) {
+                                       emit_pass(tonemap_target_res, fmt, uniforms, scene_world,
+                                                 has_glow, lut, brightness);
                                    });
-            }
-        }
-        SDL_GPUTexture* lut = white_;
-        TextureDesc lut_desc{};
-        if (post.adjustments && post.color_correction != TextureId::None) {
-            const Texture& found = frame_lut_;
-            lut = found.gpu;
-            lut_desc = found.desc;
-        }
-        {
-            std::vector<GraphResource> reads{scene_world};
-            for (const GraphResource level : *glow_levels) {
-                if (level != kNoResource) {
-                    reads.push_back(level);
+                if (post_tonemap) {
+                    add_effect_passes(fb, commands, scene, EffectCallback::PostTonemap, ldr_res,
+                                      kNoResource, kNoResource, false);
+                    const std::uint32_t fw = frame_width_;
+                    const std::uint32_t fh = frame_height_;
+                    fb->graph.add_pass(
+                        {.name = "tonemap_blit",
+                         .kind = GraphPassKind::Copy,
+                         .reads = {ldr_res},
+                         .writes = {frame_res}},
+                        [fb, commands, ldr_res, frame_res, fw, fh](const detail::GraphContext&) {
+                            SDL_GPUBlitInfo blit{};
+                            blit.source.texture = fb->tex(ldr_res);
+                            blit.source.w = fw;
+                            blit.source.h = fh;
+                            blit.destination.texture = fb->tex(frame_res);
+                            blit.destination.w = fw;
+                            blit.destination.h = fh;
+                            blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+                            blit.filter = SDL_GPU_FILTER_NEAREST;
+                            SDL_BlitGPUTexture(commands, &blit);
+                        });
                 }
+                break;
             }
-            if (brightness != kNoResource) {
-                reads.push_back(brightness);
+            default:
+                break;
             }
-            const ForwardPostUniforms uniforms =
-                forward_post_uniforms(post, ForwardPass::Tonemap, frame_width_, frame_height_,
-                                      frame_width_, frame_height_, lut_desc.width, lut_desc.height);
-            const bool has_glow = post.glow;
-            const SDL_GPUTextureFormat fmt = frame_format_;
-            fb->graph.add_pass({.name = "tonemap",
-                                .kind = GraphPassKind::Render,
-                                .reads = std::move(reads),
-                                .writes = {tonemap_target_res}},
-                               [emit_pass, tonemap_target_res, fmt, uniforms, scene_world, has_glow,
-                                lut, brightness](const detail::GraphContext&) {
-                                   emit_pass(tonemap_target_res, fmt, uniforms, scene_world,
-                                             has_glow, lut, brightness);
-                               });
-        }
-        if (post_tonemap) {
-            add_effect_passes(fb, commands, scene, EffectCallback::PostTonemap, ldr_res,
-                              kNoResource, kNoResource, false);
-            const std::uint32_t fw = frame_width_;
-            const std::uint32_t fh = frame_height_;
-            fb->graph.add_pass(
-                {.name = "tonemap_blit",
-                 .kind = GraphPassKind::Copy,
-                 .reads = {ldr_res},
-                 .writes = {frame_res}},
-                [fb, commands, ldr_res, frame_res, fw, fh](const detail::GraphContext&) {
-                    SDL_GPUBlitInfo blit{};
-                    blit.source.texture = fb->tex(ldr_res);
-                    blit.source.w = fw;
-                    blit.source.h = fh;
-                    blit.destination.texture = fb->tex(frame_res);
-                    blit.destination.w = fw;
-                    blit.destination.h = fh;
-                    blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
-                    blit.filter = SDL_GPU_FILTER_NEAREST;
-                    SDL_BlitGPUTexture(commands, &blit);
-                });
         }
     }
 

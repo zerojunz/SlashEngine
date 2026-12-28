@@ -5,6 +5,7 @@
 #include "slash/core/result.hpp"
 #include "slash/render/compositor.hpp"
 #include "slash/render/material.hpp"
+#include "slash/render/pipeline_order.hpp"
 #include "slash/render/shader.hpp"
 #include "slash/render/splats.hpp"
 
@@ -1050,6 +1051,7 @@ struct Scene3D {
     std::vector<CompositorEffect3D> effects;
     std::vector<CompositorTextureDesc> effect_textures;
     std::vector<MeshPass3D> mesh_passes;
+    PipelineOrder pipeline_order;
 
     static std::array<float, 16> perspective_default();
 };
