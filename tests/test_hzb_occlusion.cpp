@@ -2980,31 +2980,24 @@ void fragment() {
         custom_mat.shader = shader.value();
         custom_mat.cull = render::CullMode::Disabled;
         {
-            INFO("displaced frame solo_frag_only");
-            render::ShaderSource frag_src;
-            frag_src.type = render::ShaderType::Spatial;
-            frag_src.code = R"(
-void fragment() {
-    ALBEDO = float3(0.0, 1.0, 0.0);
-    EMISSION = float3(0.0, 1.0, 0.0);
-}
-)";
-            auto frag_compiled = slash::shader_compiler::compile(frag_src);
-            REQUIRE(frag_compiled.ok());
-            auto frag_shader = device->create_shader(frag_compiled.value());
-            REQUIRE(frag_shader.ok());
-            render::Material3D frag_mat;
-            frag_mat.shader = frag_shader.value();
-            frag_mat.cull = render::CullMode::Disabled;
-            REQUIRE(device->begin_frame({.target = target, .clear = {0, 0, 0, 1}, .scene = scene})
-                        .ok());
+            INFO("displaced frame solo_custom_64x64_omni");
+            const render::TextureId target64 = make_target(*device, 64U, 64U);
+            render::Scene3D with_omni = scene;
+            with_omni.lights.push_back({.type = render::LightType::Omni,
+                                        .color = {0.0F, 1.0F, 0.0F},
+                                        .energy = 2.0F,
+                                        .position = {3.8F, 0.0F, -5.0F},
+                                        .range = 3.0F});
+            REQUIRE(
+                device->begin_frame({.target = target64, .clear = {0, 0, 0, 1}, .scene = with_omni})
+                    .ok());
             REQUIRE(device
-                        ->draw_mesh(back.value(), back_hidden, frag_mat, 1U,
+                        ->draw_mesh(back.value(), back_hidden, custom_mat, 1U,
                                     render::ShadowCasting::Off, back_hidden)
                         .ok());
             REQUIRE(device->end_frame().ok());
-            (void)read_target(*device, target);
-            device->destroy_shader(frag_shader.value());
+            (void)read_target(*device, target64);
+            device->destroy_texture(target64);
         }
         {
             INFO("displaced frame solo_custom_64x64");
