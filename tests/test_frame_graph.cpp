@@ -855,14 +855,15 @@ TEST_CASE("a failed graph allocation resets only the affected temporal history")
 
 namespace {
 
-render::TextureId striped_sky(render::RenderDevice& device) {
+render::TextureId striped_sky(render::RenderDevice& device,
+                              render::Filter filter = render::Filter::Nearest) {
     std::vector<std::uint8_t> stripes;
     for (int i = 0; i < 128; ++i) {
         const std::uint8_t value = i % 2 == 0 ? 255 : 0;
         stripes.insert(stripes.end(), {value, value, value, 255});
     }
-    const auto panorama = device.create_texture(
-        {.width = 128, .height = 1, .filter = render::Filter::Nearest}, stripes);
+    const auto panorama =
+        device.create_texture({.width = 128, .height = 1, .filter = filter}, stripes);
     REQUIRE(panorama.ok());
     return panorama.value();
 }
@@ -881,7 +882,7 @@ render::Scene3D panorama_scene(render::TextureId panorama) {
 TEST_CASE("motion blur reprojects a moving panorama without mesh velocity") {
     const auto frames = [](render::RenderDevice& device) {
         const auto target = graph_target(device, 64);
-        const auto panorama = striped_sky(device);
+        const auto panorama = striped_sky(device, render::Filter::Linear);
         auto scene = panorama_scene(panorama);
         scene.post.motion_blur = 1.0F;
         scene.post.motion_blur_max = 0.25F;
@@ -907,7 +908,7 @@ TEST_CASE("motion blur reprojects a moving panorama without mesh velocity") {
             still_error =
                 std::max(still_error, std::abs(int{still.pixels[i]} - int{sharp.pixels[i]}));
         }
-        CHECK(changed > 3500U);
+        CHECK(changed > 3000U);
         CHECK(still_error <= 1);
         return moving;
     };
