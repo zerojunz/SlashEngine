@@ -7143,9 +7143,6 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
                                    clustered.stream_id != ClusterStreamSurfaceId::None &&
                                    stream_pool_.paged_vertices(clustered.stream_id) &&
                                    (occlusion_buffer_.empty() || cut.ignore_occlusion) &&
-                                   draw.material.shader == render::ShaderId::None &&
-                                   draw.shadows != render::ShadowCasting::DoubleSided &&
-                                   draw.shadows != render::ShadowCasting::ShadowsOnly &&
                                    ensure_paged_cluster_mesh(clustered, draw.entity);
     if (use_gpu_static || use_gpu_streaming) {
         render::ClusterDrawView draw_view{.camera = {view.camera.x, view.camera.y, view.camera.z},

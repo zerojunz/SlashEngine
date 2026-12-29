@@ -5,6 +5,7 @@
 #include "checks.hpp"
 #include "cluster_cull.hpp"
 #include "cluster_cull_shaders.hpp"
+#include "cluster_shadow.hpp"
 #include "compositor.hpp"
 #include "decal.hpp"
 #include "forward_post.hpp"
@@ -769,7 +770,8 @@ public:
         cancel_buffer_watches();
         for (StorageBuffer* storage :
              {&cull_frame_data_, &cull_outputs_, &scene_cull_records_, &scene_instances_,
-              &cluster_scratch_, &cluster_indices_, &cluster_indices_stage_}) {
+              &cluster_scratch_, &cluster_indices_, &cluster_indices_stage_,
+              &cluster_shadow_scratch_, &cluster_shadow_indices_, &cluster_shadow_indices_stage_}) {
             destroy_buffer(storage->buffer);
         }
         release_mesh_instances_group();
@@ -3639,6 +3641,7 @@ public:
             .mesh = mesh,
             .page_revision = data.page_revision,
             .group_count = data.group_count,
+            .cluster_count = data.cluster_count,
             .input_group = data.input_group,
             .vertices_buf = data.vertices,
             .vertices_bytes = std::max<std::size_t>(data.vertex_count, 1) * sizeof(Vertex3D),
@@ -3655,6 +3658,10 @@ public:
                 vis_index_base, scratch_base, want_cut, max_extent, effective),
             .transform = transform,
             .previous = previous.value_or(transform),
+            .max_extent = data.max_extent,
+            .threshold = effective.threshold,
+            .shadows = shadows,
+            .game_vertex = game_vertex(material),
             .scratch_base = scratch_base,
             .cut_index_base = cut_index_base,
             .vis_index_base = vis_index_base,
@@ -3681,7 +3688,9 @@ public:
                                .previous = previous.value_or(transform),
                                .lod = 0});
         mesh_batches_.push_back(batch);
-        ++stats_.draws;
+        if (shadows != ShadowCasting::ShadowsOnly) {
+            ++stats_.draws;
+        }
         return {};
     }
 
@@ -4139,27 +4148,40 @@ public:
                 harvest_cluster_feedback();
                 const std::uint64_t serial = ++feedback_serial_;
                 std::unordered_map<ClusterMeshId, bool> reset;
-                for (const ClusterCullJob& job : cluster_jobs_) {
-                    const auto live_it = cluster_meshes_.find(job.mesh);
+                const auto merge_cpu = [&](ClusterMeshId mesh_id, std::uint64_t page_revision,
+                                           std::span<const std::uint32_t> src, bool merge_words) {
+                    const auto live_it = cluster_meshes_.find(mesh_id);
                     if (live_it == cluster_meshes_.end() ||
-                        live_it->second.page_revision != job.page_revision) {
-                        continue;
+                        live_it->second.page_revision != page_revision) {
+                        return;
                     }
                     std::vector<std::uint32_t>& dst = live_it->second.feedback;
-                    const auto [reset_it, first_for_mesh] = reset.try_emplace(job.mesh, false);
+                    const auto [reset_it, first_for_mesh] = reset.try_emplace(mesh_id, false);
                     if (first_for_mesh) {
                         if (serial <= live_it->second.last_feedback_serial) {
-                            continue;
+                            return;
                         }
                         reset_it->second = true;
                         dst.assign(live_it->second.group_count, 0U);
                         live_it->second.last_feedback_serial = serial;
                     } else if (!reset_it->second) {
-                        continue;
+                        return;
                     }
-                    const std::size_t n = std::min(dst.size(), job.cpu_feedback.size());
+                    if (!merge_words) {
+                        return;
+                    }
+                    const std::size_t n = std::min(dst.size(), src.size());
                     for (std::size_t g = 0; g < n; ++g) {
-                        dst[g] = merge_cluster_feedback(dst[g], job.cpu_feedback[g]);
+                        dst[g] = merge_cluster_feedback(dst[g], src[g]);
+                    }
+                };
+                for (const ClusterCullJob& job : cluster_jobs_) {
+                    merge_cpu(job.mesh, job.page_revision, job.cpu_feedback,
+                              job.shadows != ShadowCasting::ShadowsOnly);
+                }
+                if (cluster_shadow_cull_ready_) {
+                    for (const ClusterShadowJob& job : cluster_shadow_jobs_) {
+                        merge_cpu(job.mesh, job.page_revision, job.cpu_feedback, true);
                     }
                 }
             } else if (cluster_scratch_.buffer != nullptr) {
@@ -4174,9 +4196,11 @@ public:
                 if (can_enqueue) {
                     const std::uint64_t serial = ++feedback_serial_;
                     std::uint32_t total_words = 0;
-                    feedback_entries.reserve(cluster_jobs_.size());
+                    feedback_entries.reserve(cluster_jobs_.size() + cluster_shadow_jobs_.size());
+                    std::unordered_map<ClusterMeshId, bool> has_entry;
                     for (const ClusterCullJob& job : cluster_jobs_) {
-                        if (job.mesh == ClusterMeshId::None || job.group_count == 0U) {
+                        if (job.mesh == ClusterMeshId::None || job.group_count == 0U ||
+                            job.shadows == ShadowCasting::ShadowsOnly) {
                             continue;
                         }
                         const std::uint32_t src_word =
@@ -4190,8 +4214,45 @@ public:
                                                     .submission_serial = serial,
                                                     .dst_offset = total_words,
                                                     .group_count = job.group_count,
-                                                    .src_word = src_word});
+                                                    .src_word = src_word,
+                                                    .from_shadow = false});
+                        has_entry[job.mesh] = true;
                         total_words += job.group_count;
+                    }
+                    if (cluster_shadow_cull_ready_ && cluster_shadow_scratch_.buffer != nullptr) {
+                        for (const ClusterShadowJob& job : cluster_shadow_jobs_) {
+                            if (job.mesh == ClusterMeshId::None || job.group_count == 0U) {
+                                continue;
+                            }
+                            const std::uint32_t src_word = detail::cluster_group_feedback_at(
+                                job.scratch_base, job.group_count);
+                            if (static_cast<std::uint64_t>(src_word) + job.group_count >
+                                cluster_shadow_scratch_words_) {
+                                continue;
+                            }
+                            feedback_entries.push_back({.mesh = job.mesh,
+                                                        .page_revision = job.page_revision,
+                                                        .submission_serial = serial,
+                                                        .dst_offset = total_words,
+                                                        .group_count = job.group_count,
+                                                        .src_word = src_word,
+                                                        .from_shadow = true});
+                            has_entry[job.mesh] = true;
+                            total_words += job.group_count;
+                        }
+                    }
+                    for (const ClusterCullJob& job : cluster_jobs_) {
+                        if (job.shadows != ShadowCasting::ShadowsOnly ||
+                            has_entry.contains(job.mesh)) {
+                            continue;
+                        }
+                        if (const auto live_it = cluster_meshes_.find(job.mesh);
+                            live_it != cluster_meshes_.end() &&
+                            live_it->second.page_revision == job.page_revision &&
+                            serial > live_it->second.last_feedback_serial) {
+                            live_it->second.feedback.assign(live_it->second.group_count, 0U);
+                            live_it->second.last_feedback_serial = serial;
+                        }
                     }
                     if (total_words > 0U) {
                         feedback_total_bytes = std::uint64_t{total_words} * sizeof(std::uint32_t);
@@ -4202,7 +4263,9 @@ public:
                             feedback_staging = staging.value();
                             for (const ClusterFeedbackEntry& entry : feedback_entries) {
                                 wgpuCommandEncoderCopyBufferToBuffer(
-                                    encoder, cluster_scratch_.buffer,
+                                    encoder,
+                                    entry.from_shadow ? cluster_shadow_scratch_.buffer
+                                                      : cluster_scratch_.buffer,
                                     std::uint64_t{entry.src_word} * sizeof(std::uint32_t),
                                     feedback_staging,
                                     std::uint64_t{entry.dst_offset} * sizeof(std::uint32_t),
@@ -4442,6 +4505,7 @@ private:
         detail::GraphResource radiance = kNoResource;
         detail::GraphResource hzb_current = kNoResource;
         detail::GraphResource cluster_args = kNoResource;
+        detail::GraphResource cluster_shadow_args = kNoResource;
         detail::GraphResource mesh_args = kNoResource;
         detail::GraphResource cluster_geometry = kNoResource;
         detail::GraphResource visibility = kNoResource;
@@ -4608,6 +4672,7 @@ private:
         std::uint32_t dst_offset = 0;
         std::uint32_t group_count = 0;
         std::uint32_t src_word = 0;
+        bool from_shadow = false;
     };
 
     static constexpr std::size_t kMaxPendingClusterFeedback = 3;
@@ -4634,6 +4699,7 @@ private:
         ClusterMeshId mesh = ClusterMeshId::None;
         std::uint64_t page_revision = 0;
         std::uint32_t group_count = 0;
+        std::uint32_t cluster_count = 0;
         WGPUBindGroup input_group = nullptr;
         WGPUBuffer vertices_buf = nullptr;
         std::uint64_t vertices_bytes = 0;
@@ -4648,6 +4714,10 @@ private:
         detail::ClusterCullUniforms uniforms{};
         Mat4 transform{};
         Mat4 previous{};
+        double max_extent = 0.0;
+        float threshold = 0.0F;
+        ShadowCasting shadows = ShadowCasting::On;
+        bool game_vertex = false;
         std::uint32_t scratch_base = 0;
         std::uint32_t cut_index_base = 0;
         std::uint32_t vis_index_base = 0;
@@ -4660,6 +4730,20 @@ private:
         bool hzb_eligible = false;
         bool hzb_pass2_ran = false;
         std::uint32_t vis_job_id = 0;
+    };
+
+    struct ClusterShadowJob {
+        ClusterMeshId mesh = ClusterMeshId::None;
+        std::uint64_t page_revision = 0;
+        std::uint32_t group_count = 0;
+        WGPUBindGroup input_group = nullptr;
+        std::shared_ptr<ClusterFallback> fallback;
+        std::vector<std::uint32_t> cpu_feedback;
+        detail::ClusterCullUniforms uniforms{};
+        std::uint32_t scratch_base = 0;
+        std::uint32_t cut_index_base = 0;
+        std::uint32_t out_index_capacity = 0;
+        std::uint32_t cut_args_byte_offset = 0;
     };
 
     struct AsyncClusterPipeline {
@@ -4974,6 +5058,7 @@ private:
         std::array<std::uint32_t, 2> cull_pass2{};
         std::vector<std::array<std::uint32_t, 4>> cluster_cull;
         std::vector<std::array<std::uint32_t, 3>> cluster_cull_pass2;
+        std::vector<std::array<std::uint32_t, 4>> cluster_shadow_cull;
         std::array<std::uint32_t, detail::kHzbMaxLevels> hzb_uniforms{};
         std::uint32_t hzb_levels = 0;
         HzbHistory* hzb = nullptr;
@@ -7293,13 +7378,26 @@ private:
                         game != 0 ? 2 : 1, fragment_offsets.data());
                     wgpuRenderPassEncoderSetVertexBuffer(render, 0, batch.vertices, 0,
                                                          WGPU_WHOLE_SIZE);
-                    wgpuRenderPassEncoderSetIndexBuffer(
-                        render, clustered_draw ? cluster_indices_.buffer : batch.indices,
-                        WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+                    const std::size_t shadow_job = clustered_draw && cluster_shadow_cull_ready_ &&
+                                                           p < cluster_shadow_assignments_.size() &&
+                                                           i < cluster_shadow_assignments_[p].size()
+                                                       ? cluster_shadow_assignments_[p][i]
+                                                       : kNoClusterJob;
+                    const bool use_shadow_cut = shadow_job != kNoClusterJob;
+                    WGPUBuffer index_buffer = batch.indices;
+                    if (clustered_draw) {
+                        index_buffer = use_shadow_cut ? cluster_shadow_indices_.buffer
+                                                      : cluster_indices_.buffer;
+                    }
+                    wgpuRenderPassEncoderSetIndexBuffer(render, index_buffer,
+                                                        WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
                     if (clustered_draw) {
                         wgpuRenderPassEncoderDrawIndexedIndirect(
-                            render, cluster_scratch_.buffer,
-                            cluster_jobs_[batch.cluster_job].cut_args_byte_offset);
+                            render,
+                            use_shadow_cut ? cluster_shadow_scratch_.buffer
+                                           : cluster_scratch_.buffer,
+                            use_shadow_cut ? cluster_shadow_jobs_[shadow_job].cut_args_byte_offset
+                                           : cluster_jobs_[batch.cluster_job].cut_args_byte_offset);
                     } else {
                         wgpuRenderPassEncoderDrawIndexed(render, batch.range.count, 1,
                                                          batch.range.first, 0, 0);
@@ -7634,6 +7732,9 @@ private:
                 at.shadow_games.at((p * mesh_draws_.size()) + i) = uniforms_.add(uniforms);
             }
         }
+        if (!plan.passes.empty() && !cluster_jobs_.empty()) {
+            prepare_cluster_shadow_cull(at, plan, scene);
+        }
         return at;
     }
 
@@ -7887,6 +7988,19 @@ private:
                                   fb.end_compute_pass();
                                   encode_cluster_cull(fb.encoder, at);
                               });
+            if (!cluster_shadow_jobs_.empty() && cluster_shadow_cull_ready_) {
+                fb.cluster_shadow_args = fb.import("cluster_shadow_args", {});
+                fb.graph.add_pass(
+                    {.name = "cluster_shadow_cull",
+                     .kind = cluster_cull_pipeline_ != nullptr ? GraphPassKind::Compute
+                                                               : GraphPassKind::Copy,
+                     .reads = {fb.cluster_geometry},
+                     .writes = {fb.cluster_shadow_args, fb.import("cluster_feedback", {})}},
+                    [this, &fb, &at](const detail::GraphContext&) {
+                        fb.end_compute_pass();
+                        encode_cluster_shadow_cull(fb.encoder, at);
+                    });
+            }
         }
         if (!mesh_draws_.empty()) {
             fb.mesh_draws = fb.import("mesh_draws", {});
@@ -7928,10 +8042,14 @@ private:
             if (plan->positional_size != 0) {
                 atlases.push_back(fb.import("positional_shadows", shadow_atlases_[1].gpu));
             }
+            auto reads = fb.mesh_inputs;
+            if (fb.cluster_shadow_args != kNoResource) {
+                reads.push_back(fb.cluster_shadow_args);
+            }
             fb.graph.add_pass(
                 {.name = "shadows",
                  .kind = GraphPassKind::Render,
-                 .reads = fb.mesh_inputs,
+                 .reads = std::move(reads),
                  .writes = atlases},
                 [this, &fb, &at](const detail::GraphContext&) { encode_shadows(fb.encoder, at); });
             fb.mesh_inputs.insert(fb.mesh_inputs.end(), atlases.begin(), atlases.end());
@@ -10178,7 +10296,8 @@ private:
         };
         for (StorageBuffer* storage :
              {&cull_frame_data_, &cull_outputs_, &scene_cull_records_, &scene_instances_,
-              &cluster_scratch_, &cluster_indices_, &cluster_indices_stage_}) {
+              &cluster_scratch_, &cluster_indices_, &cluster_indices_stage_,
+              &cluster_shadow_scratch_, &cluster_shadow_indices_, &cluster_shadow_indices_stage_}) {
             evict_slot(*storage);
         }
         for (auto& [id, history] : hzb_histories_) {
@@ -10244,7 +10363,8 @@ private:
         active_hzb_pairs_.clear();
         for (StorageBuffer* storage :
              {&cull_frame_data_, &cull_outputs_, &scene_cull_records_, &scene_instances_,
-              &cluster_scratch_, &cluster_indices_, &cluster_indices_stage_}) {
+              &cluster_scratch_, &cluster_indices_, &cluster_indices_stage_,
+              &cluster_shadow_scratch_, &cluster_shadow_indices_, &cluster_shadow_indices_stage_}) {
             storage->watch.reset();
         }
         for (auto& [id, history] : hzb_histories_) {
@@ -11583,11 +11703,13 @@ private:
                     detail::cull_clusters(job.fallback->groups, job.fallback->clusters,
                                           job.fallback->source_indices, local_u);
                 job.cpu_feedback = result.group_feedback;
-                stats_.clusters_drawn += result.clusters_drawn;
-                stats_.clusters_culled += result.clusters_culled;
-                stats_.triangles += result.vis_args[0] / 3U;
-                if (job.write_cut && result.clusters_culled > 0U) {
-                    stats_.triangles += result.cut_args[0] / 3U;
+                if (job.shadows != ShadowCasting::ShadowsOnly) {
+                    stats_.clusters_drawn += result.clusters_drawn;
+                    stats_.clusters_culled += result.clusters_culled;
+                    stats_.triangles += result.vis_args[0] / 3U;
+                    if (job.write_cut && result.clusters_culled > 0U) {
+                        stats_.triangles += result.cut_args[0] / 3U;
+                    }
                 }
                 const std::size_t job_words =
                     detail::cluster_scratch_words(job.uniforms.counts[0], job.uniforms.counts[1]);
@@ -11654,6 +11776,209 @@ private:
             wgpuCommandEncoderCopyBufferToBuffer(
                 encoder, cluster_indices_stage_.buffer, 0, cluster_indices_.buffer, 0,
                 std::uint64_t{cluster_out_indices_} * sizeof(std::uint32_t));
+        }
+    }
+
+    void prepare_cluster_shadow_cull(MeshUniforms& at, const ShadowPlan& plan,
+                                     const Scene3D& scene) {
+        cluster_shadow_jobs_.clear();
+        cluster_shadow_assignments_.clear();
+        cluster_shadow_scratch_words_ = 0;
+        cluster_shadow_out_indices_ = 0;
+        cluster_shadow_cull_ready_ = false;
+        at.cluster_shadow_cull.clear();
+        if (plan.passes.empty() || cluster_jobs_.empty()) {
+            return;
+        }
+        cluster_shadow_assignments_.assign(
+            plan.passes.size(), std::vector<std::size_t>(mesh_draws_.size(), kNoClusterJob));
+        const std::uint64_t limit =
+            std::min<std::uint64_t>(max_storage_binding_bytes_, detail::kMaxClusterImmutableBytes);
+        const std::uint64_t max_words = limit / sizeof(std::uint32_t);
+        std::vector<std::optional<detail::ClusterShadowScale>> scales(cluster_jobs_.size());
+        std::vector<std::pair<detail::ClusterShadowCutKey, std::size_t>> cut_keys;
+        for (std::size_t p = 0; p < plan.passes.size(); ++p) {
+            const ShadowPass& pass = plan.passes[p];
+            const std::array<float, 3>* origin = pass.positional && pass.light < scene.lights.size()
+                                                     ? &scene.lights[pass.light].position
+                                                     : nullptr;
+            for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
+                const MeshBatch& batch = mesh_batches_[i];
+                if (batch.cluster_job == kNoClusterJob) {
+                    continue;
+                }
+                const MeshDraw& draw = mesh_draws_[i];
+                if (!shadow_pass_draws(pass, draw, batch.bounds)) {
+                    continue;
+                }
+                const ClusterCullJob& job = cluster_jobs_[batch.cluster_job];
+                detail::ClusterShadowView view;
+                if (job.game_vertex) {
+                    view.fallback = detail::ClusterShadowFallback::VertexDisplacement;
+                } else {
+                    auto& cached_scale = scales[batch.cluster_job];
+                    if (!cached_scale.has_value()) {
+                        cached_scale.emplace(detail::analyze_cluster_shadow_scale(job.transform));
+                    }
+                    if (cached_scale.has_value()) {
+                        view = detail::derive_cluster_shadow_view(
+                            pass, draw, job.threshold, origin, p, job.max_extent, &*cached_scale);
+                    }
+                }
+                const detail::ClusterShadowCutKey key = detail::make_cluster_shadow_cut_key(
+                    static_cast<std::uint64_t>(job.mesh), pass.light, job.page_revision, view,
+                    batch.cluster_job);
+                std::size_t found = kNoClusterJob;
+                for (const auto& [existing_key, existing_idx] : cut_keys) {
+                    if (existing_key == key) {
+                        found = existing_idx;
+                        break;
+                    }
+                }
+                if (found != kNoClusterJob) {
+                    cluster_shadow_assignments_[p][i] = found;
+                    continue;
+                }
+                const std::uint32_t scratch_words =
+                    detail::cluster_scratch_words(job.group_count, job.cluster_count);
+                const std::uint64_t new_scratch_words =
+                    static_cast<std::uint64_t>(cluster_shadow_scratch_words_) + scratch_words;
+                const std::uint64_t new_out_indices =
+                    static_cast<std::uint64_t>(cluster_shadow_out_indices_) +
+                    job.out_index_capacity;
+                if (new_scratch_words > max_words || new_out_indices > max_words) {
+                    continue;
+                }
+                const std::uint32_t scratch_base = cluster_shadow_scratch_words_;
+                const std::uint32_t cut_index_base = cluster_shadow_out_indices_;
+                const std::size_t idx = cluster_shadow_jobs_.size();
+                cluster_shadow_jobs_.push_back({
+                    .mesh = job.mesh,
+                    .page_revision = job.page_revision,
+                    .group_count = job.group_count,
+                    .input_group = job.input_group,
+                    .fallback = job.fallback,
+                    .cpu_feedback = {},
+                    .uniforms = detail::make_cluster_shadow_cull_uniforms(
+                        job.group_count, job.cluster_count, job.out_index_capacity, cut_index_base,
+                        scratch_base, job.max_extent, view),
+                    .scratch_base = scratch_base,
+                    .cut_index_base = cut_index_base,
+                    .out_index_capacity = job.out_index_capacity,
+                    .cut_args_byte_offset = detail::cluster_cut_args_at(scratch_base) *
+                                            static_cast<std::uint32_t>(sizeof(std::uint32_t)),
+                });
+                cluster_shadow_scratch_words_ = static_cast<std::uint32_t>(new_scratch_words);
+                cluster_shadow_out_indices_ = static_cast<std::uint32_t>(new_out_indices);
+                cut_keys.emplace_back(key, idx);
+                cluster_shadow_assignments_[p][i] = idx;
+            }
+        }
+        if (cluster_shadow_jobs_.empty()) {
+            return;
+        }
+        const std::uint64_t scratch_bytes =
+            std::uint64_t{cluster_shadow_scratch_words_} * sizeof(std::uint32_t);
+        const std::uint64_t index_bytes =
+            std::max<std::uint64_t>(cluster_shadow_out_indices_, 1U) * sizeof(std::uint32_t);
+        const auto r1 = reserve_storage(cluster_shadow_scratch_, scratch_bytes,
+                                        WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect |
+                                            WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
+        const auto r2 = reserve_storage(cluster_shadow_indices_, index_bytes,
+                                        WGPUBufferUsage_Index | WGPUBufferUsage_Storage |
+                                            WGPUBufferUsage_CopyDst);
+        const auto r3 = reserve_storage(cluster_shadow_indices_stage_, index_bytes,
+                                        WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+        if (!r1 || !r2 || !r3 || cluster_shadow_scratch_.buffer == nullptr ||
+            cluster_shadow_scratch_.capacity < scratch_bytes ||
+            cluster_shadow_indices_.buffer == nullptr ||
+            cluster_shadow_indices_.capacity < index_bytes ||
+            cluster_shadow_indices_stage_.buffer == nullptr ||
+            cluster_shadow_indices_stage_.capacity < index_bytes) {
+            log::warn("allocating cluster shadow cull buffers failed");
+            return;
+        }
+        at.cluster_shadow_cull.reserve(cluster_shadow_jobs_.size());
+        for (const ClusterShadowJob& job : cluster_shadow_jobs_) {
+            std::array<std::uint32_t, 4> phases{};
+            for (std::uint32_t phase = 0; phase < 4; ++phase) {
+                detail::ClusterCullUniforms u = job.uniforms;
+                u.counts[2] = phase;
+                phases.at(phase) = uniforms_.add(u);
+            }
+            at.cluster_shadow_cull.push_back(phases);
+        }
+        cluster_shadow_cull_ready_ = true;
+    }
+
+    void encode_cluster_shadow_cull(WGPUCommandEncoder encoder, const MeshUniforms& at) {
+        if (cluster_shadow_jobs_.empty() || !cluster_shadow_cull_ready_) {
+            return;
+        }
+        if (cluster_cull_pipeline_ == nullptr) {
+            std::vector<std::uint32_t> scratch(cluster_shadow_scratch_words_, 0U);
+            std::vector<std::uint32_t> out_indices(
+                std::max<std::uint32_t>(cluster_shadow_out_indices_, 1U), 0U);
+            for (ClusterShadowJob& job : cluster_shadow_jobs_) {
+                if (!job.fallback) {
+                    continue;
+                }
+                detail::ClusterCullUniforms local_u = job.uniforms;
+                local_u.bases[0] = 0U;
+                local_u.bases[1] = 0U;
+                local_u.bases[3] = 0U;
+                const detail::ClusterCullOutput result =
+                    detail::cull_clusters(job.fallback->groups, job.fallback->clusters,
+                                          job.fallback->source_indices, local_u);
+                job.cpu_feedback = result.group_feedback;
+                const std::size_t job_words =
+                    detail::cluster_scratch_words(job.uniforms.counts[0], job.uniforms.counts[1]);
+                std::copy_n(result.scratch.begin(), job_words,
+                            scratch.begin() + static_cast<std::ptrdiff_t>(job.scratch_base));
+                scratch.at(job.scratch_base + 2U) = job.cut_index_base;
+                if (job.out_index_capacity > 0U && result.cut_args[0] > 0U) {
+                    std::copy_n(result.out_indices.begin(), result.cut_args[0],
+                                out_indices.begin() +
+                                    static_cast<std::ptrdiff_t>(job.cut_index_base));
+                }
+            }
+            wgpuQueueWriteBuffer(queue_, cluster_shadow_scratch_.buffer, 0, scratch.data(),
+                                 scratch.size() * sizeof(std::uint32_t));
+            wgpuQueueWriteBuffer(queue_, cluster_shadow_indices_.buffer, 0, out_indices.data(),
+                                 out_indices.size() * sizeof(std::uint32_t));
+            return;
+        }
+        const std::array output_entries{
+            buffer_entry(0, cluster_shadow_scratch_.buffer, cluster_shadow_scratch_.capacity),
+            buffer_entry(1, cluster_shadow_indices_stage_.buffer,
+                         cluster_shadow_indices_stage_.capacity)};
+        WGPUBindGroup outputs = bind_group(cluster_cull_outputs_layout_, output_entries);
+        for (std::size_t j = 0; j < cluster_shadow_jobs_.size(); ++j) {
+            const ClusterShadowJob& job = cluster_shadow_jobs_[j];
+            for (std::uint32_t phase = 0; phase < 4; ++phase) {
+                WGPUComputePassEncoder compute =
+                    wgpuCommandEncoderBeginComputePass(encoder, nullptr);
+                wgpuComputePassEncoderSetPipeline(compute, cluster_cull_pipeline_);
+                wgpuComputePassEncoderSetBindGroup(compute, 0, job.input_group, 0, nullptr);
+                wgpuComputePassEncoderSetBindGroup(compute, 1, outputs, 0, nullptr);
+                wgpuComputePassEncoderSetBindGroup(compute, 2, cluster_cull_uniforms_group_, 1,
+                                                   &at.cluster_shadow_cull[j].at(phase));
+                std::uint32_t groups_x = 1U;
+                if (phase == 0U) {
+                    groups_x = detail::cluster_cull_groups(job.uniforms.counts[0]);
+                } else if (phase == 1U || phase == 3U) {
+                    groups_x = detail::cluster_cull_groups(job.uniforms.counts[1]);
+                }
+                wgpuComputePassEncoderDispatchWorkgroups(compute, groups_x, 1, 1);
+                wgpuComputePassEncoderEnd(compute);
+                wgpuComputePassEncoderRelease(compute);
+            }
+        }
+        wgpuBindGroupRelease(outputs);
+        if (cluster_shadow_out_indices_ > 0U) {
+            wgpuCommandEncoderCopyBufferToBuffer(
+                encoder, cluster_shadow_indices_stage_.buffer, 0, cluster_shadow_indices_.buffer, 0,
+                std::uint64_t{cluster_shadow_out_indices_} * sizeof(std::uint32_t));
         }
     }
 
@@ -16024,6 +16349,11 @@ private:
         cluster_out_indices_ = 0;
         cluster_cull_ready_ = false;
         cluster_cull_error_.reset();
+        cluster_shadow_jobs_.clear();
+        cluster_shadow_assignments_.clear();
+        cluster_shadow_scratch_words_ = 0;
+        cluster_shadow_out_indices_ = 0;
+        cluster_shadow_cull_ready_ = false;
         shadow_plan_.reset();
         radiance_prepared_ = false;
         radiance_draws_ = false;
@@ -16101,6 +16431,11 @@ private:
         cluster_out_indices_ = 0;
         cluster_cull_ready_ = false;
         cluster_cull_error_.reset();
+        cluster_shadow_jobs_.clear();
+        cluster_shadow_assignments_.clear();
+        cluster_shadow_scratch_words_ = 0;
+        cluster_shadow_out_indices_ = 0;
+        cluster_shadow_cull_ready_ = false;
         shadow_plan_.reset();
         radiance_prepared_ = false;
         radiance_draws_ = false;
@@ -16878,6 +17213,11 @@ private:
     bool cluster_cull_ready_ = false;
     bool cluster_cull_pipeline_failed_ = false;
     std::optional<Error> cluster_cull_error_;
+    std::vector<ClusterShadowJob> cluster_shadow_jobs_;
+    std::vector<std::vector<std::size_t>> cluster_shadow_assignments_;
+    std::uint32_t cluster_shadow_scratch_words_ = 0;
+    std::uint32_t cluster_shadow_out_indices_ = 0;
+    bool cluster_shadow_cull_ready_ = false;
     std::optional<Error> pending_buffer_error_;
     std::vector<std::shared_ptr<AsyncBufferWatch>> active_buffer_watches_;
     std::vector<std::shared_ptr<AsyncHzbPair>> active_hzb_pairs_;
@@ -16891,6 +17231,9 @@ private:
     StorageBuffer cluster_scratch_;
     StorageBuffer cluster_indices_;
     StorageBuffer cluster_indices_stage_;
+    StorageBuffer cluster_shadow_scratch_;
+    StorageBuffer cluster_shadow_indices_;
+    StorageBuffer cluster_shadow_indices_stage_;
     std::vector<std::shared_ptr<PendingClusterFeedback>> pending_cluster_feedback_;
     std::uint64_t feedback_serial_ = 0;
     WGPUBuffer cluster_hzb_dummy_ = nullptr;

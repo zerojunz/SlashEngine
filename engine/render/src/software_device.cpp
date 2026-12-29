@@ -1,6 +1,7 @@
 
 #include "checks.hpp"
 #include "cluster_cull.hpp"
+#include "cluster_shadow.hpp"
 #include "compositor.hpp"
 #include "cpu_particles.hpp"
 #include "decal.hpp"
@@ -32,6 +33,7 @@
 #include "volumetric_fog.hpp"
 #include "yuv.hpp"
 
+#include "slash/core/bits.hpp"
 #include "slash/core/log.hpp"
 #include "slash/render/denoiser.hpp"
 #include "slash/render/device.hpp"
@@ -52,6 +54,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -117,6 +120,11 @@ struct SoftwareMesh {
     }
 };
 
+struct ShadowDoubleBounds {
+    std::array<double, 3> low{};
+    std::array<double, 3> high{};
+};
+
 struct SoftwareClusterMesh {
     std::shared_ptr<const std::vector<Vertex3D>> vertices;
     std::vector<std::uint32_t> indices;
@@ -127,8 +135,298 @@ struct SoftwareClusterMesh {
     std::uint32_t cluster_count = 0;
     detail::Bounds bounds;
     detail::Bounds base_bounds;
+    ShadowDoubleBounds hierarchy_bounds;
     bool has_base_bounds = false;
+    bool has_hierarchy_bounds = false;
     double max_extent = 0.0;
+    std::uint64_t residency_revision = 0;
+
+    [[nodiscard]] double clip_extent() const noexcept {
+        double extent = max_extent;
+        if (has_hierarchy_bounds) {
+            for (std::size_t i = 0; i < 3; ++i) {
+                extent = std::max({extent, std::abs(hierarchy_bounds.low.at(i)),
+                                   std::abs(hierarchy_bounds.high.at(i))});
+            }
+        }
+        return extent;
+    }
+};
+
+float round_up_f32_shadow(double value) noexcept {
+    auto f = static_cast<float>(value);
+    if (std::isfinite(f) && static_cast<double>(f) < value) {
+        f = std::nextafter(f, std::numeric_limits<float>::infinity());
+    }
+    return f;
+}
+
+ShadowDoubleBounds compute_cluster_hierarchy_bounds(const detail::Bounds& base_bounds,
+                                                    bool has_base_bounds,
+                                                    std::span<const std::uint32_t> groups,
+                                                    std::span<const std::uint32_t> clusters,
+                                                    bool& out_valid) noexcept {
+    ShadowDoubleBounds result;
+    bool valid = has_base_bounds;
+    bool failed = false;
+    if (has_base_bounds) {
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto lo = static_cast<double>(base_bounds.low.at(i));
+            const auto hi = static_cast<double>(base_bounds.high.at(i));
+            if (!std::isfinite(lo) || !std::isfinite(hi) || lo > hi) {
+                failed = true;
+                break;
+            }
+            result.low.at(i) = lo;
+            result.high.at(i) = hi;
+        }
+    }
+    const auto grow = [&](const std::array<float, 3>& p, float pad) noexcept {
+        if (failed) {
+            return;
+        }
+        const double r = std::max(static_cast<double>(pad), 0.0);
+        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) ||
+            !std::isfinite(r)) {
+            failed = true;
+            return;
+        }
+        std::array<double, 3> lo{};
+        std::array<double, 3> hi{};
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto c = static_cast<double>(p.at(i));
+            lo.at(i) = c - r;
+            hi.at(i) = c + r;
+            if (!std::isfinite(lo.at(i)) || !std::isfinite(hi.at(i))) {
+                failed = true;
+                return;
+            }
+        }
+        for (std::size_t i = 0; i < 3; ++i) {
+            if (!valid) {
+                result.low.at(i) = lo.at(i);
+                result.high.at(i) = hi.at(i);
+            } else {
+                result.low.at(i) = std::min(result.low.at(i), lo.at(i));
+                result.high.at(i) = std::max(result.high.at(i), hi.at(i));
+            }
+        }
+        valid = true;
+    };
+    if ((groups.size() % detail::kClusterGroupWords) != 0U ||
+        (clusters.size() % detail::kClusterDescWords) != 0U) {
+        out_valid = false;
+        return result;
+    }
+    for (std::size_t at = 0; at < groups.size(); at += detail::kClusterGroupWords) {
+        grow({slash::bit_cast<float>(groups[at + 0U]), slash::bit_cast<float>(groups[at + 1U]),
+              slash::bit_cast<float>(groups[at + 2U])},
+             slash::bit_cast<float>(groups[at + 3U]));
+    }
+    for (std::size_t at = 0; at < clusters.size(); at += detail::kClusterDescWords) {
+        grow({slash::bit_cast<float>(clusters[at + 2U]), slash::bit_cast<float>(clusters[at + 3U]),
+              slash::bit_cast<float>(clusters[at + 4U])},
+             slash::bit_cast<float>(clusters[at + 5U]));
+        grow({slash::bit_cast<float>(clusters[at + 6U]), slash::bit_cast<float>(clusters[at + 7U]),
+              slash::bit_cast<float>(clusters[at + 8U])},
+             0.0F);
+    }
+    out_valid = valid && !failed;
+    return result;
+}
+
+bool bounds_within_extent(const ShadowDoubleBounds& bounds, double max_extent) noexcept {
+    if (!(max_extent >= 0.0) || !std::isfinite(max_extent)) {
+        return false;
+    }
+    for (std::size_t i = 0; i < 3; ++i) {
+        const double lo = bounds.low.at(i);
+        const double hi = bounds.high.at(i);
+        if (!std::isfinite(lo) || !std::isfinite(hi) || lo > hi || std::abs(lo) > max_extent ||
+            std::abs(hi) > max_extent) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_centered_shadow_projection(const Mat4& proj) noexcept {
+    for (const float value : proj) {
+        if (!std::isfinite(value)) {
+            return false;
+        }
+    }
+    if (proj[1] != 0.0F || proj[2] != 0.0F || proj[3] != 0.0F || proj[4] != 0.0F ||
+        proj[6] != 0.0F || proj[7] != 0.0F || proj[8] != 0.0F || proj[9] != 0.0F ||
+        proj[12] != 0.0F || proj[13] != 0.0F) {
+        return false;
+    }
+    if (!(proj[0] > 0.0F) || !(proj[5] > 0.0F) || !(proj[10] > 0.0F) || !(proj[14] > 0.0F)) {
+        return false;
+    }
+    const bool is_ortho = proj[11] == 0.0F && proj[15] == 1.0F;
+    const bool is_persp = proj[11] == -1.0F && proj[15] == 0.0F;
+    return is_ortho || is_persp;
+}
+
+bool compute_shadow_bias_clip_pad(const detail::ShadowPass& pass, const Mat4& model,
+                                  const detail::ClusterShadowScale& scale, double max_extent,
+                                  double& out_pad) noexcept {
+    out_pad = 0.0;
+    const float bias = pass.uniforms.options[0];
+    if (!std::isfinite(bias) || bias < 0.0F) {
+        return false;
+    }
+    if (bias == 0.0F) {
+        return true;
+    }
+    if (scale.singular || !(scale.max_scale > 0.0F) || !std::isfinite(scale.max_scale) ||
+        !(max_extent >= 0.0) || !std::isfinite(max_extent)) {
+        return false;
+    }
+    const Mat4& proj = pass.uniforms.projection;
+    if (!is_centered_shadow_projection(proj)) {
+        return false;
+    }
+    const Mat4 vm = multiply(pass.uniforms.view, model);
+    for (const float value : vm) {
+        if (!std::isfinite(value)) {
+            return false;
+        }
+    }
+    const Mat4 clip = multiply(proj, vm);
+    for (const float value : clip) {
+        if (!std::isfinite(value)) {
+            return false;
+        }
+    }
+    constexpr auto kF32Eps = static_cast<double>(std::numeric_limits<float>::epsilon());
+    constexpr auto kF32Min = static_cast<double>(std::numeric_limits<float>::min());
+    std::array<double, 3> w_max{};
+    for (std::size_t row = 0; row < 3; ++row) {
+        const double linear = (std::abs(static_cast<double>(model.at(row))) +
+                               std::abs(static_cast<double>(model.at(4 + row))) +
+                               std::abs(static_cast<double>(model.at(8 + row)))) *
+                              max_extent;
+        const double trans = std::abs(static_cast<double>(model.at(12 + row)));
+        const double sum = linear + trans;
+        const double bound = (sum * 1.001) + (8.0 * kF32Eps * sum) + (4.0 * kF32Min);
+        if (!std::isfinite(bound)) {
+            return false;
+        }
+        w_max.at(row) = bound;
+    }
+    std::array<double, 3> v_max{};
+    for (std::size_t row = 0; row < 3; ++row) {
+        const double linear =
+            (std::abs(static_cast<double>(pass.uniforms.view.at(row))) * w_max[0]) +
+            (std::abs(static_cast<double>(pass.uniforms.view.at(4 + row))) * w_max[1]) +
+            (std::abs(static_cast<double>(pass.uniforms.view.at(8 + row))) * w_max[2]);
+        const double trans = std::abs(static_cast<double>(pass.uniforms.view.at(12 + row)));
+        const double sum = linear + trans;
+        const double bound = (sum * 1.001) + (8.0 * kF32Eps * sum) + (4.0 * kF32Min);
+        if (!std::isfinite(bound)) {
+            return false;
+        }
+        v_max.at(row) = bound;
+    }
+    const double dv0 = (4.0 * kF32Eps * v_max[0]) + (2.0 * kF32Min);
+    const double dv1 = (4.0 * kF32Eps * v_max[1]) + (2.0 * kF32Min);
+    const double dv2 = (4.0 * kF32Eps * v_max[2]) + (2.0 * kF32Min);
+    const auto p0 = static_cast<double>(proj[0]);
+    const auto p5 = static_cast<double>(proj[5]);
+    const auto p10 = static_cast<double>(proj[10]);
+    const auto p14 = static_cast<double>(proj[14]);
+    const bool is_persp = proj[11] == -1.0F;
+    const std::array<double, 4> row_err{
+        (p0 * dv0) + (4.0 * kF32Eps * p0 * v_max[0]) + (2.0 * kF32Min),
+        (p5 * dv1) + (4.0 * kF32Eps * p5 * v_max[1]) + (2.0 * kF32Min),
+        (p10 * dv2) + (4.0 * kF32Eps * ((p10 * v_max[2]) + p14)) + (2.0 * kF32Min),
+        is_persp ? (dv2 + (4.0 * kF32Eps * v_max[2]) + (2.0 * kF32Min)) : 0.0,
+    };
+    const auto row_of = [&](std::size_t row) {
+        return std::array<double, 4>{
+            static_cast<double>(clip.at(row)), static_cast<double>(clip.at(4 + row)),
+            static_cast<double>(clip.at(8 + row)), static_cast<double>(clip.at(12 + row))};
+    };
+    struct Spec {
+        std::size_t a;
+        std::size_t b;
+        double sign;
+    };
+    constexpr std::array<Spec, 5> kSpecs{{
+        {.a = 3U, .b = 0U, .sign = -1.0},
+        {.a = 3U, .b = 0U, .sign = 1.0},
+        {.a = 3U, .b = 1U, .sign = -1.0},
+        {.a = 3U, .b = 1U, .sign = 1.0},
+        {.a = 2U, .b = 0U, .sign = 0.0},
+    }};
+    constexpr std::array<double, 4> kZero{};
+    double worst_pad = 0.0;
+    for (const Spec& spec : kSpecs) {
+        const std::array<double, 4> a = row_of(spec.a);
+        const std::array<double, 4> b = spec.sign != 0.0 ? row_of(spec.b) : kZero;
+        const std::array<double, 4> pl{a[0] + (spec.sign * b[0]), a[1] + (spec.sign * b[1]),
+                                       a[2] + (spec.sign * b[2]), a[3] + (spec.sign * b[3])};
+        const double len = std::sqrt((pl[0] * pl[0]) + (pl[1] * pl[1]) + (pl[2] * pl[2]));
+        const double dir_abs = (std::abs(a[0]) + std::abs(b[0])) +
+                               (std::abs(a[1]) + std::abs(b[1])) +
+                               (std::abs(a[2]) + std::abs(b[2]));
+        if (!(len > 0.0) || !std::isfinite(len) || !std::isfinite(dir_abs) || dir_abs > 1e6 * len) {
+            continue;
+        }
+        const double err = row_err.at(spec.a) + (spec.sign != 0.0 ? row_err.at(spec.b) : 0.0);
+        const double pad = (err / len) * static_cast<double>(scale.max_scale) * 2.0;
+        if (!std::isfinite(pad)) {
+            return false;
+        }
+        worst_pad = std::max(worst_pad, pad);
+    }
+    out_pad = worst_pad;
+    return true;
+}
+
+bool shadow_bounds_rejected(const ShadowDoubleBounds& bounds, double max_extent,
+                            std::span<const std::array<float, 4>> planes) noexcept {
+    if (!bounds_within_extent(bounds, max_extent) || planes.empty()) {
+        return false;
+    }
+    constexpr double kF64Eps = std::numeric_limits<double>::epsilon();
+    constexpr double kF64Min = std::numeric_limits<double>::min();
+    return std::ranges::any_of(planes, [&bounds](const std::array<float, 4>& plane) {
+        if (!std::isfinite(plane[0]) || !std::isfinite(plane[1]) || !std::isfinite(plane[2]) ||
+            !std::isfinite(plane[3])) {
+            return false;
+        }
+        const double px = plane[0] >= 0.0F ? bounds.high[0] : bounds.low[0];
+        const double py = plane[1] >= 0.0F ? bounds.high[1] : bounds.low[1];
+        const double pz = plane[2] >= 0.0F ? bounds.high[2] : bounds.low[2];
+        const double t0 = static_cast<double>(plane[0]) * px;
+        const double t1 = static_cast<double>(plane[1]) * py;
+        const double t2 = static_cast<double>(plane[2]) * pz;
+        const auto t3 = static_cast<double>(plane[3]);
+        const double sum = ((t0 + t1) + t2) + t3;
+        const double mag = std::abs(t0) + std::abs(t1) + std::abs(t2) + std::abs(t3);
+        if (!std::isfinite(sum) || !std::isfinite(mag)) {
+            return false;
+        }
+        return sum + (16.0 * kF64Eps * mag) + (4.0 * kF64Min) < 0.0;
+    });
+}
+
+struct SoftwareShadowCache {
+    std::unique_ptr<std::uint32_t[]> words;
+    std::optional<detail::ClusterShadowCutKey> key;
+    std::uint32_t count = 0;
+    bool attempted = false;
+    std::optional<detail::ClusterShadowScale> scale;
+};
+
+struct SoftwareShadowRange {
+    const detail::ClusterShadowSelector& selector;
+    const SoftwareShadowCache& cache;
+    ClusterFixedParams clip{};
+    bool clip_enabled = false;
 };
 
 struct SoftwareClusterJob {
@@ -150,6 +448,7 @@ struct SoftwareClusterJob {
     std::vector<std::uint32_t> out_indices;
     std::uint32_t vis2_base = 0;
     std::uint64_t clusters_pending = 0;
+    SoftwareShadowCache shadow_cache{};
 };
 
 struct DepthTie {
@@ -207,6 +506,21 @@ struct HzbHistory {
 struct ClipVertex {
     Float4 clip{};
     std::array<float, 31> varying{};
+};
+
+constexpr std::size_t kShadowCornerCacheSize = 128U;
+static_assert((kShadowCornerCacheSize & (kShadowCornerCacheSize - 1U)) == 0U);
+constexpr std::size_t kShadowCornerCacheMask = kShadowCornerCacheSize - 1U;
+
+struct ShadowCornerEntry {
+    ClipVertex corner{};
+    std::uint32_t vertex = 0U;
+    std::uint32_t stamp = 0U;
+};
+
+struct ShadowPassScratch {
+    std::array<ShadowCornerEntry, kShadowCornerCacheSize> corner_cache{};
+    std::uint32_t cache_stamp = 0U;
 };
 constexpr std::size_t kMotionVaryings = 20;
 constexpr std::size_t kObjectVaryings = 28;
@@ -1178,19 +1492,26 @@ public:
         const std::array<float, 3> zero{};
         const bool has_base_bounds =
             !desc.vertices.empty() || desc.low != zero || desc.high != zero;
+        std::vector<std::uint32_t> packed_groups = detail::pack_cluster_groups(desc.groups);
+        std::vector<std::uint32_t> packed_clusters = detail::pack_cluster_descs(desc.clusters);
+        bool has_hierarchy_bounds = false;
+        const ShadowDoubleBounds hierarchy_bounds = compute_cluster_hierarchy_bounds(
+            bounds, has_base_bounds, packed_groups, packed_clusters, has_hierarchy_bounds);
         const auto id = static_cast<ClusterMeshId>(next_cluster_mesh_++);
         cluster_meshes_[id] = SoftwareClusterMesh{
             .vertices =
                 std::make_shared<std::vector<Vertex3D>>(desc.vertices.begin(), desc.vertices.end()),
             .indices = {desc.indices.begin(), desc.indices.end()},
-            .groups = detail::pack_cluster_groups(desc.groups),
-            .clusters = detail::pack_cluster_descs(desc.clusters),
+            .groups = std::move(packed_groups),
+            .clusters = std::move(packed_clusters),
             .feedback = std::vector<std::uint32_t>(desc.groups.size(), 0U),
             .group_count = static_cast<std::uint32_t>(desc.groups.size()),
             .cluster_count = static_cast<std::uint32_t>(desc.clusters.size()),
             .bounds = bounds,
             .base_bounds = bounds,
+            .hierarchy_bounds = hierarchy_bounds,
             .has_base_bounds = has_base_bounds,
+            .has_hierarchy_bounds = has_hierarchy_bounds,
             .max_extent = detail::cluster_mesh_max_extent(desc),
         };
         return id;
@@ -1218,6 +1539,7 @@ public:
         data.vertices = std::move(next_vertices);
         data.indices = std::move(next_indices);
         data.feedback.assign(data.group_count, 0U);
+        ++data.residency_revision;
         if (update.vertices.empty()) {
             data.bounds = data.base_bounds;
         } else {
@@ -1230,6 +1552,11 @@ public:
             }
             data.bounds = bounds;
         }
+        bool has_hierarchy_bounds = false;
+        data.hierarchy_bounds = compute_cluster_hierarchy_bounds(
+            data.bounds, data.has_base_bounds || !update.vertices.empty(), data.groups,
+            data.clusters, has_hierarchy_bounds);
+        data.has_hierarchy_bounds = has_hierarchy_bounds;
         return {};
     }
 
@@ -4154,12 +4481,24 @@ private:
                                          .levels = exec.hzb_staged.levels,
                                          .offsets = exec.hzb_staged.offsets}
                 : detail::HzbPyramidView{};
+        const bool need_ray_scene = exec.has_rays || exec.sdfgi;
         std::vector<std::pair<std::uint64_t, detail::MeshDraw>> expanded_draws;
         expanded_draws.reserve(cluster_jobs_.size());
         std::unordered_map<ClusterMeshId, bool> feedback_reset;
         for (SoftwareClusterJob& job : cluster_jobs_) {
             const SoftwareClusterMesh* found = find_cluster_mesh(job.mesh);
             if (found == nullptr) {
+                continue;
+            }
+            if (!need_ray_scene && job.shadows == ShadowCasting::ShadowsOnly) {
+                if (!exec.capture) {
+                    if (const auto live_it = cluster_meshes_.find(job.mesh);
+                        live_it != cluster_meshes_.end()) {
+                        if (feedback_reset.try_emplace(job.mesh, true).second) {
+                            live_it->second.feedback.assign(live_it->second.group_count, 0U);
+                        }
+                    }
+                }
                 continue;
             }
             const SoftwareClusterMesh& data = *found;
@@ -4180,7 +4519,8 @@ private:
             }
             const double max_extent = cluster_draw_max_extent(data.max_extent, effective.camera);
             const auto capacity = static_cast<std::uint32_t>(data.indices.size());
-            const bool want_cut = job.shadows == ShadowCasting::On && effective.enable_culling;
+            const bool want_cut =
+                need_ray_scene && job.shadows == ShadowCasting::On && effective.enable_culling;
             const std::uint32_t vis_base = want_cut ? capacity : 0U;
             const std::uint32_t vis2_base = vis_base + capacity;
             detail::ClusterCullUniforms uniforms = detail::make_cluster_cull_uniforms(
@@ -4215,8 +4555,10 @@ private:
                     }
                 }
             }
-            stats_.clusters_drawn += culled.clusters_drawn;
-            stats_.clusters_culled += culled.clusters_culled;
+            if (job.shadows != ShadowCasting::ShadowsOnly) {
+                stats_.clusters_drawn += culled.clusters_drawn;
+                stats_.clusters_culled += culled.clusters_culled;
+            }
             const bool any_culled = culled.clusters_culled > 0U || culled.clusters_pending > 0U;
             const auto vis_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
             job.vis_mesh_id = vis_id;
@@ -4238,20 +4580,26 @@ private:
                         ? cluster_slice_tri_ranks(cut_counts, vis_counts, vis_offsets,
                                                   culled.vis_args[0], capacity)
                         : std::vector<std::uint32_t>{};
-                const detail::MeshDraw vis_draw = make_cluster_draw(
-                    data, culled.out_indices, vis_base, culled.vis_args[0], job,
-                    (any_culled && job.shadows == ShadowCasting::On) ? ShadowCasting::Off
-                                                                     : job.shadows,
-                    vis_id, static_cast<std::uint32_t>(vis_id), std::move(ranks));
+                const bool keep_for_rays =
+                    need_ray_scene && (!any_culled || job.shadows != ShadowCasting::On);
+                const ShadowCasting vis_shadows =
+                    job.shadows == ShadowCasting::ShadowsOnly || keep_for_rays ? job.shadows
+                                                                               : ShadowCasting::Off;
+                const detail::MeshDraw vis_draw =
+                    make_cluster_draw(data, culled.out_indices, vis_base, culled.vis_args[0], job,
+                                      vis_shadows, vis_id, static_cast<std::uint32_t>(vis_id),
+                                      std::move(ranks), job.shadows != ShadowCasting::ShadowsOnly);
                 job.vis_eligible =
                     clustered && detail::is_visibility_eligible(scene, vis_draw, true);
                 expanded_draws.emplace_back(job.ordinal, vis_draw);
             }
-            if (any_culled && job.shadows == ShadowCasting::On && culled.cut_args[0] > 0U) {
+            if (need_ray_scene && any_culled && job.shadows == ShadowCasting::On &&
+                culled.cut_args[0] > 0U) {
                 const auto cut_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
                 expanded_draws.emplace_back(
-                    job.ordinal, make_cluster_draw(data, culled.out_indices, 0U, culled.cut_args[0],
-                                                   job, ShadowCasting::ShadowsOnly, cut_id));
+                    job.ordinal,
+                    make_cluster_draw(data, culled.out_indices, 0U, culled.cut_args[0], job,
+                                      ShadowCasting::ShadowsOnly, cut_id, 0U, {}, false));
             }
             if (use_prev_hzb && culled.clusters_pending > 0U) {
                 job.vis2_mesh_id = static_cast<MeshId>(next_frame_cluster_mesh_++);
@@ -4366,9 +4714,21 @@ private:
     void run_shadow_passes(FrameExec& exec, const Scene3D& scene) {
         init_mesh_exec(exec, scene);
         const detail::ShadowPlan& plan = shadow_plan_for(exec, scene);
-        for (const detail::ShadowPass& pass : plan.passes) {
+        ShadowPassScratch shadow_scratch;
+        constexpr std::size_t kShadowCacheBytes = std::size_t{16} * 1024U * 1024U;
+        std::size_t remaining = kShadowCacheBytes;
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (detail::software_shadow_probe != nullptr) {
+            remaining = std::min(remaining, detail::software_shadow_probe->byte_limit);
+        }
+#endif
+        for (const auto& pass : plan.passes) {
             draw_shadow_pass(pass, pass.positional ? exec.positional : exec.directional,
-                             pass.positional ? plan.positional_size : plan.directional_size);
+                             pass.positional ? plan.positional_size : plan.directional_size, scene,
+                             exec.capture, remaining, shadow_scratch);
+        }
+        for (auto& job : cluster_jobs_) {
+            job.shadow_cache = {};
         }
     }
 
@@ -7820,12 +8180,11 @@ private:
         return ranks;
     }
 
-    detail::MeshDraw make_cluster_draw(const SoftwareClusterMesh& data,
-                                       std::span<const std::uint32_t> indices, std::uint32_t base,
-                                       std::uint32_t count, const SoftwareClusterJob& job,
-                                       ShadowCasting draw_shadows, MeshId sub_id,
-                                       std::uint32_t tie_mesh = 0U,
-                                       std::vector<std::uint32_t> tri_ranks = {}) {
+    detail::MeshDraw
+    make_cluster_draw(const SoftwareClusterMesh& data, std::span<const std::uint32_t> indices,
+                      std::uint32_t base, std::uint32_t count, const SoftwareClusterJob& job,
+                      ShadowCasting draw_shadows, MeshId sub_id, std::uint32_t tie_mesh = 0U,
+                      std::vector<std::uint32_t> tri_ranks = {}, bool count_stats = true) {
         SoftwareMesh sub{.vertices = {},
                          .shared_vertices = data.vertices,
                          .indices = {indices.begin() + static_cast<std::ptrdiff_t>(base),
@@ -7839,8 +8198,10 @@ private:
                          .tie_mesh = tie_mesh,
                          .tri_ranks = std::move(tri_ranks)};
         frame_cluster_meshes_[sub_id] = std::move(sub);
-        ++stats_.draws;
-        stats_.triangles += count / 3;
+        if (count_stats) {
+            ++stats_.draws;
+            stats_.triangles += count / 3;
+        }
         return {.mesh = sub_id,
                 .transform = job.transform,
                 .material = job.material,
@@ -8100,15 +8461,135 @@ private:
         }
     }
 
+    detail::MeshDraw cluster_job_shadow_draw(const SoftwareClusterJob& job) const {
+        return {.mesh = static_cast<MeshId>(job.mesh),
+                .transform = job.transform,
+                .material = job.material,
+                .layers = job.layers,
+                .shadows = job.shadows,
+                .previous = job.previous,
+                .lod = 0};
+    }
+
+    static bool prepare_shadow_clip(const detail::ShadowPass& pass, const Mat4& transform,
+                                    detail::ClusterShadowView& view, double extent) {
+        if (transform[3] != 0.0F || transform[7] != 0.0F || transform[11] != 0.0F ||
+            transform[15] != 1.0F || view.uses_fallback() || !view.clip.enabled ||
+            view.clip.plane_count == 0U || view.clip.plane_count > view.clip.planes.size()) {
+            return false;
+        }
+        double pad = 0.0;
+        if (!compute_shadow_bias_clip_pad(pass, transform, view.scale, extent, pad)) {
+            return false;
+        }
+        if (pad > 0.0) {
+            for (std::size_t i = 0; i < view.clip.plane_count; ++i) {
+                auto& plane = view.clip.planes.at(i);
+                plane[3] = round_up_f32_shadow(static_cast<double>(plane[3]) + pad);
+                if (!std::isfinite(plane[3])) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    static void reserve_shadow_cache(SoftwareShadowCache& cache, const SoftwareClusterMesh& data,
+                                     std::size_t& remaining) {
+        if (cache.attempted) {
+            return;
+        }
+        cache.attempted = true;
+        const std::uint64_t count = std::uint64_t{data.group_count} + data.cluster_count;
+        if (count == 0U || count > remaining / sizeof(std::uint32_t)) {
+            return;
+        }
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (detail::software_shadow_probe != nullptr && detail::software_shadow_probe->deny_cache) {
+            return;
+        }
+#endif
+        const auto words = static_cast<std::size_t>(count);
+        cache.words.reset(new (std::nothrow) std::uint32_t[words]);
+        if (cache.words) {
+            remaining -= words * sizeof(std::uint32_t);
+#ifdef SLASH_RENDER_TEST_HOOKS
+            if (detail::software_shadow_probe != nullptr) {
+                detail::software_shadow_probe->allocated_bytes += words * sizeof(std::uint32_t);
+            }
+#endif
+        }
+    }
+
+    void select_shadow_clusters(SoftwareClusterJob& job, const SoftwareClusterMesh& data,
+                                const detail::ClusterShadowSelector& selector, bool capture,
+                                std::size_t& remaining) {
+        auto& cache = job.shadow_cache;
+        const auto key = detail::make_cluster_shadow_cut_key(
+            static_cast<std::uint64_t>(job.mesh),
+            selector.view.uses_fallback() ? 0U : selector.view.clip.light, data.residency_revision,
+            selector.view);
+        if (cache.key == key) {
+#ifdef SLASH_RENDER_TEST_HOOKS
+            if (detail::software_shadow_probe != nullptr) {
+                ++detail::software_shadow_probe->cache_hits;
+            }
+#endif
+            return;
+        }
+        reserve_shadow_cache(cache, data, remaining);
+#ifdef SLASH_RENDER_TEST_HOOKS
+        if (detail::software_shadow_probe != nullptr) {
+            ++detail::software_shadow_probe->selections;
+            if (!cache.words) {
+                ++detail::software_shadow_probe->streamed;
+            }
+        }
+#endif
+        const auto live = cluster_meshes_.find(job.mesh);
+        std::span<std::uint32_t> feedback;
+        if (!capture && live != cluster_meshes_.end()) {
+            feedback = live->second.feedback;
+        }
+        for (std::size_t g = 0; g < data.group_count; ++g) {
+            const auto word = selector.feedback(g);
+            if (g < feedback.size()) {
+                feedback[g] = merge_cluster_feedback(feedback[g], word);
+            }
+            if (cache.words) {
+                cache.words[g] = word;
+            }
+        }
+        if (!cache.words) {
+            return;
+        }
+        const std::span<const std::uint32_t> cached{cache.words.get(), data.group_count};
+        cache.count = 0;
+        for (std::uint32_t c = 0; c < data.cluster_count; ++c) {
+            const auto desc = std::span{data.clusters}.subspan(
+                std::size_t{c} * detail::kClusterDescWords, detail::kClusterDescWords);
+            if (selector.includes(desc, cached)) {
+                cache.words[std::size_t{data.group_count} + cache.count++] = c;
+            }
+        }
+        cache.key = key;
+    }
+
     void draw_shadow_pass(const detail::ShadowPass& pass, std::vector<float>& atlas,
-                          std::uint32_t size) {
-        std::vector<ClipVertex> corners;
-        std::vector<detail::GameCorner> game_now;
-        std::vector<detail::Float3> game_before;
-        for (const detail::MeshDraw& draw : mesh_draws_) {
-            const SoftwareMesh& mesh = find_mesh(draw.mesh);
-            if (!detail::shadow_pass_draws(pass, draw, mesh.bounds)) {
-                continue;
+                          std::uint32_t size, const Scene3D& scene, bool capture,
+                          std::size_t& remaining, ShadowPassScratch& scratch) {
+        const auto rasterize_draw = [&](const detail::MeshDraw& draw,
+                                        const std::vector<Vertex3D>& mesh_vertices,
+                                        const std::span<const std::uint32_t> ordinary_triangles,
+                                        const SoftwareClusterMesh* cluster_data,
+                                        const SoftwareShadowRange* range) {
+            if (mesh_vertices.empty()) {
+                return;
+            }
+            const std::size_t index_count =
+                cluster_data == nullptr ? ordinary_triangles.size() : cluster_data->indices.size();
+            if (index_count == 0U) {
+                return;
             }
             const Material3D& material = draw.material;
             const detail::MeshInstanceUniforms instance =
@@ -8130,14 +8611,13 @@ private:
                 }
             }
             const bool game_vertex = shader.game != nullptr && shader.game->vertex.has_value();
-            if (game_vertex) {
-                game_corners(shader, mesh, false, game_now, game_before);
-            }
-            corners.clear();
-            const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
-            for (std::size_t i = 0; i < mesh_vertices.size(); ++i) {
+            const std::array<std::span<const std::byte>, 1> vertex_uniforms{
+                std::as_bytes(std::span(&shader.game_uniforms, 1))};
+            const ShaderVm::Textures vertex_textures =
+                game_vertex ? game_textures(shader) : ShaderVm::Textures{};
+            const auto fill_corner = [&](std::size_t i, ClipVertex& out) {
                 const Vertex3D& vertex = mesh_vertices[i];
-                ClipVertex& out = corners.emplace_back();
+                out = {};
                 if (shader.game == nullptr) {
                     out.clip = detail::shadow_vertex(pass.uniforms, instance, vertex);
                     out.varying[12] = (vertex.uv[0] * instance.uv1[0]) + instance.uv1[2];
@@ -8148,15 +8628,20 @@ private:
                     for (std::size_t k = 0; k < 3; ++k) {
                         out.varying.at(kObjectVaryings + k) = vertex.position.at(k);
                     }
-                    continue;
+                    return;
                 }
-                const detail::MeshCorner corner =
-                    game_vertex ? detail::mesh_vertex({}, instance, game_now[i], game_now[i].world)
-                                : detail::mesh_vertex({}, instance, vertex);
+                detail::MeshCorner corner;
+                if (game_vertex) {
+                    const detail::GameCorner evaluated =
+                        eval_game_corner_vertex(shader, vertex, vertex_uniforms, vertex_textures);
+                    corner = detail::mesh_vertex({}, instance, evaluated, evaluated.world);
+                } else {
+                    corner = detail::mesh_vertex({}, instance, vertex);
+                }
                 out.clip = detail::shadow_clip(
                     pass.uniforms, {corner.world[0], corner.world[1], corner.world[2], 1.0F});
                 put_corner_varyings(out, corner);
-            }
+            };
             const MeshRaster raster{.depth = atlas,
                                     .stride = size,
                                     .viewport = pass.rect,
@@ -8180,12 +8665,145 @@ private:
                      fragment.varying(17)},
                     fragment.alpha_hash);
             };
-            const std::span<const std::uint32_t> triangles = mesh.triangles(draw.lod);
-            for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
-                clip_and_draw(
-                    {corners[triangles[i]], corners[triangles[i + 1]], corners[triangles[i + 2]]},
-                    raster, keep);
+            if (++scratch.cache_stamp == 0U) {
+                std::fill(scratch.corner_cache.begin(), scratch.corner_cache.end(),
+                          ShadowCornerEntry{});
+                scratch.cache_stamp = 1U;
             }
+            const auto corner_at = [&](std::uint32_t idx) -> ClipVertex {
+                const std::size_t slot = static_cast<std::size_t>(idx) & kShadowCornerCacheMask;
+                ShadowCornerEntry& entry = scratch.corner_cache[slot];
+                if (entry.stamp != scratch.cache_stamp || entry.vertex != idx) {
+                    fill_corner(idx, entry.corner);
+                    entry.vertex = idx;
+                    entry.stamp = scratch.cache_stamp;
+                }
+                return entry.corner;
+            };
+            if (cluster_data == nullptr) {
+                for (std::size_t i = 0; i + 2 < ordinary_triangles.size(); i += 3) {
+                    clip_and_draw({corner_at(ordinary_triangles[i]),
+                                   corner_at(ordinary_triangles[i + 1]),
+                                   corner_at(ordinary_triangles[i + 2])},
+                                  raster, keep);
+                }
+                return;
+            }
+            const auto& data = *cluster_data;
+            const auto& cache = range->cache;
+            const std::uint32_t count_to_check = cache.words ? cache.count : data.cluster_count;
+            for (std::uint32_t i = 0; i < count_to_check; ++i) {
+                const std::uint32_t c =
+                    cache.words ? cache.words[std::size_t{data.group_count} + i] : i;
+                const std::size_t at = static_cast<std::size_t>(c) * detail::kClusterDescWords;
+                if (!cache.words && !range->selector.includes(std::span{data.clusters}.subspan(
+                                        at, detail::kClusterDescWords))) {
+                    continue;
+                }
+                if (range->clip_enabled) {
+                    const std::array<float, 3> center{
+                        slash::bit_cast<float>(data.clusters[at + 2U]),
+                        slash::bit_cast<float>(data.clusters[at + 3U]),
+                        slash::bit_cast<float>(data.clusters[at + 4U])};
+                    const auto radius = slash::bit_cast<float>(data.clusters[at + 5U]);
+                    const std::array<float, 3> apex{slash::bit_cast<float>(data.clusters[at + 6U]),
+                                                    slash::bit_cast<float>(data.clusters[at + 7U]),
+                                                    slash::bit_cast<float>(data.clusters[at + 8U])};
+                    const std::array<float, 3> axis{
+                        slash::bit_cast<float>(data.clusters[at + 9U]),
+                        slash::bit_cast<float>(data.clusters[at + 10U]),
+                        slash::bit_cast<float>(data.clusters[at + 11U])};
+                    const auto cutoff = slash::bit_cast<float>(data.clusters[at + 12U]);
+                    if (cluster_sphere_cone_culled(center, radius, apex, axis, cutoff,
+                                                   range->selector.view.light_origin_local,
+                                                   range->clip, false)) {
+                        continue;
+                    }
+                }
+                const std::uint32_t cluster_first = cluster_data->clusters[at + 0U];
+                const std::uint32_t count = cluster_data->clusters[at + 1U];
+                for (std::uint32_t k = 0; k + 2U < count; k += 3U) {
+                    clip_and_draw(
+                        {corner_at(cluster_data->indices[std::size_t{cluster_first} + k]),
+                         corner_at(cluster_data->indices[std::size_t{cluster_first} + k + 1U]),
+                         corner_at(cluster_data->indices[std::size_t{cluster_first} + k + 2U])},
+                        raster, keep);
+                }
+            }
+        };
+        std::size_t draw_i = 0;
+        std::size_t shadow_i = 0;
+        while (draw_i < mesh_draws_.size() || shadow_i < cluster_jobs_.size()) {
+            const bool take_ordinary =
+                shadow_i >= cluster_jobs_.size() ||
+                (draw_i < mesh_draws_.size() &&
+                 mesh_draw_ordinals_[draw_i] <= cluster_jobs_[shadow_i].ordinal);
+            if (take_ordinary) {
+                const detail::MeshDraw& draw = mesh_draws_[draw_i++];
+                if (frame_cluster_meshes_.contains(draw.mesh)) {
+                    continue;
+                }
+                const SoftwareMesh& mesh = find_mesh(draw.mesh);
+                if (!detail::shadow_pass_draws(pass, draw, mesh.bounds)) {
+                    continue;
+                }
+                rasterize_draw(draw, mesh.vertex_list(), mesh.triangles(draw.lod), nullptr,
+                               nullptr);
+                continue;
+            }
+            auto& job = cluster_jobs_[shadow_i++];
+            const SoftwareClusterMesh* found = find_cluster_mesh(job.mesh);
+            if (found == nullptr || !found->vertices) {
+                continue;
+            }
+            const SoftwareClusterMesh& data = *found;
+            const detail::MeshDraw caster_draw = cluster_job_shadow_draw(job);
+            if (!detail::shadow_pass_eligible(pass, caster_draw)) {
+                continue;
+            }
+            auto& cache = job.shadow_cache;
+            const auto* game =
+                job.material.shader != ShaderId::None ? find_shader(job.material.shader) : nullptr;
+            const bool displaced = job.material.shader != ShaderId::None &&
+                                   (game == nullptr || game->vertex.has_value());
+            detail::ClusterShadowView view;
+            const auto extent = data.clip_extent();
+            if (displaced) {
+                view.fallback = detail::ClusterShadowFallback::VertexDisplacement;
+            } else {
+                if (!cache.scale) {
+                    cache.scale = detail::analyze_cluster_shadow_scale(job.transform);
+#ifdef SLASH_RENDER_TEST_HOOKS
+                    if (detail::software_shadow_probe != nullptr) {
+                        ++detail::software_shadow_probe->scale_analyses;
+                    }
+#endif
+                }
+                const auto* origin = pass.positional && pass.light < scene.lights.size()
+                                         ? &scene.lights[pass.light].position
+                                         : nullptr;
+                view = detail::derive_cluster_shadow_view(pass, caster_draw, job.view.threshold,
+                                                          origin, 0, extent, &*cache.scale);
+            }
+            const bool clip = prepare_shadow_clip(pass, job.transform, view, extent);
+            const auto planes =
+                std::span{view.clip.planes}.first(clip ? view.clip.plane_count : 0U);
+            if (clip && data.has_hierarchy_bounds &&
+                shadow_bounds_rejected(data.hierarchy_bounds, extent, planes)) {
+                continue;
+            }
+            const detail::ClusterShadowSelector selector(data.groups, view, data.max_extent);
+            select_shadow_clusters(job, data, selector, capture, remaining);
+            if (cache.words && cache.count == 0) {
+                continue;
+            }
+            SoftwareShadowRange range{.selector = selector, .cache = cache, .clip_enabled = clip};
+            if (clip) {
+                range.clip = make_cluster_fixed_params(
+                    view.light_origin_local, 0.0F, 1.0F, 0.0F, 0.0F, view.scale.max_scale,
+                    cluster_draw_max_extent(extent, view.light_origin_local), planes);
+            }
+            rasterize_draw(caster_draw, *data.vertices, {}, &data, &range);
         }
     }
 
@@ -8493,6 +9111,59 @@ private:
     static void game_corners(const MeshShader& shader, const SoftwareMesh& mesh, bool moved,
                              std::vector<detail::GameCorner>& now,
                              std::vector<detail::Float3>& before) {
+        game_corners_vertices(shader, mesh.vertex_list(), &mesh.previous, moved, now, before);
+    }
+
+    static void set_game_corner_input(std::array<Float4, ShaderVm::kLocations>& in,
+                                      const Vertex3D& vertex, const std::array<float, 3>& p,
+                                      bool previous) {
+        in.at(cpu_spatial::kCornerPosition) = {p[0], p[1], p[2], previous ? 1.0F : 0.0F};
+        in.at(cpu_spatial::kCornerNormal) = {vertex.normal[0], vertex.normal[1], vertex.normal[2],
+                                             0.0F};
+        in.at(cpu_spatial::kCornerTangent) = vertex.tangent;
+        in.at(cpu_spatial::kCornerUv) = {vertex.uv[0], vertex.uv[1], vertex.uv2[0], vertex.uv2[1]};
+        for (std::size_t k = 0; k < 4; ++k) {
+            in.at(cpu_spatial::kCornerColor).at(k) = static_cast<float>(vertex.rgba.at(k)) / 255.0F;
+        }
+    }
+
+    static detail::GameCorner
+    read_game_corner_output(const std::array<Float4, ShaderVm::kLocations>& out) {
+        const auto take3 = [&](std::uint32_t location) {
+            const Float4& value = out.at(location);
+            return detail::Float3{value[0], value[1], value[2]};
+        };
+        const Float4& uv = out.at(cpu_spatial::kCornerOutUv);
+        return {.world = take3(cpu_spatial::kCornerOutWorld),
+                .normal = take3(cpu_spatial::kCornerOutNormal),
+                .tangent = take3(cpu_spatial::kCornerOutTangent),
+                .binormal = take3(cpu_spatial::kCornerOutBinormal),
+                .uv = {uv[0], uv[1]},
+                .uv2 = {uv[2], uv[3]},
+                .color = out.at(cpu_spatial::kCornerOutColor)};
+    }
+
+    static detail::GameCorner
+    eval_game_corner_vertex(const MeshShader& shader, const Vertex3D& vertex,
+                            std::span<const std::span<const std::byte>> uniforms,
+                            const ShaderVm::Textures& textures) {
+        std::optional<ShaderVm>& program = shader.game->vertex;
+        SLASH_ASSERT(program.has_value(), "the shader has a vertex()");
+        if (!program.has_value()) {
+            return {};
+        }
+        ShaderVm::Lanes lanes;
+        lanes.count = 1U;
+        set_game_corner_input(lanes.inputs[0], vertex, vertex.position, false);
+        program->run(lanes, uniforms, textures);
+        return read_game_corner_output(lanes.outputs[0]);
+    }
+
+    static void game_corners_vertices(const MeshShader& shader,
+                                      const std::vector<Vertex3D>& mesh_vertices,
+                                      const std::vector<Vertex3D>* previous_vertices, bool moved,
+                                      std::vector<detail::GameCorner>& now,
+                                      std::vector<detail::Float3>& before) {
         std::optional<ShaderVm>& program = shader.game->vertex;
         SLASH_ASSERT(program.has_value(), "the shader has a vertex()");
         if (!program.has_value()) {
@@ -8502,7 +9173,6 @@ private:
         const std::array<std::span<const std::byte>, 1> uniforms{
             std::as_bytes(std::span(&shader.game_uniforms, 1))};
         const ShaderVm::Textures textures = game_textures(shader);
-        const std::vector<Vertex3D>& mesh_vertices = mesh.vertex_list();
         const std::size_t count = mesh_vertices.size();
         now.assign(count, {});
         before.assign(count, {});
@@ -8513,39 +9183,20 @@ private:
                 for (std::size_t lane = 0; lane < lanes.count; ++lane) {
                     const Vertex3D& vertex = mesh_vertices[first + lane];
                     const std::array<float, 3>& p =
-                        previous && moved ? mesh.previous[first + lane].position : vertex.position;
-                    auto& in = lanes.inputs.at(lane);
-                    in.at(cpu_spatial::kCornerPosition) = {p[0], p[1], p[2],
-                                                           previous ? 1.0F : 0.0F};
-                    in.at(cpu_spatial::kCornerNormal) = {vertex.normal[0], vertex.normal[1],
-                                                         vertex.normal[2], 0.0F};
-                    in.at(cpu_spatial::kCornerTangent) = vertex.tangent;
-                    in.at(cpu_spatial::kCornerUv) = {vertex.uv[0], vertex.uv[1], vertex.uv2[0],
-                                                     vertex.uv2[1]};
-                    for (std::size_t k = 0; k < 4; ++k) {
-                        in.at(cpu_spatial::kCornerColor).at(k) =
-                            static_cast<float>(vertex.rgba.at(k)) / 255.0F;
-                    }
+                        previous && moved && previous_vertices != nullptr
+                            ? (*previous_vertices)[first + lane].position
+                            : vertex.position;
+                    set_game_corner_input(lanes.inputs.at(lane), vertex, p, previous);
                 }
                 vm.run(lanes, uniforms, textures);
                 for (std::size_t lane = 0; lane < lanes.count; ++lane) {
                     const auto& out = lanes.outputs.at(lane);
-                    const auto take3 = [&](std::uint32_t location) {
-                        const Float4& value = out.at(location);
-                        return detail::Float3{value[0], value[1], value[2]};
-                    };
                     if (previous) {
-                        before[first + lane] = take3(cpu_spatial::kCornerOutWorld);
+                        const Float4& world = out.at(cpu_spatial::kCornerOutWorld);
+                        before[first + lane] = {world[0], world[1], world[2]};
                         continue;
                     }
-                    const Float4& uv = out.at(cpu_spatial::kCornerOutUv);
-                    now[first + lane] = {.world = take3(cpu_spatial::kCornerOutWorld),
-                                         .normal = take3(cpu_spatial::kCornerOutNormal),
-                                         .tangent = take3(cpu_spatial::kCornerOutTangent),
-                                         .binormal = take3(cpu_spatial::kCornerOutBinormal),
-                                         .uv = {uv[0], uv[1]},
-                                         .uv2 = {uv[2], uv[3]},
-                                         .color = out.at(cpu_spatial::kCornerOutColor)};
+                    now[first + lane] = read_game_corner_output(out);
                 }
             }
         }

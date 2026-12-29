@@ -360,6 +360,23 @@ device the counter covers jobs with at least one small triangle that produced sa
 Use the [two-moon example](../../examples/virtualized-geometry/) to try a close and a distant
 surface in one scene.
 
+## Light-specific shadow cuts
+
+Clustered shadow casters choose their own light-space cut per shadow view instead of reusing the
+camera's cut (`cluster_shadow.hpp`/`.cpp`, `cluster_cull.hlsl`). Directional lights (cascades and
+virtual shadow maps) evaluate projected error in shadow texels from texel density and conservative
+object scale, independent of camera distance, and share a single cut across all virtual pages of a
+light and clipmap level. Spot and point lights transform the light origin into mesh space and
+evaluate perspective error against the shadow tile resolution, sharing a cut across point-light
+faces with matching inputs while keeping per-pass clipping independent. Off-camera and
+`ShadowsOnly` casters never depend on camera frustum, cone, or HZB rejection, keep camera draw
+counters independent, and merge light-only `Used`/`Wanted` page feedback with camera feedback.
+GPU backends (`GpuDevice` and `WebGpuDevice`) run a dedicated `cluster_shadow_cull` pass in the
+unified `FrameGraph` ahead of `shadows` and fall back cleanly to the resident camera cut if
+optional shadow scratch allocation fails. Streaming clustered meshes carry their full hierarchy to
+GPU devices for `ShadowsOnly`, `DoubleSided`, and spatial-shader casters; CPU capture and
+OpenGL/Compatibility retain their existing paths.
+
 ## Not done yet
 
 This is a spike to measure the idea. Selection, frustum culling, backface cone culling, and
@@ -383,8 +400,6 @@ things the simple way:
   pages.
 - **Hierarchies are built when a model first draws virtualized.** They are not stored on disk or
   in exports.
-- **Shadows share the camera's cut.** Per-light cluster cuts and virtual shadow maps are not built
-  yet.
 
 These are the questions the spike is meant to answer before any of that: how many triangles a
 cut saves at each distance, how quickly cuts change as the camera moves, and what building a
