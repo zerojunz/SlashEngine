@@ -7384,12 +7384,13 @@ private:
                                                        ? cluster_shadow_assignments_[p][i]
                                                        : kNoClusterJob;
                     const bool use_shadow_cut = shadow_job != kNoClusterJob;
-                    wgpuRenderPassEncoderSetIndexBuffer(
-                        render,
-                        clustered_draw ? (use_shadow_cut ? cluster_shadow_indices_.buffer
-                                                         : cluster_indices_.buffer)
-                                       : batch.indices,
-                        WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+                    WGPUBuffer index_buffer = batch.indices;
+                    if (clustered_draw) {
+                        index_buffer = use_shadow_cut ? cluster_shadow_indices_.buffer
+                                                      : cluster_indices_.buffer;
+                    }
+                    wgpuRenderPassEncoderSetIndexBuffer(render, index_buffer,
+                                                        WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
                     if (clustered_draw) {
                         wgpuRenderPassEncoderDrawIndexedIndirect(
                             render,
@@ -11815,13 +11816,14 @@ private:
                 if (job.game_vertex) {
                     view.fallback = detail::ClusterShadowFallback::VertexDisplacement;
                 } else {
-                    if (!scales[batch.cluster_job]) {
-                        scales[batch.cluster_job] =
-                            detail::analyze_cluster_shadow_scale(job.transform);
+                    auto& cached_scale = scales[batch.cluster_job];
+                    if (!cached_scale.has_value()) {
+                        cached_scale.emplace(detail::analyze_cluster_shadow_scale(job.transform));
                     }
-                    view = detail::derive_cluster_shadow_view(pass, draw, job.threshold, origin, p,
-                                                              job.max_extent,
-                                                              &*scales[batch.cluster_job]);
+                    if (cached_scale.has_value()) {
+                        view = detail::derive_cluster_shadow_view(
+                            pass, draw, job.threshold, origin, p, job.max_extent, &*cached_scale);
+                    }
                 }
                 const detail::ClusterShadowCutKey key = detail::make_cluster_shadow_cut_key(
                     static_cast<std::uint64_t>(job.mesh), pass.light, job.page_revision, view,
