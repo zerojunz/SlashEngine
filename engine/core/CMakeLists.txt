@@ -6,6 +6,7 @@ add_library(slash_core
     src/jobs.cpp
     src/json.cpp
     src/json_schema.cpp
+    src/linear.cpp
     src/log.cpp
     src/math.cpp
     src/sha256.cpp
@@ -47,6 +48,6 @@ endif()
 target_compile_options(slash_core PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/Zc:preprocessor>)
 set_source_files_properties(src/version.cpp PROPERTIES
     COMPILE_DEFINITIONS "SLASH_VERSION=\"${PROJECT_VERSION}\"")
-set_source_files_properties(src/math.cpp src/easing.cpp src/expression.cpp PROPERTIES
+set_source_files_properties(src/math.cpp src/easing.cpp src/expression.cpp src/linear.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
 slash_engine_target(slash_core)
