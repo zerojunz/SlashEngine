@@ -91,6 +91,7 @@ add_library(slash_scene3d
     src/spline_mesh.cpp
     src/stand_in_face.cpp
     src/surface_tool.cpp
+    src/surface_tree.cpp
     src/terrain.cpp
     src/vehicle.cpp
     src/cluster_streaming.cpp
