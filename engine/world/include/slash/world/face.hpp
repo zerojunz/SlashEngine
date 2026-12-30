@@ -28,6 +28,7 @@ struct FaceControl {
 [[nodiscard]] std::optional<std::size_t> face_control_index(std::string_view name);
 
 [[nodiscard]] const std::vector<std::string_view>& face_landmark_names();
+[[nodiscard]] const std::vector<std::string_view>& standard_landmark_names();
 
 struct FaceCarve {
     std::string kind = "dent";

@@ -61,7 +61,7 @@ bool face_data_stand_in_env() {
     return env != nullptr && std::string_view(env) == "stand_in";
 }
 
-Reply data_list(command::Session& /*session*/, const json::Value& /*params*/) {
+Reply data_list(command::Session& session, const json::Value& /*params*/) {
     const std::filesystem::path dir = data_dir();
     json::Array list;
     for (const DataPackage& pkg : data_packages()) {
@@ -76,7 +76,7 @@ Reply data_list(command::Session& /*session*/, const json::Value& /*params*/) {
     json::Value result;
     result["packages"] = std::move(list);
     result["dir"] = dir.string();
-    result["stand_in"] = face_data_stand_in_env();
+    result["stand_in"] = session.options().face_data == "stand_in" || face_data_stand_in_env();
     return Reply::success(std::move(result));
 }
 

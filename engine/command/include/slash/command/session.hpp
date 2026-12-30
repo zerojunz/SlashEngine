@@ -57,6 +57,7 @@ struct SessionOptions {
         files{}; // NOLINT(readability-redundant-member-init)
     work::Journal* journal = nullptr;
     history::Recorder* history = nullptr;
+    std::string face_data{}; // NOLINT(readability-redundant-member-init)
 };
 
 class Session {

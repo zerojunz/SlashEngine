@@ -1809,6 +1809,28 @@ const std::vector<std::string_view>& face_landmark_names() {
     return kLandmarks;
 }
 
+const std::vector<std::string_view>& standard_landmark_names() {
+    static const std::vector<std::string_view> kStandardLandmarks = {
+        "jaw_00",        "jaw_01",      "jaw_02",        "jaw_03",        "jaw_04",
+        "jaw_05",        "jaw_06",      "jaw_07",        "jaw_08",        "jaw_09",
+        "jaw_10",        "jaw_11",      "jaw_12",        "jaw_13",        "jaw_14",
+        "jaw_15",        "jaw_16",      "brow_l_0",      "brow_l_1",      "brow_l_2",
+        "brow_l_3",      "brow_l_4",    "brow_r_0",      "brow_r_1",      "brow_r_2",
+        "brow_r_3",      "brow_r_4",    "nose_bridge_0", "nose_bridge_1", "nose_bridge_2",
+        "nose_bridge_3", "nose_base_0", "nose_base_1",   "nose_base_2",   "nose_base_3",
+        "nose_base_4",   "eye_l_0",     "eye_l_1",       "eye_l_2",       "eye_l_3",
+        "eye_l_4",       "eye_l_5",     "eye_r_0",       "eye_r_1",       "eye_r_2",
+        "eye_r_3",       "eye_r_4",     "eye_r_5",       "lip_outer_0",   "lip_outer_1",
+        "lip_outer_2",   "lip_outer_3", "lip_outer_4",   "lip_outer_5",   "lip_outer_6",
+        "lip_outer_7",   "lip_outer_8", "lip_outer_9",   "lip_outer_10",  "lip_outer_11",
+        "lip_inner_0",   "lip_inner_1", "lip_inner_2",   "lip_inner_3",   "lip_inner_4",
+        "lip_inner_5",   "lip_inner_6", "lip_inner_7",   "tragus_l",      "tragus_r",
+        "helix_top_l",   "helix_top_r", "lobe_l",        "lobe_r",        "vertex",
+        "inion",
+    };
+    return kStandardLandmarks;
+}
+
 float CharacterFace::control(std::size_t index) const {
     return index < controls.size() ? controls[index] : 0.0F;
 }
