@@ -1,11 +1,9 @@
 #include "slash/scene3d/face_base.hpp"
 
 #include "slash/core/log.hpp"
-#include "slash/platform/process.hpp"
 
 #include <atomic>
 #include <mutex>
-#include <string_view>
 #include <utility>
 
 namespace slash::scene3d {
@@ -24,10 +22,6 @@ FaceBaseSource& source_slot() {
 std::atomic<bool>& warned_missing() {
     static std::atomic<bool> warned{false};
     return warned;
-}
-
-bool env_forces_stand_in() {
-    return platform::environment_variable("SLASH_FACE_DATA") == "stand_in";
 }
 
 }
@@ -50,7 +44,7 @@ void set_face_base_source(FaceBaseSource source) {
 }
 
 Result<std::shared_ptr<const FaceBase>> face_base(bool force_stand_in) {
-    if (force_stand_in || env_forces_stand_in()) {
+    if (force_stand_in) {
         return stand_in_base();
     }
     FaceBaseSource source;
