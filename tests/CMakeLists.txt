@@ -635,7 +635,7 @@ add_test(NAME licenses_fixture
         -DSOURCE_branch=${license_fixture}/sources/good
         -P ${PROJECT_SOURCE_DIR}/cmake/check_licenses.cmake)
 set_tests_properties(licenses_fixture PROPERTIES PASS_REGULAR_EXPRESSION
-    "branch is pinned to the branch .main.*license of changed v2[.]0 is not the reviewed text.*copyleft is under .GPL-3[.]0-only OR LGPL-2[.]1-only., which is not allowed.*no row linking https://example[.]com/copyleft.*copyleft v1[.]0 has no COPYING.*extra is fetched but not in.*cmake/gone[.]cmake is listed as vendored but does not exist.*engine/copied[.]c carries a copyleft notice.*tools/CMakeLists[.]txt fetches code without")
+    "branch is pinned to the branch .main.*license of changed v2[.]0 is not the reviewed text.*copyleft is under .GPL-3[.]0-only OR LGPL-2[.]1-only., which is not allowed.*no row linking https://example[.]com/copyleft.*copyleft v1[.]0 has no COPYING.*extra is fetched but not in.*cmake/gone[.]cmake is listed as vendored but does not exist.*data package scan is under .CC-BY-3[.]0., which is not allowed.*data package unlisted has no row in THIRD_PARTY[.]md.*engine/copied[.]c carries a copyleft notice.*tools/CMakeLists[.]txt fetches code without")
 
 if(SLASH_BUILD_TOOLS)
     set(scenes ${CMAKE_CURRENT_SOURCE_DIR}/data)
