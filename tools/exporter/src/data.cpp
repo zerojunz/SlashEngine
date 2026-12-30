@@ -1,0 +1,246 @@
+#include "slash/exporter/data.hpp"
+
+#include "slash/core/json.hpp"
+#include "slash/core/sha256.hpp"
+#include "slash/platform/file.hpp"
+
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <vector>
+
+namespace slash::exporter::detail {
+
+extern const unsigned char kDataManifest[];
+extern const std::size_t kDataManifest_size;
+
+}
+
+namespace slash::exporter {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr std::string_view kMarker = ".slash-installed";
+
+std::string trim_ascii(std::string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' ||
+                             text.front() == '\n')) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' ||
+                             text.back() == '\n')) {
+        text.remove_suffix(1);
+    }
+    return std::string(text);
+}
+
+std::string read_text_lf(const fs::path& file, std::string& out_error) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        out_error = "could not open " + file.string();
+        return {};
+    }
+    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string normalized;
+    normalized.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\r' && i + 1 < raw.size() && raw[i + 1] == '\n') {
+            continue;
+        }
+        normalized.push_back(raw[i]);
+    }
+    return normalized;
+}
+
+fs::path default_slash_home_dir() {
+    if (const char* env = std::getenv(std::string(kDataDirVariable).c_str());
+        env != nullptr && env[0] != '\0') {
+        return fs::path(env);
+    }
+#ifdef _WIN32
+    if (const char* home = std::getenv("USERPROFILE"); home != nullptr && home[0] != '\0') {
+        return fs::path(home) / ".slash" / "data";
+    }
+#else
+    if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+        return fs::path(home) / ".slash" / "data";
+    }
+#endif
+    return fs::path(".slash") / "data";
+}
+
+std::vector<DataPackage> parse_manifest() {
+    std::vector<DataPackage> out;
+    const std::string_view text(reinterpret_cast<const char*>(detail::kDataManifest),
+                                detail::kDataManifest_size);
+    auto parsed = json::parse(text);
+    if (!parsed || !parsed.value().is_object()) {
+        return out;
+    }
+    const json::Value* packages = parsed.value().find("packages");
+    if (packages == nullptr || !packages->is_array()) {
+        return out;
+    }
+    for (const json::Value& item : packages->as_array()) {
+        if (!item.is_object()) {
+            continue;
+        }
+        const auto str = [&](std::string_view key) -> std::string {
+            const json::Value* v = item.find(key);
+            return v != nullptr && v->is_string() ? v->as_string() : std::string{};
+        };
+        DataPackage pkg;
+        pkg.download.name = str("name");
+        pkg.download.version = str("version");
+        pkg.download.description = str("description");
+        pkg.download.url = str("url");
+        pkg.download.sha256 = str("sha256");
+        pkg.download.folder = str("folder");
+        pkg.license = str("license");
+        pkg.license_file = str("license_file");
+        pkg.license_sha256 = str("license_sha256");
+        pkg.notice = str("notice");
+        if (const json::Value* size = item.find("size"); size != nullptr && size->is_number()) {
+            pkg.size = static_cast<std::uint64_t>(size->as_double());
+        }
+        out.push_back(std::move(pkg));
+    }
+    return out;
+}
+
+fs::path resolve_package_root(const fs::path& unpacked, const std::string& license_file) {
+    std::error_code ec;
+    if (fs::is_regular_file(unpacked / license_file, ec)) {
+        return unpacked;
+    }
+    fs::path single_dir;
+    std::size_t dir_count = 0;
+    for (const auto& entry : fs::directory_iterator(unpacked, ec)) {
+        if (entry.path().filename() == kMarker) {
+            continue;
+        }
+        if (entry.is_directory(ec)) {
+            single_dir = entry.path();
+            ++dir_count;
+        } else {
+            return unpacked;
+        }
+    }
+    if (dir_count == 1 && fs::is_regular_file(single_dir / license_file, ec)) {
+        return single_dir;
+    }
+    return unpacked;
+}
+
+}
+
+const std::vector<DataPackage>& data_packages() {
+    static const std::vector<DataPackage> kPackages = parse_manifest();
+    return kPackages;
+}
+
+fs::path data_dir() {
+    return default_slash_home_dir();
+}
+
+std::optional<fs::path> installed_data(const DataPackage& package, const fs::path& dir) {
+    const std::string folder_name =
+        package.download.folder.empty() ? package.download.name : package.download.folder;
+    const fs::path folder = dir / folder_name;
+    const fs::path marker = folder / kMarker;
+    std::error_code ec;
+    if (!fs::is_regular_file(marker, ec)) {
+        return std::nullopt;
+    }
+    auto text = platform::read_file(marker.string());
+    if (!text) {
+        return std::nullopt;
+    }
+    if (trim_ascii(text.value()) != package.download.sha256) {
+        return std::nullopt;
+    }
+    return folder;
+}
+
+Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
+                              const fs::path& log) {
+    if (auto existing = installed_data(package, dir)) {
+        return *existing;
+    }
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not create data directory " + dir.string() + ": " + ec.message());
+    }
+    const std::string folder_name =
+        package.download.folder.empty() ? package.download.name : package.download.folder;
+    const fs::path target = fs::absolute(dir / folder_name, ec);
+    const fs::path partial = fs::absolute(dir / (".partial-" + package.download.name), ec);
+    const auto clean_up = [&] {
+        std::error_code ignored;
+        fs::remove_all(partial, ignored);
+    };
+    clean_up();
+    fs::create_directories(partial, ec);
+    if (ec) {
+        return make_error(ErrorCode::PlatformFailure, "could not create staging directory " +
+                                                          partial.string() + ": " + ec.message());
+    }
+
+    Toolchain staged = package.download;
+    staged.folder.clear();
+    auto unpacked = install_toolchain(staged, partial, log.string());
+    if (!unpacked) {
+        clean_up();
+        return unpacked.error();
+    }
+
+    const fs::path root = resolve_package_root(unpacked.value(), package.license_file);
+    const fs::path license_path = root / package.license_file;
+    if (!fs::is_regular_file(license_path, ec)) {
+        clean_up();
+        return make_error(ErrorCode::InvalidArgument, "the " + package.download.name +
+                                                          " package is missing license file " +
+                                                          package.license_file);
+    }
+    std::string read_err;
+    const std::string license_text = read_text_lf(license_path, read_err);
+    if (!read_err.empty()) {
+        clean_up();
+        return make_error(ErrorCode::PlatformFailure, read_err);
+    }
+    const std::string actual_license_sha = slash::sha256_hex(license_text);
+    if (actual_license_sha != package.license_sha256) {
+        clean_up();
+        return make_error(ErrorCode::InvalidArgument,
+                          "the " + package.download.name + " license file " + package.license_file +
+                              " has SHA-256 " + actual_license_sha + ", not the pinned " +
+                              package.license_sha256);
+    }
+
+    if (auto written = platform::write_file((root / kMarker).string(), package.download.sha256);
+        !written) {
+        clean_up();
+        return written.error();
+    }
+
+    fs::remove_all(target, ec);
+    ec.clear();
+    if (auto moved = platform::rename_file(root.string(), target.string()); !moved) {
+        fs::rename(root, target, ec);
+        if (ec) {
+            clean_up();
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not move " + package.download.name + " into " +
+                                  target.string() + ": " + ec.message());
+        }
+    }
+    clean_up();
+    return target;
+}
+
+}

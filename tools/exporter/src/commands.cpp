@@ -3,6 +3,7 @@
 #include "slash/command/session.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
+#include "slash/exporter/data.hpp"
 #include "slash/exporter/export.hpp"
 #include "slash/exporter/forms.hpp"
 #include "slash/exporter/gameplay.hpp"
@@ -13,7 +14,10 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -50,6 +54,110 @@ Reply export_run(command::Session& session, const json::Value& params) {
     }
     return Reply::failure(command::code::kPlatformFailure,
                           "the exported game failed its headless test", std::move(result.json));
+}
+
+bool face_data_stand_in_env() {
+    const char* env = std::getenv("SLASH_FACE_DATA");
+    return env != nullptr && std::string_view(env) == "stand_in";
+}
+
+Reply data_list(command::Session& /*session*/, const json::Value& /*params*/) {
+    const std::filesystem::path dir = data_dir();
+    json::Array list;
+    for (const DataPackage& pkg : data_packages()) {
+        json::Value entry;
+        entry["name"] = pkg.download.name;
+        entry["version"] = pkg.download.version;
+        entry["license"] = pkg.license;
+        entry["installed"] = installed_data(pkg, dir).has_value();
+        entry["size"] = static_cast<double>(pkg.size);
+        list.push_back(std::move(entry));
+    }
+    json::Value result;
+    result["packages"] = std::move(list);
+    result["dir"] = dir.string();
+    result["stand_in"] = face_data_stand_in_env();
+    return Reply::success(std::move(result));
+}
+
+Reply data_install(command::Session& /*session*/, const json::Value& params) {
+    const auto& all = data_packages();
+    std::vector<std::string_view> valid_names{"face"};
+    for (const DataPackage& pkg : all) {
+        valid_names.push_back(pkg.download.name);
+    }
+    std::vector<const DataPackage*> selected;
+    const auto add_unique = [&](const DataPackage* pkg) {
+        if (std::ranges::find(selected, pkg) == selected.end()) {
+            selected.push_back(pkg);
+        }
+    };
+    if (const json::Value* requested = params.find("packages"); requested != nullptr) {
+        const auto& items = requested->as_array();
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const std::string& name = items[i].as_string();
+            if (name == "face") {
+                for (const DataPackage& pkg : all) {
+                    add_unique(&pkg);
+                }
+                continue;
+            }
+            const auto it = std::ranges::find_if(
+                all, [&](const DataPackage& pkg) { return pkg.download.name == name; });
+            if (it == all.end()) {
+                std::string message = "unknown data package \"" + name + "\"";
+                std::optional<std::string_view> match;
+                for (const std::string_view candidate : valid_names) {
+                    if (candidate.starts_with(name)) {
+                        match = candidate;
+                        break;
+                    }
+                }
+                if (!match) {
+                    match = closest_match(name, valid_names);
+                }
+                if (match) {
+                    message += "; did you mean \"" + std::string(*match) + "\"?";
+                }
+                Reply reply = Reply::failure(command::code::kInvalidArgument, std::move(message));
+                reply.data["path"] = "/packages/" + std::to_string(i);
+                return reply;
+            }
+            add_unique(&*it);
+        }
+    } else {
+        for (const DataPackage& pkg : all) {
+            add_unique(&pkg);
+        }
+    }
+    const bool force = params.find("force") != nullptr && params.find("force")->as_bool();
+    const std::filesystem::path dir = data_dir();
+    json::Array installed;
+    json::Array already;
+    for (const DataPackage* pkg : selected) {
+        if (!force && installed_data(*pkg, dir).has_value()) {
+            already.emplace_back(pkg->download.name);
+            continue;
+        }
+        if (force) {
+            std::error_code ec;
+            const std::string folder_name =
+                pkg->download.folder.empty() ? pkg->download.name : pkg->download.folder;
+            std::filesystem::remove_all(dir / folder_name, ec);
+        }
+        auto done = install_data(*pkg, dir);
+        if (!done) {
+            return Reply::failure(done.error());
+        }
+        json::Value item;
+        item["name"] = pkg->download.name;
+        item["path"] = done.value().string();
+        installed.push_back(std::move(item));
+    }
+    json::Value result;
+    result["installed"] = std::move(installed);
+    result["already"] = std::move(already);
+    return Reply::success(std::move(result));
 }
 
 Reply gameplay_build(command::Session& session, const json::Value& /*params*/) {
@@ -426,6 +534,42 @@ void register_export_commands(command::Registry& registry) {
         .effect = command::Effect::Read,
         .params = std::move(publish_params),
         .handler = publish_run,
+    });
+
+    json::Value data_list_params;
+    data_list_params["type"] = "object";
+    data_list_params["additionalProperties"] = false;
+    registry.add({
+        .name = "data.list",
+        .description = "Lists the pinned optional data packages (such as scan-based face models), "
+                       "whether each is installed in SLASH_DATA_DIR (default ~/.slash/data), and "
+                       "whether SLASH_FACE_DATA=stand_in is active.",
+        .capabilities = {Capability::Read},
+        .effect = command::Effect::Read,
+        .params = std::move(data_list_params),
+        .handler = data_list,
+    });
+
+    json::Value data_install_params;
+    data_install_params["type"] = "object";
+    data_install_params["additionalProperties"] = false;
+    data_install_params["properties"]["packages"] =
+        property("array", "Data package names to install, or \"face\" for both face packages; "
+                          "omitting this installs every pinned package.");
+    data_install_params["properties"]["packages"]["items"] =
+        property("string", "A pinned package name (such as ict-facekit-light or "
+                           "momentum-human-rig) or \"face\".");
+    data_install_params["properties"]["force"] =
+        property("boolean", "Re-download and re-install packages that are already present. "
+                            "Default false.");
+    registry.add({
+        .name = "data.install",
+        .description = "Downloads, verifies (archive and license SHA-256), and installs pinned "
+                       "optional data packages into SLASH_DATA_DIR (default ~/.slash/data).",
+        .capabilities = {Capability::Read, Capability::Network, Capability::Build},
+        .effect = command::Effect::Read,
+        .params = std::move(data_install_params),
+        .handler = data_install,
     });
 }
 
