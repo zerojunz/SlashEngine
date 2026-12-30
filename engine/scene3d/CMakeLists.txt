@@ -44,6 +44,7 @@ add_library(slash_scene3d
     src/splats.cpp
     src/streaming.cpp
     src/delight.cpp
+    src/face_base.cpp
     src/geometry.cpp
     src/fbx.cpp
     src/gltf_writer.cpp
@@ -88,6 +89,7 @@ add_library(slash_scene3d
     src/skin_tool.cpp
     src/soft_body.cpp
     src/spline_mesh.cpp
+    src/stand_in_face.cpp
     src/surface_tool.cpp
     src/terrain.cpp
     src/vehicle.cpp

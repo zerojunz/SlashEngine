@@ -1,0 +1,75 @@
+#pragma once
+
+#include "slash/core/math.hpp"
+#include "slash/core/result.hpp"
+#include "slash/scene3d/model.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace slash::scene3d {
+
+enum class FaceRegion : std::uint8_t {
+    Forehead,
+    BrowRidge,
+    Temples,
+    Eyes,
+    Nose,
+    Cheeks,
+    Mouth,
+    Jaw,
+    Chin,
+    Ears,
+    Neck,
+    Scalp,
+    Interior,
+};
+
+struct FaceMode {
+    std::string name;
+    float sigma = 1.0F;
+    std::vector<std::uint32_t> vertices;
+    std::vector<Vec3> offsets;
+};
+
+struct FaceBase {
+    std::string key;
+    Model rest;
+    std::vector<FaceMode> identity;
+    std::vector<FaceMode> expressions;
+    std::vector<std::uint32_t> landmarks;
+    std::vector<FaceRegion> regions;
+    bool stand_in = false;
+
+    [[nodiscard]] std::size_t vertex_count() const;
+};
+
+using FaceBaseSource = std::function<Result<std::shared_ptr<const FaceBase>>()>;
+
+void set_face_base_source(FaceBaseSource source);
+[[nodiscard]] Result<std::shared_ptr<const FaceBase>> face_base(bool force_stand_in = false);
+
+[[nodiscard]] std::shared_ptr<const FaceBase> stand_in_base();
+
+struct StandInScanOptions {
+    std::vector<float> weights;
+    Vec3 rotation_radians;
+    Vec3 translation_mm;
+    float scale = 1.0F;
+    float noise_mm = 0.1F;
+    float keep_triangles = 0.6F;
+    std::uint32_t seed = 1;
+};
+
+struct StandInScan {
+    Model scan;
+    std::vector<Vec3> landmark_points;
+};
+
+[[nodiscard]] StandInScan stand_in_scan(const StandInScanOptions& options = {});
+
+}

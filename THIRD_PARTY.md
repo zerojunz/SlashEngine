@@ -244,3 +244,15 @@ SlashEngine or shipped in games:
 | Name | Version | License | Used for |
 | --- | --- | --- | --- |
 | [AssetRipper](https://github.com/AssetRipper/AssetRipper) | 2.0.0 | GPL 3.0 | Turning a Unity build back into a Unity project, which the Unity importer then converts |
+
+## Downloaded data
+
+Optional scan-based head data packages are pinned in `cmake/data.json`, installed by
+`slash-cli data install` into `~/.slash/data/`, and never downloaded by CI or unit tests (which use
+a code-generated stand-in). Exported games that bake a standard head ship the notices below under
+`licenses/`:
+
+| Name | Version | License | Source | Used for |
+| --- | --- | --- | --- | --- |
+| `ict-facekit-light` | da5f95a607f5e6b37755b38d3385d7f2853732e5 | MIT | [codeload.github.com/USC-ICT/ICT-FaceKit](https://github.com/USC-ICT/ICT-FaceKit) | Face topology, 100 identity modes, expression blend shapes, and Multi-PIE 68 landmarks |
+| `momentum-human-rig` | v1.2.2 | Apache-2.0 | [github.com/facebookresearch/MHR](https://github.com/facebookresearch/MHR) | Head, skull, ears, neck geometry and identity blend shapes (`assets/lod1.fbx`) |

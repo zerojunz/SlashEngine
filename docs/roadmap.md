@@ -1175,9 +1175,10 @@ launch rows and the after-launch features above.
   with dependency validation) (owner, 17 Dec 2026).
 - Digital humans in the style of MetaHuman. Research note:
   [digital-humans.md](reference/digital-humans.md). Its parts are done (blend shapes, hair and eye
-  shading, subsurface scattering and transmittance, face capture and alpha hash), and the
+  shading, subsurface scattering and transmittance, face capture and alpha hash), the
   character, face, anatomy and hair tools ([items 13, 14 and 20](#agent-built-worlds-and-smart-npcs))
-  went on to build such characters from recipes
+  went on to build such characters from recipes, and scan-based realistic characters continue under
+  [item 32](#agent-built-worlds-and-smart-npcs)
 
 ## Agent-built worlds and smart NPCs
 
@@ -1658,6 +1659,25 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Prop recipes: `prop.generate`, 16 kinds, `parts` and `save_kind`
         - [x] Props in 2D: sprites and prefabs drawn from the 3D form, `prop.sheet`
         - [x] AI refinement: `ai.look`, `ai.paint`, `ai.images` and `ai.model`
+32. [ ] Realistic characters: faces, then bodies, at MetaHuman's level from free scan-based models
+        and a studio's own scans ([design](realistic-face.md),
+        [reference](reference/realistic-faces.md)):
+        - [ ] Milestone 1: a close-up face:
+                - [x] Face data: `data.install`, FBX blend shapes, sparse morph targets, the stand-in head
+                - [ ] The joined base head: solvers, closest points, cut and bridge, cache
+                - [ ] The standard head and its layers: identity, regions, drags, sculpt, `face.inspect`
+                - [ ] Standard heads on characters and in exports
+                - [ ] Scan fitting: `face.fit`
+                - [ ] Learning and review: `face.learn`, `face.review`
+                - [ ] Skin: two lobes, Burley scattering, cavity and pore detail in both renderers
+                - [ ] Painted skin: melanin and haemoglobin, pores and lines at scale, age, marks
+                - [ ] Eyes and mouth: refraction, the cornea's glass, painted irises, enamel and wet mouth
+                - [ ] Brows, lashes and two-lobe hair gloss
+                - [ ] The proof: `face.compare`, the example and the proof script
+        - [ ] Milestone 2: the face in motion
+        - [ ] Milestone 3: strand hair
+        - [ ] Milestone 4: the body
+        - [ ] Milestone 5: sewn cloth
 
 Console ports are not on this roadmap and never will be in this repository.
 PlayStation, Xbox and Switch support comes from licensed porting partners as private backends.

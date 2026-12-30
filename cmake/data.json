@@ -1,0 +1,30 @@
+{
+  "packages": [
+    {
+      "name": "ict-facekit-light",
+      "version": "da5f95a607f5e6b37755b38d3385d7f2853732e5",
+      "description": "ICT FaceKit Light face topology, 100 identity modes, expression blend shapes, and Multi-PIE 68 landmarks",
+      "url": "https://codeload.github.com/USC-ICT/ICT-FaceKit/tar.gz/da5f95a607f5e6b37755b38d3385d7f2853732e5",
+      "sha256": "425663f4b9773b898b5f50ed98e995d5927f3edda4ea91e1a8ac29ae803032fa",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "b20a78d8fc51657e14f3e00c8abb538d786ad00aa63210328c22565e583167e1",
+      "notice": "ICT FaceKit Light (MIT License, Copyright (c) 2020 USC Institute for Creative Technologies)",
+      "folder": "ict-facekit-light",
+      "size": 133519768
+    },
+    {
+      "name": "momentum-human-rig",
+      "version": "v1.2.2",
+      "description": "Momentum Human Rig (MHR) head, skull, ears, neck geometry and identity blend shapes",
+      "url": "https://github.com/facebookresearch/MHR/releases/download/v1.2.2/assets.zip",
+      "sha256": "e4f4f205cd87c0fa106577ba1de4fc763e4eb197c924461d2ef7e6944e9d6b94",
+      "license": "Apache-2.0",
+      "license_file": "assets/LICENSE.txt",
+      "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "notice": "Momentum Human Rig (Apache License 2.0, Meta Platforms, Inc.)",
+      "folder": "momentum-human-rig",
+      "size": 198943157
+    }
+  ]
+}

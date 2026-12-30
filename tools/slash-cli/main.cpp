@@ -33,6 +33,7 @@
 #include "slash/debug/watch_view.hpp"
 #include "slash/editor/editor.hpp"
 #include "slash/exporter/commands.hpp"
+#include "slash/exporter/data.hpp"
 #include "slash/exporter/export.hpp"
 #include "slash/exporter/gameplay.hpp"
 #include "slash/exporter/icons.hpp"
@@ -411,6 +412,11 @@ Usage:
       --dry-run                      Resolve and print what would be written
   slash-cli toolchain list           List the cross toolchains and tools this machine can
                                      install
+  slash-cli data list                List the pinned optional data packages and whether each is
+                                     installed (folder: SLASH_DATA_DIR, else ~/.slash/data)
+  slash-cli data install [name...]   Download, verify, and install pinned optional data packages
+                                     (default: all; "face" installs both face packages)
+      --force                        Re-install packages that are already present
   slash-cli toolchain install [name] Download the toolchains exports use to build other
                                      platforms (default: all); also takes a platform name
                                      (windows, linux, web, android), linux-arm64, jdk or
@@ -4147,6 +4153,65 @@ int cmd_library(const std::vector<std::string>& args) {
     return kExitOk;
 }
 
+int cmd_data(const std::vector<std::string>& args) {
+    if (args.empty()) {
+        return usage_error("data expects a subcommand: list or install");
+    }
+    const std::string& sub = args[0];
+    const slash::world::ComponentRegistry components;
+    slash::command::Registry registry;
+    slash::exporter::register_export_commands(registry);
+    slash::command::SessionOptions options;
+    options.write_files = false;
+    options.capabilities = {slash::command::Capability::Read, slash::command::Capability::Network,
+                            slash::command::Capability::Build};
+    slash::command::Session session(components, registry, options);
+    const auto emit_reply = [](const slash::command::Reply& reply) {
+        if (reply.ok) {
+            print(reply.value);
+            return kExitOk;
+        }
+        json::Value err;
+        err["code"] = reply.code;
+        err["message"] = reply.message;
+        if (!reply.data.is_null()) {
+            err["data"] = reply.data;
+        }
+        json::Value body;
+        body["error"] = std::move(err);
+        print(body);
+        return reply.code == slash::command::code::kInvalidArgument ? kExitUsage : kExitFailure;
+    };
+    if (sub == "list") {
+        if (args.size() > 1) {
+            return usage_error("unexpected argument for data list: " + args[1]);
+        }
+        return emit_reply(session.call("data.list", slash::json::Object{}));
+    }
+    if (sub == "install") {
+        slash::json::Value params = slash::json::Object{};
+        slash::json::Array packages;
+        bool force = false;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (args[i] == "--force") {
+                force = true;
+            } else if (args[i].starts_with("--")) {
+                return usage_error("unexpected option for data install: " + args[i]);
+            } else {
+                packages.emplace_back(args[i]);
+            }
+        }
+        if (!packages.empty()) {
+            params["packages"] = std::move(packages);
+        }
+        if (force) {
+            params["force"] = true;
+        }
+        return emit_reply(session.call("data.install", params));
+    }
+    return usage_error("unknown data subcommand: " + sub);
+}
+
 int cmd_init(const std::vector<std::string>& args) {
     slash::cli::InitOptions options;
     bool have_directory = false;
@@ -4262,6 +4327,9 @@ int main(int argc, char** argv) {
     }
     if (name == "toolchain") {
         return cmd_toolchain(args);
+    }
+    if (name == "data") {
+        return cmd_data(args);
     }
     if (name == "library") {
         return cmd_library(args);

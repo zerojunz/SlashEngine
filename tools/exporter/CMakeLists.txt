@@ -1,9 +1,24 @@
+set(data_manifest_cpp ${CMAKE_CURRENT_BINARY_DIR}/data_manifest.cpp)
+add_custom_command(
+    OUTPUT ${data_manifest_cpp}
+    COMMAND ${CMAKE_COMMAND}
+        -DINPUT=${PROJECT_SOURCE_DIR}/cmake/data.json
+        -DOUTPUT=${data_manifest_cpp}
+        -DNAMESPACE=slash::exporter::detail
+        -DNAME=kDataManifest
+        -P ${PROJECT_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${PROJECT_SOURCE_DIR}/cmake/data.json ${PROJECT_SOURCE_DIR}/cmake/embed.cmake
+    COMMENT "Embedding cmake/data.json"
+    VERBATIM)
+
 add_library(slash_exporter
     src/android.cpp
     src/api_search.cpp
     src/android_library.cpp
     src/commands.cpp
     src/cross.cpp
+    src/data.cpp
+    ${data_manifest_cpp}
     src/export.cpp
     src/forms.cpp
     src/gameplay.cpp

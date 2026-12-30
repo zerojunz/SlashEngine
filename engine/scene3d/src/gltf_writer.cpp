@@ -592,10 +592,87 @@ struct Writer {
                 return o[0] == 0.0F && o[1] == 0.0F && o[2] == 0.0F;
             });
         };
+        const auto moved_vec = [](const std::array<float, 3>& o) {
+            return ((o[0] * o[0]) + (o[1] * o[1]) + (o[2] * o[2])) > 1e-14F;
+        };
+        const auto sparse_accessor = [&](const std::vector<std::array<float, 3>>& offsets,
+                                         const std::vector<std::uint32_t>& moved, int indices_bv,
+                                         int index_component, bool bounds) {
+            std::vector<float> values;
+            values.reserve(moved.size() * 3);
+            std::array<float, 3> low{0.0F, 0.0F, 0.0F};
+            std::array<float, 3> high{0.0F, 0.0F, 0.0F};
+            const bool all_moved = moved.size() == count;
+            for (std::size_t m = 0; m < moved.size(); ++m) {
+                const std::size_t i = moved[m];
+                const std::array<float, 3> v =
+                    i < offsets.size() ? offsets[i] : std::array<float, 3>{0.0F, 0.0F, 0.0F};
+                for (std::size_t c = 0; c < 3; ++c) {
+                    values.push_back(v.at(c));
+                    if (all_moved && m == 0) {
+                        low.at(c) = v.at(c);
+                        high.at(c) = v.at(c);
+                    } else {
+                        low.at(c) = std::min(low.at(c), v.at(c));
+                        high.at(c) = std::max(high.at(c), v.at(c));
+                    }
+                }
+            }
+            std::string val_bytes;
+            append(val_bytes, values);
+            const int values_bv = view(val_bytes, 0);
+            json::Value sparse = json::Object{};
+            sparse["count"] = static_cast<std::int64_t>(moved.size());
+            json::Value sp_indices = json::Object{};
+            sp_indices["bufferView"] = indices_bv;
+            sp_indices["componentType"] = index_component;
+            sparse["indices"] = std::move(sp_indices);
+            json::Value sp_values = json::Object{};
+            sp_values["bufferView"] = values_bv;
+            sparse["values"] = std::move(sp_values);
+            json::Value acc = json::Object{};
+            acc["componentType"] = kFloat;
+            acc["count"] = static_cast<std::int64_t>(count);
+            acc["type"] = "VEC3";
+            if (bounds) {
+                acc["min"] = json::Array{low[0], low[1], low[2]};
+                acc["max"] = json::Array{high[0], high[1], high[2]};
+            }
+            acc["sparse"] = std::move(sparse);
+            return add("accessors", std::move(acc));
+        };
         for (std::size_t k = 0; k < shapes; ++k) {
             const SurfaceBlendShape empty;
             const SurfaceBlendShape& shape =
                 k < surface.blend_shapes.size() ? surface.blend_shapes[k] : empty;
+            std::vector<std::uint32_t> moved;
+            for (std::size_t i = 0; i < count; ++i) {
+                const bool p_moved = i < shape.positions.size() && moved_vec(shape.positions[i]);
+                const bool n_moved = i < shape.normals.size() && moved_vec(shape.normals[i]);
+                const bool t_moved = i < shape.tangents.size() && moved_vec(shape.tangents[i]);
+                if (p_moved || n_moved || t_moved) {
+                    moved.push_back(static_cast<std::uint32_t>(i));
+                }
+            }
+            const bool use_sparse = !moved.empty() && (moved.size() * 2 <= count);
+            int shared_indices_bv = -1;
+            int shared_index_component = 5123;
+            if (use_sparse) {
+                std::string idx_bytes;
+                if (count > 65536) {
+                    shared_index_component = 5125;
+                    append(idx_bytes, moved);
+                } else {
+                    shared_index_component = 5123;
+                    std::vector<std::uint16_t> small_idx;
+                    small_idx.reserve(moved.size());
+                    for (const std::uint32_t idx : moved) {
+                        small_idx.push_back(static_cast<std::uint16_t>(idx));
+                    }
+                    append(idx_bytes, small_idx);
+                }
+                shared_indices_bv = view(idx_bytes, 0);
+            }
             const auto flat = [count](const std::vector<std::array<float, 3>>& offsets) {
                 std::vector<float> values(count * 3, 0.0F);
                 for (std::size_t i = 0; i < count && i < offsets.size(); ++i) {
@@ -612,6 +689,10 @@ struct Writer {
                     }
                     return zero_offset;
                 }
+                if (use_sparse) {
+                    return sparse_accessor(offsets, moved, shared_indices_bv,
+                                           shared_index_component, false);
+                }
                 return accessor(flat(offsets), 3, kFloat, "VEC3", kArrayBuffer);
             };
             json::Value target = json::Object{};
@@ -620,6 +701,9 @@ struct Writer {
                     zero_position = zero_accessor(count, true);
                 }
                 target["POSITION"] = zero_position;
+            } else if (use_sparse) {
+                target["POSITION"] = sparse_accessor(shape.positions, moved, shared_indices_bv,
+                                                     shared_index_component, true);
             } else {
                 const std::vector<float> positions = flat(shape.positions);
                 std::array<float, 3> low{};

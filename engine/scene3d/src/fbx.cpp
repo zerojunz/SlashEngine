@@ -455,6 +455,38 @@ Result<ModelMesh> FbxReader::mesh(const ufbx_mesh& in) {
             break;
         }
     }
+    std::vector<const ufbx_blend_shape*> blend_targets;
+    for (const ufbx_blend_deformer* deformer : in.blend_deformers) {
+        for (const ufbx_blend_channel* channel : deformer->channels) {
+            const ufbx_blend_shape* shape = channel->target_shape;
+            if (channel->keyframes.count > 0) {
+                double best_dist = std::numeric_limits<double>::infinity();
+                for (const ufbx_blend_keyframe& kf : channel->keyframes) {
+                    if (kf.shape == nullptr) {
+                        continue;
+                    }
+                    const double dist = std::abs(kf.target_weight - 1.0);
+                    if (dist < best_dist) {
+                        best_dist = dist;
+                        shape = kf.shape;
+                    }
+                }
+            }
+            if (shape == nullptr) {
+                continue;
+            }
+            std::string name = text_of(channel->name);
+            if (name.empty()) {
+                name = text_of(shape->name);
+            }
+            if (name.empty()) {
+                name = "shape_" + std::to_string(blend_targets.size());
+            }
+            out.blend_shapes.push_back(std::move(name));
+            out.blend_weights.push_back(static_cast<float>(channel->weight));
+            blend_targets.push_back(shape);
+        }
+    }
     const std::uint32_t places = skin != nullptr && skin->max_weights_per_vertex > 4 ? 8 : 4;
     std::vector<std::uint32_t> corners(in.max_face_triangles * 3);
     for (const ufbx_mesh_part& part : in.material_parts) {
@@ -470,6 +502,13 @@ Result<ModelMesh> FbxReader::mesh(const ufbx_mesh& in) {
         Triangles triangles;
         triangles.vertices.reserve(part.num_triangles * 3);
         triangles.indices.reserve(part.num_triangles * 3);
+        std::vector<SurfaceBlendShape> part_shapes(blend_targets.size());
+        if (!blend_targets.empty()) {
+            triangles.origins.reserve(part.num_triangles * 3);
+            for (SurfaceBlendShape& shape : part_shapes) {
+                shape.positions.reserve(part.num_triangles * 3);
+            }
+        }
         for (const std::uint32_t face_index : part.face_indices) {
             const ufbx_face face = in.faces.data[face_index];
             if (face.num_indices < 3) {
@@ -510,8 +549,20 @@ Result<ModelMesh> FbxReader::mesh(const ufbx_mesh& in) {
                     const ufbx_vec4 c = in.vertex_color[corner];
                     v.rgba = {color_byte(c.x), color_byte(c.y), color_byte(c.z), color_byte(c.w)};
                 }
-                triangles.indices.push_back(static_cast<std::uint32_t>(triangles.vertices.size()));
+                const auto vertex_idx = static_cast<std::uint32_t>(triangles.vertices.size());
+                triangles.indices.push_back(vertex_idx);
                 triangles.vertices.push_back(v);
+                if (!blend_targets.empty()) {
+                    triangles.origins.push_back(vertex_idx);
+                    const std::uint32_t src_v = in.vertex_indices[corner];
+                    for (std::size_t s = 0; s < blend_targets.size(); ++s) {
+                        const Vec3 off =
+                            vec3_of(ufbx_get_blend_shape_vertex_offset(blend_targets[s], src_v));
+                        part_shapes[s].positions.push_back({static_cast<float>(off.x),
+                                                            static_cast<float>(off.y),
+                                                            static_cast<float>(off.z)});
+                    }
+                }
                 if (skin != nullptr) {
                     triangles.weights.push_back(
                         weights_of(*skin, in.vertex_indices[corner], places));
@@ -540,6 +591,9 @@ Result<ModelMesh> FbxReader::mesh(const ufbx_mesh& in) {
         surface.vertices = std::move(triangles.vertices);
         surface.indices = std::move(triangles.indices);
         surface.weights = std::move(triangles.weights);
+        if (!part_shapes.empty()) {
+            surface.blend_shapes = follow_origins(part_shapes, triangles.origins);
+        }
         if (part.index < in.materials.count && in.materials.data[part.index] != nullptr) {
             surface.material = static_cast<int>(in.materials.data[part.index]->typed_id);
         } else if (in.vertex_color.exists) {

@@ -116,7 +116,7 @@ as `entity.get`, reject it as an unknown param.
 | Display | [`display.list`](#displaylist), [`display.set`](#displayset), [`perf.stats`](#perfstats), [`debug.overlay`](#debugoverlay) |
 | Editor | [`editor.open`](#editoropen), [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.tool`](#editortool), [`editor.pick`](#editorpick), [`editor.camera`](#editorcamera), [`editor.prompt`](#editorprompt), [`editor.code`](#editorcode), [`editor.place`](#editorplace), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
 | Import | [`project.import`](#projectimport) |
-| Export | [`export.run`](#exportrun), [`publish.run`](#publishrun), [`texture.forms`](#textureforms), [`sdk.check`](#sdkcheck), [`sdk.add`](#sdkadd), [`sdk.lock`](#sdklock) |
+| Export | [`export.run`](#exportrun), [`publish.run`](#publishrun), [`texture.forms`](#textureforms), [`sdk.check`](#sdkcheck), [`sdk.add`](#sdkadd), [`sdk.lock`](#sdklock), [`data.list`](#datalist), [`data.install`](#datainstall) |
 | Gameplay code | [`gameplay.build`](#gameplaybuild), [`build.check`](#buildcheck), [`api.search`](#apisearch) |
 | AI | [`ai.providers`](#aiproviders), [`ai.complete`](#aicomplete) |
 | Asset library | [`asset.search`](#assetsearch), [`asset.generate`](#assetgenerate), [`asset.refine`](#assetrefine), [`asset.info`](#assetinfo), [`asset.use`](#assetuse), [`asset.add`](#assetadd), [`asset.feedback`](#assetfeedback), [`asset.check`](#assetcheck), [`asset.style`](#assetstyle), [`asset.review`](#assetreview), [`asset.sync`](#assetsync) |
@@ -9207,6 +9207,17 @@ with `-32004` and the script's error or the end of the editor's log; an Unreal p
 session without `build`, or in a running game, with `-32003`. `data.path` is `/source`, or `/unpack_to` for an `unpack_to` outside the project.
 
 ## Export
+
+### data.list
+
+Capabilities: `network`, `build`. Lists pinned datasets from `cmake/data.json`, whether each is
+installed in `SLASH_DATA_DIR` (default `~/.slash/data`), and whether `stand_in` mode is active.
+
+### data.install
+
+Capabilities: `network`, `build`. Downloads, verifies (archive and license SHA-256), and installs
+pinned datasets. Pass `packages: ["face"]` (or omit `packages`) to install all face datasets, or
+name specific packages; `force: true` reinstalls already-present packages.
 
 ### export.run
 

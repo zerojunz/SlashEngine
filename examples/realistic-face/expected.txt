@@ -1,0 +1,7 @@
+stand_in: true
+package: ict-facekit-light da5f95a607f5e6b37755b38d3385d7f2853732e5 (MIT) installed=false
+package: momentum-human-rig v1.2.2 (Apache-2.0) installed=false
+base: stand-in (stand_in=true)
+surfaces (11): skin, eye_left, eye_right, teeth_upper, teeth_lower, gums, tongue, mouth, tear_film, eye_occlusion, lash_strip
+modes: 8 identity, 56 expressions
+landmarks: 76

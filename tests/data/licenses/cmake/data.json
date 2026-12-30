@@ -1,0 +1,30 @@
+{
+  "packages": [
+    {
+      "name": "scan",
+      "version": "v1.0",
+      "description": "Disallowed license fixture",
+      "url": "https://example.com/scan.tar.gz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "license": "CC-BY-3.0",
+      "license_file": "LICENSE",
+      "license_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "notice": "Scan fixture",
+      "folder": "scan",
+      "size": 100
+    },
+    {
+      "name": "unlisted",
+      "version": "v1.0",
+      "description": "Missing THIRD_PARTY.md row fixture",
+      "url": "https://example.org/unlisted.tar.gz",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "notice": "Unlisted fixture",
+      "folder": "unlisted",
+      "size": 100
+    }
+  ]
+}

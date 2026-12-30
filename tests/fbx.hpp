@@ -140,6 +140,34 @@ struct Fbx {
         return node.add("Properties70");
     }
 
+    FbxNode& blend_shape(std::int64_t id, std::string name, std::vector<std::int32_t> indexes,
+                         std::vector<double> offsets, std::vector<double> normals = {}) {
+        FbxNode& node = object("Geometry", id, "Geometry", std::move(name), "Shape");
+        node.add("Version", {std::int64_t{100}});
+        node.add("Indexes", {std::move(indexes)});
+        node.add("Vertices", {std::move(offsets)});
+        if (!normals.empty()) {
+            node.add("Normals", {std::move(normals)});
+        }
+        return node;
+    }
+
+    FbxNode& blend_channel(std::int64_t id, std::string name, double weight_fraction = 0.0) {
+        FbxNode& node = object("Deformer", id, "SubDeformer", std::move(name), "BlendShapeChannel");
+        node.add("Version", {std::int64_t{100}});
+        node.add("DeformPercent", {weight_fraction * 100.0});
+        node.add("FullWeights", {std::vector<double>{100.0}});
+        FbxNode& props = node.add("Properties70");
+        fbx_property(props, "DeformPercent", "Number", {weight_fraction * 100.0});
+        return node;
+    }
+
+    FbxNode& blend_deformer(std::int64_t id, std::string name) {
+        FbxNode& node = object("Deformer", id, "Deformer", std::move(name), "BlendShape");
+        node.add("Version", {std::int64_t{100}});
+        return node;
+    }
+
     FbxNode& texture(std::int64_t id, std::string name, std::string file, std::string relative) {
         FbxNode& node = object("Texture", id, "Texture", std::move(name));
         node.add("Type", {std::string("TextureVideoClip")});
