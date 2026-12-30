@@ -2966,8 +2966,15 @@ TEST_CASE("glTF writer emits sparse morph targets when at most half the vertices
         surface.blend_shapes.push_back(std::move(shape));
         mesh.surfaces.push_back(std::move(surface));
         model.meshes.push_back(std::move(mesh));
-        model.nodes.push_back({.name = "grid", .parent = -1});
-        model.parts.push_back({.node = "grid", .mesh = 0, .node_index = 0});
+        scene3d::ModelNode node;
+        node.name = "grid";
+        node.parent = -1;
+        model.nodes.push_back(std::move(node));
+        scene3d::ModelPart part;
+        part.node = "grid";
+        part.mesh = 0;
+        part.node_index = 0;
+        model.parts.push_back(std::move(part));
         return model;
     };
 
