@@ -1301,6 +1301,19 @@ the web toolchains, `assetripper` and the Android ones. A web export with the
 downloaded Emscripten writes its config, which `EM_CONFIG` names, into the export's work folder,
 and builds in a folder of its own, so it never mixes with an emsdk build.
 
+### data
+
+```bash
+slash-cli data list
+slash-cli data install [face|<package>...] [--force]
+```
+
+Lists and installs the pinned datasets declared in `cmake/data.json` (currently `ict-facekit-light`
+and `momentum-human-rig`, grouped under `face`) into `SLASH_DATA_DIR`, else `~/.slash/data`. Each
+download is checked against both its archive SHA-256 and its unpacked license file SHA-256 and
+deleted on mismatch. Set `SLASH_FACE_DATA=stand_in` to use the deterministic in-code stand-in head
+without downloading data.
+
 ### library serve
 
 ```bash
@@ -1467,6 +1480,8 @@ drawn, but the sprites are still checked and counted, so a test can see that the
 | `EMSDK` | The Emscripten SDK, needed for web exports |
 | `SLASH_HOME` | The folder [project history](history.md#store) keeps the machine's ID in (default `~/.slash`); tests point it into the build tree |
 | `SLASH_TOOLCHAINS_DIR` | Where `slash-cli toolchain` installs cross toolchains (default `~/.slash/toolchains`) |
+| `SLASH_DATA_DIR` | Where `slash-cli data` installs pinned datasets such as face models (default `~/.slash/data`) |
+| `SLASH_FACE_DATA` | Set to `stand_in` to force the deterministic in-code stand-in head without downloading face data |
 | `SLASH_LIBRARY_DIR` | The [asset library](commands.md#asset-library) every project on the machine shares (default `~/.slash/library`) |
 | `SLASH_LIBRARY_TEAM` | The [team's library](providers.md#team-library), a folder or a library server's URL, in place of `providers.json`'s |
 | `SLASH_LIBRARY_TOKEN` | The token a library server wants, for teammates and for [`library serve`](#library-serve) |

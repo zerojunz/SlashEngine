@@ -19,6 +19,7 @@ env:
     -DCMAKE_OBJC_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
     -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
   CCACHE_MAX_SIZE: 1G
+  SLASH_FACE_DATA: stand_in
   LINUX_SDL_DEPS: >-
     ninja-build nasm libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev
     libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libdrm-dev

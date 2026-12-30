@@ -13,6 +13,7 @@ Status: current · Updated: 2026-12-18
 | Know where the engine is headed and what is done | [roadmap.md](roadmap.md) |
 | Read the design for project history: recording, revert, snapshots and sharing (draft) | [project-history.md](project-history.md) |
 | Read the design for the character sheet and prop generators (draft) | [character-and-prop-generators.md](character-and-prop-generators.md) |
+| Read the design and reference for realistic faces (Milestone 1) | [realistic-face.md](realistic-face.md), [reference/realistic-faces.md](reference/realistic-faces.md) |
 | Build the engine and drive your first scene | [getting-started.md](getting-started.md) |
 | Understand how the pieces fit together | [concepts.md](concepts.md) |
 | Look up a command, its params and what it returns | [reference/commands.md](reference/commands.md) |
@@ -67,6 +68,7 @@ Every doc in this folder. Each new doc gets a row in the same PR ([DOCS-STANDARD
 | [design.md](design.md) | The approved design and the reasons behind it; changes only when a design decision changes. | current |
 | [roadmap.md](roadmap.md) | The ordered plan to launch and beyond, with a status per item. | current |
 | [character-and-prop-generators.md](character-and-prop-generators.md) | The design for `character.sheet`, `prop.generate` and the files they save: model sheets, sprites, `.glb` and prefabs. | draft |
+| [realistic-face.md](realistic-face.md) | The design for Milestone 1 realistic faces: pinned data, joined base head, scan fitting, layered sliders, rendering and proof. | current |
 | [DOCS-STANDARD.md](DOCS-STANDARD.md) | Docs standard: templates, length caps and rules for every doc. | current |
 | [reference/animation.md](reference/animation.md) | Keyframe animation and animation trees. | current |
 | [reference/asset-library.md](reference/asset-library.md) | The asset library: generators, commands and storage. | current |
@@ -102,6 +104,7 @@ Every doc in this folder. Each new doc gets a row in the same PR ([DOCS-STANDARD
 | [reference/project-format.md](reference/project-format.md) | A game's `project.json` and folder layout. | current |
 | [reference/protocols.md](reference/protocols.md) | The engine's commands over CLI, JSON-RPC, MCP and REST; plus engine notes on the command registry and HTTP server. | current |
 | [reference/providers.md](reference/providers.md) | `ai::Provider`: calling a language model from a game, tool or test; plus engine notes. | current |
+| [reference/realistic-faces.md](reference/realistic-faces.md) | Realistic faces: pinned data, stand-in head, standard head, fitting, sliders, rendering and proof. | current |
 | [reference/rendering.md](reference/rendering.md) | The renderer: devices, passes, materials, lighting and ray tracing (engine notes). | current |
 | [reference/replays.md](reference/replays.md) | Recording and replaying a game session. | current |
 | [reference/restir.md](reference/restir.md) | Research: many shadowed lights with ReSTIR. | current |

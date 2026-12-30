@@ -85,5 +85,6 @@ add_test(NAME examples_index
 get_property(slash_home_tests DIRECTORY PROPERTY TESTS)
 if(slash_home_tests)
     set_property(TEST ${slash_home_tests} APPEND PROPERTY ENVIRONMENT
-        "SLASH_HOME=${CMAKE_BINARY_DIR}/slash-home")
+        "SLASH_HOME=${CMAKE_BINARY_DIR}/slash-home"
+        "SLASH_DATA_DIR=${CMAKE_BINARY_DIR}/slash-data")
 endif()

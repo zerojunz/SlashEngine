@@ -989,11 +989,16 @@ locale. Problems that leave an OBJ model drawing, such as a library it can't rea
 `check_model` errors, not load failures. `examples/obj-models` is a lamp post from an `.obj` file.
 
 FBX models are read with ufbx (`src/fbx.cpp`: load options, meshes and materials): meters and y up,
-geometric transforms and pivots applied to the meshes, `vertex_color_use_as_albedo` on every
+geometric transforms and pivots applied to the meshes, blend-shape deformers carried onto
+`ModelSurface::blend_shapes` and `ModelMesh::blend_shapes`/`blend_weights` (picking each channel's
+full-weight target), `vertex_color_use_as_albedo` on every
 material, and textures found next to the file and by their stored paths. ufbx builds with
 `-ffp-contract=off`; it calls libm only for nodes turned by Euler angles, so examples keep their
 nodes unturned. `tests/fbx.hpp` writes binary and ASCII FBX files in code; `examples/fbx-models` is
-a windmill from an `.fbx` file.
+a windmill from an `.fbx` file. The glTF writer (`src/gltf_writer.cpp`) writes morph targets as
+glTF 2.0 sparse accessors (`UNSIGNED_SHORT` below 65,536 vertices, `UNSIGNED_INT` above, sharing
+one index buffer view across `POSITION`, `NORMAL` and `TANGENT`) when at most half the vertices
+move, and dense otherwise.
 
 `.blend` files are imported through Blender (`src/blend.cpp`): the engine runs the artist's own
 Blender in the background to export a `.glb` file with default options and reads that, so no Blender
