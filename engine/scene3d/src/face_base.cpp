@@ -1,9 +1,9 @@
 #include "slash/scene3d/face_base.hpp"
 
 #include "slash/core/log.hpp"
+#include "slash/platform/process.hpp"
 
 #include <atomic>
-#include <cstdlib>
 #include <mutex>
 #include <string_view>
 #include <utility>
@@ -27,8 +27,7 @@ std::atomic<bool>& warned_missing() {
 }
 
 bool env_forces_stand_in() {
-    const char* value = std::getenv("SLASH_FACE_DATA");
-    return value != nullptr && std::string_view(value) == "stand_in";
+    return platform::environment_variable("SLASH_FACE_DATA") == "stand_in";
 }
 
 }

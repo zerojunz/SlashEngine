@@ -11,10 +11,10 @@
 #include "slash/exporter/sdk.hpp"
 #include "slash/gameplay/host.hpp"
 #include "slash/library/library.hpp"
+#include "slash/platform/process.hpp"
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -57,8 +57,7 @@ Reply export_run(command::Session& session, const json::Value& params) {
 }
 
 bool face_data_stand_in_env() {
-    const char* env = std::getenv("SLASH_FACE_DATA");
-    return env != nullptr && std::string_view(env) == "stand_in";
+    return platform::environment_variable("SLASH_FACE_DATA") == "stand_in";
 }
 
 Reply data_list(command::Session& session, const json::Value& /*params*/) {

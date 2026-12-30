@@ -3,8 +3,8 @@
 #include "slash/core/json.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/platform/process.hpp"
 
-#include <cstdlib>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -56,16 +56,16 @@ std::string read_text_lf(const fs::path& file, std::string& out_error) {
 }
 
 fs::path default_slash_home_dir() {
-    if (const char* env = std::getenv(std::string(kDataDirVariable).c_str());
-        env != nullptr && env[0] != '\0') {
+    if (const std::string env = platform::environment_variable(std::string(kDataDirVariable));
+        !env.empty()) {
         return fs::path(env);
     }
 #ifdef _WIN32
-    if (const char* home = std::getenv("USERPROFILE"); home != nullptr && home[0] != '\0') {
+    if (const std::string home = platform::environment_variable("USERPROFILE"); !home.empty()) {
         return fs::path(home) / ".slash" / "data";
     }
 #else
-    if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+    if (const std::string home = platform::environment_variable("HOME"); !home.empty()) {
         return fs::path(home) / ".slash" / "data";
     }
 #endif
