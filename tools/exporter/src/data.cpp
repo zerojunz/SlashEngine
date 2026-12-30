@@ -58,7 +58,7 @@ std::string read_text_lf(const fs::path& file, std::string& out_error) {
 fs::path default_slash_home_dir() {
     if (const std::string env = platform::environment_variable(std::string(kDataDirVariable));
         !env.empty()) {
-        return fs::path(env);
+        return {env};
     }
 #ifdef _WIN32
     if (const std::string home = platform::environment_variable("USERPROFILE"); !home.empty()) {
@@ -149,7 +149,7 @@ fs::path data_dir() {
 std::optional<fs::path> installed_data(const DataPackage& package, const fs::path& dir) {
     const std::string folder_name =
         package.download.folder.empty() ? package.download.name : package.download.folder;
-    const fs::path folder = dir / folder_name;
+    fs::path folder = dir / folder_name;
     const fs::path marker = folder / kMarker;
     std::error_code ec;
     if (!fs::is_regular_file(marker, ec)) {

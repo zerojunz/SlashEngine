@@ -4158,7 +4158,7 @@ int cmd_data(const std::vector<std::string>& args) {
         return usage_error("data expects a subcommand: list or install");
     }
     const std::string& sub = args[0];
-    slash::world::ComponentRegistry components;
+    const slash::world::ComponentRegistry components;
     slash::command::Registry registry;
     slash::exporter::register_export_commands(registry);
     slash::command::SessionOptions options;

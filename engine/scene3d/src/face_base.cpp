@@ -44,7 +44,7 @@ std::size_t FaceBase::vertex_count() const {
 }
 
 void set_face_base_source(FaceBaseSource source) {
-    std::scoped_lock lock(source_mutex());
+    const std::scoped_lock lock(source_mutex());
     source_slot() = std::move(source);
     warned_missing().store(false, std::memory_order_relaxed);
 }
@@ -55,7 +55,7 @@ Result<std::shared_ptr<const FaceBase>> face_base(bool force_stand_in) {
     }
     FaceBaseSource source;
     {
-        std::scoped_lock lock(source_mutex());
+        const std::scoped_lock lock(source_mutex());
         source = source_slot();
     }
     if (source) {

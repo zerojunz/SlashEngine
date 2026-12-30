@@ -41,7 +41,7 @@ std::uint64_t splitmix64(std::uint64_t x) noexcept {
 
 float hash_signed(std::uint32_t seed, std::uint32_t index) noexcept {
     const std::uint64_t h = splitmix64((static_cast<std::uint64_t>(seed) << 32U) | index);
-    const std::uint32_t bits = static_cast<std::uint32_t>(h >> 40U);
+    const auto bits = static_cast<std::uint32_t>(h >> 40U);
     return (static_cast<float>(bits) * (2.0F / 16777215.0F)) - 1.0F;
 }
 
@@ -78,7 +78,7 @@ ModelSurface make_ellipsoid(Vec3 center, Vec3 radii, int material, int stacks, i
                 make_vertex(pos, dir, Vec2{static_cast<real_t>(u), static_cast<real_t>(v)}));
         }
     }
-    const std::uint32_t row = static_cast<std::uint32_t>(slices + 1);
+    const auto row = static_cast<std::uint32_t>(slices + 1);
     for (int i = 0; i < stacks; ++i) {
         for (int j = 0; j < slices; ++j) {
             const std::uint32_t a =
@@ -99,9 +99,9 @@ std::uint32_t nearest_vertex(const std::vector<Vec3>& positions, Vec3 target) {
     std::uint32_t best = 0;
     double best_d2 = std::numeric_limits<double>::infinity();
     for (std::size_t i = 0; i < positions.size(); ++i) {
-        const double dx = static_cast<double>(positions[i].x - target.x);
-        const double dy = static_cast<double>(positions[i].y - target.y);
-        const double dz = static_cast<double>(positions[i].z - target.z);
+        const auto dx = static_cast<double>(positions[i].x - target.x);
+        const auto dy = static_cast<double>(positions[i].y - target.y);
+        const auto dz = static_cast<double>(positions[i].z - target.z);
         const double d2 = (dx * dx) + (dy * dy) + (dz * dz);
         if (d2 < best_d2) {
             best_d2 = d2;
@@ -112,7 +112,7 @@ std::uint32_t nearest_vertex(const std::vector<Vec3>& positions, Vec3 target) {
 }
 
 Vec3 lerp3(Vec3 a, Vec3 b, double t) {
-    const real_t rt = static_cast<real_t>(t);
+    const auto rt = static_cast<real_t>(t);
     return Vec3{a.x + ((b.x - a.x) * rt), a.y + ((b.y - a.y) * rt), a.z + ((b.z - a.z) * rt)};
 }
 
@@ -195,9 +195,9 @@ std::vector<std::uint32_t> map_standard_landmarks(const world::SculptedHead& scu
     }
 
     const auto eye_ring = [&](Vec3 c, double sign) {
-        const real_t rx = static_cast<real_t>(0.014);
-        const real_t ry = static_cast<real_t>(0.006);
-        const real_t s = static_cast<real_t>(sign);
+        const auto rx = static_cast<real_t>(0.014);
+        const auto ry = static_cast<real_t>(0.006);
+        const auto s = static_cast<real_t>(sign);
         targets.push_back(c + Vec3{-s * rx, static_cast<real_t>(0), static_cast<real_t>(0)});
         targets.push_back(c +
                           Vec3{-s * rx * static_cast<real_t>(0.35), ry, static_cast<real_t>(0)});
@@ -309,23 +309,22 @@ std::shared_ptr<const FaceBase> build_stand_in() {
     ModelMesh mesh;
     mesh.name = "head";
 
-    for (std::size_t i = 0; i < kSurfaceNames.size(); ++i) {
+    for (const std::string_view surface_name : kSurfaceNames) {
         ModelMaterial mat;
-        mat.name = std::string(kSurfaceNames[i]);
-        if (kSurfaceNames[i] == "skin") {
+        mat.name = std::string(surface_name);
+        if (surface_name == "skin") {
             mat.standard.albedo_color = {0.78F, 0.62F, 0.54F, 1.0F};
             mat.standard.roughness = 0.55F;
-        } else if (kSurfaceNames[i] == "eye_left" || kSurfaceNames[i] == "eye_right") {
+        } else if (surface_name == "eye_left" || surface_name == "eye_right") {
             mat.standard.albedo_color = {0.92F, 0.9F, 0.86F, 1.0F};
             mat.standard.roughness = 0.15F;
-        } else if (kSurfaceNames[i] == "teeth_upper" || kSurfaceNames[i] == "teeth_lower") {
+        } else if (surface_name == "teeth_upper" || surface_name == "teeth_lower") {
             mat.standard.albedo_color = {0.92F, 0.9F, 0.84F, 1.0F};
             mat.standard.roughness = 0.25F;
-        } else if (kSurfaceNames[i] == "gums" || kSurfaceNames[i] == "tongue" ||
-                   kSurfaceNames[i] == "mouth") {
+        } else if (surface_name == "gums" || surface_name == "tongue" || surface_name == "mouth") {
             mat.standard.albedo_color = {0.45F, 0.16F, 0.16F, 1.0F};
             mat.standard.roughness = 0.45F;
-        } else if (kSurfaceNames[i] == "lash_strip") {
+        } else if (surface_name == "lash_strip") {
             mat.standard.albedo_color = {0.0F, 0.0F, 0.0F, 0.0F};
             mat.standard.transparency = "alpha_scissor";
             mat.standard.alpha_scissor_threshold = 0.5F;
@@ -527,7 +526,7 @@ StandInScan stand_in_scan(const StandInScanOptions& options) {
 
     const std::size_t mode_count = std::min(options.weights.size(), base->identity.size());
     for (std::size_t m = 0; m < mode_count; ++m) {
-        const double w = static_cast<double>(options.weights[m]);
+        const auto w = static_cast<double>(options.weights[m]);
         if (w == 0.0) {
             continue;
         }
@@ -547,7 +546,7 @@ StandInScan stand_in_scan(const StandInScanOptions& options) {
         static_cast<real_t>(static_cast<double>(options.translation_mm.y) * 0.001),
         static_cast<real_t>(static_cast<double>(options.translation_mm.z) * 0.001),
     };
-    const double scale = static_cast<double>(options.scale);
+    const auto scale = static_cast<double>(options.scale);
     const auto transform_point = [&](Vec3 p) {
         const Vec3 scaled{static_cast<real_t>(static_cast<double>(p.x) * scale),
                           static_cast<real_t>(static_cast<double>(p.y) * scale),
@@ -585,8 +584,9 @@ StandInScan stand_in_scan(const StandInScanOptions& options) {
     }
 
     if (options.keep_triangles > 0.0F && options.keep_triangles < 1.0F && !skin.indices.empty()) {
+        const std::size_t tri_count = skin.indices.size() / 3;
         const std::size_t target_tris = std::max<std::size_t>(
-            1, static_cast<std::size_t>(std::llround(static_cast<double>(skin.indices.size() / 3) *
+            1, static_cast<std::size_t>(std::llround(static_cast<double>(tri_count) *
                                                      static_cast<double>(options.keep_triangles))));
         const std::size_t target_indices = target_tris * 3;
         std::vector<float> pos_floats(surface.vertices.size() * 3);
