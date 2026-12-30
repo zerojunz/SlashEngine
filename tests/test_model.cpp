@@ -1964,13 +1964,15 @@ TEST_CASE("write_gltf gives morph targets with no offsets accessors with no data
     const json::Array& shaped = at(primitives[0], "targets").as_array();
     REQUIRE(shaped.size() == 2);
     for (const json::Value& target : shaped) {
-        CHECK(position_of(target).find("bufferView") != nullptr);
+        const json::Value& accessor = position_of(target);
+        CHECK((accessor.find("bufferView") != nullptr || accessor.find("sparse") != nullptr));
     }
     const json::Array& empty = at(primitives[1], "targets").as_array();
     REQUIRE(empty.size() == 2);
     for (const json::Value& target : empty) {
         const json::Value& accessor = position_of(target);
         CHECK(accessor.find("bufferView") == nullptr);
+        CHECK(accessor.find("sparse") == nullptr);
         CHECK(at(accessor, "count").as_int() == static_cast<std::int64_t>(bare.vertices.size()));
         CHECK(at(accessor, "min").as_array().size() == 3);
         CHECK(at(accessor, "max").as_array().size() == 3);
@@ -2870,4 +2872,175 @@ TEST_CASE(
         CHECK(near(kept.normals[i], vertex.normal));
         CHECK(near(kept.tangents[i], std::array<float, 3>{vertex.position[0] * 2.0F, 0.0F, 0.0F}));
     }
+}
+
+TEST_CASE("FBX loader reads blend shape channels, offsets, and weights") {
+    slash::test::Fbx fbx;
+    fbx.unit_scale = 100.0;
+    fbx.geometry(100, "Quad", {0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0},
+                 {0, 1, 2, -4}, {0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0});
+    fbx.model(200, "QuadModel");
+    fbx.connect(100, 200);
+    fbx.connect(200, 0);
+
+    fbx.blend_deformer(300, "FaceBlend");
+    fbx.connect(300, 100);
+    fbx.blend_channel(301, "smile", 0.25);
+    fbx.blend_shape(302, "smile", {2}, {0.0, 0.01, 0.0});
+    fbx.connect(302, 301);
+    fbx.connect(301, 300);
+
+    fbx.blend_channel(303, "frown", 0.0);
+    fbx.blend_shape(304, "frown", {3}, {0.0, -0.02, 0.0});
+    fbx.connect(304, 303);
+    fbx.connect(303, 300);
+
+    for (const bool binary : {true, false}) {
+        CAPTURE(binary);
+        const std::string bytes = binary ? fbx.binary() : fbx.ascii();
+        const auto no_file = [](std::string_view) -> slash::Result<std::string> {
+            return slash::make_error(slash::ErrorCode::NotFound, "missing");
+        };
+        const auto loaded = scene3d::load_model(bytes, "quad.fbx", no_file);
+        REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
+        REQUIRE(loaded.value().meshes.size() == 1);
+        const scene3d::ModelMesh& mesh = loaded.value().meshes[0];
+        REQUIRE(mesh.blend_shapes == std::vector<std::string>{"smile", "frown"});
+        REQUIRE(mesh.blend_weights.size() == 2);
+        CHECK(mesh.blend_weights[0] == doctest::Approx(0.25F).epsilon(1e-5F));
+        CHECK(mesh.blend_weights[1] == doctest::Approx(0.0F).epsilon(1e-5F));
+        REQUIRE(mesh.surfaces.size() == 1);
+        const scene3d::ModelSurface& surface = mesh.surfaces[0];
+        REQUIRE(surface.blend_shapes.size() == 2);
+        REQUIRE(surface.blend_shapes[0].positions.size() == surface.vertices.size());
+        REQUIRE(surface.blend_shapes[1].positions.size() == surface.vertices.size());
+        int found_smile = 0;
+        int found_frown = 0;
+        for (std::size_t i = 0; i < surface.vertices.size(); ++i) {
+            const auto& p = surface.vertices[i].position;
+            const auto& s0 = surface.blend_shapes[0].positions[i];
+            const auto& s1 = surface.blend_shapes[1].positions[i];
+            if (std::abs(p[0] - 1.0F) < 1e-4F && std::abs(p[1] - 1.0F) < 1e-4F) {
+                CHECK(s0[0] == doctest::Approx(0.0F).epsilon(1e-6F));
+                CHECK(s0[1] == doctest::Approx(0.01F).epsilon(1e-6F));
+                CHECK(s0[2] == doctest::Approx(0.0F).epsilon(1e-6F));
+                CHECK(s1[1] == doctest::Approx(0.0F).epsilon(1e-6F));
+                ++found_smile;
+            } else if (std::abs(p[0]) < 1e-4F && std::abs(p[1] - 1.0F) < 1e-4F) {
+                CHECK(s0[1] == doctest::Approx(0.0F).epsilon(1e-6F));
+                CHECK(s1[0] == doctest::Approx(0.0F).epsilon(1e-6F));
+                CHECK(s1[1] == doctest::Approx(-0.02F).epsilon(1e-6F));
+                CHECK(s1[2] == doctest::Approx(0.0F).epsilon(1e-6F));
+                ++found_frown;
+            } else {
+                CHECK(s0[1] == doctest::Approx(0.0F).epsilon(1e-6F));
+                CHECK(s1[1] == doctest::Approx(0.0F).epsilon(1e-6F));
+            }
+        }
+        CHECK(found_smile >= 1);
+        CHECK(found_frown >= 1);
+    }
+}
+
+TEST_CASE("glTF writer emits sparse morph targets when at most half the vertices move") {
+    const auto make_grid = [](std::size_t verts, std::size_t moved_count) {
+        scene3d::Model model;
+        scene3d::ModelMesh mesh;
+        mesh.name = "grid";
+        mesh.blend_shapes = {"morph"};
+        mesh.blend_weights = {0.0F};
+        scene3d::ModelSurface surface;
+        surface.vertices.resize(verts);
+        for (std::size_t i = 0; i < verts; ++i) {
+            surface.vertices[i].position = {static_cast<float>(i % 256) * 0.01F,
+                                            static_cast<float>(i / 256) * 0.01F, 0.0F};
+            surface.vertices[i].normal = {0.0F, 0.0F, 1.0F};
+            surface.vertices[i].tangent = {1.0F, 0.0F, 0.0F, 1.0F};
+        }
+        surface.indices = {0, 1, 2};
+        scene3d::SurfaceBlendShape shape;
+        shape.positions.assign(verts, {0.0F, 0.0F, 0.0F});
+        for (std::size_t i = 0; i < moved_count; ++i) {
+            shape.positions[i] = {0.0F, 0.005F * static_cast<float>((i % 7) + 1), 0.0F};
+        }
+        surface.blend_shapes.push_back(std::move(shape));
+        mesh.surfaces.push_back(std::move(surface));
+        model.meshes.push_back(std::move(mesh));
+        model.nodes.push_back({.name = "grid", .parent = -1});
+        model.parts.push_back({.node = "grid", .mesh = 0, .node_index = 0});
+        return model;
+    };
+
+    const auto parse_glb_json = [](std::string_view glb) {
+        REQUIRE(glb.size() >= 20);
+        std::uint32_t json_len = 0;
+        std::memcpy(&json_len, glb.data() + 12, 4);
+        auto parsed = slash::json::parse(glb.substr(20, json_len));
+        REQUIRE(parsed.ok());
+        return std::move(parsed).value();
+    };
+
+    const auto no_file = [](std::string_view) -> slash::Result<std::string> {
+        return slash::make_error(slash::ErrorCode::NotFound, "missing");
+    };
+    const scene3d::Model sparse_model = make_grid(30000, 200);
+    const scene3d::Model dense_model = make_grid(30000, 20000);
+    const auto sparse_glb = scene3d::write_glb(sparse_model, "sparse.glb", no_file);
+    const auto dense_glb = scene3d::write_glb(dense_model, "dense.glb", no_file);
+    REQUIRE_MESSAGE(sparse_glb.ok(), error_of(sparse_glb));
+    REQUIRE_MESSAGE(dense_glb.ok(), error_of(dense_glb));
+    CHECK(sparse_glb.value().size() < dense_glb.value().size());
+
+    const slash::json::Value sparse_doc = parse_glb_json(sparse_glb.value());
+    const int pos_acc = static_cast<int>(sparse_doc.find("meshes")
+                                             ->as_array()[0]
+                                             .find("primitives")
+                                             ->as_array()[0]
+                                             .find("targets")
+                                             ->as_array()[0]
+                                             .find("POSITION")
+                                             ->as_int());
+    const slash::json::Value& acc =
+        sparse_doc.find("accessors")->as_array()[static_cast<std::size_t>(pos_acc)];
+    REQUIRE(acc.find("sparse") != nullptr);
+    CHECK(acc.find("sparse")->find("indices")->find("componentType")->as_int() == 5123);
+
+    const auto reloaded = scene3d::load_model(sparse_glb.value(), "sparse.glb", no_file);
+    REQUIRE_MESSAGE(reloaded.ok(), error_of(reloaded));
+    const auto& got = reloaded.value().meshes[0].surfaces[0].blend_shapes[0].positions;
+    const auto& want = sparse_model.meshes[0].surfaces[0].blend_shapes[0].positions;
+    REQUIRE(got.size() == want.size());
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        CHECK(got[i] == want[i]);
+    }
+
+    const slash::json::Value dense_doc = parse_glb_json(dense_glb.value());
+    const int dense_pos_acc = static_cast<int>(dense_doc.find("meshes")
+                                                   ->as_array()[0]
+                                                   .find("primitives")
+                                                   ->as_array()[0]
+                                                   .find("targets")
+                                                   ->as_array()[0]
+                                                   .find("POSITION")
+                                                   ->as_int());
+    CHECK(dense_doc.find("accessors")
+              ->as_array()[static_cast<std::size_t>(dense_pos_acc)]
+              .find("sparse") == nullptr);
+
+    const scene3d::Model big_model = make_grid(70000, 100);
+    const auto big_glb = scene3d::write_glb(big_model, "big.glb", no_file);
+    REQUIRE_MESSAGE(big_glb.ok(), error_of(big_glb));
+    const slash::json::Value big_doc = parse_glb_json(big_glb.value());
+    const int big_pos_acc = static_cast<int>(big_doc.find("meshes")
+                                                 ->as_array()[0]
+                                                 .find("primitives")
+                                                 ->as_array()[0]
+                                                 .find("targets")
+                                                 ->as_array()[0]
+                                                 .find("POSITION")
+                                                 ->as_int());
+    const slash::json::Value& big_acc =
+        big_doc.find("accessors")->as_array()[static_cast<std::size_t>(big_pos_acc)];
+    REQUIRE(big_acc.find("sparse") != nullptr);
+    CHECK(big_acc.find("sparse")->find("indices")->find("componentType")->as_int() == 5125);
 }
