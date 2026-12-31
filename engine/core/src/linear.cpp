@@ -201,11 +201,12 @@ SymmetricEigen symmetric_eigen(DenseMatrix a, int sweeps) {
         for (int p = 0; p < n - 1; ++p) {
             for (int q = p + 1; q < n; ++q) {
                 const double apq = a.at(p, q);
-                if (std::abs(apq) <= 1e-15) {
-                    continue;
-                }
                 const double app = a.at(p, p);
                 const double aqq = a.at(q, q);
+                const double scale = std::max(std::abs(app), std::abs(aqq));
+                if (apq == 0.0 || (scale > 0.0 && std::abs(apq) <= 1e-15 * scale)) {
+                    continue;
+                }
                 const double tau = (aqq - app) / (2.0 * apq);
                 const double t = tau >= 0.0 ? (1.0 / (tau + std::sqrt(1.0 + (tau * tau))))
                                             : (-1.0 / (-tau + std::sqrt(1.0 + (tau * tau))));
@@ -314,9 +315,13 @@ void conjugate_gradient(const SparseMatrix& a, std::span<const double> b, std::s
         p[i] = z[i];
     });
 
+    const auto residual_is_zero = [&]() {
+        return std::ranges::all_of(r, [](double rv) { return rv == 0.0; });
+    };
+
     double rz = ordered_dot(r, z);
     for (int iter = 0; iter < iterations; ++iter) {
-        if (rz == 0.0) {
+        if (residual_is_zero()) {
             break;
         }
         spmv(a, p, ap, pool);
@@ -330,8 +335,11 @@ void conjugate_gradient(const SparseMatrix& a, std::span<const double> b, std::s
             r[i] -= alpha * ap[i];
             z[i] = inv_diag[i] * r[i];
         });
+        if (residual_is_zero()) {
+            break;
+        }
         const double rz_next = ordered_dot(r, z);
-        if (rz_next == 0.0) {
+        if (rz == 0.0) {
             break;
         }
         const double beta = rz_next / rz;

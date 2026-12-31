@@ -156,8 +156,21 @@ Reply data_install(command::Session& /*session*/, const json::Value& params) {
     json::Value result;
     result["installed"] = std::move(installed);
     result["already"] = std::move(already);
-    const auto source = installed_face_base_source(dir);
-    if (const auto base = source(); base) {
+    bool both_present = true;
+    for (const DataPackage& pkg : all) {
+        if ((pkg.download.name == "ict-facekit-light" ||
+             pkg.download.name == "momentum-human-rig") &&
+            !installed_data(pkg, dir).has_value()) {
+            both_present = false;
+            break;
+        }
+    }
+    if (both_present && all.size() >= 2) {
+        const auto source = installed_face_base_source(dir);
+        const auto base = source();
+        if (!base) {
+            return Reply::failure(base.error());
+        }
         json::Value base_info = json::Object{};
         base_info["key"] = base.value()->key;
         base_info["vertices"] = static_cast<std::int64_t>(base.value()->vertex_count());

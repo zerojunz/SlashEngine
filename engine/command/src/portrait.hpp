@@ -30,7 +30,19 @@ struct View3D {
     Vec4 background{0.22F, 0.23F, 0.26F, 1.0F};
 };
 
+struct ModelView3D {
+    std::string model;
+    Vec3 center;
+    Vec3 half_extents;
+    float turn = 0.0F;
+    std::vector<std::pair<std::string, float>>
+        expressions{}; // NOLINT(readability-redundant-member-init)
+    Vec4 background{0.22F, 0.23F, 0.26F, 1.0F};
+};
+
 [[nodiscard]] Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport);
+
+[[nodiscard]] Result<void> stage_model_3d(Session& stage, const ModelView3D& view, Vec2 viewport);
 
 struct SpriteView3D {
     std::string recipe;

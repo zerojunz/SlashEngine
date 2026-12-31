@@ -8,10 +8,13 @@
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <sstream>
 #include <string>
 #include <system_error>
+#include <thread>
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -56,7 +59,12 @@ int main() {
                 base.value()->expressions.size());
     std::printf("landmarks: %zu\n", base.value()->landmarks.size());
 
-    const std::filesystem::path cache = std::filesystem::current_path() / "base-cache";
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    std::ostringstream tid;
+    tid << std::this_thread::get_id();
+    const std::filesystem::path cache =
+        std::filesystem::temp_directory_path() /
+        ("slash-example-realistic-face-cache-" + std::to_string(stamp) + "-" + tid.str());
     if (const auto written = slash::scene3d::write_face_base(*base.value(), cache); !written) {
         std::fprintf(stderr, "write_face_base failed: %s\n", written.error().message.c_str());
         return 1;

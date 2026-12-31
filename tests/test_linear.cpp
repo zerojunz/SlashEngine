@@ -164,4 +164,59 @@ TEST_CASE("linear: results are the same bytes with no worker threads and with fo
     CHECK(hash_doubles(x0) == hash_doubles(x4));
 }
 
+TEST_CASE("linear: least_squares, chunked reductions, eigenvector sign, and exact-zero CG") {
+    DenseMatrix a;
+    a.rows = 4;
+    a.cols = 2;
+    a.values = {1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 4.0};
+    const std::vector<double> b = {3.0, 5.0, 7.0, 9.0};
+    const auto ls = least_squares(a, b, 0.0);
+    REQUIRE(ls.ok());
+    CHECK(std::abs(ls.value()[0] - 1.0) < 1e-12);
+    CHECK(std::abs(ls.value()[1] - 2.0) < 1e-12);
+
+    const auto ls_ridge = least_squares(a, b, 2.0);
+    REQUIRE(ls_ridge.ok());
+    CHECK(ls_ridge.value()[0] < 1.0);
+    CHECK(ls_ridge.value()[1] < 2.0);
+
+    std::vector<double> vals(2500, 0.0);
+    std::vector<double> ones(2500, 1.0);
+    vals[0] = 1e16;
+    vals[1] = -1e16;
+    vals[1024] = 1.0;
+    vals[2048] = 2.0;
+    CHECK(ordered_sum(vals) == doctest::Approx(3.0).epsilon(1e-12));
+    CHECK(ordered_dot(vals, ones) == doctest::Approx(3.0).epsilon(1e-12));
+
+    DenseMatrix small;
+    small.rows = 2;
+    small.cols = 2;
+    small.values = {2e-18, 1e-18, 1e-18, 2e-18};
+    const SymmetricEigen eig = symmetric_eigen(small, 64);
+    CHECK(eig.values[0] == doctest::Approx(3e-18).epsilon(1e-12));
+    CHECK(eig.values[1] == doctest::Approx(1e-18).epsilon(1e-12));
+    for (int col = 0; col < 2; ++col) {
+        double max_abs = -1.0;
+        double max_val = 0.0;
+        for (int r = 0; r < 2; ++r) {
+            const double v = eig.vectors.at(r, col);
+            if (std::abs(v) > max_abs) {
+                max_abs = std::abs(v);
+                max_val = v;
+            }
+        }
+        CHECK(max_val > 0.0);
+    }
+
+    const SparseMatrix lap = laplacian_1d(1200);
+    std::vector<double> x(1200, 1.0);
+    std::vector<double> rhs(1200, 0.0);
+    rhs[0] = 1.0;
+    rhs[1199] = 1.0;
+    const std::string before = hash_doubles(x);
+    conjugate_gradient(lap, rhs, x, 50, nullptr);
+    CHECK(hash_doubles(x) == before);
+}
+
 }

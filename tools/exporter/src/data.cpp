@@ -5,10 +5,12 @@
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
 
+#include <atomic>
 #include <fstream>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace slash::exporter::detail {
@@ -119,7 +121,8 @@ fs::path resolve_package_root(const fs::path& unpacked, const std::string& licen
     fs::path single_dir;
     std::size_t dir_count = 0;
     for (const auto& entry : fs::directory_iterator(unpacked, ec)) {
-        if (entry.path().filename() == kMarker) {
+        const std::string fname = entry.path().filename().string();
+        if (fname == kMarker || fname == ".slash-toolchain.json") {
             continue;
         }
         if (entry.is_directory(ec)) {
@@ -203,7 +206,13 @@ Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
     const std::string folder_name =
         package.download.folder.empty() ? package.download.name : package.download.folder;
     const fs::path target = fs::absolute(dir / folder_name, ec);
-    const fs::path partial = fs::absolute(dir / (".partial-" + package.download.name), ec);
+    static std::atomic<std::uint64_t> data_stage_counter{0};
+    const std::uint64_t stage_id = data_stage_counter.fetch_add(1, std::memory_order_relaxed);
+    const std::size_t tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    const fs::path partial =
+        fs::absolute(dir / (".partial-" + package.download.name + "-" + std::to_string(tid) + "-" +
+                            std::to_string(stage_id)),
+                     ec);
     const auto clean_up = [&] {
         std::error_code ignored;
         fs::remove_all(partial, ignored);

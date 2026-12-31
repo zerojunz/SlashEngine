@@ -53,7 +53,8 @@ scene3d::FaceBaseSource installed_face_base_source(const fs::path& dir_override)
         const std::string key = face_base_key(packages);
         const fs::path cache_dir = root / "heads" / key;
 
-        if (auto cached = scene3d::read_face_base(cache_dir); cached) {
+        if (auto cached = scene3d::read_face_base(cache_dir);
+            cached && cached.value()->key == key) {
             return cached;
         }
 

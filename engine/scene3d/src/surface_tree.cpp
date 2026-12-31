@@ -86,9 +86,47 @@ bool ray_box(const double min_b[3], const double max_b[3], Vec3d origin, Vec3d d
     return true;
 }
 
+void closest_on_segment(Vec3d a, Vec3d b, Vec3d p, Vec3d& out_point, double& out_t) {
+    const Vec3d ab = b - a;
+    const double len2 = dot_d(ab, ab);
+    if (len2 <= 1e-30) {
+        out_point = a;
+        out_t = 0.0;
+        return;
+    }
+    out_t = std::clamp(dot_d(p - a, ab) / len2, 0.0, 1.0);
+    out_point = a + (ab * out_t);
+}
+
 void closest_on_triangle(Vec3d a, Vec3d b, Vec3d c, Vec3d p, Vec3d& out_point, Vec3d& out_bary) {
     const Vec3d ab = b - a;
     const Vec3d ac = c - a;
+    const Vec3d area_vec = cross_d(ab, ac);
+    if (dot_d(area_vec, area_vec) <= 1e-30) {
+        Vec3d p_ab{};
+        Vec3d p_bc{};
+        Vec3d p_ca{};
+        double t_ab = 0.0;
+        double t_bc = 0.0;
+        double t_ca = 0.0;
+        closest_on_segment(a, b, p, p_ab, t_ab);
+        closest_on_segment(b, c, p, p_bc, t_bc);
+        closest_on_segment(c, a, p, p_ca, t_ca);
+        const double d_ab = dot_d(p_ab - p, p_ab - p);
+        const double d_bc = dot_d(p_bc - p, p_bc - p);
+        const double d_ca = dot_d(p_ca - p, p_ca - p);
+        if (d_ab <= d_bc && d_ab <= d_ca) {
+            out_point = p_ab;
+            out_bary = {1.0 - t_ab, t_ab, 0.0};
+        } else if (d_bc <= d_ca) {
+            out_point = p_bc;
+            out_bary = {0.0, 1.0 - t_bc, t_bc};
+        } else {
+            out_point = p_ca;
+            out_bary = {t_ca, 0.0, 1.0 - t_ca};
+        }
+        return;
+    }
     const Vec3d ap = p - a;
     const double d1 = dot_d(ab, ap);
     const double d2 = dot_d(ac, ap);
@@ -149,10 +187,20 @@ SurfaceTree::SurfaceTree(std::span<const Vec3> positions, std::span<const std::u
     if (tri_count == 0 || positions_.empty()) {
         return;
     }
-    order_.resize(tri_count);
-    std::iota(order_.begin(), order_.end(), 0U);
-    nodes_.reserve(tri_count * 2);
-    build(0, static_cast<std::uint32_t>(tri_count));
+    order_.reserve(tri_count);
+    for (std::size_t t = 0; t < tri_count; ++t) {
+        const std::uint32_t i0 = indices_[(t * 3) + 0];
+        const std::uint32_t i1 = indices_[(t * 3) + 1];
+        const std::uint32_t i2 = indices_[(t * 3) + 2];
+        if (i0 < positions_.size() && i1 < positions_.size() && i2 < positions_.size()) {
+            order_.push_back(static_cast<std::uint32_t>(t));
+        }
+    }
+    if (order_.empty()) {
+        return;
+    }
+    nodes_.reserve(order_.size() * 2);
+    build(0, static_cast<std::uint32_t>(order_.size()));
 }
 
 std::uint32_t SurfaceTree::build(std::uint32_t begin, std::uint32_t end) {

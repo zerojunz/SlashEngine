@@ -352,6 +352,7 @@ TEST_CASE("face data: base cache builds, rebuilds on missing base.glb, rejects s
         CHECK_FALSE(fail_real.ok);
         CHECK(fail_real.message.find("slash-cli data install face") != std::string::npos);
         CHECK_FALSE(fs::exists(data_root / "heads"));
+        CHECK_FALSE(fs::exists(project / "portraits"));
 
         slash::command::SessionOptions dry_opts = opts;
         dry_opts.write_files = false;
@@ -360,6 +361,7 @@ TEST_CASE("face data: base cache builds, rebuilds on missing base.glb, rejects s
         CHECK_FALSE(fail_dry.ok);
         CHECK(fail_dry.message.find("slash-cli data install face") != std::string::npos);
         CHECK_FALSE(fs::exists(data_root / "heads"));
+        CHECK_FALSE(fs::exists(project / "portraits"));
     }
 
     {
@@ -375,6 +377,14 @@ TEST_CASE("face data: base cache builds, rebuilds on missing base.glb, rejects s
         p["face"] = "faces/hero.face.json";
         const auto ok_portrait = with_net.call("face.portrait", p);
         REQUIRE_MESSAGE(ok_portrait.ok, ok_portrait.message);
+        REQUIRE(ok_portrait.value.find("head") != nullptr);
+        CHECK(ok_portrait.value.find("head")->as_string() == "standard");
+        REQUIRE(ok_portrait.value.find("base_key") != nullptr);
+        CHECK(ok_portrait.value.find("base_key")->as_string() == slash::exporter::face_base_key());
+        REQUIRE(ok_portrait.value.find("out") != nullptr);
+        const fs::path png_path = project / ok_portrait.value.find("out")->as_string();
+        REQUIRE(fs::is_regular_file(png_path));
+        CHECK(fs::file_size(png_path) > 200);
     }
 
     const std::string key = slash::exporter::face_base_key();
@@ -405,4 +415,30 @@ TEST_CASE("face data: base cache builds, rebuilds on missing base.glb, rejects s
     REQUIRE(slash::platform::write_file((stale_dir / "base.glb").string(), glb_after.value()).ok());
     REQUIRE(slash::platform::write_file((stale_dir / "regions.json").string(), "[]").ok());
     CHECK_FALSE(slash::scene3d::read_face_base(stale_dir).ok());
+
+    const fs::path broken_root = tmp.path / "broken-data";
+    const fs::path bad_ict = src / "bad-ict";
+    fs::create_directories(bad_ict / "FaceXModel", ec);
+    REQUIRE(slash::platform::write_file((bad_ict / "LICENSE").string(), mit_text).ok());
+    REQUIRE(slash::platform::write_file(
+                (bad_ict / "FaceXModel" / "generic_neutral_mesh.obj").string(), "# empty\n")
+                .ok());
+    const std::vector<slash::exporter::DataPackage> broken_pkgs = {
+        pack_dir(bad_ict, "ict-facekit-light", "MIT", "LICENSE", mit_text),
+        pack_dir(mhr_src, "momentum-human-rig", "Apache-2.0", "assets/LICENSE.txt", apache_text),
+    };
+    slash::exporter::set_data_packages_for_test(broken_pkgs);
+    slash::exporter::set_data_dir_for_test(broken_root);
+    slash::scene3d::set_face_base_source(slash::exporter::installed_face_base_source(broken_root));
+    {
+        slash::command::SessionOptions opts;
+        opts.face_data = "installed";
+        opts.capabilities = {slash::command::Capability::Read, slash::command::Capability::Network,
+                             slash::command::Capability::Build};
+        slash::command::Session broken_session(components, registry, opts);
+        slash::json::Value params = slash::json::Object{};
+        params["packages"] = slash::json::Array{"face"};
+        const auto bad_install = broken_session.call("data.install", params);
+        CHECK_FALSE(bad_install.ok);
+    }
 }

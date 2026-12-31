@@ -60,6 +60,11 @@ Vec3d to_d(Vec3 v) {
 Vec3 from_d(Vec3d v) {
     return {static_cast<real_t>(v.x), static_cast<real_t>(v.y), static_cast<real_t>(v.z)};
 }
+Vec3 from_d_canonical(Vec3d v) {
+    return {static_cast<real_t>(static_cast<float>(v.x)),
+            static_cast<real_t>(static_cast<float>(v.y)),
+            static_cast<real_t>(static_cast<float>(v.z))};
+}
 Vec3d operator+(Vec3d a, Vec3d b) {
     return {a.x + b.x, a.y + b.y, a.z + b.z};
 }
@@ -83,6 +88,15 @@ Vec3d norm_d(Vec3d v) {
     return l > 1e-12 ? (v * (1.0 / l)) : Vec3d{0.0, 0.0, 1.0};
 }
 
+std::string to_lower_ascii(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text) {
+        out.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+    }
+    return out;
+}
+
 std::uint64_t splitmix64(std::uint64_t x) noexcept {
     x += 0x9E3779B97F4A7C15ULL;
     x = (x ^ (x >> 30U)) * 0xBF58476D1CE4E5B9ULL;
@@ -94,6 +108,9 @@ struct ParsedObj {
     std::vector<Vec3> positions;
     std::vector<Vec2> uvs;
     std::vector<std::array<std::uint32_t, 3>> triangles;
+    std::vector<std::array<std::uint32_t, 3>> uv_triangles;
+    std::vector<IctPartKind> triangle_parts;
+    bool has_part_materials = false;
 };
 
 int parse_obj_index(std::string_view token, int count) {
@@ -119,10 +136,37 @@ int parse_obj_index(std::string_view token, int count) {
     return val - 1;
 }
 
+IctPartKind classify_ict_material(std::string_view mtl) {
+    if (mtl == "M_BackHead") {
+        return IctPartKind::BackHead;
+    }
+    if (mtl == "M_GumsTongue") {
+        return IctPartKind::GumsTongue;
+    }
+    if (mtl == "M_Teeth") {
+        return IctPartKind::Teeth;
+    }
+    if (mtl == "M_ScleraLeft" || mtl == "M_IrisLeft") {
+        return IctPartKind::EyeLeft;
+    }
+    if (mtl == "M_ScleraRight" || mtl == "M_IrisRight") {
+        return IctPartKind::EyeRight;
+    }
+    if (mtl == "M_LacrimalFluid" || mtl == "M_EyeBlend") {
+        return IctPartKind::TearFilm;
+    }
+    if (mtl == "M_EyeOcclusion") {
+        return IctPartKind::EyeOcclusion;
+    }
+    if (mtl == "M_EyeLashes") {
+        return IctPartKind::Eyelashes;
+    }
+    return IctPartKind::Face;
+}
+
 Result<ParsedObj> parse_obj_raw(std::string_view text) {
     ParsedObj out;
-    std::vector<Vec2> raw_uvs;
-    std::vector<bool> uv_set;
+    IctPartKind current_part = IctPartKind::Face;
 
     std::size_t pos = 0;
     while (pos < text.size()) {
@@ -150,16 +194,24 @@ Result<ParsedObj> parse_obj_raw(std::string_view text) {
             double u = 0.0;
             double v = 0.0;
             if (iss >> u >> v) {
-                raw_uvs.push_back({static_cast<real_t>(u), static_cast<real_t>(v)});
+                out.uvs.push_back({static_cast<real_t>(u), static_cast<real_t>(v)});
+            }
+        } else if (line.starts_with("usemtl ")) {
+            std::string_view mtl = line.substr(7);
+            while (!mtl.empty() && (mtl.front() == ' ' || mtl.front() == '\t')) {
+                mtl.remove_prefix(1);
+            }
+            while (!mtl.empty() && (mtl.back() == ' ' || mtl.back() == '\t')) {
+                mtl.remove_suffix(1);
+            }
+            current_part = classify_ict_material(mtl);
+            if (current_part != IctPartKind::Face) {
+                out.has_part_materials = true;
             }
         } else if (line[0] == 'f' && line[1] == ' ') {
-            if (out.uvs.size() < out.positions.size()) {
-                out.uvs.resize(out.positions.size(),
-                               Vec2{static_cast<real_t>(0), static_cast<real_t>(0)});
-                uv_set.resize(out.positions.size(), false);
-            }
             std::istringstream iss(std::string(line.substr(2)));
             std::vector<std::uint32_t> face_verts;
+            std::vector<std::uint32_t> face_uvs;
             std::string tok;
             while (iss >> tok) {
                 const std::size_t slash1 = tok.find('/');
@@ -170,29 +222,30 @@ Result<ParsedObj> parse_obj_raw(std::string_view text) {
                 if (vi < 0 || static_cast<std::size_t>(vi) >= out.positions.size()) {
                     continue;
                 }
+                std::uint32_t uvi = 0U;
                 if (slash1 != std::string::npos) {
                     const std::size_t slash2 = tok.find('/', slash1 + 1);
                     const std::string_view vt_str =
                         slash2 == std::string::npos
                             ? std::string_view(tok).substr(slash1 + 1)
                             : std::string_view(tok).substr(slash1 + 1, slash2 - slash1 - 1);
-                    const int vti = parse_obj_index(vt_str, static_cast<int>(raw_uvs.size()));
-                    if (vti >= 0 && static_cast<std::size_t>(vti) < raw_uvs.size() &&
-                        !uv_set[static_cast<std::size_t>(vi)]) {
-                        out.uvs[static_cast<std::size_t>(vi)] =
-                            raw_uvs[static_cast<std::size_t>(vti)];
-                        uv_set[static_cast<std::size_t>(vi)] = true;
+                    const int vti = parse_obj_index(vt_str, static_cast<int>(out.uvs.size()));
+                    if (vti >= 0 && static_cast<std::size_t>(vti) < out.uvs.size()) {
+                        uvi = static_cast<std::uint32_t>(vti);
                     }
                 }
                 face_verts.push_back(static_cast<std::uint32_t>(vi));
+                face_uvs.push_back(uvi);
             }
             for (std::size_t k = 1; k + 1 < face_verts.size(); ++k) {
                 out.triangles.push_back({face_verts[0], face_verts[k], face_verts[k + 1]});
+                out.uv_triangles.push_back({face_uvs[0], face_uvs[k], face_uvs[k + 1]});
+                out.triangle_parts.push_back(current_part);
             }
         }
     }
-    if (out.uvs.size() < out.positions.size()) {
-        out.uvs.resize(out.positions.size(), Vec2{static_cast<real_t>(0), static_cast<real_t>(0)});
+    if (out.uvs.empty()) {
+        out.uvs.push_back(Vec2{static_cast<real_t>(0), static_cast<real_t>(0)});
     }
     if (out.positions.empty()) {
         return make_error(ErrorCode::InvalidArgument, "OBJ has no vertices");
@@ -205,19 +258,45 @@ struct Similarity {
     Vec3d t{};
     double s = 1.0;
 
-    [[nodiscard]] Vec3d apply(Vec3d p) const {
-        const Vec3d sp = p * s;
+    [[nodiscard]] Vec3d rotate(Vec3d p) const {
         const double w = q[0];
-        const double x = q[1];
-        const double y = q[2];
-        const double z = q[3];
-        const Vec3d u{x, y, z};
-        const Vec3d uv = cross_d(u, sp);
+        const Vec3d u{q[1], q[2], q[3]};
+        const Vec3d uv = cross_d(u, p);
         const Vec3d uuv = cross_d(u, uv);
-        const Vec3d rot = sp + (uv * (2.0 * w)) + (uuv * 2.0);
-        return rot + t;
+        return p + (uv * (2.0 * w)) + (uuv * 2.0);
     }
+
+    [[nodiscard]] Vec3d apply_linear(Vec3d v) const { return rotate(v * s); }
+
+    [[nodiscard]] Vec3d apply(Vec3d p) const { return apply_linear(p) + t; }
 };
+
+std::array<double, 4> quat_mul(const std::array<double, 4>& a, const std::array<double, 4>& b) {
+    std::array<double, 4> out{
+        (a[0] * b[0]) - (a[1] * b[1]) - (a[2] * b[2]) - (a[3] * b[3]),
+        (a[0] * b[1]) + (a[1] * b[0]) + (a[2] * b[3]) - (a[3] * b[2]),
+        (a[0] * b[2]) - (a[1] * b[3]) + (a[2] * b[0]) + (a[3] * b[1]),
+        (a[0] * b[3]) + (a[1] * b[2]) - (a[2] * b[1]) + (a[3] * b[0]),
+    };
+    const double n =
+        std::sqrt((out[0] * out[0]) + (out[1] * out[1]) + (out[2] * out[2]) + (out[3] * out[3]));
+    if (n > 1e-12) {
+        for (double& c : out) {
+            c /= n;
+        }
+    } else {
+        out = {1.0, 0.0, 0.0, 0.0};
+    }
+    return out;
+}
+
+Similarity compose_similarity(const Similarity& outer, const Similarity& inner) {
+    Similarity out;
+    out.q = quat_mul(outer.q, inner.q);
+    out.s = outer.s * inner.s;
+    out.t = outer.apply(inner.t);
+    return out;
+}
 
 Similarity fit_similarity_horn(const std::vector<Vec3d>& from, const std::vector<Vec3d>& to) {
     Similarity out;
@@ -225,47 +304,55 @@ Similarity fit_similarity_horn(const std::vector<Vec3d>& from, const std::vector
     if (n < 3) {
         return out;
     }
-    Vec3d c_from{};
-    Vec3d c_to{};
+    std::vector<double> fx(n);
+    std::vector<double> fy(n);
+    std::vector<double> fz(n);
+    std::vector<double> tx(n);
+    std::vector<double> ty(n);
+    std::vector<double> tz(n);
     for (std::size_t i = 0; i < n; ++i) {
-        c_from = c_from + from[i];
-        c_to = c_to + to[i];
+        fx[i] = from[i].x;
+        fy[i] = from[i].y;
+        fz[i] = from[i].z;
+        tx[i] = to[i].x;
+        ty[i] = to[i].y;
+        tz[i] = to[i].z;
     }
     const double inv_n = 1.0 / static_cast<double>(n);
-    c_from = c_from * inv_n;
-    c_to = c_to * inv_n;
+    const Vec3d c_from{ordered_sum(fx) * inv_n, ordered_sum(fy) * inv_n, ordered_sum(fz) * inv_n};
+    const Vec3d c_to{ordered_sum(tx) * inv_n, ordered_sum(ty) * inv_n, ordered_sum(tz) * inv_n};
 
-    double sxx = 0.0;
-    double sxy = 0.0;
-    double sxz = 0.0;
-    double syx = 0.0;
-    double syy = 0.0;
-    double syz = 0.0;
-    double szx = 0.0;
-    double szy = 0.0;
-    double szz = 0.0;
-    double var_from = 0.0;
-    double var_to = 0.0;
-
+    std::vector<double> ax(n);
+    std::vector<double> ay(n);
+    std::vector<double> az(n);
+    std::vector<double> bx(n);
+    std::vector<double> by(n);
+    std::vector<double> bz(n);
     for (std::size_t i = 0; i < n; ++i) {
-        const Vec3d a = from[i] - c_from;
-        const Vec3d b = to[i] - c_to;
-        var_from += dot_d(a, a);
-        var_to += dot_d(b, b);
-        sxx += a.x * b.x;
-        sxy += a.x * b.y;
-        sxz += a.x * b.z;
-        syx += a.y * b.x;
-        syy += a.y * b.y;
-        syz += a.y * b.z;
-        szx += a.z * b.x;
-        szy += a.z * b.y;
-        szz += a.z * b.z;
+        ax[i] = from[i].x - c_from.x;
+        ay[i] = from[i].y - c_from.y;
+        az[i] = from[i].z - c_from.z;
+        bx[i] = to[i].x - c_to.x;
+        by[i] = to[i].y - c_to.y;
+        bz[i] = to[i].z - c_to.z;
     }
+
+    const double var_from = ordered_dot(ax, ax) + ordered_dot(ay, ay) + ordered_dot(az, az);
+    const double var_to = ordered_dot(bx, bx) + ordered_dot(by, by) + ordered_dot(bz, bz);
     if (var_from <= 1e-18 || var_to <= 1e-18) {
         out.t = c_to - c_from;
         return out;
     }
+
+    const double sxx = ordered_dot(ax, bx);
+    const double sxy = ordered_dot(ax, by);
+    const double sxz = ordered_dot(ax, bz);
+    const double syx = ordered_dot(ay, bx);
+    const double syy = ordered_dot(ay, by);
+    const double syz = ordered_dot(ay, bz);
+    const double szx = ordered_dot(az, bx);
+    const double szy = ordered_dot(az, by);
+    const double szz = ordered_dot(az, bz);
 
     DenseMatrix nmat;
     nmat.rows = 4;
@@ -291,20 +378,20 @@ Similarity fit_similarity_horn(const std::vector<Vec3d>& from, const std::vector
     Similarity unit_rot = out;
     unit_rot.s = 1.0;
     unit_rot.t = {};
-    double num = 0.0;
+    std::vector<double> dots(n, 0.0);
     for (std::size_t i = 0; i < n; ++i) {
-        const Vec3d ra = unit_rot.apply(from[i] - c_from);
-        const Vec3d b = to[i] - c_to;
-        num += dot_d(ra, b);
+        const Vec3d ra = unit_rot.rotate({ax[i], ay[i], az[i]});
+        dots[i] = dot_d(ra, {bx[i], by[i], bz[i]});
     }
+    const double num = ordered_sum(dots);
     out.s = num > 1e-12 ? (num / var_from) : std::sqrt(var_to / var_from);
     unit_rot.s = out.s;
-    out.t = c_to - unit_rot.apply(c_from);
+    out.t = c_to - unit_rot.apply_linear(c_from);
     return out;
 }
 
-std::vector<std::uint32_t>
-extract_boundary_loop(const std::vector<std::array<std::uint32_t, 3>>& tris) {
+std::vector<std::vector<std::uint32_t>>
+extract_boundary_loops(const std::vector<std::array<std::uint32_t, 3>>& tris) {
     std::map<std::pair<std::uint32_t, std::uint32_t>, int> edge_counts;
     for (const auto& t : tris) {
         edge_counts[{t[0], t[1]}] += 1;
@@ -321,7 +408,7 @@ extract_boundary_loop(const std::vector<std::array<std::uint32_t, 3>>& tris) {
         std::ranges::sort(nbrs);
     }
     std::set<std::uint32_t> visited;
-    std::vector<std::uint32_t> best_loop;
+    std::vector<std::vector<std::uint32_t>> loops;
     std::vector<std::uint32_t> keys;
     keys.reserve(next_map.size());
     for (const auto& [k, _] : next_map) {
@@ -350,11 +437,17 @@ extract_boundary_loop(const std::vector<std::array<std::uint32_t, 3>>& tris) {
             }
             cur = chosen;
         }
-        if (loop.size() > best_loop.size()) {
-            best_loop = std::move(loop);
+        if (loop.size() >= 3) {
+            loops.push_back(std::move(loop));
         }
     }
-    return best_loop;
+    std::ranges::sort(loops, [](const auto& a, const auto& b) {
+        if (a.size() != b.size()) {
+            return a.size() > b.size();
+        }
+        return a.front() < b.front();
+    });
+    return loops;
 }
 
 double signed_area_xy(const std::vector<std::uint32_t>& loop, const std::vector<Vec3d>& pts) {
@@ -422,6 +515,7 @@ std::vector<double> cumulative_arc(const std::vector<std::uint32_t>& loop,
 struct WeldedMesh {
     std::vector<Vec3d> positions;
     std::vector<std::array<std::uint32_t, 3>> triangles;
+    std::vector<std::array<std::uint32_t, 3>> orig_corners;
     std::vector<std::uint32_t> orig_vertex;
 };
 
@@ -450,11 +544,15 @@ WeldedMesh weld_surface(const ModelSurface& surf) {
         remap[i] = it->second;
     }
     for (std::size_t i = 0; i + 2 < surf.indices.size(); i += 3) {
-        const std::uint32_t a = remap[surf.indices[i + 0]];
-        const std::uint32_t b = remap[surf.indices[i + 1]];
-        const std::uint32_t c = remap[surf.indices[i + 2]];
+        const std::uint32_t oa = surf.indices[i + 0];
+        const std::uint32_t ob = surf.indices[i + 1];
+        const std::uint32_t oc = surf.indices[i + 2];
+        const std::uint32_t a = remap[oa];
+        const std::uint32_t b = remap[ob];
+        const std::uint32_t c = remap[oc];
         if (a != b && b != c && c != a) {
             out.triangles.push_back({a, b, c});
+            out.orig_corners.push_back({oa, ob, oc});
         }
     }
     return out;
@@ -511,6 +609,15 @@ ModelSurface make_ellipsoid_part(Vec3d center, Vec3d radii, int material, int st
     return out;
 }
 
+void append_surface(ModelSurface& dst, const ModelSurface& src) {
+    const auto base = static_cast<std::uint32_t>(dst.vertices.size());
+    dst.vertices.insert(dst.vertices.end(), src.vertices.begin(), src.vertices.end());
+    dst.weights.insert(dst.weights.end(), src.weights.begin(), src.weights.end());
+    for (const std::uint32_t idx : src.indices) {
+        dst.indices.push_back(base + idx);
+    }
+}
+
 std::string normalize_expression_name(std::string_view raw) {
     std::string name(raw);
     if (name.starts_with("expression_")) {
@@ -536,19 +643,8 @@ std::string normalize_expression_name(std::string_view raw) {
     return name;
 }
 
-std::uint16_t map_bone_name(std::string_view name) {
-    std::string lower;
-    lower.reserve(name.size());
-    for (const char c : name) {
-        lower.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
-    }
-    if (lower.find("neck") != std::string::npos || lower.find("spine") != std::string::npos ||
-        lower.find("chest") != std::string::npos) {
-        return 0;
-    }
-    if (lower.find("jaw") != std::string::npos || lower.find("chin") != std::string::npos) {
-        return 2;
-    }
+int match_direct_bone_name(std::string_view name) {
+    const std::string lower = to_lower_ascii(name);
     if (lower.find("eye") != std::string::npos) {
         if (lower.find("left") != std::string::npos || lower.find("_l") != std::string::npos ||
             lower.starts_with("l_")) {
@@ -559,7 +655,125 @@ std::uint16_t map_bone_name(std::string_view name) {
             return 4;
         }
     }
-    return 1;
+    if (lower.find("jaw") != std::string::npos || lower.find("chin") != std::string::npos ||
+        lower.find("tongue") != std::string::npos || lower.find("teeth") != std::string::npos) {
+        return 2;
+    }
+    if (lower.find("head") != std::string::npos) {
+        return 1;
+    }
+    if (lower.find("neck") != std::string::npos || lower.find("spine") != std::string::npos ||
+        lower.find("chest") != std::string::npos || lower.find("clav") != std::string::npos) {
+        return 0;
+    }
+    return -1;
+}
+
+std::uint16_t resolve_node_to_head_bone(const Model& model, std::size_t node_idx) {
+    int cur = static_cast<int>(node_idx);
+    int guard = 0;
+    while (cur >= 0 && static_cast<std::size_t>(cur) < model.nodes.size() && guard < 128) {
+        const int direct = match_direct_bone_name(model.nodes[static_cast<std::size_t>(cur)].name);
+        if (direct >= 0) {
+            return static_cast<std::uint16_t>(direct);
+        }
+        cur = model.nodes[static_cast<std::size_t>(cur)].parent;
+        ++guard;
+    }
+    return 1U;
+}
+
+bool is_head_or_neck_descendant(const Model& model, std::size_t node_idx) {
+    int cur = static_cast<int>(node_idx);
+    int guard = 0;
+    while (cur >= 0 && static_cast<std::size_t>(cur) < model.nodes.size() && guard < 128) {
+        const std::string lower = to_lower_ascii(model.nodes[static_cast<std::size_t>(cur)].name);
+        if (lower.find("neck") != std::string::npos || lower.find("head") != std::string::npos ||
+            lower.find("jaw") != std::string::npos || lower.find("eye") != std::string::npos) {
+            return true;
+        }
+        cur = model.nodes[static_cast<std::size_t>(cur)].parent;
+        ++guard;
+    }
+    return false;
+}
+
+Vec3d affine_apply_pos(const world::Affine3D& a, Vec3d p) {
+    return {
+        (static_cast<double>(a.x.x) * p.x) + (static_cast<double>(a.y.x) * p.y) +
+            (static_cast<double>(a.z.x) * p.z) + static_cast<double>(a.origin.x),
+        (static_cast<double>(a.x.y) * p.x) + (static_cast<double>(a.y.y) * p.y) +
+            (static_cast<double>(a.z.y) * p.z) + static_cast<double>(a.origin.y),
+        (static_cast<double>(a.x.z) * p.x) + (static_cast<double>(a.y.z) * p.y) +
+            (static_cast<double>(a.z.z) * p.z) + static_cast<double>(a.origin.z),
+    };
+}
+
+Vec3d affine_apply_vec(const world::Affine3D& a, Vec3d v) {
+    return {
+        (static_cast<double>(a.x.x) * v.x) + (static_cast<double>(a.y.x) * v.y) +
+            (static_cast<double>(a.z.x) * v.z),
+        (static_cast<double>(a.x.y) * v.x) + (static_cast<double>(a.y.y) * v.y) +
+            (static_cast<double>(a.z.y) * v.z),
+        (static_cast<double>(a.x.z) * v.x) + (static_cast<double>(a.y.z) * v.y) +
+            (static_cast<double>(a.z.z) * v.z),
+    };
+}
+
+Vec3d quat_rotate_xyzw(const std::array<double, 4>& q, Vec3d p) {
+    const double w = q[3];
+    const Vec3d u{q[0], q[1], q[2]};
+    const Vec3d uv = cross_d(u, p);
+    const Vec3d uuv = cross_d(u, uv);
+    return p + (uv * (2.0 * w)) + (uuv * 2.0);
+}
+
+std::vector<Vec3d> compute_node_world_positions(const Model& model) {
+    struct WorldXform {
+        Vec3d pos{};
+        std::array<double, 4> rot{0.0, 0.0, 0.0, 1.0};
+        Vec3d scale{1.0, 1.0, 1.0};
+        bool done = false;
+    };
+    const auto qmul_xyzw = [](const std::array<double, 4>& a,
+                              const std::array<double, 4>& b) -> std::array<double, 4> {
+        return {
+            (a[3] * b[0]) + (a[0] * b[3]) + (a[1] * b[2]) - (a[2] * b[1]),
+            (a[3] * b[1]) - (a[0] * b[2]) + (a[1] * b[3]) + (a[2] * b[0]),
+            (a[3] * b[2]) + (a[0] * b[1]) - (a[1] * b[0]) + (a[2] * b[3]),
+            (a[3] * b[3]) - (a[0] * b[0]) - (a[1] * b[1]) - (a[2] * b[2]),
+        };
+    };
+    std::vector<WorldXform> cache(model.nodes.size());
+    const auto eval = [&](auto&& self, std::size_t idx, int depth) -> const WorldXform& {
+        if (cache[idx].done || depth > 128) {
+            return cache[idx];
+        }
+        const ModelNode& nd = model.nodes[idx];
+        WorldXform local;
+        local.pos = to_d(nd.position);
+        local.rot = {static_cast<double>(nd.rotation.x), static_cast<double>(nd.rotation.y),
+                     static_cast<double>(nd.rotation.z), static_cast<double>(nd.rotation.w)};
+        local.scale = to_d(nd.scale);
+        if (nd.parent >= 0 && static_cast<std::size_t>(nd.parent) < model.nodes.size()) {
+            const WorldXform& p = self(self, static_cast<std::size_t>(nd.parent), depth + 1);
+            const Vec3d scaled{local.pos.x * p.scale.x, local.pos.y * p.scale.y,
+                               local.pos.z * p.scale.z};
+            cache[idx].pos = p.pos + quat_rotate_xyzw(p.rot, scaled);
+            cache[idx].rot = qmul_xyzw(p.rot, local.rot);
+            cache[idx].scale = {p.scale.x * local.scale.x, p.scale.y * local.scale.y,
+                                p.scale.z * local.scale.z};
+        } else {
+            cache[idx] = local;
+        }
+        cache[idx].done = true;
+        return cache[idx];
+    };
+    std::vector<Vec3d> out(model.nodes.size());
+    for (std::size_t i = 0; i < model.nodes.size(); ++i) {
+        out[i] = eval(eval, i, 0).pos;
+    }
+    return out;
 }
 
 std::vector<Vec3d> harmonic_extend(const std::vector<std::array<std::uint32_t, 3>>& triangles,
@@ -656,45 +870,190 @@ std::vector<Vec3d> compute_normals(const std::vector<Vec3d>& pts,
     return n;
 }
 
-FaceRegion classify_joined_region(Vec3d p, Vec3d center, double height) {
-    const double rx = p.x - center.x;
-    const double ry = p.y - center.y;
-    const double rz = p.z - center.z;
-    const double nh = height > 1e-4 ? height : 0.24;
-    if (rz < -0.05 * nh) {
-        return FaceRegion::Scalp;
-    }
-    if (ry > 0.30 * nh) {
-        return FaceRegion::Scalp;
-    }
-    if (ry < -0.40 * nh) {
+struct LandmarkAnchors {
+    Vec3d eye_l{};
+    Vec3d eye_r{};
+    Vec3d nose_tip{};
+    Vec3d mouth_l{};
+    Vec3d mouth_r{};
+    Vec3d chin{};
+    Vec3d brow_mid{};
+    Vec3d tragus_l{};
+    Vec3d tragus_r{};
+    double face_height = 0.20;
+};
+
+FaceRegion classify_landmark_region(Vec3d p, const LandmarkAnchors& a) {
+    const double eye_y = 0.5 * (a.eye_l.y + a.eye_r.y);
+    const double eye_z = 0.5 * (a.eye_l.z + a.eye_r.z);
+    const double eye_half_x = std::max(0.020, 0.5 * std::abs(a.eye_l.x - a.eye_r.x));
+    const double mouth_y = 0.5 * (a.mouth_l.y + a.mouth_r.y);
+    const double mouth_half_x = std::max(0.018, 0.5 * std::abs(a.mouth_l.x - a.mouth_r.x));
+    const double ear_x = std::max(0.060, 0.5 * (std::abs(a.tragus_l.x) + std::abs(a.tragus_r.x)));
+    const double ear_z = 0.5 * (a.tragus_l.z + a.tragus_r.z);
+    const double h = std::max(0.12, a.face_height);
+
+    if (p.y < a.chin.y - (0.06 * h)) {
         return FaceRegion::Neck;
     }
-    if (std::abs(rx) > 0.34 * nh) {
+    if (p.z < ear_z - (0.08 * h) || p.y > a.brow_mid.y + (0.42 * h)) {
+        return FaceRegion::Scalp;
+    }
+    if (std::abs(p.x) > ear_x * 0.85 && p.z < eye_z - (0.05 * h) && p.y > a.chin.y &&
+        p.y < a.brow_mid.y + (0.15 * h)) {
         return FaceRegion::Ears;
     }
-    if (ry > 0.15 * nh) {
-        return std::abs(rx) > 0.22 * nh ? FaceRegion::Temples : FaceRegion::Forehead;
+    if (p.y > a.brow_mid.y + (0.04 * h)) {
+        return std::abs(p.x) > eye_half_x * 1.65 ? FaceRegion::Temples : FaceRegion::Forehead;
     }
-    if (ry > 0.06 * nh) {
-        return std::abs(rx) > 0.22 * nh ? FaceRegion::Temples : FaceRegion::BrowRidge;
+    if (p.y > eye_y + (0.04 * h)) {
+        return std::abs(p.x) > eye_half_x * 1.65 ? FaceRegion::Temples : FaceRegion::BrowRidge;
     }
-    if (ry > -0.05 * nh && std::abs(rx) > 0.06 * nh && std::abs(rx) < 0.22 * nh) {
+    if (p.y >= eye_y - (0.09 * h) && p.y <= eye_y + (0.09 * h) &&
+        std::abs(p.x) >= eye_half_x * 0.45 && std::abs(p.x) <= eye_half_x * 1.60 && p.z > ear_z) {
         return FaceRegion::Eyes;
     }
-    if (ry > -0.15 * nh && std::abs(rx) <= 0.10 * nh) {
+    if (p.y >= a.nose_tip.y - (0.10 * h) && p.y <= eye_y + (0.04 * h) &&
+        std::abs(p.x) <= eye_half_x * 0.65 && p.z > eye_z - (0.04 * h)) {
         return FaceRegion::Nose;
     }
-    if (ry > -0.28 * nh && std::abs(rx) <= 0.14 * nh) {
+    if (p.y >= mouth_y - (0.12 * h) && p.y <= mouth_y + (0.12 * h) &&
+        std::abs(p.x) <= mouth_half_x * 1.35 && p.z > ear_z) {
         return FaceRegion::Mouth;
     }
-    if (ry <= -0.28 * nh && std::abs(rx) <= 0.12 * nh) {
+    if (p.y < mouth_y - (0.10 * h) && std::abs(p.x) <= mouth_half_x * 1.15 && p.z > ear_z) {
         return FaceRegion::Chin;
     }
-    if (ry <= -0.18 * nh) {
+    if (p.y < mouth_y + (0.04 * h)) {
         return FaceRegion::Jaw;
     }
     return FaceRegion::Cheeks;
+}
+
+struct IctPartMesh {
+    ModelSurface surface;
+    std::vector<std::uint32_t> ict_vertices;
+};
+
+IctPartMesh
+build_ict_part_surface(const IctData& ict, const std::vector<std::size_t>& tri_indices,
+                       const Similarity& ict_sim, int material,
+                       const std::function<std::uint16_t(std::uint32_t, Vec3d)>& bone_of) {
+    IctPartMesh out;
+    out.surface.material = material;
+
+    std::vector<Vec3d> tpos(ict.neutral.size());
+    std::vector<bool> used(ict.neutral.size(), false);
+    for (const std::size_t ti : tri_indices) {
+        for (const std::uint32_t v : ict.triangles[ti]) {
+            if (!used[v]) {
+                tpos[v] = ict_sim.apply(to_d(ict.neutral[v]));
+                used[v] = true;
+            }
+        }
+    }
+
+    std::vector<Vec3d> vnrm(ict.neutral.size(), Vec3d{});
+    for (const std::size_t ti : tri_indices) {
+        const auto& t = ict.triangles[ti];
+        const Vec3d fn = cross_d(tpos[t[1]] - tpos[t[0]], tpos[t[2]] - tpos[t[0]]);
+        vnrm[t[0]] = vnrm[t[0]] + fn;
+        vnrm[t[1]] = vnrm[t[1]] + fn;
+        vnrm[t[2]] = vnrm[t[2]] + fn;
+    }
+
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> corner_map;
+    for (const std::size_t ti : tri_indices) {
+        const auto& t = ict.triangles[ti];
+        const auto& uvt = ti < ict.uv_triangles.size() ? ict.uv_triangles[ti] : t;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::uint32_t pv = t[k];
+            const std::uint32_t uvi = uvt[k] < ict.uvs.size() ? uvt[k] : 0U;
+            const auto [it, inserted] = corner_map.emplace(
+                std::make_pair(pv, uvi), static_cast<std::uint32_t>(out.surface.vertices.size()));
+            if (inserted) {
+                const Vec2 uv = uvi < ict.uvs.size() ? ict.uvs[uvi] : Vec2{};
+                out.surface.vertices.push_back(make_vertex_rgba(tpos[pv], vnrm[pv], uv));
+                VertexWeights vw{};
+                vw.joints[0] = bone_of(pv, tpos[pv]);
+                vw.weights[0] = 1.0F;
+                out.surface.weights.push_back(vw);
+                out.ict_vertices.push_back(pv);
+            }
+            out.surface.indices.push_back(it->second);
+        }
+    }
+    return out;
+}
+
+Vec3d surface_centroid(const ModelSurface& surf, Vec3d fallback) {
+    if (surf.vertices.empty()) {
+        return fallback;
+    }
+    Vec3d sum{};
+    for (const auto& v : surf.vertices) {
+        sum.x += static_cast<double>(v.position[0]);
+        sum.y += static_cast<double>(v.position[1]);
+        sum.z += static_cast<double>(v.position[2]);
+    }
+    return sum * (1.0 / static_cast<double>(surf.vertices.size()));
+}
+
+void bake_mouth_interior_ao(ModelMesh& mesh) {
+    std::vector<Vec3> mouth_occ_pts;
+    std::vector<std::uint32_t> mouth_occ_idx;
+    for (const std::size_t si :
+         {std::size_t{3}, std::size_t{4}, std::size_t{5}, std::size_t{6}, std::size_t{7}}) {
+        const auto base_v = static_cast<std::uint32_t>(mouth_occ_pts.size());
+        for (const auto& v : mesh.surfaces[si].vertices) {
+            mouth_occ_pts.push_back({static_cast<real_t>(v.position[0]),
+                                     static_cast<real_t>(v.position[1]),
+                                     static_cast<real_t>(v.position[2])});
+        }
+        for (const std::uint32_t idx : mesh.surfaces[si].indices) {
+            mouth_occ_idx.push_back(base_v + idx);
+        }
+    }
+    const SurfaceTree mouth_tree(mouth_occ_pts, mouth_occ_idx);
+
+    const auto bake_surf = [&](ModelSurface& surf) {
+        for (std::size_t vi = 0; vi < surf.vertices.size(); ++vi) {
+            const Vec3d p{surf.vertices[vi].position[0], surf.vertices[vi].position[1],
+                          surf.vertices[vi].position[2]};
+            const Vec3d n = norm_d({surf.vertices[vi].normal[0], surf.vertices[vi].normal[1],
+                                    surf.vertices[vi].normal[2]});
+            const Vec3d up = std::abs(n.y) < 0.9 ? Vec3d{0.0, 1.0, 0.0} : Vec3d{1.0, 0.0, 0.0};
+            const Vec3d tx = norm_d(cross_d(up, n));
+            const Vec3d ty = cross_d(n, tx);
+            int escaped = 0;
+            constexpr int kRays = 64;
+            for (std::uint64_t r = 0; r < static_cast<std::uint64_t>(kRays); ++r) {
+                const auto base_seed =
+                    (static_cast<std::uint64_t>(vi) * std::uint64_t{131}) + (r * std::uint64_t{2});
+                const std::uint64_t h1 = splitmix64(base_seed + std::uint64_t{1});
+                const std::uint64_t h2 = splitmix64(base_seed + std::uint64_t{2});
+                const double u1 = static_cast<double>(h1 >> 11U) * (1.0 / 9007199254740992.0);
+                const double u2 = static_cast<double>(h2 >> 11U) * (1.0 / 9007199254740992.0);
+                const double cos_theta = std::sqrt(u1);
+                const double sin_theta = std::sqrt(std::max(0.0, 1.0 - u1));
+                const Vec2f phi = cos_sin(static_cast<float>(u2 * 2.0 * std::numbers::pi));
+                const Vec3d dir = norm_d((tx * (sin_theta * phi.x)) + (ty * (sin_theta * phi.y)) +
+                                         (n * cos_theta));
+                const Vec3d orig = p + (n * 0.0005);
+                const auto hit = mouth_tree.ray(from_d(orig), from_d(dir), 0.15);
+                if (!hit) {
+                    ++escaped;
+                }
+            }
+            const double ao =
+                std::clamp(static_cast<double>(escaped) / static_cast<double>(kRays), 0.0, 1.0);
+            const auto c = static_cast<std::uint8_t>(std::llround(ao * 255.0));
+            surf.vertices[vi].rgba = {c, c, c, 255};
+        }
+    };
+    bake_surf(mesh.surfaces[5]);
+    bake_surf(mesh.surfaces[6]);
+    bake_surf(mesh.surfaces[7]);
 }
 
 }
@@ -719,6 +1078,9 @@ Result<IctData> read_ict(const fs::path& folder, const ModelReader& read) {
     out.neutral = parsed.value().positions;
     out.triangles = parsed.value().triangles;
     out.uvs = parsed.value().uvs;
+    out.uv_triangles = parsed.value().uv_triangles;
+    out.triangle_parts = parsed.value().triangle_parts;
+    out.has_part_materials = parsed.value().has_part_materials;
 
     double min_y = std::numeric_limits<double>::infinity();
     double max_y = -std::numeric_limits<double>::infinity();
@@ -832,6 +1194,7 @@ Result<IctData> read_ict(const fs::path& folder, const ModelReader& read) {
             }
         }
     }
+    out.has_multipie = loaded_multipie;
     if (!loaded_multipie) {
         const std::uint32_t count = out.parts.face.second - out.parts.face.first;
         for (std::size_t i = 0; i < 68; ++i) {
@@ -863,15 +1226,297 @@ Result<MhrData> read_mhr(const fs::path& folder, const ModelReader& read) {
 
     MhrData out;
     out.head = std::move(model).value();
-    const auto& names = out.head.meshes[0].blend_shapes;
+    ModelMesh& mesh = out.head.meshes[0];
+    ModelSurface& surf = mesh.surfaces[0];
+
+    double min_y = std::numeric_limits<double>::infinity();
+    double max_y = -std::numeric_limits<double>::infinity();
+    for (const auto& v : surf.vertices) {
+        min_y = std::min(min_y, static_cast<double>(v.position[1]));
+        max_y = std::max(max_y, static_cast<double>(v.position[1]));
+    }
+    const double raw_span_y = max_y - min_y;
+
+    world::Affine3D part_xf{};
+    bool use_part_xf = false;
+    if (raw_span_y > 3.0) {
+        part_xf.x = {static_cast<real_t>(0.01), static_cast<real_t>(0), static_cast<real_t>(0)};
+        part_xf.y = {static_cast<real_t>(0), static_cast<real_t>(0.01), static_cast<real_t>(0)};
+        part_xf.z = {static_cast<real_t>(0), static_cast<real_t>(0), static_cast<real_t>(0.01)};
+        use_part_xf = true;
+    }
+    if (use_part_xf) {
+        for (auto& v : surf.vertices) {
+            const Vec3d p =
+                affine_apply_pos(part_xf, {v.position[0], v.position[1], v.position[2]});
+            v.position = {static_cast<float>(p.x), static_cast<float>(p.y),
+                          static_cast<float>(p.z)};
+        }
+        for (SurfaceBlendShape& bs : surf.blend_shapes) {
+            for (auto& d : bs.positions) {
+                const Vec3d dv = affine_apply_vec(part_xf, {d[0], d[1], d[2]});
+                d = {static_cast<float>(dv.x), static_cast<float>(dv.y), static_cast<float>(dv.z)};
+            }
+        }
+    }
+
+    const std::vector<Vec3d> node_world = compute_node_world_positions(out.head);
+    std::array<Vec3d, 5> bone_pos{};
+    std::array<bool, 5> has_bone = {false, false, false, false, false};
+    if (!out.head.skins.empty()) {
+        for (const std::size_t ni : out.head.skins[0].joints) {
+            if (ni >= out.head.nodes.size()) {
+                continue;
+            }
+            const std::string lower = to_lower_ascii(out.head.nodes[ni].name);
+            int slot = -1;
+            if (lower == "c_neck" || lower == "neck") {
+                slot = 0;
+            } else if (lower == "c_head" || lower == "head") {
+                slot = 1;
+            } else if (lower == "c_jaw" || lower == "jaw") {
+                slot = 2;
+            } else if (lower == "l_eye" || lower == "lefteye") {
+                slot = 3;
+            } else if (lower == "r_eye" || lower == "righteye") {
+                slot = 4;
+            }
+            if (slot >= 0 && !has_bone[static_cast<std::size_t>(slot)]) {
+                bone_pos[static_cast<std::size_t>(slot)] = node_world[ni];
+                has_bone[static_cast<std::size_t>(slot)] = true;
+            }
+        }
+    }
+
+    double m_min_y = std::numeric_limits<double>::infinity();
+    double m_max_y = -std::numeric_limits<double>::infinity();
+    for (const auto& v : surf.vertices) {
+        m_min_y = std::min(m_min_y, static_cast<double>(v.position[1]));
+        m_max_y = std::max(m_max_y, static_cast<double>(v.position[1]));
+    }
+    const double span_y = m_max_y - m_min_y;
+
+    if (span_y > 0.55 && !out.head.skins.empty() && !surf.weights.empty()) {
+        const auto& joints = out.head.skins[0].joints;
+        std::vector<bool> head_joint(joints.size(), false);
+        bool any_head_joint = false;
+        for (std::size_t j = 0; j < joints.size(); ++j) {
+            if (is_head_or_neck_descendant(out.head, joints[j])) {
+                head_joint[j] = true;
+                any_head_joint = true;
+            }
+        }
+        if (any_head_joint) {
+            std::vector<double> hw(surf.vertices.size(), 0.0);
+            double neck_min_y = std::numeric_limits<double>::infinity();
+            double head_x_sum = 0.0;
+            std::size_t head_x_cnt = 0;
+            for (std::size_t i = 0; i < surf.vertices.size(); ++i) {
+                if (i < surf.weights.size()) {
+                    for (std::size_t k = 0; k < 8; ++k) {
+                        if (surf.weights[i].weights[k] > 0.0F &&
+                            surf.weights[i].joints[k] < head_joint.size() &&
+                            head_joint[surf.weights[i].joints[k]]) {
+                            hw[i] += static_cast<double>(surf.weights[i].weights[k]);
+                        }
+                    }
+                }
+                if (hw[i] > 0.5) {
+                    neck_min_y =
+                        std::min(neck_min_y, static_cast<double>(surf.vertices[i].position[1]));
+                    head_x_sum += static_cast<double>(surf.vertices[i].position[0]);
+                    ++head_x_cnt;
+                }
+            }
+            double head_x = 0.0;
+            if (has_bone[1]) {
+                head_x = bone_pos[1].x;
+            } else if (head_x_cnt > 0) {
+                head_x = head_x_sum / static_cast<double>(head_x_cnt);
+            }
+            const double neck_y = has_bone[0] ? bone_pos[0].y : neck_min_y;
+            const double y_cut = neck_y - 0.045;
+
+            std::vector<std::array<std::uint32_t, 3>> kept_tris;
+            kept_tris.reserve(surf.indices.size() / 3);
+            for (std::size_t i = 0; i + 2 < surf.indices.size(); i += 3) {
+                const std::uint32_t a = surf.indices[i + 0];
+                const std::uint32_t b = surf.indices[i + 1];
+                const std::uint32_t c = surf.indices[i + 2];
+                const double cy = (static_cast<double>(surf.vertices[a].position[1]) +
+                                   static_cast<double>(surf.vertices[b].position[1]) +
+                                   static_cast<double>(surf.vertices[c].position[1])) /
+                                  3.0;
+                const double cx = (static_cast<double>(surf.vertices[a].position[0]) +
+                                   static_cast<double>(surf.vertices[b].position[0]) +
+                                   static_cast<double>(surf.vertices[c].position[0])) /
+                                  3.0;
+                if ((hw[a] + hw[b] + hw[c] > 0.05) ||
+                    (cy > y_cut && std::abs(cx - head_x) < 0.16)) {
+                    kept_tris.push_back({a, b, c});
+                }
+            }
+
+            if (!kept_tris.empty()) {
+                struct WeldKey {
+                    std::int64_t x = 0;
+                    std::int64_t y = 0;
+                    std::int64_t z = 0;
+                    auto operator<=>(const WeldKey&) const = default;
+                };
+                std::map<WeldKey, std::uint32_t> pos_table;
+                std::vector<std::uint32_t> weld_id(surf.vertices.size(), 0);
+                for (std::size_t i = 0; i < surf.vertices.size(); ++i) {
+                    const auto& p = surf.vertices[i].position;
+                    const WeldKey key{std::llround(static_cast<double>(p[0]) * 1e5),
+                                      std::llround(static_cast<double>(p[1]) * 1e5),
+                                      std::llround(static_cast<double>(p[2]) * 1e5)};
+                    const auto [it, inserted] =
+                        pos_table.emplace(key, static_cast<std::uint32_t>(pos_table.size()));
+                    weld_id[i] = it->second;
+                }
+                std::unordered_map<std::uint32_t, std::vector<std::size_t>> v2t;
+                for (std::size_t ti = 0; ti < kept_tris.size(); ++ti) {
+                    for (const std::uint32_t v : kept_tris[ti]) {
+                        v2t[weld_id[v]].push_back(ti);
+                    }
+                }
+                std::vector<bool> tri_vis(kept_tris.size(), false);
+                std::vector<std::size_t> best_comp;
+                for (std::size_t ti = 0; ti < kept_tris.size(); ++ti) {
+                    if (tri_vis[ti]) {
+                        continue;
+                    }
+                    std::vector<std::size_t> comp;
+                    std::queue<std::size_t> q;
+                    tri_vis[ti] = true;
+                    q.push(ti);
+                    while (!q.empty()) {
+                        const std::size_t cur = q.front();
+                        q.pop();
+                        comp.push_back(cur);
+                        for (const std::uint32_t v : kept_tris[cur]) {
+                            for (const std::size_t nb : v2t[weld_id[v]]) {
+                                if (!tri_vis[nb]) {
+                                    tri_vis[nb] = true;
+                                    q.push(nb);
+                                }
+                            }
+                        }
+                    }
+                    if (comp.size() > best_comp.size()) {
+                        best_comp = std::move(comp);
+                    }
+                }
+
+                std::vector<int> old_to_new(surf.vertices.size(), -1);
+                std::vector<render::Vertex3D> new_verts;
+                std::vector<VertexWeights> new_weights;
+                std::vector<std::uint32_t> new_indices;
+                std::vector<std::uint32_t> new_to_old;
+                new_indices.reserve(best_comp.size() * 3);
+
+                for (const std::size_t ti : best_comp) {
+                    for (const std::uint32_t ov : kept_tris[ti]) {
+                        if (old_to_new[ov] < 0) {
+                            old_to_new[ov] = static_cast<int>(new_verts.size());
+                            new_verts.push_back(surf.vertices[ov]);
+                            if (ov < surf.weights.size()) {
+                                new_weights.push_back(surf.weights[ov]);
+                            }
+                            new_to_old.push_back(ov);
+                        }
+                        new_indices.push_back(static_cast<std::uint32_t>(old_to_new[ov]));
+                    }
+                }
+
+                std::vector<SurfaceBlendShape> new_shapes(surf.blend_shapes.size());
+                for (std::size_t s = 0; s < surf.blend_shapes.size(); ++s) {
+                    new_shapes[s].positions.resize(new_verts.size(), {0.0F, 0.0F, 0.0F});
+                    for (std::size_t nv = 0; nv < new_to_old.size(); ++nv) {
+                        const std::uint32_t ov = new_to_old[nv];
+                        if (ov < surf.blend_shapes[s].positions.size()) {
+                            new_shapes[s].positions[nv] = surf.blend_shapes[s].positions[ov];
+                        }
+                    }
+                }
+
+                std::array<double, 3> bmn = {1e9, 1e9, 1e9};
+                std::array<double, 3> bmx = {-1e9, -1e9, -1e9};
+                for (const auto& v : new_verts) {
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        bmn[k] = std::min(bmn[k], static_cast<double>(v.position[k]));
+                        bmx[k] = std::max(bmx[k], static_cast<double>(v.position[k]));
+                    }
+                }
+                const Vec3d shift{0.5 * (bmn[0] + bmx[0]), 0.5 * (bmn[1] + bmx[1]),
+                                  0.5 * (bmn[2] + bmx[2])};
+                for (auto& v : new_verts) {
+                    v.position[0] =
+                        static_cast<float>(static_cast<double>(v.position[0]) - shift.x);
+                    v.position[1] =
+                        static_cast<float>(static_cast<double>(v.position[1]) - shift.y);
+                    v.position[2] =
+                        static_cast<float>(static_cast<double>(v.position[2]) - shift.z);
+                }
+                for (std::size_t b = 0; b < 5; ++b) {
+                    if (has_bone[b]) {
+                        bone_pos[b] = bone_pos[b] - shift;
+                    }
+                }
+
+                surf.vertices = std::move(new_verts);
+                surf.weights = std::move(new_weights);
+                surf.indices = std::move(new_indices);
+                surf.blend_shapes = std::move(new_shapes);
+                out.extracted_from_body = true;
+            }
+        }
+    }
+
+    for (std::size_t b = 0; b < 5; ++b) {
+        out.bone_world_positions[b] = from_d(bone_pos[b]);
+        out.has_bone_world_positions[b] = has_bone[b];
+    }
+
+    const auto& names = mesh.blend_shapes;
     for (const std::string& name : names) {
         if (name.starts_with("mhr_head_") || name.starts_with("head_") ||
             name.starts_with("identity")) {
             out.identity_names.push_back(name);
+            if (out.identity_names.size() >= 20) {
+                break;
+            }
         }
     }
-    if (out.identity_names.empty()) {
-        out.identity_names = names;
+    if (out.identity_names.empty() && names.size() >= 45 && names[20] == "shape_c_20" &&
+        names[39] == "shape_c_39") {
+        for (std::size_t k = 20; k < 40; ++k) {
+            out.identity_names.push_back(names[k]);
+        }
+    }
+    if (out.identity_names.empty() && !names.empty()) {
+        std::vector<std::pair<double, std::size_t>> scored;
+        for (std::size_t b = 0; b < names.size() && b < surf.blend_shapes.size(); ++b) {
+            double e2 = 0.0;
+            for (const auto& d : surf.blend_shapes[b].positions) {
+                e2 += (static_cast<double>(d[0]) * d[0]) + (static_cast<double>(d[1]) * d[1]) +
+                      (static_cast<double>(d[2]) * d[2]);
+            }
+            if (e2 > 1e-12) {
+                scored.emplace_back(e2, b);
+            }
+        }
+        std::ranges::sort(scored, [](const auto& a, const auto& b) {
+            if (a.first != b.first) {
+                return a.first > b.first;
+            }
+            return a.second < b.second;
+        });
+        const std::size_t take = std::min<std::size_t>(20, scored.size());
+        for (std::size_t i = 0; i < take; ++i) {
+            out.identity_names.push_back(names[scored[i].second]);
+        }
     }
     return out;
 }
@@ -889,23 +1534,33 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     const std::size_t ict_n = f_end - f_begin;
 
     std::vector<Vec3d> ict_pos(ict_n);
-    std::vector<Vec2> ict_uv(ict_n);
     for (std::size_t i = 0; i < ict_n; ++i) {
         ict_pos[i] = to_d(ict.neutral[f_begin + i]);
-        ict_uv[i] = (f_begin + i) < ict.uvs.size() ? ict.uvs[f_begin + i] : Vec2{};
     }
     std::vector<std::array<std::uint32_t, 3>> ict_tris;
-    for (const auto& t : ict.triangles) {
+    std::vector<std::array<std::uint32_t, 3>> ict_uv_tris;
+    for (std::size_t ti = 0; ti < ict.triangles.size(); ++ti) {
+        if (ict.has_part_materials && ti < ict.triangle_parts.size() &&
+            ict.triangle_parts[ti] != IctPartKind::Face) {
+            continue;
+        }
+        const auto& t = ict.triangles[ti];
         if (t[0] >= f_begin && t[0] < f_end && t[1] >= f_begin && t[1] < f_end && t[2] >= f_begin &&
             t[2] < f_end) {
             ict_tris.push_back({t[0] - f_begin, t[1] - f_begin, t[2] - f_begin});
+            if (ti < ict.uv_triangles.size()) {
+                ict_uv_tris.push_back(ict.uv_triangles[ti]);
+            } else {
+                ict_uv_tris.push_back({0U, 0U, 0U});
+            }
         }
     }
     if (ict_tris.empty()) {
         return make_error(ErrorCode::InvalidArgument, "ICT face submesh has no triangles");
     }
 
-    const WeldedMesh mhr_welded = weld_surface(mhr.head.meshes[0].surfaces[0]);
+    const ModelSurface& mhr_surf = mhr.head.meshes[0].surfaces[0];
+    const WeldedMesh mhr_welded = weld_surface(mhr_surf);
     if (mhr_welded.triangles.empty()) {
         return make_error(ErrorCode::InvalidArgument, "MHR mesh has no triangles");
     }
@@ -913,10 +1568,19 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     std::vector<Vec3> mhr_pts_r(mhr_welded.positions.size());
     std::vector<std::uint32_t> mhr_idx_flat;
     mhr_idx_flat.reserve(mhr_welded.triangles.size() * 3);
+    Vec3d mhr_min{1e9, 1e9, 1e9};
+    Vec3d mhr_max{-1e9, -1e9, -1e9};
     Vec3d mhr_center{};
     for (std::size_t i = 0; i < mhr_welded.positions.size(); ++i) {
-        mhr_pts_r[i] = from_d(mhr_welded.positions[i]);
-        mhr_center = mhr_center + mhr_welded.positions[i];
+        const Vec3d& p = mhr_welded.positions[i];
+        mhr_pts_r[i] = from_d(p);
+        mhr_center = mhr_center + p;
+        mhr_min.x = std::min(mhr_min.x, p.x);
+        mhr_min.y = std::min(mhr_min.y, p.y);
+        mhr_min.z = std::min(mhr_min.z, p.z);
+        mhr_max.x = std::max(mhr_max.x, p.x);
+        mhr_max.y = std::max(mhr_max.y, p.y);
+        mhr_max.z = std::max(mhr_max.z, p.z);
     }
     mhr_center = mhr_center * (1.0 / static_cast<double>(mhr_welded.positions.size()));
     for (const auto& t : mhr_welded.triangles) {
@@ -926,7 +1590,89 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     }
     const SurfaceTree mhr_tree(mhr_pts_r, mhr_idx_flat);
 
-    std::vector<Vec3d> aligned_ict = ict_pos;
+    const auto ict_lm_pos = [&](std::size_t k) -> std::optional<Vec3d> {
+        const std::uint32_t raw = ict.multipie[k];
+        if (raw >= f_begin && raw < f_end) {
+            return ict_pos[raw - f_begin];
+        }
+        return std::nullopt;
+    };
+
+    Similarity total_sim;
+    if (ict.has_multipie) {
+        const auto r_out = ict_lm_pos(36);
+        const auto r_in = ict_lm_pos(39);
+        const auto l_in = ict_lm_pos(42);
+        const auto l_out = ict_lm_pos(45);
+        const auto nose = ict_lm_pos(30);
+        const auto m_r = ict_lm_pos(48);
+        const auto m_l = ict_lm_pos(54);
+
+        bool lm_distinct = false;
+        if (r_out && r_in && l_in && l_out && nose && m_r && m_l) {
+            const Vec3d ict_el = (*l_in + *l_out) * 0.5;
+            const Vec3d ict_er = (*r_in + *r_out) * 0.5;
+            if (len_d(ict_el - ict_er) > 1e-4 && len_d(*m_l - *m_r) > 1e-4 &&
+                len_d(*nose - ((ict_el + ict_er) * 0.5)) > 1e-4) {
+                lm_distinct = true;
+            }
+        }
+
+        if (lm_distinct) {
+            const Vec3d ict_el = (*l_in + *l_out) * 0.5;
+            const Vec3d ict_er = (*r_in + *r_out) * 0.5;
+            const Vec3d mhr_ext = (mhr_max - mhr_min) * 0.5;
+            const auto project_mhr = [&](Vec3d guess) -> Vec3d {
+                if (const auto hit = mhr_tree.closest(from_d(guess)); hit) {
+                    return to_d(hit->point);
+                }
+                return guess;
+            };
+            Vec3d mhr_el{};
+            Vec3d mhr_er{};
+            if (mhr.has_bone_world_positions[3] && mhr.has_bone_world_positions[4]) {
+                mhr_el = to_d(mhr.bone_world_positions[3]);
+                mhr_er = to_d(mhr.bone_world_positions[4]);
+            } else {
+                const double head_mid_y = 0.5 * (mhr_min.y + mhr_max.y);
+                mhr_el =
+                    project_mhr({mhr_center.x + (mhr_ext.x * 0.34), head_mid_y + (mhr_ext.y * 0.16),
+                                 mhr_max.z - (mhr_ext.z * 0.18)});
+                mhr_er =
+                    project_mhr({mhr_center.x - (mhr_ext.x * 0.34), head_mid_y + (mhr_ext.y * 0.16),
+                                 mhr_max.z - (mhr_ext.z * 0.18)});
+            }
+            const Vec3d mhr_eye_mid = (mhr_el + mhr_er) * 0.5;
+            const double mhr_eye_sep = std::max(0.04, len_d(mhr_el - mhr_er));
+
+            Vec3d mhr_nose = project_mhr(
+                {mhr_eye_mid.x, mhr_eye_mid.y - (0.45 * mhr_eye_sep), mhr_max.z + 0.02});
+            double best_nose_z = -std::numeric_limits<double>::infinity();
+            for (const Vec3d& p : mhr_welded.positions) {
+                if (std::abs(p.x - mhr_eye_mid.x) < 0.25 * mhr_eye_sep &&
+                    p.y < mhr_eye_mid.y - (0.15 * mhr_eye_sep) &&
+                    p.y > mhr_eye_mid.y - (0.85 * mhr_eye_sep) && p.z > best_nose_z) {
+                    best_nose_z = p.z;
+                    mhr_nose = p;
+                }
+            }
+            const double mhr_mouth_y = mhr_nose.y - (0.60 * mhr_eye_sep);
+            const Vec3d mhr_ml =
+                project_mhr({mhr_eye_mid.x + (0.40 * mhr_eye_sep), mhr_mouth_y, mhr_nose.z});
+            const Vec3d mhr_mr =
+                project_mhr({mhr_eye_mid.x - (0.40 * mhr_eye_sep), mhr_mouth_y, mhr_nose.z});
+
+            const std::vector<Vec3d> src_lm = {ict_el, ict_er, *nose, *m_l, *m_r};
+            const std::vector<Vec3d> dst_lm = {mhr_el, mhr_er, mhr_nose, mhr_ml, mhr_mr};
+            total_sim = fit_similarity_horn(src_lm, dst_lm);
+        }
+    }
+
+    std::vector<Vec3d> aligned_ict(ict_n);
+    for (std::size_t i = 0; i < ict_n; ++i) {
+        aligned_ict[i] = total_sim.apply(ict_pos[i]);
+    }
+
     for (int round = 0; round < 20; ++round) {
         std::vector<Vec3d> src;
         std::vector<Vec3d> dst;
@@ -940,16 +1686,18 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
         if (src.size() < 4) {
             break;
         }
-        const Similarity sim = fit_similarity_horn(src, dst);
+        const Similarity step_sim = fit_similarity_horn(src, dst);
+        total_sim = compose_similarity(step_sim, total_sim);
         for (Vec3d& p : aligned_ict) {
-            p = sim.apply(p);
+            p = step_sim.apply(p);
         }
     }
 
-    std::vector<std::uint32_t> ict_loop = extract_boundary_loop(ict_tris);
-    if (ict_loop.size() < 3) {
+    const auto ict_loops = extract_boundary_loops(ict_tris);
+    if (ict_loops.empty() || ict_loops[0].size() < 3) {
         return make_error(ErrorCode::InvalidArgument, "ICT face mesh has no open boundary loop");
     }
+    std::vector<std::uint32_t> ict_loop = ict_loops[0];
     if (signed_area_xy(ict_loop, aligned_ict) < 0.0) {
         std::ranges::reverse(ict_loop);
     }
@@ -973,20 +1721,46 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     mean_ict_edge /= static_cast<double>(ict_loop.size());
     const double cut_margin = std::max(0.008, mean_ict_edge * 1.5);
 
+    std::set<std::uint32_t> mhr_collar_verts;
+    {
+        const auto existing_loops = extract_boundary_loops(mhr_welded.triangles);
+        for (const auto& lp : existing_loops) {
+            mhr_collar_verts.insert(lp.begin(), lp.end());
+        }
+    }
+    std::set<std::uint32_t> mhr_collar_protected = mhr_collar_verts;
+    if (!mhr_collar_verts.empty()) {
+        for (const auto& t : mhr_welded.triangles) {
+            if (mhr_collar_verts.contains(t[0]) || mhr_collar_verts.contains(t[1]) ||
+                mhr_collar_verts.contains(t[2])) {
+                mhr_collar_protected.insert(t[0]);
+                mhr_collar_protected.insert(t[1]);
+                mhr_collar_protected.insert(t[2]);
+            }
+        }
+    }
+
     std::vector<std::array<std::uint32_t, 3>> kept_mhr_tris;
-    for (const auto& t : mhr_welded.triangles) {
+    std::vector<std::array<std::uint32_t, 3>> kept_mhr_orig_corners;
+    for (std::size_t ti = 0; ti < mhr_welded.triangles.size(); ++ti) {
+        const auto& t = mhr_welded.triangles[ti];
+        const bool touches_collar = mhr_collar_protected.contains(t[0]) ||
+                                    mhr_collar_protected.contains(t[1]) ||
+                                    mhr_collar_protected.contains(t[2]);
         const Vec3d c =
             (mhr_welded.positions[t[0]] + mhr_welded.positions[t[1]] + mhr_welded.positions[t[2]]) *
             (1.0 / 3.0);
         const bool front = c.z > mhr_center.z;
-        const bool in_face = front && (point_in_poly_xy(c.x, c.y, ict_poly) ||
-                                       dist_to_poly_xy(c.x, c.y, ict_poly) < cut_margin);
+        const bool in_face = !touches_collar && front &&
+                             (point_in_poly_xy(c.x, c.y, ict_poly) ||
+                              dist_to_poly_xy(c.x, c.y, ict_poly) < cut_margin);
         if (!in_face) {
             kept_mhr_tris.push_back(t);
+            kept_mhr_orig_corners.push_back(mhr_welded.orig_corners[ti]);
         }
     }
 
-    auto prune_ears_and_components = [&]() {
+    {
         bool changed = true;
         while (changed) {
             changed = false;
@@ -999,9 +1773,18 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
                 add(t[1], t[2]);
                 add(t[2], t[0]);
             }
-            std::vector<std::array<std::uint32_t, 3>> next;
-            next.reserve(kept_mhr_tris.size());
-            for (const auto& t : kept_mhr_tris) {
+            std::vector<std::array<std::uint32_t, 3>> next_tris;
+            std::vector<std::array<std::uint32_t, 3>> next_orig;
+            next_tris.reserve(kept_mhr_tris.size());
+            next_orig.reserve(kept_mhr_orig_corners.size());
+            for (std::size_t ti = 0; ti < kept_mhr_tris.size(); ++ti) {
+                const auto& t = kept_mhr_tris[ti];
+                if (mhr_collar_verts.contains(t[0]) || mhr_collar_verts.contains(t[1]) ||
+                    mhr_collar_verts.contains(t[2])) {
+                    next_tris.push_back(t);
+                    next_orig.push_back(kept_mhr_orig_corners[ti]);
+                    continue;
+                }
                 int boundary_edges = 0;
                 const auto is_b = [&](std::uint32_t a, std::uint32_t b) {
                     return ec[a < b ? std::make_pair(a, b) : std::make_pair(b, a)] == 1;
@@ -1013,20 +1796,45 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
                     changed = true;
                     continue;
                 }
-                next.push_back(t);
+                next_tris.push_back(t);
+                next_orig.push_back(kept_mhr_orig_corners[ti]);
             }
-            kept_mhr_tris = std::move(next);
+            kept_mhr_tris = std::move(next_tris);
+            kept_mhr_orig_corners = std::move(next_orig);
         }
-    };
-    prune_ears_and_components();
+    }
 
     if (kept_mhr_tris.empty()) {
         return make_error(ErrorCode::InvalidArgument, "MHR cut left no skull triangles");
     }
 
-    std::vector<std::uint32_t> mhr_loop = extract_boundary_loop(kept_mhr_tris);
-    if (mhr_loop.size() < 3) {
+    const auto mhr_loops = extract_boundary_loops(kept_mhr_tris);
+    if (mhr_loops.empty()) {
         return make_error(ErrorCode::InvalidArgument, "cut MHR mesh has no open boundary loop");
+    }
+    std::vector<std::uint32_t> mhr_loop;
+    double best_loop_dist = std::numeric_limits<double>::infinity();
+    for (const auto& lp : mhr_loops) {
+        std::size_t collar_hits = 0;
+        Vec3d lc{};
+        for (const std::uint32_t v : lp) {
+            lc = lc + mhr_welded.positions[v];
+            if (mhr_collar_verts.contains(v)) {
+                ++collar_hits;
+            }
+        }
+        if (collar_hits * 2 > lp.size()) {
+            continue;
+        }
+        lc = lc * (1.0 / static_cast<double>(lp.size()));
+        const double d = len_d(lc - ict_loop_center);
+        if (d < best_loop_dist) {
+            best_loop_dist = d;
+            mhr_loop = lp;
+        }
+    }
+    if (mhr_loop.size() < 3) {
+        mhr_loop = mhr_loops[0];
     }
     if (signed_area_xy(mhr_loop, mhr_welded.positions) < 0.0) {
         std::ranges::reverse(mhr_loop);
@@ -1046,6 +1854,9 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
                 mhr_loop.end());
 
     Joined out;
+    out.ict_rotation = total_sim.q;
+    out.ict_translation = {total_sim.t.x, total_sim.t.y, total_sim.t.z};
+    out.ict_scale = total_sim.s;
     out.positions.reserve(aligned_ict.size() + mhr_welded.positions.size());
     out.from_ict.resize(aligned_ict.size());
     for (std::size_t i = 0; i < aligned_ict.size(); ++i) {
@@ -1265,10 +2076,12 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
         adj[t[2]].push_back(t[0]);
         adj[t[2]].push_back(t[1]);
     }
+    std::vector<std::uint32_t> outer_band_border;
     for (const std::uint32_t v : out.band) {
         for (const std::uint32_t nb : adj[v]) {
             if (!is_band[nb] && !fixed_border.contains(nb)) {
                 fixed_border.insert(v);
+                outer_band_border.push_back(v);
                 break;
             }
         }
@@ -1292,67 +2105,148 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
         out.positions[v] = from_d(joined_pts_d[v]);
     }
 
+    out.band_t.resize(out.band.size(), 0.5F);
+    for (std::size_t bi = 0; bi < out.band.size(); ++bi) {
+        const Vec3d& p = joined_pts_d[out.band[bi]];
+        double d_ict = std::numeric_limits<double>::infinity();
+        for (const std::uint32_t iv : joined_ict_loop) {
+            d_ict = std::min(d_ict, len_d(p - joined_pts_d[iv]));
+        }
+        double d_outer = std::numeric_limits<double>::infinity();
+        const auto& outer_ref = outer_band_border.empty() ? joined_mhr_loop : outer_band_border;
+        for (const std::uint32_t ov : outer_ref) {
+            d_outer = std::min(d_outer, len_d(p - joined_pts_d[ov]));
+        }
+        const double denom = d_ict + d_outer;
+        out.band_t[bi] =
+            denom > 1e-12 ? static_cast<float>(std::clamp(d_ict / denom, 0.0, 1.0)) : 0.5F;
+    }
+
     out.uv_triangles.resize(out.triangles.size());
 
+    std::unordered_map<std::uint32_t, std::uint32_t> ict_uv_remap;
     double ict_u_min = std::numeric_limits<double>::infinity();
     double ict_u_max = -std::numeric_limits<double>::infinity();
     double ict_v_min = std::numeric_limits<double>::infinity();
     double ict_v_max = -std::numeric_limits<double>::infinity();
-    for (const Vec2& uv : ict_uv) {
-        ict_u_min = std::min(ict_u_min, static_cast<double>(uv.x));
-        ict_u_max = std::max(ict_u_max, static_cast<double>(uv.x));
-        ict_v_min = std::min(ict_v_min, static_cast<double>(uv.y));
-        ict_v_max = std::max(ict_v_max, static_cast<double>(uv.y));
+    for (const auto& uvt : ict_uv_tris) {
+        for (const std::uint32_t uvi : uvt) {
+            const Vec2 uv = uvi < ict.uvs.size() ? ict.uvs[uvi] : Vec2{};
+            ict_u_min = std::min(ict_u_min, static_cast<double>(uv.x));
+            ict_u_max = std::max(ict_u_max, static_cast<double>(uv.x));
+            ict_v_min = std::min(ict_v_min, static_cast<double>(uv.y));
+            ict_v_max = std::max(ict_v_max, static_cast<double>(uv.y));
+        }
     }
     const double ict_du = (ict_u_max - ict_u_min) > 1e-6 ? (ict_u_max - ict_u_min) : 1.0;
     const double ict_dv = (ict_v_max - ict_v_min) > 1e-6 ? (ict_v_max - ict_v_min) : 1.0;
-    for (std::size_t v = 0; v < ict_n; ++v) {
-        const double u = 0.02 + (0.54 * ((static_cast<double>(ict_uv[v].x) - ict_u_min) / ict_du));
-        const double vv = 0.02 + (0.96 * ((static_cast<double>(ict_uv[v].y) - ict_v_min) / ict_dv));
-        out.uvs.push_back({static_cast<real_t>(u), static_cast<real_t>(vv)});
-    }
     for (std::size_t ti = 0; ti < ict_tri_count; ++ti) {
-        out.uv_triangles[ti] = out.triangles[ti];
+        std::array<std::uint32_t, 3> mapped{};
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::uint32_t raw_uv = ict_uv_tris[ti][k];
+            const auto [it, inserted] =
+                ict_uv_remap.emplace(raw_uv, static_cast<std::uint32_t>(out.uvs.size()));
+            if (inserted) {
+                const Vec2 uv = raw_uv < ict.uvs.size() ? ict.uvs[raw_uv] : Vec2{};
+                const double u = 0.02 + (0.54 * ((static_cast<double>(uv.x) - ict_u_min) / ict_du));
+                const double vv =
+                    0.02 + (0.96 * ((static_cast<double>(uv.y) - ict_v_min) / ict_dv));
+                out.uvs.push_back({static_cast<real_t>(u), static_cast<real_t>(vv)});
+            }
+            mapped[k] = it->second;
+        }
+        out.uv_triangles[ti] = mapped;
     }
 
-    std::vector<float> mhr_pos_f;
-    std::vector<std::uint32_t> mhr_local_idx;
-    std::unordered_map<std::uint32_t, std::uint32_t> mhr_local_map;
-    for (std::size_t ti = mhr_tri_begin; ti < mhr_tri_end; ++ti) {
-        for (const std::uint32_t v : out.triangles[ti]) {
-            const auto [it, inserted] =
-                mhr_local_map.emplace(v, static_cast<std::uint32_t>(mhr_pos_f.size() / 3));
-            if (inserted) {
-                mhr_pos_f.push_back(to_float(out.positions[v].x));
-                mhr_pos_f.push_back(to_float(out.positions[v].y));
-                mhr_pos_f.push_back(to_float(out.positions[v].z));
-            }
-            mhr_local_idx.push_back(it->second);
+    double mhr_u_min = std::numeric_limits<double>::infinity();
+    double mhr_u_max = -std::numeric_limits<double>::infinity();
+    double mhr_v_min = std::numeric_limits<double>::infinity();
+    double mhr_v_max = -std::numeric_limits<double>::infinity();
+    for (const auto& oc : kept_mhr_orig_corners) {
+        for (const std::uint32_t ov : oc) {
+            const auto& uv = mhr_surf.vertices[ov].uv;
+            mhr_u_min = std::min(mhr_u_min, static_cast<double>(uv[0]));
+            mhr_u_max = std::max(mhr_u_max, static_cast<double>(uv[0]));
+            mhr_v_min = std::min(mhr_v_min, static_cast<double>(uv[1]));
+            mhr_v_max = std::max(mhr_v_max, static_cast<double>(uv[1]));
         }
     }
+    const bool mhr_has_uvs = (mhr_u_max - mhr_u_min) > 1e-4 && (mhr_v_max - mhr_v_min) > 1e-4;
 
     xatlas::SetPrint(nullptr, false);
     xatlas::Atlas* atlas = xatlas::Create();
-    xatlas::MeshDecl decl;
-    decl.vertexCount = static_cast<std::uint32_t>(mhr_pos_f.size() / 3);
-    decl.vertexPositionData = mhr_pos_f.data();
-    decl.vertexPositionStride = sizeof(float) * 3;
-    decl.indexCount = static_cast<std::uint32_t>(mhr_local_idx.size());
-    decl.indexData = mhr_local_idx.data();
-    decl.indexFormat = xatlas::IndexFormat::UInt32;
-    const xatlas::AddMeshError err = xatlas::AddMesh(atlas, decl, 1);
-    if (err != xatlas::AddMeshError::Success) {
-        xatlas::Destroy(atlas);
-        return make_error(ErrorCode::InvalidArgument,
-                          std::string("xatlas failed: ") + xatlas::StringForEnum(err));
-    }
-    const xatlas::ChartOptions chart_opts;
     xatlas::PackOptions pack_opts;
     pack_opts.padding = 8;
-    pack_opts.resolution = 2048;
+    pack_opts.resolution = 4096;
     pack_opts.rotateCharts = false;
     pack_opts.rotateChartsToAxis = false;
-    xatlas::Generate(atlas, chart_opts, pack_opts);
+
+    bool packed_ok = false;
+    if (mhr_has_uvs) {
+        std::vector<float> mhr_uv_f;
+        std::vector<std::uint32_t> mhr_uv_idx;
+        std::unordered_map<std::uint32_t, std::uint32_t> orig_to_uv;
+        for (const auto& oc : kept_mhr_orig_corners) {
+            for (const std::uint32_t ov : oc) {
+                const auto [it, inserted] =
+                    orig_to_uv.emplace(ov, static_cast<std::uint32_t>(mhr_uv_f.size() / 2));
+                if (inserted) {
+                    mhr_uv_f.push_back(mhr_surf.vertices[ov].uv[0]);
+                    mhr_uv_f.push_back(mhr_surf.vertices[ov].uv[1]);
+                }
+                mhr_uv_idx.push_back(it->second);
+            }
+        }
+        xatlas::UvMeshDecl uv_decl;
+        uv_decl.vertexCount = static_cast<std::uint32_t>(mhr_uv_f.size() / 2);
+        uv_decl.vertexUvData = mhr_uv_f.data();
+        uv_decl.vertexStride = sizeof(float) * 2;
+        uv_decl.indexCount = static_cast<std::uint32_t>(mhr_uv_idx.size());
+        uv_decl.indexData = mhr_uv_idx.data();
+        uv_decl.indexFormat = xatlas::IndexFormat::UInt32;
+        if (xatlas::AddUvMesh(atlas, uv_decl) == xatlas::AddMeshError::Success) {
+            xatlas::PackCharts(atlas, pack_opts);
+            if (atlas->meshCount == 1 && atlas->width > 0 && atlas->height > 0 &&
+                atlas->meshes[0].indexCount == mhr_uv_idx.size()) {
+                packed_ok = true;
+            }
+        }
+    }
+    if (!packed_ok) {
+        xatlas::Destroy(atlas);
+        atlas = xatlas::Create();
+        std::vector<float> mhr_pos_f;
+        std::vector<std::uint32_t> mhr_local_idx;
+        std::unordered_map<std::uint32_t, std::uint32_t> mhr_local_map;
+        for (std::size_t ti = mhr_tri_begin; ti < mhr_tri_end; ++ti) {
+            for (const std::uint32_t v : out.triangles[ti]) {
+                const auto [it, inserted] =
+                    mhr_local_map.emplace(v, static_cast<std::uint32_t>(mhr_pos_f.size() / 3));
+                if (inserted) {
+                    mhr_pos_f.push_back(to_float(out.positions[v].x));
+                    mhr_pos_f.push_back(to_float(out.positions[v].y));
+                    mhr_pos_f.push_back(to_float(out.positions[v].z));
+                }
+                mhr_local_idx.push_back(it->second);
+            }
+        }
+        xatlas::MeshDecl decl;
+        decl.vertexCount = static_cast<std::uint32_t>(mhr_pos_f.size() / 3);
+        decl.vertexPositionData = mhr_pos_f.data();
+        decl.vertexPositionStride = sizeof(float) * 3;
+        decl.indexCount = static_cast<std::uint32_t>(mhr_local_idx.size());
+        decl.indexData = mhr_local_idx.data();
+        decl.indexFormat = xatlas::IndexFormat::UInt32;
+        const xatlas::AddMeshError err = xatlas::AddMesh(atlas, decl, 1);
+        if (err != xatlas::AddMeshError::Success) {
+            xatlas::Destroy(atlas);
+            return make_error(ErrorCode::InvalidArgument,
+                              std::string("xatlas failed: ") + xatlas::StringForEnum(err));
+        }
+        const xatlas::ChartOptions chart_opts;
+        xatlas::Generate(atlas, chart_opts, pack_opts);
+    }
+
     const xatlas::Mesh& xmesh = atlas->meshes[0];
     const auto mhr_uv_base = static_cast<std::uint32_t>(out.uvs.size());
     const double aw = atlas->width > 0 ? static_cast<double>(atlas->width) : 1.0;
@@ -1390,6 +2284,11 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
         return joined_res.error();
     }
     const Joined& joined = joined_res.value();
+
+    Similarity ict_sim;
+    ict_sim.q = joined.ict_rotation;
+    ict_sim.t = {joined.ict_translation[0], joined.ict_translation[1], joined.ict_translation[2]};
+    ict_sim.s = joined.ict_scale;
 
     std::vector<Vec3d> joined_pts_d(joined.positions.size());
     Vec3d head_center{};
@@ -1437,24 +2336,6 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
         base.rest.materials.push_back(std::move(mat));
     }
 
-    for (std::size_t b = 0; b < kHeadBones.size(); ++b) {
-        ModelNode node;
-        node.name = std::string(kHeadBones[b]);
-        if (b == 0) {
-            node.parent = -1;
-        } else if (b == 1) {
-            node.parent = 0;
-        } else {
-            node.parent = 1;
-        }
-        base.rest.nodes.push_back(std::move(node));
-    }
-    ModelSkin skin_def;
-    skin_def.name = "head_skin";
-    skin_def.joints = {0, 1, 2, 3, 4};
-    skin_def.inverse_binds.assign(5, world::Affine3D{});
-    base.rest.skins.push_back(std::move(skin_def));
-
     const ModelSurface& mhr_surf = mhr.head.meshes[0].surfaces[0];
     std::vector<Vec3> mhr_pos_r(mhr_surf.vertices.size());
     for (std::size_t i = 0; i < mhr_surf.vertices.size(); ++i) {
@@ -1467,10 +2348,7 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
     std::vector<std::uint16_t> mhr_joint_map;
     if (!mhr.head.skins.empty()) {
         for (const std::size_t node_idx : mhr.head.skins[0].joints) {
-            const std::string_view jname = node_idx < mhr.head.nodes.size()
-                                               ? std::string_view(mhr.head.nodes[node_idx].name)
-                                               : std::string_view("Head");
-            mhr_joint_map.push_back(map_bone_name(jname));
+            mhr_joint_map.push_back(resolve_node_to_head_bone(mhr.head, node_idx));
         }
     }
 
@@ -1563,122 +2441,322 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
     }
     mesh.surfaces.push_back(std::move(skin_surf));
 
-    const double er = std::max(0.010, head_height * 0.055);
-    const Vec3d eye_l{head_center.x + (head_height * 0.14), head_center.y + (head_height * 0.05),
-                      head_center.z + (head_height * 0.34)};
-    const Vec3d eye_r{head_center.x - (head_height * 0.14), head_center.y + (head_height * 0.05),
-                      head_center.z + (head_height * 0.34)};
-    const Vec3d mouth_c{head_center.x, head_center.y - (head_height * 0.18),
-                        head_center.z + (head_height * 0.30)};
+    const std::uint32_t f_begin = ict.parts.face.first;
+    const std::size_t ict_n = joined.from_ict.size();
 
-    mesh.surfaces.push_back(make_ellipsoid_part(eye_l, {er, er, er}, 1, 6, 8, 3));
-    mesh.surfaces.push_back(make_ellipsoid_part(eye_r, {er, er, er}, 2, 6, 8, 4));
-    mesh.surfaces.push_back(make_ellipsoid_part({mouth_c.x, mouth_c.y + 0.005, mouth_c.z + 0.010},
-                                                {0.022, 0.005, 0.014}, 3, 4, 6, 1));
-    mesh.surfaces.push_back(make_ellipsoid_part({mouth_c.x, mouth_c.y - 0.005, mouth_c.z + 0.008},
-                                                {0.020, 0.005, 0.013}, 4, 4, 6, 2));
-    mesh.surfaces.push_back(make_ellipsoid_part({mouth_c.x, mouth_c.y, mouth_c.z + 0.004},
-                                                {0.024, 0.010, 0.016}, 5, 4, 6, 1));
-    mesh.surfaces.push_back(make_ellipsoid_part({mouth_c.x, mouth_c.y - 0.006, mouth_c.z - 0.004},
-                                                {0.016, 0.006, 0.020}, 6, 4, 6, 2));
-
-    ModelSurface mouth_surf;
-    mouth_surf.material = 7;
-    constexpr int kMouthRings = 8;
-    constexpr int kMouthSegs = 12;
-    const double lip_z = mouth_c.z + 0.024;
-    const double deep_z = lip_z - 0.036;
-    for (int r = 0; r <= kMouthRings; ++r) {
-        const double depth_t = static_cast<double>(r) / static_cast<double>(kMouthRings);
-        const double z = lip_z + ((deep_z - lip_z) * depth_t);
-        const double rx = 0.022 * (1.0 - (0.25 * depth_t));
-        const double ry = 0.010 * (1.0 - (0.25 * depth_t));
-        for (int s = 0; s < kMouthSegs; ++s) {
-            const float ang = (static_cast<float>(s) / static_cast<float>(kMouthSegs)) * 2.0F *
-                              std::numbers::pi_v<float>;
-            const Vec2f cs = cos_sin(ang);
-            const Vec3d pos{mouth_c.x + (rx * cs.x), mouth_c.y + (ry * cs.y), z};
-            const Vec3d nrm = norm_d({-cs.x, -cs.y, 0.25});
-            mouth_surf.vertices.push_back(make_vertex_rgba(
-                pos, nrm, Vec2{static_cast<real_t>(s) / kMouthSegs, static_cast<real_t>(depth_t)}));
-            VertexWeights vw{};
-            vw.joints[0] = 1;
-            vw.weights[0] = 1.0F;
-            mouth_surf.weights.push_back(vw);
+    std::vector<double> jaw_open_mag(ict.neutral.size(), 0.0);
+    bool has_jaw_open = false;
+    for (const auto& [ename, edeltas] : ict.expressions) {
+        if (normalize_expression_name(ename) == "jawOpen" && edeltas.size() == ict.neutral.size()) {
+            for (std::size_t i = 0; i < edeltas.size(); ++i) {
+                jaw_open_mag[i] = len_d(ict_sim.apply_linear(to_d(edeltas[i])));
+            }
+            has_jaw_open = true;
+            break;
         }
     }
-    for (int r = 0; r < kMouthRings; ++r) {
-        for (int s = 0; s < kMouthSegs; ++s) {
-            const auto s1 = (s + 1) % kMouthSegs;
-            const auto a = static_cast<std::uint32_t>((r * kMouthSegs) + s);
-            const auto b = static_cast<std::uint32_t>((r * kMouthSegs) + s1);
-            const auto c = static_cast<std::uint32_t>(((r + 1) * kMouthSegs) + s);
-            const auto d = static_cast<std::uint32_t>(((r + 1) * kMouthSegs) + s1);
-            mouth_surf.indices.insert(mouth_surf.indices.end(), {a, c, b, b, c, d});
+
+    std::array<std::vector<std::size_t>, 9> part_tris;
+    if (ict.has_part_materials) {
+        for (std::size_t ti = 0; ti < ict.triangles.size() && ti < ict.triangle_parts.size();
+             ++ti) {
+            part_tris[static_cast<std::size_t>(ict.triangle_parts[ti])].push_back(ti);
         }
     }
-    std::vector<Vec3> mouth_occ_pts;
-    std::vector<std::uint32_t> mouth_occ_idx;
-    mouth_occ_pts.reserve(mouth_surf.vertices.size());
-    for (const auto& v : mouth_surf.vertices) {
-        mouth_occ_pts.push_back({static_cast<real_t>(v.position[0]),
-                                 static_cast<real_t>(v.position[1]),
-                                 static_cast<real_t>(v.position[2])});
-    }
-    mouth_occ_idx = mouth_surf.indices;
-    const SurfaceTree mouth_tree(mouth_occ_pts, mouth_occ_idx);
 
-    const auto bake_mouth_ao = [&](ModelSurface& surf) {
-        for (std::size_t vi = 0; vi < surf.vertices.size(); ++vi) {
-            const Vec3d p{surf.vertices[vi].position[0], surf.vertices[vi].position[1],
-                          surf.vertices[vi].position[2]};
-            const Vec3d n = norm_d({surf.vertices[vi].normal[0], surf.vertices[vi].normal[1],
-                                    surf.vertices[vi].normal[2]});
-            const Vec3d up = std::abs(n.y) < 0.9 ? Vec3d{0.0, 1.0, 0.0} : Vec3d{1.0, 0.0, 0.0};
-            const Vec3d tx = norm_d(cross_d(up, n));
-            const Vec3d ty = cross_d(n, tx);
-            int escaped = 0;
-            constexpr int kRays = 64;
-            for (std::uint64_t r = 0; r < static_cast<std::uint64_t>(kRays); ++r) {
-                const auto base_seed =
-                    (static_cast<std::uint64_t>(vi) * std::uint64_t{131}) + (r * std::uint64_t{2});
-                const std::uint64_t h1 = splitmix64(base_seed + std::uint64_t{1});
-                const std::uint64_t h2 = splitmix64(base_seed + std::uint64_t{2});
-                const double u1 = static_cast<double>(h1 >> 11U) * (1.0 / 9007199254740992.0);
-                const double u2 = static_cast<double>(h2 >> 11U) * (1.0 / 9007199254740992.0);
-                const double cos_theta = std::sqrt(u1);
-                const double sin_theta = std::sqrt(std::max(0.0, 1.0 - u1));
-                const Vec2f phi = cos_sin(static_cast<float>(u2 * 2.0 * std::numbers::pi));
-                const Vec3d dir = norm_d((tx * (sin_theta * phi.x)) + (ty * (sin_theta * phi.y)) +
-                                         (n * cos_theta));
-                const Vec3d orig = p + (n * 0.0005);
-                const auto hit = mouth_tree.ray(from_d(orig), from_d(dir), 0.15);
-                if (!hit && dir.z > 0.0) {
-                    ++escaped;
+    std::array<std::vector<std::uint32_t>, 11> surf_to_ict;
+
+    const auto lm_pos_joined = [&](std::size_t k, Vec3d fallback) -> Vec3d {
+        const std::uint32_t raw = ict.multipie[k];
+        if (raw >= f_begin && raw < f_begin + ict_n) {
+            return joined_pts_d[joined.from_ict[raw - f_begin]];
+        }
+        return fallback;
+    };
+
+    const double er = std::max(0.010, head_height * 0.052);
+    Vec3d eye_l{head_center.x + (head_height * 0.14), head_center.y + (head_height * 0.05),
+                head_center.z + (head_height * 0.34)};
+    Vec3d eye_r{head_center.x - (head_height * 0.14), head_center.y + (head_height * 0.05),
+                head_center.z + (head_height * 0.34)};
+    if (mhr.has_bone_world_positions[3] && mhr.has_bone_world_positions[4]) {
+        eye_l = to_d(mhr.bone_world_positions[3]);
+        eye_r = to_d(mhr.bone_world_positions[4]);
+    }
+    const Vec3d mouth_c =
+        (lm_pos_joined(48, {head_center.x - 0.025, head_center.y - (head_height * 0.18),
+                            head_center.z + (head_height * 0.30)}) +
+         lm_pos_joined(54, {head_center.x + 0.025, head_center.y - (head_height * 0.18),
+                            head_center.z + (head_height * 0.30)})) *
+        0.5;
+
+    if (!part_tris[static_cast<std::size_t>(IctPartKind::EyeLeft)].empty()) {
+        auto built = build_ict_part_surface(
+            ict, part_tris[static_cast<std::size_t>(IctPartKind::EyeLeft)], ict_sim, 1,
+            [](std::uint32_t, Vec3d) { return std::uint16_t{3}; });
+        eye_l = surface_centroid(built.surface, eye_l);
+        surf_to_ict[1] = std::move(built.ict_vertices);
+        mesh.surfaces.push_back(std::move(built.surface));
+    } else {
+        mesh.surfaces.push_back(make_ellipsoid_part(eye_l, {er, er, er}, 1, 6, 8, 3));
+    }
+
+    if (!part_tris[static_cast<std::size_t>(IctPartKind::EyeRight)].empty()) {
+        auto built = build_ict_part_surface(
+            ict, part_tris[static_cast<std::size_t>(IctPartKind::EyeRight)], ict_sim, 2,
+            [](std::uint32_t, Vec3d) { return std::uint16_t{4}; });
+        eye_r = surface_centroid(built.surface, eye_r);
+        surf_to_ict[2] = std::move(built.ict_vertices);
+        mesh.surfaces.push_back(std::move(built.surface));
+    } else {
+        mesh.surfaces.push_back(make_ellipsoid_part(eye_r, {er, er, er}, 2, 6, 8, 4));
+    }
+
+    if (!part_tris[static_cast<std::size_t>(IctPartKind::Teeth)].empty()) {
+        const auto& all_teeth = part_tris[static_cast<std::size_t>(IctPartKind::Teeth)];
+        double y_min = std::numeric_limits<double>::infinity();
+        double y_max = -std::numeric_limits<double>::infinity();
+        for (const std::size_t ti : all_teeth) {
+            for (const std::uint32_t v : ict.triangles[ti]) {
+                const double py = ict_sim.apply(to_d(ict.neutral[v])).y;
+                y_min = std::min(y_min, py);
+                y_max = std::max(y_max, py);
+            }
+        }
+        const double y_mid = 0.5 * (y_min + y_max);
+        std::vector<std::size_t> upper_tris;
+        std::vector<std::size_t> lower_tris;
+        for (const std::size_t ti : all_teeth) {
+            const auto& t = ict.triangles[ti];
+            bool is_lower = false;
+            if (has_jaw_open) {
+                const double jmag =
+                    (jaw_open_mag[t[0]] + jaw_open_mag[t[1]] + jaw_open_mag[t[2]]) / 3.0;
+                is_lower = jmag > 0.005;
+            } else {
+                const double cy = (ict_sim.apply(to_d(ict.neutral[t[0]])).y +
+                                   ict_sim.apply(to_d(ict.neutral[t[1]])).y +
+                                   ict_sim.apply(to_d(ict.neutral[t[2]])).y) /
+                                  3.0;
+                is_lower = cy < y_mid;
+            }
+            if (is_lower) {
+                lower_tris.push_back(ti);
+            } else {
+                upper_tris.push_back(ti);
+            }
+        }
+        if (upper_tris.empty() || lower_tris.empty()) {
+            upper_tris.clear();
+            lower_tris.clear();
+            for (const std::size_t ti : all_teeth) {
+                const auto& t = ict.triangles[ti];
+                const double cy = (ict_sim.apply(to_d(ict.neutral[t[0]])).y +
+                                   ict_sim.apply(to_d(ict.neutral[t[1]])).y +
+                                   ict_sim.apply(to_d(ict.neutral[t[2]])).y) /
+                                  3.0;
+                if (cy < y_mid) {
+                    lower_tris.push_back(ti);
+                } else {
+                    upper_tris.push_back(ti);
                 }
             }
-            const double depth_fade = std::clamp(1.0 - ((lip_z - p.z) / 0.036), 0.08, 1.0);
-            const double ao =
-                std::clamp((0.35 * (static_cast<double>(escaped) / static_cast<double>(kRays))) +
-                               (0.65 * depth_fade),
-                           0.05, 1.0);
-            const auto c = static_cast<std::uint8_t>(std::llround(ao * 255.0));
-            surf.vertices[vi].rgba = {c, c, c, 255};
         }
-    };
-    bake_mouth_ao(mouth_surf);
-    bake_mouth_ao(mesh.surfaces[5]);
-    bake_mouth_ao(mesh.surfaces[6]);
-    mesh.surfaces.push_back(std::move(mouth_surf));
+        auto up_built = build_ict_part_surface(
+            ict, upper_tris, ict_sim, 3, [](std::uint32_t, Vec3d) { return std::uint16_t{1}; });
+        auto lo_built = build_ict_part_surface(
+            ict, lower_tris, ict_sim, 4, [](std::uint32_t, Vec3d) { return std::uint16_t{2}; });
+        surf_to_ict[3] = std::move(up_built.ict_vertices);
+        surf_to_ict[4] = std::move(lo_built.ict_vertices);
+        mesh.surfaces.push_back(std::move(up_built.surface));
+        mesh.surfaces.push_back(std::move(lo_built.surface));
+    } else {
+        mesh.surfaces.push_back(make_ellipsoid_part(
+            {mouth_c.x, mouth_c.y + 0.005, mouth_c.z - 0.004}, {0.022, 0.005, 0.014}, 3, 4, 6, 1));
+        mesh.surfaces.push_back(make_ellipsoid_part(
+            {mouth_c.x, mouth_c.y - 0.005, mouth_c.z - 0.006}, {0.020, 0.005, 0.013}, 4, 4, 6, 2));
+    }
 
-    mesh.surfaces.push_back(
-        make_ellipsoid_part({eye_l.x, eye_l.y - (er * 0.4), eye_l.z + (er * 0.85)},
-                            {er * 0.6, er * 0.1, er * 0.1}, 8, 3, 4, 1));
-    mesh.surfaces.push_back(make_ellipsoid_part({eye_l.x, eye_l.y, eye_l.z + (er * 0.92)},
+    if (!part_tris[static_cast<std::size_t>(IctPartKind::GumsTongue)].empty()) {
+        const auto& gt_tris = part_tris[static_cast<std::size_t>(IctPartKind::GumsTongue)];
+        double z_min = std::numeric_limits<double>::infinity();
+        double z_max = -std::numeric_limits<double>::infinity();
+        double y_min = std::numeric_limits<double>::infinity();
+        double y_max = -std::numeric_limits<double>::infinity();
+        for (const std::size_t ti : gt_tris) {
+            for (const std::uint32_t v : ict.triangles[ti]) {
+                const Vec3d tp = ict_sim.apply(to_d(ict.neutral[v]));
+                z_min = std::min(z_min, tp.z);
+                z_max = std::max(z_max, tp.z);
+                y_min = std::min(y_min, tp.y);
+                y_max = std::max(y_max, tp.y);
+            }
+        }
+        const double y_mid = 0.5 * (y_min + y_max);
+        const double z_front = z_min + (0.60 * (z_max - z_min));
+        std::vector<std::size_t> gums_tris;
+        std::vector<std::size_t> tongue_tris;
+        std::vector<std::size_t> mouth_tris;
+        for (const std::size_t ti : gt_tris) {
+            const auto& t = ict.triangles[ti];
+            const Vec3d c =
+                (ict_sim.apply(to_d(ict.neutral[t[0]])) + ict_sim.apply(to_d(ict.neutral[t[1]])) +
+                 ict_sim.apply(to_d(ict.neutral[t[2]]))) *
+                (1.0 / 3.0);
+            const bool lower =
+                has_jaw_open
+                    ? (((jaw_open_mag[t[0]] + jaw_open_mag[t[1]] + jaw_open_mag[t[2]]) / 3.0) >
+                       0.005)
+                    : (c.y < y_mid);
+            if (lower && std::abs(c.x - mouth_c.x) < 0.022 &&
+                c.z > z_min + (0.15 * (z_max - z_min)) && c.z < z_min + (0.85 * (z_max - z_min))) {
+                tongue_tris.push_back(ti);
+            } else if (c.z >= z_front) {
+                gums_tris.push_back(ti);
+            } else {
+                mouth_tris.push_back(ti);
+            }
+        }
+        if (gums_tris.empty() || tongue_tris.empty() || mouth_tris.empty()) {
+            gums_tris.clear();
+            tongue_tris.clear();
+            mouth_tris.clear();
+            for (std::size_t k = 0; k < gt_tris.size(); ++k) {
+                if (k % 3 == 0) {
+                    gums_tris.push_back(gt_tris[k]);
+                } else if (k % 3 == 1) {
+                    tongue_tris.push_back(gt_tris[k]);
+                } else {
+                    mouth_tris.push_back(gt_tris[k]);
+                }
+            }
+        }
+        const auto jaw_or_head = [&](std::uint32_t v, Vec3d p) -> std::uint16_t {
+            if (has_jaw_open) {
+                return jaw_open_mag[v] > 0.005 ? std::uint16_t{2} : std::uint16_t{1};
+            }
+            return p.y < y_mid ? std::uint16_t{2} : std::uint16_t{1};
+        };
+        auto gums_b = build_ict_part_surface(ict, gums_tris, ict_sim, 5, jaw_or_head);
+        auto tongue_b = build_ict_part_surface(
+            ict, tongue_tris, ict_sim, 6, [](std::uint32_t, Vec3d) { return std::uint16_t{2}; });
+        auto mouth_b = build_ict_part_surface(ict, mouth_tris, ict_sim, 7, jaw_or_head);
+        surf_to_ict[5] = std::move(gums_b.ict_vertices);
+        surf_to_ict[6] = std::move(tongue_b.ict_vertices);
+        surf_to_ict[7] = std::move(mouth_b.ict_vertices);
+        mesh.surfaces.push_back(std::move(gums_b.surface));
+        mesh.surfaces.push_back(std::move(tongue_b.surface));
+        mesh.surfaces.push_back(std::move(mouth_b.surface));
+    } else {
+        ModelSurface gums_surf = make_ellipsoid_part(
+            {mouth_c.x, mouth_c.y + 0.005, mouth_c.z - 0.008}, {0.024, 0.005, 0.014}, 5, 4, 6, 1);
+        append_surface(gums_surf,
+                       make_ellipsoid_part({mouth_c.x, mouth_c.y - 0.005, mouth_c.z - 0.008},
+                                           {0.023, 0.005, 0.014}, 5, 4, 6, 2));
+        mesh.surfaces.push_back(std::move(gums_surf));
+        mesh.surfaces.push_back(make_ellipsoid_part(
+            {mouth_c.x, mouth_c.y - 0.006, mouth_c.z - 0.016}, {0.016, 0.006, 0.020}, 6, 4, 6, 2));
+
+        ModelSurface mouth_surf;
+        mouth_surf.material = 7;
+        constexpr int kMouthRings = 8;
+        constexpr int kMouthSegs = 12;
+        const double lip_z = mouth_c.z + 0.012;
+        const double deep_z = lip_z - 0.036;
+        for (int r = 0; r <= kMouthRings; ++r) {
+            const double depth_t = static_cast<double>(r) / static_cast<double>(kMouthRings);
+            const double z = lip_z + ((deep_z - lip_z) * depth_t);
+            const double rx = 0.022 * (1.0 - (0.25 * depth_t));
+            const double ry = 0.010 * (1.0 - (0.25 * depth_t));
+            for (int s = 0; s < kMouthSegs; ++s) {
+                const float ang = (static_cast<float>(s) / static_cast<float>(kMouthSegs)) * 2.0F *
+                                  std::numbers::pi_v<float>;
+                const Vec2f cs = cos_sin(ang);
+                const Vec3d pos{mouth_c.x + (rx * cs.x), mouth_c.y + (ry * cs.y), z};
+                const Vec3d nrm =
+                    r == 0 ? norm_d({0.15 * cs.x, 0.15 * cs.y, 1.0}) : norm_d({-cs.x, -cs.y, 0.05});
+                mouth_surf.vertices.push_back(make_vertex_rgba(
+                    pos, nrm,
+                    Vec2{static_cast<real_t>(s) / kMouthSegs, static_cast<real_t>(depth_t)}));
+                VertexWeights vw{};
+                vw.joints[0] = cs.y < 0.0F ? std::uint16_t{2} : std::uint16_t{1};
+                vw.weights[0] = 1.0F;
+                mouth_surf.weights.push_back(vw);
+            }
+        }
+        for (int r = 0; r < kMouthRings; ++r) {
+            for (int s = 0; s < kMouthSegs; ++s) {
+                const auto s1 = (s + 1) % kMouthSegs;
+                const auto a = static_cast<std::uint32_t>((r * kMouthSegs) + s);
+                const auto b = static_cast<std::uint32_t>((r * kMouthSegs) + s1);
+                const auto c = static_cast<std::uint32_t>(((r + 1) * kMouthSegs) + s);
+                const auto d = static_cast<std::uint32_t>(((r + 1) * kMouthSegs) + s1);
+                mouth_surf.indices.insert(mouth_surf.indices.end(), {a, c, b, b, c, d});
+            }
+        }
+        const auto back_center = static_cast<std::uint32_t>(mouth_surf.vertices.size());
+        mouth_surf.vertices.push_back(
+            make_vertex_rgba({mouth_c.x, mouth_c.y, deep_z}, {0.0, 0.0, 1.0}, {0.5F, 1.0F}));
+        VertexWeights back_vw{};
+        back_vw.joints[0] = 1;
+        back_vw.weights[0] = 1.0F;
+        mouth_surf.weights.push_back(back_vw);
+        for (int s = 0; s < kMouthSegs; ++s) {
+            const auto s1 = (s + 1) % kMouthSegs;
+            const auto a = static_cast<std::uint32_t>((kMouthRings * kMouthSegs) + s);
+            const auto b = static_cast<std::uint32_t>((kMouthRings * kMouthSegs) + s1);
+            mouth_surf.indices.insert(mouth_surf.indices.end(), {a, back_center, b});
+        }
+        mesh.surfaces.push_back(std::move(mouth_surf));
+    }
+
+    if (!part_tris[static_cast<std::size_t>(IctPartKind::TearFilm)].empty()) {
+        auto built = build_ict_part_surface(
+            ict, part_tris[static_cast<std::size_t>(IctPartKind::TearFilm)], ict_sim, 8,
+            [](std::uint32_t, Vec3d) { return std::uint16_t{1}; });
+        surf_to_ict[8] = std::move(built.ict_vertices);
+        mesh.surfaces.push_back(std::move(built.surface));
+    } else {
+        ModelSurface tear =
+            make_ellipsoid_part({eye_l.x, eye_l.y - (er * 0.4), eye_l.z + (er * 0.85)},
+                                {er * 0.6, er * 0.1, er * 0.1}, 8, 3, 4, 1);
+        append_surface(tear,
+                       make_ellipsoid_part({eye_r.x, eye_r.y - (er * 0.4), eye_r.z + (er * 0.85)},
+                                           {er * 0.6, er * 0.1, er * 0.1}, 8, 3, 4, 1));
+        mesh.surfaces.push_back(std::move(tear));
+    }
+
+    if (!part_tris[static_cast<std::size_t>(IctPartKind::EyeOcclusion)].empty()) {
+        auto built = build_ict_part_surface(
+            ict, part_tris[static_cast<std::size_t>(IctPartKind::EyeOcclusion)], ict_sim, 9,
+            [](std::uint32_t, Vec3d) { return std::uint16_t{1}; });
+        surf_to_ict[9] = std::move(built.ict_vertices);
+        mesh.surfaces.push_back(std::move(built.surface));
+    } else {
+        ModelSurface occ = make_ellipsoid_part({eye_l.x, eye_l.y, eye_l.z + (er * 0.92)},
+                                               {er * 0.85, er * 0.6, er * 0.15}, 9, 3, 4, 1);
+        append_surface(occ, make_ellipsoid_part({eye_r.x, eye_r.y, eye_r.z + (er * 0.92)},
                                                 {er * 0.85, er * 0.6, er * 0.15}, 9, 3, 4, 1));
-    mesh.surfaces.push_back(
-        make_ellipsoid_part({eye_l.x, eye_l.y + (er * 0.5), eye_l.z + (er * 0.95)},
-                            {er * 0.8, er * 0.08, er * 0.12}, 10, 3, 4, 1));
+        mesh.surfaces.push_back(std::move(occ));
+    }
+
+    if (!part_tris[static_cast<std::size_t>(IctPartKind::Eyelashes)].empty()) {
+        auto built = build_ict_part_surface(
+            ict, part_tris[static_cast<std::size_t>(IctPartKind::Eyelashes)], ict_sim, 10,
+            [](std::uint32_t, Vec3d) { return std::uint16_t{1}; });
+        surf_to_ict[10] = std::move(built.ict_vertices);
+        mesh.surfaces.push_back(std::move(built.surface));
+    } else {
+        ModelSurface lash =
+            make_ellipsoid_part({eye_l.x, eye_l.y + (er * 0.5), eye_l.z + (er * 0.95)},
+                                {er * 0.8, er * 0.08, er * 0.12}, 10, 3, 4, 1);
+        append_surface(lash,
+                       make_ellipsoid_part({eye_r.x, eye_r.y + (er * 0.5), eye_r.z + (er * 0.95)},
+                                           {er * 0.8, er * 0.08, er * 0.12}, 10, 3, 4, 1));
+        mesh.surfaces.push_back(std::move(lash));
+    }
+
+    bake_mouth_interior_ao(mesh);
 
     base.rest.meshes.push_back(std::move(mesh));
     ModelPart part;
@@ -1687,7 +2765,124 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
     part.skin = 0;
     base.rest.parts.push_back(std::move(part));
 
-    const std::size_t ict_n = joined.from_ict.size();
+    base.landmarks.reserve(76);
+    for (std::size_t i = 0; i < 68; ++i) {
+        const std::uint32_t raw = ict.multipie[i];
+        const std::uint32_t local =
+            (raw >= f_begin && raw < f_begin + ict_n) ? (raw - f_begin) : 0U;
+        base.landmarks.push_back(joined_first_skin[joined.from_ict[local]]);
+    }
+
+    const Vec3d lm_chin =
+        joined_pts_d[joined
+                         .from_ict[(ict.multipie[8] >= f_begin && ict.multipie[8] < f_begin + ict_n)
+                                       ? (ict.multipie[8] - f_begin)
+                                       : 0U]];
+    const Vec3d lm_eye_r = (lm_pos_joined(36, eye_r) + lm_pos_joined(39, eye_r)) * 0.5;
+    const Vec3d lm_eye_l = (lm_pos_joined(42, eye_l) + lm_pos_joined(45, eye_l)) * 0.5;
+    const double eye_mid_y = 0.5 * (lm_eye_l.y + lm_eye_r.y);
+    const double eye_mid_z = 0.5 * (lm_eye_l.z + lm_eye_r.z);
+    const double head_min_y = std::min(lm_chin.y - 0.02, eye_mid_y - 0.12);
+
+    const auto extreme_head_vertex = [&](const auto& predicate,
+                                         const auto& score) -> std::uint32_t {
+        std::uint32_t best = joined_first_skin[0];
+        double best_s = -std::numeric_limits<double>::infinity();
+        bool found = false;
+        for (std::size_t i = 0; i < joined_pts_d.size(); ++i) {
+            if (!predicate(joined_pts_d[i])) {
+                continue;
+            }
+            const double sc = score(joined_pts_d[i]);
+            if (sc > best_s) {
+                best_s = sc;
+                best = joined_first_skin[i];
+                found = true;
+            }
+        }
+        if (found) {
+            return best;
+        }
+        for (std::size_t i = 0; i < joined_pts_d.size(); ++i) {
+            const double sc = score(joined_pts_d[i]);
+            if (sc > best_s) {
+                best_s = sc;
+                best = joined_first_skin[i];
+            }
+        }
+        return best;
+    };
+    const auto above_neck = [&](Vec3d p) { return p.y >= head_min_y; };
+    const auto ear_l_band = [&](Vec3d p) {
+        return p.x > 0.0 && p.y >= head_min_y && p.y <= eye_mid_y + 0.06 && p.z < eye_mid_z;
+    };
+    const auto ear_r_band = [&](Vec3d p) {
+        return p.x < 0.0 && p.y >= head_min_y && p.y <= eye_mid_y + 0.06 && p.z < eye_mid_z;
+    };
+    const auto occiput_band = [&](Vec3d p) { return p.y >= lm_chin.y && p.y <= eye_mid_y + 0.04; };
+
+    base.landmarks.push_back(extreme_head_vertex(ear_l_band, [](Vec3d p) { return p.x; }));
+    base.landmarks.push_back(extreme_head_vertex(ear_r_band, [](Vec3d p) { return -p.x; }));
+    base.landmarks.push_back(
+        extreme_head_vertex(ear_l_band, [](Vec3d p) { return p.x + (0.5 * p.y); }));
+    base.landmarks.push_back(
+        extreme_head_vertex(ear_r_band, [](Vec3d p) { return -p.x + (0.5 * p.y); }));
+    base.landmarks.push_back(
+        extreme_head_vertex(ear_l_band, [](Vec3d p) { return p.x - (0.5 * p.y); }));
+    base.landmarks.push_back(
+        extreme_head_vertex(ear_r_band, [](Vec3d p) { return -p.x - (0.5 * p.y); }));
+    base.landmarks.push_back(extreme_head_vertex(above_neck, [](Vec3d p) { return p.y; }));
+    base.landmarks.push_back(extreme_head_vertex(occiput_band, [](Vec3d p) { return -p.z; }));
+
+    const auto skin_v_pos = [&](std::uint32_t sv) -> Vec3d {
+        const auto& v = base.rest.meshes[0].surfaces[0].vertices[sv].position;
+        return {v[0], v[1], v[2]};
+    };
+    const Vec3d tragus_l = skin_v_pos(base.landmarks[68]);
+    const Vec3d tragus_r = skin_v_pos(base.landmarks[69]);
+    const Vec3d tragus_mid = (tragus_l + tragus_r) * 0.5;
+
+    std::array<Vec3d, 5> bone_world = {
+        mhr.has_bone_world_positions[0]
+            ? to_d(mhr.bone_world_positions[0])
+            : Vec3d{tragus_mid.x, min_y + (0.15 * head_height), tragus_mid.z},
+        mhr.has_bone_world_positions[1] ? to_d(mhr.bone_world_positions[1])
+                                        : Vec3d{tragus_mid.x, tragus_mid.y - 0.025, tragus_mid.z},
+        mhr.has_bone_world_positions[2]
+            ? to_d(mhr.bone_world_positions[2])
+            : Vec3d{tragus_mid.x, tragus_mid.y - 0.010, tragus_mid.z + 0.015},
+        eye_l,
+        eye_r,
+    };
+    constexpr std::array<int, 5> kBoneParents = {-1, 0, 1, 1, 1};
+    for (std::size_t b = 0; b < kHeadBones.size(); ++b) {
+        ModelNode node;
+        node.name = std::string(kHeadBones[b]);
+        node.parent = kBoneParents[b];
+        const Vec3d local_pos =
+            node.parent >= 0 ? (bone_world[b] - bone_world[static_cast<std::size_t>(node.parent)])
+                             : bone_world[b];
+        node.position = from_d_canonical(local_pos);
+        base.rest.nodes.push_back(std::move(node));
+    }
+    ModelSkin skin_def;
+    skin_def.name = "head_skin";
+    skin_def.joints = {0, 1, 2, 3, 4};
+    skin_def.inverse_binds.resize(5);
+    for (std::size_t b = 0; b < 5; ++b) {
+        world::Affine3D ib{};
+        ib.origin = from_d_canonical(bone_world[b] * -1.0);
+        skin_def.inverse_binds[b] = ib;
+    }
+    base.rest.skins.push_back(std::move(skin_def));
+
+    std::vector<std::size_t> surface_starts(base.rest.meshes[0].surfaces.size(), 0);
+    std::size_t running_v = 0;
+    for (std::size_t s = 0; s < base.rest.meshes[0].surfaces.size(); ++s) {
+        surface_starts[s] = running_v;
+        running_v += base.rest.meshes[0].surfaces[s].vertices.size();
+    }
+
     std::vector<bool> ict_pinned(joined.positions.size(), false);
     for (const std::uint32_t v : joined.from_ict) {
         ict_pinned[v] = true;
@@ -1699,33 +2894,60 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
         }
     }
 
-    const auto pack_skin_mode = [&](std::string name, const std::vector<Vec3d>& joined_deltas) {
+    const auto pack_full_mode = [&](std::string name, const std::vector<Vec3d>& skin_joined_deltas,
+                                    const std::vector<Vec3d>* ict_full_deltas) {
         FaceMode mode;
         mode.name = std::move(name);
         mode.sigma = 1.0F;
         for (std::size_t sv = 0; sv < skin_to_joined.size(); ++sv) {
-            const Vec3d& d = joined_deltas[skin_to_joined[sv]];
-            if (dot_d(d, d) > 1e-14) {
+            const Vec3d& d = skin_joined_deltas[skin_to_joined[sv]];
+            const Vec3 cd = from_d_canonical(d);
+            if (to_float(cd.x) != 0.0F || to_float(cd.y) != 0.0F || to_float(cd.z) != 0.0F) {
                 mode.vertices.push_back(static_cast<std::uint32_t>(sv));
-                mode.offsets.push_back(from_d(d));
+                mode.offsets.push_back(cd);
+            }
+        }
+        if (ict_full_deltas != nullptr) {
+            for (std::size_t s = 1; s < surf_to_ict.size(); ++s) {
+                const auto& map_v = surf_to_ict[s];
+                for (std::size_t lv = 0; lv < map_v.size(); ++lv) {
+                    const std::uint32_t iv = map_v[lv];
+                    if (iv < ict_full_deltas->size()) {
+                        const Vec3 cd = from_d_canonical((*ict_full_deltas)[iv]);
+                        if (to_float(cd.x) != 0.0F || to_float(cd.y) != 0.0F ||
+                            to_float(cd.z) != 0.0F) {
+                            mode.vertices.push_back(
+                                static_cast<std::uint32_t>(surface_starts[s] + lv));
+                            mode.offsets.push_back(cd);
+                        }
+                    }
+                }
             }
         }
         return mode;
     };
 
-    const std::uint32_t f_begin = ict.parts.face.first;
     for (std::size_t m = 0; m < ict.identity.size(); ++m) {
+        std::vector<Vec3d> full_d(ict.neutral.size(), Vec3d{});
+        for (std::size_t i = 0; i < ict.identity[m].size() && i < full_d.size(); ++i) {
+            full_d[i] = ict_sim.apply_linear(to_d(ict.identity[m][i]));
+        }
         std::vector<Vec3d> seed(joined.positions.size(), Vec3d{});
         for (std::size_t i = 0; i < ict_n; ++i) {
-            if (f_begin + i < ict.identity[m].size()) {
-                seed[joined.from_ict[i]] = to_d(ict.identity[m][f_begin + i]);
+            if (f_begin + i < full_d.size()) {
+                seed[joined.from_ict[i]] = full_d[f_begin + i];
             }
         }
         const std::vector<Vec3d> ext =
             harmonic_extend(joined.triangles, joined.positions.size(), ict_pinned, seed, 400, pool);
         char buf[32];
         std::snprintf(buf, sizeof(buf), "ict_%03zu", m);
-        base.identity.push_back(pack_skin_mode(buf, ext));
+        base.identity.push_back(pack_full_mode(buf, ext, &full_d));
+    }
+
+    std::unordered_map<std::uint32_t, float> band_t_map;
+    for (std::size_t bi = 0; bi < joined.band.size() && bi < joined.band_t.size(); ++bi) {
+        band_t_map[joined.band[bi]] = joined.band_t[bi];
     }
 
     for (std::size_t m = 0; m < mhr.identity_names.size(); ++m) {
@@ -1740,8 +2962,8 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
         std::vector<Vec3d> deltas(joined.positions.size(), Vec3d{});
         if (shape_idx < mhr_surf.blend_shapes.size()) {
             const auto& pos_d = mhr_surf.blend_shapes[shape_idx].positions;
-            for (std::size_t i = 0; i < joined.positions.size(); ++i) {
-                if (const auto hit = mhr_tree.closest(joined.positions[i]); hit) {
+            const auto sample_mhr = [&](Vec3 p) -> Vec3d {
+                if (const auto hit = mhr_tree.closest(p); hit) {
                     const std::uint32_t t = hit->triangle;
                     const std::array<double, 3> bary = {static_cast<double>(hit->barycentric.x),
                                                         static_cast<double>(hit->barycentric.y),
@@ -1756,26 +2978,40 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
                             d.z += bary[k] * static_cast<double>(pos_d[mv][2]);
                         }
                     }
-                    deltas[i] = d;
+                    return d;
+                }
+                return Vec3d{};
+            };
+            std::vector<Vec3d> direct(joined.positions.size(), Vec3d{});
+            for (std::size_t i = 0; i < joined.positions.size(); ++i) {
+                direct[i] = sample_mhr(joined.positions[i]);
+            }
+            const std::vector<Vec3d> smooth_band = harmonic_extend(
+                joined.triangles, joined.positions.size(), ict_pinned, direct, 400, pool);
+            for (std::size_t i = 0; i < joined.positions.size(); ++i) {
+                const auto it = band_t_map.find(static_cast<std::uint32_t>(i));
+                if (it != band_t_map.end()) {
+                    const auto t = static_cast<double>(it->second);
+                    deltas[i] = (smooth_band[i] * (1.0 - t)) + (direct[i] * t);
+                } else {
+                    deltas[i] = direct[i];
                 }
             }
         }
         char buf[32];
         std::snprintf(buf, sizeof(buf), "mhr_head_%02zu", m);
-        base.identity.push_back(pack_skin_mode(buf, deltas));
+        base.identity.push_back(pack_full_mode(buf, deltas, nullptr));
     }
 
-    std::unordered_map<std::string, std::vector<Vec3d>> expr_accum;
+    std::unordered_map<std::string, std::vector<Vec3d>> expr_full_accum;
     for (const auto& [raw_name, raw_deltas] : ict.expressions) {
         const std::string norm = normalize_expression_name(raw_name);
-        auto& dst = expr_accum[norm];
+        auto& dst = expr_full_accum[norm];
         if (dst.empty()) {
-            dst.assign(joined.positions.size(), Vec3d{});
+            dst.assign(ict.neutral.size(), Vec3d{});
         }
-        for (std::size_t i = 0; i < ict_n; ++i) {
-            if (f_begin + i < raw_deltas.size()) {
-                dst[joined.from_ict[i]] = dst[joined.from_ict[i]] + to_d(raw_deltas[f_begin + i]);
-            }
+        for (std::size_t i = 0; i < raw_deltas.size() && i < dst.size(); ++i) {
+            dst[i] = dst[i] + ict_sim.apply_linear(to_d(raw_deltas[i]));
         }
     }
 
@@ -1784,20 +3020,22 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
         all_expr_names.push_back(extra);
     }
 
-    std::size_t tongue_start = 0;
-    for (std::size_t s = 0; s < 6; ++s) {
-        tongue_start += base.rest.meshes[0].surfaces[s].vertices.size();
-    }
     const ModelSurface& tongue_surf = base.rest.meshes[0].surfaces[6];
 
     base.expressions.reserve(all_expr_names.size());
     for (const std::string_view ename : all_expr_names) {
         const std::string key(ename);
-        const auto it = expr_accum.find(key);
-        if (it != expr_accum.end()) {
+        const auto it = expr_full_accum.find(key);
+        if (it != expr_full_accum.end()) {
+            std::vector<Vec3d> seed(joined.positions.size(), Vec3d{});
+            for (std::size_t i = 0; i < ict_n; ++i) {
+                if (f_begin + i < it->second.size()) {
+                    seed[joined.from_ict[i]] = it->second[f_begin + i];
+                }
+            }
             const std::vector<Vec3d> ext = harmonic_extend(
-                joined.triangles, joined.positions.size(), ict_pinned, it->second, 400, pool);
-            base.expressions.push_back(pack_skin_mode(key, ext));
+                joined.triangles, joined.positions.size(), ict_pinned, seed, 400, pool);
+            base.expressions.push_back(pack_full_mode(key, ext, &it->second));
         } else if (ename == "tongueOut") {
             FaceMode mode;
             mode.name = key;
@@ -1813,10 +3051,10 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
                 const double w = std::clamp(
                     (static_cast<double>(tongue_surf.vertices[i].position[2]) - zmin) / dz, 0.0,
                     1.0);
-                if (w > 1e-5) {
-                    mode.vertices.push_back(static_cast<std::uint32_t>(tongue_start + i));
-                    mode.offsets.push_back(Vec3{static_cast<real_t>(0), static_cast<real_t>(0),
-                                                static_cast<real_t>(0.018 * w)});
+                const Vec3 cd = from_d_canonical({0.0, 0.0, 0.018 * w});
+                if (to_float(cd.z) != 0.0F) {
+                    mode.vertices.push_back(static_cast<std::uint32_t>(surface_starts[6] + i));
+                    mode.offsets.push_back(cd);
                 }
             }
             base.expressions.push_back(std::move(mode));
@@ -1828,37 +3066,24 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
         }
     }
 
-    base.landmarks.reserve(76);
-    for (std::size_t i = 0; i < 68; ++i) {
-        const std::uint32_t raw = ict.multipie[i];
-        const std::uint32_t local =
-            (raw >= f_begin && raw < f_begin + ict_n) ? (raw - f_begin) : 0U;
-        base.landmarks.push_back(joined_first_skin[joined.from_ict[local]]);
-    }
-    const auto extreme_vertex = [&](const auto& score) -> std::uint32_t {
-        std::uint32_t best = 0;
-        double best_s = -std::numeric_limits<double>::infinity();
-        for (std::size_t i = 0; i < joined_pts_d.size(); ++i) {
-            const double sc = score(joined_pts_d[i]);
-            if (sc > best_s) {
-                best_s = sc;
-                best = joined_first_skin[i];
-            }
-        }
-        return best;
+    const LandmarkAnchors anchors{
+        .eye_l = lm_eye_l,
+        .eye_r = lm_eye_r,
+        .nose_tip = lm_pos_joined(30, {head_center.x, head_center.y, head_center.z + 0.10}),
+        .mouth_l = lm_pos_joined(54, {mouth_c.x + 0.025, mouth_c.y, mouth_c.z}),
+        .mouth_r = lm_pos_joined(48, {mouth_c.x - 0.025, mouth_c.y, mouth_c.z}),
+        .chin = lm_chin,
+        .brow_mid = (lm_pos_joined(21, {lm_eye_r.x, lm_eye_r.y + 0.02, lm_eye_r.z}) +
+                     lm_pos_joined(22, {lm_eye_l.x, lm_eye_l.y + 0.02, lm_eye_l.z})) *
+                    0.5,
+        .tragus_l = tragus_l,
+        .tragus_r = tragus_r,
+        .face_height = std::max(0.14, skin_v_pos(base.landmarks[74]).y - lm_chin.y),
     };
-    base.landmarks.push_back(extreme_vertex([](Vec3d p) { return p.x; }));
-    base.landmarks.push_back(extreme_vertex([](Vec3d p) { return -p.x; }));
-    base.landmarks.push_back(extreme_vertex([](Vec3d p) { return p.x + (0.5 * p.y); }));
-    base.landmarks.push_back(extreme_vertex([](Vec3d p) { return -p.x + (0.5 * p.y); }));
-    base.landmarks.push_back(extreme_vertex([](Vec3d p) { return p.x - (0.5 * p.y); }));
-    base.landmarks.push_back(extreme_vertex([](Vec3d p) { return -p.x - (0.5 * p.y); }));
-    base.landmarks.push_back(extreme_vertex([](Vec3d p) { return p.y; }));
-    base.landmarks.push_back(extreme_vertex([](Vec3d p) { return -p.z; }));
 
     base.regions.reserve(base.vertex_count());
     for (const std::uint32_t jv : skin_to_joined) {
-        base.regions.push_back(classify_joined_region(joined_pts_d[jv], head_center, head_height));
+        base.regions.push_back(classify_landmark_region(joined_pts_d[jv], anchors));
     }
     for (std::size_t s = 1; s < base.rest.meshes[0].surfaces.size(); ++s) {
         const FaceRegion r = (s == 1 || s == 2 || s == 8 || s == 9 || s == 10)

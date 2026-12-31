@@ -3,6 +3,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/world/face.hpp"
 
 #include <array>
 #include <atomic>
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -34,6 +36,17 @@ FaceBaseSource& source_slot() {
 std::atomic<bool>& warned_missing() {
     static std::atomic<bool> warned{false};
     return warned;
+}
+
+std::atomic<std::uint64_t>& staging_counter() {
+    static std::atomic<std::uint64_t> counter{0};
+    return counter;
+}
+
+std::string unique_suffix() {
+    const std::uint64_t n = staging_counter().fetch_add(1, std::memory_order_relaxed);
+    const std::size_t tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    return std::to_string(tid) + "-" + std::to_string(n);
 }
 
 Result<std::string> no_reader(std::string_view /*path*/) {
@@ -186,9 +199,8 @@ Result<void> write_face_base(const FaceBase& base, std::string_view folder_path)
         }
     }
 
-    const fs::path staging = parent / (".partial-" + folder.filename().string());
-    fs::remove_all(staging, ec);
-    ec.clear();
+    const std::string tag = unique_suffix();
+    const fs::path staging = parent / (".partial-" + folder.filename().string() + "-" + tag);
     fs::create_directories(staging, ec);
     if (ec) {
         return make_error(ErrorCode::PlatformFailure,
@@ -213,14 +225,44 @@ Result<void> write_face_base(const FaceBase& base, std::string_view folder_path)
         return fail_cleanup(w.error());
     }
 
-    fs::remove_all(folder, ec);
-    ec.clear();
     fs::rename(staging, folder, ec);
-    if (ec) {
-        return fail_cleanup(
-            make_error(ErrorCode::PlatformFailure,
-                       "could not move face base into " + folder.string() + ": " + ec.message()));
+    if (!ec) {
+        return {};
     }
+
+    if (const auto winner = read_face_base(folder.string());
+        winner && winner.value()->key == base.key) {
+        std::error_code rm_ec;
+        fs::remove_all(staging, rm_ec);
+        return {};
+    }
+
+    const fs::path backup = parent / (".backup-" + folder.filename().string() + "-" + tag);
+    std::error_code mv_ec;
+    fs::rename(folder, backup, mv_ec);
+    if (mv_ec) {
+        if (const auto winner = read_face_base(folder.string());
+            winner && winner.value()->key == base.key) {
+            std::error_code rm_ec;
+            fs::remove_all(staging, rm_ec);
+            return {};
+        }
+        return fail_cleanup(
+            make_error(ErrorCode::PlatformFailure, "could not replace face base at " +
+                                                       folder.string() + ": " + mv_ec.message()));
+    }
+
+    std::error_code pub_ec;
+    fs::rename(staging, folder, pub_ec);
+    if (pub_ec) {
+        std::error_code restore_ec;
+        fs::rename(backup, folder, restore_ec);
+        return fail_cleanup(
+            make_error(ErrorCode::PlatformFailure, "could not publish face base into " +
+                                                       folder.string() + ": " + pub_ec.message()));
+    }
+    std::error_code rm_ec;
+    fs::remove_all(backup, rm_ec);
     return {};
 }
 
@@ -235,18 +277,43 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
         return make_error(ErrorCode::NotFound, "incomplete face base cache in " + folder.string());
     }
 
+    const auto regions_bytes = platform::read_file(regions_path.string());
+    if (!regions_bytes) {
+        return regions_bytes.error();
+    }
+    const auto parsed_regions = json::parse(regions_bytes.value());
+    if (!parsed_regions || !parsed_regions.value().is_array()) {
+        return make_error(ErrorCode::InvalidArgument, "invalid regions.json in face base cache");
+    }
+
     const auto shapes_bytes = platform::read_file(shapes_path.string());
     if (!shapes_bytes) {
         return shapes_bytes.error();
     }
     const auto parsed = json::parse(shapes_bytes.value());
-    if (!parsed) {
+    if (!parsed || !parsed.value().is_object()) {
         return make_error(ErrorCode::InvalidArgument, "invalid base.shapes.json");
     }
     const json::Value& doc = parsed.value();
     const json::Value* code = doc.find("code");
     if (code == nullptr || !code->is_int() || code->as_int() != kStandardHeadVersion) {
         return make_error(ErrorCode::InvalidArgument, "stale face base cache version");
+    }
+    const json::Value* key = doc.find("key");
+    if (key == nullptr || !key->is_string() || key->as_string().empty()) {
+        return make_error(ErrorCode::InvalidArgument, "base.shapes.json missing key");
+    }
+    const json::Value* stand_in = doc.find("stand_in");
+    if (stand_in == nullptr || !stand_in->is_bool()) {
+        return make_error(ErrorCode::InvalidArgument, "base.shapes.json missing stand_in");
+    }
+    const json::Value* modes = doc.find("modes");
+    const json::Value* lm = doc.find("landmarks");
+    const json::Value* reg = doc.find("regions");
+    if (modes == nullptr || !modes->is_array() || lm == nullptr || !lm->is_array() ||
+        reg == nullptr || !reg->is_array()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "base.shapes.json missing modes, landmarks, or regions");
     }
 
     const auto glb_bytes = platform::read_file(glb_path.string());
@@ -257,43 +324,54 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
     if (!loaded) {
         return loaded.error();
     }
-    if (loaded.value().meshes.empty()) {
-        return make_error(ErrorCode::InvalidArgument, "base.glb has no meshes");
+    if (loaded.value().meshes.empty() || loaded.value().meshes[0].surfaces.size() != 11) {
+        return make_error(ErrorCode::InvalidArgument, "base.glb has invalid head surface layout");
     }
 
     auto out = std::make_shared<FaceBase>();
-    if (const json::Value* key = doc.find("key"); key != nullptr && key->is_string()) {
-        out->key = key->as_string();
-    }
-    if (const json::Value* stand_in = doc.find("stand_in");
-        stand_in != nullptr && stand_in->is_bool()) {
-        out->stand_in = stand_in->as_bool();
-    }
-
+    out->key = key->as_string();
+    out->stand_in = stand_in->as_bool();
     out->rest = std::move(loaded).value();
     ModelMesh& mesh = out->rest.meshes[0];
+    const std::size_t vcount = out->vertex_count();
 
-    const json::Value* modes = doc.find("modes");
-    if (modes == nullptr || !modes->is_array()) {
-        return make_error(ErrorCode::InvalidArgument, "base.shapes.json missing modes");
-    }
     const auto& mode_arr = modes->as_array();
+    if (mesh.blend_shapes.size() != mode_arr.size()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "base.glb mode count disagrees with metadata");
+    }
     for (std::size_t m = 0; m < mode_arr.size(); ++m) {
         const json::Value& item = mode_arr[m];
+        if (!item.is_object()) {
+            return make_error(ErrorCode::InvalidArgument, "base.shapes.json mode is not an object");
+        }
+        const json::Value* name_val = item.find("name");
+        const json::Value* sigma_val = item.find("sigma");
+        const json::Value* kind_val = item.find("kind");
+        if (name_val == nullptr || !name_val->is_string() || sigma_val == nullptr ||
+            !sigma_val->is_number() || kind_val == nullptr || !kind_val->is_string()) {
+            return make_error(ErrorCode::InvalidArgument, "base.shapes.json mode missing fields");
+        }
+        if (mesh.blend_shapes[m] != name_val->as_string()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "base.glb mode name disagrees with metadata");
+        }
+        const std::string& kind = kind_val->as_string();
+        if (kind != "identity" && kind != "expression") {
+            return make_error(ErrorCode::InvalidArgument,
+                              "base.shapes.json has unknown mode kind: " + kind);
+        }
+
         FaceMode mode;
-        mode.name = item.find("name")->as_string();
-        mode.sigma = static_cast<float>(item.find("sigma")->as_double());
-        const std::string& kind = item.find("kind")->as_string();
+        mode.name = name_val->as_string();
+        mode.sigma = static_cast<float>(sigma_val->as_double());
 
         std::size_t offset = 0;
         for (const ModelSurface& surface : mesh.surfaces) {
             if (m < surface.blend_shapes.size()) {
                 const auto& pos = surface.blend_shapes[m].positions;
                 for (std::size_t i = 0; i < pos.size(); ++i) {
-                    const auto dx = static_cast<double>(pos[i][0]);
-                    const auto dy = static_cast<double>(pos[i][1]);
-                    const auto dz = static_cast<double>(pos[i][2]);
-                    if ((dx * dx) + (dy * dy) + (dz * dz) > 1e-14) {
+                    if (pos[i][0] != 0.0F || pos[i][1] != 0.0F || pos[i][2] != 0.0F) {
                         mode.vertices.push_back(static_cast<std::uint32_t>(offset + i));
                         mode.offsets.push_back(Vec3{static_cast<real_t>(pos[i][0]),
                                                     static_cast<real_t>(pos[i][1]),
@@ -316,15 +394,30 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
         surface.blend_shapes.clear();
     }
 
-    if (const json::Value* lm = doc.find("landmarks"); lm != nullptr && lm->is_array()) {
-        for (const json::Value& idx : lm->as_array()) {
-            out->landmarks.push_back(static_cast<std::uint32_t>(idx.as_int()));
-        }
+    const auto& lm_arr = lm->as_array();
+    if (lm_arr.size() != world::standard_landmark_names().size()) {
+        return make_error(ErrorCode::InvalidArgument, "base.shapes.json wrong landmark count");
     }
-    if (const json::Value* reg = doc.find("regions"); reg != nullptr && reg->is_array()) {
-        for (const json::Value& r : reg->as_array()) {
-            out->regions.push_back(static_cast<FaceRegion>(static_cast<std::uint8_t>(r.as_int())));
+    out->landmarks.reserve(lm_arr.size());
+    for (const json::Value& idx : lm_arr) {
+        if (!idx.is_int() || idx.as_int() < 0 || static_cast<std::size_t>(idx.as_int()) >= vcount) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "base.shapes.json invalid landmark index");
         }
+        out->landmarks.push_back(static_cast<std::uint32_t>(idx.as_int()));
+    }
+
+    const auto& reg_arr = reg->as_array();
+    if (reg_arr.size() != vcount) {
+        return make_error(ErrorCode::InvalidArgument, "base.shapes.json wrong region count");
+    }
+    out->regions.reserve(reg_arr.size());
+    for (const json::Value& r : reg_arr) {
+        if (!r.is_int() || r.as_int() < 0 ||
+            r.as_int() > static_cast<std::int64_t>(FaceRegion::Interior)) {
+            return make_error(ErrorCode::InvalidArgument, "base.shapes.json invalid region value");
+        }
+        out->regions.push_back(static_cast<FaceRegion>(static_cast<std::uint8_t>(r.as_int())));
     }
     return std::shared_ptr<const FaceBase>(std::move(out));
 }
