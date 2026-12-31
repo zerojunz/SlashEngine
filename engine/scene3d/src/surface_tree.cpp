@@ -40,10 +40,20 @@ Vec3d cross_d(Vec3d a, Vec3d b) {
     return {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)};
 }
 
+double axis_dist(double p, double lo, double hi) {
+    if (p < lo) {
+        return lo - p;
+    }
+    if (p > hi) {
+        return p - hi;
+    }
+    return 0.0;
+}
+
 double box_dist_sq(const double min_b[3], const double max_b[3], Vec3d p) {
-    const double dx = p.x < min_b[0] ? (min_b[0] - p.x) : (p.x > max_b[0] ? (p.x - max_b[0]) : 0.0);
-    const double dy = p.y < min_b[1] ? (min_b[1] - p.y) : (p.y > max_b[1] ? (p.y - max_b[1]) : 0.0);
-    const double dz = p.z < min_b[2] ? (min_b[2] - p.z) : (p.z > max_b[2] ? (p.z - max_b[2]) : 0.0);
+    const double dx = axis_dist(p.x, min_b[0], max_b[0]);
+    const double dy = axis_dist(p.y, min_b[1], max_b[1]);
+    const double dz = axis_dist(p.z, min_b[2], max_b[2]);
     return (dx * dx) + (dy * dy) + (dz * dz);
 }
 

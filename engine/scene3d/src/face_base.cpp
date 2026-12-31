@@ -36,7 +36,7 @@ std::atomic<bool>& warned_missing() {
     return warned;
 }
 
-Result<std::string> no_reader(std::string_view) {
+Result<std::string> no_reader(std::string_view /*path*/) {
     return make_error(ErrorCode::NotFound, "no external file");
 }
 

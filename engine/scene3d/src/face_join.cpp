@@ -754,7 +754,7 @@ Result<IctData> read_ict(const fs::path& folder, const ModelReader& read) {
             if (!entry.is_regular_file()) {
                 continue;
             }
-            const fs::path p = entry.path();
+            const fs::path& p = entry.path();
             if (p.extension() != ".obj") {
                 continue;
             }
@@ -1094,6 +1094,9 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     const auto sample_loop = [&](const std::vector<std::uint32_t>& loop,
                                  const std::vector<double>& arc, double s) -> Vec3d {
         const std::size_t n = loop.size();
+        if (n == 0) {
+            return Vec3d{};
+        }
         const double sc = std::clamp(s, 0.0, 1.0);
         for (std::size_t k = 0; k < n; ++k) {
             if (sc <= arc[k + 1] || k + 1 == n) {
@@ -1114,6 +1117,9 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     const auto sample_by_angle = [&](const std::vector<std::uint32_t>& loop,
                                      double theta) -> Vec3d {
         const std::size_t n = loop.size();
+        if (n == 0) {
+            return Vec3d{};
+        }
         std::size_t best_k = 0;
         double best_diff = 1e9;
         for (std::size_t k = 0; k < n; ++k) {
@@ -1182,15 +1188,19 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     };
     std::vector<BandTriUv> band_uv_data;
 
-    for (int r = 0; r < rings; ++r) {
-        const auto& loop_a = ring_loops[static_cast<std::size_t>(r)];
-        const auto& loop_b = ring_loops[static_cast<std::size_t>(r + 1)];
-        const auto& arc_a = ring_arcs[static_cast<std::size_t>(r)];
-        const auto& arc_b = ring_arcs[static_cast<std::size_t>(r + 1)];
+    const auto ring_count = static_cast<std::size_t>(rings);
+    for (std::size_t r = 0; r < ring_count; ++r) {
+        const auto& loop_a = ring_loops[r];
+        const auto& loop_b = ring_loops[r + 1];
+        const auto& arc_a = ring_arcs[r];
+        const auto& arc_b = ring_arcs[r + 1];
         const double t0 = static_cast<double>(r) / static_cast<double>(rings);
         const double t1 = static_cast<double>(r + 1) / static_cast<double>(rings);
         const std::size_t na = loop_a.size();
         const std::size_t nb = loop_b.size();
+        if (na == 0 || nb == 0) {
+            continue;
+        }
 
         std::size_t i = 0;
         std::size_t j = 0;
@@ -1336,7 +1346,7 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
         return make_error(ErrorCode::InvalidArgument,
                           std::string("xatlas failed: ") + xatlas::StringForEnum(err));
     }
-    xatlas::ChartOptions chart_opts;
+    const xatlas::ChartOptions chart_opts;
     xatlas::PackOptions pack_opts;
     pack_opts.padding = 8;
     pack_opts.resolution = 2048;
@@ -1430,7 +1440,13 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
     for (std::size_t b = 0; b < kHeadBones.size(); ++b) {
         ModelNode node;
         node.name = std::string(kHeadBones[b]);
-        node.parent = b == 0 ? -1 : (b == 1 ? 0 : 1);
+        if (b == 0) {
+            node.parent = -1;
+        } else if (b == 1) {
+            node.parent = 0;
+        } else {
+            node.parent = 1;
+        }
         base.rest.nodes.push_back(std::move(node));
     }
     ModelSkin skin_def;
@@ -1676,7 +1692,7 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
     for (const std::uint32_t v : joined.from_ict) {
         ict_pinned[v] = true;
     }
-    std::set<std::uint32_t> band_set(joined.band.begin(), joined.band.end());
+    const std::set<std::uint32_t> band_set(joined.band.begin(), joined.band.end());
     for (const std::uint32_t v : joined.from_mhr) {
         if (!band_set.contains(v)) {
             ict_pinned[v] = true;
@@ -1841,9 +1857,8 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
     base.landmarks.push_back(extreme_vertex([](Vec3d p) { return -p.z; }));
 
     base.regions.reserve(base.vertex_count());
-    for (std::size_t sv = 0; sv < skin_to_joined.size(); ++sv) {
-        base.regions.push_back(
-            classify_joined_region(joined_pts_d[skin_to_joined[sv]], head_center, head_height));
+    for (const std::uint32_t jv : skin_to_joined) {
+        base.regions.push_back(classify_joined_region(joined_pts_d[jv], head_center, head_height));
     }
     for (std::size_t s = 1; s < base.rest.meshes[0].surfaces.size(); ++s) {
         const FaceRegion r = (s == 1 || s == 2 || s == 8 || s == 9 || s == 10)
