@@ -1,13 +1,25 @@
 #include "slash/scene3d/face_base.hpp"
 
+#include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
+#include "slash/platform/file.hpp"
 
+#include <array>
 #include <atomic>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <mutex>
+#include <string>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 namespace slash::scene3d {
 namespace {
+
+namespace fs = std::filesystem;
 
 std::mutex& source_mutex() {
     static std::mutex mutex;
@@ -22,6 +34,10 @@ FaceBaseSource& source_slot() {
 std::atomic<bool>& warned_missing() {
     static std::atomic<bool> warned{false};
     return warned;
+}
+
+Result<std::string> no_reader(std::string_view) {
+    return make_error(ErrorCode::NotFound, "no external file");
 }
 
 }
@@ -60,6 +76,255 @@ Result<std::shared_ptr<const FaceBase>> face_base(bool force_stand_in) {
                   {{"hint", "install face data with slash-cli data install face"}});
     }
     return stand_in_base();
+}
+
+Result<void> write_face_base(const FaceBase& base, const fs::path& folder) {
+    if (base.rest.meshes.empty()) {
+        return make_error(ErrorCode::InvalidArgument, "face base has no head mesh");
+    }
+
+    Model packed = base.rest;
+    ModelMesh& mesh = packed.meshes[0];
+    const std::size_t total_modes = base.identity.size() + base.expressions.size();
+    mesh.blend_shapes.clear();
+    mesh.blend_shapes.reserve(total_modes);
+    mesh.blend_weights.assign(total_modes, 0.0F);
+    for (const FaceMode& m : base.identity) {
+        mesh.blend_shapes.push_back(m.name);
+    }
+    for (const FaceMode& m : base.expressions) {
+        mesh.blend_shapes.push_back(m.name);
+    }
+
+    std::vector<std::size_t> surface_starts(mesh.surfaces.size(), 0);
+    std::size_t cursor = 0;
+    for (std::size_t s = 0; s < mesh.surfaces.size(); ++s) {
+        surface_starts[s] = cursor;
+        cursor += mesh.surfaces[s].vertices.size();
+        mesh.surfaces[s].blend_shapes.assign(total_modes, SurfaceBlendShape{});
+        for (std::size_t m = 0; m < total_modes; ++m) {
+            mesh.surfaces[s].blend_shapes[m].positions.assign(
+                mesh.surfaces[s].vertices.size(), std::array<float, 3>{0.0F, 0.0F, 0.0F});
+        }
+    }
+
+    const auto scatter_mode = [&](std::size_t mode_idx, const FaceMode& mode) {
+        const std::size_t count = std::min(mode.vertices.size(), mode.offsets.size());
+        for (std::size_t k = 0; k < count; ++k) {
+            const std::uint32_t v = mode.vertices[k];
+            for (std::size_t s = 0; s < mesh.surfaces.size(); ++s) {
+                const std::size_t start = surface_starts[s];
+                const std::size_t len = mesh.surfaces[s].vertices.size();
+                if (v >= start && v < start + len) {
+                    const Vec3& d = mode.offsets[k];
+                    mesh.surfaces[s].blend_shapes[mode_idx].positions[v - start] = {
+                        to_float(d.x), to_float(d.y), to_float(d.z)};
+                    break;
+                }
+            }
+        }
+    };
+    for (std::size_t i = 0; i < base.identity.size(); ++i) {
+        scatter_mode(i, base.identity[i]);
+    }
+    for (std::size_t i = 0; i < base.expressions.size(); ++i) {
+        scatter_mode(base.identity.size() + i, base.expressions[i]);
+    }
+
+    const auto glb = write_glb(packed, "base.glb", no_reader);
+    if (!glb) {
+        return glb.error();
+    }
+
+    json::Value meta = json::Object{};
+    meta["code"] = static_cast<std::int64_t>(kStandardHeadVersion);
+    meta["key"] = base.key;
+    meta["stand_in"] = base.stand_in;
+
+    json::Array modes_json;
+    const auto push_mode = [&](const FaceMode& m, std::string_view kind) {
+        json::Value item = json::Object{};
+        item["name"] = m.name;
+        item["kind"] = std::string(kind);
+        item["sigma"] = static_cast<double>(m.sigma);
+        modes_json.push_back(std::move(item));
+    };
+    for (const FaceMode& m : base.identity) {
+        push_mode(m, "identity");
+    }
+    for (const FaceMode& m : base.expressions) {
+        push_mode(m, "expression");
+    }
+    meta["modes"] = std::move(modes_json);
+
+    json::Array lm_json;
+    lm_json.reserve(base.landmarks.size());
+    for (const std::uint32_t idx : base.landmarks) {
+        lm_json.emplace_back(static_cast<std::int64_t>(idx));
+    }
+    meta["landmarks"] = std::move(lm_json);
+
+    json::Array reg_json;
+    reg_json.reserve(base.regions.size());
+    for (const FaceRegion r : base.regions) {
+        reg_json.emplace_back(static_cast<std::int64_t>(static_cast<std::uint8_t>(r)));
+    }
+    meta["regions"] = std::move(reg_json);
+
+    const std::string meta_text = json::write(meta, json::Style::Compact);
+    const std::string regions_text = "[]";
+
+    std::error_code ec;
+    const fs::path parent = folder.parent_path();
+    if (!parent.empty()) {
+        fs::create_directories(parent, ec);
+        if (ec) {
+            return make_error(ErrorCode::PlatformFailure, "could not create directory " +
+                                                              parent.string() + ": " +
+                                                              ec.message());
+        }
+    }
+
+    const fs::path staging = parent / (".partial-" + folder.filename().string());
+    fs::remove_all(staging, ec);
+    ec.clear();
+    fs::create_directories(staging, ec);
+    if (ec) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not create staging directory " + staging.string());
+    }
+
+    const auto fail_cleanup = [&](Error err) -> Result<void> {
+        std::error_code rm_ec;
+        fs::remove_all(staging, rm_ec);
+        return err;
+    };
+
+    if (const auto w = platform::write_file((staging / "base.glb").string(), glb.value()); !w) {
+        return fail_cleanup(w.error());
+    }
+    if (const auto w = platform::write_file((staging / "base.shapes.json").string(), meta_text);
+        !w) {
+        return fail_cleanup(w.error());
+    }
+    if (const auto w = platform::write_file((staging / "regions.json").string(), regions_text);
+        !w) {
+        return fail_cleanup(w.error());
+    }
+
+    fs::remove_all(folder, ec);
+    ec.clear();
+    fs::rename(staging, folder, ec);
+    if (ec) {
+        return fail_cleanup(
+            make_error(ErrorCode::PlatformFailure,
+                       "could not move face base into " + folder.string() + ": " + ec.message()));
+    }
+    return {};
+}
+
+Result<std::shared_ptr<const FaceBase>> read_face_base(const fs::path& folder) {
+    const fs::path glb_path = folder / "base.glb";
+    const fs::path shapes_path = folder / "base.shapes.json";
+    const fs::path regions_path = folder / "regions.json";
+    std::error_code ec;
+    if (!fs::is_regular_file(glb_path, ec) || !fs::is_regular_file(shapes_path, ec) ||
+        !fs::is_regular_file(regions_path, ec)) {
+        return make_error(ErrorCode::NotFound, "incomplete face base cache in " + folder.string());
+    }
+
+    const auto shapes_bytes = platform::read_file(shapes_path.string());
+    if (!shapes_bytes) {
+        return shapes_bytes.error();
+    }
+    const auto parsed = json::parse(shapes_bytes.value());
+    if (!parsed) {
+        return make_error(ErrorCode::InvalidArgument, "invalid base.shapes.json");
+    }
+    const json::Value& doc = parsed.value();
+    const json::Value* code = doc.find("code");
+    if (code == nullptr || !code->is_int() || code->as_int() != kStandardHeadVersion) {
+        return make_error(ErrorCode::InvalidArgument, "stale face base cache version");
+    }
+
+    const auto glb_bytes = platform::read_file(glb_path.string());
+    if (!glb_bytes) {
+        return glb_bytes.error();
+    }
+    auto loaded = load_model(glb_bytes.value(), glb_path.string(), no_reader);
+    if (!loaded) {
+        return loaded.error();
+    }
+    if (loaded.value().meshes.empty()) {
+        return make_error(ErrorCode::InvalidArgument, "base.glb has no meshes");
+    }
+
+    auto out = std::make_shared<FaceBase>();
+    if (const json::Value* key = doc.find("key"); key != nullptr && key->is_string()) {
+        out->key = key->as_string();
+    }
+    if (const json::Value* stand_in = doc.find("stand_in");
+        stand_in != nullptr && stand_in->is_bool()) {
+        out->stand_in = stand_in->as_bool();
+    }
+
+    out->rest = std::move(loaded).value();
+    ModelMesh& mesh = out->rest.meshes[0];
+
+    const json::Value* modes = doc.find("modes");
+    if (modes == nullptr || !modes->is_array()) {
+        return make_error(ErrorCode::InvalidArgument, "base.shapes.json missing modes");
+    }
+    const auto& mode_arr = modes->as_array();
+    for (std::size_t m = 0; m < mode_arr.size(); ++m) {
+        const json::Value& item = mode_arr[m];
+        FaceMode mode;
+        mode.name = item.find("name")->as_string();
+        mode.sigma = static_cast<float>(item.find("sigma")->as_double());
+        const std::string& kind = item.find("kind")->as_string();
+
+        std::size_t offset = 0;
+        for (const ModelSurface& surface : mesh.surfaces) {
+            if (m < surface.blend_shapes.size()) {
+                const auto& pos = surface.blend_shapes[m].positions;
+                for (std::size_t i = 0; i < pos.size(); ++i) {
+                    const double dx = static_cast<double>(pos[i][0]);
+                    const double dy = static_cast<double>(pos[i][1]);
+                    const double dz = static_cast<double>(pos[i][2]);
+                    if ((dx * dx) + (dy * dy) + (dz * dz) > 1e-14) {
+                        mode.vertices.push_back(static_cast<std::uint32_t>(offset + i));
+                        mode.offsets.push_back(Vec3{static_cast<real_t>(pos[i][0]),
+                                                    static_cast<real_t>(pos[i][1]),
+                                                    static_cast<real_t>(pos[i][2])});
+                    }
+                }
+            }
+            offset += surface.vertices.size();
+        }
+        if (kind == "identity") {
+            out->identity.push_back(std::move(mode));
+        } else {
+            out->expressions.push_back(std::move(mode));
+        }
+    }
+
+    mesh.blend_shapes.clear();
+    mesh.blend_weights.clear();
+    for (ModelSurface& surface : mesh.surfaces) {
+        surface.blend_shapes.clear();
+    }
+
+    if (const json::Value* lm = doc.find("landmarks"); lm != nullptr && lm->is_array()) {
+        for (const json::Value& idx : lm->as_array()) {
+            out->landmarks.push_back(static_cast<std::uint32_t>(idx.as_int()));
+        }
+    }
+    if (const json::Value* reg = doc.find("regions"); reg != nullptr && reg->is_array()) {
+        for (const json::Value& r : reg->as_array()) {
+            out->regions.push_back(static_cast<FaceRegion>(static_cast<std::uint8_t>(r.as_int())));
+        }
+    }
+    return std::shared_ptr<const FaceBase>(std::move(out));
 }
 
 }

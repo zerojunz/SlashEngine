@@ -6,12 +6,18 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace slash::scene3d {
+
+inline constexpr int kStandardHeadVersion = 1;
+inline constexpr std::string_view kFaceDataMissing =
+    "face data is not installed; run slash-cli data install face";
 
 enum class FaceRegion : std::uint8_t {
     Forehead,
@@ -54,6 +60,11 @@ void set_face_base_source(FaceBaseSource source);
 [[nodiscard]] Result<std::shared_ptr<const FaceBase>> face_base(bool force_stand_in = false);
 
 [[nodiscard]] std::shared_ptr<const FaceBase> stand_in_base();
+
+[[nodiscard]] Result<void> write_face_base(const FaceBase& base,
+                                           const std::filesystem::path& folder);
+[[nodiscard]] Result<std::shared_ptr<const FaceBase>>
+read_face_base(const std::filesystem::path& folder);
 
 struct StandInScanOptions {
     std::vector<float> weights;

@@ -108,6 +108,7 @@ add_executable(slash_tests
     test_expression.cpp
     test_face_base.cpp
     test_face_data.cpp
+    test_face_join.cpp
     test_fixed_step.cpp
     test_forward_post.cpp
     test_fsr2.cpp
