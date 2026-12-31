@@ -417,27 +417,53 @@ void check_face_base_bit_exact(const scene3d::FaceBase& a, const scene3d::FaceBa
         CHECK(to_float(a.rest.nodes[i].position.x) == to_float(b.rest.nodes[i].position.x));
         CHECK(to_float(a.rest.nodes[i].position.y) == to_float(b.rest.nodes[i].position.y));
         CHECK(to_float(a.rest.nodes[i].position.z) == to_float(b.rest.nodes[i].position.z));
+        CHECK(to_float(a.rest.nodes[i].rotation.x) == to_float(b.rest.nodes[i].rotation.x));
+        CHECK(to_float(a.rest.nodes[i].rotation.y) == to_float(b.rest.nodes[i].rotation.y));
+        CHECK(to_float(a.rest.nodes[i].rotation.z) == to_float(b.rest.nodes[i].rotation.z));
+        CHECK(to_float(a.rest.nodes[i].rotation.w) == to_float(b.rest.nodes[i].rotation.w));
+        CHECK(to_float(a.rest.nodes[i].scale.x) == to_float(b.rest.nodes[i].scale.x));
+        CHECK(to_float(a.rest.nodes[i].scale.y) == to_float(b.rest.nodes[i].scale.y));
+        CHECK(to_float(a.rest.nodes[i].scale.z) == to_float(b.rest.nodes[i].scale.z));
     }
     REQUIRE(a.rest.skins.size() == b.rest.skins.size());
     for (std::size_t i = 0; i < a.rest.skins.size(); ++i) {
         CHECK(a.rest.skins[i].joints == b.rest.skins[i].joints);
         REQUIRE(a.rest.skins[i].inverse_binds.size() == b.rest.skins[i].inverse_binds.size());
         for (std::size_t j = 0; j < a.rest.skins[i].inverse_binds.size(); ++j) {
-            CHECK(to_float(a.rest.skins[i].inverse_binds[j].origin.x) ==
-                  to_float(b.rest.skins[i].inverse_binds[j].origin.x));
-            CHECK(to_float(a.rest.skins[i].inverse_binds[j].origin.y) ==
-                  to_float(b.rest.skins[i].inverse_binds[j].origin.y));
-            CHECK(to_float(a.rest.skins[i].inverse_binds[j].origin.z) ==
-                  to_float(b.rest.skins[i].inverse_binds[j].origin.z));
+            const auto& ma = a.rest.skins[i].inverse_binds[j];
+            const auto& mb = b.rest.skins[i].inverse_binds[j];
+            CHECK(to_float(ma.x.x) == to_float(mb.x.x));
+            CHECK(to_float(ma.x.y) == to_float(mb.x.y));
+            CHECK(to_float(ma.x.z) == to_float(mb.x.z));
+            CHECK(to_float(ma.y.x) == to_float(mb.y.x));
+            CHECK(to_float(ma.y.y) == to_float(mb.y.y));
+            CHECK(to_float(ma.y.z) == to_float(mb.y.z));
+            CHECK(to_float(ma.z.x) == to_float(mb.z.x));
+            CHECK(to_float(ma.z.y) == to_float(mb.z.y));
+            CHECK(to_float(ma.z.z) == to_float(mb.z.z));
+            CHECK(to_float(ma.origin.x) == to_float(mb.origin.x));
+            CHECK(to_float(ma.origin.y) == to_float(mb.origin.y));
+            CHECK(to_float(ma.origin.z) == to_float(mb.origin.z));
         }
     }
     REQUIRE(a.rest.materials.size() == b.rest.materials.size());
     for (std::size_t i = 0; i < a.rest.materials.size(); ++i) {
         CHECK(a.rest.materials[i].name == b.rest.materials[i].name);
-        CHECK(a.rest.materials[i].standard.roughness ==
-              doctest::Approx(b.rest.materials[i].standard.roughness).epsilon(1e-5));
+        CHECK(a.rest.materials[i].standard.roughness == b.rest.materials[i].standard.roughness);
+        CHECK(a.rest.materials[i].standard.metallic == b.rest.materials[i].standard.metallic);
         CHECK(a.rest.materials[i].standard.transparency ==
               b.rest.materials[i].standard.transparency);
+        CHECK(a.rest.materials[i].standard.cull_mode == b.rest.materials[i].standard.cull_mode);
+        CHECK(a.rest.materials[i].standard.vertex_color_use_as_albedo ==
+              b.rest.materials[i].standard.vertex_color_use_as_albedo);
+        CHECK(to_float(a.rest.materials[i].standard.albedo_color.x) ==
+              to_float(b.rest.materials[i].standard.albedo_color.x));
+        CHECK(to_float(a.rest.materials[i].standard.albedo_color.y) ==
+              to_float(b.rest.materials[i].standard.albedo_color.y));
+        CHECK(to_float(a.rest.materials[i].standard.albedo_color.z) ==
+              to_float(b.rest.materials[i].standard.albedo_color.z));
+        CHECK(to_float(a.rest.materials[i].standard.albedo_color.w) ==
+              to_float(b.rest.materials[i].standard.albedo_color.w));
     }
     REQUIRE(a.rest.meshes.size() == b.rest.meshes.size());
     REQUIRE(a.rest.meshes[0].surfaces.size() == b.rest.meshes[0].surfaces.size());

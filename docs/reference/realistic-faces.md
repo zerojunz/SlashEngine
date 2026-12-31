@@ -23,9 +23,10 @@ slash-cli data install face
 
 Each download is unpacked into an exclusively acquired `.partial-<name>-*`
 staging folder, verified against both its archive SHA-256 and its unpacked
-license file SHA-256, marked with `.slash-installed`, and published via
-rollback-safe rename so an existing install is preserved if replacement fails.
-A cut-off or mismatched download is removed and never used.
+license file SHA-256, marked with `.slash-installed`, and published under a
+per-target file lock so an existing valid install is preserved untouched and any
+replacement or rollback failure is reported explicitly. A cut-off or mismatched
+download is removed and never used.
 
 The same actions are exposed as commands: `data.list` and `data.install`
 (`{"packages": ["face"]}` or individual package names, `force: true` to
@@ -70,14 +71,16 @@ resolution, 8-texel padding, no rotation).
   mesh is instanced on a dedicated `head` node bound to that skin. `landmarks` holds the 76
   standard landmarks (68 Multi-PIE + 8 head-anchored ear/skull landmarks).
 - **Cache folder and key:** Cached via exclusively acquired per-process staging directories and
-  rollback-safe publication under `$SLASH_DATA_DIR/heads/<key>/` (default
+  per-target lock-serialized publication under `$SLASH_DATA_DIR/heads/<key>/` (default
   `~/.slash/data/heads/<key>/`) as `base.glb` (sparse morph targets), `base.shapes.json`
   (versioned by `kStandardHeadVersion`), and `regions.json` (populated in the standard head layers
-  milestone). `<key>` is the first 16 hex digits of the SHA-256 of canonical JSON
+  milestone). Existing valid caches are kept untouched without moving them aside, and replacement
+  failures explicitly report any backup restoration error. `<key>` is the first 16 hex digits of
+  the SHA-256 of canonical JSON
   `{"code":kStandardHeadVersion,"lod":1,"packages":[[name,sha256]...]}`. Cache reads validate the
-  complete structural contract (drawable mesh node, five-bone skin hierarchy, mode order, positive
-  finite sigmas, and exact expression names) and rebuild invalid caches. `slash-cli` and
-  `slash-mcp` install `exporter::installed_face_base_source()`; commands call
+  complete structural contract (drawable mesh node, five-bone skin names and parent hierarchy,
+  mode order, positive finite float sigmas, and exact expression names) and rebuild invalid caches.
+  `slash-cli` and `slash-mcp` install `exporter::installed_face_base_source()`; commands call
   `command::ensure_face_base(session)`, which invokes `data.install` once on first use when the
   session allows `network` and `build`.
 

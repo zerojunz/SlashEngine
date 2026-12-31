@@ -20,8 +20,18 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <process.h>
+#include <windows.h>
 #else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -80,8 +90,95 @@ Result<fs::path> acquire_exclusive_dir(const fs::path& parent, std::string_view 
                       "could not exclusively acquire staging directory under " + parent.string());
 }
 
+std::mutex& publish_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+class PublishLock {
+public:
+    PublishLock() = default;
+    PublishLock(const PublishLock&) = delete;
+    PublishLock& operator=(const PublishLock&) = delete;
+    PublishLock(PublishLock&&) = delete;
+    PublishLock& operator=(PublishLock&&) = delete;
+
+    ~PublishLock() { release(); }
+
+    Result<void> acquire(const fs::path& lock_path) {
+        in_proc_ = std::unique_lock<std::mutex>(publish_mutex());
+#ifdef _WIN32
+        handle_ = CreateFileW(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE) {
+            in_proc_.unlock();
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not open lock file " + lock_path.string());
+        }
+        OVERLAPPED ov{};
+        if (LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov) == 0) {
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+            in_proc_.unlock();
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not lock file " + lock_path.string());
+        }
+#else
+        fd_ = ::open(lock_path.c_str(), O_CREAT | O_RDWR, 0600);
+        if (fd_ < 0) {
+            in_proc_.unlock();
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not open lock file " + lock_path.string());
+        }
+        while (::flock(fd_, LOCK_EX) != 0) {
+            if (errno != EINTR) {
+                ::close(fd_);
+                fd_ = -1;
+                in_proc_.unlock();
+                return make_error(ErrorCode::PlatformFailure,
+                                  "could not lock file " + lock_path.string());
+            }
+        }
+#endif
+        return {};
+    }
+
+    void release() {
+#ifdef _WIN32
+        if (handle_ != INVALID_HANDLE_VALUE) {
+            OVERLAPPED ov{};
+            UnlockFileEx(handle_, 0, MAXDWORD, MAXDWORD, &ov);
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+        }
+#else
+        if (fd_ >= 0) {
+            ::flock(fd_, LOCK_UN);
+            ::close(fd_);
+            fd_ = -1;
+        }
+#endif
+        if (in_proc_.owns_lock()) {
+            in_proc_.unlock();
+        }
+    }
+
+private:
+    std::unique_lock<std::mutex> in_proc_;
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    int fd_ = -1;
+#endif
+};
+
 constexpr std::array<std::string_view, 5> kExpectedHeadBones = {
     "Neck", "Head", "Jaw", "LeftEye", "RightEye",
+};
+
+constexpr std::array<int, 5> kExpectedHeadBoneParents = {
+    -1, 0, 1, 1, 1,
 };
 
 constexpr std::array<std::string_view, 4> kExpectedExtraExpressions = {
@@ -268,9 +365,10 @@ Result<void> write_face_base(const FaceBase& base, std::string_view folder_path)
         return fail_cleanup(w.error());
     }
 
-    fs::rename(staging, folder, ec);
-    if (!ec) {
-        return {};
+    PublishLock pub_lock;
+    if (const auto lk = pub_lock.acquire(stage_parent / (".lock-" + folder.filename().string()));
+        !lk) {
+        return fail_cleanup(lk.error());
     }
 
     if (const auto winner = read_face_base(folder.string());
@@ -280,16 +378,21 @@ Result<void> write_face_base(const FaceBase& base, std::string_view folder_path)
         return {};
     }
 
+    fs::rename(staging, folder, ec);
+    if (!ec) {
+        return {};
+    }
+
+    if (!fs::exists(folder, ec)) {
+        return fail_cleanup(
+            make_error(ErrorCode::PlatformFailure, "could not publish face base into " +
+                                                       folder.string() + ": " + ec.message()));
+    }
+
     const fs::path backup = stage_parent / (".backup-" + folder.filename().string() + "-" + tag);
     std::error_code mv_ec;
     fs::rename(folder, backup, mv_ec);
     if (mv_ec) {
-        if (const auto winner = read_face_base(folder.string());
-            winner && winner.value()->key == base.key) {
-            std::error_code rm_ec;
-            fs::remove_all(staging, rm_ec);
-            return {};
-        }
         return fail_cleanup(
             make_error(ErrorCode::PlatformFailure, "could not replace face base at " +
                                                        folder.string() + ": " + mv_ec.message()));
@@ -300,9 +403,13 @@ Result<void> write_face_base(const FaceBase& base, std::string_view folder_path)
     if (pub_ec) {
         std::error_code restore_ec;
         fs::rename(backup, folder, restore_ec);
-        return fail_cleanup(
-            make_error(ErrorCode::PlatformFailure, "could not publish face base into " +
-                                                       folder.string() + ": " + pub_ec.message()));
+        std::string msg =
+            "could not publish face base into " + folder.string() + ": " + pub_ec.message();
+        if (restore_ec) {
+            msg += "; also failed to restore previous cache from " + backup.string() + ": " +
+                   restore_ec.message();
+        }
+        return fail_cleanup(make_error(ErrorCode::PlatformFailure, msg));
     }
     std::error_code rm_ec;
     fs::remove_all(backup, rm_ec);
@@ -392,6 +499,21 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
                 return make_error(ErrorCode::InvalidArgument,
                                   "base.glb head skin joint hierarchy is invalid");
             }
+            for (std::size_t prev = 0; prev < b; ++prev) {
+                if (loaded.value().skins[0].joints[prev] == ni) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "base.glb head skin has duplicate joint indices");
+                }
+            }
+            const int expected_parent =
+                kExpectedHeadBoneParents[b] < 0
+                    ? -1
+                    : static_cast<int>(loaded.value().skins[0].joints[static_cast<std::size_t>(
+                          kExpectedHeadBoneParents[b])]);
+            if (loaded.value().nodes[ni].parent != expected_parent) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "base.glb head skin joint parent hierarchy is invalid");
+            }
         }
     }
 
@@ -420,9 +542,10 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
             !sigma_val->is_number() || kind_val == nullptr || !kind_val->is_string()) {
             return make_error(ErrorCode::InvalidArgument, "base.shapes.json mode missing fields");
         }
-        if (!std::isfinite(sigma_val->as_double()) || sigma_val->as_double() <= 0.0) {
+        const auto sigma_f = static_cast<float>(sigma_val->as_double());
+        if (!std::isfinite(sigma_val->as_double()) || !std::isfinite(sigma_f) || sigma_f <= 0.0F) {
             return make_error(ErrorCode::InvalidArgument,
-                              "base.shapes.json mode has nonpositive sigma");
+                              "base.shapes.json mode has invalid float sigma");
         }
         if (mesh.blend_shapes[m] != name_val->as_string()) {
             return make_error(ErrorCode::InvalidArgument,
@@ -442,7 +565,7 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
 
         FaceMode mode;
         mode.name = name_val->as_string();
-        mode.sigma = static_cast<float>(sigma_val->as_double());
+        mode.sigma = sigma_f;
 
         std::size_t offset = 0;
         for (const ModelSurface& surface : mesh.surfaces) {

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -15,8 +16,18 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <process.h>
+#include <windows.h>
 #else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -33,6 +44,89 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::string_view kMarker = ".slash-installed";
+
+std::mutex& data_publish_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+class DataPublishLock {
+public:
+    DataPublishLock() = default;
+    DataPublishLock(const DataPublishLock&) = delete;
+    DataPublishLock& operator=(const DataPublishLock&) = delete;
+    DataPublishLock(DataPublishLock&&) = delete;
+    DataPublishLock& operator=(DataPublishLock&&) = delete;
+
+    ~DataPublishLock() { release(); }
+
+    Result<void> acquire(const fs::path& lock_path) {
+        in_proc_ = std::unique_lock<std::mutex>(data_publish_mutex());
+#ifdef _WIN32
+        handle_ = CreateFileW(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE) {
+            in_proc_.unlock();
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not open lock file " + lock_path.string());
+        }
+        OVERLAPPED ov{};
+        if (LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov) == 0) {
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+            in_proc_.unlock();
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not lock file " + lock_path.string());
+        }
+#else
+        fd_ = ::open(lock_path.c_str(), O_CREAT | O_RDWR, 0600);
+        if (fd_ < 0) {
+            in_proc_.unlock();
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not open lock file " + lock_path.string());
+        }
+        while (::flock(fd_, LOCK_EX) != 0) {
+            if (errno != EINTR) {
+                ::close(fd_);
+                fd_ = -1;
+                in_proc_.unlock();
+                return make_error(ErrorCode::PlatformFailure,
+                                  "could not lock file " + lock_path.string());
+            }
+        }
+#endif
+        return {};
+    }
+
+    void release() {
+#ifdef _WIN32
+        if (handle_ != INVALID_HANDLE_VALUE) {
+            OVERLAPPED ov{};
+            UnlockFileEx(handle_, 0, MAXDWORD, MAXDWORD, &ov);
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+        }
+#else
+        if (fd_ >= 0) {
+            ::flock(fd_, LOCK_UN);
+            ::close(fd_);
+            fd_ = -1;
+        }
+#endif
+        if (in_proc_.owns_lock()) {
+            in_proc_.unlock();
+        }
+    }
+
+private:
+    std::unique_lock<std::mutex> in_proc_;
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    int fd_ = -1;
+#endif
+};
 
 std::string trim_ascii(std::string_view text) {
     while (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' ||
@@ -287,25 +381,33 @@ Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
         return written.error();
     }
 
+    DataPublishLock pub_lock;
+    if (const auto lk = pub_lock.acquire(dir / (".lock-" + folder_name)); !lk) {
+        clean_up();
+        return lk.error();
+    }
+    if (auto winner = installed_data(package, dir)) {
+        clean_up();
+        return *winner;
+    }
+
     std::error_code direct_ec;
     fs::rename(root, target, direct_ec);
     if (!direct_ec) {
         clean_up();
         return target;
     }
-    if (auto winner = installed_data(package, dir)) {
+    if (!fs::exists(target, ec)) {
         clean_up();
-        return *winner;
+        return make_error(ErrorCode::PlatformFailure, "could not move " + package.download.name +
+                                                          " into " + target.string() + ": " +
+                                                          direct_ec.message());
     }
     const fs::path backup =
         fs::absolute(dir / (".backup-" + package.download.name + "-" + make_tag()), ec);
     std::error_code mv_ec;
     fs::rename(target, backup, mv_ec);
     if (mv_ec) {
-        if (auto winner = installed_data(package, dir)) {
-            clean_up();
-            return *winner;
-        }
         clean_up();
         return make_error(ErrorCode::PlatformFailure,
                           "could not replace " + target.string() + ": " + mv_ec.message());
@@ -316,9 +418,13 @@ Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
         std::error_code restore_ec;
         fs::rename(backup, target, restore_ec);
         clean_up();
-        return make_error(ErrorCode::PlatformFailure, "could not move " + package.download.name +
-                                                          " into " + target.string() + ": " +
-                                                          pub_ec.message());
+        std::string msg = "could not move " + package.download.name + " into " + target.string() +
+                          ": " + pub_ec.message();
+        if (restore_ec) {
+            msg += "; also failed to restore previous directory from " + backup.string() + ": " +
+                   restore_ec.message();
+        }
+        return make_error(ErrorCode::PlatformFailure, msg);
     }
     std::error_code rm_ec;
     fs::remove_all(backup, rm_ec);

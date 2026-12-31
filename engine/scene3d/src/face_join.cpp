@@ -600,6 +600,188 @@ void zip_loops_dp(const std::vector<std::uint32_t>& loop_a,
     }
 }
 
+std::vector<double> build_monotone_loop_map(const std::vector<std::uint32_t>& loop_a,
+                                            const std::vector<double>& arc_a,
+                                            const std::vector<std::uint32_t>& loop_b,
+                                            const std::vector<double>& arc_b,
+                                            const std::vector<Vec3d>& pts) {
+    const std::size_t na = loop_a.size();
+    const std::size_t nb = loop_b.size();
+    std::vector<double> u_map(na, 0.0);
+    if (na == 0 || nb == 0) {
+        return u_map;
+    }
+    for (std::size_t k = 0; k < na; ++k) {
+        const Vec3d& p = pts[loop_a[k]];
+        double best_d2 = std::numeric_limits<double>::infinity();
+        double best_u = arc_a[k];
+        for (std::size_t j = 0; j < nb; ++j) {
+            const Vec3d& a = pts[loop_b[j]];
+            const Vec3d& b = pts[loop_b[(j + 1) % nb]];
+            const Vec3d ab = b - a;
+            const double denom = dot_d(ab, ab);
+            const double t = denom > 1e-12 ? std::clamp(dot_d(p - a, ab) / denom, 0.0, 1.0) : 0.0;
+            const Vec3d q = a + (ab * t);
+            const Vec3d diff = p - q;
+            const double d2 = dot_d(diff, diff);
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best_u = arc_b[j] + (t * (arc_b[j + 1] - arc_b[j]));
+            }
+        }
+        double unwrapped = best_u;
+        double best_delta = std::abs(unwrapped - arc_a[k]);
+        for (const double shift : {-1.0, 1.0}) {
+            const double cand = best_u + shift;
+            if (std::abs(cand - arc_a[k]) < best_delta) {
+                best_delta = std::abs(cand - arc_a[k]);
+                unwrapped = cand;
+            }
+        }
+        u_map[k] = std::clamp(unwrapped, arc_a[k] - 0.12, arc_a[k] + 0.12);
+    }
+    for (int pass = 0; pass < 12; ++pass) {
+        std::vector<double> next(na, 0.0);
+        for (std::size_t k = 0; k < na; ++k) {
+            const double prev = k == 0 ? (u_map[na - 1] - 1.0) : u_map[k - 1];
+            const double curr = u_map[k];
+            const double nxt = k + 1 == na ? (u_map[0] + 1.0) : u_map[k + 1];
+            next[k] = (0.25 * prev) + (0.5 * curr) + (0.25 * nxt);
+        }
+        u_map = std::move(next);
+    }
+    const double min_step = 0.25 / static_cast<double>(na);
+    for (std::size_t k = 1; k < na; ++k) {
+        if (u_map[k] < u_map[k - 1] + min_step) {
+            u_map[k] = u_map[k - 1] + min_step;
+        }
+    }
+    const double span = (u_map.back() - u_map.front()) + min_step;
+    if (span > 1e-9) {
+        const double base_u = u_map.front();
+        const double scale = (1.0 - min_step) / std::max(span - min_step, 1e-9);
+        for (double& v : u_map) {
+            v = base_u + ((v - base_u) * scale);
+        }
+    }
+    return u_map;
+}
+
+double eval_monotone_loop_map(const std::vector<double>& arc_a, const std::vector<double>& u_map,
+                              double s) {
+    const std::size_t na = u_map.size();
+    if (na == 0) {
+        return s;
+    }
+    const double sc = std::clamp(s, 0.0, 1.0);
+    for (std::size_t k = 0; k < na; ++k) {
+        if (sc <= arc_a[k + 1] || k + 1 == na) {
+            const double span = arc_a[k + 1] - arc_a[k];
+            const double t = span > 1e-12 ? std::clamp((sc - arc_a[k]) / span, 0.0, 1.0) : 0.0;
+            const double u0 = u_map[k];
+            const double u1 = (k + 1 == na) ? (u_map[0] + 1.0) : u_map[k + 1];
+            double out = u0 + (t * (u1 - u0));
+            out = out - std::floor(out);
+            return out;
+        }
+    }
+    return u_map[0] - std::floor(u_map[0]);
+}
+
+void relax_skinny_band_vertices(const std::vector<std::uint32_t>& band,
+                                const std::set<std::uint32_t>& fixed_border,
+                                const std::vector<std::vector<std::uint32_t>>& adj,
+                                const std::vector<std::vector<std::size_t>>& v_tris,
+                                const std::vector<std::array<std::uint32_t, 3>>& triangles,
+                                const std::vector<Vec3d>& ref_normals, std::vector<Vec3d>& pts) {
+    const auto min_ang_at = [&](std::uint32_t v, Vec3d pos_v, std::size_t& worst_ti) {
+        double worst = 180.0;
+        worst_ti = 0;
+        for (const std::size_t ti : v_tris[v]) {
+            const auto& t = triangles[ti];
+            const Vec3d p0 = t[0] == v ? pos_v : pts[t[0]];
+            const Vec3d p1 = t[1] == v ? pos_v : pts[t[1]];
+            const Vec3d p2 = t[2] == v ? pos_v : pts[t[2]];
+            const Vec3d fn = cross_d(p1 - p0, p2 - p0);
+            if (dot_d(fn, ref_normals[ti]) <= 0.0) {
+                return -1.0;
+            }
+            const double ang = tri_min_angle_d(p0, p1, p2);
+            if (ang < worst) {
+                worst = ang;
+                worst_ti = ti;
+            }
+        }
+        return worst;
+    };
+
+    for (int iter = 0; iter < 40; ++iter) {
+        bool any_improved = false;
+        for (const std::uint32_t v : band) {
+            if (fixed_border.contains(v) || adj[v].empty() || v_tris[v].empty()) {
+                continue;
+            }
+            std::size_t worst_ti = 0;
+            const double cur_ang = min_ang_at(v, pts[v], worst_ti);
+            if (cur_ang >= 15.0) {
+                continue;
+            }
+            Vec3d avg{};
+            for (const std::uint32_t nb : adj[v]) {
+                avg = avg + pts[nb];
+            }
+            avg = avg * (1.0 / static_cast<double>(adj[v].size()));
+
+            const auto& wt = triangles[worst_ti];
+            std::uint32_t oa = wt[0];
+            std::uint32_t ob = wt[1];
+            if (wt[0] == v) {
+                oa = wt[1];
+                ob = wt[2];
+            } else if (wt[1] == v) {
+                oa = wt[2];
+                ob = wt[0];
+            }
+            const Vec3d& pa = pts[oa];
+            const Vec3d& pb = pts[ob];
+            const Vec3d ab = pb - pa;
+            const double ab_len = len_d(ab);
+            const Vec3d mid_ab = (pa + pb) * 0.5;
+            const Vec3d tn = norm_d(cross_d(pa - pts[v], pb - pts[v]));
+            const Vec3d perp = ab_len > 1e-9 ? norm_d(cross_d(tn, ab)) : Vec3d{};
+            const double step_len = std::clamp(ab_len * 0.35, 0.001, 0.006);
+
+            const std::array<Vec3d, 5> dirs = {
+                avg - pts[v],
+                mid_ab - pts[v],
+                perp * step_len,
+                perp * (-step_len),
+                norm_d(pts[v] - mid_ab) * step_len,
+            };
+            Vec3d best_p = pts[v];
+            double best_a = cur_ang;
+            for (const Vec3d& d : dirs) {
+                for (const double alpha : {1.0, 0.5, 0.25, 0.1}) {
+                    const Vec3d cand = pts[v] + (d * alpha);
+                    std::size_t dummy = 0;
+                    const double ca = min_ang_at(v, cand, dummy);
+                    if (ca > best_a + 1e-6) {
+                        best_a = ca;
+                        best_p = cand;
+                    }
+                }
+            }
+            if (best_a > cur_ang + 1e-6) {
+                pts[v] = best_p;
+                any_improved = true;
+            }
+        }
+        if (!any_improved) {
+            break;
+        }
+    }
+}
+
 std::vector<double> cumulative_arc(const std::vector<std::uint32_t>& loop,
                                    const std::vector<Vec3d>& pts) {
     const std::size_t n = loop.size();
@@ -1163,6 +1345,98 @@ void bake_mouth_interior_ao(ModelMesh& mesh) {
     bake_surf(mesh.surfaces[7]);
 }
 
+Vec3d sample_pts_loop(const std::vector<std::uint32_t>& loop, const std::vector<double>& arc,
+                      const std::vector<Vec3d>& pts, double s) {
+    const std::size_t n = loop.size();
+    if (n == 0) {
+        return Vec3d{};
+    }
+    const double sc = std::clamp(s, 0.0, 1.0);
+    for (std::size_t k = 0; k < n; ++k) {
+        if (sc <= arc[k + 1] || k + 1 == n) {
+            const double span = arc[k + 1] - arc[k];
+            const double u = span > 1e-12 ? std::clamp((sc - arc[k]) / span, 0.0, 1.0) : 0.0;
+            const Vec3d& a = pts[loop[k]];
+            const Vec3d& b = pts[loop[(k + 1) % n]];
+            return (a * (1.0 - u)) + (b * u);
+        }
+    }
+    return pts[loop[0]];
+}
+
+std::vector<std::uint32_t> align_mhr_loop_to_ict(const std::vector<std::uint32_t>& ict_loop,
+                                                 const std::vector<Vec3d>& aligned_ict,
+                                                 const std::vector<std::uint32_t>& mhr_loop,
+                                                 const std::vector<Vec3d>& mhr_pts) {
+    const std::vector<double> ict_arc_pre = cumulative_arc(ict_loop, aligned_ict);
+    std::array<Vec3d, 32> ict_samples{};
+    for (std::size_t k = 0; k < ict_samples.size(); ++k) {
+        ict_samples[k] =
+            sample_pts_loop(ict_loop, ict_arc_pre, aligned_ict, static_cast<double>(k) / 32.0);
+    }
+    std::vector<std::uint32_t> best_mhr_loop = mhr_loop;
+    double best_match_cost = std::numeric_limits<double>::infinity();
+    for (int flip = 0; flip < 2; ++flip) {
+        std::vector<std::uint32_t> cand = mhr_loop;
+        if (flip == 1) {
+            std::ranges::reverse(cand);
+        }
+        const std::size_t cn = cand.size();
+        for (std::size_t shift = 0; shift < cn; ++shift) {
+            std::vector<std::uint32_t> rot = cand;
+            std::rotate(rot.begin(), rot.begin() + static_cast<std::ptrdiff_t>(shift), rot.end());
+            const std::vector<double> rot_arc = cumulative_arc(rot, mhr_pts);
+            double cost = 0.0;
+            for (std::size_t k = 0; k < ict_samples.size(); ++k) {
+                const Vec3d mp =
+                    sample_pts_loop(rot, rot_arc, mhr_pts, static_cast<double>(k) / 32.0);
+                const Vec3d diff = ict_samples[k] - mp;
+                cost += dot_d(diff, diff);
+            }
+            if (cost < best_match_cost) {
+                best_match_cost = cost;
+                best_mhr_loop = std::move(rot);
+            }
+        }
+    }
+    return best_mhr_loop;
+}
+
+std::vector<double> align_mhr_seam_and_map(const std::vector<std::uint32_t>& joined_ict_loop,
+                                           const std::vector<double>& ict_arc,
+                                           std::vector<std::uint32_t>& joined_mhr_loop,
+                                           std::vector<double>& mhr_arc,
+                                           const std::vector<Vec3d>& joined_pts_d) {
+    std::vector<double> ict_to_mhr_u =
+        build_monotone_loop_map(joined_ict_loop, ict_arc, joined_mhr_loop, mhr_arc, joined_pts_d);
+    if (!ict_to_mhr_u.empty() && !joined_mhr_loop.empty()) {
+        const double u0 = ict_to_mhr_u[0] - std::floor(ict_to_mhr_u[0]);
+        std::size_t best_j = 0;
+        double best_du = std::numeric_limits<double>::infinity();
+        for (std::size_t j = 0; j < joined_mhr_loop.size(); ++j) {
+            double du = std::abs(mhr_arc[j] - u0);
+            du = std::min(du, 1.0 - du);
+            if (du < best_du) {
+                best_du = du;
+                best_j = j;
+            }
+        }
+        if (best_j > 0) {
+            std::rotate(joined_mhr_loop.begin(),
+                        joined_mhr_loop.begin() + static_cast<std::ptrdiff_t>(best_j),
+                        joined_mhr_loop.end());
+            mhr_arc = cumulative_arc(joined_mhr_loop, joined_pts_d);
+            ict_to_mhr_u = build_monotone_loop_map(joined_ict_loop, ict_arc, joined_mhr_loop,
+                                                   mhr_arc, joined_pts_d);
+        }
+        const double shift0 = ict_to_mhr_u[0];
+        for (double& u : ict_to_mhr_u) {
+            u -= shift0;
+        }
+    }
+    return ict_to_mhr_u;
+}
+
 }
 
 Result<IctData> read_ict(const fs::path& folder, const ModelReader& read) {
@@ -1442,7 +1716,7 @@ Result<MhrData> read_mhr(const fs::path& folder, const ModelReader& read) {
                 head_x = head_x_sum / static_cast<double>(head_x_cnt);
             }
             const double neck_y = has_bone[0] ? bone_pos[0].y : neck_min_y;
-            const double y_cut = neck_y - 0.045;
+            const double y_cut = neck_y - 0.085;
 
             std::vector<std::array<std::uint32_t, 3>> kept_tris;
             kept_tris.reserve(surf.indices.size() / 3);
@@ -1966,58 +2240,7 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
         mhr_loop = mhr_loops[0];
     }
 
-    const auto sample_pts_loop = [](const std::vector<std::uint32_t>& loop,
-                                    const std::vector<double>& arc, const std::vector<Vec3d>& pts,
-                                    double s) -> Vec3d {
-        const std::size_t n = loop.size();
-        if (n == 0) {
-            return Vec3d{};
-        }
-        const double sc = std::clamp(s, 0.0, 1.0);
-        for (std::size_t k = 0; k < n; ++k) {
-            if (sc <= arc[k + 1] || k + 1 == n) {
-                const double span = arc[k + 1] - arc[k];
-                const double u = span > 1e-12 ? std::clamp((sc - arc[k]) / span, 0.0, 1.0) : 0.0;
-                const Vec3d& a = pts[loop[k]];
-                const Vec3d& b = pts[loop[(k + 1) % n]];
-                return (a * (1.0 - u)) + (b * u);
-            }
-        }
-        return pts[loop[0]];
-    };
-
-    const std::vector<double> ict_arc_pre = cumulative_arc(ict_loop, aligned_ict);
-    std::array<Vec3d, 32> ict_samples{};
-    for (std::size_t k = 0; k < ict_samples.size(); ++k) {
-        ict_samples[k] =
-            sample_pts_loop(ict_loop, ict_arc_pre, aligned_ict, static_cast<double>(k) / 32.0);
-    }
-    std::vector<std::uint32_t> best_mhr_loop = mhr_loop;
-    double best_match_cost = std::numeric_limits<double>::infinity();
-    for (int flip = 0; flip < 2; ++flip) {
-        std::vector<std::uint32_t> cand = mhr_loop;
-        if (flip == 1) {
-            std::ranges::reverse(cand);
-        }
-        const std::size_t cn = cand.size();
-        for (std::size_t shift = 0; shift < cn; ++shift) {
-            std::vector<std::uint32_t> rot = cand;
-            std::rotate(rot.begin(), rot.begin() + static_cast<std::ptrdiff_t>(shift), rot.end());
-            const std::vector<double> rot_arc = cumulative_arc(rot, mhr_welded.positions);
-            double cost = 0.0;
-            for (std::size_t k = 0; k < ict_samples.size(); ++k) {
-                const Vec3d mp = sample_pts_loop(rot, rot_arc, mhr_welded.positions,
-                                                 static_cast<double>(k) / 32.0);
-                const Vec3d diff = ict_samples[k] - mp;
-                cost += dot_d(diff, diff);
-            }
-            if (cost < best_match_cost) {
-                best_match_cost = cost;
-                best_mhr_loop = std::move(rot);
-            }
-        }
-    }
-    mhr_loop = std::move(best_mhr_loop);
+    mhr_loop = align_mhr_loop_to_ict(ict_loop, aligned_ict, mhr_loop, mhr_welded.positions);
 
     Joined out;
     out.ict_rotation = total_sim.q;
@@ -2072,7 +2295,9 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     const std::size_t mhr_tri_end = out.triangles.size();
 
     const std::vector<double> ict_arc = cumulative_arc(joined_ict_loop, joined_pts_d);
-    const std::vector<double> mhr_arc = cumulative_arc(joined_mhr_loop, joined_pts_d);
+    std::vector<double> mhr_arc = cumulative_arc(joined_mhr_loop, joined_pts_d);
+    const std::vector<double> ict_to_mhr_u =
+        align_mhr_seam_and_map(joined_ict_loop, ict_arc, joined_mhr_loop, mhr_arc, joined_pts_d);
 
     const std::size_t ni = joined_ict_loop.size();
     const std::size_t nj = joined_mhr_loop.size();
@@ -2097,11 +2322,24 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
         ring.reserve(count_r);
         for (std::size_t k = 0; k < count_r; ++k) {
             const double s = static_cast<double>(k) / static_cast<double>(count_r);
+            const double sm = eval_monotone_loop_map(ict_arc, ict_to_mhr_u, s);
             const Vec3d p0 = sample_pts_loop(joined_ict_loop, ict_arc, joined_pts_d, s);
-            const Vec3d p1 = sample_pts_loop(joined_mhr_loop, mhr_arc, joined_pts_d, s);
+            const Vec3d p1 = sample_pts_loop(joined_mhr_loop, mhr_arc, joined_pts_d, sm);
             Vec3d mid = (p0 * (1.0 - frac)) + (p1 * frac);
-            if (const auto hit = mhr_tree.closest(from_d(mid)); hit) {
-                mid = (mid * 0.5) + (to_d(hit->point) * 0.5);
+            const Vec3d chord = p1 - p0;
+            const double clen = len_d(chord);
+            if (clen > 1e-6) {
+                if (const auto hit = mhr_tree.closest(from_d(mid)); hit) {
+                    const Vec3d delta = to_d(hit->point) - mid;
+                    const Vec3d dir = chord * (1.0 / clen);
+                    const Vec3d perp = delta - (dir * dot_d(delta, dir));
+                    const double plen = len_d(perp);
+                    const double max_push = 0.2 * clen;
+                    if (plen > 1e-9) {
+                        const double scale = std::min(0.5, max_push / plen);
+                        mid = mid + (perp * scale);
+                    }
+                }
             }
             const auto vidx = static_cast<std::uint32_t>(out.positions.size());
             out.positions.push_back(from_d(mid));
@@ -2148,7 +2386,7 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
         for (const std::uint32_t b : joined_mhr_loop) {
             min_d = std::min(min_d, len_d(joined_pts_d[v] - joined_pts_d[b]));
         }
-        if (min_d <= 0.075) {
+        if (min_d <= 0.11) {
             is_band[v] = true;
             out.band.push_back(v);
         }
@@ -2182,6 +2420,20 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
             }
         }
     }
+    std::vector<Vec3d> ref_normals(out.triangles.size(), Vec3d{});
+    for (std::size_t ti = 0; ti < out.triangles.size(); ++ti) {
+        const auto& t = out.triangles[ti];
+        const Vec3d fn = cross_d(joined_pts_d[t[1]] - joined_pts_d[t[0]],
+                                 joined_pts_d[t[2]] - joined_pts_d[t[0]]);
+        const double fl = len_d(fn);
+        if (fl > 1e-12) {
+            ref_normals[ti] = fn * (1.0 / fl);
+        } else {
+            const Vec3d mid =
+                (joined_pts_d[t[0]] + joined_pts_d[t[1]] + joined_pts_d[t[2]]) * (1.0 / 3.0);
+            ref_normals[ti] = norm_d(mid - mhr_center);
+        }
+    }
     const auto min_inc_angle = [&](std::uint32_t v, Vec3d pos_v) {
         double worst = 180.0;
         for (const std::size_t ti : v_tris[v]) {
@@ -2190,8 +2442,7 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
             const Vec3d p1 = t[1] == v ? pos_v : joined_pts_d[t[1]];
             const Vec3d p2 = t[2] == v ? pos_v : joined_pts_d[t[2]];
             const Vec3d fn = cross_d(p1 - p0, p2 - p0);
-            const Vec3d mid = (p0 + p1 + p2) * (1.0 / 3.0);
-            if (dot_d(fn, mid - mhr_center) <= 0.0) {
+            if (dot_d(fn, ref_normals[ti]) <= 0.0) {
                 return -1.0;
             }
             worst = std::min(worst, tri_min_angle_d(p0, p1, p2));
@@ -2200,7 +2451,7 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     };
     const std::set<std::uint32_t> bridge_set(bridge_interior_verts.begin(),
                                              bridge_interior_verts.end());
-    for (int step = 0; step < 25; ++step) {
+    for (int step = 0; step < 30; ++step) {
         for (const std::uint32_t v : out.band) {
             if (fixed_border.contains(v) || adj[v].empty()) {
                 continue;
@@ -2212,22 +2463,34 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
             avg = avg * (1.0 / static_cast<double>(adj[v].size()));
             const double cur_ang = min_inc_angle(v, joined_pts_d[v]);
             Vec3d target = avg;
-            if (step < 8 && bridge_set.contains(v)) {
+            if (step < 8 && bridge_set.contains(v) && cur_ang >= 16.0) {
                 if (const auto hit = mhr_tree.closest(from_d(target)); hit) {
-                    target = (target * 0.75) + (to_d(hit->point) * 0.25);
+                    target = (target * 0.8) + (to_d(hit->point) * 0.2);
                 }
             }
+            Vec3d best_pos = joined_pts_d[v];
+            double best_ang = cur_ang;
+            bool accepted = false;
             for (const double alpha : {0.5, 0.25, 0.125}) {
                 const Vec3d cand = (joined_pts_d[v] * (1.0 - alpha)) + (target * alpha);
                 const double cand_ang = min_inc_angle(v, cand);
                 if (cand_ang >= std::min(cur_ang, 18.0) &&
-                    (cand_ang > cur_ang || (cur_ang >= 18.0 && step < 15))) {
-                    joined_pts_d[v] = cand;
-                    break;
+                    (cand_ang > best_ang || (!accepted && cur_ang >= 18.0 && step < 15))) {
+                    best_pos = cand;
+                    best_ang = cand_ang;
+                    accepted = true;
+                    if (cur_ang >= 18.0) {
+                        break;
+                    }
                 }
+            }
+            if (accepted) {
+                joined_pts_d[v] = best_pos;
             }
         }
     }
+    relax_skinny_band_vertices(out.band, fixed_border, adj, v_tris, out.triangles, ref_normals,
+                               joined_pts_d);
     for (std::size_t v = 0; v < out.positions.size(); ++v) {
         out.positions[v] = from_d(joined_pts_d[v]);
     }
@@ -3120,6 +3383,30 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
             std::vector<Vec3d> direct(joined.positions.size(), Vec3d{});
             for (std::size_t i = 0; i < joined.positions.size(); ++i) {
                 direct[i] = sample_mhr(joined.positions[i]);
+            }
+            std::vector<std::vector<std::uint32_t>> skin_adj(joined.positions.size());
+            for (const auto& t : joined.triangles) {
+                skin_adj[t[0]].push_back(t[1]);
+                skin_adj[t[0]].push_back(t[2]);
+                skin_adj[t[1]].push_back(t[0]);
+                skin_adj[t[1]].push_back(t[2]);
+                skin_adj[t[2]].push_back(t[0]);
+                skin_adj[t[2]].push_back(t[1]);
+            }
+            for (int sm = 0; sm < 3; ++sm) {
+                std::vector<Vec3d> next_d = direct;
+                for (std::size_t i = 0; i < joined.positions.size(); ++i) {
+                    if (skin_adj[i].empty()) {
+                        continue;
+                    }
+                    Vec3d acc{};
+                    for (const std::uint32_t nb : skin_adj[i]) {
+                        acc = acc + direct[nb];
+                    }
+                    acc = acc * (1.0 / static_cast<double>(skin_adj[i].size()));
+                    next_d[i] = (direct[i] * 0.65) + (acc * 0.35);
+                }
+                direct = std::move(next_d);
             }
             const std::vector<Vec3d> smooth_band =
                 harmonic_extend(joined_pts_d, joined.triangles, joined.positions.size(), ict_pinned,

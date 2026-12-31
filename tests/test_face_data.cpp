@@ -447,6 +447,47 @@ TEST_CASE("face data: base cache builds, rebuilds on missing base.glb, rejects s
     REQUIRE(slash::platform::write_file((stale_dir / "regions.json").string(), "[]").ok());
     CHECK_FALSE(slash::scene3d::read_face_base(stale_dir).ok());
 
+    {
+        slash::scene3d::FaceBase flattened = *rebuilt.value();
+        for (auto& node : flattened.rest.nodes) {
+            node.parent = -1;
+        }
+        const fs::path flat_dir = data_root / "heads" / "flat000000000000";
+        REQUIRE(slash::scene3d::write_face_base(flattened, flat_dir).ok());
+        CHECK_FALSE(slash::scene3d::read_face_base(flat_dir).ok());
+    }
+
+    {
+        const fs::path bad_sigma_dir = data_root / "heads" / "sigma00000000000";
+        fs::create_directories(bad_sigma_dir, ec);
+        REQUIRE(
+            slash::platform::write_file((bad_sigma_dir / "base.glb").string(), glb_after.value())
+                .ok());
+        REQUIRE(slash::platform::write_file((bad_sigma_dir / "regions.json").string(), "[]").ok());
+        const auto valid_shapes =
+            slash::platform::read_file((cache_dir / "base.shapes.json").string());
+        REQUIRE(valid_shapes.ok());
+        auto parsed_shapes = slash::json::parse(valid_shapes.value());
+        REQUIRE(parsed_shapes.ok());
+        auto* modes_ptr = parsed_shapes.value().find("modes");
+        REQUIRE(modes_ptr != nullptr);
+        REQUIRE(modes_ptr->is_array());
+        REQUIRE(!modes_ptr->as_array().empty());
+        modes_ptr->as_array()[0]["sigma"] = 1e-100;
+        REQUIRE(slash::platform::write_file(
+                    (bad_sigma_dir / "base.shapes.json").string(),
+                    slash::json::write(parsed_shapes.value(), slash::json::Style::Compact))
+                    .ok());
+        CHECK_FALSE(slash::scene3d::read_face_base(bad_sigma_dir).ok());
+
+        modes_ptr->as_array()[0]["sigma"] = 1e100;
+        REQUIRE(slash::platform::write_file(
+                    (bad_sigma_dir / "base.shapes.json").string(),
+                    slash::json::write(parsed_shapes.value(), slash::json::Style::Compact))
+                    .ok());
+        CHECK_FALSE(slash::scene3d::read_face_base(bad_sigma_dir).ok());
+    }
+
     const fs::path broken_root = tmp.path / "broken-data";
     const fs::path bad_ict = src / "bad-ict";
     fs::create_directories(bad_ict / "FaceXModel", ec);

@@ -14,7 +14,7 @@
 
 namespace slash::scene3d {
 
-inline constexpr int kStandardHeadVersion = 1;
+inline constexpr int kStandardHeadVersion = 2;
 inline constexpr std::string_view kFaceDataMissing =
     "face data is not installed; run slash-cli data install face";
 
