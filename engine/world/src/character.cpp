@@ -25,6 +25,41 @@ namespace slash::world {
 
 namespace {
 
+std::mutex& standard_head_source_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+StandardHeadSource& standard_head_source_slot() {
+    static StandardHeadSource slot;
+    return slot;
+}
+
+}
+
+void set_standard_head_source(StandardHeadSource source) {
+    const std::scoped_lock lock(standard_head_source_mutex());
+    standard_head_source_slot() = std::move(source);
+}
+
+std::optional<StandardHeadInfo> query_standard_head_info(const CharacterFace& face,
+                                                         const FileReader& read) {
+    if (face.head != "standard") {
+        return std::nullopt;
+    }
+    StandardHeadSource source;
+    {
+        const std::scoped_lock lock(standard_head_source_mutex());
+        source = standard_head_source_slot();
+    }
+    if (!source) {
+        return std::nullopt;
+    }
+    return source(face, read);
+}
+
+namespace {
+
 using detail::bone_entity_id;
 using detail::read;
 
@@ -653,7 +688,9 @@ Result<CharacterRecipe> parse_character(const json::Value& source, const FileRea
     return recipe;
 }
 
-CharacterMeasures character_measures(const CharacterRecipe& recipe) {
+namespace {
+
+CharacterMeasures character_measures_base(const CharacterRecipe& recipe) {
     const CharacterBody& body = recipe.body;
     const float legs = 0.47F * body.legs;
     const float torso = 0.33F;
@@ -692,6 +729,41 @@ CharacterMeasures character_measures(const CharacterRecipe& recipe) {
     m.thigh_radius = 0.045F * heavy * s;
     m.calf_radius = 0.032F * heavy * s;
     m.neck_radius = 0.028F * heavy * s;
+    return m;
+}
+
+CharacterMeasures apply_standard_head_measures(CharacterMeasures m, const StandardHeadInfo& info) {
+    if (info.height > 0.0F) {
+        m.head_height = info.height;
+    }
+    const float radius = std::max(info.width, info.depth) * 0.5F;
+    if (radius > 0.0F) {
+        m.head_radius = radius;
+    }
+    if (info.neck_radius > 0.0F) {
+        m.neck_radius = info.neck_radius;
+    }
+    if (info.neck_length > 0.0F) {
+        m.head_base = m.shoulder + info.neck_length;
+    }
+    m.top = m.head_base + m.head_height;
+    return m;
+}
+
+}
+
+CharacterMeasures character_measures(const CharacterRecipe& recipe,
+                                     const StandardHeadInfo& head_info) {
+    return apply_standard_head_measures(character_measures_base(recipe), head_info);
+}
+
+CharacterMeasures character_measures(const CharacterRecipe& recipe) {
+    CharacterMeasures m = character_measures_base(recipe);
+    if (recipe.face.head == "standard") {
+        if (const auto info = query_standard_head_info(recipe.face)) {
+            m = apply_standard_head_measures(m, *info);
+        }
+    }
     return m;
 }
 
@@ -785,7 +857,16 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
     const int chest = bone("chest", pelvis, {0.0F, m.waist - m.hip}, 0);
     const int head = bone("head", chest, {0.0F, m.shoulder - m.waist}, 0);
     const real_t neck = m.head_base - m.shoulder;
-    const FaceProfile profile = face_profile(recipe.face, character_head(m), expressions);
+    FaceProfile profile;
+    if (recipe.face.head == "standard") {
+        if (const auto info = query_standard_head_info(recipe.face);
+            info && info->profile.points.size() >= 3) {
+            profile = info->profile;
+        }
+    }
+    if (profile.points.size() < 3) {
+        profile = face_profile(recipe.face, character_head(m), expressions);
+    }
     const Vec2 face_center{0.0F, neck + (m.head_height * 0.5F)};
     const real_t hr = m.head_radius;
     const real_t hh = m.head_height * 0.5F;

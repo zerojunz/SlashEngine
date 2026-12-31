@@ -4,9 +4,12 @@
 #include "slash/core/result.hpp"
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/model.hpp"
+#include "slash/world/character.hpp"
 #include "slash/world/face.hpp"
 
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace slash::scene3d {
@@ -26,15 +29,27 @@ struct DragResult {
 struct StandardHead {
     Model model;
     std::vector<Vec3> rest;
+    std::vector<std::uint32_t> landmarks;
     std::vector<double> weights;
     std::vector<double> measures;
     std::vector<DragResult> drags;
     std::vector<FaceWarning> warnings;
     double out_of_space_mm = 0.0;
+    bool baked = false;
 };
 
 [[nodiscard]] Result<StandardHead> build_standard_head(const FaceBase& base,
                                                        const world::CharacterFace& face,
                                                        const ModelReader& read);
+
+[[nodiscard]] Result<StandardHead> resolve_standard_head(const world::CharacterFace& face,
+                                                         const ModelReader& read);
+
+[[nodiscard]] world::StandardHeadInfo standard_head_info(const StandardHead& head);
+
+[[nodiscard]] std::string baked_head_path(std::string_view recipe_path);
+[[nodiscard]] Model exportable_head_model(const StandardHead& head);
+
+void install_standard_head_source();
 
 }

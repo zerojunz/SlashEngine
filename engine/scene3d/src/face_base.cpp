@@ -3,6 +3,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/platform/process.hpp"
 #include "slash/world/face.hpp"
 
 #include <array>
@@ -212,7 +213,7 @@ void set_face_base_source(FaceBaseSource source) {
 }
 
 Result<std::shared_ptr<const FaceBase>> face_base(bool force_stand_in) {
-    if (force_stand_in) {
+    if (force_stand_in || platform::environment_variable("SLASH_FACE_DATA") == "stand_in") {
         return stand_in_base();
     }
     FaceBaseSource source;

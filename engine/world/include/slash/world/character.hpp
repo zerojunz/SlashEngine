@@ -100,6 +100,26 @@ struct CharacterMeasures {
 [[nodiscard]] CharacterMeasures character_measures(const CharacterRecipe& recipe);
 [[nodiscard]] HeadShape character_head(const CharacterMeasures& measures);
 
+struct StandardHeadInfo {
+    float height = 0.0F;
+    float width = 0.0F;
+    float depth = 0.0F;
+    float neck_radius = 0.0F;
+    float neck_length = 0.0F;
+    FaceProfile profile;
+    std::vector<Vec2> front_outline;
+};
+
+[[nodiscard]] CharacterMeasures character_measures(const CharacterRecipe& recipe,
+                                                   const StandardHeadInfo& head_info);
+
+using StandardHeadSource =
+    std::function<std::optional<StandardHeadInfo>(const CharacterFace&, const FileReader&)>;
+
+void set_standard_head_source(StandardHeadSource source);
+[[nodiscard]] std::optional<StandardHeadInfo> query_standard_head_info(const CharacterFace& face,
+                                                                       const FileReader& read = {});
+
 enum class Region : std::uint8_t {
     Torso,
     UpperArms,
