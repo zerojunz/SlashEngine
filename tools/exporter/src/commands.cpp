@@ -156,6 +156,15 @@ Reply data_install(command::Session& /*session*/, const json::Value& params) {
     json::Value result;
     result["installed"] = std::move(installed);
     result["already"] = std::move(already);
+    const auto source = installed_face_base_source(dir);
+    if (const auto base = source(); base) {
+        json::Value base_info = json::Object{};
+        base_info["key"] = base.value()->key;
+        base_info["vertices"] = static_cast<std::int64_t>(base.value()->vertex_count());
+        base_info["modes"] = static_cast<std::int64_t>(base.value()->identity.size() +
+                                                       base.value()->expressions.size());
+        result["base"] = std::move(base_info);
+    }
     return Reply::success(std::move(result));
 }
 

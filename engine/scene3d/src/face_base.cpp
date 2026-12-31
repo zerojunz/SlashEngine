@@ -78,7 +78,8 @@ Result<std::shared_ptr<const FaceBase>> face_base(bool force_stand_in) {
     return stand_in_base();
 }
 
-Result<void> write_face_base(const FaceBase& base, const fs::path& folder) {
+Result<void> write_face_base(const FaceBase& base, std::string_view folder_path) {
+    const fs::path folder(folder_path);
     if (base.rest.meshes.empty()) {
         return make_error(ErrorCode::InvalidArgument, "face base has no head mesh");
     }
@@ -223,7 +224,8 @@ Result<void> write_face_base(const FaceBase& base, const fs::path& folder) {
     return {};
 }
 
-Result<std::shared_ptr<const FaceBase>> read_face_base(const fs::path& folder) {
+Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_path) {
+    const fs::path folder(folder_path);
     const fs::path glb_path = folder / "base.glb";
     const fs::path shapes_path = folder / "base.shapes.json";
     const fs::path regions_path = folder / "regions.json";

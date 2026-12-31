@@ -135,15 +135,39 @@ fs::path resolve_package_root(const fs::path& unpacked, const std::string& licen
     return unpacked;
 }
 
+std::vector<DataPackage>& test_packages_override() {
+    static std::vector<DataPackage> override_list;
+    return override_list;
+}
+
+fs::path& test_data_dir_override() {
+    static fs::path override_dir;
+    return override_dir;
+}
+
 }
 
 const std::vector<DataPackage>& data_packages() {
+    if (!test_packages_override().empty()) {
+        return test_packages_override();
+    }
     static const std::vector<DataPackage> kPackages = parse_manifest();
     return kPackages;
 }
 
+void set_data_packages_for_test(std::vector<DataPackage> packages) {
+    test_packages_override() = std::move(packages);
+}
+
 fs::path data_dir() {
+    if (!test_data_dir_override().empty()) {
+        return test_data_dir_override();
+    }
     return default_slash_home_dir();
+}
+
+void set_data_dir_for_test(fs::path dir) {
+    test_data_dir_override() = std::move(dir);
 }
 
 std::optional<fs::path> installed_data(const DataPackage& package, const fs::path& dir) {

@@ -6,7 +6,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -61,10 +60,8 @@ void set_face_base_source(FaceBaseSource source);
 
 [[nodiscard]] std::shared_ptr<const FaceBase> stand_in_base();
 
-[[nodiscard]] Result<void> write_face_base(const FaceBase& base,
-                                           const std::filesystem::path& folder);
-[[nodiscard]] Result<std::shared_ptr<const FaceBase>>
-read_face_base(const std::filesystem::path& folder);
+[[nodiscard]] Result<void> write_face_base(const FaceBase& base, std::string_view folder);
+[[nodiscard]] Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder);
 
 struct StandInScanOptions {
     std::vector<float> weights;

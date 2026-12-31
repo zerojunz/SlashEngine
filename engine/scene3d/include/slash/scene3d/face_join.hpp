@@ -58,4 +58,14 @@ struct Joined {
 [[nodiscard]] Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr,
                                                jobs::Pool* pool = nullptr);
 
+[[nodiscard]] inline Result<void> write_face_base(const FaceBase& base,
+                                                  const std::filesystem::path& folder) {
+    return write_face_base(base, std::string_view(folder.string()));
+}
+
+[[nodiscard]] inline Result<std::shared_ptr<const FaceBase>>
+read_face_base(const std::filesystem::path& folder) {
+    return read_face_base(std::string_view(folder.string()));
+}
+
 }

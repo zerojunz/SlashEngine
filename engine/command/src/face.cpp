@@ -11,7 +11,9 @@
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/platform/process.hpp"
 #include "slash/render/image.hpp"
+#include "slash/scene3d/face_base.hpp"
 #include "slash/storyboard/storyboard.hpp"
 #include "slash/world/character.hpp"
 #include "slash/world/face.hpp"
@@ -1605,7 +1607,20 @@ Reply face_portrait(Session& session, const json::Value& params) {
         if (!doc) {
             return param_error(code::kInvalidParams, "/face", doc.error().message);
         }
-        if (const auto problems = world::validate_face(doc.value()); !problems.empty()) {
+        bool is_standard = false;
+        if (const json::Value* head_field = doc.value().find("head");
+            head_field != nullptr && head_field->is_string() &&
+            head_field->as_string() == "standard") {
+            is_standard = true;
+            if (const auto ensured = ensure_face_base(session); !ensured) {
+                return Reply::failure(code::kPlatformFailure, ensured.error().message);
+            }
+        }
+        json::Value check_doc = doc.value();
+        if (is_standard) {
+            check_doc.as_object().erase("head");
+        }
+        if (const auto problems = world::validate_face(check_doc); !problems.empty()) {
             return param_error(code::kInvalidParams, "/face",
                                quoted(path) + problems.front().path + ": " +
                                    problems.front().message);
@@ -1613,7 +1628,13 @@ Reply face_portrait(Session& session, const json::Value& params) {
         json::Value recipe;
         recipe["format"] = 1;
         recipe["name"] = "Portrait";
-        recipe["face"]["from"] = path;
+        if (is_standard) {
+            json::Value inline_face = check_doc;
+            inline_face.as_object().erase("format");
+            recipe["face"] = std::move(inline_face);
+        } else {
+            recipe["face"]["from"] = path;
+        }
         recipe["hair"]["style"] = "none";
         recipe["clothing"] =
             json::Array{json::Object{{"kind", "shirt"}, {"color", json::Array{0.3, 0.32, 0.36}}}};
@@ -1757,6 +1778,31 @@ Result<json::Value> wish_face_json(Session& session, const Wish& wish, std::stri
         out["brows"]["shape"] = *allowed.brows;
     }
     return out;
+}
+
+Result<std::shared_ptr<const scene3d::FaceBase>> ensure_face_base(Session& session) {
+    const std::string& mode = session.options().face_data;
+    const bool force_stand_in =
+        mode == "stand_in" ||
+        (mode.empty() && platform::environment_variable("SLASH_FACE_DATA") == "stand_in");
+    auto res = scene3d::face_base(force_stand_in);
+    if (res.ok() || force_stand_in) {
+        return res;
+    }
+    if (res.error().code == ErrorCode::NotFound &&
+        res.error().message.find("slash-cli data install face") != std::string::npos &&
+        session.commands().find("data.install") != nullptr &&
+        session.allowed(Capability::Network) && session.allowed(Capability::Build) &&
+        !session.dry_running()) {
+        json::Value install_params = json::Object{};
+        install_params["packages"] = json::Array{"face"};
+        const Reply installed = session.call("data.install", install_params);
+        if (!installed.ok) {
+            return make_error(ErrorCode::PlatformFailure, installed.message);
+        }
+        return scene3d::face_base(false);
+    }
+    return res;
 }
 
 void register_face_commands(Registry& registry) {

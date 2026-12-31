@@ -18,6 +18,7 @@ add_library(slash_exporter
     src/commands.cpp
     src/cross.cpp
     src/data.cpp
+    src/face_source.cpp
     ${data_manifest_cpp}
     src/export.cpp
     src/forms.cpp
@@ -36,8 +37,8 @@ add_library(slash::exporter ALIAS slash_exporter)
 
 target_include_directories(slash_exporter PUBLIC include)
 target_link_libraries(slash_exporter
-    PUBLIC slash::command slash::core slash::render slash::runtime
-    PRIVATE slash::ai slash::animation slash::audio slash::canvas slash::l10n slash::library slash::navigation slash::npc slash::physics2d slash::platform slash::scene3d slash::shader_compiler slash::text
+    PUBLIC slash::command slash::core slash::render slash::runtime slash::scene3d
+    PRIVATE slash::ai slash::animation slash::audio slash::canvas slash::l10n slash::library slash::navigation slash::npc slash::physics2d slash::platform slash::shader_compiler slash::text
             slash::texture_encoder slash::ui slash::world)
 target_compile_definitions(slash_exporter PRIVATE SLASH_ENGINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 if(TARGET slash_wayland_scanner)
